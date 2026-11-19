@@ -5,7 +5,7 @@ type: defect
 owner: pipeline
 status: open
 created: 2026-11-20
-source: PO observation 2026-11-20 on a live push-signature request in Claude Code, reported by the Elephant session of the other machine; hypothesis not yet confirmed against a transcript
+source: "PO observation 2026-11-20 on a live push-signature request in Claude Code, reported by the Elephant session of the other machine (hypothesis not yet confirmed against a transcript)"
 sprint: alfred
 done_when: manual
 ---

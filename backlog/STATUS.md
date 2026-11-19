@@ -1004,6 +1004,7 @@
 | pipeline.the-push-authority-surface-cannot-be-bounded-by-static-enumeration | closed | defect | pipeline | nova-b | 2026-09-01 | — | — |
 | pipeline.the-rebase-authority-is-resolved-and-advertised-but-not-executable | closed | defect | pipeline | nova-b | 2026-09-02 | — | — |
 | pipeline.the-sandbox-preflight-app-server-handshake-is-a-race | closed | defect | pipeline | nova-b | 2026-09-06 | — | — |
+| pipeline.the-signature-command-reaches-the-po-only-after-the-blocking-wait | open | defect | pipeline | alfred | 2026-11-20 | — | — |
 | pipeline.the-stage-0-verifier-bound-is-not-the-stage-0-criterion | open | defect | pipeline | none | 2026-10-20 | — | — |
 | pipeline.the-t1-fallback-waits-for-failure-codes-the-route-collapses | open | defect | pipeline | none | 2026-09-06 | — | — |
 | pipeline.the-two-suite-registration-checkers-disagree | closed | defect | pipeline | — | 2026-08-27 | — | — |
@@ -1102,7 +1103,7 @@
 
 ## Counts
 
-- open: 405
+- open: 406
 - in_progress: 0
 - closed: 674
 - rejected: 3
