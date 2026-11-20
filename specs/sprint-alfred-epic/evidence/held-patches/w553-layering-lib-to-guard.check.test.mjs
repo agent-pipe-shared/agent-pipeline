@@ -25,10 +25,10 @@ const ALLOWED = new Set([
   // The host of the moved constants: an existing kernel-listed lib file both guard and lib consumers already import (no new core, no new kernel entry).
   "plugins/pipeline-core/lib/dispatch-record.mjs",
 ]);
+// w553 landed as a partial (checkpoint route 4): it cut only the liveness edge. The read-command-diagnosis and
+// dispatch-briefing-build edges are cut by the stacked successor w556 and asserted by its own check file.
 const LIB_FILES = [
   "plugins/pipeline-core/lib/dispatch-record-liveness.mjs",
-  "plugins/pipeline-core/lib/read-command-diagnosis.mjs",
-  "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
 ];
 
 const patchText = () => readFileSync(PATCH, "utf8");
