@@ -1,0 +1,388 @@
+diff --git a/plugins/pipeline-core/lib/critic-source-return.mjs b/plugins/pipeline-core/lib/critic-source-return.mjs
+index 1acc574f7..bd694fa95 100644
+--- a/plugins/pipeline-core/lib/critic-source-return.mjs
++++ b/plugins/pipeline-core/lib/critic-source-return.mjs
+@@ -18,7 +18,7 @@
+ import { closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
+ import { join } from "node:path";
+ import { PACKET_ID, SESSION_REVIEW_TTL_SECONDS, SPLIT_FILE, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
+-import { attributeVerdict, criticSplitDigest, criticSplitProblem, verdictPassContradiction } from "./critic-split.mjs";
++import { attributeVerdict, criticSplitDigest, criticSplitProblem, splitChildUnusable, verdictPassContradiction } from "./critic-split.mjs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
+ 
+ export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return.v1";
+@@ -213,9 +213,10 @@ const childDigest = (id) => (typeof id === "string" && id !== "" && id.length <=
+ /**
+  * CGR-09: the split records that count for the round. A child that was RESUMED (same recorded child identity) and returned again is a resumption, not a second run: its
+  * later return stands for its entry (the later issuedAtMs). Two different children, a child whose identity is not recorded, or equal timestamps stay duplicates, so the
+- * caller still refuses verdict shopping (SCF-SPLIT-DUPLICATE-ENTRY, CSM-CHILD-DUPLICATE). Pure.
++ * caller still refuses verdict shopping (SCF-SPLIT-DUPLICATE-ENTRY, CSM-CHILD-DUPLICATE). Pure. With the admitted `split` as the second argument (C33-T29) a fresh Critic's later
++ * return also replaces earlier UNUSABLE returns of its entry (`replaceUnusableReturns`); without it nothing but the resumption above is settled.
+  */
+-export function settleSplitReturns(records) {
++export function settleSplitReturns(records, split = null) {
+   const byEntry = new Map();
+   for (const record of records) {
+     const key = typeof record?.entryId === "string" ? record.entryId : null;
+@@ -226,11 +227,29 @@ export function settleSplitReturns(records) {
+     const child = list[0]?.childSha256;
+     const resumed = key !== null && list.length > 1 && typeof child === "string" && list.every((record) => record.childSha256 === child)
+       && list.every((record) => Number.isSafeInteger(record.issuedAtMs)) && new Set(list.map((record) => record.issuedAtMs)).size === list.length;
+-    settled.push(...(resumed ? [list.reduce((latest, record) => (record.issuedAtMs > latest.issuedAtMs ? record : latest))] : list));
++    if (resumed) settled.push(list.reduce((latest, record) => (record.issuedAtMs > latest.issuedAtMs ? record : latest)));
++    else settled.push(...(split !== null && key !== null && list.length > 1 ? replaceUnusableReturns(split, key, list) : list));
+   }
+   return settled;
+ }
+ 
++/**
++ * C33-T29: a fresh Critic's return replaces the earlier returns of its entry ONLY when every earlier one is unusable by the closed definition (`splitChildUnusable`), the fresh one is
++ * itself usable, comes from a child identity none of the earlier ones came from, and was issued later; every record needs a recorded child identity and its own `issuedAtMs`, otherwise
++ * the list is returned unchanged (the shopping ban: the merge and the finalizer then refuse the duplicate). A later return that is unusable too replaces nothing: the earliest
++ * unusable return stays alone, so the entry is refused as unusable (with the fresh-Critic route), not as a duplicate. The unusable returns are never read as a verdict. Pure.
++ */
++function replaceUnusableReturns(split, entryId, list) {
++  const identified = list.every((record) => typeof record?.childSha256 === "string" && Number.isSafeInteger(record.issuedAtMs)) && new Set(list.map((record) => record.issuedAtMs)).size === list.length;
++  if (!identified) return list;
++  const ordered = [...list].sort((left, right) => left.issuedAtMs - right.issuedAtMs);
++  const latest = ordered.at(-1);
++  const earlier = ordered.slice(0, -1);
++  if (!earlier.every((record) => splitChildUnusable(split, entryId, record.verdict) !== null)) return list;
++  if (splitChildUnusable(split, entryId, latest.verdict) !== null) return [earlier[0]];
++  return earlier.some((record) => record.childSha256 === latest.childSha256) ? list : [latest];
++}
++
+ /**
+  * G20-41: the Antigravity producer. The caller (hooks/antigravity-pretool-guard.mjs) has already recognised the Critic child's final `send_message`
+  * to its parent from runner-written facts; this takes only the message text and issues the record exactly like the stop path. Never throws.
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index d83a7022b..95fe833ee 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -357,6 +357,44 @@ const cites = (text, path) => {
+   return false;
+ };
+ 
++// C33-T29: the route that runs first for an UNUSABLE child return of one entry (a fresh Critic of that entry replaces it, see `splitChildUnusable` and `settleSplitReturns`);
++// the release of the packet and a new round of the batch is the last resort.
++export const splitFreshCriticRoute = (entryId) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again`;
++// An unusable-child refusal also carries the entry id (a plain return property, nothing stored), so the finalizer can name the route first in its short detail line.
++const unusableFail = (entry, code, what, repair) => ({ ...fail(code, what, repair), entryId: entry.id });
++
++/** The two shapes of a child verdict that no merge can use, shared by the merge and by `splitChildUnusable`; each returns a refusal result or null. */
++function childFormProblem(entry, verdict) {
++  if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${splitFreshCriticRoute(entry.id)} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
++  const contradiction = verdictPassContradiction(verdict);
++  if (contradiction !== null) {
++    return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
++  }
++  return null;
++}
++function childScopeProblem(split, entry, verdict) {
++  const others = split.entries.filter((other) => other.id !== entry.id);
++  for (const finding of verdict.findings) {
++    if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
++      return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id)} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
++    }
++  }
++  return null;
++}
++
++/**
++ * C33-T29: the CLOSED, machine-checked definition of an unusable child return of an entry: the verdict schema fails, or `pass: true` contradicts the verdict itself (both
++ * `CSM-CHILD-INVALID`), or a finding cites only paths of another entry (`CSM-CHILD-OUT-OF-SCOPE`). Nothing else (a wrong scope marker, a duplicate finding id) is unusable here. Returns the
++ * code or null (also null for an entry the split does not have or when it cannot be decided, so the shopping ban stands). Pure, never throws. The merge refuses with the same checks.
++ */
++export function splitChildUnusable(split, entryId, verdict) {
++  try {
++    const entry = split?.entries?.find((candidate) => candidate.id === entryId);
++    if (entry === undefined) return null;
++    return (childFormProblem(entry, verdict) ?? childScopeProblem(split, entry, verdict))?.code ?? null;
++  } catch { return null; }
++}
++
+ /**
+  * The merge. Pure: `children` are `{ entryId, verdict }`. Refuses (typed code, repair in the message) a child for an entry the split does not have, two children for one entry
+  * (a caller must never run a child twice and keep the better verdict), a missing child, a child that is not a valid verdict, whose scope marker is not its own entry, or whose
+@@ -371,7 +409,7 @@ export function mergeSplitVerdicts(split, children) {
+     const byEntry = new Map();
+     for (const { entryId, verdict } of children) {
+       if (!split.entries.some((entry) => entry.id === entryId)) return fail("CSM-CHILD-UNKNOWN", `entry ${JSON.stringify(String(entryId).slice(0, 40))} is not an entry of the split (${split.entries.map((entry) => entry.id).join(", ")})`, "use only the entry ids of the printed split");
+-      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides; ${NEXT_ROUND}`);
++      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
+       byEntry.set(entryId, verdict);
+     }
+     const missing = split.entries.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+@@ -379,17 +417,12 @@ export function mergeSplitVerdicts(split, children) {
+     const seen = new Map();
+     for (const entry of split.entries) {
+       const verdict = byEntry.get(entry.id);
+-      if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return fail("CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, "pass the Critic's returned JSON verbatim");
+-      const contradiction = verdictPassContradiction(verdict);
+-      if (contradiction !== null) {
+-        return fail("CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, "resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return");
+-      }
++      const formProblem = childFormProblem(entry, verdict);
++      if (formProblem !== null) return formProblem;
+       if (attributeVerdict(split, verdict) !== entry.id) return fail("CSM-CHILD-UNATTRIBUTED", `the child verdict given for entry ${entry.id} does not start its trajectory_evidence with ${entry.scopeMarker}`, `dispatch the entry's Critic with the instruction to begin trajectory_evidence with "${entry.scopeMarker} " and run that entry again`);
+-      const others = split.entries.filter((other) => other.id !== entry.id);
++      const scopeProblem = childScopeProblem(split, entry, verdict);
++      if (scopeProblem !== null) return scopeProblem;
+       for (const finding of verdict.findings) {
+-        if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
+-          return fail("CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE), so ${NEXT_ROUND}; the Critic of the entry that owns the path takes the finding in that new round`);
+-        }
+         const id = splitFindingId(finding);
+         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");
+         seen.set(id, entry.id);
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index cad642d14..c6b828cfc 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -43,8 +43,9 @@ function childrenFromPacket(root, packetId) {
+   const digests = new Set(records.map((record) => record?.splitSha256));
+   const split = digests.size === 1 ? readAdmittedSplit(join(packetsRoot, packetId), [...digests][0]) : undefined;
+   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");
+-  // CGR-09: a resumed child's later return replaces its earlier one; two different children for one entry still reach the merge as duplicates and are refused there.
+-  return { split, problems, children: settleSplitReturns(records).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
++  // CGR-09: a resumed child's later return replaces its earlier one; C33-T29: so does a fresh Critic's return an earlier UNUSABLE one (the same shared function the finalizer calls);
++  // two different children for one entry, the earlier one usable, still reach the merge as duplicates and are refused there.
++  return { split, problems, children: settleSplitReturns(records, split).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
+ }
+ 
+ /** C23: the recorded reasons as one clause of a refusal; empty when no Critic left one. The step they call for is `missingChildRoute`. */
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+index fc4d9ea3c..21ed3a95a 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -11,6 +11,7 @@ import { join } from "node:path";
+ import { test } from "node:test";
+ 
+ import { CRITIC_SPLIT_SCHEMA } from "../lib/critic-split.mjs";
++import * as splitLib from "../lib/critic-split.mjs";
+ import { settleSplitReturns } from "../lib/critic-source-return.mjs";
+ import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
+ 
+@@ -83,3 +84,83 @@ test("C33-CRR1 a later return of the same recorded child replaces its earlier on
+   assert.equal(two.length, 2, "two different children for one entry are still refused later as duplicates");
+   assert.equal(settleSplitReturns([record("core", null, 10, "first"), record("core", null, 20, "again")]).length, 2, "an unrecorded child identity is never a resumption");
+ });
++
++// C33-T29 (AC-108, po-topics T29): a split round whose merge failed keeps its good records; a fresh Critic of a DIFFERENT child identity replaces an UNUSABLE return of the same entry (closed,
++// machine-checked definition), and never a usable one (the shopping ban). Written before the change; `splitLib` is a namespace import so a missing export is a per-case failure.
++const t29Verdict = (entryId, overrides = {}) => ({ findings: [], deliberately_not_flagged: [`reviewed ${entryId}`], trajectory_verdict: "consistent", trajectory_evidence: `scope:${entryId} read the diff of ${entryId}`, briefing_violations: [], pass: true, ...overrides });
++const t29Finding = (evidence) => ({ gap: "a gap", risk: "a risk", severity: "major", evidence, spec_ref: "AC-1" });
++const t29Usable = (entryId, tag = "x") => t29Verdict(entryId, { deliberately_not_flagged: [`usable ${tag}`] });
++const t29OutOfScope = (entryId, tag = "x") => t29Verdict(entryId, { pass: false, deliberately_not_flagged: [`unusable ${tag}`], findings: [t29Finding(entryId === "api" ? "src/core/m.mjs:1" : "src/api/m.mjs:1")] });
++const t29Record = (entryId, childSha256, issuedAtMs, verdict) => ({ entryId, childSha256, issuedAtMs, verdict });
++const t29Settle = (records) => settleSplitReturns(records, SPLIT);
++
++test("C33-T29 the closed definition of an unusable child return: schema failure, pass-versus-findings contradiction, out-of-scope finding; nothing else", () => {
++  assert.equal(typeof splitLib.splitChildUnusable, "function", "the shared pure function exists");
++  const unusable = (entryId, verdict) => splitLib.splitChildUnusable(SPLIT, entryId, verdict);
++  assert.equal(unusable("api", { not: "a verdict" }), "CSM-CHILD-INVALID");
++  assert.equal(unusable("api", t29Verdict("api", { findings: [t29Finding("src/api/m.mjs:1")] })), "CSM-CHILD-INVALID", "pass true against its own major finding");
++  assert.equal(unusable("api", t29OutOfScope("api")), "CSM-CHILD-OUT-OF-SCOPE");
++  assert.equal(unusable("api", t29Usable("api")), null);
++  assert.equal(unusable("api", t29Verdict("api", { pass: false, findings: [t29Finding("src/api/m.mjs:1 and src/core/m.mjs:2")] })), null, "a finding that also cites an own path is in scope");
++  assert.equal(unusable("api", t29Verdict("core")), null, "a wrong scope marker keeps its own refusal; it is not part of the closed definition");
++  assert.equal(unusable("ghost", t29Usable("api")), null, "an entry the split does not have is never defined unusable");
++});
++
++test("C33-T29 an unusable first return plus a later return of a different child settles to the later one; the unusable one is not kept", () => {
++  const settled = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("core", "c9", 11, t29Usable("core")), t29Record("api", "c2", 20, t29Usable("api"))]);
++  assert.deepEqual(settled.map((item) => `${item.entryId}:${item.childSha256}`).sort(), ["api:c2", "core:c9"]);
++  const merged = splitLib.mergeSplitVerdicts(SPLIT, settled.map((item) => ({ entryId: item.entryId, verdict: item.verdict })));
++  assert.equal(merged.ok, true, JSON.stringify(merged));
++  assert.equal(JSON.stringify(merged.verdict).includes("unusable"), false, "the unusable return is never copied into the merged verdict");
++});
++
++test("C33-T29 the shopping ban stays for every usable return", () => {
++  const settle = (...records) => t29Settle(records).length;
++  assert.equal(settle(t29Record("api", "c1", 10, t29Usable("api")), t29Record("api", "c2", 20, t29Usable("api", "better"))), 2, "usable then usable: both stay, so the merge refuses a duplicate");
++  assert.equal(settle(t29Record("api", "c1", 10, t29Usable("api")), t29Record("api", "c2", 20, t29OutOfScope("api"))), 2, "usable then unusable: both stay");
++  assert.equal(settle(t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 20, t29Usable("api")), t29Record("api", "c3", 30, t29Usable("api", "again"))), 3, "a usable return in the middle: the later one is a second child");
++  assert.equal(settle(t29Record("api", null, 10, t29OutOfScope("api")), t29Record("api", null, 20, t29Usable("api"))), 2, "an unrecorded child identity is never replaced");
++  assert.equal(settle(t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 10, t29Usable("api"))), 2, "equal timestamps stay duplicates");
++  assert.equal(settle(t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 20, t29OutOfScope("api", "b")), t29Record("api", "c2", 30, t29Usable("api"))), 3, "the replacing child must be new: a return of an earlier child identity is not a fresh Critic");
++  assert.equal(settleSplitReturns([t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 20, t29Usable("api"))]).length, 2, "without the split nothing is replaced (callers that pass none keep the old behaviour)");
++  const refused = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29Usable("api") }, { entryId: "api", verdict: t29Usable("api") }]);
++  assert.equal(refused.code, "CSM-CHILD-DUPLICATE");
++});
++
++test("C33-T29 two unusable returns plus a later usable one settle to the usable one; a later unusable one replaces nothing and the entry stays unusable", () => {
++  const two = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c2", 20, t29OutOfScope("api", "b")), t29Record("api", "c3", 30, t29Usable("api"))]);
++  assert.deepEqual(two.map((item) => item.childSha256), ["c3"]);
++  // The headline case: the same child returned unusable twice (its repair resume did not help), then a fresh child returned a usable verdict.
++  const repaired = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c1", 15, t29OutOfScope("api", "b")), t29Record("api", "c2", 30, t29Usable("api"))]);
++  assert.deepEqual(repaired.map((item) => item.childSha256), ["c2"]);
++  const twice = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c2", 20, t29OutOfScope("api", "b")), t29Record("api", "c2", 30, t29OutOfScope("api", "c"))]);
++  assert.deepEqual(twice.map((item) => item.childSha256), ["c1"], "a later unusable return, whatever child it came from, replaces nothing");
++  const later = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c2", 20, t29OutOfScope("api", "b"))]);
++  assert.deepEqual(later.map((item) => item.childSha256), ["c1"], "the earliest unusable return stays alone: the merge refuses it as unusable, not as a duplicate");
++  const merged = splitLib.mergeSplitVerdicts(SPLIT, [...later.map((item) => ({ entryId: item.entryId, verdict: item.verdict })), { entryId: "core", verdict: t29Usable("core") }]);
++  assert.equal(merged.code, "CSM-CHILD-OUT-OF-SCOPE");
++});
++
++test("C33-T29 the refusals of an unusable child name the fresh-Critic route for exactly that entry first and keep the release route as the last resort", () => {
++  const scope = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29OutOfScope("api") }, { entryId: "core", verdict: t29Usable("core") }]);
++  assert.equal(scope.code, "CSM-CHILD-OUT-OF-SCOPE");
++  const fresh = scope.message.indexOf("start a fresh Critic for exactly entry api with its unchanged briefing");
++  assert.ok(fresh > 0, scope.message);
++  assert.ok(scope.message.indexOf("release this packet") > fresh, "the release route comes last");
++  assert.match(scope.message, /CSM-CHILD-DUPLICATE/u);
++  const contradiction = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29Verdict("api", { findings: [t29Finding("src/api/m.mjs:1")] }) }, { entryId: "core", verdict: t29Usable("core") }]);
++  assert.equal(contradiction.code, "CSM-CHILD-INVALID");
++  assert.ok(contradiction.message.indexOf("start a fresh Critic for exactly entry api with its unchanged briefing") > 0, contradiction.message);
++  const dup = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29Usable("api") }, { entryId: "api", verdict: t29Usable("api") }]);
++  assert.match(dup.message, /release this packet/u, "a usable duplicate keeps the release route");
++});
++
++test("C33-T29 the merge script names the fresh-Critic route before the repair-resume route for an unusable child", () => {
++  withRoot((root, write) => {
++    const result = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${write("api.json", t29OutOfScope("api"))}`, "--child", `core=${write("core.json", t29Usable("core"))}`]));
++    assert.equal(result.code, "CSM-CHILD-OUT-OF-SCOPE");
++    const fresh = result.message.indexOf("start a fresh Critic for exactly entry api with its unchanged briefing");
++    assert.ok(fresh > 0, result.message);
++    assert.ok(result.message.indexOf("dispatch-budget-grant.mjs") > fresh, "the new route is named first");
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 2e5bab51f..3dbf91283 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -16,7 +16,7 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { reserveFeatureCriticReviewUnitOwnership, republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
+ import { releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+ import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
+-import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts } from "../lib/critic-split.mjs";
++import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
+ import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
+ import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
+ import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
+@@ -163,7 +163,8 @@ function splitOriginGate(query, context, deps, controlRoot) {
+   let records = [];
+   try { records = (deps.readSplitSourceReturnsFn ?? ((q) => readCriticSplitSourceReturns({ controlRoot, packetId: q.packetId })))(query) ?? []; } catch { records = []; }
+   // CGR-09: a resumed child (same recorded child identity) that returned again is a resumption; only its latest return stands. Anything else stays a duplicate below.
+-  records = settleSplitReturns(records);
++  // C33-T29: the same shared rule as the merge script: a fresh Critic's later return also replaces earlier UNUSABLE returns of its entry (never a usable one).
++  records = settleSplitReturns(records, context.split);
+   if (records.length === 0) return Object.freeze({ independence: "caller-authored-fallback", origin: "caller-authored", nativeAttestation: false });
+   const now = (deps.originNowMsFn ?? Date.now)();
+   const byEntry = new Map();
+@@ -178,13 +179,14 @@ function splitOriginGate(query, context, deps, controlRoot) {
+     if (!context.split.entries.some((entry) => entry.id === record.entryId) || attributeVerdict(context.split, record.verdict) !== record.entryId) {
+       fail("SCF-SPLIT-RECORD-STRAY", `a Source return record names entry ${JSON.stringify(record.entryId.slice(0, 40))}, which is no entry of the split or does not match its verdict; repair: ${SPLIT_NEXT_ROUND_REPAIR}`);
+     }
+-    if (byEntry.has(record.entryId)) fail("SCF-SPLIT-DUPLICATE-ENTRY", `two Source return records exist for split entry ${record.entryId}; repair: ${SPLIT_NEXT_ROUND_REPAIR}`);
++    if (byEntry.has(record.entryId)) fail("SCF-SPLIT-DUPLICATE-ENTRY", `two Source return records exist for split entry ${record.entryId}; repair: a fresh Critic replaces an earlier return only if that return is unusable; else ${SPLIT_NEXT_ROUND_REPAIR}`);
+     byEntry.set(record.entryId, record.verdict);
+   }
+   const missing = context.split.entries.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+   if (missing.length > 0) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
+   const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })));
+-  if (!merged.ok) fail("SCF-SPLIT-MERGE", `${merged.code}: ${merged.message}`);
++  // C33-T29: an unusable child names the fresh-Critic route first (the CLI keeps only the first 200 characters of the first line); the library message follows in full.
++  if (!merged.ok) fail("SCF-SPLIT-MERGE", typeof merged.entryId === "string" ? `${merged.code}; repair: ${splitFreshCriticRoute(merged.entryId)}; ${merged.message}` : `${merged.code}: ${merged.message}`);
+   if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", "the verdict is not the merge of exactly the returned child verdicts; repair: finalize the output of critic-split-merge.mjs unchanged");
+   return Object.freeze({ independence: "source-issued-origin", origin: "source", nativeAttestation: false });
+ }
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index c17b7b3bf..23801cbe6 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3240,6 +3240,94 @@ test("CGR-09 a resumed child's second return replaces its first for the entry, a
+   } finally { cleanup(other); }
+ });
+ 
++// C33-T29 (AC-108, po-topics T29): a split round whose merge failed keeps its good records. A child return that is UNUSABLE by the closed definition (here: a finding that cites only
++// the paths of another entry, the one kind the producer records) is replaced by the return of a FRESH Critic (another child identity, issued later) for the same entry, in the merge
++// script and in the finalizer alike; a usable return is never replaced (verdict shopping stays refused). Cases written before the change.
++const t29Unusable = (id, tag = "x") => g2072Child(id, { pass: false, deliberately_not_flagged: [`unusable ${tag}`], findings: [g2072Finding({ evidence: id === "api" ? "src/core/m0.mjs:1" : "src/api/m0.mjs:1" })] });
++const t29Issue = (fx, steps) => { for (const [agent, value] of steps) g2072Hook(fx, criticReturn(value), { agent_id: agent }); };
++const t29Merge = (fx, admitted, ...argv) => spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId, ...argv], { encoding: "utf8" });
++const t29Finalize = (fx, admitted) => runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]);
++const T29_FRESH = "start a fresh Critic for exactly entry api with its unchanged briefing";
++
++test("C33-T29 an unusable child return plus a fresh Critic's return of the same entry merges with the fresh one, in the merge script and in the finalizer", () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    t29Issue(fx, [["agent-api-1", t29Unusable("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")]]);
++    const refused = t29Merge(fx, admitted);
++    assert.equal(JSON.parse(refused.stderr).code, "CSM-CHILD-OUT-OF-SCOPE", refused.stderr);
++    assert.ok(JSON.parse(refused.stderr).message.includes(T29_FRESH), refused.stderr);
++    t29Issue(fx, [["agent-api-2", g2072Child("api", { deliberately_not_flagged: ["reviewed api fresh"] })]]);
++    assert.equal(g2072Records(admitted).length, 4, "the unusable return stays recorded; nothing is deleted");
++    const merged = t29Merge(fx, admitted, "--out", "evidence/critic-verdict.json");
++    assert.equal(merged.status, 0, merged.stderr);
++    const text = readFileSync(join(fx.root, "evidence", "critic-verdict.json"), "utf8");
++    assert.ok(text.includes("reviewed api fresh"), "the fresh child's return is the one merged");
++    assert.equal(text.includes("unusable"), false, "the unusable return is never read into the merged verdict");
++    const result = t29Finalize(fx, admitted);
++    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
++    assert.equal(result.output.independence, "source-issued-origin");
++  } finally { cleanup(fx); }
++});
++
++test("C33-T29 the finalizer re-derives the merge from the settled returns: a verdict that differs from the fresh child's merge is refused", () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    t29Issue(fx, [["agent-api-1", t29Unusable("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", g2072Child("api")]]);
++    const merged = t29Merge(fx, admitted);
++    assert.equal(merged.status, 0, merged.stderr);
++    const verdictOut = JSON.parse(merged.stdout).verdict;
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify({ ...verdictOut, deliberately_not_flagged: [...verdictOut.deliberately_not_flagged, "a hand-added line"] })}\n`);
++    const result = t29Finalize(fx, admitted);
++    assert.equal(result.exitCode, 2);
++    assert.equal(result.output.code, "SCF-SPLIT-MERGE-MISMATCH");
++  } finally { cleanup(fx); }
++});
++
++test("C33-T29 a USABLE first return plus a second child for the same entry is still refused as a duplicate (merge script and finalizer)", async () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    const kids = [["api", g2072Child("api")], ["core", g2072Child("core")], ["shared", g2072Child("shared")]];
++    t29Issue(fx, [["agent-api-1", kids[0][1]], ["agent-core", kids[1][1]], ["agent-shared", kids[2][1]], ["agent-api-2", g2072Child("api", { deliberately_not_flagged: ["a better second run"] })]]);
++    assert.equal(JSON.parse(t29Merge(fx, admitted).stderr).code, "CSM-CHILD-DUPLICATE");
++    const merged = await g2072Merge(admitted, kids);
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(merged.verdict)}\n`);
++    const result = t29Finalize(fx, admitted);
++    assert.equal(result.exitCode, 2);
++    assert.equal(result.output.code, "SCF-SPLIT-DUPLICATE-ENTRY");
++    assert.match(result.output.detail, /repair:[\s\S]*release/u, "the release route stays");
++    assert.match(result.output.detail, /fresh Critic replaces an earlier return only if that return is unusable/u);
++  } finally { cleanup(fx); }
++});
++
++test("C33-T29 two unusable returns plus a later fresh usable one merge; a later unusable return replaces nothing and the entry stays unusable", () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    t29Issue(fx, [["agent-api-1", t29Unusable("api", "a")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", t29Unusable("api", "b")]]);
++    const still = t29Merge(fx, admitted);
++    assert.equal(JSON.parse(still.stderr).code, "CSM-CHILD-OUT-OF-SCOPE", "the later unusable return does not make the entry a duplicate, and it replaces nothing");
++    assert.ok(JSON.parse(still.stderr).message.includes(T29_FRESH));
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(g2072Child("api"))}\n`);
++    const refused = t29Finalize(fx, admitted);
++    assert.equal(refused.exitCode, 2);
++    assert.equal(refused.output.code, "SCF-SPLIT-MERGE");
++    assert.ok(refused.output.detail.includes(T29_FRESH), `the finalizer names the fresh-Critic route inside its short detail line: ${refused.output.detail}`);
++    t29Issue(fx, [["agent-api-3", g2072Child("api", { deliberately_not_flagged: ["reviewed api third"] })]]);
++    const merged = t29Merge(fx, admitted);
++    assert.equal(merged.status, 0, merged.stderr);
++    const verdictOut = JSON.parse(merged.stdout).verdict;
++    assert.ok(JSON.stringify(verdictOut).includes("reviewed api third"));
++    assert.equal(JSON.stringify(verdictOut).includes("unusable"), false);
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdictOut)}\n`);
++    const result = t29Finalize(fx, admitted);
++    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
++    assert.equal(result.output.independence, "source-issued-origin");
++  } finally { cleanup(fx); }
++});
++
+ // C30F-G4C (AC-108): the finalizer request carries the optional sixth course key `successorOf` and forwards it. Criterion-bound cases, written before the change.
+ function g4cV2Request(fx, courseContext) {
+   return cliRequest(fx, { schema: SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, review: { ...cliRequest(fx).review, courseContext } });
