@@ -1,0 +1,136 @@
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+index 96928489f3f3483d8fb9dc82386b810fca594a8a..c3a85ee731b297ba94891dcd2b8d033b0f023573 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+@@ -103,7 +103,8 @@ export function inspectConsumedCriticEvidenceCarryForward({ repoRoot, gitCommonD
+       reviewedCommit: reviewedCandidate.commit, candidateCommit: targetCandidate.commit, featureIds: [featureId] });
+     if (administration.carried !== true || administration.candidateTree !== targetCandidate.tree) {
+       if (range === null) fail("CVL-CARRY-RANGE", "Evidence-only Git range cannot be verified.");
+-      fail("CVL-CARRY-CONTENT-CHANGED", "Critic carry-forward range contains unreviewed content.");
++      const offending = Array.isArray(administration.offendingPaths) ? administration.offendingPaths.filter((path) => typeof path === "string") : [];
++      fail("CVL-CARRY-CONTENT-CHANGED", `Critic carry-forward range contains unreviewed content.${offending.length === 0 ? "" : ` Paths outside the administration and documentation set (first ${Math.min(5, offending.length)} of ${offending.length}): ${offending.slice(0, 5).map((path) => JSON.stringify(path)).join(", ")}.`}`);
+     }
+   }
+   const proof = Object.freeze({
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+index fe08ca60468415c56ac742c8272efcdad2cdaa00..76bd679cf7602eb030e878c3c39a424106ce65b1 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+@@ -989,6 +989,56 @@ test("AC-108 the course classification with the carry option passes administrati
+   assert.deepEqual(without.correctionCommits, [admin, content], "without the option the counters are what they were");
+ });
+ 
++// C33-GFS3 (S4, AC-108 text only): the two stale refusals name their repair. Codes, statuses and decisions are untouched.
++test("C33-GFS3 the stale Critic refusal names the carry flag, the closed path set and the root README rule", t => {
++  const common = fixture(t);
++  const stale = critic({ candidate: { base: oid("f"), commit: oid("4"), tree: candidate.tree }, reviewRange: { base: oid("f"), commit: oid("4"), diffSha256: sha("1") } });
++  let refusal = null;
++  try {
++    recordCriticVerifyLifecycle({ gitCommonDir: common, criticPacketId: stale.packetId, candidate, evidencePath: "evidence/verify.json", evidence },
++      { readConsumedCandidateReceiptFn: () => consumed(stale) });
++  } catch (error) { refusal = error; }
++  assert.equal(refusal?.code, "CVL-CRITIC-STALE");
++  assert.ok(refusal.message.startsWith("Private Critic receipt is not bound to the Verify candidate."), "the first sentence stays as it was");
++  assert.match(refusal.message, /--critic-evidence-feature-id <feature>/u);
++  assert.match(refusal.message, /only administration and documentation paths changed/u);
++  assert.match(refusal.message, /root README[^.]*content by design[^.]*new Critic round/u);
++});
++
++test("C33-GFS3 the carry content refusal names the offending paths, bounded to five with the count", t => {
++  const root = fixture(t);
++  const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
++  const commitAll = (message) => {
++    git(["add", "-A"]);
++    git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
++    return { commit: git(["rev-parse", "HEAD"]), tree: git(["rev-parse", "HEAD^{tree}"]) };
++  };
++  const writeAt = (path, text) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); };
++  const featureId = "carry-text-feature";
++  git(["init", "--quiet"]);
++  writeAt("src/a0.txt", "0\n");
++  writeAt(`specs/${featureId}/lifecycle.json`, `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 1 }, state: "approved", artifacts: [] })}\n`);
++  const reviewed = commitAll("reviewed");
++  const read = consumed(critic({ candidate: { base: oid("f"), ...reviewed }, reviewRange: { base: oid("f"), commit: reviewed.commit, diffSha256: sha("1") } }));
++  const deps = { readConsumedCandidateReceiptFn: () => read };
++  const input = (target) => ({ repoRoot: root, gitCommonDir: join(root, ".git"), featureId, criticPacketId: read.receipt.packetId, targetCandidate: target });
++  const refusalOf = (target) => { try { inspectConsumedCriticEvidenceCarryForward(input(target), deps); } catch (error) { return error; } return null; };
++  // one content path beside an administration path: only the content path is offending; the README at the root is content by design
++  writeAt("README.md", "front page\n"); writeAt("backlog/items/x.md", "note\n");
++  const one = refusalOf(commitAll("readme and backlog"));
++  assert.equal(one?.code, "CVL-CARRY-CONTENT-CHANGED");
++  assert.ok(one.message.startsWith("Critic carry-forward range contains unreviewed content."), "the first sentence stays as it was");
++  assert.match(one.message, /README\.md/u); assert.doesNotMatch(one.message, /backlog\/items\/x\.md/u);
++  // seven offending paths: the first five by name, the total as a count
++  for (let index = 1; index <= 7; index += 1) writeAt(`src/b${index}.txt`, `${index}\n`);
++  const many = refusalOf(commitAll("many content paths"));
++  assert.equal(many?.code, "CVL-CARRY-CONTENT-CHANGED");
++  const named = ["README.md", ...Array.from({ length: 7 }, (_, index) => `src/b${index + 1}.txt`)].sort();
++  for (const path of named.slice(0, 5)) assert.ok(many.message.includes(path), `names ${path}`);
++  for (const path of named.slice(5)) assert.ok(!many.message.includes(path), `does not name ${path}`);
++  assert.match(many.message, /\b8\b/u, "the total count is stated");
++});
++
+ import { validateCriticDispositionAddendum as validateAddendumForMessage } from "./critic-disposition-addendum.mjs";
+ 
+ // 17 (AGY greenfield): the Critic addendum's evidence binding is a closed object whose schema string and fields the agent had to read
+diff --git a/plugins/pipeline-core/lib/feature-package-topology.mjs b/plugins/pipeline-core/lib/feature-package-topology.mjs
+index d266586b3417280956f089e3118ba27edfbf203e..17f2a1333fc292dc50070435c16051d1d7dc88f2 100644
+--- a/plugins/pipeline-core/lib/feature-package-topology.mjs
++++ b/plugins/pipeline-core/lib/feature-package-topology.mjs
+@@ -235,7 +235,8 @@ const STATE_WRITER_PATH = fileURLToPath(new URL("../scripts/pipeline-state.mjs",
+  * names, never rebinds. `null` when no entry is stale.
+  *
+  * It adds no way to rebind a digest. A `mutable` entry has its explicit agent-run verb (`feature-package-rebind-mutable`, PHX-WP-MUTABLE-ARTIFACT-AUTOREBIND);
+- * an `immutable` or `append-only` entry stays with the PO-signed `feature-package-reconcile` ceremony, whose signing command and plan digest the owning command
++ * an `immutable` or `append-only` entry stays with the `feature-package-reconcile` ceremony (a plan that moves only the Result entry is agent-run, any other class needs
++ * the PO's signature; the text leads with the agent-run case when only the Result entry is stale), whose signing command and plan digest the owning command
+  * (`continuity-result-bootstrap-plan`, which calls `planFeaturePackageReconcile` and renders the critical-action request) prints, so they are named, never recomputed here.
+  */
+ export function featurePackageDigestRoute(rootDir = process.cwd(), manifestPath) {
+@@ -261,7 +262,10 @@ export function featurePackageDigestRoute(rootDir = process.cwd(), manifestPath)
+     "The manifest is never edited by hand. If the file as it is now is the intended content, the manifest is the stale side and the Pipeline's own route rebinds its digest; if the file is not the intended content, restore the bytes that hash to the bound digest instead.",
+   ];
+   if (mutable.length > 0) parts.push(`Mutable (${named(mutable)}): run node ${STATE_WRITER_PATH} feature-package-rebind-mutable --root ${root} --manifest ${manifestPath} (agent-run, no signature; it rebinds only mutable entries and prints each before and after digest).`);
+-  if (gated.length > 0) {
++  if (gated.length > 0 && gated.every((entry) => entry.class === "result")) {
++    // C33-GFS3 (S3): a stale Result entry alone is the agent-run case (reconcilePlanIsResultOnly / requiredAuthority "agent"); the signature applies only to a plan that also moves another class.
++    parts.push(`Result (${named(gated)}): the agent runs the reconcile itself. Read the pending plan with node ${STATE_WRITER_PATH} continuity-result-bootstrap-plan in the project root ${root} (read-only, no flags; for a feature with Continuity authority it prints preview, planSha256, signatureCommand and reconcileCommand while the package lags its bytes). When preview.requiredAuthority is "agent" (the plan moves only the Result entry) run its reconcileCommand as printed (feature-package-reconcile --root ${root} --manifest ${manifestPath} --plan-sha256 <planSha256>): agent-run, no signature. The feature-package-reconcile ceremony needs the PO's own signature in an attended terminal, never the agent's, only if the plan also moves an entry of another class (preview.requiredAuthority is "po"): then hand the PO exactly the signatureCommand line and, afterwards, run reconcileCommand with the PO's name and the three proof files the signing step printed. A signature names HEAD: commit nothing between it and the reconcile.`);
++  } else if (gated.length > 0) {
+     parts.push(`Immutable or append-only (${named(gated)}): the digest is rebound only by the feature-package-reconcile ceremony, which needs the PO's own signature in an attended terminal, never the agent's. Read the pending plan with node ${STATE_WRITER_PATH} continuity-result-bootstrap-plan in the project root ${root} (read-only, no flags; for a feature with Continuity authority it prints preview, planSha256, signatureCommand and reconcileCommand while the package lags its bytes). Hand the PO exactly the signatureCommand line; afterwards run reconcileCommand (feature-package-reconcile --root ${root} --manifest ${manifestPath} --plan-sha256 <planSha256>, with the PO's name and the three proof files the signing step printed). A plan whose preview.requiredAuthority is "agent" moves only the Result entry and needs no signature: run its reconcileCommand as printed. A signature names HEAD: commit nothing between it and the reconcile.`);
+   }
+   return parts.join(" ");
+diff --git a/plugins/pipeline-core/lib/feature-package-topology.test.mjs b/plugins/pipeline-core/lib/feature-package-topology.test.mjs
+index 24ccbec898e2bc1507ecdde48e2afea59de5fbec..d036a3b44fb1fbe0d3ac70269b3c815ea1da659c 100644
+--- a/plugins/pipeline-core/lib/feature-package-topology.test.mjs
++++ b/plugins/pipeline-core/lib/feature-package-topology.test.mjs
+@@ -355,5 +355,17 @@ try {
+   fileIn(routeRoot, acceptance.path, "acceptance\n"); fileIn(routeRoot, result.path, "result with the reconciliation fence\n");
+   const appendOnly = topology.featurePackageDigestRoute(routeRoot, manifestPath);
+   assert.match(appendOnly, /attended terminal/u); assert.doesNotMatch(appendOnly, /feature-package-rebind-mutable/u);
++  // C33-GFS3 (S3, AC-108 text only): a stale Result entry alone leads with the agent-run reconcile; the PO signature is named after it and only for a plan that also moves another class.
++  const agentLead = appendOnly.search(/agent-run, no signature/u); const signatureAt = appendOnly.indexOf("PO's own signature");
++  assert.ok(agentLead >= 0 && signatureAt > agentLead, "the agent-run reconcile comes before the PO signature");
++  assert.ok(appendOnly.indexOf('requiredAuthority is "agent"') < signatureAt, "the agent-run condition is named before the signature");
++  assert.match(appendOnly, /only if the plan also moves an entry of another class/u);
++  assert.match(appendOnly, /continuity-result-bootstrap-plan/u); assert.match(appendOnly, /feature-package-reconcile --root \S+ --manifest \S+ --plan-sha256 <planSha256>/u);
++  // another gated class stale as well (the immutable candidate evidence): the plan moves more than the Result entry, so the PO signature stays first and unconditional
++  const evidenceEntry = artifacts[4]; fileIn(routeRoot, evidenceEntry.path, "evidence edited later\n");
++  const mixedGated = topology.featurePackageDigestRoute(routeRoot, manifestPath);
++  assert.match(mixedGated, /needs the PO's own signature in an attended terminal/u); assert.doesNotMatch(mixedGated, /agent-run, no signature; run its reconcileCommand|only if the plan also moves/u);
++  assert.equal(mixedGated.includes(evidenceEntry.path) && mixedGated.includes(result.path), true);
++  fileIn(routeRoot, evidenceEntry.path, "candidate-evidence\n");
+   console.log("feature-package-topology: stale digest names its route, 1 passed, 0 failed");
+ } finally { rmSync(routeRoot, { recursive: true, force: true }); }
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index da2849b943847a016c78376430cb840351f8dfcc..c7d11e454c5e0b1222437daee0eeb91f2a843454 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -1242,7 +1242,7 @@ export function readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, c
+     cvlFail("CVL-CRITIC-FAILED", "Critic findings remain unresolved; Verify cannot attest this candidate. Correct them through a dispatch and run a Critic delta round on the new candidate; only minor findings, or a major no commit can correct, can instead get a PO residual acceptance (pipeline-state.mjs approve-residual-acceptance, the PO's own attended step), and a statement in chat is not one.");
+   }
+   if (critic.candidate.commit !== sourceCandidate.commit || critic.candidate.tree !== sourceCandidate.tree
+-    || critic.reviewRange.commit !== sourceCandidate.commit) cvlFail("CVL-CRITIC-STALE", "Private Critic receipt is not bound to the Verify candidate.");
++    || critic.reviewRange.commit !== sourceCandidate.commit) cvlFail("CVL-CRITIC-STALE", "Private Critic receipt is not bound to the Verify candidate. If only administration and documentation paths changed since the reviewed commit, run the Verify again with --critic-evidence-feature-id <feature>, which carries the Critic across exactly those paths. A change to the root README is content by design (the product front page, outside that closed set) and needs a new Critic round.");
+   const criticReceiptSha256 = bytesSha256(canonicalJson(critic));
+   let residual = null;
+   if (failedReceipt) {

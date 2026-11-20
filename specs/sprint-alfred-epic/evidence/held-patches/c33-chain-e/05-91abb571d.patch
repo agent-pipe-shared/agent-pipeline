@@ -1,0 +1,92 @@
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 021e5c6a326cd04691b70a232763d5cf7b0e7b7a..61f12fb2e66deedbe791b0a880d3ae34ddbc6b2f 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -73,6 +73,20 @@ function readFeatureState(root, deps) {
+   if (state === null || typeof state !== "object" || Array.isArray(state)) fail("FINISH-STATE", "Pipeline State is invalid.");
+   return state;
+ }
++// C33-GFS4 (AC-108, greenfield blocker 7): every stage runs through a spawnSync with no timeout (a kill would leave a half stage) and the one JSON line comes
++// last, so a one-shot close in a background shell was silent for its whole length. One stderr line names the stage (the script and its verb, never a path or a
++// digest) and the seconds since this process started, written before the stage runs; the quick git reads are no stage. stdout, exit codes and stages are unchanged.
++const PROCESS_STARTED_AT = Date.now();
++function withStageProgress(inner) {
++  return (executable, argv) => {
++    if (executable !== "git") {
++      const script = String(argv?.[0] ?? executable).split(/[\\/]/u).at(-1);
++      const verb = /^[a-z][a-z0-9-]*$/u.test(String(argv?.[1] ?? "")) ? ` ${argv[1]}` : "";
++      process.stderr.write(`finish-feature: stage ${script}${verb} started, ${Math.round((Date.now() - PROCESS_STARTED_AT) / 1000)} s elapsed\n`);
++    }
++    return inner(executable, argv);
++  };
++}
+ function command(runner, executable, argv, code) { return parseJsonOutput(runner(executable, argv), code); }
+ // C30G-D1: a refused owner-route entry ends its stderr with the one-line result envelope, whose `message` is the entry's own refusal text. The plain lines before it stay; the raw JSON does not.
+ function withEntryRefusalText(message) {
+@@ -142,7 +156,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
+   if (featureId === undefined && resumeLifecycleId === null) fail("FINISH-FEATURE", "A valid active feature is required.");
+   const id = resumeLifecycleId ?? lifecycleId ?? `${featureId}-${(deps.randomBytesFn ?? randomBytes)(12).toString("hex")}`;
+   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(id)) fail("FINISH-LIFECYCLE", "Lifecycle ID is invalid.");
+-  const runner = deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, {
++  const runner = deps.runCommand ?? withStageProgress((executable, argv) => spawnSync(executable, argv, {
+     cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root },
+   }));
+   const base = { root, lifecycle: id, actor: by.trim() };
+@@ -284,7 +298,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+   if (sbomOverrideProof !== null && (typeof sbomOverrideProof !== "string" || !/^scratch\/sbom-override-proof-[a-f0-9]{16}\.json$/u.test(sbomOverrideProof))) fail("FINISH-SBOM-OVERRIDE", "The SBOM override proof must be the file the signing command wrote next to the printed request: scratch/sbom-override-proof-<16 hex>.json.");
+   if (humanAcceptance !== null && humanDecline !== null) fail("FINISH-ACCEPTANCE", "--human-acceptance and --human-decline are exclusive: the human either accepted (exactly the fixed yes form) or did not.");
+   if (openChecks !== null && (!Array.isArray(openChecks) || openChecks.some((value) => typeof value !== "string"))) fail("FINISH-ACCEPTANCE", "The open checks must be a list of texts.");
+-  const runner = deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } }));
++  const runner = withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } })));
+   const actor = by.trim();
+   const rawGit = (args) => { const out = runner("git", args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
+   const state = readFeatureState(root, deps);
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 8b7f1e04fd0391e9facfff3519ad7d215dc6696d..7dbdd59821d6df3e477fa2a9bd1bd8b25c26fc7b 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1919,6 +1919,44 @@ test("P3: the CLI prints the result JSON on stdout and, for a stop, the typed re
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C33-GFS4 (AC-108, greenfield blocker 7): a one-shot close run in a background shell was silent for its whole length because every stage runs
++// through spawnSync and the one JSON line comes last. One stderr line per stage before its runner call; stdout, exit codes and stages stay as they were.
++const STAGE_LINE = /^finish-feature: stage ([A-Za-z0-9._-]+(?: [a-z][a-z0-9-]*)?) started, (\d+) s elapsed$/u;
++test("C33-GFS4: the one-shot writes one stage line on stderr before each node stage; the result and the stages are unchanged", () => {
++  const f = oneShotFixture();
++  const realWrite = process.stderr.write; const lines = []; let result;
++  try {
++    process.stderr.write = (chunk) => { lines.push(String(chunk)); return true; };
++    result = oneShotClose(f.input, { runCommand: f.runner });
++  } finally { process.stderr.write = realWrite; rmSync(f.root, { recursive: true, force: true }); }
++  assert.ok(lines.length >= 2, "at least one line per node stage");
++  assert.deepEqual(lines.filter((line) => !line.endsWith("\n")), [], "one line each, newline terminated");
++  const stages = lines.map((line) => { const m = STAGE_LINE.exec(line.slice(0, -1)); assert.ok(m, `stage line shape: ${line}`); return m[1]; });
++  assert.ok(stages.includes("verify-evidence-producer.mjs"), stages.join(", "));
++  assert.ok(stages.includes("close-coordinator.mjs inspect") || stages.some((name) => name.startsWith("close-coordinator.mjs")), stages.join(", "));
++  assert.equal(stages.some((name) => name.startsWith("git")), false, "the quick git reads are no stage");
++  const seconds = lines.map((line) => Number(STAGE_LINE.exec(line.slice(0, -1))[2]));
++  assert.deepEqual(seconds, [...seconds].sort((a, b) => a - b), "elapsed seconds never go backwards");
++  assert.equal(lines.some((line) => /[\\/]|[a-f0-9]{32}/u.test(line)), false, "no path and no digest in a stage line");
++  assert.equal(result.schema, "pipeline.one-shot-close.v1");
++  assert.equal(result.status, "commit-required");
++});
++
++test("C33-GFS4: the CLI keeps stdout as exactly one JSON line and the exit code while the stage lines go to stderr", () => {
++  const f = oneShotFixture();
++  try {
++    const script = new URL("./finish-feature.mjs", import.meta.url).pathname;
++    const run = spawnSync(process.execPath, [script, "--one-shot", "--root", f.root, "--by", "PO", "--architecture-impact", "no-architecture-impact", "--critic-packet-id", f.packetId], { encoding: "utf8", timeout: 50000 });
++    assert.equal(run.stdout.slice(0, -1).includes("\n"), false, `stdout must be a single line: ${run.stdout}`);
++    assert.equal(run.stdout, `${JSON.stringify(JSON.parse(run.stdout))}\n`);
++    assert.equal(run.status, JSON.parse(run.stdout).status === "stopped" ? 2 : 0, run.stderr);
++    const stageLines = run.stderr.split("\n").filter((line) => line.startsWith("finish-feature: stage "));
++    assert.ok(stageLines.length >= 1, `a real run writes stage lines: ${run.stderr}`);
++    for (const line of stageLines) assert.match(line, STAGE_LINE);
++    assert.equal(run.stdout.includes("finish-feature: stage"), false);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("G20-66: every close stage that writes protected files arms the commit of exactly those bytes, and the result prints the one commit", async () => {
+   const { execFileSync } = await import("node:child_process");
+   const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");

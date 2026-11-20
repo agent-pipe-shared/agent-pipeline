@@ -1,0 +1,16 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index ec6ac48350b1bd568f31d1dc928650ebcddf326e..6fb3b310758e60d50bf09688c0a76765ee0613c4 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -1936,7 +1936,10 @@
+           "OBC327",
+           "OBC328",
+           "OBC329",
+-          "OBC330"
++          "OBC330",
++          "OBC331",
++          "OBC332",
++          "OBC333"
+         ],
+         "maxBytes": 65536
+       }
