@@ -25,18 +25,18 @@ const SCRIPT = fileURLToPath(new URL("./architecture-boundary-check.mjs", import
 const roots = [];
 after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
 
-function concept(id, ownedPaths, allowedDependencies = [], entryPoints = []) {
+function concept(id, ownedPaths, allowedDependencies = [], entryPoints = [], contracts = []) {
   const list = (values) => (values.length ? `\n${values.map((value) => `  - ${value}`).join("\n")}` : " []");
-  return `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id} module\nnonResponsibilities: []\nownedPaths:${list(ownedPaths)}\npublicContracts: []\nallowedDependencies:${list(allowedDependencies)}\nauthorityEffects: []\nverificationEntryPoints:${list(entryPoints)}\nadrReferences: []\n---\n\n# ${id}\n`;
+  return `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id} module\nnonResponsibilities: []\nownedPaths:${list(ownedPaths)}\npublicContracts:${list(contracts)}\nallowedDependencies:${list(allowedDependencies)}\nauthorityEffects: []\nverificationEntryPoints:${list(entryPoints)}\nadrReferences: []\n---\n\n# ${id}\n`;
 }
 
-function fixture({ modules = { app: ["src/app/**"], lib: ["src/lib/**"] }, deps = { app: ["lib"] }, entries = {}, files = {}, policy = null, map = true } = {}) {
+function fixture({ modules = { app: ["src/app/**"], lib: ["src/lib/**"] }, deps = { app: ["lib"] }, entries = {}, contracts = {}, files = {}, policy = null, map = true } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), "arch-boundary-"));
   roots.push(root);
   const write = (rel, text) => { mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); writeFileSync(path.join(root, rel), text); };
   if (map) {
     write("architecture/map/index.md", "# Map\n");
-    for (const [id, owned] of Object.entries(modules)) write(`architecture/map/${id}.md`, concept(id, owned, deps[id] ?? [], entries[id] ?? []));
+    for (const [id, owned] of Object.entries(modules)) write(`architecture/map/${id}.md`, concept(id, owned, deps[id] ?? [], entries[id] ?? [], contracts[id] ?? []));
   }
   for (const [rel, text] of Object.entries(files)) write(rel, text);
   if (policy) write(BOUNDARY_POLICY_PATH, JSON.stringify(policy));
@@ -655,4 +655,89 @@ test("CTX08 the Verify adapter keeps its JSON line and exit code, and prints the
   assert.equal(passing.status, 0, passing.stderr);
   assert.equal(JSON.parse(passing.stdout.trim()).verdict.reportOnlyOpen[0].classId, "context-cost");
   assert.match(passing.stderr, /report-only context-cost: 1 entry over a threshold/u);
+});
+
+// C33-AFB (AC-108, architecture-bounds-verification-2026-11-19.md section F row 7): a relative import of an ALLOWED dependency that reaches a file outside that module's `publicContracts` is REPORTED
+// in the measurement context (`contractBypass`) and as one text line. It only reports: no status, finding, exit code, verdict class or format changes.
+const bypassFiles = (imports) => ({
+  "src/app/main.mjs": `${imports.map((spec, index) => `import x${index} from "${spec}";`).join("\n")}\n`,
+  "src/lib/api.mjs": "export default 1;\n", "src/lib/internal.mjs": "export default 2;\n", "src/lib/more.mjs": "export default 3;\n", "src/lib/last.mjs": "export default 4;\n", "src/lib/public/open.mjs": "export default 5;\n",
+});
+const bypassSeams = { readCandidate: () => "a".repeat(40), now: () => new Date("2026-11-20T10:00:00.000Z") };
+
+test("BYP01 an import of an allowed dependency's file outside its publicContracts is reported with importer, target file and target module; a contract file is not", () => {
+  const root = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/api.mjs", "../lib/internal.mjs"]) });
+  const measured = measureArchitecture({ rootDir: root }, bypassSeams);
+  assert.equal(measured.status, "pass", JSON.stringify(measured.violations));
+  assert.deepEqual(measured.measurement.context.contractBypass, { open: 1, modules: [{ id: "app", imports: 1, examples: [{ file: "src/app/main.mjs", target: "src/lib/internal.mjs", module: "lib" }] }] });
+  const onlyContracts = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/api.mjs"]) }) }, bypassSeams);
+  assert.deepEqual(onlyContracts.measurement.context.contractBypass, { open: 0, modules: [] }, "an import of a contract file is not reported");
+});
+
+test("BYP02 a module with no publicContracts, or with entries that match no tracked file, produces no report", () => {
+  const files = bypassFiles(["../lib/internal.mjs"]);
+  for (const contracts of [{}, { lib: ["src/lib/gone.mjs"] }, { lib: ["not-a-file-symbol"] }]) {
+    const measured = measureArchitecture({ rootDir: fixture({ contracts, files }) }, bypassSeams);
+    assert.deepEqual(measured.measurement.context.contractBypass, { open: 0, modules: [] }, JSON.stringify(contracts));
+  }
+});
+
+test("BYP02b contracts that are documents or schemas (no importable file) produce no report; a mix of a document and a source file makes the source file the interface", () => {
+  const files = { ...bypassFiles(["../lib/internal.mjs"]), "docs/contracts/application.md": "# contract\n" };
+  const docsOnly = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["docs/contracts/application.md"] }, files }) }, bypassSeams);
+  assert.deepEqual(docsOnly.measurement.context.contractBypass, { open: 0, modules: [] }, "an import cannot name a document, so every import would be 'outside'");
+  const mixed = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["docs/contracts/application.md", "src/lib/api.mjs"] }, files }) }, bypassSeams);
+  assert.deepEqual(mixed.measurement.context.contractBypass.modules.map((row) => [row.id, row.imports]), [["app", 1]]);
+});
+
+test("BYP03 a target that cannot be resolved is skipped; an extensionless target and a pattern entry resolve to the tracked file; a forbidden import is a finding, not a report", () => {
+  const unresolved = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/missing.mjs", "../lib/internal.mjs", "../lib/nothing"]) }) }, bypassSeams);
+  assert.equal(unresolved.status, "pass");
+  assert.deepEqual(unresolved.measurement.context.contractBypass.modules.map((row) => [row.id, row.imports]), [["app", 1]], "only the resolvable internal import counts");
+  const resolved = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["src/lib/public/**"] }, files: bypassFiles(["../lib/internal", "../lib/public/open.mjs"]) }) }, bypassSeams);
+  assert.deepEqual(resolved.measurement.context.contractBypass.modules[0].examples.map((row) => row.target), ["src/lib/internal.mjs"], "an extensionless import resolves; a file under a contract pattern is a contract");
+  const forbidden = measureArchitecture({ rootDir: fixture({ deps: {}, contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs"]) }) }, bypassSeams);
+  assert.deepEqual(rules(forbidden), [["forbidden-dependency", "src/app/main.mjs", "src/lib/internal.mjs"]]);
+  assert.equal(forbidden.measurement.context.contractBypass.open, 0, "a dependency that is not allowed is already a finding, so it is not reported again");
+});
+
+test("BYP04 the number of imports is exact and only the first few examples are listed, in file order; two importing modules are counted apart", () => {
+  const files = { ...bypassFiles(["../lib/internal.mjs", "../lib/more.mjs", "../lib/last.mjs", "../lib/api.mjs"]), "src/web/page.mjs": 'import a from "../lib/more.mjs";\n' };
+  const root = fixture({ modules: { app: ["src/app/**"], lib: ["src/lib/**"], web: ["src/web/**"] }, deps: { app: ["lib"], web: ["lib"] }, contracts: { lib: ["src/lib/api.mjs"] }, files });
+  const bypass = measureArchitecture({ rootDir: root }, bypassSeams).measurement.context.contractBypass;
+  assert.equal(bypass.open, 4);
+  assert.deepEqual(bypass.modules.map((row) => [row.id, row.imports, row.examples.length]), [["app", 3, 3], ["web", 1, 1]]);
+  assert.deepEqual(bypass.modules[0].examples.map((row) => row.target), ["src/lib/internal.mjs", "src/lib/last.mjs", "src/lib/more.mjs"]);
+});
+
+test("BYP05 the report changes no status, finding, exit code, verdict class or existing key", () => {
+  const withoutContracts = fixture({ files: bypassFiles(["../lib/internal.mjs", "../lib/more.mjs"]) });
+  const withContracts = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs", "../lib/more.mjs"]) });
+  const before = measureArchitecture({ rootDir: withoutContracts }, bypassSeams);
+  const after = measureArchitecture({ rootDir: withContracts }, bypassSeams);
+  assert.equal(after.measurement.context.contractBypass.open, 2);
+  assert.equal(exitCodeForBoundaryCheck(after), 0);
+  assert.deepEqual([after.status, after.violations, after.counts, after.policy], [before.status, before.violations, before.counts, before.policy]);
+  assert.deepEqual(after.verdict, before.verdict, "the stored verdict, with its reportOnlyOpen, is byte for byte what it was");
+  assert.ok(!(after.verdict.reportOnlyOpen ?? []).some((entry) => /contract/u.test(entry.classId)), "not a report-only class of the verdict");
+  assert.deepEqual(Object.keys(after.measurement.context).filter((key) => key !== "contractBypass").sort(), ["contextCost", "moduleReport"]);
+  const failing = fixture({ deps: {}, contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs"]) });
+  assert.equal(exitCodeForBoundaryCheck(measureArchitecture({ rootDir: failing }, bypassSeams)), 1, "a blocking finding still blocks, as before");
+  assert.deepEqual(Object.keys(checkArchitectureBoundaries({ rootDir: withContracts })).filter((key) => /contract/iu.test(key)), [], "the blocking check result has no new key");
+});
+
+test("BYP06 the text output and the Verify adapter print one summary line, and only when there is something to report", () => {
+  const withBypass = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs", "../lib/more.mjs"]) });
+  const run = spawnSync(process.execPath, [SCRIPT, "--root", withBypass], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout);
+  const summary = run.stdout.split("\n").filter((line) => line.includes("contract-bypass"));
+  assert.equal(summary.length, 1);
+  assert.match(summary[0], /^ {2}report-only contract-bypass: 2 imports reach a file outside the public contracts of an allowed dependency \(app 2\); first: src\/app\/main\.mjs -> src\/lib\/internal\.mjs \(lib\)$/u);
+  const adapter = spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const check = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); process.exitCode = check.runConsumerVerifyCheck("architecture");`], { cwd: withBypass, encoding: "utf8" });
+  assert.equal(adapter.status, 0, adapter.stderr);
+  assert.equal(adapter.stdout.trim().split("\n").length, 1, "stdout is still the one JSON line");
+  assert.equal(adapter.stderr.split("\n").filter((line) => line.includes("contract-bypass")).length, 1);
+  const quiet = spawnSync(process.execPath, [SCRIPT, "--root", fixture({ files: bypassFiles(["../lib/internal.mjs"]) })], { encoding: "utf8" });
+  assert.ok(!quiet.stdout.includes("contract-bypass"), "no contracts, no line");
 });

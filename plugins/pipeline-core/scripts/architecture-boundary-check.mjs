@@ -192,6 +192,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
   const usage = new Map(); // module id -> { files, lines } of its source files
   const rows = []; // C33-AFA: one { file, module, lines, bytes, test } per source file that was read, for the size and context-cost reports
   const edges = new Map(); // module id -> Set of module ids its source files really import (allowed or not)
+  const reaches = []; // C33-AFB: one { file, module, target, targetModule } per relative import of an ALLOWED dependency, for the contract-bypass report; only recorded here, read in `contractBypassReport`
   const mirrored = new Map(); // stem -> Set of module ids owning a non-test source file of that stem
   for (const file of sources) {
     if (isTestFile(file)) continue;
@@ -241,7 +242,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
-      if (allowed.includes(targetOwners[0].id)) continue;
+      if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
     }
@@ -268,7 +269,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
     }
   }
   const excludedSources = listed.filter((file) => extensions.has(path.extname(file)) && excluded(file)).length;
-  return { sources, violations: violations.sort(order), usage, edges, rows, excluded, excludedSources };
+  return { sources, violations: violations.sort(order), usage, edges, reaches, rows, excluded, excludedSources };
 }
 
 const MARKUP_EXTENSIONS = new Set([".html", ".htm"]);
@@ -372,12 +373,49 @@ function moduleReport(modules, rows, sizes) {
   };
 }
 
+// C33-AFB (AC-108; section F row 7): the check enforces only that the importing module may depend on the target module, so any file of an allowed module may be imported. This REPORTS the relative imports
+// (the ones `observe` resolves; a bare package specifier stays unseen) of an allowed dependency whose target file is not one of that module's `publicContracts`. It adds no rule, no exit code and no verdict class.
+const CONTRACT_BYPASS_EXAMPLES_SHOWN = 3; // F row 7: the first few imports per importing module that the JSON lists; the count stays exact
+const CONTRACT_BYPASS_MODULES_IN_TEXT = 5; // F row 7: the importing modules named on the one text line
+const RESOLVE_SUFFIXES = Object.freeze([...IMPORT_EXTENSIONS].flatMap((extension) => [extension, `/index${extension}`]));
+
+/** The tracked file an import path names (as written, with an extension, or a directory index), or null: an unresolved target is skipped, never an error. */
+const trackedTarget = (target, tracked) => (tracked.has(target) ? target : RESOLVE_SUFFIXES.map((suffix) => `${target}${suffix}`).find((candidate) => tracked.has(candidate)) ?? null);
+
+/**
+ * F row 7: per importing module, how many of its imports of an allowed dependency reach a file outside that dependency's `publicContracts`, and the first few. A dependency whose contracts
+ * are empty, or match no tracked file, has no interface to bypass and is never reported (not every import as "outside"). Test files count: a contract is the interface for them as well.
+ */
+function contractBypassReport(measured) {
+  const tracked = new Set(measured.listed);
+  const contractFiles = new Map(); // module id -> Set of tracked files its publicContracts entries match
+  for (const mod of measured.modules) {
+    const entries = (mod.publicContracts ?? []).filter((entry) => typeof entry === "string");
+    const matched = entries.length === 0 ? [] : measured.listed.filter((file) => entries.some((entry) => pathMatchesPattern(file, entry)));
+    // A contract that no import could name (a design skeleton's `docs/contracts/application.md`, a schema) is not an interface of imports: such a module has none to bypass and is not reported.
+    contractFiles.set(mod.id, new Set(matched.some((file) => IMPORT_EXTENSIONS.has(path.extname(file))) ? matched : []));
+  }
+  const found = new Map(); // importing module id -> Map of "file\0target" -> example, so a file that imports one target twice counts once
+  for (const reach of measured.reaches ?? []) {
+    const contracts = contractFiles.get(reach.targetModule);
+    const file = trackedTarget(reach.target, tracked);
+    if (!contracts || contracts.size === 0 || file === null || contracts.has(file)) continue;
+    if (!found.has(reach.module)) found.set(reach.module, new Map());
+    found.get(reach.module).set(`${reach.file}\0${file}`, { file: reach.file, target: file, module: reach.targetModule });
+  }
+  const modules = [...found].sort((a, b) => a[0].localeCompare(b[0])).map(([id, examples]) => {
+    const all = [...examples.values()].sort((a, b) => a.file.localeCompare(b.file) || a.target.localeCompare(b.target));
+    return { id, imports: all.length, examples: all.slice(0, CONTRACT_BYPASS_EXAMPLES_SHOWN) };
+  });
+  return { open: sum(modules.map((row) => row.imports)), modules };
+}
+
 /** The context report of a measured check, or null when it cannot be built: a report never fails a run. */
 function contextReportOrNull(root, measured) {
   if (!measured) return null;
   try {
     const sizes = mapFileSizes(root, measured.modules);
-    return { contextCost: contextCost(root, measured, sizes), moduleReport: moduleReport(measured.modules, measured.rows, sizes) };
+    return { contextCost: contextCost(root, measured, sizes), moduleReport: moduleReport(measured.modules, measured.rows, sizes), contractBypass: contractBypassReport(measured) };
   } catch { return null; }
 }
 
@@ -409,6 +447,13 @@ function contextSummaryLines(report, indent) {
   const flagged = modules.modules.filter((row) => row.flags.length > 0);
   for (const row of flagged.slice(0, MODULE_FLAGS_SHOWN)) lines.push(`${indent}report-only module ${row.id}: ${row.flags.join(", ")} (${row.share.bytes} per cent of the hand-written source)`);
   if (flagged.length > MODULE_FLAGS_SHOWN) lines.push(`${indent}... and ${flagged.length - MODULE_FLAGS_SHOWN} more flagged modules in the JSON`);
+  const bypass = report.contractBypass;
+  if (bypass?.open > 0) {
+    const named = bypass.modules.slice(0, CONTRACT_BYPASS_MODULES_IN_TEXT).map((row) => `${row.id} ${row.imports}`).join(", ");
+    const more = bypass.modules.length > CONTRACT_BYPASS_MODULES_IN_TEXT ? `, and ${bypass.modules.length - CONTRACT_BYPASS_MODULES_IN_TEXT} more modules in the JSON` : "";
+    const [first] = bypass.modules[0].examples;
+    lines.push(`${indent}report-only contract-bypass: ${plural(bypass.open, "import reaches", "imports reach")} a file outside the public contracts of an allowed dependency (${named}${more}); first: ${first.file} -> ${first.target} (${first.module})`);
+  }
   return lines;
 }
 
@@ -449,7 +494,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
   const extensions = new Set(sourceExtensions);
-  const { sources, violations: observed, usage, edges, rows, excluded, excludedSources } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
+  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
 
   const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
   const used = new Set();
@@ -487,7 +532,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
     violations,
     staleExceptions,
     _observed: observed,
-    _measured: { modules: bundle.modules, usage, edges, rows, listed, excluded, extensions },
+    _measured: { modules: bundle.modules, usage, edges, reaches, rows, listed, excluded, extensions },
   };
 }
 
