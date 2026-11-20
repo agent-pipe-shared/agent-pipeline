@@ -1,0 +1,93 @@
+diff --git a/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs b/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs
+index 01eaff1de645f4edf2691c356c52c0db616a2bff..35984cda13a6dfc8c99c21f8e5ea5018bd45322d 100644
+--- a/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs
++++ b/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs
+@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
+ import { publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
+ import { renderGitHookSnapshotAdmission } from "./git-hook-snapshot-admission.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+-import { renderSnapshotStaleCheck } from "./hook-currentness.mjs";
++import { assessHookCurrentness, renderSnapshotStaleCheck } from "./hook-currentness.mjs";
+ 
+ function decorateInstalledImpl(content, pluginLibDir, deadline) {
+   const matched = String(pluginLibDir).replaceAll("\\", "/").match(/^(.*\/agent-pipeline\/commit-msg-hook\/runtime-([a-f0-9]{64}))\/lib$/);
+diff --git a/plugins/pipeline-core/lib/gitleaks-core.mjs b/plugins/pipeline-core/lib/gitleaks-core.mjs
+index de08a556f18e444bc2039d787bd9ee7328ca0933..41e94543a1ad68b2530e3e5ab48b210aecaea15e 100644
+--- a/plugins/pipeline-core/lib/gitleaks-core.mjs
++++ b/plugins/pipeline-core/lib/gitleaks-core.mjs
+@@ -14,6 +14,8 @@ const ENV_VAR = "PIPELINE_GITLEAKS_PATH";
+ 
+ const BIN_NAME = "gitleaks";
+ 
++const WIN_EXTS = [".exe", ".cmd", ".bat"];
++
+ const IGNORE_FILE = ".gitleaksignore";
+ 
+ const CONTENT_AUTHORITY_PREFIX = "content-v1:";
+diff --git a/plugins/pipeline-core/lib/settings-allowlist-merge-core.mjs b/plugins/pipeline-core/lib/settings-allowlist-merge-core.mjs
+index f34878e5398b9dd1f6ce89ebb7b5af21c6b3c40a..212b52b63e8c021e134dde4b4cb828d67e060858 100644
+--- a/plugins/pipeline-core/lib/settings-allowlist-merge-core.mjs
++++ b/plugins/pipeline-core/lib/settings-allowlist-merge-core.mjs
+@@ -1,6 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Moved verbatim from scripts/settings-allowlist-merge.mjs (candidate 33, slice C33-L3PB2); the script re-exports it so that every export name keeps its home.
+ import { createHash, randomBytes } from "node:crypto";
++import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -197,6 +198,10 @@ function stable(value) {
+ 
+ function diagnostic(path, code, message, repair) { return { path, code, message, repair }; }
+ 
++function defaultDeps() {
++  return { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, renameSync, unlinkSync };
++}
++
+ function selectedCandidates(candidateSet) {
+   return candidateSet === "runner-permissions"
+     ? RUNNER_PERMISSION_SETTINGS_ALLOWLIST_CANDIDATES
+diff --git a/plugins/pipeline-core/scripts/codex-sandbox-select.mjs b/plugins/pipeline-core/scripts/codex-sandbox-select.mjs
+index 82aadcd449be2e8b86d9a29f99fea8be269b21b7..c948778e537f5c8a8fc57fc5814a7ad062e8b683 100644
+--- a/plugins/pipeline-core/scripts/codex-sandbox-select.mjs
++++ b/plugins/pipeline-core/scripts/codex-sandbox-select.mjs
+@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
+ import { buildCompatibilityProjection, canonicalJson, compatibilityReceiptDigest, loadCompatibilityPolicy } from "../lib/codex-sandbox-compatibility.mjs";
+ import { validateAgainstSchema } from "../lib/schema-lite.mjs";
+ import { projectSandboxFailure } from "../lib/sandbox-failure.mjs";
+-import { FAILURE_CLASSES, SHA256, fail, sha256, exactKeys, checkDigest, selectionId, requestInput, profile, toolchain, host, preflight, buildSandboxRequest, validateSandboxSelection } from "../lib/codex-sandbox-select-core.mjs";
++import { FAILURE_CLASSES, SHA256, SANDBOX_ASSURANCE, UNAVAILABLE_ASSURANCE, fail, sha256, exactKeys, checkDigest, selectionId, requestInput, profile, toolchain, host, preflight, buildSandboxRequest, validateSandboxSelection } from "../lib/codex-sandbox-select-core.mjs";
+ export { SANDBOX_ASSURANCE, UNAVAILABLE_ASSURANCE, buildSandboxRequest, validateSandboxSelection, sandboxSelectionDigest, validateSandboxJournal, createSandboxSelectionStore, createRepositorySandboxSelectionStore } from "../lib/codex-sandbox-select-core.mjs";
+ 
+ /** Preserve an inner native sandbox cause when this selector is an outer adapter. */
+diff --git a/plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs b/plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs
+index a3037e9242854af70823375643911e8860074a91..71fe78b62c91864416f8a4d99856d9d5e7412a5c 100644
+--- a/plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs
++++ b/plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs
+@@ -91,5 +91,3 @@ import { mkdtempSync } from "node:fs";
+ import { classifyGeneratedArtefact } from "../../lib/generated-artefact-schema.mjs";
+ import { name, resolveGitleaksConfigPath, resolveBinary, isInstalled, run, CAPABILITY_CONTRACT_V2 } from "../../lib/gitleaks-core.mjs";
+ export { name, resolveGitleaksConfigPath, gitleaksContentAuthorityLine, parseContentAuthorityLine, normalizeCandidateFindingPath, isInstalled, gitleaksConfigMissingResult, run, CAPABILITY_CONTRACT_V2 } from "../../lib/gitleaks-core.mjs";
+-
+-const WIN_EXTS = [".exe", ".cmd", ".bat"];
+diff --git a/plugins/pipeline-core/scripts/settings-allowlist-merge.mjs b/plugins/pipeline-core/scripts/settings-allowlist-merge.mjs
+index fffd708a3956eaa2f36cdfefe4c208d0b033b0c7..3872f9af0ec3c26b261d116116e2c5fe7bc55900 100644
+--- a/plugins/pipeline-core/scripts/settings-allowlist-merge.mjs
++++ b/plugins/pipeline-core/scripts/settings-allowlist-merge.mjs
+@@ -53,16 +53,11 @@
+ // PO review rather than committed. The version-carryforward exception does not
+ // retroactively authorize that historical project-settings edit.
+ 
+-import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { sha256, planSettingsAllowlistMerge, applySettingsAllowlistMerge } from "../lib/settings-allowlist-merge-core.mjs";
+ export { SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA, SETTINGS_ALLOWLIST_MERGE_APPLY_SCHEMA, PROJECT_SETTINGS_TARGET_RELATIVE, RUNNER_PERMISSIONS_TARGET_RELATIVE, pipelineScriptsRunnerAllowlistEntries, classifyRunnerPermissionCacheFamilies, canonicalizeRunnerPermissionAllowlist, RUNNER_PERMISSION_SETTINGS_ALLOWLIST_CANDIDATES, PIPELINE_CLI_SETTINGS_ALLOWLIST_CANDIDATES, planSettingsAllowlistMerge, applySettingsAllowlistMerge } from "../lib/settings-allowlist-merge-core.mjs";
+ 
+-function defaultDeps() {
+-  return { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, renameSync, unlinkSync };
+-}
+-
+ function usage() {
+   return [
+     "Usage: settings-allowlist-merge.mjs plan --root <dir>",
