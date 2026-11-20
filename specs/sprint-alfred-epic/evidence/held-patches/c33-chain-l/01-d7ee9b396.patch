@@ -1,0 +1,59 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+index 00ca0a99318d3334dd3e287b851bff64d1f3adf8..a29001f6f6fefa5d7255cd139a66b34051faa6fa 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs
+@@ -13,11 +13,23 @@ const SCHEMA = "pipeline.native-goldfish-stop-outcome.v1";
+ const MESSAGE_LIMIT = 2_000;
+ const pathOf = (commonDir, dispatchId) => join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics", `stop-outcome-${createHash("sha256").update(dispatchId).digest("hex").slice(0, 32)}.json`);
+ 
++// Candidate 33 (T28): a replayed SubagentStop finds the pending state consumed (NGHF-PENDING-UNAVAILABLE) or the receipt present (NGHF-RECEIPT-EXISTS). Neither is a
++// second delivery, so neither may replace the record of the stop that committed: the waiter would answer stop-failed for a delivery that is committed.
++const REPLAY_CODES = new Set(["NGHF-PENDING-UNAVAILABLE", "NGHF-RECEIPT-EXISTS"]);
++function replayOfCommittedStop(path, result) {
++  if (!REPLAY_CODES.has(result?.code) || typeof result?.commit === "string") return false;
++  try {
++    const earlier = JSON.parse(readFileSync(path, "utf8"));
++    return earlier?.schema === SCHEMA && typeof earlier.commit === "string" && earlier.code === "NGHF-AUTHORED-RECORD-VERIFIED";
++  } catch { return false; }
++}
++
+ /** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. */
+ export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, now = () => new Date() } = {}) {
+   try {
+     if (typeof commonDir !== "string" || typeof dispatchId !== "string" || dispatchId === "") return false;
+     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
++    if (replayOfCommittedStop(path, result)) return true;
+     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
+       integration: result?.integration?.status ?? null,
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index 8f53a8fb4e0e0156cf063083c44da29c11384239..f1a8ea69b168ec42f2e02f825f467c41e2641003 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -26,6 +26,26 @@ test("a finished stop answers at once with its commit and tells the agent to go
+   assert.match(result.message, /same turn/u);
+ }));
+ 
++// Candidate 33 (T28, case (i) of the background-Goldfish pin): a replayed SubagentStop finds the pending state consumed and the receipt present; it must not
++// replace the record of the stop that committed, or the waiter answers stop-failed for a delivery that is committed.
++test("T28: a replayed stop that finds no pending state or an existing receipt leaves the committed outcome in place", () => inside((commonDir) => {
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "not-applicable", code: "NGHF-PENDING-UNAVAILABLE", commit: null }, message: "replay", now: at("2026-11-10T08:00:40.000Z") });
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "not-applicable", code: "NGHF-RECEIPT-EXISTS", commit: null }, message: "replay", now: at("2026-11-10T08:00:41.000Z") });
++  const { exitCode, result } = waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
++  assert.equal(exitCode, 0);
++  assert.equal(result.status, "committed");
++  assert.equal(result.commit, COMMITTED.commit);
++}));
++
++test("T28: a stop that really failed after an earlier committed record still replaces it, and a first failure is written as before", () => inside((commonDir) => {
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "recovery-required", code: "NGHF-COMMIT-EXCEPTION", commit: null }, message: "inspect", now: at("2026-11-10T08:00:40.000Z") });
++  assert.equal(waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() }).result.status, "stop-failed");
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-2", result: { status: "not-applicable", code: "NGHF-PENDING-UNAVAILABLE", commit: null }, message: "no pending", now: at("2026-11-10T08:00:40.000Z") });
++  assert.equal(waitForHostCommit({ root: "unused", dispatch: "fix-2", after: AFTER }, { commonDir, ...clock() }).result.status, "stop-failed");
++}));
++
+ // C29 K-38 (Glossover): "integration":"refused" came back without a reason, and the Elephant could not tell whether a step was needed.
+ test("C29 K-38: a refused Main integration names its code and reason and says the delivery is committed and not re-dispatched", () => inside((commonDir) => {
+   const refused = { ...COMMITTED, integration: { status: "refused", code: "SDC-AUTHORITY-CAS", reason: "reference-preimage-changed" } };

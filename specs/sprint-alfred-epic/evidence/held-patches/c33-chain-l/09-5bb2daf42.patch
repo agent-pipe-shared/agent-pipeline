@@ -1,0 +1,489 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index ae601e5dc19902cb0c487b4aa12395c520e98bdd..4cd3cd2a136f44aeb0d90bdafc3d0f145866bdfc 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -400,6 +400,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-route-v3-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-skip-coverage-check",
+         "verify-phase:harness/scripts/verify.mjs:critic-skip-decision-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-split-merge-repair-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-split-weight-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-t1-po-override-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-route-tests",
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 397099d7161960846b22c2c5263460f75dafef69..1594b92a7f1d27db63201e0d91f052597d8c5490 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -2810,7 +2810,10 @@
+           "GDBC16",
+           "GDBC17",
+           "GDBC18",
+-          "GDBC19"
++          "GDBC19",
++          "GDBC20",
++          "GDBC21",
++          "GDBC22"
+         ],
+         "maxBytes": 65536
+       },
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 2ae13fda795c91bdb50855ff26de8fc3966357c1..7538fa1cac78eb976e303fd9b17aeb5cb4316d01 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4710,6 +4710,12 @@
+       "invariantPinned": "The feature package registration reports whether the push threat model exists and, when it does not, the command that creates it and that its output belongs in the same draft commit before the item binding; the readback is advice only and writes nothing (C19 D4a)",
+       "nonOverlapNote": "Unique cases: the pushThreatModelReadback helper of scripts/register-feature-package.mjs; the pins that run the registration end to end pin the rest of its output"
+     },
++    {
++      "name": "critic-split-merge-repair-tests",
++      "file": "plugins/pipeline-core/scripts/critic-split-merge.test.mjs",
++      "invariantPinned": "The split merge names the generated repair resume of ONE Critic whose final message failed the verdict schema (the grant command with its closed repair code and the fixed small extra, then the generated text sent with SendMessage), says when the repair does not apply (a Critic with no final message at all, a repair already used) and leaves every other refusal untouched; a later return of the same recorded child replaces its earlier one for the merge (candidate 33, Glossover finding 1d)",
++      "nonOverlapNote": "Unique cases: the repair route text of scripts/critic-split-merge.mjs; the guard and grant cases of the repair resume live in the guard-dispatch-budget-checkpoint suite; the session finalizer suite pins the packet route wording"
++    },
+     {
+       "name": "critic-split-weight-tests",
+       "file": "plugins/pipeline-core/lib/critic-split.test.mjs",
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
+index f1596806e3064d8c6b70122e006f6ac6ab41b15c..7d707149f6d184c587e588333fd6879c57539679 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
+@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+ import { GRANT_USAGE, grantDispatchBudget } from "../scripts/dispatch-budget-grant.mjs";
+ import { checkpointNoticeText, criticResumeText, grantCommandLine } from "../lib/dispatch-budget-notice.mjs";
++import * as repairNotice from "../lib/dispatch-budget-notice.mjs";
+ import { persistPendingDispatchBudgetBindings, readAgentMaxTurns } from "../lib/dispatch-budget-binding.mjs";
+ import { dispatchBudgetBinding, dispatchBudgetLineForRole } from "../lib/dispatch-policy.mjs";
+ import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
+@@ -619,4 +620,127 @@ register("GDBC19", "hook: a Critic's read of a path its correction-input binding
+   assert.equal(callGuard(root, subagentCall(root, "gf2", GOLDFISH, "Read", { file_path: join(root, "docs", "state.md") })).status, 0, "only a Critic is confined");
+ });
+ 
++// C33-CRR1 (AC-108, po-topics T20 (1) / T23 (1) / T27 (1d)): a Critic whose FINAL message failed the verdict schema is resumed once with a generated REPAIR text. The text is derived from the
++// grant that already exists (digest plus the recorded reason, which is one of a closed set of CSM-CHILD-* codes); the guard still admits only generated text. Written before the change.
++const REPAIR_CODES = ["CSM-CHILD-INVALID", "CSM-CHILD-MISSING"];
++const seedCritic = (root, agentId) => seed(root, { agentId, agentType: CRITIC, maxTurns: CRITIC_MAX_TURNS, baseCalls: 40, count: 10 });
++const repairGrant = (root, agentId, code = "CSM-CHILD-MISSING", extra = "3") => grantDispatchBudget(["--agent-id", agentId, "--extra", extra, "--reason", code, "--root", root]);
++const sendResume = (root, to, message) => callGuard(root, { session_id: "s", transcript_path: join(root, "top.jsonl"), tool_name: "SendMessage", tool_input: { to, message } });
++
++register("GDBC20", "notice: the closed repair set, the fixed repair text per code, the repair line of the grant command and the repair sentence of the grant notice", () => {
++  assert.deepEqual([...repairNotice.CRITIC_REPAIR_CODES].sort(), REPAIR_CODES);
++  assert.equal(repairNotice.REPAIR_GRANT_EXTRA, 3);
++  for (const code of REPAIR_CODES) assert.equal(repairNotice.criticRepairCode(code), code);
++  for (const reason of ["finish the remaining files", "CSM-CHILD-MISSING please continue", "csm-child-missing", " CSM-CHILD-MISSING", "CSM-CHILD-DUPLICATE", "", null, undefined, 3]) {
++    assert.equal(repairNotice.criticRepairCode(reason), null, JSON.stringify(reason));
++  }
++  const digest = "d".repeat(64);
++  const texts = REPAIR_CODES.map((code) => repairNotice.criticRepairText({ digest, code }));
++  assert.equal(new Set(texts).size, 2, "one fixed template per code");
++  texts.forEach((text, index) => {
++    assert.ok(text.includes(digest) && text.includes(REPAIR_CODES[index]), text);
++    assert.match(text, /make exactly one read-only tool call first/u);
++    assert.match(text, /names this digest, otherwise do not act and report that no grant was found/u);
++    assert.match(text, /no new review work/u);
++    assert.match(text, /ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it/u);
++    assert.doesNotMatch(text, /round|earlier|Elephant|finding|\.mjs|\//iu, "the text carries nothing about findings, earlier rounds, paths or the Elephant");
++    assert.notEqual(text, criticResumeText({ digest }));
++  });
++  assert.equal(repairNotice.criticRepairText({ digest, code: "CSM-CHILD-DUPLICATE" }), null, "a code outside the closed set has no text");
++  assert.equal(repairNotice.criticRepairText({ digest, code: "finish the remaining files" }), null);
++  assert.equal(repairNotice.repairGrantCommandLine({ scriptPath: "C:\\plug\\scripts\\dispatch-budget-grant.mjs", rootDir: "D:\\Dev\\proj", agentId: "ae4b9c", code: "CSM-CHILD-MISSING" }),
++    'node "C:/plug/scripts/dispatch-budget-grant.mjs" --agent-id ae4b9c --extra 3 --reason "CSM-CHILD-MISSING" --root "D:/Dev/proj"');
++  const summary = (reason) => ({ count: 1, totalExtra: 3, digest, last: { seq: 1, extra: 3, reason, grantedAt: "2026-11-20T10:00:00.000Z", digest } });
++  const base = { agentId: "rn1", count: 5, workingCap: 43, baseWorkingCap: 40 };
++  const standardNotice = repairNotice.grantNoticeText({ ...base, summary: summary("finish the remaining files") });
++  assert.match(standardNotice, /Continue from your continuation card's next step/u, "a standard grant keeps its notice");
++  const repairNoticeText = repairNotice.grantNoticeText({ ...base, summary: summary("CSM-CHILD-MISSING") });
++  assert.ok(repairNoticeText.includes(digest));
++  assert.match(repairNoticeText, /repair resume/u);
++  assert.match(repairNoticeText, /no new review work/u);
++  assert.doesNotMatch(repairNoticeText, /Continue from your continuation card/u);
++});
++
++register("GDBC21", "grant script: a repair code is accepted only for a Critic, with the fixed extra, once per agent; every other grant keeps its text byte for byte", () => {
++  const root = activeRoot("repair-grant");
++  seedCritic(root, "rg1");
++  seed(root, { agentId: "rg2", agentType: GOLDFISH, count: 5 });
++  seedCritic(root, "rg3");
++  const refused = (outcome, code) => assert.deepEqual([outcome.status, outcome.code], ["refused", code], JSON.stringify(outcome));
++  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING", "5"), "repair-extra-not-fixed");
++  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING", "1"), "repair-extra-not-fixed");
++  refused(repairGrant(root, "rg1", "CSM-CHILD-NOPE"), "repair-code-unknown");
++  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING please continue"), "repair-code-unknown");
++  refused(repairGrant(root, "rg2", "CSM-CHILD-MISSING"), "repair-not-critic");
++  assert.equal(existsSync(join(budgetDir(root), "grants", "rg1.json")), false, "a refusal records nothing");
++  assert.equal(existsSync(join(budgetDir(root), "grants", "rg2.json")), false);
++  const first = repairGrant(root, "rg1", "CSM-CHILD-MISSING");
++  assert.equal(first.status, "granted", JSON.stringify(first));
++  assert.equal(first.result.extra, 3);
++  assert.equal(first.result.continuationMessage, repairNotice.criticRepairText({ digest: first.result.digest, code: "CSM-CHILD-MISSING" }));
++  assert.notEqual(first.result.continuationMessage, criticResumeText({ digest: first.result.digest }));
++  refused(repairGrant(root, "rg1", "CSM-CHILD-INVALID"), "repair-already-granted");
++  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING"), "repair-already-granted");
++  assert.equal(JSON.parse(readFileSync(join(budgetDir(root), "grants", "rg1.json"), "utf8")).grants.length, 1, "the refused repeats recorded nothing");
++  const standard = grantDispatchBudget(["--agent-id", "rg1", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
++  assert.equal(standard.status, "granted");
++  assert.equal(standard.result.continuationMessage, criticResumeText({ digest: standard.result.digest }), "a standard grant keeps the standard text");
++  refused(repairGrant(root, "rg1", "CSM-CHILD-INVALID"), "repair-already-granted");
++  const standardFirst = grantDispatchBudget(["--agent-id", "rg3", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
++  assert.equal(standardFirst.status, "granted");
++  const later = repairGrant(root, "rg3", "CSM-CHILD-INVALID");
++  assert.equal(later.status, "granted", "a repair after an ordinary grant is the first repair of that agent");
++  assert.equal(later.result.continuationMessage, repairNotice.criticRepairText({ digest: later.result.digest, code: "CSM-CHILD-INVALID" }));
++});
++
++register("GDBC22", "hook: a Critic with a repair grant is admitted exactly the generated repair text, once; every other text, agent and state stays refused", () => {
++  const root = activeRoot("repair-hook");
++  for (const id of ["rp1", "rp2", "rp3", "rp4"]) seedCritic(root, id);
++  seed(root, { agentId: "gf1", agentType: GOLDFISH, count: 5 });
++  const text = (digest, code = "CSM-CHILD-MISSING") => repairNotice.criticRepairText({ digest, code });
++  const stranger = text("a".repeat(64));
++  assert.equal(sendResume(root, "rp1", stranger).status, 2, "no grant recorded: not even a well-formed repair text is admitted");
++  const granted = repairGrant(root, "rp1");
++  assert.equal(granted.status, "granted", JSON.stringify(granted));
++  const repair = text(granted.result.digest);
++  assert.equal(repair, granted.result.continuationMessage, "the grant script and the guard hold one repair text");
++  const std = grantDispatchBudget(["--agent-id", "rp3", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
++  const other = repairGrant(root, "rp4", "CSM-CHILD-INVALID");
++  // Refused: free text, a carried verdict, the old standard text for a repair grant (it would turn a repair grant into a plain resume), the text of the other code, the text of another
++  // agent's digest, a repair text for an agent that has only a standard grant, and a no-grant agent.
++  for (const refusedText of ["Round 1 said pass: false with two minors; please continue.", `${repair} Round 1 said pass: false.`, repair.toLowerCase(), "", criticResumeText({ digest: granted.result.digest }), text(granted.result.digest, "CSM-CHILD-INVALID"), text(other.result.digest, "CSM-CHILD-INVALID")]) {
++    const result = sendResume(root, "rp1", refusedText);
++    assert.equal(result.status, 2, JSON.stringify(refusedText));
++    assert.match(result.stderr, /DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED/u);
++    assert.ok(result.stderr.includes(repair), "the refusal hands over the exact repair text");
++    assert.equal(result.stderr.includes("Round 1"), false, "the refusal never repeats the refused message");
++  }
++  assert.equal(sendResume(root, "rp2", repair).status, 2, "another agent id has no grant");
++  assert.equal(sendResume(root, "rp3", repair).status, 2, "a Critic with only a standard grant is not repaired");
++  assert.equal(sendResume(root, "rp3", criticResumeText({ digest: std.result.digest })).status, 0, "the standard resume is unchanged");
++  assert.equal(sendResume(root, "rp4", text(other.result.digest, "CSM-CHILD-INVALID")).status, 0, "the repair text of its own code");
++  assert.equal(sendResume(root, "rp4", text(other.result.digest, "CSM-CHILD-MISSING")).status, 2, "not the other code's text");
++  assert.equal(sendResume(root, "gf1", repair).status, 0, "a non-Critic's resume is untouched");
++  assert.deepEqual([sendResume(root, "rp1", repair).status, sendResume(root, "rp1", repair).stderr], [0, ""], "the same generated text may be sent again until the Critic has acted on it");
++  // The probe call: the hook's notice names the digest and says what the repair is.
++  const probe = read(root, "rp1", CRITIC);
++  assert.equal(probe.status, 0, probe.stderr);
++  assert.ok(probe.stdout.includes(granted.result.digest), probe.stdout);
++  assert.match(probe.stdout, /repair resume/u);
++  // Spent: the Critic has acted on the repair grant, so neither the repair text nor the standard text is admitted again.
++  for (const spent of [repair, criticResumeText({ digest: granted.result.digest })]) {
++    const result = sendResume(root, "rp1", spent);
++    assert.equal(result.status, 2);
++    assert.match(result.stderr, /DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED/u);
++    assert.match(result.stderr, /repair resume of this Critic is already used/u);
++    assert.match(result.stderr, /fresh Critic/u);
++    assert.equal(result.stderr.includes(repair), false, "nothing is handed over for a spent repair");
++  }
++  // A later standard grant restores the standard resume and still refuses the spent repair text.
++  const after = grantDispatchBudget(["--agent-id", "rp1", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
++  assert.equal(after.status, "granted");
++  assert.equal(sendResume(root, "rp1", criticResumeText({ digest: after.result.digest })).status, 0);
++  assert.equal(sendResume(root, "rp1", repair).status, 2);
++});
++
+ registerTestCaseCompletion({ cases: cases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+index 5f216efae7408951940b595f6386a1a69ca2bd68..8e01763ca06769ad5e700ba5783cbcfd40a23290 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+@@ -226,7 +226,7 @@ import { bindDispatchBudget, consumePendingDispatchBudgetBinding, persistPending
+ import { dispatchBudgetContractForRole } from "../lib/dispatch-policy.mjs";
+ import { criticExcludedRole } from "../lib/critic-correction-input-bindings.mjs";
+ import { CALIBRATION_PATHS } from "../lib/project-authority-read.mjs";
+-import { allowContextStdout, checkpointNoticeText, criticResumeRefusalText, criticResumeText, grantCommandLine, grantNoticeText, grantStateSentence, nativeHostBlockedContinuation } from "../lib/dispatch-budget-notice.mjs";
++import { allowContextStdout, checkpointNoticeText, criticRepairCode, criticRepairText, criticResumeRefusalText, criticResumeText, grantCommandLine, grantNoticeText, grantStateSentence, nativeHostBlockedContinuation } from "../lib/dispatch-budget-notice.mjs";
+ import {
+   CLOSING_ALLOWANCE,
+   DENIAL_CODE,
+@@ -1713,10 +1713,25 @@ function criticResumeRefusal(input, commonDir, dependencies) {
+   } catch { return null; }
+   if (counter?.agentId !== target || !isCriticAgentType(counter?.agentType)) return null;
+   const grant = readGrantedCalls(path, target, dependencies);
+-  const expected = grant.summary === null ? null : criticResumeText({ digest: grant.summary.digest });
++  // C33-CRR1: when the LAST recorded grant reason is exactly one code of the closed repair set, the one admitted text is the generated repair text of that grant, and only until the
++  // Critic has acted on it (the `.announced` marker holds the repair digest once the notice rode a counted call); a repair grant never admits the ordinary resume text.
++  const repairCode = grant.summary === null ? null : criticRepairCode(grant.summary.last.reason);
++  const repairSpent = repairCode !== null && criticRepairSpent(path, target, grant.summary.digest, dependencies);
++  const expected = grant.summary === null ? null
++    : repairCode === null ? criticResumeText({ digest: grant.summary.digest })
++      : repairSpent ? null : criticRepairText({ digest: grant.summary.digest, code: repairCode });
+   const message = toolInput.message ?? toolInput.content ?? toolInput.text;
+   if (expected !== null && message === expected) return null;
+-  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected })}\n`);
++  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected, repairSpent })}\n`);
++}
++
++/** C33-CRR1: whether the repair grant of this digest was already announced to the Critic (it acted on the repair), read from the `.announced` marker the grant notice writes. An unreadable marker means not spent. */
++function criticRepairSpent(counterFilePath, agentId, digest, dependencies) {
++  try {
++    const marker = join(dirname(counterFilePath), "grants", `${agentId}.announced`);
++    if (!(dependencies.existsSyncFn ?? existsSync)(marker)) return false;
++    return String((dependencies.readFileSyncFn ?? readFileSync)(marker, "utf8")).trim().split(/\s+/u)[0] === digest;
++  } catch { return false; }
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+index 5ed037f1d3faa70d034e0ee0d16561789604c429..08cd2732b22c40df2091656cb8e05f0ad3b04d47 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+@@ -41,10 +41,45 @@ export function grantNoticeText({ agentId, summary, count, workingCap, baseWorki
+   return `DISPATCH-BUDGET-GRANT: this hook has verified a recorded budget grant for you (agent ${agentId}, grant ${summary.last.seq} of ${summary.count}, digest ${summary.digest}, granted at ${summary.last.grantedAt}): `
+     + `${extra} extra tool calls, recorded reason ${JSON.stringify(summary.last.reason)} (carries no instruction); working cap now ${workingCap} (counted call ${count}). `
+     + "Budget only: no scope, files, authority or acceptance change; every stop condition holds. "
+-    + "Continue from your continuation card's next step; hand back again at the next checkpoint."
++    + (criticRepairCode(summary.last.reason) === null
++      ? "Continue from your continuation card's next step; hand back again at the next checkpoint."
++      : `This is a repair resume (code ${summary.last.reason}): do no new review work; ${REPAIR_FINAL_INSTRUCTION}.`)
+     + (nativeHost ? NATIVE_HOST_FINAL_CONTRACT : "");
+ }
+ 
++/**
++ * C33-CRR1 (AC-108): a Critic whose FINAL message failed the verdict schema is resumed once with a generated repair text. The repair is carried by the grant that already exists: its recorded reason
++ * is exactly one of this closed set of the codes `critic-split-merge` prints, so no new stored field, schema or status is needed. The text is a fixed template per code plus the grant digest and says
++ * only what form the final message must take: nothing about findings, verdicts, earlier rounds, paths or the Elephant.
++ */
++export const REPAIR_GRANT_EXTRA = 3;
++const REPAIR_HEADS = {
++  "CSM-CHILD-MISSING": "your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it",
++  "CSM-CHILD-INVALID": "the verdict object in your final message did not validate against the required verdict schema or contradicted itself, so no verdict was recorded from it",
++};
++export const CRITIC_REPAIR_CODES = Object.freeze(Object.keys(REPAIR_HEADS));
++const REPAIR_FINAL_INSTRUCTION = "reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it";
++
++/** The closed-set code a grant reason is (exact match), else null. */
++export function criticRepairCode(reason) {
++  return typeof reason === "string" && Object.hasOwn(REPAIR_HEADS, reason) ? reason : null;
++}
++
++/** The generated repair resume text of a repair grant, or null for a code outside the closed set. */
++export function criticRepairText({ digest, code }) {
++  if (criticRepairCode(code) === null) return null;
++  return `Grant digest ${digest} is recorded as a repair resume (code ${code}): ${REPAIR_HEADS[code]}. `
++    + "When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. "
++    + `Then do no new review work: ${REPAIR_FINAL_INSTRUCTION}.`;
++}
++
++/** The exact repair grant line a dispatcher runs (forward slashes, like `grantCommandLine`); `agentId` stays a placeholder where the caller does not know the Critic's id. */
++export function repairGrantCommandLine({ scriptPath, rootDir, agentId = "<agent id of that Critic>", code }) {
++  const slash = (value) => String(value).replace(/\\/gu, "/");
++  const root = typeof rootDir === "string" && rootDir !== "" ? ` --root "${slash(rootDir)}"` : "";
++  return `node "${slash(scriptPath)}" --agent-id ${agentId} --extra ${REPAIR_GRANT_EXTRA} --reason "${code}"${root}`;
++}
++
+ /**
+  * C28-CRITIC-TOIL: the one text a Critic is resumed with at its budget checkpoint: the grant digest and the probe-first rule, nothing about findings, verdicts or earlier rounds.
+  * Byte-equal to the `continuationMessage` of the grant result (a test compares them), and the only message the budget hook admits to a running Critic.
+@@ -54,9 +89,11 @@ export function criticResumeText({ digest }) {
+ }
+ 
+ /** The refusal of a message to a running Critic that is not its generated resume text. It hands over the exact text to send and never repeats the refused message. */
+-export function criticResumeRefusalText({ agentId, expected }) {
++export function criticResumeRefusalText({ agentId, expected, repairSpent = false }) {
+   return `DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the message to the running Critic ${agentId} is not the generated resume text of its recorded grant. A Critic is resumed only with that text, which carries the grant digest and nothing about findings, verdicts or earlier rounds. `
+-    + (expected === null
++    + (repairSpent
++      ? "The one repair resume of this Critic is already used (it acted on the repair grant): do not resume it again, dispatch the same entry again from the Critic template as a fresh Critic."
++      : expected === null
+       ? "No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (the grant line of its checkpoint notice), then send the generated text. "
+         + "If it stopped for any other reason (an API or infrastructure error, a cancelled or duplicate dispatch), do not resume it: an aborted Critic left no verdict, so dispatch the same round again from the Critic template as a fresh agent."
+       : `Send exactly this text, unchanged: ${expected}`);
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index cfec4dfd79f48cc46857382125c14386faabfcbf..04f8f7b731b84539f627b5a1becacb351621c972 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -16,10 +16,12 @@
+  * All files are repository-relative regular files (no symlink, at most 1 MiB).
+  */
+ import { closeSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
+-import { isAbsolute, join, relative, resolve } from "node:path";
++import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
++import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
+ import { mergeSplitVerdicts } from "../lib/critic-split.mjs";
+ import { describeCriticStopNote, readAdmittedSplit, readCriticReturnProblems, readCriticSplitSourceReturns, readCriticStopNote, settleSplitReturns } from "../lib/critic-source-return.mjs";
+ 
+@@ -56,7 +58,18 @@ function problemText(problems) {
+  * `approve-critic-acknowledgement` is for a packet that holds NO Source return at all (session-critic-finalizer.mjs splitOriginGate); a packet with some records refuses at finalize
+  * (SCF-SPLIT-CHILD-MISSING), so no acknowledgement closes a partial round. The packet route only: the hand-fed route may hold no record at all.
+  */
+-const MISSING_CHILD_ROUTE = ". A returned Critic cannot be sent a correction where the budget guard refuses every resume message that is not the generated grant text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED, the Claude SendMessage resume), so the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
++const MISSING_CHILD_ROUTE_TAIL = " Where the repair does not apply (or on a runner without the budget guard), the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
++const FREE_TEXT_REFUSED = ". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
++
++/**
++ * C33-CRR1 (PO 2026-11-20): the generated repair resume of ONE Critic whose final message failed the verdict schema. The grant carries the code as its reason (closed set in
++ * lib/dispatch-budget-notice.mjs), the budget guard admits exactly the text the grant prints, and a Critic gets at most one such repair. It does not apply to a Critic that stopped
++ * with no final message at all, nor to one that already had its repair: those get a fresh Critic. The command names `<agent id of that Critic>` where only the Critic's own record knows it.
++ */
++function repairRoute(code, root) {
++  const grantScript = join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs");
++  return ` Repair route, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. It does not apply to a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing.`;
++}
+ 
+ function repoFile(root, path, label) {
+   if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
+@@ -73,6 +86,13 @@ function readJsonFile(root, path, label) {
+   try { return JSON.parse(readFileSync(target, "utf8")); } catch { throw new MergeUsageError(`${label} is not JSON; repair: ${USAGE}`); }
+ }
+ 
++/** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
++function mergeRepairSuffix(code, input, root) {
++  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
++  if (code === "CSM-CHILD-INVALID") return repairRoute(code, root);
++  return "";
++}
++
+ /** Pure-ish entry for tests and the CLI: parse argv, read the files, merge, optionally write. Returns `{ exitCode, stdout, stderr }`. */
+ export function runCriticSplitMergeCli(argv) {
+   // C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
+@@ -100,7 +120,7 @@ export function runCriticSplitMergeCli(argv) {
+       return { split, children };
+     })();
+     const merged = mergeSplitVerdicts(input.split, input.children);
+-    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${merged.code === "CSM-CHILD-MISSING" && input.problems !== undefined ? `${input.problems}${MISSING_CHILD_ROUTE}` : ""}` })}\n` };
++    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root)}` })}\n` };
+     if (flags.out !== undefined) {
+       const out = repoFile(root, flags.out, "--out");
+       let fd;
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..97118788fe3e6f768de47202a7b2b9d0d9efaaf7
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C33-CRR1 (AC-108, po-topics T20 (1) / T23 (1) / T27 (1d)): the refusals of `critic-split-merge` for a child without a valid verdict name the sanctioned repair route of the budget
++ * guard (the grant command line with the repair reason and the fixed extra, then the generated text sent with SendMessage), and a corrected final message of the same child replaces the
++ * earlier return for the merge. The packet-route walks live in session-critic-finalizer.test.mjs; these cases need no repository.
++ */
++import assert from "node:assert/strict";
++import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import { test } from "node:test";
++
++import { CRITIC_SPLIT_SCHEMA } from "../lib/critic-split.mjs";
++import { settleSplitReturns } from "../lib/critic-source-return.mjs";
++import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
++
++const OID = "a".repeat(40);
++const entry = (id) => ({ id, moduleId: id, paths: [`src/${id}/m.mjs`], scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `part ${id}` });
++const SPLIT = { schema: CRITIC_SPLIT_SCHEMA, base: OID, candidate: OID, maxChangedFiles: 10, changedFileCount: 2, plan: { status: "none", path: null }, entries: [entry("api"), entry("core")] };
++
++function withRoot(run) {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "csm-repair-")));
++  try {
++    mkdirSync(join(root, "scratch"));
++    writeFileSync(join(root, "scratch", "split.json"), JSON.stringify(SPLIT));
++    return run(root, (name, value) => { writeFileSync(join(root, "scratch", name), JSON.stringify(value)); return `scratch/${name}`; });
++  } finally { rmSync(root, { recursive: true, force: true }); }
++}
++const refusal = (result) => { assert.equal(result.exitCode, 1, result.stdout); return JSON.parse(result.stderr); };
++
++test("C33-CRR1 a missing child names the two repair commands in order and says when the repair does not apply", () => {
++  withRoot((root, write) => {
++    const child = write("api.json", { not: "a verdict" });
++    const rejected = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${child}`]));
++    assert.equal(rejected.code, "CSM-CHILD-MISSING");
++    const message = rejected.message;
++    const grant = message.indexOf(`dispatch-budget-grant.mjs" --agent-id <agent id of that Critic> --extra 3 --reason "CSM-CHILD-MISSING" --root "${root.replace(/\\/gu, "/")}"`);
++    const send = message.indexOf("send the generated text printed by the grant result with SendMessage");
++    assert.ok(grant > 0, message);
++    assert.ok(send > grant, "the grant command comes first, then the SendMessage step");
++    assert.match(message, /no final message at all[\s\S]*fresh Critic/u, "an aborted Critic gets no repair");
++    assert.match(message, /once per Critic/u);
++    assert.doesNotMatch(message, /Send that Critic this reason|corrected final message|approve-critic-acknowledgement/u, "the hand-fed route claims nothing about the acknowledgement");
++  });
++});
++
++test("C33-CRR1 an invalid or self-contradicting child names the repair route with its own code; other refusals are untouched", () => {
++  withRoot((root, write) => {
++    const bad = write("bad.json", { not: "a verdict" });
++    const invalid = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${bad}`, "--child", `core=${bad}`]));
++    assert.equal(invalid.code, "CSM-CHILD-INVALID");
++    assert.match(invalid.message, /repair: /u, "the library repair stays");
++    assert.ok(invalid.message.includes('--extra 3 --reason "CSM-CHILD-INVALID"'), invalid.message);
++    assert.ok(invalid.message.indexOf("dispatch-budget-grant.mjs") < invalid.message.indexOf("SendMessage"));
++    const unknown = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `ghost=${bad}`]));
++    assert.equal(unknown.code, "CSM-CHILD-UNKNOWN");
++    assert.doesNotMatch(unknown.message, /dispatch-budget-grant/u, "only the two repair codes carry the route");
++  });
++});
++
++// Constraint 6 of the design: the merge reads the CORRECTED final message as the child's Source return. A first return that failed the schema issues no record at all (the corrected
++// return is then the only one); a child whose first return did issue a record and that returns again after a resume is settled to its LATER record (CGR-09); two different children stay duplicates.
++test("C33-CRR1 a later return of the same recorded child replaces its earlier one for the merge; a different child does not", () => {
++  const record = (entryId, childSha256, issuedAtMs, verdict) => ({ entryId, childSha256, issuedAtMs, verdict });
++  const settled = settleSplitReturns([record("core", "c1", 10, "first"), record("api", "c2", 11, "api"), record("core", "c1", 20, "corrected")]);
++  assert.deepEqual(settled.map((item) => `${item.entryId}:${item.verdict}`).sort(), ["api:api", "core:corrected"]);
++  const two = settleSplitReturns([record("core", "c1", 10, "first"), record("core", "c3", 20, "other child")]);
++  assert.equal(two.length, 2, "two different children for one entry are still refused later as duplicates");
++  assert.equal(settleSplitReturns([record("core", null, 10, "first"), record("core", null, 20, "again")]).length, 2, "an unrecorded child identity is never a resumption");
++});
+diff --git a/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs b/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs
+index 7157bd38bdecb9538fb5c675d49ad4c4550b44f1..4e9c7d49ddb919532abb0820c159c5fd313aa5a5 100644
+--- a/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs
+@@ -41,6 +41,12 @@ import {
+   isValidGrantAgentId,
+   validateGrantRecord,
+ } from "../lib/dispatch-budget-core.mjs";
++import { REPAIR_GRANT_EXTRA, criticRepairCode, criticRepairText, criticResumeText } from "../lib/dispatch-budget-notice.mjs";
++
++// C33-CRR1: a repair resume is an ordinary grant whose recorded reason is exactly one code of the closed set of the notice library. The repair grant adds the fixed small number of calls
++// only, goes to a Critic only, and is recorded at most once per agent; any other reason that starts with the code family prefix is refused rather than taken as free text.
++const REPAIR_FAMILY_PREFIX = "CSM-CHILD-";
++const CRITIC_COUNTER_TYPE = /^(?:pipeline-core:)?critic(?:-high-risk)?$/u;
+ 
+ const REFUSAL_PREFIX = "DISPATCH-BUDGET-GRANT-REFUSED";
+ const MAX_FILE_BYTES = 32768;
+@@ -102,6 +108,13 @@ function readJson(path, what) {
+ export function grantDispatchBudget(argv, dependencies = {}) {
+   try {
+     const args = parseArgs(argv);
++    const repairCode = criticRepairCode(args.reason);
++    if (repairCode === null && args.reason.startsWith(REPAIR_FAMILY_PREFIX)) {
++      throw new Refusal("repair-code-unknown", `the reason ${JSON.stringify(args.reason.slice(0, 60))} starts with ${REPAIR_FAMILY_PREFIX} but is not exactly one code of the repair set; a repair resume uses the code that critic-split-merge printed, unchanged`);
++    }
++    if (repairCode !== null && args.extra !== REPAIR_GRANT_EXTRA) {
++      throw new Refusal("repair-extra-not-fixed", `a repair resume (${repairCode}) is granted with exactly --extra ${REPAIR_GRANT_EXTRA}; a larger grant is an ordinary budget grant with its own reason`);
++    }
+     const root = args.root ?? dependencies.cwd ?? process.cwd();
+     const commonDir = resolveCommonDir(root, dependencies);
+     if (commonDir === null) throw new Refusal("git-common-dir-unresolved", "no git common directory resolves from the working directory");
+@@ -112,6 +125,9 @@ export function grantDispatchBudget(argv, dependencies = {}) {
+     if (counter?.agentId !== args.agentId || !Number.isSafeInteger(counter.maxTurns) || !Number.isSafeInteger(counter.baseCalls) || !Number.isSafeInteger(counter.workingCap)) {
+       throw new Refusal("counter-unbound", "the agent's counter is not bound to this agent id");
+     }
++    if (repairCode !== null && !CRITIC_COUNTER_TYPE.test(String(counter.agentType ?? ""))) {
++      throw new Refusal("repair-not-critic", "a repair resume is granted only to a Critic; this agent's counter is not a Critic's, so use an ordinary budget grant with its own reason");
++    }
+     // The small-role lane already spends maxTurns - closing allowance; nothing is left to grant.
+     const tierCap = dispatchWorkingCap(counter.maxTurns);
+     const headroom = tierCap === null || counter.workingCap > tierCap ? 0 : dispatchGrantHeadroom(counter.baseCalls, counter.maxTurns);
+@@ -125,6 +141,9 @@ export function grantDispatchBudget(argv, dependencies = {}) {
+       const checked = validateGrantRecord(existingRecord, args.agentId);
+       if (!checked.ok) throw new Refusal(checked.code, "the existing grant record does not verify; it is left untouched");
+       alreadyGranted = checked.totalExtra;
++      if (repairCode !== null && Array.isArray(existingRecord.grants) && existingRecord.grants.some((entry) => criticRepairCode(entry?.reason) !== null)) {
++        throw new Refusal("repair-already-granted", "this Critic already had its one repair resume; dispatch the same entry again from the Critic template as a fresh Critic");
++      }
+     }
+     const remainingHeadroom = Math.max(0, headroom - alreadyGranted);
+     if (args.extra > remainingHeadroom) {
+@@ -155,7 +174,8 @@ export function grantDispatchBudget(argv, dependencies = {}) {
+         workingCapBefore: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, alreadyGranted),
+         workingCapAfter: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, appended.record.totalExtra),
+         digest: appended.record.digest,
+-        continuationMessage: `Grant digest ${appended.record.digest} is recorded (a grant is repeatable; resume this same agent with SendMessage). When you receive this message, make exactly one read-only tool call first; continue from your continuation card only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found.`,
++        // The one text the budget hook admits to a Critic: the repair text for a repair reason, the ordinary resume text (byte-identical to before) otherwise.
++        continuationMessage: repairCode !== null ? criticRepairText({ digest: appended.record.digest, code: repairCode }) : criticResumeText({ digest: appended.record.digest }),
+       },
+     };
+   } catch (error) {

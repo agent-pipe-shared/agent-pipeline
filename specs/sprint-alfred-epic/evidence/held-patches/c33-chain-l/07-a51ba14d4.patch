@@ -1,0 +1,35 @@
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index cf2aeb51912e40b7a59bf627fc4d9f7ec3dcf7de..0380f4cccb3f779514f787da43c815ce672a6ffe 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -648,7 +648,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       const askedChecks = openChecksOf([...earlierAccepted, ...(openChecks ?? [])]);
+       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
+       // the record and before the rollback below deletes uncommitted own outputs, are carried inside `accepted` and written again with the record, so a rerun without --acceptance-proof still finds its acceptance.
+-      const headTree = signatureMode || recorded?.basis === "signature" ? rawGit(["rev-parse", "HEAD^{tree}"]) : null;
++      const headTree = signatureMode ? rawGit(["rev-parse", "HEAD^{tree}"]) : null;
+       let recordedSigned = null;
+       if (humanDecline === null && recorded !== null && recorded.candidate === candidateHead && recorded.basis === "signature" && recorded.signature !== null && headTree !== null) {
+         const request = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`); const proof = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`);
+@@ -1091,7 +1091,7 @@ function parseOneShot(argvWithStage) {
+   const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--sbom-override-proof", "--acceptance-proof", "--started-note"]; const value = {};
+   for (let i = 0; i < argv.length; i += 2) {
+     const flag = argv[i]; const next = argv[i + 1];
+-    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
++    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
+     value[flag] = next;
+   }
+   return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, stage };
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 5d421a4ba82eab505e7ce2747ba662486ca8d083..d79c8a2469d95bb3d2951cb996b50a437a31aa2e 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1432,7 +1432,7 @@ const SIG_REQUEST_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-re
+ const SIG_PROOF_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-proof.json";
+ const STANDING_CHECK = "any manual or real-device check of the product, which this close does not run";
+ const treeOf = (f) => f.git("status", "--porcelain", "--untracked-files=all").trim();
+-// A repository on the signature path: `acceptanceMode` null commits no pipeline.user.yaml (the default), a value commits that value; the project's trust anchor names a fixture key; scratch/ is ignored as onboarding seeds it.
++// A repository on the signature path: `acceptanceMode` null commits no pipeline.user.yaml (the default), a value commits that value; the project's trust anchor names a fixture key; scratch/ is ignored, as the anchored /scratch/ rule of onboarding (lib/project-onboarding-v3.mjs) makes it in an onboarded project (the Verify producer lists untracked files, so a project without that rule sees the request file as a dirty path, the same exposure as the SBOM override request).
+ function signatureFixture({ anchor = true, mode = null, ...rest } = {}) {
+   const f = oneShotFixture({ acceptance: false, acceptanceMode: mode, ...rest });
+   const { publicKey, privateKey } = generateKeyPairSync("ed25519");

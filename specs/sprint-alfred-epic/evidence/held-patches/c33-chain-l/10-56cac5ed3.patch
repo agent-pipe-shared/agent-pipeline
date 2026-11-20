@@ -1,0 +1,100 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
+index 7d707149f6d184c587e588333fd6879c57539679..6086bf8aaac2c39cf7f8476358cbc3455db562cc 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
+@@ -622,7 +622,7 @@ register("GDBC19", "hook: a Critic's read of a path its correction-input binding
+ 
+ // C33-CRR1 (AC-108, po-topics T20 (1) / T23 (1) / T27 (1d)): a Critic whose FINAL message failed the verdict schema is resumed once with a generated REPAIR text. The text is derived from the
+ // grant that already exists (digest plus the recorded reason, which is one of a closed set of CSM-CHILD-* codes); the guard still admits only generated text. Written before the change.
+-const REPAIR_CODES = ["CSM-CHILD-INVALID", "CSM-CHILD-MISSING"];
++const REPAIR_CODES = ["CSM-CHILD-INVALID", "CSM-CHILD-MISSING", "CSM-CHILD-OUT-OF-SCOPE"];
+ const seedCritic = (root, agentId) => seed(root, { agentId, agentType: CRITIC, maxTurns: CRITIC_MAX_TURNS, baseCalls: 40, count: 10 });
+ const repairGrant = (root, agentId, code = "CSM-CHILD-MISSING", extra = "3") => grantDispatchBudget(["--agent-id", agentId, "--extra", extra, "--reason", code, "--root", root]);
+ const sendResume = (root, to, message) => callGuard(root, { session_id: "s", transcript_path: join(root, "top.jsonl"), tool_name: "SendMessage", tool_input: { to, message } });
+@@ -636,7 +636,9 @@ register("GDBC20", "notice: the closed repair set, the fixed repair text per cod
+   }
+   const digest = "d".repeat(64);
+   const texts = REPAIR_CODES.map((code) => repairNotice.criticRepairText({ digest, code }));
+-  assert.equal(new Set(texts).size, 2, "one fixed template per code");
++  assert.equal(new Set(texts).size, 3, "one fixed template per code");
++  assert.match(texts[2], /limited to the paths of your own entry/u, "the out-of-scope text limits the repaired message to the Critic's own entry");
++  assert.doesNotMatch(texts[0], /own entry/u);
+   texts.forEach((text, index) => {
+     assert.ok(text.includes(digest) && text.includes(REPAIR_CODES[index]), text);
+     assert.match(text, /make exactly one read-only tool call first/u);
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+index 08cd2732b22c40df2091656cb8e05f0ad3b04d47..cedd158d2687cc92b749054847d8d94cefe2bac0 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-notice.mjs
+@@ -43,7 +43,7 @@ export function grantNoticeText({ agentId, summary, count, workingCap, baseWorki
+     + "Budget only: no scope, files, authority or acceptance change; every stop condition holds. "
+     + (criticRepairCode(summary.last.reason) === null
+       ? "Continue from your continuation card's next step; hand back again at the next checkpoint."
+-      : `This is a repair resume (code ${summary.last.reason}): do no new review work; ${REPAIR_FINAL_INSTRUCTION}.`)
++      : `This is a repair resume (code ${summary.last.reason}): do no new review work; ${repairFinalInstruction(summary.last.reason)}.`)
+     + (nativeHost ? NATIVE_HOST_FINAL_CONTRACT : "");
+ }
+ 
+@@ -56,9 +56,14 @@ export const REPAIR_GRANT_EXTRA = 3;
+ const REPAIR_HEADS = {
+   "CSM-CHILD-MISSING": "your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it",
+   "CSM-CHILD-INVALID": "the verdict object in your final message did not validate against the required verdict schema or contradicted itself, so no verdict was recorded from it",
++  // PO 2026-11-20 (Glossover round 2): one child whose verdict named paths outside its entry scope made the merge fail and the whole round was released and never consumed, so the next round was full again.
++  "CSM-CHILD-OUT-OF-SCOPE": "the verdict in your final message named paths outside the entry scope of this review, so it was not accepted",
+ };
+ export const CRITIC_REPAIR_CODES = Object.freeze(Object.keys(REPAIR_HEADS));
+ const REPAIR_FINAL_INSTRUCTION = "reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it";
++// Per code the one sentence that says what the repaired final message may hold; the out-of-scope code additionally limits it to the paths of the Critic's own entry.
++const REPAIR_FINAL_INSTRUCTIONS = { "CSM-CHILD-OUT-OF-SCOPE": `${REPAIR_FINAL_INSTRUCTION}, limited to the paths of your own entry` };
++const repairFinalInstruction = (code) => REPAIR_FINAL_INSTRUCTIONS[code] ?? REPAIR_FINAL_INSTRUCTION;
+ 
+ /** The closed-set code a grant reason is (exact match), else null. */
+ export function criticRepairCode(reason) {
+@@ -70,7 +75,7 @@ export function criticRepairText({ digest, code }) {
+   if (criticRepairCode(code) === null) return null;
+   return `Grant digest ${digest} is recorded as a repair resume (code ${code}): ${REPAIR_HEADS[code]}. `
+     + "When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. "
+-    + `Then do no new review work: ${REPAIR_FINAL_INSTRUCTION}.`;
++    + `Then do no new review work: ${repairFinalInstruction(code)}.`;
+ }
+ 
+ /** The exact repair grant line a dispatcher runs (forward slashes, like `grantCommandLine`); `agentId` stays a placeholder where the caller does not know the Critic's id. */
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 04f8f7b731b84539f627b5a1becacb351621c972..cad642d1459a3309313bdc766021e94b50584965 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -89,7 +89,7 @@ function readJsonFile(root, path, label) {
+ /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
+ function mergeRepairSuffix(code, input, root) {
+   if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
+-  if (code === "CSM-CHILD-INVALID") return repairRoute(code, root);
++  if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
+   return "";
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+index 97118788fe3e6f768de47202a7b2b9d0d9efaaf7..fc4d9ea3c163d156b5b0c2cb9843fec3d74f7e8a 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -58,6 +58,21 @@ test("C33-CRR1 an invalid or self-contradicting child names the repair route wit
+   });
+ });
+ 
++// PO 2026-11-20 (Glossover round 2): one child whose finding cites only paths of another entry made the merge fail, the round was released and never consumed, and the next round was full
++// again. The out-of-scope refusal names the same generated repair route first, with its own code, and keeps the library repair (release and a new round) as the last resort.
++test("C33-CRR1 an out-of-scope child names the repair route with its own code and keeps the release route as the last resort", () => {
++  withRoot((root, write) => {
++    const verdict = (entryId, findings) => ({ findings, deliberately_not_flagged: [`reviewed ${entryId}`], trajectory_verdict: "consistent", trajectory_evidence: `scope:${entryId} read the diff of ${entryId}`, briefing_violations: [], pass: findings.length === 0 });
++    const finding = (evidence) => ({ gap: "a gap", risk: "a risk", severity: "major", evidence, spec_ref: "AC-1" });
++    // The api child cites only a path of the core entry; the core child is clean.
++    const result = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${write("api.json", verdict("api", [finding("src/core/m.mjs:1")]))}`, "--child", `core=${write("core.json", verdict("core", []))}`]));
++    assert.equal(result.code, "CSM-CHILD-OUT-OF-SCOPE", JSON.stringify(result));
++    assert.ok(result.message.includes('--extra 3 --reason "CSM-CHILD-OUT-OF-SCOPE"'), result.message);
++    assert.ok(result.message.indexOf("dispatch-budget-grant.mjs") < result.message.indexOf("SendMessage"));
++    assert.match(result.message, /CSM-CHILD-DUPLICATE/u, "the library repair (release and a new round) stays");
++  });
++});
++
+ // Constraint 6 of the design: the merge reads the CORRECTED final message as the child's Source return. A first return that failed the schema issues no record at all (the corrected
+ // return is then the only one); a child whose first return did issue a record and that returns again after a resume is settled to its LATER record (CGR-09); two different children stay duplicates.
+ test("C33-CRR1 a later return of the same recorded child replaces its earlier one for the merge; a different child does not", () => {

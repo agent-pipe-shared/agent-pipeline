@@ -1,0 +1,13 @@
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 1fb4abd719efbef955bf93646e6934201aafd75d..42940006db2dbe2b9fa868cd6fbcfd2b34d0e1e4 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1368,7 +1368,7 @@ test("C33-ACC-S1: the chat acceptance record is stored byte for byte as it is re
+       "<!-- close-acceptance:end -->", ""].join("\n");
+     assert.equal(stored.toString("utf8"), expected, "the stored text");
+     assert.equal(sha256Of(stored), sha256Of(expected), "the stored bytes");
+-    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc"), { candidate: head, answer: "Yes, I accept.", openChecks: ["real device check", "any manual or real-device check of the product, which this close does not run"], path: ACCEPTANCE_FILE }, "the record reads back with exactly these four fields (no basis key)");
++    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc"), { candidate: head, answer: "Yes, I accept.", openChecks: ["real device check", "any manual or real-device check of the product, which this close does not run"], path: ACCEPTANCE_FILE, basis: "attribution", signature: null }, "the record reads back with the four fields it always had; since slice S2 the parser also names the basis of a chat record as attribution, without a signature (restated for the stacked chain; the stored bytes above stay pinned)");
+     assert.ok(result.commit.paths.includes(ACCEPTANCE_FILE), "the record travels in the one close commit");
+     assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/human-acceptance.md")), false, "no second copy and no signature or proof file is written");
+     assert.deepEqual(readdirSync(join(f.root, "specs/feature-abc/evidence")).sort(), ["audit-request.json", "gate-changes.json", "sbom", "tracked-close.json", "verify-candidate.json"], "the evidence directory holds exactly today's files: no signature, proof or request file");
