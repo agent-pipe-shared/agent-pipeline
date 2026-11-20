@@ -3388,7 +3388,9 @@ function runFeaturePackageReadTests() {
   const rejected = captureBoth(() => run(["feature-package-plan", "--root", invalid.dir, "--manifest", invalid.manifestRel, "--next-state", "awaiting-approval"]));
   ok("PS54t plan refuses to preview a transition out of an invalid package", rejected.value === 2
     && JSON.parse(rejected.out || "{}").reason === "invalid-current-package"
-    && rejected.out === JSON.stringify(planFeaturePackageTransition(invalid.dir, invalid.manifestRel, "awaiting-approval"), null, 2), rejected.out);
+    // The CLI adds one typed `nextAction` (status, mutable rebind and reconcile routes) to the planner's rejection; the planner's own fields stay exactly as planned.
+    && ((printed) => typeof printed.nextAction === "string" && /feature-package-rebind-mutable/u.test(printed.nextAction) && JSON.stringify({ ...printed, nextAction: undefined }, null, 2)
+      === JSON.stringify(planFeaturePackageTransition(invalid.dir, invalid.manifestRel, "awaiting-approval"), null, 2))(JSON.parse(rejected.out || "{}")), rejected.out);
 }
 
 {
