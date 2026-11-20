@@ -1,0 +1,436 @@
+diff --git a/plugins/pipeline-core/hooks/guard-slicing.mjs b/plugins/pipeline-core/hooks/guard-slicing.mjs
+index 285a1d027..746dd500e 100644
+--- a/plugins/pipeline-core/hooks/guard-slicing.mjs
++++ b/plugins/pipeline-core/hooks/guard-slicing.mjs
+@@ -467,7 +467,7 @@ function triggerAMessage(runLength) {
+     + "sequenced round), consider dispatching the next batch in parallel (an Agent-tool fan-out or the Workflow "
+     + "tool) instead of one more sequential dispatch. This is a nudge, never a gate: independent work belongs "
+     + "in parallel, and proceeding sequentially needs a one-line stated reason (a dependency, a shared write "
+-    + "scope, isolation not granted).";
++    + "scope, isolation not granted). With a governed queue, `slice-queue.mjs wave` returns the wave.";
+ }
+ 
+ function triggerBMessage(pendingCount) {
+@@ -476,7 +476,7 @@ function triggerBMessage(pendingCount) {
+     + "them, and a safe commit surface, consider dispatching them in parallel (an Agent-tool fan-out or the "
+     + "Workflow tool) rather than one at a time. This is a nudge, never a gate: independent work belongs in "
+     + "parallel, and sequential work needs a one-line stated reason (a dependency, a shared write scope, "
+-    + "isolation not granted).";
++    + "isolation not granted). With a governed queue, `slice-queue.mjs wave` returns the wave.";
+ }
+ 
+ function triggerAAlreadyFiredInRun(records, runFingerprint) {
+diff --git a/plugins/pipeline-core/hooks/guard-slicing.test.mjs b/plugins/pipeline-core/hooks/guard-slicing.test.mjs
+index a30926ccc..6a14a41fa 100644
+--- a/plugins/pipeline-core/hooks/guard-slicing.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-slicing.test.mjs
+@@ -169,6 +169,7 @@ test("GS5: three completed single-dispatch turns fires the nudge on the NEXT dis
+   const parsed = JSON.parse(result.stdout);
+   assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
+   assert.match(parsed.hookSpecificOutput.additionalContext, /3 consecutive/);
++  assert.match(parsed.hookSpecificOutput.additionalContext, /slice-queue\.mjs wave/, "C33-FAN: the nudge names the command that returns the wave");
+ });
+ 
+ test("GS5b: SLICING_THRESHOLD is the single source of the count used by trigger A", () => {
+@@ -538,6 +539,7 @@ test("GS10: >= SLICING_THRESHOLD pending items fires once, then is rate-limited
+   const parsed = JSON.parse(first.stdout);
+   assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
+   assert.match(parsed.hookSpecificOutput.additionalContext, /3 pending/);
++  assert.match(parsed.hookSpecificOutput.additionalContext, /slice-queue\.mjs wave/, "C33-FAN: the nudge names the command that returns the wave");
+ 
+   const second = evaluateSlicingGuard(payload, baseOptions(store));
+   assert.equal(second.stdout, "", "the identical batch must never nudge twice");
+@@ -725,6 +727,7 @@ test("GS18 (subprocess): end-to-end real invocation -- exact stdout bytes and a
+     assert.equal(parsed.hookSpecificOutput.hookEventName, "PreToolUse");
+     assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
+     assert.match(parsed.hookSpecificOutput.additionalContext, /3 pending/);
++    assert.match(parsed.hookSpecificOutput.additionalContext, /slice-queue\.mjs wave/, "C33-FAN: the nudge names the command that returns the wave");
+ 
+     const ledger = join(repo, ".git", "agent-pipeline", "dispatch-slicing", "sess-e2e.jsonl");
+     const record = JSON.parse(readFileSync(ledger, "utf8").trim());
+diff --git a/plugins/pipeline-core/lib/parallel-reminder.mjs b/plugins/pipeline-core/lib/parallel-reminder.mjs
+index 8bfd77ae9..8a918d954 100644
+--- a/plugins/pipeline-core/lib/parallel-reminder.mjs
++++ b/plugins/pipeline-core/lib/parallel-reminder.mjs
+@@ -24,7 +24,7 @@ export const PARALLEL_REMINDER_DEFAULT_EVERY = 25;
+ export const PARALLEL_REMINDER_MAX_EVERY = 1000;
+ export const PARALLEL_REMINDER =
+   "Parallel by default: send independent read-only tool calls together in one message, run independent read-only scouts at the same time and independent test files in parallel. "
+-  + "Choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted). "
++  + "Choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted); with a governed queue, `slice-queue.mjs wave` returns the wave. "
+   + "Limits: never two heavy test suites at once, one write dispatch per message, no write to the tree while a write dispatch runs.";
+ 
+ /** N from an already parsed pipeline.user.yaml value (null when unreadable): the default when absent or invalid. */
+diff --git a/plugins/pipeline-core/lib/parallel-reminder.test.mjs b/plugins/pipeline-core/lib/parallel-reminder.test.mjs
+index 29ef0bc3a..7b262b16b 100644
+--- a/plugins/pipeline-core/lib/parallel-reminder.test.mjs
++++ b/plugins/pipeline-core/lib/parallel-reminder.test.mjs
+@@ -48,6 +48,12 @@ test("the outputs add context only and never carry a permission decision", () =>
+   assert.match(PARALLEL_REMINDER, /never two heavy test suites at once/u);
+ });
+ 
++test("C33-FAN: the reminder keeps the stated-reason rule and names the command that returns the wave, and stays short", () => {
++  assert.match(PARALLEL_REMINDER, /one-line stated reason/u);
++  assert.match(PARALLEL_REMINDER, /slice-queue\.mjs wave/u);
++  assert.ok(PARALLEL_REMINDER.length < 700, `the reminder stays short (${PARALLEL_REMINDER.length} characters)`);
++});
++
+ test("the counter fires on the N-th, 2N-th call only, per session, under the once-per-session marker directory", () => {
+   const commonDir = mkdtempSync(join(tmpdir(), "parallel-reminder-common-"));
+   try {
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 8ec888980..fbeaf4741 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -6,7 +6,13 @@
+  * 3.2, 3.5, 3.9, 3.10 and 6 (row "S4 CLI").
+  *
+  *   slice-queue.mjs <verb> [<id> [<dep>]] --queue <path> [flags]
+- *   verbs: validate | next | add | defer | hold | depend | cancel | pause | reap | finish | report
++ *   verbs: validate | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
++ *   wave [--limit N] [--session <id>] (C33-FAN, AC-108): the parallel wave of the ready slices as ONE prepared, read-only result
++ *     (`pipeline.slice-queue-wave.v1`): `wave` = the slices to dispatch now (pairwise disjoint in write scope, at most one
++ *     self-commit and one protected slice), each with its write scope, tier, agent type and the `dispatch-briefing.mjs probe`
++ *     command; `serialized` = ready slices that must wait, each with the planner's reason code; `waiting` = slices blocked by
++ *     a dependency or a live slice; `instruction` = what to do next. Dispatch the whole wave in one turn; serializing a member
++ *     is a recorded deviation: `defer <id> --reason "<why>"`. It writes nothing and reuses lib/parallel-dispatch-planner.mjs.
+  *   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+  *     (D75: the class is required; `report` counts cancelled slices per class under queue.cancelClasses)
+  *
+@@ -44,7 +50,8 @@ import { enterClaudeHookSessionOwner } from "../lib/claude-hook-session-owner.mj
+ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
+ import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+ import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
+-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
++import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
+ 
+ export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
+ export const EXIT = Object.freeze({ OK: 0, USAGE: 2, INVALID: 3, NOT_FOUND: 4, IO: 5 });
+@@ -75,6 +82,7 @@ const VERBS = {
+   validate: { positional: 0, flags: [...COMMON], repeatable: [] },
+   import: { positional: 0, flags: [...COMMON, "take-handover"], repeatable: [], booleans: ["take-handover"] },
+   next: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
++  wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
+   add: {
+     positional: 0,
+     flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on"],
+@@ -322,14 +330,17 @@ function verbImport({ flags }) {
+   return { status: result.status, code: result.code, ...(result.sha256 ? { sha256: result.sha256 } : {}), ...(result.queuePath ? { queuePath: result.queuePath } : {}) };
+ }
+ 
++function parseLimit(flags) {
++  if (flags.limit === undefined) return null;
++  const limit = Number(flags.limit);
++  if (!Number.isSafeInteger(limit) || limit < 1) throw usage("--limit must be a positive integer");
++  return limit;
++}
++
+ function verbNext({ flags }) {
+   const loaded = loadRaw(resolve(flags.queue));
+   if (loaded.status !== "valid") throw invalidQueue(loaded);
+-  let limit = null;
+-  if (flags.limit !== undefined) {
+-    limit = Number(flags.limit);
+-    if (!Number.isSafeInteger(limit) || limit < 1) throw usage("--limit must be a positive integer");
+-  }
++  const limit = parseLimit(flags);
+   const { status } = deriveStatus(flags, loaded);
+   const ready = limit === null ? status.ready : status.ready.slice(0, limit);
+   return {
+@@ -345,6 +356,100 @@ function verbNext({ flags }) {
+   };
+ }
+ 
++// ------------------------------------------------------------------ wave (C33-FAN, AC-108)
++
++export const WAVE_SCHEMA = "pipeline.slice-queue-wave.v1";
++const WAVE_MAX_PACKAGES = 32; // the planner's own package limit; further ready slices wait for the next wave
++const AGENT_TYPES = Object.freeze({ mechanic: "goldfish-mechanic", implementor: "goldfish-implementor", deep: "goldfish-deep", critic: "critic" });
++const WAVE_PROBE = "node <plugin-root>/scripts/dispatch-briefing.mjs probe --package";
++const WAVE_CREATE_REPAIR = "create the queue with: node <plugin-root>/scripts/slice-queue.mjs add --init-feature <feature> --id <id> --title \"<title>\" --write-scope <path> --queue <path>";
++
++/**
++ * The adapter between the queue and the one scheduler there is (lib/parallel-dispatch-planner.mjs). `rows` are the READY slices in queue
++ * order: `{ id, title, writeScope, tier, commitMode, loadClass, protected, briefingRef }`. The queue's own glob-aware overlap rule
++ * (`scopesOverlap`) and its commit and protection rules become planner resource claims, so the planner selects the largest conflict-free
++ * set and names every serialization. Package ids are zero-padded positions, so the planner's id order IS the queue order. A pure function:
++ * `{ wave, serialized }`, no I/O.
++ */
++export function planWave(rows, { limit = null } = {}) {
++  const considered = rows.slice(0, WAVE_MAX_PACKAGES);
++  if (considered.length === 0) return { wave: [], serialized: [] };
++  const key = (index) => `s${String(index).padStart(2, "0")}`;
++  const claims = considered.map(() => []);
++  considered.forEach((left, i) => {
++    for (let j = i + 1; j < considered.length; j += 1) {
++      if (scopesOverlap(left.writeScope, considered[j].writeScope, { platform: process.platform })) { claims[i].push(`scope-${i}-${j}`); claims[j].push(`scope-${i}-${j}`); }
++    }
++    if (left.commitMode === "self-commit") claims[i].push("self-commit");
++    if (left.protected === true) claims[i].push("protected");
++  });
++  const receipt = planParallelDispatch({
++    schema: PARALLEL_DISPATCH_INPUT_SCHEMA,
++    maxParallel: Math.min(limit ?? WAVE_MAX_PACKAGES, considered.length),
++    reservedSlots: 0,
++    completed: [],
++    packages: considered.map((row, index) => ({ id: key(index), dependencies: [], writePaths: [], resources: claims[index], kind: "slice" })),
++  });
++  const indexOf = (id) => Number(id.slice(1));
++  const wave = receipt.selected.map(indexOf).sort((a, b) => a - b).map((index) => {
++    const row = considered[index];
++    return {
++      id: row.id,
++      title: row.title,
++      writeScope: row.writeScope,
++      tier: row.tier ?? null,
++      agentType: AGENT_TYPES[row.tier] ?? null,
++      commitMode: row.commitMode ?? null,
++      loadClass: row.loadClass ?? null,
++      briefingRef: row.briefingRef ?? null,
++      probe: `${WAVE_PROBE} <package.json>`, // the row's briefing ref is a briefing file, not the closed package the probe reads
++    };
++  });
++  const why = (row, blockers) => {
++    const names = blockers.map((blocker) => blocker.id).join(", ");
++    if (blockers.some((other) => scopesOverlap(row.writeScope, other.writeScope, { platform: process.platform }))) return { cause: "scope-overlap", reason: `its write scope overlaps ${names}` };
++    return row.commitMode === "self-commit" ? { cause: "self-commit", reason: `at most one self-commit slice per wave (${names} is in it)` } : { cause: "protected", reason: `at most one protected slice per wave (${names} is in it)` };
++  };
++  const serialized = receipt.blocked.map((entry) => {
++    const row = considered[indexOf(entry.id)];
++    const blockers = entry.blockers.map((id) => considered[indexOf(id)]);
++    const capacity = entry.code === PARALLEL_DISPATCH_BLOCKED_CODES.CAPACITY;
++    return { id: row.id, title: row.title, code: entry.code, blockers: blockers.map((blocker) => blocker.id), ...(capacity ? { cause: "capacity", reason: `the wave is capped at ${receipt.concurrency.maxParallel} slice(s); it goes in the next wave` } : why(row, blockers)) };
++  }).sort((a, b) => rows.findIndex((row) => row.id === a.id) - rows.findIndex((row) => row.id === b.id));
++  for (const row of rows.slice(WAVE_MAX_PACKAGES)) serialized.push({ id: row.id, title: row.title, code: PARALLEL_DISPATCH_BLOCKED_CODES.CAPACITY, blockers: [], cause: "capacity", reason: `the wave is capped at ${WAVE_MAX_PACKAGES} slices; it goes in the next wave` });
++  return { wave, serialized };
++}
++
++// AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
++function verbWave({ flags }) {
++  let loaded;
++  try { loaded = loadRaw(resolve(flags.queue)); }
++  catch (error) {
++    if (error instanceof CliError && error.code === "SQ-NOT-FOUND") throw new CliError(error.code, error.exit, error.message, { ...error.extra, repair: WAVE_CREATE_REPAIR });
++    throw error;
++  }
++  if (loaded.status !== "valid") throw invalidQueue(loaded);
++  const limit = parseLimit(flags);
++  const { status } = deriveStatus(flags, loaded);
++  const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
++  const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
++  const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
++  const { wave, serialized } = planWave(rows, { limit });
++  const empty = wave.length === 0;
++  return {
++    waveSchema: WAVE_SCHEMA,
++    wave,
++    serialized,
++    waiting: status.blocked,
++    reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
++    instruction: empty
++      ? "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on."
++      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
++    counts: status.counts,
++    warnings: status.warnings,
++  };
++}
++
+ function verbAdd({ flags }) {
+   const path = resolve(flags.queue);
+   const loaded = loadRaw(path, { allowAbsent: true });
+@@ -538,7 +643,7 @@ function verbReport({ flags }) {
+   return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, ready: status.ready.length, cancelClasses, ...sourceReadback(loaded) }, ledger };
+ }
+ 
+-const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport };
++const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport };
+ 
+ /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
+ export function runCli(argv) {
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 806121f8b..35050c6df 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { appendEvent, readEvents } from "../lib/fanout-ledger.mjs";
+ import { CANCEL_CLASS_HELP, CANCEL_CLASSES } from "../lib/slice-queue.mjs";
++import * as queueCli from "./slice-queue.mjs";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+@@ -358,7 +359,132 @@ check("root: --root points every verb at another repository and a relative --que
+   assert.equal(cli(elsewhere, ["validate", "--root", dir, "--root", dir, "--queue", REL]).json.code, "SQ-USAGE", "--root given twice is a usage error");
+ });
+ 
+-assert.equal(cases.length, 20,"the complete CLI corpus must be registered before execution begins");
++// C33-FAN (AC-108): `wave` returns the parallel wave of the ready slices as one prepared, read-only result.
++const waveIds = (result) => result.json.wave.map((member) => member.id);
++
++check("wave: two independent ready slices come back as ONE wave with the probe command, the scope and the agent type of each", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"], { briefing: { ref: "scratch/pkg-a.json" } }), slice("B", ["lib/b/**"], { tier: "mechanic" }), slice("C", ["c.mjs"], { state: "deferred", holdReason: "later" })]);
++  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(result.status, 0, result.stdout + result.stderr);
++  assert.equal(result.json.ok, true);
++  assert.equal(result.json.verb, "wave");
++  assert.equal(result.json.waveSchema, "pipeline.slice-queue-wave.v1");
++  assert.deepEqual(waveIds(result), ["A", "B"]);
++  assert.deepEqual(result.json.serialized, []);
++  assert.equal(result.json.reason, null);
++  const [a, b] = result.json.wave;
++  assert.equal(a.title, "slice A");
++  assert.deepEqual(a.writeScope, ["a.mjs"]);
++  assert.equal(a.tier, "implementor");
++  assert.equal(a.agentType, "goldfish-implementor");
++  assert.equal(b.agentType, "goldfish-mechanic");
++  assert.equal(a.briefingRef, "scratch/pkg-a.json", "the row's briefing ref is its own field");
++  assert.equal(a.probe, "node <plugin-root>/scripts/dispatch-briefing.mjs probe --package <package.json>", "the ref is a briefing file, so the probe names the closed package placeholder");
++  assert.equal(b.probe, a.probe);
++  assert.equal(b.briefingRef, null);
++  assert.match(result.json.instruction, /Dispatch every slice of `wave` now, one Agent call each/u);
++  assert.match(result.json.instruction, /same turn/u);
++  assert.match(result.json.instruction, /defer <id> --reason/u);
++});
++
++check("wave: a dependent slice is not in the wave (it is listed as waiting with its dependency) until its dependency is done", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"])]);
++  const before = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(before.status, 0, before.stdout + before.stderr);
++  assert.deepEqual(waveIds(before), ["A", "C"]);
++  assert.deepEqual(before.json.waiting.map((entry) => entry.sliceId), ["B"]);
++  assert.equal(before.json.waiting[0].reasons[0].code, "dependency");
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  writeFileSync(join(dir, "evidence", "dispatch-record-A.json"), `${JSON.stringify({ taskId: "A", outcome: "completed" })}\n`);
++  const after = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.deepEqual(waveIds(after), ["B", "C"]);
++  assert.deepEqual(after.json.waiting, []);
++});
++
++check("wave: nothing ready returns an EMPTY wave with a reason code and exits 0", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"], { state: "deferred", holdReason: "later" }), slice("B", ["b.mjs"], { dependsOn: ["A"] })]);
++  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
++  assert.equal(result.status, 0, result.stdout + result.stderr);
++  assert.deepEqual(result.json.wave, []);
++  assert.deepEqual(result.json.serialized, []);
++  assert.equal(result.json.reason.code, "SQW-NO-READY");
++  assert.match(result.json.reason.text, /no ready slice/iu);
++  assert.deepEqual(waveIds(cli(dir, ["wave", "--queue", REL, "--now", NOW, "--limit", "3"])), []);
++});
++
++check("wave: the verb is read-only -- the queue is byte for byte unchanged, no file or directory appears and no ledger is created", () => {
++  const dir = sandbox();
++  const path = writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
++  const before = readFileSync(path);
++  const listing = () => readdirSync(dir, { recursive: true }).sort();
++  const listed = listing();
++  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
++  assert.equal(result.status, 0, result.stdout + result.stderr);
++  assert.ok(readFileSync(path).equals(before), "queue file must be unchanged");
++  assert.deepEqual(listing(), listed, "wave must create nothing");
++});
++
++check("wave: --limit keeps the first slices in queue order and serializes the rest with the capacity code; a bad --limit exits 2", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("Z", ["z.mjs"]), slice("A", ["a.mjs"]), slice("M", ["m.mjs"])]);
++  const limited = cli(dir, ["wave", "--queue", REL, "--now", NOW, "--limit", "1"]);
++  assert.equal(limited.status, 0, limited.stdout + limited.stderr);
++  assert.deepEqual(waveIds(limited), ["Z"]);
++  assert.deepEqual(limited.json.serialized.map((entry) => [entry.id, entry.code, entry.cause]), [["A", "PDP-BLOCKED-CAPACITY", "capacity"], ["M", "PDP-BLOCKED-CAPACITY", "capacity"]]);
++  assert.deepEqual(waveIds(cli(dir, ["wave", "--queue", REL, "--now", NOW])), ["Z", "A", "M"], "queue order, not id order");
++  for (const bad of ["0", "x", "-1"]) assert.equal(cli(dir, ["wave", "--queue", REL, "--limit", bad]).status, 2, bad);
++});
++
++check("wave: an absent queue exits 4 and names how to create one, a missing --queue and an unknown flag exit 2, an invalid queue exits 3", () => {
++  const dir = sandbox();
++  const absent = cli(dir, ["wave", "--queue", REL]);
++  assert.equal(absent.status, 4);
++  assert.equal(absent.json.code, "SQ-NOT-FOUND");
++  assert.match(absent.json.repair, /slice-queue\.mjs add --init-feature/u);
++  assert.equal(cli(dir, ["wave"]).status, 2);
++  assert.equal(cli(dir, ["wave", "--queue", REL, "--nope", "1"]).status, 2);
++  writeQueue(dir, [slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]);
++  const invalid = cli(dir, ["wave", "--queue", REL]);
++  assert.equal(invalid.status, 3);
++  assert.ok(codes(invalid.json.errors).includes("SQ-OVERLAP"));
++});
++
++check("planWave: an overlapping ready slice (a glob over a literal) is serialized behind the wave member with its reason; two self-commit slices cannot share a wave", () => {
++  const row = (id, writeScope, extra = {}) => ({ id, title: `slice ${id}`, writeScope, tier: "implementor", commitMode: "host-commit", loadClass: "light", protected: false, briefingRef: null, ...extra });
++  const overlap = queueCli.planWave([row("A", ["lib/**"]), row("B", ["lib/x.mjs"]), row("C", ["docs/c.md"])]);
++  assert.deepEqual(overlap.wave.map((member) => member.id), ["A", "C"]);
++  assert.equal(overlap.serialized.length, 1);
++  assert.equal(overlap.serialized[0].id, "B");
++  assert.equal(overlap.serialized[0].code, "PDP-BLOCKED-RESOURCE");
++  assert.deepEqual(overlap.serialized[0].blockers, ["A"]);
++  assert.match(overlap.serialized[0].reason, /write scope overlaps A/u);
++  assert.equal(overlap.serialized[0].cause, "scope-overlap");
++  const commits = queueCli.planWave([row("S1", ["a.mjs"], { commitMode: "self-commit" }), row("S2", ["b.mjs"], { commitMode: "self-commit" }), row("H", ["h.mjs"])]);
++  assert.deepEqual(commits.wave.map((member) => member.id), ["S1", "H"]);
++  assert.deepEqual(commits.serialized.map((entry) => [entry.id, entry.blockers]), [["S2", ["S1"]]]);
++  assert.match(commits.serialized[0].reason, /self-commit/u);
++  assert.equal(commits.serialized[0].cause, "self-commit");
++  const guarded = queueCli.planWave([row("P1", ["a.mjs"], { protected: true }), row("P2", ["b.mjs"], { protected: true })]);
++  assert.deepEqual(guarded.wave.map((member) => member.id), ["P1"]);
++  assert.match(guarded.serialized[0].reason, /protected/u);
++  assert.equal(guarded.serialized[0].cause, "protected");
++  assert.deepEqual(queueCli.planWave([]), { wave: [], serialized: [] });
++});
++
++check("usage: the verb list, the script header and the help text of the usage error name the wave verb", () => {
++  const dir = sandbox();
++  const unknown = cli(dir, ["nope"]);
++  assert.equal(unknown.status, 2);
++  assert.match(unknown.json.message, /\|wave\b/u);
++  const header = readFileSync(CLI, "utf8").slice(0, 3000);
++  assert.match(header, /wave \[--limit N\]/u);
++  assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
++});
++
++assert.equal(cases.length, 28, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index 8bcff441a..23de68726 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -10,7 +10,9 @@ is the sole direct-implementation exception. Build the dispatch briefing
+ from `templates/prompts/goldfish-task.md`, never freehand. For Workflow fan-out
+ load `references/workflow-dispatch.md`. This is a followed instruction, not a
+ technically guard-enforced one; a skipped dispatch creates no refusal to
+-catch later.
++catch later. Fan-out is the default: with a governed queue, `slice-queue.mjs wave`
++returns the independent ready slices to dispatch together (see "Fan-out is the
++default" in that file); serial is a recorded deviation (`defer` with a reason).
+ 
+ Before sealing a model-bearing native dispatch packet, run the installed
+ `scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner <current-runner> --task-route <registered-route>`.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+index 4e2247854..27b284c5b 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+@@ -23,6 +23,20 @@ explicitly in its prompt: "never invoke the Workflow or Agent tool — report
+ findings back for the Elephant to act on." A dispatched `goldfish-*`/`critic`
+ agent needs no such instruction; it has no access to invoke either tool.
+ 
++## Fan-out is the default
++
++Independent ready slices are dispatched together; one at a time is the exception. With a governed
++queue, `node <plugin-root>/scripts/slice-queue.mjs wave --queue <path>` (read-only; `--limit N` caps
++it) returns the wave: the ready slices with disjoint write scopes, each with its tier, agent type
++and the `dispatch-briefing.mjs probe` command to run (fill in the slice's package), plus `serialized` (ready slices that must wait,
++each with its reason code) and `waiting` (blocked by a dependency or a live slice). Dispatch every
++slice of `wave` in the same turn, one Agent call per message.
++
++The default route is a host-commit dispatch per slice with disjoint write scopes: no isolation is
++needed (the D76 section below, "Parallel host-commit dispatches"). Clone-slice or `isolation:
++"worktree"` is for overlapping scopes or self-committing slices only. Serializing a member of the
++wave is a recorded deviation: `slice-queue.mjs defer <id> --reason "<why>"`.
++
+ ## Outcome ownership, reservations and batch integration
+ 
+ Dispatch one Goldfish per independently verifiable outcome. The item owner
