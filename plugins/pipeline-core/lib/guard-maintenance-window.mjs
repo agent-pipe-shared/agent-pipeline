@@ -204,6 +204,13 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/machine-plane.mjs",
   "plugins/pipeline-core/lib/manifest.mjs",
   "plugins/pipeline-core/lib/onboarding-continuity.mjs",
+  // Candidate 33 (SP-OC-1): the session-cleanup block moved out of onboarding-continuity.mjs
+  // (a kernel path above) into these five files, which it imports, so they are kernel too.
+  "plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-orphan.mjs",
+  "plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-private.mjs",
+  "plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-release.mjs",
+  "plugins/pipeline-core/lib/onboarding-continuity-session-cleanup.mjs",
+  "plugins/pipeline-core/lib/onboarding-continuity-support.mjs",
   "plugins/pipeline-core/lib/plan-spec-state-v2.mjs",
   "plugins/pipeline-core/lib/po-key-directory.mjs",
   "plugins/pipeline-core/lib/po-gate-authority.mjs",
