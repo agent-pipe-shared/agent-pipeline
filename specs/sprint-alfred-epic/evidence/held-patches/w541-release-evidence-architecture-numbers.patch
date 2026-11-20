@@ -1,0 +1,335 @@
+diff --git a/docs/operating-tools.md b/docs/operating-tools.md
+index 12199edf5..42042e307 100644
+--- a/docs/operating-tools.md
++++ b/docs/operating-tools.md
+@@ -32,6 +32,7 @@ Reusable helper scripts for the Elephant and the operator live in the tracked to
+ | Remove the test and Verify leftovers the suites and Full Verify runs leave in the home folder (signing-method, b1i, existing-public-anchor, k79-scan, local-supervisor and design-route test homes, old Full Verify clones, the shared fixture and tmp folders). Candidate 30 (C30-5) runs it automatically: `scripts/full-verify.mjs` sweeps at the end of every run (a green run also removes its own private home, a red run keeps it for the red-suite reruns, every run removes the homes and clones of finished runs older than 3 days so a kept red home never orphans, and a new unlisted fixture-shaped folder fails the wrapper), `scripts/run-quiet.mjs` removes a green suite's private TMPDIR and sweeps old label folders, and the suites remove what they create; `PIPELINE_KEEP_TEST_HOMES=1` keeps everything for a diagnosis | `scripts/clean-test-leftovers.mjs [--apply] [--min-age-hours <n>] [--verify-homes <days>]` (`node --test scripts/full-verify.test.mjs`; shared removal in `plugins/pipeline-core/lib/test-home-cleanup.mjs`) | without `--apply` the plan only; `--apply` removes exactly the planned name-matched entries older than the minimum age (default 12 h); live state is not in its allowlist; `--verify-homes <days>` adds the children of `.fv` and `fvc` older than that many days |
+ | Remove the old build, rehearsal and work clones under this repository's `scratch/` (`scratch/clones`, `scratch/agent-out`, `scratch/agent-out/w24reh`; a measured 220 GB), the repository-side partner of the home-folder cleaner; run it on every machine, never while a Verify or test run is active | `scripts/clean-repo-scratch.mjs [plan\|apply] [--keep-days <n>]` (`node --test scripts/full-verify.test.mjs`) | `plan` (default) prints the plan and what stays and removes nothing; `apply` removes exactly the planned directories older than `--keep-days` (default 1), keeps the fixture and helper folders by name, skips links and files, and refuses while a Full Verify, parallel run or Verify run is active |
+ | Measure the architecture picture of a checkout (candidate 32, for the module and size bounds analysis of candidate 33): findings of the boundary check per rule with the largest over-bound files and the module picture; lines per top folder, the share held by files over 1000 lines, fan-in of the biggest files and folder-level import cycles | `node scripts/arch-measure-summary.mjs <root>`, `node scripts/arch-measure-size.mjs <root>` | none; both only read the checkout |
++| The architecture numbers a release may state (candidate 33, REL-1, remediation plan D.6): over-bound non-test files and their lines, files past their accepted ratchet, exception count, lib and lib/guard imports of scripts/ and hooks/, mutually importing folder pairs, unowned paths, forbidden-dependency findings, modules in the map and in the fitness model; each row names the command that produced it and says so when a number cannot be produced; under the table the wording the numbers support ("layering restored" only at 0 edges, "modular" not supported) and the largest remaining files | `node scripts/arch-release-numbers.mjs [<root>] [--json]` (`node --test scripts/arch-release-numbers.test.mjs`) | none; only reads the checkout, writes no file and changes no policy |
+ | Collect growing runtime state of a checkout; first collector: old git-hook `runtime-<sha256>` snapshots that no hook names (`plan` prints a digest, `apply --plan-sha256 <digest> --aside <dir outside the repository>` moves them aside, never deletes) | `scripts/housekeeping.mjs plan\|apply` (`node --test scripts/housekeeping.test.mjs`) | `plan` none; `apply` renames snapshots into the aside directory |
+ 
+ ## Candidate stamp
+diff --git a/scripts/arch-release-numbers.mjs b/scripts/arch-release-numbers.mjs
+new file mode 100644
+index 000000000..43d1f85b0
+--- /dev/null
++++ b/scripts/arch-release-numbers.mjs
+@@ -0,0 +1,163 @@
++// SPDX-License-Identifier: SUL-1.0
++// The architecture numbers a release may state (remediation plan D.6, candidate 33 REL-1, AC-108), as one reproducible output: eight numbers,
++// each with the command that produced it, and the honest-wording lines under them. Read-only: it writes no file and changes no policy.
++// A number that cannot be produced says so and why; it is never printed as 0.
++// usage: node scripts/arch-release-numbers.mjs [<root>] [--json]      (<root> defaults to the current directory; markdown on stdout, --json for the machine form)
++// Counting definitions (plan A.1): file set, test predicate, line count and over-line findings are the boundary check's own (rows of its measurement);
++// an import edge is a relative specifier found by the check's own extractJsImports, resolved against `git ls-files`; a folder pair is two directories
++// (the directory of a file, as A.4 lists them: lib and lib/guard are two folders) that have a file edge each way, counted without test files and then with them.
++// An edge between two source files counts, an edge to a non-source file does not.
++import { readFileSync } from "node:fs";
++import path from "node:path";
++import { fileURLToPath, pathToFileURL } from "node:url";
++
++const here = path.dirname(fileURLToPath(import.meta.url));
++const pluginScripts = path.join(here, "../plugins/pipeline-core/scripts");
++const loadPlugin = (name) => import(pathToFileURL(path.join(pluginScripts, name)).href);
++const { checkArchitectureBoundaries, readBoundaryPolicy } = await loadPlugin("architecture-boundary-check.mjs");
++const { extractJsImports } = await loadPlugin("architecture-fitness.mjs");
++
++const args = process.argv.slice(2);
++const asJson = args.includes("--json");
++const root = path.resolve(args.find((arg) => !arg.startsWith("--")) ?? ".");
++
++const PRODUCER = "node scripts/arch-release-numbers.mjs <root>";
++const CHECK = "node plugins/pipeline-core/scripts/architecture-boundary-check.mjs --root <root> --json";
++const LIB = "plugins/pipeline-core/lib";
++const LIB_GUARD = "plugins/pipeline-core/lib/guard";
++const INVERTED_TARGETS = ["plugins/pipeline-core/scripts/", "plugins/pipeline-core/hooks/"];
++const REMAINING_CAP = 20;
++
++const result = checkArchitectureBoundaries({ rootDir: root });
++const measured = result.status === "pass" || result.status === "findings";
++const unproduced = `the boundary check did not measure this tree (status ${result.status}${result.reason ? `: ${result.reason}` : ""})`;
++const rows = measured ? result._measured.rows : [];
++const sources = new Map(rows.map((entry) => [entry.file, entry]));
++const readText = (file) => { try { return readFileSync(path.join(root, file), "utf8"); } catch { return null; } };
++
++// Relative specifiers of a file resolved to the listed source files (exact path, then each extension, then index.*), one per distinct target.
++const listed = new Set(measured ? result._measured.listed : []);
++function importTargets(file) {
++  const text = readText(file);
++  if (text === null) return [];
++  const found = new Set();
++  for (const spec of new Set(extractJsImports(text))) {
++    if (!spec.startsWith("./") && !spec.startsWith("../")) continue;
++    const base = path.posix.normalize(path.posix.join(path.posix.dirname(file), spec));
++    const target = [base, ...[...result._measured.extensions].flatMap((ext) => [`${base}${ext}`, `${base}/index${ext}`])].find((candidate) => listed.has(candidate));
++    if (target) found.add(target);
++  }
++  return [...found];
++}
++
++function row(id, label, command, source, produce) {
++  if (!measured) return { id, label, produced: false, reason: unproduced, command, source };
++  const out = produce();
++  return out.reason ? { id, label, produced: false, reason: out.reason, command, source } : { id, label, produced: true, values: out.values, text: out.text, note: out.note, command, source };
++}
++
++const overObserved = measured ? result._observed.filter((violation) => violation.rule === "over-line-bound") : [];
++const policy = measured ? readBoundaryPolicy(root) : null;
++const byRule = (rule) => (measured ? result.violations.filter((violation) => violation.rule === rule).length : 0);
++
++function inversion() {
++  const counted = rows.filter((entry) => !entry.test && [LIB, LIB_GUARD].includes(path.posix.dirname(entry.file)))
++    .filter((entry) => { const name = path.posix.basename(entry.file); return !name.includes(".test.") && !name.includes("fixture") && !name.startsWith("test-"); }); // the name rule of case R1
++  const part = (folder) => {
++    const edges = counted.filter((entry) => path.posix.dirname(entry.file) === folder).flatMap((entry) => importTargets(entry.file).filter((target) => INVERTED_TARGETS.some((prefix) => target.startsWith(prefix))).map((target) => [entry.file, target]));
++    return { edges: edges.length, files: new Set(edges.map(([file]) => file)).size };
++  };
++  const lib = part(LIB);
++  const libGuard = part(LIB_GUARD);
++  return { edges: lib.edges + libGuard.edges, files: lib.files + libGuard.files, lib, libGuard };
++}
++
++function folderPairs(withTests) {
++  const edges = new Map();
++  for (const entry of rows) {
++    if (!withTests && entry.test) continue;
++    for (const target of importTargets(entry.file)) {
++      if (!sources.has(target) || (!withTests && sources.get(target).test)) continue;
++      const from = path.posix.dirname(entry.file);
++      const to = path.posix.dirname(target);
++      if (from !== to) edges.set(from, (edges.get(from) ?? new Set()).add(to));
++    }
++  }
++  return [...edges.keys()].flatMap((from) => [...edges.get(from)].filter((to) => from < to && edges.get(to)?.has(from)));
++}
++
++function fitnessModules() {
++  const text = readText("architecture/fitness-model.json");
++  if (text === null) return { reason: "the fitness model (architecture/fitness-model.json) is not readable" };
++  try {
++    const model = JSON.parse(text);
++    return Array.isArray(model.modules) ? { count: model.modules.length } : { reason: "the fitness model has no modules list" };
++  } catch { return { reason: "the fitness model is not valid JSON" }; }
++}
++
++const table = [
++  row(1, "non-test files over the line bound / lines held by them", PRODUCER, `${CHECK}: every over-line-bound observation, excepted or not (_observed)`, () => ({
++    values: { files: overObserved.length, lines: overObserved.reduce((sum, violation) => sum + violation.lines, 0), bound: result.policy.lineBound },
++    get text() { return `${this.values.files} files / ${this.values.lines} lines (bound ${this.values.bound})`; },
++  })),
++  row(2, "files past their accepted ratchet", PRODUCER, `${CHECK}: over-line files whose lines exceed the maxLines of their boundary-policy exception`, () => {
++    if (!policy.ok) return { reason: `the boundary policy is not readable: ${policy.errors.join("; ")}` };
++    const accepted = new Map(policy.policy.exceptions.filter((entry) => entry.rule === "over-line-bound").map((entry) => [entry.path, entry.maxLines]));
++    const files = overObserved.filter((violation) => accepted.has(violation.file) && violation.lines > accepted.get(violation.file)).length;
++    return { values: { files }, text: `${files} files` };
++  }),
++  row(3, "exception count (all / over-line)", PRODUCER, "architecture/boundary-policy.json exceptions (readBoundaryPolicy)", () => {
++    if (!policy.ok) return { reason: `the boundary policy is not readable: ${policy.errors.join("; ")}` };
++    const all = policy.policy.exceptions.length;
++    const overLine = policy.policy.exceptions.filter((entry) => entry.rule === "over-line-bound").length;
++    return { values: { all, overLine }, text: `${all} / ${overLine}` };
++  }),
++  row(4, "lib and lib/guard imports of scripts/ and hooks/ (edges / importing files)", PRODUCER, `non-test files directly in ${LIB} and ${LIB_GUARD} (case R1 of plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs counts files the same way, for ${LIB} only); fixture and test-helper names are left out`, () => {
++    const values = inversion();
++    return { values, text: `${values.edges} edges from ${values.files} files (lib ${values.lib.edges} / ${values.lib.files}, lib/guard ${values.libGuard.edges} / ${values.libGuard.files})` };
++  }),
++  row(5, "mutually importing folder pairs (without / with test files)", PRODUCER, "plan A.4 (folder pairs that import each other): the directory of each source file, edges as defined in the header of this script (A.1); a pair counts once when each folder has a file edge to the other", () => {
++    const values = { pairs: folderPairs(false).length, pairsWithTests: folderPairs(true).length };
++    return { values, text: `${values.pairs} (${values.pairsWithTests} with test files)` };
++  }),
++  row(6, "unowned paths", PRODUCER, `${CHECK}: violations with rule unowned-path (findings, accepted exceptions are not counted)`, () => ({ values: { paths: byRule("unowned-path") }, text: String(byRule("unowned-path")) })),
++  row(7, "forbidden-dependency findings", PRODUCER, `${CHECK}: violations with rule forbidden-dependency (findings)`, () => ({ values: { findings: byRule("forbidden-dependency") }, text: String(byRule("forbidden-dependency")) })),
++  row(8, "modules in the map / in the fitness model", PRODUCER, `${CHECK}: counts.modules; architecture/fitness-model.json: modules list length`, () => {
++    const fitness = fitnessModules();
++    if (fitness.reason) return { reason: fitness.reason };
++    const values = { map: result.counts.modules, fitnessModel: fitness.count, equal: result.counts.modules === fitness.count };
++    return { values, text: `${values.map} / ${values.fitnessModel}`, note: "no check compares them (remediation plan D.6, stated there and not re-verified by this script)" };
++  }),
++];
++
++const byId = (id) => table.find((entry) => entry.id === id);
++const edgeRow = byId(4);
++const overRow = byId(1);
++const wording = {
++  layeringRestored: edgeRow.produced && edgeRow.values.edges === 0
++    ? { supported: true, reason: "0 lib and lib/guard imports of scripts/ and hooks/" }
++    : { supported: false, reason: edgeRow.produced ? `${edgeRow.values.edges} such imports remain` : "the edge count was not produced" },
++  modular: { supported: false, reason: "no module-layer check exists" },
++  exampleOfRequiredArchitecture: overRow.produced && overRow.values.files === 0
++    ? { supported: true, reason: "no non-test file is over the line bound" }
++    : { supported: false, reason: overRow.produced ? `${overRow.values.files} non-test files are over the line bound` : "the over-bound count was not produced" },
++};
++const remainingAll = overObserved.map((violation) => ({ file: violation.file, lines: violation.lines })).sort((a, b) => b.lines - a.lines || a.file.localeCompare(b.file));
++const remaining = remainingAll.slice(0, REMAINING_CAP);
++
++if (asJson) {
++  console.log(JSON.stringify({ rows: table, wording, remaining, remainingTotal: remainingAll.length }, null, 2));
++} else {
++  const out = ["| # | Number | Value | Produced by | Counted as |", "|---|---|---|---|---|"];
++  for (const entry of table) out.push(`| ${entry.id} | ${entry.label} | ${entry.produced ? entry.text : `not produced: ${entry.reason}`} | \`${entry.command}\` | ${entry.source}${entry.note ? ` (${entry.note})` : ""} |`);
++  const verdict = (claim) => (claim.supported ? `supported (${claim.reason})` : `not supported (${claim.reason})`);
++  out.push("", "Wording the release notes may use:",
++    `- layering restored: ${verdict(wording.layeringRestored)}`,
++    `- modular: ${verdict(wording.modular)}`,
++    `- the Pipeline as an example of the architecture it requires: ${verdict(wording.exampleOfRequiredArchitecture)}`,
++    "", `What remains by file and size (non-test files over the bound, largest first, at most ${REMAINING_CAP}):`);
++  for (const entry of remaining) out.push(`- ${entry.lines} ${entry.file}`);
++  if (remainingAll.length > remaining.length) out.push(`- ... ${remainingAll.length - remaining.length} more`);
++  if (remainingAll.length === 0) out.push("- none");
++  console.log(out.join("\n"));
++}
+diff --git a/scripts/arch-release-numbers.test.mjs b/scripts/arch-release-numbers.test.mjs
+new file mode 100644
+index 000000000..e6afed5df
+--- /dev/null
++++ b/scripts/arch-release-numbers.test.mjs
+@@ -0,0 +1,148 @@
++// SPDX-License-Identifier: SUL-1.0
++// Tests of scripts/arch-release-numbers.mjs (candidate 33, REL-1, AC-108): the eight architecture numbers of the remediation plan D.6 as
++// one reproducible output, and the honest-wording rule printed under them. Each case builds a real Git fixture and runs the real script.
++import { after, test } from "node:test";
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import os from "node:os";
++import path from "node:path";
++import { fileURLToPath } from "node:url";
++
++const SCRIPT = fileURLToPath(new URL("./arch-release-numbers.mjs", import.meta.url));
++const roots = [];
++after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
++
++const lines = (count) => `${Array.from({ length: count }, (_unused, index) => `// ${index}`).join("\n")}\n`;
++const concept = (id, owned, deps = []) => `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id} module\nnonResponsibilities: []\nownedPaths:\n${owned.map((entry) => `  - ${entry}`).join("\n")}\npublicContracts: []\nallowedDependencies:${deps.length ? `\n${deps.map((dep) => `  - ${dep}`).join("\n")}` : " []"}\nauthorityEffects: []\nverificationEntryPoints: []\nadrReferences: []\n---\n\n# ${id}\n`;
++
++// A tree shaped like the plugin: one module owns plugins/**, another owns extra/** and is not allowed to import it.
++function fixture({ map = true, fitness = true, files = {}, exceptions = [] } = {}) {
++  const root = mkdtempSync(path.join(os.tmpdir(), "arch-release-"));
++  roots.push(root);
++  const write = (rel, text) => { mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); writeFileSync(path.join(root, rel), text); };
++  if (map) {
++    write("architecture/map/index.md", "# Map\n");
++    write("architecture/map/core.md", concept("core", ["plugins/**"]));
++    write("architecture/map/extra.md", concept("extra", ["extra/**"]));
++    write("architecture/boundary-policy.json", JSON.stringify({ schema: "pipeline.architecture-boundary-policy.v1", exceptions }));
++  }
++  if (fitness) write("architecture/fitness-model.json", JSON.stringify({ modules: [{ id: "core" }] }));
++  for (const [rel, text] of Object.entries(files)) write(rel, text);
++  const git = (...args) => assert.equal(spawnSync("git", args, { cwd: root, encoding: "utf8" }).status, 0, args.join(" "));
++  git("init", "-q");
++  git("add", "-A");
++  return root;
++}
++
++// The import statements of the fixture files are built here, so that this file holds no literal import of its own that the boundary check would read as one.
++const imp = (spec) => `${["im", "port"].join("")} ${JSON.stringify(spec)};\n`;
++const P = "plugins/pipeline-core";
++const BASE_FILES = {
++  // lib -> scripts (counted), scripts -> lib: the folder pair lib <-> scripts imports itself both ways
++  [`${P}/lib/a.mjs`]: `${imp("../scripts/s.mjs")}export {};\n`,
++  [`${P}/scripts/s.mjs`]: `${imp("../lib/a.mjs")}export {};\n`,
++  // lib/guard -> hooks (counted)
++  [`${P}/lib/guard/g.mjs`]: `${imp("../../hooks/h.mjs")}export {};\n`,
++  [`${P}/hooks/h.mjs`]: "export {};\n",
++  // never counted: a test file, a fixture helper and a test helper of lib importing scripts/ or hooks/
++  [`${P}/lib/a.test.mjs`]: imp("../scripts/s.mjs"),
++  [`${P}/lib/some-fixture.mjs`]: imp("../hooks/h.mjs"),
++  [`${P}/lib/test-helper.mjs`]: imp("../hooks/h.mjs"),
++  // a pair that exists only through a test file: hooks <-> lib/guard
++  [`${P}/hooks/h.test.mjs`]: imp("../lib/guard/g.mjs"),
++  // size: two over the bound (one inside its ratchet, one past it), a test file over the bound is not counted
++  [`${P}/lib/big.mjs`]: lines(1001),
++  [`${P}/lib/big2.mjs`]: lines(1200),
++  [`${P}/lib/huge.test.mjs`]: lines(1500),
++  // one unowned path and one forbidden dependency (extra -> core is not allowed)
++  "loose/x.mjs": "export {};\n",
++  "extra/e.mjs": imp("../plugins/pipeline-core/lib/a.mjs"),
++};
++const EXCEPTIONS = [
++  { rule: "over-line-bound", path: `${P}/lib/big.mjs`, maxLines: 1001, reason: "fixture" },
++  { rule: "over-line-bound", path: `${P}/lib/big2.mjs`, maxLines: 1100, reason: "fixture" },
++];
++
++const run = (root, ...args) => spawnSync(process.execPath, [SCRIPT, root, ...args], { encoding: "utf8" });
++const json = (root) => { const r = run(root, "--json"); assert.equal(r.status, 0, r.stderr); return JSON.parse(r.stdout); };
++const row = (report, id) => report.rows.find((entry) => entry.id === id);
++
++test("REL1-01 the output has all eight rows of D.6, each with the command that produced it, and the measured values", () => {
++  const report = json(fixture({ files: BASE_FILES, exceptions: EXCEPTIONS }));
++  assert.deepEqual(report.rows.map((entry) => entry.id), [1, 2, 3, 4, 5, 6, 7, 8]);
++  for (const entry of report.rows) {
++    assert.equal(entry.produced, true, `row ${entry.id}`);
++    assert.match(entry.command, /arch-release-numbers\.mjs/u, `row ${entry.id} names its command`);
++  }
++  assert.deepEqual(row(report, 1).values, { files: 2, lines: 2201, bound: 1000 }, "a test file over the bound is not counted");
++  assert.deepEqual(row(report, 2).values, { files: 1 }, "only the file past its accepted maxLines");
++  assert.deepEqual(row(report, 3).values, { all: 2, overLine: 2 });
++  assert.equal(row(report, 4).values.edges, 2, "lib -> scripts and lib/guard -> hooks; the test file, the fixture and the test helper are not counted");
++  assert.equal(row(report, 4).values.files, 2);
++  assert.deepEqual(row(report, 5).values, { pairs: 1, pairsWithTests: 2 });
++  assert.deepEqual(row(report, 6).values, { paths: 1 });
++  assert.deepEqual(row(report, 7).values, { findings: 1 });
++  assert.deepEqual(row(report, 8).values, { map: 2, fitnessModel: 1, equal: false });
++  assert.match(row(report, 8).note, /no check compares/u);
++});
++
++test("REL1-02 the markdown output lists the eight rows and the wording lines, and reading changes nothing", () => {
++  const root = fixture({ files: BASE_FILES, exceptions: EXCEPTIONS });
++  const before = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout;
++  const result = run(root);
++  assert.equal(result.status, 0, result.stderr);
++  for (let id = 1; id <= 8; id += 1) assert.match(result.stdout, new RegExp(`^\\| ${id} \\|`, "mu"), `row ${id} is in the table`);
++  assert.match(result.stdout, /layering restored: not supported/u);
++  assert.match(result.stdout, /modular: not supported/u);
++  assert.equal(spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout, before, "the script wrote no file");
++  assert.ok(!result.stdout.includes(root), "the output carries no absolute path");
++});
++
++test("REL1-03 a number that cannot be produced says so instead of printing zero", () => {
++  const noMap = json(fixture({ map: false, fitness: false, files: BASE_FILES }));
++  assert.equal(noMap.rows.length, 8);
++  for (const entry of noMap.rows.filter((one) => one.id !== 8)) {
++    assert.equal(entry.produced, false, `row ${entry.id}`);
++    assert.match(entry.reason, /not-applicable|no architecture map/u, `row ${entry.id}`);
++    assert.equal(entry.values, undefined, `row ${entry.id} carries no number`);
++  }
++  assert.equal(noMap.wording.layeringRestored.supported, false, "an unproduced edge count never supports the claim");
++  assert.equal(noMap.wording.exampleOfRequiredArchitecture.supported, false);
++  const noFitness = json(fixture({ fitness: false, files: BASE_FILES, exceptions: EXCEPTIONS }));
++  assert.equal(row(noFitness, 8).produced, false, "the pair of module counts needs both halves");
++  assert.match(row(noFitness, 8).reason, /fitness model/u);
++  assert.equal(row(noFitness, 1).produced, true, "the other rows are unaffected");
++});
++
++test("REL1-04 the honest wording: 'layering restored' only at zero edges, 'modular' never, the remaining files by size", () => {
++  const withEdges = json(fixture({ files: BASE_FILES, exceptions: EXCEPTIONS }));
++  assert.equal(withEdges.wording.layeringRestored.supported, false);
++  assert.match(run(fixture({ files: BASE_FILES, exceptions: EXCEPTIONS })).stdout, /layering restored: not supported \(2 /u);
++  assert.equal(withEdges.wording.modular.supported, false);
++  assert.equal(withEdges.wording.exampleOfRequiredArchitecture.supported, false, "two files are over the bound");
++  assert.deepEqual(withEdges.remaining, [{ file: `${P}/lib/big2.mjs`, lines: 1200 }, { file: `${P}/lib/big.mjs`, lines: 1001 }]);
++
++  const clean = { ...BASE_FILES };
++  for (const key of [`${P}/lib/a.mjs`, `${P}/lib/guard/g.mjs`, `${P}/lib/some-fixture.mjs`, `${P}/lib/test-helper.mjs`, `${P}/lib/a.test.mjs`, `${P}/lib/big.mjs`, `${P}/lib/big2.mjs`]) delete clean[key];
++  const restored = fixture({ files: clean });
++  const report = json(restored);
++  assert.equal(row(report, 4).values.edges, 0);
++  assert.equal(report.wording.layeringRestored.supported, true);
++  assert.equal(report.wording.modular.supported, false, "no module-layer check exists, so this stays unsupported at zero edges");
++  assert.equal(report.wording.exampleOfRequiredArchitecture.supported, true, "no file is over the bound");
++  assert.deepEqual(report.remaining, []);
++  assert.match(run(restored).stdout, /layering restored: supported/u);
++});
++
++test("REL1-05 the remaining files are sorted by lines, largest first, and capped at twenty", () => {
++  const files = { ...BASE_FILES };
++  for (let index = 0; index < 22; index += 1) files[`${P}/lib/many${String(index).padStart(2, "0")}.mjs`] = lines(1002 + index);
++  const report = json(fixture({ files, exceptions: EXCEPTIONS }));
++  assert.equal(row(report, 1).values.files, 24);
++  assert.equal(report.remaining.length, 20);
++  const sizes = report.remaining.map((entry) => entry.lines);
++  assert.deepEqual(sizes, [...sizes].sort((a, b) => b - a));
++  assert.equal(sizes[0], 1200, "big2 is the largest file");
++  assert.match(run(fixture({ files, exceptions: EXCEPTIONS })).stdout, /4 more/u, "the cap is stated, not silent");
++});
