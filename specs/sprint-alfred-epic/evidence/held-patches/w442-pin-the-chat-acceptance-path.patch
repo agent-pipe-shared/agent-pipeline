@@ -1,0 +1,158 @@
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 06a047443..7ab55cdaa 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -11,6 +11,8 @@ import { dirname, join } from "node:path";
+ import { finishFeature, oneShotClose } from "./finish-feature.mjs";
+ import { gateChangeAcknowledgementRepair } from "../lib/gate-definition-changes.mjs";
+ import { canonical } from "../lib/po-approval-proof.mjs";
++import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
++import { humanCommandLine } from "../lib/human-command-render.mjs";
+ import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+ import { closeSbom } from "../lib/sbom-close.mjs";
+ import { applyAcceptanceSection, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
+@@ -281,7 +283,9 @@ const SIGNATURE_COMMAND = { executable: "node", argv: ["po-human-approval.mjs",
+ // C22 (CGR-06, restated in place, QG-04): the one-shot now asks the human once before its irreversible part, so every fixture input carries the
+ // human's recorded answer unless a case sets `acceptance: false` to examine the question itself. `handover` / `telemetry` seed the files the
+ // tracked-effects digest reads; with neither, no handover writer is called and the call lists of the existing cases stay as they were.
+-function oneShotFixture({ continuity = false, resultBound = true, verifyRed = false, securityBlocking = false, packetOnDisk = true, startPhase = null, closed = false, acknowledgementMissing = false, addendaWritten = false, acceptance = true, handover = false, telemetry = false, criticStanding = { status: "passed" }, residualOnRecord = false, language = null, postimageBlocking = false, gateChangesUnproven = false, bootstrap = "refused", ownerRoute = false, movedAside = false, correctionRound = false } = {}) {
++function oneShotFixture({ continuity = false, resultBound = true, verifyRed = false, securityBlocking = false, packetOnDisk = true, startPhase = null, closed = false, acknowledgementMissing = false, addendaWritten = false, acceptance = true, handover = false, telemetry = false, criticStanding = { status: "passed" }, residualOnRecord = false, language = null, postimageBlocking = false, gateChangesUnproven = false, bootstrap = "refused", ownerRoute = false, movedAside = false, correctionRound = false, acceptanceMode = "chat" } = {}) {
++  // C33-ACC-S1 (ADR-0106 stage 1): every acceptance case runs on the chat path, so the fixture COMMITS `gates.human_approval: chat` (what the committed-bytes reader needs to return chat); `acceptanceMode: null` commits no pipeline.user.yaml at all
++  // (the reader's fail-closed default, signature), for the cases that write their own pipeline.user.yaml and for the cases of the signature route.
+   // C30D-G1: `bootstrap` names what the Result bootstrap stand-ins answer (a refused plan by default, so the cases written before the close ran the bootstrap itself keep their stop); `ownerRoute` gives the repository a session-authority catalogue.
+   const independenceChecks = []; const gateChangeChecks = []; const ownerRouteCalls = []; let retired = false; let bootstrapped = false;
+   const root = realpathSync(mkdtempSync(join(tmpdir(), "one-shot-close-")));
+@@ -294,6 +298,7 @@ function oneShotFixture({ continuity = false, resultBound = true, verifyRed = fa
+     ...(continuity ? { continuity: { revision: retired || bootstrapped ? 4 : 3, ...(correctionRound ? { resultRetirements: [{ reason: "declined-acceptance" }] } : {}), ...(language === null ? {} : { runtime: { humanFacingLanguage: language } }), queueHead: { nextAction }, authority: { result: (resultBound || bootstrapped) && !retired ? { path: "specs/feature-abc/result.md", sha256: resultSha } : null } } } : {}) });
+   const writeState = (value) => writeFileSync(join(root, STATE_PATH), `${JSON.stringify(value)}\n`);
+   writeState(closed ? { schema: "pipeline.state.v0", closedFeatures: [{ id: "feature-abc" }] } : stateValue("review"));
++  if (acceptanceMode !== null) writeFileSync(join(root, "pipeline.user.yaml"), `gates:\n  human_approval: ${acceptanceMode}\n`);
+   if (handover) { mkdirSync(join(root, "project")); mkdirSync(join(root, "docs")); writeFileSync(join(root, "project/pipeline.json"), `${JSON.stringify({ handover: "docs/state.md" })}\n`); writeFileSync(join(root, "docs/state.md"), "# State\n\n## Current state\n\nFeature `feature-abc` is active in implementation.\n"); }
+   if (telemetry) { mkdirSync(join(root, "telemetry")); writeFileSync(join(root, "telemetry/costs.md"), "| session | cost |\n"); }
+   git("add", "-A"); git("commit", "-q", "-m", "baseline");
+@@ -915,7 +920,7 @@ test("C30J-J7: CLOSE-GATE-CHANGE-UNPROVEN names the way out on a clean and on a
+     assert.doesNotMatch(stopped.stop.repair, /git restore/u, "no gate-definition file is dirty: no restore is offered");
+     assert.match(stopped.stop.repair, /^nothing was written; the PO acknowledges the unproven gate-definition changes once for this range: run node \S+pipeline-state\.mjs approve-gate-change-acknowledgement --by/u, "the acknowledgement stays the first step");
+   } finally { rmSync(clean.root, { recursive: true, force: true }); }
+-  const f = oneShotFixture({ gateChangesUnproven: true });
++  const f = oneShotFixture({ gateChangesUnproven: true, acceptanceMode: null }); // C33-ACC-S1: this case writes and commits its own pipeline.user.yaml, so the fixture commits none
+   try {
+     writeFileSync(join(f.root, "pipeline.user.yaml"), "gates: {}\n"); f.git("add", "--", "pipeline.user.yaml"); f.git("commit", "-q", "-m", "calibration");
+     writeFileSync(join(f.root, "pipeline.user.yaml"), "gates: { changed: true }\n"); writeFileSync(join(f.root, "leftover.md"), "x\n");
+@@ -1326,6 +1331,99 @@ test("C22 CGR-06: a resumed close never asks (the question belongs to the eviden
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// ---- C33-ACC-S1 (ADR-0106 stage 1, slice S1; AC-108 is the closest existing accepted criterion): the chat path is pinned byte for byte BEFORE the signature route exists ----
++// In `chat` mode ADR-0106 changes nothing (Decision 3): the fixed yes question, the attribution label, the stops and the decline stay as they are. These cases run the existing flow on a repository that
++// COMMITS `gates.human_approval: chat` (the fixture default) and assert stored bytes and exact texts, so the slice that gives the default mode `signature` its own route cannot move the chat path unseen.
++const CHAT_YES_TEXT = "\"yes, I accept\", \"yes\", \"yes, accepted\", \"accepted\", \"I accept\", or another plainly positive answer such as \"good\", \"ok\", \"approved\"";
++const FINISH_SCRIPT = fileURLToPath(new URL("./finish-feature.mjs", import.meta.url));
++const chatRerun = (f, { packet = true } = {}) => `${humanCommandLine({ argv: [FINISH_SCRIPT, "--one-shot", "--root", f.root, "--by", "PO", "--architecture-impact", "no-architecture-impact"] })}${packet ? ` --critic-packet-id ${f.packetId}` : ""}`;
++const onTheChatPath = (f) => { const read = readHumanApprovalMode(f.root, { legacyKind: "push" }); assert.deepEqual({ mode: read.mode, source: read.source, scope: read.scope }, { mode: "chat", source: "pipeline.user.yaml", scope: "global" }, "the repository commits the chat mode, so this case runs on the chat path"); };
++
++test("C33-ACC-S1: the fixture commits gates.human_approval: chat by default, and its option off commits no pipeline.user.yaml (the signature default)", () => {
++  const f = oneShotFixture();
++  try {
++    onTheChatPath(f);
++    assert.equal(f.git("show", "HEAD:pipeline.user.yaml"), "gates:\n  human_approval: chat\n", "the committed bytes");
++    assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), "", "the committed file leaves the tree clean");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  const bare = oneShotFixture({ acceptanceMode: null });
++  try {
++    const read = readHumanApprovalMode(bare.root, { legacyKind: "push" });
++    assert.deepEqual({ mode: read.mode, source: read.source }, { mode: "signature", source: "default" }, "no committed file: the reader's own fail-closed default");
++    assert.equal(bare.git("ls-tree", "-r", "--name-only", "HEAD").split("\n").includes("pipeline.user.yaml"), false, "measured: the base fixture commits no pipeline.user.yaml");
++  } finally { rmSync(bare.root, { recursive: true, force: true }); }
++});
++
++test("C33-ACC-S1: the chat acceptance record is stored byte for byte as it is rendered today: literal answer, candidate, open checks, the attribution sentence, nothing else", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    onTheChatPath(f);
++    const head = headOf(f);
++    const result = oneShotClose({ ...f.input, humanAcceptance: "Yes, I accept.", openChecks: ["real device check"] }, { runCommand: f.runner });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    const stored = readFileSync(join(f.root, ACCEPTANCE_FILE));
++    const expected = ["# Human acceptance", "", "<!-- close-acceptance:begin -->", "## Human acceptance of this feature package", "",
++      `- Candidate: \`${head}\``, "- Answer (literal): \"Yes, I accept.\"", "- Open checks:", "  - real device check", "  - any manual or real-device check of the product, which this close does not run",
++      "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.",
++      "<!-- close-acceptance:end -->", ""].join("\n");
++    assert.equal(stored.toString("utf8"), expected, "the stored text");
++    assert.equal(sha256Of(stored), sha256Of(expected), "the stored bytes");
++    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc"), { candidate: head, answer: "Yes, I accept.", openChecks: ["real device check", "any manual or real-device check of the product, which this close does not run"], path: ACCEPTANCE_FILE }, "the record reads back with exactly these four fields (no basis key)");
++    assert.ok(result.commit.paths.includes(ACCEPTANCE_FILE), "the record travels in the one close commit");
++    assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/human-acceptance.md")), false, "no second copy and no signature or proof file is written");
++    assert.deepEqual(readdirSync(join(f.root, "specs/feature-abc/evidence")).sort(), ["audit-request.json", "gate-changes.json", "sbom", "tracked-close.json", "verify-candidate.json"], "the evidence directory holds exactly today's files: no signature, proof or request file");
++    assert.deepEqual(forbidden(f.calls), []);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exact text: no active feature, the question after the Verify, and a non-yes answer; none of them writes an acceptance", () => {
++  const closed = oneShotFixture({ closed: true });
++  try {
++    onTheChatPath(closed);
++    const stopped = oneShotClose({ ...closed.input, criticPacketId: null }, { runCommand: closed.runner });
++    assert.deepEqual({ status: stopped.status, stage: stopped.stage, code: stopped.stop.code, reason: stopped.stop.reason }, { status: "stopped", stage: "preflight", code: "ONESHOT-NO-ACTIVE-FEATURE", reason: "Pipeline State has no active feature, so there is nothing to close." });
++    assert.equal(stopped.stop.repair, `if a close was started, rerun with the lifecycle id it printed: ${chatRerun(closed, { packet: false })} --resume-lifecycle-id <id>`);
++  } finally { rmSync(closed.root, { recursive: true, force: true }); }
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    onTheChatPath(f);
++    const head = headOf(f); const rerun = chatRerun(f);
++    const bothWays = `if the human answered with one of the clear yes forms (${CHAT_YES_TEXT}), rerun the identical command: ${rerun} --human-acceptance "<the human's literal answer>". Any other answer (a bug, a change request, a doubt, a question) is a decline, not an acceptance: rerun the identical command with ${rerun} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design.`;
++    const asked = oneShotClose(f.input, { runCommand: f.runner });
++    assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
++    assert.equal(asked.stop.reason, `Do you accept the feature package feature-abc at candidate ${head}? The candidate Verify has passed for this candidate. The performed close counts as the human acceptance of this feature package. Checks still open: any manual or real-device check of the product, which this close does not run. To accept, answer with one of these forms: ${CHAT_YES_TEXT}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`);
++    assert.equal(asked.stop.repair, `the candidate Verify passed and its evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
++    assert.deepEqual(f.calls, BEFORE_THE_QUESTION); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false); assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`);
++    const callsAfterQuestion = f.calls.length;
++    const notYes = oneShotClose({ ...f.input, humanAcceptance: "no, it crashes" }, { runCommand: f.runner });
++    assert.deepEqual({ status: notYes.status, stage: notYes.stage, code: notYes.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-NOT-YES" });
++    assert.equal(notYes.stop.reason, `The answer given with --human-acceptance is none of the clear yes forms ${CHAT_YES_TEXT} (case, commas, spaces and a closing . or ! do not matter), so it is not recorded as an acceptance.`);
++    assert.equal(notYes.stop.repair, `nothing was written by this call; what the asking call's Verify left in the tree (its evidence, the package move) stays uncommitted, do not commit it: the next rerun discards it. ${bothWays} The answer is recorded as an attribution record in the feature's acceptance record only for the yes form; nothing is signed.`);
++    assert.equal(f.calls.length, callsAfterQuestion, "the answer is checked before any stage runs"); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false, "a non-yes answer records nothing");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C33-ACC-S1: --human-decline is unchanged: the decline record is stored byte for byte, no acceptance is written, no Verify runs, and the result names the same stages, message and absence of a Result to retire", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    onTheChatPath(f);
++    const head = headOf(f); const answer = "no, the start button does nothing";
++    const result = oneShotClose({ ...f.input, humanDecline: answer, openChecks: ["real device check"] }, { runCommand: f.runner, nowFn: () => "2026-11-20T09:00:00.000Z" });
++    assert.equal(result.status, "declined", JSON.stringify(result).slice(0, 400));
++    assert.equal(result.decline.path, `specs/feature-abc/evidence/human-decline-${head.slice(0, 12)}-${sha256Of(answer).slice(0, 8)}.md`);
++    const stored = readFileSync(join(f.root, result.decline.path));
++    const expected = ["<!-- close-decline:begin -->", "## Human decline of this feature package", "", `- Candidate: \`${head}\``, "- Declined at: 2026-11-20T09:00:00.000Z", `- Answer (literal): ${JSON.stringify(answer)}`,
++      "- Open checks:", "  - real device check", "  - any manual or real-device check of the product, which this close does not run",
++      "- Record type: an attribution record of the human's answer in the chat. It is not an acceptance and not a signature; the feature returns to a correction round (correction dispatch, Critic delta round, then the close again) without reopening the design.",
++      "<!-- close-decline:end -->", ""].join("\n");
++    assert.equal(stored.toString("utf8"), expected, "the stored text"); assert.equal(result.decline.sha256, sha256Of(stored), "the digest of the stored bytes");
++    assert.deepEqual({ featureId: result.featureId, retired: result.retired, stages: result.stages, candidate: result.decline.candidate }, { featureId: "feature-abc", retired: null, stages: ["decline-record"], candidate: head });
++    assert.equal(result.message, "The acceptance was declined: the human's words are recorded (not as an acceptance), the bound Result is retired and the feature returns to a correction round without reopening the design. Nothing was closed, signed or pushed, and this call ran no Verify; any uncommitted outputs of an earlier call's Verify were discarded, and the next close verifies the new candidate again. Follow `next` in order.");
++    assert.equal(readAcceptanceRecord(f.root, "feature-abc"), null); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false);
++    assert.deepEqual(f.calls, [], "no State transition and no Verify"); assert.deepEqual(forbidden(f.calls), []);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ // ---- C30I-S7 (AC-110): a close resumed after a move-aside keeps the owner-route resume behaviour ----
+ // The first pass wrote the audit request and then stopped before the close request existed (a PO-run move-aside removed the catalogue in between).
+ const firstPassStopped = (f) => writeFileSync(join(f.root, "specs/feature-abc/evidence/audit-request.json"), `${JSON.stringify({ criticVerifyLifecycleId: "d".repeat(64) })}\n`);
+@@ -2002,13 +2100,13 @@ test("G20-66: every close stage that writes protected files arms the commit of e
+ // CGR-13 (PO decision: the commits stay as they are): a commit is an evidence commit when every path it touches is an administration/documentation path of the
+ // shared path set, a path under specs/<feature>/evidence/ or audit-bundles/, or a root evidence record; any other path (source, an ADR, the spec text) makes it a product commit.
+ function commitFile(f, path, text, message) { mkdirSync(dirname(join(f.root, path)), { recursive: true }); writeFileSync(join(f.root, path), text); f.git("add", "-A"); f.git("commit", "-q", "-m", message); }
+-function closedLocalFixture() {
+-  const f = oneShotFixture({ closed: true, startPhase: "cleanup-complete" });
++function closedLocalFixture({ acceptanceMode = "chat" } = {}) {
++  const f = oneShotFixture({ closed: true, startPhase: "cleanup-complete", acceptanceMode });
+   f.resumed = { ...f.input, criticPacketId: null, resumeLifecycleId: "lc-1" };
+   return f;
+ }
+ test("C22B CGR-13: closed-local counts the product commits and the evidence commits of the feature range separately, by the touched paths", () => {
+-  const f = closedLocalFixture();
++  const f = closedLocalFixture({ acceptanceMode: null }); // C33-ACC-S1: a committed pipeline.user.yaml would make the baseline commit (the first commit touching the feature) a product commit; this case counts commits by touched paths and asks no acceptance
+   try {
+     // the baseline commit (state file and the feature's result.md) is the first commit that touches specs/feature-abc: an evidence commit
+     commitFile(f, "src/app.mjs", "export const a = 1;\n", "feat: product");
