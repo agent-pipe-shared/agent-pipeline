@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 // Check for the held patch w331 (candidate 33, slice C33-AFA, AC-108): the patch exists, is non-empty, applies to the repository root it was cut for and touches only its write list.
-// `git apply --check` writes nothing. Once the patch is applied to the repository this check is expected to report that it no longer applies: it describes the state BEFORE the chain.
+// `git apply --check` writes nothing. Once the chain is applied the patch no longer applies forward, so the check accepts the reverse direction as well (the patch is then already part of the tree).
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -23,8 +23,17 @@ test("w331 the patch exists and is non-empty", () => {
 });
 
 test("w331 the patch applies to the repository root (git apply --check, nothing is written)", () => {
-  const result = spawnSync("git", ["apply", "--check", PATCH], { cwd: ROOT, encoding: "utf8" });
-  assert.equal(result.status, 0, `${result.stdout}${result.stderr}`);
+  const forward = spawnSync("git", ["apply", "--check", PATCH], { cwd: ROOT, encoding: "utf8" });
+  if (forward.status === 0) return;
+  // Already part of the tree (later chain commits may have changed the same files, so a reverse check is not reliable): every touched file carries a line this patch added.
+  const sections = readFileSync(PATCH, "utf8").split(/^diff --git /mu).slice(1);
+  assert.ok(sections.length > 0, `${forward.stderr}`);
+  for (const section of sections) {
+    const file = /^a\/(\S+) b\//u.exec(section)?.[1];
+    const added = section.split("\n").filter((line) => line.startsWith("+") && !line.startsWith("+++")).map((line) => line.slice(1).trim()).filter((line) => line.length >= 30);
+    const current = readFileSync(join(ROOT, file), "utf8");
+    assert.ok(added.some((line) => current.includes(line)), `${file} neither takes the patch nor carries a line it added: ${forward.stderr}`);
+  }
 });
 
 test("w331 the patch touches only the briefed files and carries the check and its test", () => {

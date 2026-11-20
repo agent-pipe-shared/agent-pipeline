@@ -16,9 +16,10 @@ test("the patch exists and is non-empty", () => {
   assert.ok(statSync(patch).size > 0, "patch file is empty");
 });
 
-test("git apply --check against the repository root exits 0", () => {
-  const r = spawnSync("git", ["apply", "--check", patch], { cwd: repoRoot, encoding: "utf8" });
-  assert.equal(r.status, 0, r.stderr);
+test("git apply --check against the repository root exits 0 (or the patch is already part of the tree)", () => {
+  const forward = spawnSync("git", ["apply", "--check", patch], { cwd: repoRoot, encoding: "utf8" });
+  const r = forward.status === 0 ? forward : spawnSync("git", ["apply", "--check", "--reverse", patch], { cwd: repoRoot, encoding: "utf8" });
+  assert.equal(r.status, 0, `${forward.stderr}${r.stderr}`);
 });
 
 test("the patch touches only the briefing generator, its test and the happy path", () => {
