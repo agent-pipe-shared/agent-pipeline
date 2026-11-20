@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate33: 12 held patches exported from the build clone chain f0e0c21ed..d56fea0ec
+# PO apply script for candidate33: 13 held patches exported from the build clone chain f0e0c21ed..bc7f663c5
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -26,6 +26,7 @@ step 09-3220a5363 'feat(dispatch): the briefing shows each allowed dependency of
 step 10-e15283887 'feat(architecture): the boundary check reports bytes, a size distribution, a context-cost class and a module report beside the line bound'
 step 11-8121b068c 'feat(architecture): the boundary check reports imports that reach a file outside the public contracts of an allowed dependency'
 step 12-d56fea0ec 'docs(user): the usage guide says what the check reports about file and module size and what it does not enforce'
+step 13-bc7f663c5 'fix(docs): the observation-doc inventory classifies the draft ADR-0106'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config

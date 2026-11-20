@@ -1,0 +1,12 @@
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index f5a0428610b9e36484bc28b6c10b1977e77b2863..0a0cfa5a4f84b985a1293a281d2bc07d3653f9d0 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -310,6 +310,7 @@
+           "docs/adr/0103-the-close-scans-infrastructure-files-with-trivy-and-blocks-only-new-findings.md",
+           "docs/adr/0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md",
+           "docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md",
++          "docs/adr/0106-product-acceptance-in-signature-mode-is-a-signed-proof.md",
+           "docs/adr/README.md"
+         ]
+       },
