@@ -33,7 +33,7 @@ const REQUIRED_STRINGS = Object.freeze(["id", "item", "agentType", "modelId", "c
 // effortEscalation: the model-policy act (MP-05 or MP-07) that authorises an agent definition effort above its route effort; the
 // binding validates the closed value exactly as for the --effort-escalation flag (DBG-EFFORT-ESCALATION-UNKNOWN).
 // M1.4: `module` + `modulePlan` (a PRD holding the approved architecture design) name the module the dispatch belongs to; both or neither.
-const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec", "criterion", "budgetRationale", "reconNote", "runner", "effortEscalation", "module", "modulePlan"]);
+const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec", "criterion", "budgetRationale", "reconNote", "runner", "effortEscalation", "module", "modulePlan", "pinUpdateRule"]);
 // D75 (A): where a recon note may live; the same rule validates the package field and the generator's --recon-note flag.
 export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
 const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
@@ -112,6 +112,10 @@ export function validateBriefingPackage(pkg) {
   }
   for (const key of OPTIONAL_STRINGS) {
     if (pkg[key] !== undefined && !nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-TYPE", `package field "${key}" must be a non-empty string when present; repair: fill it or remove it`);
+  }
+  // C33-FR2 (T17 (4)): the rule is one sentence on one line; it is printed in the permission section of the briefing.
+  if (nonEmpty(pkg.pinUpdateRule) && /[\r\n\0]/u.test(pkg.pinUpdateRule.trim())) {
+    note("DBG-PACKAGE-FIELD-TYPE", `package field "pinUpdateRule" must be one sentence on one line (which pinned assertion may be restated in place, and why); repair: shorten it to one line or remove the field`);
   }
   if (pkg.reconNote !== undefined && !isReconNotePath(pkg.reconNote)) {
     note("DBG-PACKAGE-FIELD-TYPE", `package field "reconNote" must be a repository-relative file path under ${RECON_NOTE_PREFIXES.join(" or ")}; repair: write the recon note there and name its path, or remove the field`);
@@ -437,7 +441,30 @@ export function admittedShellShapesBlock() {
   ].join("\n");
 }
 
+// C33-FR2 (T20 (2)): an effort the model justification states ("effort max", "max effort", "effort: max") must be the effort of the
+// metadata row, so the briefing carries ONE effort value. A justification that names no effort is unchanged.
+const EFFORT_WORD = "max|xhigh|high|medium|low";
+const STATED_EFFORT = new RegExp(`\\beffort(?::|=|\\s)+(${EFFORT_WORD})\\b|\\b(${EFFORT_WORD})\\s+effort\\b`, "giu");
+export function assertJustificationEffort(modelWhy, effort) {
+  if (typeof modelWhy !== "string" || typeof effort !== "string" || effort === "") return;
+  for (const match of modelWhy.matchAll(STATED_EFFORT)) {
+    const stated = (match[1] ?? match[2]).toLowerCase();
+    if (stated !== effort.toLowerCase()) {
+      refuse("DBG-MODEL-WHY-EFFORT-DIFFERS", `the model justification states effort ${stated} but the dispatch metadata row carries effort ${effort}; a briefing carries one effort value; repair: reword "modelWhy" to name effort ${effort} (or no effort), or, when ${stated} is the intended effort, change the configured Claude route for this agent type in pipeline.user.yaml (with "effortEscalation" MP-05 or MP-07 when it is above the route) and build again`);
+    }
+  }
+}
+
+// C33-FR2 (T23 (5)): a test file of the write scope other than the check is a file the dispatch may add cases to; the line that names the
+// check says so, so the closed look of the check and the permission to add test cases do not contradict each other.
+const TEST_FILE = /\.test\.(?:mjs|cjs|js)$/u;
+function addedTestCasesSentence(pkg, allowedPaths) {
+  const tests = allowedPaths.filter((path) => TEST_FILE.test(path) && path !== pkg.check);
+  return tests.length === 0 ? "" : ` Added test cases: test files named in the write scope are allowed (${tests.join(", ")}); the check named here does not exclude them.`;
+}
+
 export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null) {
+  assertJustificationEffort(pkg.modelWhy, generated.binding?.effort);
   const estimateLines = pkg.estimatedToolCalls === undefined ? "" : [
     `- Estimated tool calls for the whole test-first cycle: ${pkg.estimatedToolCalls}${budget.raised ? ` (above the requested tier's cap, so this dispatch is bound to ${generated.binding.agentType})` : ""}.`,
     ...(budget.exceeds ? [`- Budget grant expected at the 80 % checkpoint: ${pkg.budgetRationale}.`] : []),
@@ -477,7 +504,7 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
 ### 3. DoD checks
 
 - Acceptance criteria: ${pkg.ac}.
-- Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}. Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
+- Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}.${addedTestCasesSentence(pkg, b.allowedPaths)} Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
 - Project resource headroom: unknown — no project resource limit applies to this change.
 - Targeted checks — Goldfish owner:
 ${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
@@ -498,7 +525,7 @@ ${verify}
 ### 4. Forbidden
 
 - Scope: touch ONLY ${b.allowedPaths.map((path) => `\`${path}\``).join(", ")}${redEvidenceScopeClause(pkg, b.dispatchId)}; any other file is out of scope.
-- Preserve existing acceptance examiners: do not weaken, skip or delete an existing case.
+- Preserve existing acceptance examiners: do not weaken, skip or delete an existing case.${pkg.pinUpdateRule === undefined ? "" : `\n- Pin update rule (stated by the briefing, the one exception to the line above): ${pkg.pinUpdateRule.trim()}`}
 - No-go paths: everything outside the write scope, and every protected path in \`templates/prompts/agent-obligations.md\` §2 and the plugin's protected baseline; \`.git/\` is never a working location; use \`scratch/\` for anything temporary.
 ${commitLine(pkg, b.dispatchId)}
 - Never run a command that dumps the environment.

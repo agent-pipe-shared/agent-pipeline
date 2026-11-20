@@ -3233,3 +3233,87 @@ test("C31-M4 L8: the write scope statement admits the RED evidence file derived 
   const noCriterion = runDispatchBriefing(plain.argv, depsOf(plain.fx));
   assert.equal(noCriterion.text.includes(RED_EVIDENCE_PATH), false, "no testFirst paragraph, no evidence path");
 });
+
+// --- C33-FR2: dispatch friction of the briefing generator (AC-108; po-topics T17 (3)(4), T20 (2), T23 (5)) ---
+
+test("C33-FR2 T17 (3): a not-yet-existing test file named in targeted is accepted when newFiles lists it, and refused with the newFiles repair when it does not", async () => {
+  const { runDispatchBriefing } = await lib();
+  const NEW_TEST = "plugins/x/brand-new.test.mjs";
+  const targeted = [`\`node --test ${CHECK}\` (green)`, `\`node --test ${NEW_TEST}\` (green)`];
+  const declared = packageFixture({ newFiles: [NEW_TEST], targeted });
+  const built = runDispatchBriefing(declared.argv, depsOf(declared.fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.ok(built.text.includes(`node --test ${NEW_TEST}`));
+  assert.ok(parseNativeGoldfishBriefing(built.text).binding.allowedPaths.includes(NEW_TEST), "the new test file is also in the write scope");
+  const undeclared = packageFixture({ targeted });
+  const refused = runDispatchBriefing(undeclared.argv, depsOf(undeclared.fx));
+  assert.equal(refused.code, "DBG-PACKAGE-PATH-MISSING");
+  assert.match(refused.message, new RegExp(`${NEW_TEST.replace(/[.]/gu, "\\.")}.*repair: .*newFiles`, "u"));
+});
+
+test("C33-FR2 T23 (5): a check that is not a .test file is refused with a typed repair that names the registered-command form step by step; the .test form is unchanged", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, argv } = packageFixture({ check: "scripts/run-suite.sh", paths: [PATH_A], newFiles: ["scripts/run-suite.sh"] });
+  const result = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(result.ok, false);
+  assert.equal(result.code, "DBG-CHECK-NOT-TEST");
+  assert.match(result.message, /repair: /u);
+  assert.match(result.message, /command:<id>/u);
+  assert.match(result.message, /verifyImpact\.baseline/u);
+  assert.match(result.message, /"command"/u);
+  assert.match(result.message, /\.test\.mjs/u);
+  const plain = packageFixture();
+  assert.equal(runDispatchBriefing(plain.argv, depsOf(plain.fx)).ok, true);
+});
+
+test("C33-FR2 T17 (4): an optional pinUpdateRule is printed in the permission section; without it the briefing carries no such line", async () => {
+  const { runDispatchBriefing } = await lib();
+  const RULE = "The assertion count pinned in plugins/x/pin.test.mjs may be restated in place because this package adds one import.";
+  const withRule = packageFixture({ pinUpdateRule: RULE });
+  const built = runDispatchBriefing(withRule.argv, depsOf(withRule.fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  const permissions = built.text.split("### 4. Forbidden")[1].split("### 5.")[0];
+  assert.ok(permissions.includes(RULE), permissions);
+  assert.match(permissions, /Pin update rule/u);
+  const bare = packageFixture();
+  const builtBare = runDispatchBriefing(bare.argv, depsOf(bare.fx));
+  assert.doesNotMatch(builtBare.text, /Pin update rule/u);
+  for (const bad of ["", "  ", "two\nlines"]) {
+    const invalid = packageFixture({ pinUpdateRule: bad });
+    assert.equal(runDispatchBriefing(invalid.argv, depsOf(invalid.fx)).code, "DBG-PACKAGE-FIELD-TYPE", JSON.stringify(bad));
+  }
+});
+
+test("C33-FR2 T20 (2): the metadata effort and an effort stated in the model justification are ONE value; a contradicting rationale is refused naming both", async () => {
+  const { runDispatchBriefing } = await lib();
+  const base = packageFixture();
+  const baseline = runDispatchBriefing(base.argv, depsOf(base.fx));
+  assert.equal(baseline.ok, true, JSON.stringify(baseline).slice(0, 300));
+  const effort = /Model\/effort: `[^`]+` \/ (\w+)/u.exec(baseline.text)[1];
+  const other = effort === "max" ? "low" : "max";
+  for (const why of [`needs the deep tier at effort ${other}`, `${other} effort for the generator`, `MP-07: effort: ${other}`]) {
+    const { fx, argv } = packageFixture({ modelWhy: why });
+    const refused = runDispatchBriefing(argv, depsOf(fx));
+    assert.equal(refused.ok, false, why);
+    assert.equal(refused.code, "DBG-MODEL-WHY-EFFORT-DIFFERS", why);
+    assert.match(refused.message, new RegExp(`${other}.*${effort}.*repair: `, "u"));
+  }
+  for (const why of [`deep tier at effort ${effort}`, "role default", `the ${effort} effort route`]) {
+    const { fx, argv } = packageFixture({ modelWhy: why });
+    assert.equal(runDispatchBriefing(argv, depsOf(fx)).ok, true, why);
+  }
+});
+
+test("C33-FR2 T23 (5): when the write scope holds a test file other than the check, the source-binding line says that test files named in the write scope are allowed", async () => {
+  const { runDispatchBriefing } = await lib();
+  const EXTRA = "plugins/x/more.test.mjs";
+  const { fx, argv } = packageFixture({ newFiles: [EXTRA] });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 300));
+  const line = built.text.split("\n").find((entry) => entry.startsWith("- Source binding:"));
+  assert.match(line, /test files named in the write scope are allowed/u);
+  assert.ok(line.includes(EXTRA), line);
+  const plain = packageFixture();
+  const builtPlain = runDispatchBriefing(plain.argv, depsOf(plain.fx));
+  assert.doesNotMatch(builtPlain.text, /test files named in the write scope are allowed/u);
+});

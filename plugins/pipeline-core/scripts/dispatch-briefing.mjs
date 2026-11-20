@@ -63,7 +63,7 @@ const USAGE = `Usage:
 Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
   required strings: id, item, agentType, modelId, check, title, ac, goal
   required lists of strings: paths, context, targeted
-  optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan
+  optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
   optional lists of strings: newFiles, forbidden, stops, facts
   optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath })
 
@@ -91,7 +91,7 @@ binding prints a native dispatch binding and briefing skeleton as JSON; it write
 build reads one closed pipeline.dispatch-briefing-package.v1 JSON object.
   Required strings: id, item, agentType, modelId, check, title, ac, goal.
   Required non-empty string arrays: paths (optional when module is given), context, targeted.
-  Optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation (MP-05|MP-07, as the flag).
+  Optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation (MP-05|MP-07, as the flag), pinUpdateRule (one sentence: which pinned assertion of a write-scope file may be restated in place, and why; printed in the briefing's permission section).
   module + modulePlan (both or neither): the module id and the repository-relative PRD with the approved architecture design; the write scope is
     derived from the module cut (listed as the exact files the module owns today), a path of another module is refused (DBG-MODULE-SCOPE-CROSSES).
   Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls.
@@ -919,7 +919,7 @@ export function generateDispatchBinding(options, deps = {}) {
     // G20-65: the module is documentation-only (it owns only documents), so the repair names the document form.
     const documentRepair = options.documentationModule !== undefined && DOCUMENT_CHECK_FILE.test(check)
       ? `; module ${options.documentationModule} owns only documents. repair: name ${check} as the check in the document form ${DOCUMENT_CHECK_PREFIX}${check}` : "";
-    soft("DBG-CHECK-NOT-TEST", `check ${check} must be a .test.mjs, .test.cjs or .test.js file (or command:<id> of a command the project calibration registers under verifyImpact)${documentRepair}`);
+    soft("DBG-CHECK-NOT-TEST", `check ${check} must be a .test.mjs, .test.cjs or .test.js file (or command:<id> of a command the project calibration registers under verifyImpact)${documentRepair === "" ? `; repair: name a .test.mjs file as the check, or, for a check another runner executes (vitest, pgTAP, a script), register it as {"id": "<id>", "command": "<the real command>"} under verifyImpact.baseline in the project calibration (schema pipeline.project-verify-impact.v1), commit that calibration, and name command:<id> as the check` : documentRepair}`);
   }
   if (commandId !== null && !VERIFY_COMMAND_ID.test(commandId)) refuse("DBG-CHECK-COMMAND-UNKNOWN", `check ${check} does not carry a command id of the shape ${VERIFY_COMMAND_ID}`);
   let root;
