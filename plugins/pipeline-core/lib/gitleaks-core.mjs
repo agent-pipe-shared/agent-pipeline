@@ -14,6 +14,8 @@ const ENV_VAR = "PIPELINE_GITLEAKS_PATH";
 
 const BIN_NAME = "gitleaks";
 
+const WIN_EXTS = [".exe", ".cmd", ".bat"];
+
 const IGNORE_FILE = ".gitleaksignore";
 
 const CONTENT_AUTHORITY_PREFIX = "content-v1:";

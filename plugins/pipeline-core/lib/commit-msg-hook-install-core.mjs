@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { publishGitHookRuntimeSnapshot, verifyGitHookRuntimeSnapshot } from "./git-hook-runtime-snapshot.mjs";
 import { renderGitHookSnapshotAdmission } from "./git-hook-snapshot-admission.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
-import { renderSnapshotStaleCheck } from "./hook-currentness.mjs";
+import { assessHookCurrentness, renderSnapshotStaleCheck } from "./hook-currentness.mjs";
 
 function decorateInstalledImpl(content, pluginLibDir, deadline) {
   const matched = String(pluginLibDir).replaceAll("\\", "/").match(/^(.*\/agent-pipeline\/commit-msg-hook\/runtime-([a-f0-9]{64}))\/lib$/);

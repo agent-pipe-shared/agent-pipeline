@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Moved verbatim from scripts/settings-allowlist-merge.mjs (candidate 33, slice C33-L3PB2); the script re-exports it so that every export name keeps its home.
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -196,6 +197,10 @@ function stable(value) {
 }
 
 function diagnostic(path, code, message, repair) { return { path, code, message, repair }; }
+
+function defaultDeps() {
+  return { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, renameSync, unlinkSync };
+}
 
 function selectedCandidates(candidateSet) {
   return candidateSet === "runner-permissions"

@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { buildCompatibilityProjection, canonicalJson, compatibilityReceiptDigest, loadCompatibilityPolicy } from "../lib/codex-sandbox-compatibility.mjs";
 import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import { projectSandboxFailure } from "../lib/sandbox-failure.mjs";
-import { FAILURE_CLASSES, SHA256, fail, sha256, exactKeys, checkDigest, selectionId, requestInput, profile, toolchain, host, preflight, buildSandboxRequest, validateSandboxSelection } from "../lib/codex-sandbox-select-core.mjs";
+import { FAILURE_CLASSES, SHA256, SANDBOX_ASSURANCE, UNAVAILABLE_ASSURANCE, fail, sha256, exactKeys, checkDigest, selectionId, requestInput, profile, toolchain, host, preflight, buildSandboxRequest, validateSandboxSelection } from "../lib/codex-sandbox-select-core.mjs";
 export { SANDBOX_ASSURANCE, UNAVAILABLE_ASSURANCE, buildSandboxRequest, validateSandboxSelection, sandboxSelectionDigest, validateSandboxJournal, createSandboxSelectionStore, createRepositorySandboxSelectionStore } from "../lib/codex-sandbox-select-core.mjs";
 
 /** Preserve an inner native sandbox cause when this selector is an outer adapter. */

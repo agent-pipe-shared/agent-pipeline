@@ -91,5 +91,3 @@ import { mkdtempSync } from "node:fs";
 import { classifyGeneratedArtefact } from "../../lib/generated-artefact-schema.mjs";
 import { name, resolveGitleaksConfigPath, resolveBinary, isInstalled, run, CAPABILITY_CONTRACT_V2 } from "../../lib/gitleaks-core.mjs";
 export { name, resolveGitleaksConfigPath, gitleaksContentAuthorityLine, parseContentAuthorityLine, normalizeCandidateFindingPath, isInstalled, gitleaksConfigMissingResult, run, CAPABILITY_CONTRACT_V2 } from "../../lib/gitleaks-core.mjs";
-
-const WIN_EXTS = [".exe", ".cmd", ".bat"];

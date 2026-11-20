@@ -53,15 +53,10 @@
 // PO review rather than committed. The version-carryforward exception does not
 // retroactively authorize that historical project-settings edit.
 
-import { existsSync, lstatSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { sha256, planSettingsAllowlistMerge, applySettingsAllowlistMerge } from "../lib/settings-allowlist-merge-core.mjs";
 export { SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA, SETTINGS_ALLOWLIST_MERGE_APPLY_SCHEMA, PROJECT_SETTINGS_TARGET_RELATIVE, RUNNER_PERMISSIONS_TARGET_RELATIVE, pipelineScriptsRunnerAllowlistEntries, classifyRunnerPermissionCacheFamilies, canonicalizeRunnerPermissionAllowlist, RUNNER_PERMISSION_SETTINGS_ALLOWLIST_CANDIDATES, PIPELINE_CLI_SETTINGS_ALLOWLIST_CANDIDATES, planSettingsAllowlistMerge, applySettingsAllowlistMerge } from "../lib/settings-allowlist-merge-core.mjs";
-
-function defaultDeps() {
-  return { existsSync, lstatSync, readFileSync, realpathSync, writeFileSync, renameSync, unlinkSync };
-}
 
 function usage() {
   return [
