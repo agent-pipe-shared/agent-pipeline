@@ -164,6 +164,37 @@ was needed; capability evidence is not an Advisor answer.
    in draft) before `submit-plan`; without it `submit-plan` refuses with
    `ARCHITECTURE-DESIGN-PACKAGE-REQUIRED`. Source files stay out of the draft
    commit until `set-phase implementation`.
+   Cut rule and size facts for that package. These are judgements, not
+   measurements of your project: calibrate them as the last sentence says.
+   A module is one responsibility along a domain seam, a part that two people
+   could build without talking to each other: it owns its directories
+   exclusively, publishes a small interface (`publicContracts`) that other
+   modules use while its internals stay private, declares acyclic
+   `allowedDependencies`, and has `verificationEntryPoints` that run without
+   the rest of the system. Justify a cut by that separability, never by a size
+   target; more modules than responsibilities is a cost. An agent reads the
+   index (one line per module), then only the touched module and the
+   interfaces of its allowed dependencies, so the limit on modules is the index
+   and the cap of 64 modules per design (`MAX_MODULES` in
+   `lib/module-slice-proposal.mjs`); 20 to 40 is a comfortable judgement. A
+   feature that crosses modules is cut into one dispatch per touched module,
+   provider before consumer (the interface change first), modules at the same
+   depth in parallel, an integration check last; a very large module first
+   gets narrower dispatches by declared paths, and a part with its own
+   responsibility and a one-way dependency is then carved out as its own
+   module. Files: one read page of the Claude runner is about 64 KiB or 2,000
+   lines (one measured bytes-per-token ratio from one reading, so a judgement);
+   a hand-written source file over the project's line bound (default 1000 lines,
+   test files excepted; rule `over-line-bound` of
+   `scripts/architecture-boundary-check.mjs`) is a finding of the check, and bytes and context cost are reported and never
+   block. Calibrate: measure the project's own hand-written source at adoption
+   (50th, 90th, 95th and 99th percentile in lines and bytes); a ceiling belongs
+   at or above the 95th percentile and never above one read page, and where
+   the 95th percentile is already above a page the project adopts with
+   exceptions and a remediation list, not with a higher ceiling; after each
+   release compare the dispatches that touched large files with those that did
+   not (tool uses, correction rounds, Critic findings) and move the numbers on
+   that evidence.
 5. Establish an exact current submission with `submit-plan` when needed. This
    is mechanical agent work, not another PO permission. Inspect the resulting
    state. For `epic`/`feature`, use `present-plan --by <presenter>

@@ -18,10 +18,40 @@ function test(name, optionsOrRun, possibleRun) {
   completionCases.push(entry);
 }
 
+// AC-108 (candidate 33, C33-AFG): the design guidance states the module cut rule and the size facts as judgements with the way to calibrate them.
+// Each text carries a passage that opens with "Cut rule and size facts"; the passage is read from that anchor to the end of the text (the first number of the passage is what the judgement marker must precede).
+function assertCutRuleAndSizeFacts(label, text) {
+  const flat = text.replace(/\s+/gu, " ");
+  const at = flat.search(/cut rule and size facts/iu);
+  assert.ok(at >= 0, `${label} carries the passage "Cut rule and size facts"`);
+  const passage = flat.slice(at);
+  assert.ok(passage.search(/judgements?\b/iu) >= 0 && passage.search(/judgements?\b/iu) < passage.search(/\d/u), `${label}: the word judgement comes before the first number of the passage`);
+  assert.match(passage, /calibrat/iu, `${label} names how to calibrate`);
+  assert.match(passage, /one responsibility/iu, `${label} states what makes a module`);
+  assert.match(passage, /domain seam/iu, `${label} cuts along a domain seam`);
+  assert.match(passage, /interface[^.]*internals|internals[^.]*interface/iu, `${label} separates the public interface from the internals`);
+  assert.match(passage, /only the touched module/iu, `${label} says how many modules an agent's map holds in use`);
+  assert.match(passage, /one dispatch per touched module/iu, `${label} cuts a cross-module feature into dispatches`);
+  assert.match(passage, /provider before (?:its )?consumers?/iu, `${label} orders provider before consumer`);
+  assert.match(passage, /64 KiB/u, `${label} names the read page in bytes`);
+  assert.match(passage, /2,000 lines/u, `${label} names the read page in lines`);
+  assert.match(passage, /over (?:the project's line bound \(default )?1000 lines/u, `${label} names the line finding`);
+  assert.match(passage, /bytes and context cost[^.]*(?:do not block|never block)/iu, `${label} says bytes and context cost do not block`);
+}
+
 test("authoring skeleton uses the actual architecture contract and remains visibly draft", () => {
   const text = renderArchitectureDesignSkeleton();
   assert.match(text, /DRAFT TEMPLATE/u);
   assert.throws(() => parseArchitectureDesign(text), /ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE/u);
+  // The skeleton comment is one line, still starts with the draft sentence the markers key on, and carries the cut rule and the size facts.
+  const comment = /^<!-- DRAFT TEMPLATE:[^\n]*-->\n/u.exec(text)?.[0] ?? "";
+  assert.ok(comment.startsWith("<!-- DRAFT TEMPLATE: replace every REPLACE value and all example paths."), "the draft sentence is unchanged");
+  assertCutRuleAndSizeFacts("the skeleton comment", comment);
+  // A draft written from the OLD skeleton (comment without the passage) stays valid: still a draft until authored, and the parser reads it once authored.
+  const oldComment = "<!-- DRAFT TEMPLATE: replace every REPLACE value and all example paths. Split modules as needed: cut one module per separable responsibility, a part that two people could build without talking to each other, each with its own ownedPaths, publicContracts and verificationEntryPoints; a single module means no slice can run in parallel. The disposition records a proposal for the final signed design; this template grants no approval. Decisions to record: for every decision that needs an ADR, name its title, trigger and ADR path (docs/adr/NNNN-title.md) in the adrReferences of the module it concerns; classic triggers are module boundaries, data keeping, offline and error strategy, and a security trade-off. -->\n";
+  const oldDraft = oldComment + text.slice(comment.length);
+  assert.equal(stagingDesignNeedsAuthoring(oldDraft, ""), true);
+  assert.equal(parseArchitectureDesign(oldDraft.replace(oldComment, "").replace(/REPLACE: /gu, "Authored: ")).modules[0].id, "application");
   const authored = text.replace(/^<!-- DRAFT TEMPLATE:[^\n]*-->\n/u, "").replace(/REPLACE: /gu, "Authored: ");
   const parsed = parseArchitectureDesign(authored);
   assert.equal(parsed.modules[0].id, "application");
@@ -43,6 +73,9 @@ test("the skeleton asks for the decisions to record (title, trigger, ADR path) a
   assert.match(reviewer, /Decisions to record/u);
   assert.match(reviewer, /architecture-decision/u);
   assert.match(reviewer, /question[^.]*never a block/iu);
+  // AC-108 (C33-AFG): the design course and the PRD template carry the same cut rule and size facts; the reviewer's agent definition is not part of this change.
+  assertCutRuleAndSizeFacts("the design course", readFileSync(new URL("../skills/pipeline-start/references/design-course.md", import.meta.url), "utf8"));
+  assertCutRuleAndSizeFacts("the PRD template", readFileSync(new URL("../../../templates/prd.md", import.meta.url), "utf8"));
 });
 test("compact readback retains executable recovery and digests without copying design contents", () => {
   const action = { kind: "command", argv: ["inspect"] };

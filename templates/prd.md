@@ -39,6 +39,23 @@ PO language guidance (binding for every future PRD):
   one language and switch to another partway through. An undetected drift
   forces expensive repair later; verify the whole document is still in the
   declared language before submitting/promoting it.
+
+Architecture block (agent-facing; the PO text above stays plain language). Cut rule and
+size facts, judgements and not measurements: calibrate them on the project's own numbers
+(measure the percentiles of its hand-written source at adoption; a ceiling belongs at or
+above the 95th percentile and never above one read page; after each release compare the
+dispatches that touched large files with those that did not). A module is one
+responsibility along a domain seam, a part that two people could build without talking to
+each other, with a small published interface that other modules use while its internals
+stay private; justify a cut by that separability, never by a size target. An agent reads
+the index and then only the touched module and the interfaces of its allowed
+dependencies; the cap is 64 modules per design and 20 to 40 is comfortable. A feature
+that crosses modules is cut into one dispatch per touched module, provider before
+consumer, modules at the same depth in parallel, an integration check last. One read page
+is about 64 KiB or 2,000 lines; a hand-written source file over the project's line bound
+(default 1000 lines, test files excepted) is a finding of the check, and bytes and context
+cost are reported and never block. Full text: the design-course reference of the
+pipeline-start skill, step 4.
 -->
 
 # PRD — <Feature/Topic>
