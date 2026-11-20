@@ -1,0 +1,151 @@
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index 09a0c4d9318f1fd7c223ec6f4d2776c60cd17273..f560a5fcaed46e20da69614ec1cba517f0e269a2 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -213,7 +213,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["darwin-requester-integration-tests","plugins/pipeline-core/lib/darwin-requester-integration.test.mjs","top-level-assertions",13],
+     ["design-approval-command-admission-tests","plugins/pipeline-core/hooks/design-approval-command-admission.test.mjs","top-level-assertions",5],
+     ["design-approval-route-tests","plugins/pipeline-core/lib/design-approval-route.test.mjs","top-level-assertions",66],
+-    ["design-authoring-tests","plugins/pipeline-core/lib/design-authoring.test.mjs","top-level-assertions",51],
++    ["design-authoring-tests","plugins/pipeline-core/lib/design-authoring.test.mjs","top-level-assertions",67], // cand. 33 (QG-04: extension only, measured with the unchanged classifier): 51->67, the cut-rule and size-fact guidance assertions inside DAU001 and DAU002
+     ["design-course-command-admission-tests","plugins/pipeline-core/hooks/design-course-command-admission.test.mjs","top-level-assertions",44],
+     ["design-course-coordinator-tests","plugins/pipeline-core/scripts/design-course-coordinator.test.mjs","top-level-assertions",6],
+     ["design-course-session-tests","plugins/pipeline-core/scripts/design-course-session.test.mjs","top-level-assertions",66],
+diff --git a/plugins/pipeline-core/lib/design-authoring.mjs b/plugins/pipeline-core/lib/design-authoring.mjs
+index 543c6f675ca8b161e48606cbad9376ca527a5c60..1dd9ab24a3170fe157c0782dba4562e44aa7f863 100644
+--- a/plugins/pipeline-core/lib/design-authoring.mjs
++++ b/plugins/pipeline-core/lib/design-authoring.mjs
+@@ -12,7 +12,7 @@ export function renderArchitectureDesignSkeleton() {
+     implementationSurface: ["src/application.mjs"], fitnessModel: { schema: "pipeline.fitness-model.v1",
+       profileId: "REPLACE: project fitness profile", revision: 1, allowedBoundaryCrossings: [],
+       antiFragmentationPolicy: { rejectTrivialFacades: true } } };
+-  return "<!-- DRAFT TEMPLATE: replace every REPLACE value and all example paths. Split modules as needed: cut one module per separable responsibility, a part that two people could build without talking to each other, each with its own ownedPaths, publicContracts and verificationEntryPoints; a single module means no slice can run in parallel. The disposition records a proposal for the final signed design; this template grants no approval. Decisions to record: for every decision that needs an ADR, name its title, trigger and ADR path (docs/adr/NNNN-title.md) in the adrReferences of the module it concerns; classic triggers are module boundaries, data keeping, offline and error strategy, and a security trade-off. -->\n"
++  return "<!-- DRAFT TEMPLATE: replace every REPLACE value and all example paths. Split modules as needed: cut one module per separable responsibility, a part that two people could build without talking to each other, each with its own ownedPaths, publicContracts and verificationEntryPoints; a single module means no slice can run in parallel. The disposition records a proposal for the final signed design; this template grants no approval. Decisions to record: for every decision that needs an ADR, name its title, trigger and ADR path (docs/adr/NNNN-title.md) in the adrReferences of the module it concerns; classic triggers are module boundaries, data keeping, offline and error strategy, and a security trade-off. Cut rule and size facts (judgements, not measurements; calibrate them on the project's own numbers: measure the percentiles of its hand-written source at adoption and keep a ceiling at or above the 95th percentile and never above one read page): a module is one responsibility along a domain seam with a small published interface that other modules use while its internals stay private; an agent reads the index and then only the touched module and the interfaces of its allowed dependencies, so the limit on modules is the index and the cap of 64 modules per design (MAX_MODULES in module-slice-proposal.mjs), and 20 to 40 is comfortable; a feature that crosses modules is cut into one dispatch per touched module, provider before consumer, same-depth modules in parallel, an integration check last; one read page is about 64 KiB or 2,000 lines, a hand-written file over the project's line bound (default 1000 lines, test files excepted) is a finding of the check, and bytes and context cost are reported and never block. Full text: the design-course reference of the pipeline-start skill, step 4. -->\n"
+     + "```pipeline-architecture-design\n" + JSON.stringify(design, null, 2) + "\n```\n";
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/design-authoring.test.mjs b/plugins/pipeline-core/lib/design-authoring.test.mjs
+index 524dbf20ed6b309dab85d8db243f18eefccc29d0..b93de9b880768c5e26a5e695fe7f8c21b145f0b3 100644
+--- a/plugins/pipeline-core/lib/design-authoring.test.mjs
++++ b/plugins/pipeline-core/lib/design-authoring.test.mjs
+@@ -18,10 +18,40 @@ function test(name, optionsOrRun, possibleRun) {
+   completionCases.push(entry);
+ }
+ 
++// AC-108 (candidate 33, C33-AFG): the design guidance states the module cut rule and the size facts as judgements with the way to calibrate them.
++// Each text carries a passage that opens with "Cut rule and size facts"; the passage is read from that anchor to the end of the text (the first number of the passage is what the judgement marker must precede).
++function assertCutRuleAndSizeFacts(label, text) {
++  const flat = text.replace(/\s+/gu, " ");
++  const at = flat.search(/cut rule and size facts/iu);
++  assert.ok(at >= 0, `${label} carries the passage "Cut rule and size facts"`);
++  const passage = flat.slice(at);
++  assert.ok(passage.search(/judgements?\b/iu) >= 0 && passage.search(/judgements?\b/iu) < passage.search(/\d/u), `${label}: the word judgement comes before the first number of the passage`);
++  assert.match(passage, /calibrat/iu, `${label} names how to calibrate`);
++  assert.match(passage, /one responsibility/iu, `${label} states what makes a module`);
++  assert.match(passage, /domain seam/iu, `${label} cuts along a domain seam`);
++  assert.match(passage, /interface[^.]*internals|internals[^.]*interface/iu, `${label} separates the public interface from the internals`);
++  assert.match(passage, /only the touched module/iu, `${label} says how many modules an agent's map holds in use`);
++  assert.match(passage, /one dispatch per touched module/iu, `${label} cuts a cross-module feature into dispatches`);
++  assert.match(passage, /provider before (?:its )?consumers?/iu, `${label} orders provider before consumer`);
++  assert.match(passage, /64 KiB/u, `${label} names the read page in bytes`);
++  assert.match(passage, /2,000 lines/u, `${label} names the read page in lines`);
++  assert.match(passage, /over (?:the project's line bound \(default )?1000 lines/u, `${label} names the line finding`);
++  assert.match(passage, /bytes and context cost[^.]*(?:do not block|never block)/iu, `${label} says bytes and context cost do not block`);
++}
++
+ test("authoring skeleton uses the actual architecture contract and remains visibly draft", () => {
+   const text = renderArchitectureDesignSkeleton();
+   assert.match(text, /DRAFT TEMPLATE/u);
+   assert.throws(() => parseArchitectureDesign(text), /ARCHITECTURE-DESIGN-AUTHORING-INCOMPLETE/u);
++  // The skeleton comment is one line, still starts with the draft sentence the markers key on, and carries the cut rule and the size facts.
++  const comment = /^<!-- DRAFT TEMPLATE:[^\n]*-->\n/u.exec(text)?.[0] ?? "";
++  assert.ok(comment.startsWith("<!-- DRAFT TEMPLATE: replace every REPLACE value and all example paths."), "the draft sentence is unchanged");
++  assertCutRuleAndSizeFacts("the skeleton comment", comment);
++  // A draft written from the OLD skeleton (comment without the passage) stays valid: still a draft until authored, and the parser reads it once authored.
++  const oldComment = "<!-- DRAFT TEMPLATE: replace every REPLACE value and all example paths. Split modules as needed: cut one module per separable responsibility, a part that two people could build without talking to each other, each with its own ownedPaths, publicContracts and verificationEntryPoints; a single module means no slice can run in parallel. The disposition records a proposal for the final signed design; this template grants no approval. Decisions to record: for every decision that needs an ADR, name its title, trigger and ADR path (docs/adr/NNNN-title.md) in the adrReferences of the module it concerns; classic triggers are module boundaries, data keeping, offline and error strategy, and a security trade-off. -->\n";
++  const oldDraft = oldComment + text.slice(comment.length);
++  assert.equal(stagingDesignNeedsAuthoring(oldDraft, ""), true);
++  assert.equal(parseArchitectureDesign(oldDraft.replace(oldComment, "").replace(/REPLACE: /gu, "Authored: ")).modules[0].id, "application");
+   const authored = text.replace(/^<!-- DRAFT TEMPLATE:[^\n]*-->\n/u, "").replace(/REPLACE: /gu, "Authored: ");
+   const parsed = parseArchitectureDesign(authored);
+   assert.equal(parsed.modules[0].id, "application");
+@@ -43,6 +73,9 @@ test("the skeleton asks for the decisions to record (title, trigger, ADR path) a
+   assert.match(reviewer, /Decisions to record/u);
+   assert.match(reviewer, /architecture-decision/u);
+   assert.match(reviewer, /question[^.]*never a block/iu);
++  // AC-108 (C33-AFG): the design course and the PRD template carry the same cut rule and size facts; the reviewer's agent definition is not part of this change.
++  assertCutRuleAndSizeFacts("the design course", readFileSync(new URL("../skills/pipeline-start/references/design-course.md", import.meta.url), "utf8"));
++  assertCutRuleAndSizeFacts("the PRD template", readFileSync(new URL("../../../templates/prd.md", import.meta.url), "utf8"));
+ });
+ test("compact readback retains executable recovery and digests without copying design contents", () => {
+   const action = { kind: "command", argv: ["inspect"] };
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index bef624f7389af2f476ab1609c088df58d59ae5bf..8a4d0c26712c21ba57f07955c5ff4c33eb488229 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -164,6 +164,37 @@ was needed; capability evidence is not an Advisor answer.
+    in draft) before `submit-plan`; without it `submit-plan` refuses with
+    `ARCHITECTURE-DESIGN-PACKAGE-REQUIRED`. Source files stay out of the draft
+    commit until `set-phase implementation`.
++   Cut rule and size facts for that package. These are judgements, not
++   measurements of your project: calibrate them as the last sentence says.
++   A module is one responsibility along a domain seam, a part that two people
++   could build without talking to each other: it owns its directories
++   exclusively, publishes a small interface (`publicContracts`) that other
++   modules use while its internals stay private, declares acyclic
++   `allowedDependencies`, and has `verificationEntryPoints` that run without
++   the rest of the system. Justify a cut by that separability, never by a size
++   target; more modules than responsibilities is a cost. An agent reads the
++   index (one line per module), then only the touched module and the
++   interfaces of its allowed dependencies, so the limit on modules is the index
++   and the cap of 64 modules per design (`MAX_MODULES` in
++   `lib/module-slice-proposal.mjs`); 20 to 40 is a comfortable judgement. A
++   feature that crosses modules is cut into one dispatch per touched module,
++   provider before consumer (the interface change first), modules at the same
++   depth in parallel, an integration check last; a very large module first
++   gets narrower dispatches by declared paths, and a part with its own
++   responsibility and a one-way dependency is then carved out as its own
++   module. Files: one read page of the Claude runner is about 64 KiB or 2,000
++   lines (one measured bytes-per-token ratio from one reading, so a judgement);
++   a hand-written source file over the project's line bound (default 1000 lines,
++   test files excepted; rule `over-line-bound` of
++   `scripts/architecture-boundary-check.mjs`) is a finding of the check, and bytes and context cost are reported and never
++   block. Calibrate: measure the project's own hand-written source at adoption
++   (50th, 90th, 95th and 99th percentile in lines and bytes); a ceiling belongs
++   at or above the 95th percentile and never above one read page, and where
++   the 95th percentile is already above a page the project adopts with
++   exceptions and a remediation list, not with a higher ceiling; after each
++   release compare the dispatches that touched large files with those that did
++   not (tool uses, correction rounds, Critic findings) and move the numbers on
++   that evidence.
+ 5. Establish an exact current submission with `submit-plan` when needed. This
+    is mechanical agent work, not another PO permission. Inspect the resulting
+    state. For `epic`/`feature`, use `present-plan --by <presenter>
+diff --git a/templates/prd.md b/templates/prd.md
+index 04ccf0e87bb38df3d2f10fe42e9bf3818ac53f28..beed5764f8fa2c2fd3bb78997d103fac9b74cf10 100644
+--- a/templates/prd.md
++++ b/templates/prd.md
+@@ -39,6 +39,23 @@ PO language guidance (binding for every future PRD):
+   one language and switch to another partway through. An undetected drift
+   forces expensive repair later; verify the whole document is still in the
+   declared language before submitting/promoting it.
++
++Architecture block (agent-facing; the PO text above stays plain language). Cut rule and
++size facts, judgements and not measurements: calibrate them on the project's own numbers
++(measure the percentiles of its hand-written source at adoption; a ceiling belongs at or
++above the 95th percentile and never above one read page; after each release compare the
++dispatches that touched large files with those that did not). A module is one
++responsibility along a domain seam, a part that two people could build without talking to
++each other, with a small published interface that other modules use while its internals
++stay private; justify a cut by that separability, never by a size target. An agent reads
++the index and then only the touched module and the interfaces of its allowed
++dependencies; the cap is 64 modules per design and 20 to 40 is comfortable. A feature
++that crosses modules is cut into one dispatch per touched module, provider before
++consumer, modules at the same depth in parallel, an integration check last. One read page
++is about 64 KiB or 2,000 lines; a hand-written source file over the project's line bound
++(default 1000 lines, test files excepted) is a finding of the check, and bytes and context
++cost are reported and never block. Full text: the design-course reference of the
++pipeline-start skill, step 4.
+ -->
+ 
+ # PRD — <Feature/Topic>
