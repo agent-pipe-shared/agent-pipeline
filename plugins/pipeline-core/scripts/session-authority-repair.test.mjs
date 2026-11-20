@@ -628,6 +628,67 @@ const cases = [
     const aside = moved.result.retained.find((name) => name.endsWith("-repair-move-aside"));
     assert.equal(existsSync(join(repository.commonDir, "agent-pipeline/session-authority-abandoned", aside, "catalogue.json")), true, "the old registry is still retained, not deleted");
   }) },
+  // C33-T22 (AC-108): a move-aside while the State still holds a session-cleanup binding rebuilt the registry with that binding registered as an UNBOUND
+  // armed member no operation owns, so every later owner-route call failed with SDC-AUTHORITY-UNAVAILABLE (continuity live operation unavailable or ambiguous).
+  { id: "SAR23", name: "C33-T22 (b) move-aside refuses BEFORE it moves while the State holds a session-cleanup binding and names the runnable release; with no binding it moves exactly as before", run: () => fixture(({ root }) => {
+    const { repository, dispatch } = course(root);
+    assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
+    const catalogue = join(repository.commonDir, "agent-pipeline/session-authority/catalogue.json");
+    const abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
+    const held = { sessionCleanup: { sessionId: "controller-0123456789abcdef01234567", descriptorSha256: "a".repeat(64) } };
+    const argv = ["move-aside", "--root", root, "--no-goldfish-running", "--reason", "the ceremony namespace changed under a stopped ceremony"];
+    let text = "";
+    const code = runSessionAuthorityRepair(argv, (chunk) => { text += chunk; }, { bindingDeps: { observe: () => held } });
+    const refused = JSON.parse(text);
+    assert.equal(code, 2, text); assert.equal(refused.status, "refused"); assert.equal(refused.code, "SAR-BINDING-HELD");
+    assert.match(refused.reason, /controller-0123456789abcdef01234567/u, refused.reason);
+    assert.match(refused.repair, /routine-repair\.mjs run heal --root \S+ --reason /u, refused.repair);
+    assert.match(refused.reason, /session-cleanup\.mjs plan-recovery --repo /u, refused.reason);
+    assert.equal(existsSync(catalogue), true, "nothing moved");
+    assert.equal(existsSync(abandoned) ? readdirSync(abandoned).length : 0, 0, "nothing retained: the refusal came before the move");
+    // No binding held: the move is exactly the C30I-S6 behaviour (a State without a binding observes as none).
+    let freeText = "";
+    assert.equal(runSessionAuthorityRepair(argv, (chunk) => { freeText += chunk; }, { bindingDeps: { observe: () => ({ sessionCleanup: null }) } }), 0, freeText);
+    assert.equal(JSON.parse(freeText).status, "moved-aside");
+    assert.equal(existsSync(abandoned) && readdirSync(abandoned).length > 0, true, "the registry is retained aside");
+  }) },
+  // C33-T22 (AC-108) (a): the state the old move-aside left behind: the rebuilt registry holds a non-released onboarding-continuity member of an UNBOUND association
+  // (the held binding it adopted) while the State no longer holds that binding. No existing verb released it; retire-orphan moves the registry aside again, now without
+  // the binding, and says which member it retired.
+  { id: "SAR24", name: "C33-T22 (a) retire-orphan names itself in inspect only for an unbound armed continuity member with no held binding, retires it by a retained move-aside plus rebuild, and is idempotent", run: () => fixture(({ root }) => {
+    const { repository } = course(root);
+    assert.equal(initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status, "initialized");
+    const retire = (...flags) => repair("retire-orphan", "--root", root, ...flags);
+    const rows = () => repair("inspect", "--root", root).result.next.filter((row) => /retire-orphan/u.test(row.command));
+    assert.deepEqual(repair("inspect", "--root", root).result.next, [], "an unaffected registry keeps its inspect output");
+    assert.equal(retire("--no-goldfish-running", "--reason", "x").result.status, "nothing-to-retire", "nothing orphaned yet");
+    assert.equal(retire("--reason", "x").result.code, "SAR-ARGS"); assert.equal(retire("--no-goldfish-running").result.code, "SAR-ARGS");
+    const producerPath = join(repository.commonDir, "agent-pipeline/session-authority/producers/onboarding-continuity.json");
+    const producer = JSON.parse(readFileSync(producerPath));
+    const memberLocal = "agent-pipeline/session-authority/members/onboarding-continuity/member-orphan-fixture.json";
+    mkdirSync(join(repository.commonDir, "agent-pipeline/session-authority/members/onboarding-continuity"), { recursive: true });
+    const orphan = (phase) => writeFileSync(join(repository.commonDir, memberLocal), JSON.stringify({ memberId: "member-orphan-fixture", association: { state: "unbound", target: null }, phase }));
+    // A released unbound member is no orphan.
+    orphan("released");
+    writeFileSync(producerPath, JSON.stringify({ ...producer, members: [...producer.members, { memberRef: { path: `.git/${memberLocal}` } }] }));
+    assert.equal(retire("--no-goldfish-running", "--reason", "x").result.status, "nothing-to-retire");
+    orphan("armed");
+    const named = rows();
+    assert.equal(named.length, 1, JSON.stringify(repair("inspect", "--root", root).result.next));
+    assert.match(named[0].command, /session-authority-repair\.mjs retire-orphan --root \S+ --no-goldfish-running --reason "<why>"$/u, named[0].command);
+    // A binding the State still holds is not an orphan: the release comes first, and the refusal names it.
+    let heldText = "";
+    assert.equal(runSessionAuthorityRepair(["retire-orphan", "--root", root, "--no-goldfish-running", "--reason", "x"], (chunk) => { heldText += chunk; }, { bindingDeps: { observe: () => ({ sessionCleanup: { sessionId: "controller-0123456789abcdef01234567", descriptorSha256: "a".repeat(64) } }) } }), 2, heldText);
+    assert.equal(JSON.parse(heldText).code, "SAR-BINDING-HELD");
+    const done = retire("--no-goldfish-running", "--reason", "the owner-route call that left a binding is gone");
+    assert.equal(done.code, 0, JSON.stringify(done.result));
+    assert.equal(done.result.status, "moved-aside"); assert.deepEqual(done.result.retiredOrphans, [{ memberId: "member-orphan-fixture", phase: "armed" }]);
+    assert.deepEqual(done.result.registryRebuilt, { status: "initialized" }); assert.equal(done.result.registry.read.status, "readable", JSON.stringify(done.result.registry));
+    const aside = done.result.retained.find((name) => name.endsWith("-repair-move-aside"));
+    assert.equal(existsSync(join(repository.commonDir, "agent-pipeline/session-authority-abandoned", aside, "producers/onboarding-continuity.json")), true, "the old records are retained, not deleted");
+    assert.deepEqual(rows(), [], "the next list no longer names it");
+    assert.equal(retire("--no-goldfish-running", "--reason", "again").result.status, "nothing-to-retire", "a second run changes nothing");
+  }) },
   // ---- SAD diag: the state authority refusal names an untyped cause after the code parenthesis, its elapsed time, and an opt-in trace ----
   { id: "SAS01", name: "SAD diag (1) a typed refusal keeps its text and ends with the elapsed time", run: () => {
     const typed = describeStateAuthorityRefusal({ code: "SDC-AUTHORITY-HELD", reason: "state-operation-in-flight" }, { elapsedMs: 12 });
