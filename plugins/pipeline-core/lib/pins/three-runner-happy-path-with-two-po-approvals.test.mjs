@@ -901,9 +901,9 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
   assert.match(fields.afterSigning, /silently: no status message and no repeated signing command between waits/u);
   assert.match(fields.afterSigning, /is PO wait, never active agent time/u);
-  // C33: the command must reach the PO before the wait starts: the message ends after the sentence and the wait runs as a background call
-  // whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
-  assert.match(fields.afterSigning, /end your message there and start waitAction as a background shell call[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
+  // C33: the command must reach the PO before the wait starts: the sentence is the last text of the message and the wait runs as a background
+  // call whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
+  assert.match(fields.afterSigning, /make the sentence the last text of this message, start waitAction right after it as a background shell call[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
   assert.ok(PROOF_WAIT_MAX_WINDOWS >= 2 && PROOF_WAIT_MAX_WINDOWS <= 6);

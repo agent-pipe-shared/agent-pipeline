@@ -4,10 +4,10 @@ Load this when a session reaches, explains, or is about to discuss the push
 gate. Everything here is about the moment a **human** has to act; the session's
 own job is to state it clearly once and then wait. Stating it means relaying the
 step's `poNow` sentence verbatim, once: it names the one command and says the
-PO reports nothing back. The sentence ends your message and the wait is started
-after it as a background call (`run_in_background`) whose exit wakes you, so the
-PO sees the command before any waiting; a runner without such a wake waits in the
-same turn. Waiting means the step's own
+PO reports nothing back. The sentence is the last text of your message and the
+wait is started right after it as a background call (`run_in_background`) whose
+exit wakes you, so the PO sees the command before any waiting; a runner without
+such a wake waits in the same turn. Waiting means the step's own
 bounded `waitAction` (`proof-wait.mjs`), run silently: no status message and no
 repeated request between waits, never a re-run of the driver; after a
 `PROOF-WAIT-TIMEOUT` run the same wait again, for at most four windows in all
