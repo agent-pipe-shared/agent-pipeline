@@ -465,16 +465,18 @@ function triggerAMessage(runLength) {
     + "If the remaining work is >=3 independent work packages with disjoint declared write scopes, no dependency "
     + "edge between them, and a safe commit surface (worktree isolation, at most one committing slice, or a "
     + "sequenced round), consider dispatching the next batch in parallel (an Agent-tool fan-out or the Workflow "
-    + "tool) instead of one more sequential dispatch. This is a nudge, never a requirement: proceeding "
-    + "sequentially needs no justification.";
+    + "tool) instead of one more sequential dispatch. This is a nudge, never a gate: independent work belongs "
+    + "in parallel, and proceeding sequentially needs a one-line stated reason (a dependency, a shared write "
+    + "scope, isolation not granted).";
 }
 
 function triggerBMessage(pendingCount) {
   return `Slicing default: a TodoWrite batch with ${pendingCount} pending items was just recorded. `
     + "If these are independent work packages with disjoint declared write scopes, no dependency edge between "
     + "them, and a safe commit surface, consider dispatching them in parallel (an Agent-tool fan-out or the "
-    + "Workflow tool) rather than one at a time. This is a nudge, never a requirement: sequential work needs no "
-    + "justification.";
+    + "Workflow tool) rather than one at a time. This is a nudge, never a gate: independent work belongs in "
+    + "parallel, and sequential work needs a one-line stated reason (a dependency, a shared write scope, "
+    + "isolation not granted).";
 }
 
 function triggerAAlreadyFiredInRun(records, runFingerprint) {

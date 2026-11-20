@@ -26,7 +26,7 @@ const MAX_GROUP_EVENTS = 16;
 const MAX_STATE_BYTES = 32 * 1024;
 const HASH_RE = /^[a-f0-9]{64}$/u;
 
-export const SLICING_NUDGE = "Slicing default: if the remaining work is >=3 independent work packages with disjoint declared write scopes, no dependency edge, and a safe commit surface (worktree isolation, at most one committing slice, or a sequenced round), consider native parallel subagent dispatch. This is a nudge, never a requirement: sequential work needs no justification.";
+export const SLICING_NUDGE = "Slicing default: if the remaining work is >=3 independent work packages with disjoint declared write scopes, no dependency edge, and a safe commit surface (worktree isolation, at most one committing slice, or a sequenced round), consider native parallel subagent dispatch. This is a nudge, never a gate: independent work belongs in parallel, and sequential work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted).";
 
 // E4: native Windows runs one Goldfish launch at a time (the session authority registry is not proven for concurrent launches
 // there), so the parallel offer appears only on the other platforms and Windows gets the sequential rule instead.
