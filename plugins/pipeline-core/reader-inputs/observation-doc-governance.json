@@ -310,6 +310,7 @@
           "docs/adr/0103-the-close-scans-infrastructure-files-with-trivy-and-blocks-only-new-findings.md",
           "docs/adr/0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md",
           "docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md",
+          "docs/adr/0106-product-acceptance-in-signature-mode-is-a-signed-proof.md",
           "docs/adr/README.md"
         ]
       },
