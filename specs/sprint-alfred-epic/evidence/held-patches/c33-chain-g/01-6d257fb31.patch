@@ -1,0 +1,181 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index b5b5cb795e371fe07e8e6c11ecdc4f884c8ff2b2..60ad20ed0c92a36132c668383c997da12beb6881 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -145,6 +145,10 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/worktree-lifecycle-custody.mjs`, `lib/worktree-lifecycle-support.mjs`,
+   `lib/critic-session-result.mjs`, `lib/critic-packet-checkout.mjs`,
+   `lib/critic-skip-coverage-range.mjs`, `lib/critic-runner-manifest-parity.mjs`,
++  `lib/critical-action-approval-card.mjs`, `lib/human-command-render.mjs`,
++  `lib/security-scanner-diagnostics.mjs`, `scripts/security-adapters/osv-scanner.mjs`,
++  `scripts/security-adapters/semgrep.mjs` (candidate 33, kernel-closure S1: leaves imported by kernel files),
++  `lib/settled-pending-plan.mjs` (candidate 33, kernel-closure S2: the settled-pending planner, split out of `lib/routine-repair.mjs`),
+   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
+   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
+   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index b408287a16096e03acef58db361979ab0846185a..6492eaf51730253ee14873516ec3de2292e123e7 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -280,6 +280,16 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/critic-packet-checkout.mjs",
+   "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs",
+   "plugins/pipeline-core/lib/critic-runner-manifest-parity.mjs",
++  // Candidate 33 (kernel-closure S1): five first-party leaves that kernel files import and that the closure rule did not yet name. Listing them only
++  // enlarges the deny list; no gate, signature, approval or Critic evidence changes.
++  "plugins/pipeline-core/lib/critical-action-approval-card.mjs",
++  "plugins/pipeline-core/lib/human-command-render.mjs",
++  "plugins/pipeline-core/lib/security-scanner-diagnostics.mjs",
++  "plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs",
++  "plugins/pipeline-core/scripts/security-adapters/semgrep.mjs",
++  // Candidate 33 (kernel-closure S2): the planner of the settled pending states, split out of lib/routine-repair.mjs so that the kernel file
++  // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs itself stays outside the kernel.
++  "plugins/pipeline-core/lib/settled-pending-plan.mjs",
+   "plugins/pipeline-core/lib/yaml-lite.mjs",
+   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
+   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 40040899e89796ac050e9c63a18066da8388e418..d415fbc21a4b4d26ef608af8b4489aefb81c27a5 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -4,7 +4,7 @@ import { createSessionAuthorityParticipantPorts } from './session-authority-obse
+ import { setAdmissionDeadline, clearAdmissionDeadline } from './admission-deadline.mjs';
+ import { admissionProgress } from './admission-progress.mjs';
+ import { initializeSessionAuthorityRegistry, migrateSourceUpdatedSessionAuthorityRegistry, withSessionAuthorityBoundary, withSessionAuthorityReadScope, readSessionAuthorityGeneration, reserveSessionAuthorityMember, advanceSessionAuthorityMember, refreshSourceOwnedDispatchAuthorityMember, releaseSessionAuthorityMember, recoverSessionAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord, inspectSessionAuthorityLock, healSessionAuthorityDrift } from './session-authority-registry.mjs';
+-import { planSettledPending } from './routine-repair.mjs';
++import { planSettledPending } from './settled-pending-plan.mjs';
+ import { inspectSignedDescriptorCustodyRepository } from './worktree-lifecycle.mjs';
+ import { inspectNativeGoldfishAuthorityTerminal } from './native-goldfish-host-finalizer.mjs';
+ /** Private runner-hook correlation state for native Goldfish host commits. */
+diff --git a/plugins/pipeline-core/lib/routine-repair.mjs b/plugins/pipeline-core/lib/routine-repair.mjs
+index 2fe30cf9b597d141875cc5d5b85eea353a468bf0..7e68d0406977b973007f34e5800961a390863683 100644
+--- a/plugins/pipeline-core/lib/routine-repair.mjs
++++ b/plugins/pipeline-core/lib/routine-repair.mjs
+@@ -9,6 +9,7 @@ import { createHash, randomBytes } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+ import { isAbsolute, join, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
++import { PENDING_NAME, planSettledPending, short } from "./settled-pending-plan.mjs";
+ 
+ export const ROUTINE_REPAIR_RECORD_SCHEMA = "pipeline.routine-repair-record.v1";
+ export const ROUTINE_REPAIR_LIST_SCHEMA = "pipeline.routine-repair-list.v1";
+@@ -28,7 +29,6 @@ const KINDS = new Set(ROUTINE_REPAIRS.map((row) => row.kind));
+ const SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+ const STOP_FAILURE_NAME = /^stop-failure-[a-f0-9]{32}\.json$/u;
+ 
+-const short = (error) => String(error?.reason ?? error?.message ?? error).replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 240);
+ export const validRoutineReason = (reason) => typeof reason === "string" && reason.trim() !== "" && reason.length <= 500 && !/[\u0000-\u001f\u007f]/u.test(reason);
+ const stamp = (now) => new Date(now()).toISOString().replace(/[^0-9]/gu, "");
+ 
+@@ -70,51 +70,10 @@ export function moveStopFailuresAside({ sourceDir, pendingDir, asideDir }) {
+   return { retired, kept };
+ }
+ 
+-const PENDING_NAME = /^pending-(claude|codex)-([a-f0-9]{64})\.json$/u;
+-const SETTLED_STATES = new Set(["integrated", "integrated-by-commit", "cancelled"]);
+-// Every authority record of a pending state carries the sha256 of the pending bytes in its name: authority-<kind>-<sha>.json or
+-// authority-<kind>-<sha>-<revision>.json (terminal, integration, check, scope, recheck, checkpoint, ...). The host state reader refuses
+-// any authority record whose pendingSha256 has no pending file (native-authority-orphan-prefix), so all of them travel together.
+-// 2026-10-30: heal moved only the terminal and integration records and so left orphans that locked every dispatch.
+-const authoritySiblingOf = (name, pendingSha256) => new RegExp(`^authority-[a-z][a-z-]*-${pendingSha256}(?:-\\d+)?\\.json$`, "u").test(name);
++// PENDING_NAME, planSettledPending and short live in ./settled-pending-plan.mjs (candidate 33, kernel-closure S2).
+ const pendingDirOf = (commonDir) => join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+ const diagnosticsDirOf = (commonDir) => join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+ 
+-/**
+- * W7: which pending states of the reservation rows of `session-authority-repair inspect` may leave the authority namespace (read-only).
+- * The settled rule itself is inspect's (integrated, integrated-by-commit, cancelled); it is not re-implemented here. A pending file is
+- * retired only when its row is settled and it is a regular non-symlink file. The digest in a pending name is a key, not the sha256 of
+- * its bytes; every authority record is named by the sha256 of the pending bytes (pendingSha256 in native-goldfish-host-state), so
+- * all of them travel with it. Everything else is listed in `kept`.
+- */
+-export function planSettledPending({ pendingDir, reservations }) {
+-  const retire = [], kept = [];
+-  let names = [];
+-  try { names = readdirSync(pendingDir); } catch { names = []; }
+-  for (const row of Array.isArray(reservations) ? reservations : []) {
+-    const name = typeof row?.pending === "string" ? row.pending : null;
+-    if (name === null) continue;
+-    const match = PENDING_NAME.exec(name);
+-    if (!match) { kept.push({ name: name.slice(0, 120), reason: "not a pending state file name" }); continue; }
+-    if (row.status === "unreadable") { kept.push({ name, reason: `status unreadable: ${short(row.reason ?? "no reason reported")}` }); continue; }
+-    if (!SETTLED_STATES.has(row.settled)) { kept.push({ name, reason: "not settled: its item reservation is open" }); continue; }
+-    const path = join(pendingDir, name);
+-    try {
+-      if (lstatSync(path).isSymbolicLink()) { kept.push({ name, reason: "a symlink is never moved" }); continue; }
+-      const pendingSha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
+-      const siblings = [];
+-      let blocked = null;
+-      for (const sibling of names.filter((entry) => authoritySiblingOf(entry, pendingSha256)).sort()) {
+-        if (lstatSync(join(pendingDir, sibling)).isSymbolicLink()) blocked = `${sibling} is a symlink`; else siblings.push(sibling);
+-      }
+-      if (blocked !== null) { kept.push({ name, reason: blocked }); continue; }
+-      retire.push({ name, settled: row.settled, dispatchId: typeof row.dispatchId === "string" ? row.dispatchId : null,
+-        sliceId: typeof row.sliceId === "string" ? row.sliceId : null, commit: typeof row.commit === "string" && /^[0-9a-f]{40}$/u.test(row.commit) ? row.commit : null, siblings });
+-    } catch (error) { kept.push({ name, reason: `cannot be checked: ${short(error)}` }); }
+-  }
+-  return { retire, kept };
+-}
+-
+ /**
+  * Read-only: the authority records whose pendingSha256 names no pending file of the directory, and the Codex agent associations whose
+  * pendingFile is gone, the exact conditions under which the host state reader refuses (native-authority-orphan-prefix,
+diff --git a/plugins/pipeline-core/lib/settled-pending-plan.mjs b/plugins/pipeline-core/lib/settled-pending-plan.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bb97cc405efd133f1b13b5dfc6e68c85eb58f119
+--- /dev/null
++++ b/plugins/pipeline-core/lib/settled-pending-plan.mjs
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: SUL-1.0
++//
++// Candidate 33 (kernel-closure S2): the read-only planner of the settled pending states, moved out of lib/routine-repair.mjs byte for byte so
++// that the kernel file lib/native-goldfish-host-state.mjs imports a leaf that has only `node:` imports instead of the whole routine-repair
++// module (whose spawn edge to the repair scripts the closure rule cannot trace). No behaviour change; routine-repair.mjs imports it back.
++import { lstatSync, readdirSync, readFileSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { join } from "node:path";
++
++export const short = (error) => String(error?.reason ?? error?.message ?? error).replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 240);
++
++export const PENDING_NAME = /^pending-(claude|codex)-([a-f0-9]{64})\.json$/u;
++const SETTLED_STATES = new Set(["integrated", "integrated-by-commit", "cancelled"]);
++// Every authority record of a pending state carries the sha256 of the pending bytes in its name: authority-<kind>-<sha>.json or
++// authority-<kind>-<sha>-<revision>.json (terminal, integration, check, scope, recheck, checkpoint, ...). The host state reader refuses
++// any authority record whose pendingSha256 has no pending file (native-authority-orphan-prefix), so all of them travel together.
++// 2026-10-30: heal moved only the terminal and integration records and so left orphans that locked every dispatch.
++const authoritySiblingOf = (name, pendingSha256) => new RegExp(`^authority-[a-z][a-z-]*-${pendingSha256}(?:-\\d+)?\\.json$`, "u").test(name);
++
++/**
++ * W7: which pending states of the reservation rows of `session-authority-repair inspect` may leave the authority namespace (read-only).
++ * The settled rule itself is inspect's (integrated, integrated-by-commit, cancelled); it is not re-implemented here. A pending file is
++ * retired only when its row is settled and it is a regular non-symlink file. The digest in a pending name is a key, not the sha256 of
++ * its bytes; every authority record is named by the sha256 of the pending bytes (pendingSha256 in native-goldfish-host-state), so
++ * all of them travel with it. Everything else is listed in `kept`.
++ */
++export function planSettledPending({ pendingDir, reservations }) {
++  const retire = [], kept = [];
++  let names = [];
++  try { names = readdirSync(pendingDir); } catch { names = []; }
++  for (const row of Array.isArray(reservations) ? reservations : []) {
++    const name = typeof row?.pending === "string" ? row.pending : null;
++    if (name === null) continue;
++    const match = PENDING_NAME.exec(name);
++    if (!match) { kept.push({ name: name.slice(0, 120), reason: "not a pending state file name" }); continue; }
++    if (row.status === "unreadable") { kept.push({ name, reason: `status unreadable: ${short(row.reason ?? "no reason reported")}` }); continue; }
++    if (!SETTLED_STATES.has(row.settled)) { kept.push({ name, reason: "not settled: its item reservation is open" }); continue; }
++    const path = join(pendingDir, name);
++    try {
++      if (lstatSync(path).isSymbolicLink()) { kept.push({ name, reason: "a symlink is never moved" }); continue; }
++      const pendingSha256 = createHash("sha256").update(readFileSync(path)).digest("hex");
++      const siblings = [];
++      let blocked = null;
++      for (const sibling of names.filter((entry) => authoritySiblingOf(entry, pendingSha256)).sort()) {
++        if (lstatSync(join(pendingDir, sibling)).isSymbolicLink()) blocked = `${sibling} is a symlink`; else siblings.push(sibling);
++      }
++      if (blocked !== null) { kept.push({ name, reason: blocked }); continue; }
++      retire.push({ name, settled: row.settled, dispatchId: typeof row.dispatchId === "string" ? row.dispatchId : null,
++        sliceId: typeof row.sliceId === "string" ? row.sliceId : null, commit: typeof row.commit === "string" && /^[0-9a-f]{40}$/u.test(row.commit) ? row.commit : null, siblings });
++    } catch (error) { kept.push({ name, reason: `cannot be checked: ${short(error)}` }); }
++  }
++  return { retire, kept };
++}
