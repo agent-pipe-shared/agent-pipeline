@@ -14,6 +14,8 @@ const PATCH = join(HERE, "w343-vendored-template-sync-layering.patch");
 const WRITE_FILES = new Set([
   "plugins/pipeline-core/scripts/check-vendored-template-sync.mjs",
   "harness/scripts/generate-vendored-canon.mjs",
+  // two allowlist entries of the consumer-safe-paths check that named the removed import; patch 05 of the chain added them
+  "harness/scripts/check-consumer-safe-paths.mjs",
 ]);
 const NEW_LIB = /^plugins\/pipeline-core\/lib\/[A-Za-z0-9._-]+\.mjs$/;
 
@@ -30,9 +32,9 @@ test("the patch exists and is non-empty", () => {
   assert.ok(statSync(PATCH).size > 0);
 });
 
-test("the patch touches only the two write files and at most one new lib file", () => {
+test("the patch touches only the three write files and at most one new lib file", () => {
   const files = patchedFiles();
-  assert.ok(files.length >= 2, "both write files must be touched");
+  assert.ok(files.length >= 3, "all write files must be touched");
   const extra = files.filter((f) => !WRITE_FILES.has(f));
   assert.ok(extra.length <= 1, `unexpected files: ${extra.join(", ")}`);
   for (const f of extra) assert.match(f, NEW_LIB);
