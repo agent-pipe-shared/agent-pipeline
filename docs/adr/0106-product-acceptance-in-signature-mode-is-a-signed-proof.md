@@ -2,7 +2,7 @@
 
 > Agent-Pipeline · Sprint Alfred · 2026-11-20
 
-**Status:** proposed (2026-11-20). Drafted while the PO was away (candidate 33 topic list, T4). Nothing is built: the code waits for the PO's release of the decisions below.
+**Status:** accepted (2026-11-20, PO tile: release the ADR). Drafted while the PO was away (candidate 33 topic list, T4). Nothing is built: the build of stage 1 is a separate protected-route work item, and stage 2 stays undecided (the four questions at the end).
 
 **Context source (PO, 2026-11-19):** the PO asked whether the acceptance of a feature can be a signature instead of a chat sentence, tied to the push signature. The read-from-code analysis is [`specs/sprint-alfred-epic/plans/c33/acceptance-by-signature-analysis-2026-11-19.md`](../../specs/sprint-alfred-epic/plans/c33/acceptance-by-signature-analysis-2026-11-19.md).
 
@@ -10,7 +10,7 @@
 
 The acceptance question of the one-shot close comes after the candidate Verify and before the irreversible state close (stop `ONESHOT-ACCEPTANCE-REQUIRED` in `finish-feature.mjs`). The answer is a fixed affirmative form and becomes `acceptance.md`, an attribution record: nothing is signed, and an agent could pass `--human-acceptance` with an invented answer. The push signature comes later, after the close, and binds only the last closed feature. The signature infrastructure (key outside the repository, `po-human-approval.mjs`, stop-and-rerun with a proof as in the SBOM override) already exists in every project, and `gates.push_approval: signature|chat` ([ADR-0056](0056-push-approval-mode.md)) is already the one switch for how a human clears a gate.
 
-## Decision (proposed)
+## Decision
 
 1. **In `signature` mode the product acceptance of the one-shot close is a signed proof** of a new critical-action kind `feature-acceptance` (the pattern of the existing kinds in `po-human-approval.mjs`). The close stops with a signature card (the feature, the candidate commit, the Verify result, the open checks, and the line "how I really started it") and one ready command; the PO signs in the terminal; the close is rerun with `--acceptance-proof`; the proof is checked against the candidate HEAD, the feature id and the digest of the open checks, and the tree must not change in between.
 2. **`acceptance.md` then says "by signature".** A rejection stays free chat text without a proof and starts a correction round as today; the design stays closed.
@@ -26,5 +26,5 @@ The acceptance question of the one-shot close comes after the candidate Verify a
 
 ## Decisions the PO has to take
 
-- **Release stage 1** (local, signature mode only) as its own build.
+- **Stage 1** (local, signature mode only): released by this ADR; it is built as its own protected-route work item.
 - **Stage 2 (remote), only after these:** (1) order: acceptance after the irreversible close needs "closed, not accepted" as a first-class status, never called "done"; (2) storage: acceptance may live only in the signed push proof and the state, never as a tree file after the signature; (3) semantics: a push is not always acceptance (backup, review branch, pull request), so the coupling must be visible on the push card and in the signed subject, checkpoint pushes never accept, and a push to a review branch without acceptance must stay possible, or acceptance belongs to merge or release; (4) several closed features per push: list and accept each, or one push per feature.
