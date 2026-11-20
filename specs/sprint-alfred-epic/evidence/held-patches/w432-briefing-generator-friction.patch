@@ -1,0 +1,196 @@
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 9d53b6755..b5f73996b 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -33,7 +33,7 @@ const REQUIRED_STRINGS = Object.freeze(["id", "item", "agentType", "modelId", "c
+ // effortEscalation: the model-policy act (MP-05 or MP-07) that authorises an agent definition effort above its route effort; the
+ // binding validates the closed value exactly as for the --effort-escalation flag (DBG-EFFORT-ESCALATION-UNKNOWN).
+ // M1.4: `module` + `modulePlan` (a PRD holding the approved architecture design) name the module the dispatch belongs to; both or neither.
+-const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec", "criterion", "budgetRationale", "reconNote", "runner", "effortEscalation", "module", "modulePlan"]);
++const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec", "criterion", "budgetRationale", "reconNote", "runner", "effortEscalation", "module", "modulePlan", "pinUpdateRule"]);
+ // D75 (A): where a recon note may live; the same rule validates the package field and the generator's --recon-note flag.
+ export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
+ const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
+@@ -113,6 +113,10 @@ export function validateBriefingPackage(pkg) {
+   for (const key of OPTIONAL_STRINGS) {
+     if (pkg[key] !== undefined && !nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-TYPE", `package field "${key}" must be a non-empty string when present; repair: fill it or remove it`);
+   }
++  // C33-FR2 (T17 (4)): the rule is one sentence on one line; it is printed in the permission section of the briefing.
++  if (nonEmpty(pkg.pinUpdateRule) && /[\r\n\0]/u.test(pkg.pinUpdateRule.trim())) {
++    note("DBG-PACKAGE-FIELD-TYPE", `package field "pinUpdateRule" must be one sentence on one line (which pinned assertion may be restated in place, and why); repair: shorten it to one line or remove the field`);
++  }
+   if (pkg.reconNote !== undefined && !isReconNotePath(pkg.reconNote)) {
+     note("DBG-PACKAGE-FIELD-TYPE", `package field "reconNote" must be a repository-relative file path under ${RECON_NOTE_PREFIXES.join(" or ")}; repair: write the recon note there and name its path, or remove the field`);
+   }
+@@ -437,7 +441,30 @@ export function admittedShellShapesBlock() {
+   ].join("\n");
+ }
+ 
++// C33-FR2 (T20 (2)): an effort the model justification states ("effort max", "max effort", "effort: max") must be the effort of the
++// metadata row, so the briefing carries ONE effort value. A justification that names no effort is unchanged.
++const EFFORT_WORD = "max|xhigh|high|medium|low";
++const STATED_EFFORT = new RegExp(`\\beffort(?::|=|\\s)+(${EFFORT_WORD})\\b|\\b(${EFFORT_WORD})\\s+effort\\b`, "giu");
++export function assertJustificationEffort(modelWhy, effort) {
++  if (typeof modelWhy !== "string" || typeof effort !== "string" || effort === "") return;
++  for (const match of modelWhy.matchAll(STATED_EFFORT)) {
++    const stated = (match[1] ?? match[2]).toLowerCase();
++    if (stated !== effort.toLowerCase()) {
++      refuse("DBG-MODEL-WHY-EFFORT-DIFFERS", `the model justification states effort ${stated} but the dispatch metadata row carries effort ${effort}; a briefing carries one effort value; repair: reword "modelWhy" to name effort ${effort} (or no effort), or, when ${stated} is the intended effort, change the configured Claude route for this agent type in pipeline.user.yaml (with "effortEscalation" MP-05 or MP-07 when it is above the route) and build again`);
++    }
++  }
++}
++
++// C33-FR2 (T23 (5)): a test file of the write scope other than the check is a file the dispatch may add cases to; the line that names the
++// check says so, so the closed look of the check and the permission to add test cases do not contradict each other.
++const TEST_FILE = /\.test\.(?:mjs|cjs|js)$/u;
++function addedTestCasesSentence(pkg, allowedPaths) {
++  const tests = allowedPaths.filter((path) => TEST_FILE.test(path) && path !== pkg.check);
++  return tests.length === 0 ? "" : ` Added test cases: test files named in the write scope are allowed (${tests.join(", ")}); the check named here does not exclude them.`;
++}
++
+ export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null) {
++  assertJustificationEffort(pkg.modelWhy, generated.binding?.effort);
+   const estimateLines = pkg.estimatedToolCalls === undefined ? "" : [
+     `- Estimated tool calls for the whole test-first cycle: ${pkg.estimatedToolCalls}${budget.raised ? ` (above the requested tier's cap, so this dispatch is bound to ${generated.binding.agentType})` : ""}.`,
+     ...(budget.exceeds ? [`- Budget grant expected at the 80 % checkpoint: ${pkg.budgetRationale}.`] : []),
+@@ -477,7 +504,7 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
+ ### 3. DoD checks
+ 
+ - Acceptance criteria: ${pkg.ac}.
+-- Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}. Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
++- Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}.${addedTestCasesSentence(pkg, b.allowedPaths)} Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
+ - Project resource headroom: unknown — no project resource limit applies to this change.
+ - Targeted checks — Goldfish owner:
+ ${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
+@@ -498,7 +525,7 @@ ${verify}
+ ### 4. Forbidden
+ 
+ - Scope: touch ONLY ${b.allowedPaths.map((path) => `\`${path}\``).join(", ")}${redEvidenceScopeClause(pkg, b.dispatchId)}; any other file is out of scope.
+-- Preserve existing acceptance examiners: do not weaken, skip or delete an existing case.
++- Preserve existing acceptance examiners: do not weaken, skip or delete an existing case.${pkg.pinUpdateRule === undefined ? "" : `\n- Pin update rule (stated by the briefing, the one exception to the line above): ${pkg.pinUpdateRule.trim()}`}
+ - No-go paths: everything outside the write scope, and every protected path in \`templates/prompts/agent-obligations.md\` §2 and the plugin's protected baseline; \`.git/\` is never a working location; use \`scratch/\` for anything temporary.
+ ${commitLine(pkg, b.dispatchId)}
+ - Never run a command that dumps the environment.
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index fb4af8b0e..4fbfa2f6a 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -63,7 +63,7 @@ const USAGE = `Usage:
+ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
+   required strings: id, item, agentType, modelId, check, title, ac, goal
+   required lists of strings: paths, context, targeted
+-  optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan
++  optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
+   optional lists of strings: newFiles, forbidden, stops, facts
+   optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath })
+ 
+@@ -91,7 +91,7 @@ binding prints a native dispatch binding and briefing skeleton as JSON; it write
+ build reads one closed pipeline.dispatch-briefing-package.v1 JSON object.
+   Required strings: id, item, agentType, modelId, check, title, ac, goal.
+   Required non-empty string arrays: paths (optional when module is given), context, targeted.
+-  Optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation (MP-05|MP-07, as the flag).
++  Optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation (MP-05|MP-07, as the flag), pinUpdateRule (one sentence: which pinned assertion of a write-scope file may be restated in place, and why; printed in the briefing's permission section).
+   module + modulePlan (both or neither): the module id and the repository-relative PRD with the approved architecture design; the write scope is
+     derived from the module cut (listed as the exact files the module owns today), a path of another module is refused (DBG-MODULE-SCOPE-CROSSES).
+   Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls.
+@@ -919,7 +919,7 @@ export function generateDispatchBinding(options, deps = {}) {
+     // G20-65: the module is documentation-only (it owns only documents), so the repair names the document form.
+     const documentRepair = options.documentationModule !== undefined && DOCUMENT_CHECK_FILE.test(check)
+       ? `; module ${options.documentationModule} owns only documents. repair: name ${check} as the check in the document form ${DOCUMENT_CHECK_PREFIX}${check}` : "";
+-    soft("DBG-CHECK-NOT-TEST", `check ${check} must be a .test.mjs, .test.cjs or .test.js file (or command:<id> of a command the project calibration registers under verifyImpact)${documentRepair}`);
++    soft("DBG-CHECK-NOT-TEST", `check ${check} must be a .test.mjs, .test.cjs or .test.js file (or command:<id> of a command the project calibration registers under verifyImpact)${documentRepair === "" ? `; repair: name a .test.mjs file as the check, or, for a check another runner executes (vitest, pgTAP, a script), register it as {"id": "<id>", "command": "<the real command>"} under verifyImpact.baseline in the project calibration (schema pipeline.project-verify-impact.v1), commit that calibration, and name command:<id> as the check` : documentRepair}`);
+   }
+   if (commandId !== null && !VERIFY_COMMAND_ID.test(commandId)) refuse("DBG-CHECK-COMMAND-UNKNOWN", `check ${check} does not carry a command id of the shape ${VERIFY_COMMAND_ID}`);
+   let root;
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 42faf026d..c26aa6d7e 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3233,3 +3233,87 @@ test("C31-M4 L8: the write scope statement admits the RED evidence file derived
+   const noCriterion = runDispatchBriefing(plain.argv, depsOf(plain.fx));
+   assert.equal(noCriterion.text.includes(RED_EVIDENCE_PATH), false, "no testFirst paragraph, no evidence path");
+ });
++
++// --- C33-FR2: dispatch friction of the briefing generator (AC-108; po-topics T17 (3)(4), T20 (2), T23 (5)) ---
++
++test("C33-FR2 T17 (3): a not-yet-existing test file named in targeted is accepted when newFiles lists it, and refused with the newFiles repair when it does not", async () => {
++  const { runDispatchBriefing } = await lib();
++  const NEW_TEST = "plugins/x/brand-new.test.mjs";
++  const targeted = [`\`node --test ${CHECK}\` (green)`, `\`node --test ${NEW_TEST}\` (green)`];
++  const declared = packageFixture({ newFiles: [NEW_TEST], targeted });
++  const built = runDispatchBriefing(declared.argv, depsOf(declared.fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
++  assert.ok(built.text.includes(`node --test ${NEW_TEST}`));
++  assert.ok(parseNativeGoldfishBriefing(built.text).binding.allowedPaths.includes(NEW_TEST), "the new test file is also in the write scope");
++  const undeclared = packageFixture({ targeted });
++  const refused = runDispatchBriefing(undeclared.argv, depsOf(undeclared.fx));
++  assert.equal(refused.code, "DBG-PACKAGE-PATH-MISSING");
++  assert.match(refused.message, new RegExp(`${NEW_TEST.replace(/[.]/gu, "\\.")}.*repair: .*newFiles`, "u"));
++});
++
++test("C33-FR2 T23 (5): a check that is not a .test file is refused with a typed repair that names the registered-command form step by step; the .test form is unchanged", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx, argv } = packageFixture({ check: "scripts/run-suite.sh", paths: [PATH_A], newFiles: ["scripts/run-suite.sh"] });
++  const result = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(result.ok, false);
++  assert.equal(result.code, "DBG-CHECK-NOT-TEST");
++  assert.match(result.message, /repair: /u);
++  assert.match(result.message, /command:<id>/u);
++  assert.match(result.message, /verifyImpact\.baseline/u);
++  assert.match(result.message, /"command"/u);
++  assert.match(result.message, /\.test\.mjs/u);
++  const plain = packageFixture();
++  assert.equal(runDispatchBriefing(plain.argv, depsOf(plain.fx)).ok, true);
++});
++
++test("C33-FR2 T17 (4): an optional pinUpdateRule is printed in the permission section; without it the briefing carries no such line", async () => {
++  const { runDispatchBriefing } = await lib();
++  const RULE = "The assertion count pinned in plugins/x/pin.test.mjs may be restated in place because this package adds one import.";
++  const withRule = packageFixture({ pinUpdateRule: RULE });
++  const built = runDispatchBriefing(withRule.argv, depsOf(withRule.fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
++  const permissions = built.text.split("### 4. Forbidden")[1].split("### 5.")[0];
++  assert.ok(permissions.includes(RULE), permissions);
++  assert.match(permissions, /Pin update rule/u);
++  const bare = packageFixture();
++  const builtBare = runDispatchBriefing(bare.argv, depsOf(bare.fx));
++  assert.doesNotMatch(builtBare.text, /Pin update rule/u);
++  for (const bad of ["", "  ", "two\nlines"]) {
++    const invalid = packageFixture({ pinUpdateRule: bad });
++    assert.equal(runDispatchBriefing(invalid.argv, depsOf(invalid.fx)).code, "DBG-PACKAGE-FIELD-TYPE", JSON.stringify(bad));
++  }
++});
++
++test("C33-FR2 T20 (2): the metadata effort and an effort stated in the model justification are ONE value; a contradicting rationale is refused naming both", async () => {
++  const { runDispatchBriefing } = await lib();
++  const base = packageFixture();
++  const baseline = runDispatchBriefing(base.argv, depsOf(base.fx));
++  assert.equal(baseline.ok, true, JSON.stringify(baseline).slice(0, 300));
++  const effort = /Model\/effort: `[^`]+` \/ (\w+)/u.exec(baseline.text)[1];
++  const other = effort === "max" ? "low" : "max";
++  for (const why of [`needs the deep tier at effort ${other}`, `${other} effort for the generator`, `MP-07: effort: ${other}`]) {
++    const { fx, argv } = packageFixture({ modelWhy: why });
++    const refused = runDispatchBriefing(argv, depsOf(fx));
++    assert.equal(refused.ok, false, why);
++    assert.equal(refused.code, "DBG-MODEL-WHY-EFFORT-DIFFERS", why);
++    assert.match(refused.message, new RegExp(`${other}.*${effort}.*repair: `, "u"));
++  }
++  for (const why of [`deep tier at effort ${effort}`, "role default", `the ${effort} effort route`]) {
++    const { fx, argv } = packageFixture({ modelWhy: why });
++    assert.equal(runDispatchBriefing(argv, depsOf(fx)).ok, true, why);
++  }
++});
++
++test("C33-FR2 T23 (5): when the write scope holds a test file other than the check, the source-binding line says that test files named in the write scope are allowed", async () => {
++  const { runDispatchBriefing } = await lib();
++  const EXTRA = "plugins/x/more.test.mjs";
++  const { fx, argv } = packageFixture({ newFiles: [EXTRA] });
++  const built = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 300));
++  const line = built.text.split("\n").find((entry) => entry.startsWith("- Source binding:"));
++  assert.match(line, /test files named in the write scope are allowed/u);
++  assert.ok(line.includes(EXTRA), line);
++  const plain = packageFixture();
++  const builtPlain = runDispatchBriefing(plain.argv, depsOf(plain.fx));
++  assert.doesNotMatch(builtPlain.text, /test files named in the write scope are allowed/u);
++});
