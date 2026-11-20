@@ -8,6 +8,8 @@ Written 2026-11-20. Read `docs/state.md` first, then this page; the candidate 32
 - Not applied, not stamped, not installed. Full Verify and Critic NOT run (PO 2026-11-16: Critic suspended; Full Verify on the PO's word). The reader review of the user documentation is NOT run. PO acceptance open. Never report candidate 33 as done.
 - Own suites run green in the build clone: boundary check (46), briefing generator (207), Verify evidence producer (63), consumer-safe-paths (9), the slices' own suites.
 
+Update 2026-11-20 (later): the PO APPLIED the first chain (24 patches, HEAD then `a29851ec1`). A SECOND chain, `specs/sprint-alfred-epic/evidence/held-patches/c33-chain-b/po-apply-0.7-candidate33-b.sh` (one patch: the splits of plan-spec-state-v2, worktree-lifecycle, session-requester-bridge and project-authority with kernel-list, threat-model and fixture-list entries; a protected-route change applied by the PO as the human operator), is rehearsed on the applied state (exit 0, registration 1235/0, case-completion 393). Tile T19. Still unbuilt from the plan: the layering slices L2 and L3, the interim pin R1, the map transactions T1 and T2, the exception batches, the protected PS and HG series, the re-cut of the onboarding-v3 split, release evidence REL-1.
+
 ## 2. What the chain contains
 
 | Lane | Content |
