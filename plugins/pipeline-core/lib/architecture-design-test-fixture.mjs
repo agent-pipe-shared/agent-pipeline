@@ -7,7 +7,7 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
 import { prepareAdoptionAuthority } from "./architecture-adoption-authority.mjs";
-import { applyAdoptionDecision } from "../scripts/architecture-adoption.mjs";
+import { applyAdoptionDecision } from "./architecture-adoption-state.mjs";
 import { readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
 import { initialGreenfieldAgentEntryTarget } from "./architecture-map-scaffold.mjs";
 

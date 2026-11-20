@@ -19,12 +19,10 @@ import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import { adoptionSnapshot } from "../lib/architecture-adoption-authority.mjs";
 import { isAuthorityCarryExtensionPath, isRecordOnlyPath } from "../lib/record-only-paths.mjs";
 import { resolveAdoptionState } from "./architecture-adoption.mjs";
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const DEFAULT_ROOT = path.resolve(__dirname, "../../..");
+import { DEFAULT_ROOT, SCHEMA_ARCHITECTURE_BASELINE, loadBaseline } from "../lib/architecture-fitness-baseline.mjs";
+export { SCHEMA_ARCHITECTURE_BASELINE, loadBaseline } from "../lib/architecture-fitness-baseline.mjs";
 
 export const SCHEMA_FITNESS_EVIDENCE = "pipeline.fitness-evidence.v1";
-export const SCHEMA_ARCHITECTURE_BASELINE = "pipeline.architecture-baseline.v1";
 
 export const OUTCOME_PASS = "pass";
 export const OUTCOME_FINDING = "finding";
@@ -66,27 +64,6 @@ export function loadFitnessModel(rootDir = DEFAULT_ROOT) {
     modules: [],
     allowedBoundaryCrossings: [],
     antiFragmentationPolicy: { rejectTrivialFacades: true }
-  };
-}
-
-/**
- * Loads the architecture baseline ratchet store.
- */
-export function loadBaseline(rootDir = DEFAULT_ROOT) {
-  const baselinePath = path.join(rootDir, "architecture/baseline.json");
-  if (fs.existsSync(baselinePath)) {
-    try {
-      return JSON.parse(fs.readFileSync(baselinePath, "utf8"));
-    } catch (err) {
-      return { error: `Failed to parse ${baselinePath}: ${err.message}`, acceptedViolations: [] };
-    }
-  }
-  return {
-    schema: SCHEMA_ARCHITECTURE_BASELINE,
-    baselineRevision: 1,
-    acceptedViolations: [],
-    ratchetMetrics: { totalAcceptedViolations: 0, cycleCount: 0, boundaryCrossingsCount: 0 },
-    lastEvaluatedAt: new Date().toISOString()
   };
 }
 

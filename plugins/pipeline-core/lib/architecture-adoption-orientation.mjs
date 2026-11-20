@@ -12,7 +12,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { resolveAdoptionState } from "../scripts/architecture-adoption.mjs";
+import { resolveAdoptionState } from "./architecture-adoption-state.mjs";
 import { architectureVerdictLabel, currentArchitectureProjection, fitnessObservationVerdictLabel } from "./architecture-verdict-label.mjs";
 import { readRecordedFitnessObservation } from "./rigor-lifecycle.mjs";
 

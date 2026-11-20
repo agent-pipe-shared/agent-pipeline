@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkPlanningAdoptionDisposition } from "../../scripts/architecture-adoption.mjs";
+import { checkPlanningAdoptionDisposition } from "../architecture-adoption-state.mjs";
 import { evaluateArchitectureFitness, inspectFitnessModelMaterialization, runFitnessQualification } from "../../scripts/architecture-fitness.mjs";
 import { architectureTouchedContracts, greenfieldPendingFitnessAllowance, inspectArchitectureEntryReadiness, planningFitnessBlockingStatus } from "../architecture-entry-readiness.mjs";
 import { deriveMinimumRigor, inferInputsFromRepo, isContractPath, isProtectedPath, loadPolicy } from "../../scripts/rigor-floor.mjs";
