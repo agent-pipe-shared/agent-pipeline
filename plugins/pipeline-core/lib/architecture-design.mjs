@@ -15,9 +15,9 @@ import { inspectApprovedDesignDecisionBindings, retainApprovedDesignArchitecture
 import { designAdvisoryAdmission } from "./guard-devplan-policy.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
-import { resolveModuleForPath } from "../scripts/module-inventory.mjs";
+import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
-import { renderArchitectureOverview } from "../scripts/generate-architecture-overview.mjs";
+import { renderArchitectureOverview } from "./architecture-overview.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 
 export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";

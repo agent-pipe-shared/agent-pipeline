@@ -11,7 +11,7 @@ import {inspectArchitectureDesign} from './architecture-design.mjs';
 import * as po from './po-gate-authority.mjs';
 import {createDesignReviewReceipt} from './design-review-receipt.mjs';
 import {initialGreenfieldMapTargets,initialGreenfieldAgentEntryTarget} from './architecture-map-scaffold.mjs';
-import {compileDecisionSummary} from '../scripts/architecture-baseline.mjs';
+import {compileDecisionSummary} from './architecture-baseline-core.mjs';
 import {validateFeaturePackage} from './feature-package-topology.mjs';
 import {createGovernanceScopeController} from './governance-scope.mjs';
 import {NEUTRAL_MANIFEST,NEUTRAL_STATE} from './project-authority.mjs';

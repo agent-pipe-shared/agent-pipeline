@@ -142,7 +142,7 @@ import {OWNED_VERIFICATION_CODES,ownedVerificationFail,ownedVerificationExact,
   recheckOwnedVerificationPhysicalRefs,readOwnedVerificationRegistration,collectOwnedVerificationSourceModules,
   inspectSourceOwnedTaskVerificationPreparation} from "./owned-continuity-verification.mjs";
 import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
-import { compileDecisionSummary } from "../scripts/architecture-baseline.mjs";
+import { compileDecisionSummary } from "./architecture-baseline-core.mjs";
 import { validateFeaturePackage } from "./feature-package-topology.mjs";
 
 import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";

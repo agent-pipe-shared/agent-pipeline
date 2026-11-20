@@ -6,7 +6,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
-import { loadMapBundle } from "../scripts/module-inventory.mjs";
+import { loadMapBundle } from "./architecture-module-inventory.mjs";
 import { readEffectiveDesignArchitectureAuthority } from "./design-decision-bindings.mjs";
 
 const SCHEMA = "pipeline.architecture-effective-decisions.v1";

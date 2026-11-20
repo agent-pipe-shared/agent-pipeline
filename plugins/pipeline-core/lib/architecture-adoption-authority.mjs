@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createPoApprovalIntent, canonical } from "./po-approval-proof.mjs";
 import { readHumanApprovalMode, readCriticalHumanProofPolicy, verifyAgainstTrustAnchors } from "./critical-human-proof-policy.mjs";
-import { loadMapBundle } from "../scripts/module-inventory.mjs";
+import { loadMapBundle } from "./architecture-module-inventory.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 export const loadAdoptionMap = root => loadMapBundle(root, moduleSchema);
 
