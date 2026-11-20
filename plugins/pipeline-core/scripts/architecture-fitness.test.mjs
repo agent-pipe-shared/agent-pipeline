@@ -70,22 +70,48 @@ describe("size budgets are an advisory that never changes the evaluation (AC-108
   };
   const inventory = [{ id: "app", ownedPaths: ["src/**"] }, { id: "other", ownedPaths: ["lib/**"] }];
 
-  it("a 501-line file is reported as a file row against the default 500", () => {
+  // C33-AFE (AC-108, plan F change 3): the unmeasured numbers 500 and 2,500 no longer open the class by themselves. The two cases that
+  // used to pin them as defaults now state the same fixtures under a project-configured budget, and the unconfigured case is pinned empty.
+  it("a 501-line file is reported as a file row against a configured 500", () => {
     const rootDir = makeRoot({ "src/big.mjs": lines(501), "src/small.mjs": lines(500) });
     try {
-      const res = evaluateSizeBudgets({ rootDir, inventory, fitnessModel: {} });
+      const res = evaluateSizeBudgets({ rootDir, inventory, fitnessModel: { sizeBudgets: { maxFileLines: 500 } } });
       assert.deepEqual(res.budgets, { maxFileLines: 500, maxModuleLines: 2500 });
       assert.deepEqual(res.overBudget, [{ module: "app", scope: "file", path: "src/big.mjs", lines: 501, budget: 500 }]);
     } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
   });
 
-  it("files that together exceed 2500 lines yield a module row", () => {
+  it("files that together exceed 2500 lines yield a module row against a configured 2500", () => {
     const files = {};
     for (let i = 0; i < 6; i += 1) files[`lib/f${i}.mjs`] = lines(450);
     const rootDir = makeRoot(files);
     try {
-      const res = evaluateSizeBudgets({ rootDir, inventory, fitnessModel: {} });
+      const res = evaluateSizeBudgets({ rootDir, inventory, fitnessModel: { sizeBudgets: { maxModuleLines: 2500 } } });
       assert.deepEqual(res.overBudget, [{ module: "other", scope: "module", path: null, lines: 2700, budget: 2500 }]);
+    } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  });
+
+  it("with no configured sizeBudgets the class stays closed, however large the files and modules are", () => {
+    const files = { "src/big.mjs": lines(501), "src/huge.mjs": lines(5000) };
+    for (let i = 0; i < 6; i += 1) files[`lib/f${i}.mjs`] = lines(450);
+    const rootDir = makeRoot(files);
+    try {
+      for (const fitnessModel of [{}, undefined, { sizeBudgets: null }, { sizeBudgets: undefined }, { sizeBudgets: "300" }]) {
+        const res = evaluateSizeBudgets({ rootDir, inventory, fitnessModel });
+        assert.deepEqual(res.overBudget, [], JSON.stringify(fitnessModel));
+        assert.deepEqual(res.budgets, { maxFileLines: null, maxModuleLines: null }, "no number is reported as applied");
+        assert.equal(res.configured, false);
+      }
+    } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
+  });
+
+  it("a configured budget is evaluated exactly as before, and says it is configured", () => {
+    const rootDir = makeRoot({ "src/a.mjs": lines(11) });
+    try {
+      const res = evaluateSizeBudgets({ rootDir, inventory, fitnessModel: { sizeBudgets: { maxFileLines: 10, maxModuleLines: 100 } } });
+      assert.equal(res.configured, true);
+      assert.deepEqual(res.budgets, { maxFileLines: 10, maxModuleLines: 100 });
+      assert.deepEqual(res.overBudget, [{ module: "app", scope: "file", path: "src/a.mjs", lines: 11, budget: 10 }]);
     } finally { fs.rmSync(rootDir, { recursive: true, force: true }); }
   });
 
@@ -114,7 +140,9 @@ describe("size budgets are an advisory that never changes the evaluation (AC-108
     const tight = evaluateArchitectureFitness({ rootDir: REPO_ROOT, now,
       fitnessModel: { ...loadFitnessModel(REPO_ROOT), sizeBudgets: { maxFileLines: 1, maxModuleLines: 1 } } });
     assert.ok(tight.sizeBudgetAdvisory.overBudget.length > 0);
-    assert.deepEqual(base.sizeBudgetAdvisory.budgets, { maxFileLines: 500, maxModuleLines: 2500 });
+    // C33-AFE: this repository configures no sizeBudgets, so the unmeasured defaults do not open the class in the fitness evidence either.
+    assert.deepEqual(base.sizeBudgetAdvisory, { configured: false, budgets: { maxFileLines: null, maxModuleLines: null }, overBudget: [] });
+    assert.equal(validateAgainstSchema(base, fitnessEvidenceSchema).valid, true);
     assert.equal(tight.overallStatus, base.overallStatus);
     assert.deepEqual(tight.summary, base.summary);
     assert.deepEqual(tight.outcomes, base.outcomes);

@@ -200,10 +200,11 @@ test("ABC10 the measurement names the module and file of a forbidden import and 
   assert.equal(exitCodeForBoundaryCheck(result), 1);
   assert.deepEqual(result.violations.map((violation) => [violation.rule, violation.module, violation.file, violation.target]), [["forbidden-dependency", "app", "src/app/main.mjs", "src/lib/x.mjs"]]);
   assert.equal(result.measurement.schema, "pipeline.architecture-measurement.v1");
-  assert.deepEqual(result.measurement.budgets, { maxFileLines: 500, maxModuleLines: 2500, source: "default" });
+  // C33-AFE: with no configured sizeBudgets no number is applied (the former defaults 500 and 2,500 were never measured).
+  assert.deepEqual(result.measurement.budgets, { maxFileLines: null, maxModuleLines: null, source: "default" });
   const app = result.measurement.modules.find((entry) => entry.id === "app");
   assert.deepEqual([app.measuredDependencies, app.allowedDependencies, app.sourceFiles, app.sourceLines], [["lib"], [], 1, 1]);
-  assert.deepEqual(app.budget, { maxFileLines: 500, maxModuleLines: 2500 });
+  assert.deepEqual(app.budget, { maxFileLines: null, maxModuleLines: null });
   assert.equal(result.measurement.modules.find((entry) => entry.id === "lib").sourceLines, 3);
   assert.equal(Object.hasOwn(result, "_observed"), false);
   assert.equal(measureArchitecture({ rootDir: fixture({ map: false, files: { "src/x.mjs": "export {};\n" } }) }).status, "not-applicable");
@@ -239,6 +240,18 @@ test("ABC11 budgets carried by the fitness model are reported per module and sta
   assert.deepEqual(lib.budget, { maxFileLines: 3, maxModuleLines: 4 });
   assert.deepEqual(lib.overBudget, [{ scope: "file", path: "src/lib/x.mjs", lines: 5, budget: 3 }, { scope: "module", path: null, lines: 5, budget: 4 }]);
   assert.deepEqual(result.measurement.modules.find((entry) => entry.id === "app").overBudget, []);
+});
+
+// C33-AFE (AC-108, plan F change 3): a repository without configured sizeBudgets lists no open size-budget class, however large its files are.
+test("ABC11b without configured sizeBudgets no size-budget class is open and no over-budget entry is listed", () => {
+  const root = fixture({ files: { "src/app/main.mjs": lines(501), "src/lib/a.mjs": lines(900), "src/lib/b.mjs": lines(900), "src/lib/c.mjs": lines(900) } });
+  const candidate = "b".repeat(40);
+  const result = measureArchitecture({ rootDir: root }, { readCandidate: () => candidate, now: () => new Date("2026-11-20T10:00:00.000Z") });
+  assert.equal(result.status, "pass");
+  assert.deepEqual(result.verdict.reportOnlyOpen, []);
+  assert.deepEqual(result.measurement.budgets, { maxFileLines: null, maxModuleLines: null, source: "default" });
+  for (const mod of result.measurement.modules) assert.deepEqual(mod.overBudget, [], mod.id);
+  assert.equal(result.measurement.modules.find((entry) => entry.id === "lib").sourceLines, 2700, "the size is still measured");
 });
 
 test("ABC14 the preview checks the tracked tree against the PROPOSED design, names file, module and rule, and writes nothing", () => {

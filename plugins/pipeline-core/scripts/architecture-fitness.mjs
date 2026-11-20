@@ -1044,10 +1044,15 @@ function listFiles(absDir, relDir, out) {
 
 /**
  * Advisory size report (never an outcome, finding or part of overallStatus):
- * lists files and modules over the optional fitness-model sizeBudgets.
+ * lists files and modules over the optional fitness-model sizeBudgets. Only a project that configured sizeBudgets opens this class:
+ * the numbers 500 and 2,500 were never measured, so without a configuration the advisory is empty (`configured: false`, no entries,
+ * no number reported as applied). Once an object is configured, an unset side still falls back to its number, as it always did.
  */
 export function evaluateSizeBudgets({ rootDir = DEFAULT_ROOT, inventory = [], fitnessModel = {} } = {}) {
-  const configured = fitnessModel?.sizeBudgets || {};
+  const configured = fitnessModel?.sizeBudgets;
+  if (!configured || typeof configured !== "object") {
+    return { configured: false, budgets: { maxFileLines: null, maxModuleLines: null }, overBudget: [] };
+  }
   const budgets = {
     maxFileLines: configured.maxFileLines ?? DEFAULT_MAX_FILE_LINES,
     maxModuleLines: configured.maxModuleLines ?? DEFAULT_MAX_MODULE_LINES
@@ -1078,7 +1083,7 @@ export function evaluateSizeBudgets({ rootDir = DEFAULT_ROOT, inventory = [], fi
     }
   }
   overBudget.sort((a, b) => a.module.localeCompare(b.module) || String(a.path).localeCompare(String(b.path)));
-  return { budgets, overBudget };
+  return { configured: true, budgets, overBudget };
 }
 
 /**
