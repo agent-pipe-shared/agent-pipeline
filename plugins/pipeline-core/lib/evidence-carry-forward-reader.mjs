@@ -11,7 +11,7 @@
  * the commit it was produced for, not against the tree of the commit it is carried to.
  */
 import { execFileSync, spawnSync } from "node:child_process";
-import { isInstalled, resolveGitleaksConfigPath } from "../scripts/security-adapters/gitleaks.mjs";
+import { isInstalled, resolveGitleaksConfigPath } from "./gitleaks-core.mjs";
 import { evaluateEvidenceCarryForward } from "./evidence-carry-forward.mjs";
 
 export const CARRY_FORWARD_SCAN_TIMEOUT_MS = 120000;

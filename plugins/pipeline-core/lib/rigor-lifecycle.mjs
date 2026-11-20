@@ -5,12 +5,12 @@ import { execFileSync } from "node:child_process";
 import { closeSync, existsSync, fstatSync, lstatSync, openSync, readFileSync, realpathSync, readdirSync, constants } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { deriveMinimumRigor, deriveLifecycleRigorObservation, inferInputsFromRepo, normalizeInputs } from "../scripts/rigor-floor.mjs";
+import { deriveMinimumRigor, deriveLifecycleRigorObservation, inferInputsFromRepo, normalizeInputs } from "./rigor-floor-core.mjs";
 import { resolveProtectedBaseline } from "./protected-baseline.mjs";
 import { deriveArchitecturePlanningSurface } from "./architecture-entry-readiness.mjs";
 import { PROPERTY_CLASSES } from "./architecture-fitness-evaluators.mjs";
 import { evaluateArchitectureFitness } from "./architecture-fitness-core.mjs";
-import { generateInterruptionReport } from "../scripts/report-interruptions.mjs";
+import { generateInterruptionReport } from "./report-interruptions-core.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "./project-authority.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 

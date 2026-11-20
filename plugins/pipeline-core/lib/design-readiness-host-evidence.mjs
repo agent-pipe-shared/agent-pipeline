@@ -21,7 +21,7 @@ import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 import { createDesignReadinessRunnerHostStore, designReadinessRunnerHostReceiptSha256 } from "./design-readiness-runner-host-store.mjs";
 import { derivePoGateRepositoryFingerprint, resolvePoGateRepositoryTopology } from "./po-gate-authority.mjs";
-import { createRepositorySandboxSelectionStore, sandboxSelectionDigest } from "../scripts/codex-sandbox-select.mjs";
+import { createRepositorySandboxSelectionStore, sandboxSelectionDigest } from "./codex-sandbox-select-core.mjs";
 
 const SHA256 = /^[a-f0-9]{64}$/u;
 const SELECTION_ID = /^css_[a-z2-7]{25}[aeimquy4]$/u;

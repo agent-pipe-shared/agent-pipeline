@@ -12,15 +12,10 @@
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { DEFAULT_ROOT, INVENTORY_SCHEMA, ARCHIVE_SCHEMA, LEGACY_INVENTORY_SCHEMA, LEGACY_ARCHIVE_SCHEMA } from "../lib/check-spec-retention-core.mjs";
+export { DEFAULT_ROOT, INVENTORY_SCHEMA, ARCHIVE_SCHEMA, LEGACY_INVENTORY_SCHEMA, LEGACY_ARCHIVE_SCHEMA } from "../lib/check-spec-retention-core.mjs";
 
-const HERE = new URL(".", import.meta.url);
-export const DEFAULT_ROOT = resolve(fileURLToPath(new URL("../../../", HERE)));
-export const INVENTORY_SCHEMA = "pipeline.spec-retention.v2";
-export const ARCHIVE_SCHEMA = "pipeline.spec-retention-archive.v2";
-export const LEGACY_INVENTORY_SCHEMA = "pipeline.spec-retention.v1";
-export const LEGACY_ARCHIVE_SCHEMA = "pipeline.spec-retention-archive.v1";
 const LEGACY_AUTHORITY_KEYS = ["prd", "spec", "acceptance", "design", "recovery"];
 const AUTHORITY_KEYS = [...LEGACY_AUTHORITY_KEYS, "platformSupport", "windowsBlockers"];
 

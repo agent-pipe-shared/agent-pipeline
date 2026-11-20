@@ -19,7 +19,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { derivePatterns, inspectAddedLines } from "../scripts/check-private-identifiers.mjs";
+import { derivePatterns, inspectAddedLines } from "./check-private-identifiers-core.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { stagingDesignNeedsAuthoring } from "./design-authoring.mjs";
 import {inspectSourceOwnedControlledMethodDispatchHandle} from "./controlled-continuity-method-dispatch.mjs";
@@ -74,7 +74,7 @@ import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
 import { applyBoundDesignLineEndings, planBoundDesignLineEndings } from "./bound-design-line-endings.mjs";
 import { parseArchitectureDesign } from "./architecture-design.mjs";
 import { renderArchitectureDesignSkeleton, renderDesignTraceabilitySkeleton, hasGeneratedCriterionPlaceholder } from "./design-authoring.mjs";
-import { readState as readSanctionedState } from "../scripts/continuity-status.mjs";
+import { readState as readSanctionedState } from "./continuity-status-core.mjs";
 import {
   CALIBRATION_PATHS,
   LEGACY_CALIBRATION,

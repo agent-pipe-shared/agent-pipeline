@@ -15,7 +15,7 @@ import {
   PROJECT_ONBOARDING_VERIFY_COMMAND_PLACEHOLDER,
   RUNNER_PERMISSIONS_TARGET,
 } from "./project-onboarding-v3.mjs";
-import { SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA } from "../scripts/settings-allowlist-merge.mjs";
+import { SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA } from "./settings-allowlist-merge-core.mjs";
 import { isSessionCapabilityFailurePhase } from "./codex-onboarding-capabilities.mjs";
 import {
   ORPHAN_ARCHIVE_APPLY_SCHEMA,

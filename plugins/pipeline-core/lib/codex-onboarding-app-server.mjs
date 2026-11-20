@@ -13,7 +13,7 @@ import {
   CODEX_APP_SERVER_DOCTOR_SCHEMA,
   CODEX_APP_SERVER_HEALTH_SCHEMA,
   observeCodexAppServer,
-} from "../scripts/codex-app-server-health.mjs";
+} from "./codex-app-server-health-core.mjs";
 
 const HEALTH_SCRIPT = fileURLToPath(new URL("../scripts/codex-app-server-health.mjs", import.meta.url));
 const INTENTS = new Set(["onboarding", "bootstrap", "session", "dispatch"]);

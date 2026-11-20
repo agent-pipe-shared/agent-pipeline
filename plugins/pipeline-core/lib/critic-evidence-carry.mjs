@@ -18,7 +18,7 @@ import { join } from "node:path";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
 import { administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
-import { promoteRepositoryModeBytes } from "../scripts/repository-mode-promote.mjs";
+import { promoteRepositoryModeBytes } from "./repository-mode-promote-core.mjs";
 
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const MAX_RANGE_COMMITS = 512;

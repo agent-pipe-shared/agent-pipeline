@@ -28,7 +28,7 @@ import {
   INVENTORY_SCHEMA,
   LEGACY_ARCHIVE_SCHEMA,
   LEGACY_INVENTORY_SCHEMA,
-} from "../scripts/check-spec-retention.mjs";
+} from "./check-spec-retention-core.mjs";
 
 export const DISPOSITION_SCHEMA = "pipeline.transfer-disposition.v1";
 export const DEFAULT_DISPOSITIONS_PATH = "governance/transfer-dispositions.json";

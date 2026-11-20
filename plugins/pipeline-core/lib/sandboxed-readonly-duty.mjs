@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 
 import { INTERMEDIATE_LITERAL, canonicalJson } from "./codex-sandbox-compatibility.mjs";
-import { sandboxSelectionDigest, validateSandboxSelection } from "../scripts/codex-sandbox-select.mjs";
+import { sandboxSelectionDigest, validateSandboxSelection } from "./codex-sandbox-select-core.mjs";
 import { projectSandboxFailure } from "./sandbox-failure.mjs";
 
 /** Duty adapters append their class without replacing a more specific cause. */

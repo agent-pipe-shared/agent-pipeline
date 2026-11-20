@@ -22,7 +22,7 @@ import {
   writeOwnedSessionPowerRecord,closeOwnedSessionPowerEndpoint,releaseOwnedSessionPowerController,
   prepareOwnedSessionPowerEndpointAddress,readSessionPowerAddressBinding,
 } from './session-power.mjs';
-import {validateControllerConfig,resolveControllerContext,startupAcknowledgement,readFrame,writeFrame} from '../scripts/session-power-controller.mjs';
+import {validateControllerConfig,resolveControllerContext,startupAcknowledgement,readFrame,writeFrame} from './session-power-controller-core.mjs';
 
 const activations=new WeakMap(),endpoints=new Map();
 const closeSourceServer=net.Server.prototype.close;

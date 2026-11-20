@@ -89,18 +89,18 @@ import {
   readRestartBarrier, removeRestartBarrierCas, requiresNativeRuntimeReadback,
   runtimeRestartBindingCurrent,
 } from "./codex-onboarding-runtime.mjs";
-import { validateV3BootstrapAuthority } from "../scripts/v3-bootstrap-authority.mjs";
+import { validateV3BootstrapAuthority } from "./v3-bootstrap-authority-core.mjs";
 import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
-import { applyInstall as applyPrePushHookInstallOnboarding } from "../scripts/pre-push-hook-install.mjs";
+import { applyInstall as applyPrePushHookInstallOnboarding } from "./pre-push-hook-install-core.mjs";
 import { applyInstall as applyPreCommitHookInstallOnboarding } from "../scripts/pre-commit-hook-install.mjs";
-import { applyInstall as applyCommitMsgHookInstallOnboarding } from "../scripts/commit-msg-hook-install.mjs";
+import { applyInstall as applyCommitMsgHookInstallOnboarding } from "./commit-msg-hook-install-core.mjs";
 import {
   pipelineScriptsRunnerAllowlistEntries as registeredPipelineScriptsRunnerAllowlistEntries,
   planSettingsAllowlistMerge,
   RUNNER_PERMISSIONS_TARGET_RELATIVE,
   SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA,
   SETTINGS_ALLOWLIST_MERGE_APPLY_SCHEMA,
-} from "../scripts/settings-allowlist-merge.mjs";
+} from "./settings-allowlist-merge-core.mjs";
 import {
   applySessionCleanupRecovery,
   ORPHAN_ARCHIVE_PLAN_SCHEMA,
