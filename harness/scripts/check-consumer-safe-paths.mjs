@@ -660,6 +660,21 @@ export const ALLOWLIST = Object.freeze([
   { file: "plugins/pipeline-core/scripts/release-preflight-cli.mjs", match: "\"harness/scripts/doc-reader-terminal-binding.mjs\"", reason: sourceReaderReleaseGateAllowlistReason() },
   { file: "plugins/pipeline-core/scripts/release-preflight-cli.mjs", match: "value.verify === \"node harness/scripts/verify.mjs\"", reason: sourceReaderReleaseGateAllowlistReason() },
 
+  // The vendored-template sync check derives its pair list from the source checkout's generator when that file is there. The import sits
+  // in a try/catch that falls back to the static list, so an installed plugin (no harness/) never reaches the path; the comment says so.
+  {
+    file: "plugins/pipeline-core/scripts/check-vendored-template-sync.mjs",
+    match: "await import(\"../../../harness/scripts/generate-vendored-canon.mjs\")",
+    reason:
+      "Class B: an optional derivation behind a try/catch. A source checkout reads the template pairs from its own generator, an installed plugin has no harness/, the import fails closed to null and the static pair list in the same file is used; a consumer never needs the path.",
+  },
+  {
+    file: "plugins/pipeline-core/scripts/check-vendored-template-sync.mjs",
+    match: "// plugin has no harness/ and keeps the static list above.",
+    reason:
+      "Class B: the comment that explains the fallback of the optional source-checkout derivation above (an installed plugin has no harness/ and keeps the static list); not a consumer-facing path assumption.",
+  },
+
   // --- ALF-B7-CSP (the AC-11 real-ALLOWLIST closing check): the
   // findings below entered the plugin tree in d02409a8a (the Alfred Main
   // checkpoint), except the sanctioned-args-scripts.mjs line (e23569401). Each
