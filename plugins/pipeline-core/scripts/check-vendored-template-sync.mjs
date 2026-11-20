@@ -22,11 +22,12 @@
  * Exit code: 0 when every pair matches byte-for-byte, 1 when any pair diverges or a file is
  * missing.
  */
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { TEMPLATE_PROMPTS_DIR, vendoredTemplatePairs } from "../lib/vendored-template-pairs.mjs";
 
 const REPO_ROOT = resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 
@@ -43,12 +44,6 @@ export const TEMPLATE_PAIRS = [
   },
 ];
 
-let deriveTemplatePairs = null;
-try {
-  ({ vendoredTemplatePairs: deriveTemplatePairs } = await import("../../../harness/scripts/generate-vendored-canon.mjs"));
-} catch {
-  deriveTemplatePairs = null;
-}
 
 /** Reads a file's raw bytes relative to `root`. Returns `{ ok, content, error }`; never throws. */
 function readRelative(root, relPath) {
@@ -64,9 +59,9 @@ function readRelative(root, relPath) {
  * (defaults to the repo root two levels above this script's `scripts/` directory).
  */
 export function checkVendoredTemplateSync({ root = REPO_ROOT, pairs } = {}) {
-  // Pairs come from the generator's own list when it is present (a source checkout); an installed
-  // plugin has no harness/ and keeps the static list above.
-  pairs ??= deriveTemplatePairs ? deriveTemplatePairs(root) : TEMPLATE_PAIRS;
+  // Pairs come from the templates/prompts directory listing when the canonical directory is
+  // present (a source checkout); an installed plugin has none and keeps the static list above.
+  pairs ??= existsSync(resolve(root, TEMPLATE_PROMPTS_DIR)) ? vendoredTemplatePairs(root) : TEMPLATE_PAIRS;
   const results = pairs.map((pair) => {
     const canonical = readRelative(root, pair.canonical);
     const vendored = readRelative(root, pair.vendored);

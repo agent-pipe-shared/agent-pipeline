@@ -86,6 +86,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isDirectInvocation } from "../../plugins/pipeline-core/lib/entrypoint.mjs";
+import { vendoredTemplatePairs as derivePairs } from "../../plugins/pipeline-core/lib/vendored-template-pairs.mjs";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const VENDOR_PREFIX = "plugins/pipeline-core/";
@@ -277,9 +278,7 @@ export function computeManifest({
  * template added to that directory is checked without a second list to edit.
  */
 export function vendoredTemplatePairs(rootDir = REPO_ROOT) {
-  return computeManifest({ rootDir, directories: UNIVERSAL_DIRECTORIES.filter((d) => d.dir === "templates/prompts"), standaloneFiles: [], adrs: [] }).map(
-    (entry) => ({ name: entry.origin.split("/").pop(), canonical: entry.origin, vendored: entry.dest }),
-  );
+  return derivePairs(rootDir);
 }
 
 /**
