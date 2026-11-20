@@ -699,9 +699,11 @@ function sanctionedProofWaitArgs(args, root) {
 // script's own flags, and g23-read-help.test.mjs runs every entry in an empty directory and fails when a script with a help branch is missing here.
 const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
 export const SCRIPTS_ANSWERING_HELP = new Map([
-  ...["antigravity-native-dispatch-prepare", "architecture-baseline", "audit-proof-followup", "check-evidence-drift", "critic-bare", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "maintenance-red-check", "onboarding-init",
+  // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
+  // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+  ...["antigravity-native-dispatch-prepare", "architecture-baseline", "audit-bundle", "audit-proof-followup", "check-evidence-drift", "critic-bare", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "maintenance-red-check", "onboarding-init",
     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3",
-    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "settings-allowlist-merge", "v3-bootstrap-authority",
+    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "settings-allowlist-merge", "usage-ledger", "v3-bootstrap-authority",
     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
   ...["check-backlog-done-predicate", "check-protected-delta", "close-coordinator", "codex-host-advisor-route", "critic-diagnostic-evidence", "critic-export-consent", "handover-rotate",
     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
@@ -710,12 +712,12 @@ export const SCRIPTS_ANSWERING_HELP = new Map([
 // PO tile 2026-11-09: these have no help branch but refuse `--help` as an unknown argument and print their usage, with a non-zero exit and no write
 // (measured for each, and re-run by the same test). Only `--help`: `-h` was not measured for them.
 export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-preflight", "advisory-host-bridge", "agy-native-integrate", "agy-session-consent",
-  "architecture-boundary-check", "audit-bundle", "audit-pack", "authority-restore", "bootstrap-trust-recovery", "capture-evidence", "change-control",
+  "architecture-boundary-check", "audit-pack", "authority-restore", "bootstrap-trust-recovery", "capture-evidence", "change-control",
   "check-backlog-state", "check-completeness-vocabulary-doclint", "check-critic-bound-verify", "check-critic-skip-coverage", "check-po-gate-authority",
   "check-private-identifiers", "check-protected-path-integrity", "check-resume-consumption", "clean-candidate-run", "clone-hook-readiness",
   "codex-advisory-bootstrap", "codex-app-server-health", "codex-private-overlay-activation", "commit-msg-hook-install", "commit-pipeline-owned",
   "critic-correction-input-bindings", "critic-notes-write", "critic-t1-po-override", "dispatch-authorship-verify", "dispatch-record-liveness",
-  "dispatch-record-write", "document-adapter", "document-binding", "durable-evidence", "evidence-viewer", "external-reference", "finish-feature",
+  "dispatch-record-write", "document-adapter", "document-binding", "durable-evidence", "evidence-viewer", "external-reference",
   "generate-architecture-overview", "generate-runbook", "github-issue-operations", "gitlab-forge-adapter", "goldfish-antigravity-host",
   "goldfish-host-commit-recover", "governance-authority", "governance-event", "governance-export", "governance-replay", "governance-replay-viewer",
   "guard-human-override", "guard-maintenance-window", "human-approval-trace", "human-authority-grant", "human-terminal-action",

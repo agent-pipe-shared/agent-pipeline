@@ -1901,7 +1901,8 @@ test("P3: the CLI prints the result JSON on stdout and, for a stop, the typed re
     const usage = spawnSync(process.execPath, [script, "--one-shot", "--root", f.root, "--bogus", "x"], { encoding: "utf8" });
     assert.equal(usage.status, 2); assert.match(usage.stderr, /FINISH-USAGE/u);
     const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" }); // measured: a run asked --help and was never told of the one-shot entry
-    assert.equal(help.status === 0, false); assert.match(help.stderr, /finish-feature\.mjs --one-shot --by/u);
+    // C32 (commit 48ca10b0a): a lone --help now prints the usage on stdout and exits zero; the usage still names the one-shot entry.
+    assert.equal(help.status, 0, help.stderr); assert.match(help.stdout, /finish-feature\.mjs --one-shot --by/u);
     // Candidate 29 (Codex run 3, T1): --one-shot and --stage are order-independent; the same close in another order
     // reaches the same stop instead of FINISH-USAGE. A doubled --one-shot or --stage is still a usage refusal.
     for (const argv of [["--root", f.root, "--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact"],

@@ -2296,7 +2296,9 @@ test("D216A drift pin: validateDiagnosticBundleShape copied into critic-packet-p
 
 test("D216A drift pin: the coverage advisory readers copied into review-admission-read equal scripts/dispatch-record-write.mjs", async () => {
   d216aCompare("lib/review-admission-read.mjs", "scripts/dispatch-record-write.mjs", ["CRITIC_COVERAGE_ADVISORY_SCHEMA", "CRITIC_ADDENDUM_COMMAND", "COVERAGE_LISTING_CAP", "reachableCommits",
-    "listUncoveredCriticRecords", "criticCoverageAdvisory", "physicalRoot"].map((name) => [name, name]), [["advisoryFail", "fail"]]);
+    "listUncoveredCriticRecords", "criticCoverageAdvisory"].map((name) => [name, name]), [["advisoryFail", "fail"]]);
+  // Candidate 33 (L3-pub group 1): physicalRoot moved byte-identically from the script into lib/dispatch-record-write-core.mjs; the pin reads it there (same text, new place).
+  d216aCompare("lib/review-admission-read.mjs", "lib/dispatch-record-write-core.mjs", [["physicalRoot", "physicalRoot"]], [["advisoryFail", "fail"]]);
   const copy = await import("../lib/review-admission-read.mjs");
   const original = await import("./dispatch-record-write.mjs");
   const records = [{ recordPath: "evidence/dispatch-record-X.json", appliedRow: "T1", candidateCommit: "a".repeat(40) }];

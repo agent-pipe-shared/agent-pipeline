@@ -90,7 +90,8 @@ test("structural: inspect maps EMPTY to the typed host recovery, rethrows malfor
   const empty = body.indexOf('error.code==="GS-RETIREMENT-READBACK-EMPTY"');
   assert.ok(empty > 0);
   const branch = body.slice(empty, body.indexOf('if(!["GS-NONGIT-RETAINED-HISTORY"', empty));
-  assert.match(branch, /status:"enrollment-history-recovery-required"/);
+  // dc24a4a46: the status is checked against the producer's list through requireProjectOnboardingLifecycleStatus(...); the literal is still the one named here.
+  assert.match(branch, /status:(requireProjectOnboardingLifecycleStatus\()?"enrollment-history-recovery-required"/);
   assert.match(branch, /mutation:false,requiresConfirmation:false/);
   assert.match(branch, /executionBoundary:"host-authorized-wsl"/);
   assert.match(branch, /"inspect","--root",root,"--intent",intent,"--runner",runner/);
