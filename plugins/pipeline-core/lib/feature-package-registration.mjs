@@ -44,7 +44,7 @@ import { compileRegisteredCriticReviewLineage } from "./critic-review-lineage.mj
 import { COURSE_EVIDENCE_GAP_CODES, FEATURE_ID, courseEvidenceGapText, deriveSealedSuccessorOf, discardedFeatureIdsOfState, locateCourseEvidenceGap, prepareRegisteredCriticDeltaRequest, resolveRegisteredCriticCourseIdentity, splitCriticDeltaChangedPaths } from "./critic-course-admission.mjs";
 import { administrationDocumentationOnlyCommit } from "./critic-evidence-carry.mjs";
 import { readConsumedCourseClaimBinding } from "./critic-verify-lifecycle.mjs";
-import { readConsumedCandidateResult } from "../scripts/critic-packet-preflight.mjs";
+import { readConsumedCandidateResult } from "./critic-packet-preflight-read.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 import { SPEC_ADDENDUM_APPROVAL_FILE, SPEC_ADDENDUM_KIND, isSpecAddendumPath, readSpecAddenda, specAddendumApprovalPath } from "./spec-addendum.mjs";
 import { criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";

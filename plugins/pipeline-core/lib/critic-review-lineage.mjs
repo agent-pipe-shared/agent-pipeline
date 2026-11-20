@@ -17,7 +17,7 @@ import {
 import {readCriticCourseAdmission,resolveRegisteredCriticCourseIdentity} from './critic-course-admission.mjs';
 import {readConsumedCriticCourseResult,readConsumedCourseClaimBinding,projectConsumedCriticFindings} from './critic-verify-lifecycle.mjs';
 import {execFileSync} from 'node:child_process';
-import {readConsumedCandidateResult} from '../scripts/critic-packet-preflight.mjs';
+import {readConsumedCandidateResult} from './critic-packet-preflight-read.mjs';
 import {readAcceptedCriticCriterion} from './critic-accepted-contract.mjs';
 import {
   CRITIC_REVIEW_LINEAGE_SCHEMA,

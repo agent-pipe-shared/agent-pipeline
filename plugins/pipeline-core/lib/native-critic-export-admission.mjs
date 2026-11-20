@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import { realpathSync, statSync } from "node:fs";
-import { readCriticExportConsentState } from "../scripts/critic-export-consent.mjs";
+import { readCriticExportConsentState } from "./critic-export-consent-state.mjs";
 import { checkCriticExportConsent } from "./critic-export-policy.mjs";
 
 /** Admission for the host's already physically verified native references.

@@ -6,8 +6,8 @@
  * This module validates receipts and candidate bindings only. It never starts
  * a Critic, runs Verify, or upgrades a diagnostic artifact into reviewer proof.
  */
-import { validateSessionCriticReceipt } from "../scripts/session-critic-finalizer.mjs";
-import { canonicalJson, sha256 } from "../scripts/critic-packet-preflight.mjs";
+import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
+import { canonicalJson, sha256 } from "./critic-packet-preflight-read.mjs";
 
 export const CRITIC_LIFECYCLE_ADMISSION_SCHEMA = "pipeline.critic-lifecycle-admission.v1";
 const SHA = /^[a-f0-9]{64}$/u;

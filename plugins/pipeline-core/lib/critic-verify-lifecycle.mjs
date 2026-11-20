@@ -16,8 +16,9 @@ import { canonicalJson as canonicalCourseJson, sha256Canonical } from "./review-
 import { validateCriticReviewLineage } from "./critic-review-lineage.mjs";
 import { sessionLaneMatches } from "./critic-review-lineage-core.mjs";
 import { isAbsolute, join, resolve } from "node:path";
-import { canonicalJson, sha256, readConsumedSessionAdmission, readConsumedCandidateResult, readConsumedCandidateReceipt } from "../scripts/critic-packet-preflight.mjs";
-import { validateSessionCriticResult, sessionCriticReceiptForResult, validateSessionCriticReceipt } from "../scripts/session-critic-finalizer.mjs";
+import { canonicalJson, sha256, readConsumedSessionAdmission, readConsumedCandidateResult, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+import { validateSessionCriticResult, sessionCriticReceiptForResult } from "./critic-session-result.mjs";
+import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
 import { classifyRegisteredEvidenceOnlyCommits } from "./critic-course-admission.mjs";
 import { decideCriticEvidenceCarry } from "./critic-evidence-carry.mjs";
 import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";

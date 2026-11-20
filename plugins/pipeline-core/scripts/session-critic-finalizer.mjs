@@ -26,6 +26,8 @@ import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAd
 import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
 import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, validateSessionCriticReceipt, independenceFlagsConsistent, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "../lib/session-critic-finalizer-read.mjs";
 export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
+import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
+export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
 /** Durable, runner-neutral acceptance boundary for the ordinary fresh-session Critic. */
 
 
@@ -87,7 +89,6 @@ function takeoverTarget(root, featureId, supersede = false) {
     courseHistoryRegistered: resolved.value.registeredHistory.length > 0, registeredRounds: resolved.value.registeredHistory.length };
 }
 
-export const SESSION_CRITIC_RESULT_SCHEMA = "pipeline.session-critic-result.v1";
 export const SESSION_CRITIC_ADMISSION_RESULT_SCHEMA = "pipeline.session-critic-prelaunch-admission.v1";
 export const SESSION_CRITIC_FINALIZE_RESULT_SCHEMA = "pipeline.session-critic-finalization.v1";
 export const SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA = "pipeline.session-critic-finalization-request.v1";
@@ -123,8 +124,6 @@ const CLI_HELP = [
 ].join("\n");
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const VERDICT_SCHEMA = JSON.parse(readFileSync(join(HERE, "critic-verdict.schema.json"), "utf8"));
-const RESULT_KEYS = Object.freeze(["schema", "packetId", "packetDigest", "session", "candidate", "reviewRange", "rulesetSha", "assurance", "verdict"]);
 const ROUTE_KEYS = Object.freeze(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"]);
 const REQUEST_KEYS = Object.freeze(["schema", "taskId", "projectId", "sessionId", "packetId", "trigger", "route", "review", "verdictPath", "event"]);
 const REVIEW_KEYS = Object.freeze(["base", "candidate", "specPath", "guardrailPaths", "evidencePaths", "priorCriticEvidencePath"]);
@@ -365,15 +364,6 @@ function validateCliRequest(value) {
   }
   return value;
 }
-function assertVerdict(verdict) {
-  const result = validateAgainstSchema(verdict, VERDICT_SCHEMA);
-  if (!result.valid) fail("SCF-VERDICT-SCHEMA");
-  const blocking = verdict.findings.some(({ severity }) => severity === "blocker" || severity === "major");
-  if (verdict.pass && (blocking || verdict.briefing_violations.length > 0 || verdict.trajectory_verdict !== "consistent")) {
-    fail("SCF-VERDICT-CONTRADICTION");
-  }
-  return verdict;
-}
 function candidateFor(preflight) {
   if (preflight.base === undefined) fail("SCF-RANGE");
   return {
@@ -593,54 +583,6 @@ function buildResult({ packet, packetDigest, session, verdict, independence, spl
     assurance: SESSION_CRITIC_ASSURANCE,
     verdict: assertVerdict(verdict),
   });
-}
-function validateResult(result, packet, packetDigest = sha256(canonicalJson(packet))) {
-  const sessionBinding = packet.request.sessionBinding;
-  if (!exact(result, [...RESULT_KEYS, ...["independence", "splitSha256"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
-    || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
-    || !exact(sessionBinding, Object.hasOwn(sessionBinding ?? {}, "modelRole")
-      ? ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate", "modelRole"]
-      : ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate"])
-    || sessionBinding.schema !== SESSION_PACKET_BINDING_SCHEMA
-    || !exact(result.session, ["id", "freshContext", "historyInherited", "mayDelegate"])
-    || result.session.id !== sessionBinding.sessionId || !independenceFlagsConsistent(result.independence, result.session)
-    || result.session.mayDelegate !== false
-    || packet.route.projectionDigest !== sessionBinding.preflightSha256
-    || packet.route.assurance !== sessionBinding.assurance
-    || canonicalJson(result.candidate) !== canonicalJson({ base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree })
-    || canonicalJson(result.reviewRange) !== canonicalJson({ base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 })
-    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE) fail("SCF-RESULT-BINDING");
-  assertVerdict(result.verdict);
-  return result;
-}
-function receiptFor(result) {
-  return Object.freeze({
-    schema: SESSION_CRITIC_RECEIPT_SCHEMA,
-    packetId: result.packetId,
-    packetDigest: result.packetDigest,
-    session: result.session,
-    candidate: result.candidate,
-    reviewRange: result.reviewRange,
-    rulesetSha: result.rulesetSha,
-    assurance: result.assurance,
-    verdictSha256: sha256(canonicalJson(result.verdict)),
-    findingCount: result.verdict.findings.length,
-    reviewPass: criticRoundPassed(result.verdict),
-    ...(Object.hasOwn(result, "independence") ? { independence: result.independence } : {}),
-    ...(Object.hasOwn(result, "splitSha256") ? { splitSha256: result.splitSha256 } : {}),
-  });
-}
-
-/** Pure validation only; this does not consume a packet or authorize review. */
-export function validateSessionCriticResult(result, packet) {
-  // A result of the previous build binds the normalized-view digest of a legacy packet; accept it only for the SAME packet.
-  const stored = packetDigestMatches(packet, result?.packetDigest) ? result.packetDigest : undefined;
-  return validateResult(result, packet, stored);
-}
-
-/** Pure receipt projection only; durable consumed readback remains required. */
-export function sessionCriticReceiptForResult(result) {
-  return receiptFor(result);
 }
 
 /**

@@ -21,7 +21,7 @@
  * Read-only; it imports the kernel readers and changes none of them.
  */
 import { spawnSync } from "node:child_process";
-import { walkDispatchRecords } from "../scripts/check-critic-skip-coverage.mjs";
+import { walkDispatchRecords } from "./review-admission-read.mjs";
 import { readOrchestratorCommitIntegratedSlices } from "./native-goldfish-host-state.mjs";
 
 export const CLOSE_AUTHORSHIP_SCHEMA = "pipeline.close-course-authorship.v1";

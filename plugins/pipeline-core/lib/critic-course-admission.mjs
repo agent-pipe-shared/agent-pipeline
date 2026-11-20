@@ -14,7 +14,7 @@ import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
 import { installEvidenceOnlyFollowerClassifier, validateCriticDiagnostic } from "./critic-diagnostic-evidence.mjs";
 import { validateCriticDispositionAddendum } from "./critic-disposition-addendum.mjs";
-import { canonicalJson as packetCanonicalJson, readConsumedCandidateReceipt } from "../scripts/critic-packet-preflight.mjs";
+import { canonicalJson as packetCanonicalJson, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
 import { administrationDocumentationOnlyCommit } from "./critic-evidence-carry.mjs";
 import { locateCourseEvidenceGap } from "./course-evidence-gap.mjs";
 import { isSpecAddendumPath } from "./spec-addendum.mjs";

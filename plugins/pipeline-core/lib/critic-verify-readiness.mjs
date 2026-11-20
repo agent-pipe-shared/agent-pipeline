@@ -3,7 +3,7 @@
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
-import { canonicalJson } from "../scripts/critic-packet-preflight.mjs";
+import { canonicalJson } from "./critic-packet-preflight-read.mjs";
 import { OID, RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps } from "./critic-verify-readiness-read.mjs";
 export { RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps, loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
 
