@@ -377,6 +377,9 @@ export function scanSource(source) {
     if (first.s !== lineStartOf(first.s)) throw new Error(`top-level unit does not start at column 0 (offset ${first.s}: ${first.v})`);
     const head = classify(tokens, idx);
     const closesOnBrace = head.kind === "declaration" && (head.declKind === "function" || head.declKind === "class");
+    // A trailing braced `if (...) { ... }` statement (the direct-invocation guard of a CLI script) has no depth-0 `;`: it ends at its closing
+    // brace unless an `else` follows (candidate 33). Only a statement whose first token is `if` is treated this way.
+    const closesOnIfBrace = head.kind === "statement" && isId(first, "if");
     let depth = 0;
     let j = idx;
     for (; j < tokens.length; j++) {
@@ -386,6 +389,7 @@ export function scanSource(source) {
         else if (t.v === ")" || t.v === "]" || t.v === "}") {
           depth--;
           if (depth === 0 && t.v === "}" && closesOnBrace) break;
+          if (depth === 0 && t.v === "}" && closesOnIfBrace && !isId(tokens[j + 1], "else")) break;
         } else if (t.v === ";" && depth === 0) break;
       } else if (depth === 0 && j > idx && t.t === "id" && LINE_START_KEYWORDS.has(t.v) && t.s === lineStartOf(t.s)) {
         throw new Error(`unterminated top-level unit starting at offset ${first.s}: reached '${t.v}' at column 0`);

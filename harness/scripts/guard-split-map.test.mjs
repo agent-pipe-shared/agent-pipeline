@@ -131,6 +131,24 @@ describe("scanSource", () => {
   });
 });
 
+describe("scanSource: a braced top-level if statement", () => {
+  const head = "export function runCli() {\n  return 1;\n}\n";
+  test("a trailing direct-invocation `if (...) { ... }` block is one statement unit that ends at its closing brace", () => {
+    const model = scanSource(`${head}if (process.argv[1]) {\n  runCli();\n}\n`);
+    assert.deepEqual(model.units.map((u) => u.kind), ["declaration", "statement"]);
+    assert.equal(model.units[1].body, "if (process.argv[1]) {\n  runCli();\n}");
+  });
+  test("an `if ... else` chain stays ONE unit and an unbraced `if ...;` still ends at its semicolon", () => {
+    const chain = scanSource(`${head}if (a) {\n  one();\n} else if (b) {\n  two();\n} else {\n  three();\n}\nif (c) four();\n`);
+    assert.deepEqual(chain.units.map((u) => u.kind), ["declaration", "statement", "statement"]);
+    assert.ok(chain.units[1].body.endsWith("three();\n}"));
+    assert.equal(chain.units[2].body, "if (c) four();");
+  });
+  test("a top-level `for` block without a semicolon is still reported as unterminated (the rule is limited to `if`)", () => {
+    assert.throws(() => scanSource(`${head}for (const a of b) {\n  run(a);\n}\n`), /unterminated top-level unit/u);
+  });
+});
+
 describe("plan and completeness", () => {
   test("every declaration mapped once: the completeness line", () => {
     const plan = buildPlan(scanSource(FIXTURE_SOURCE), FIXTURE_MAP);
