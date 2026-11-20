@@ -104,3 +104,13 @@ test("AVL09 the boundary verdict must be blocking and the fitness label report-o
   assert.equal(sized.gate.verdict, "pass");
   assert.deepEqual(sized.gate.reportOnlyOpen.map((entry) => entry.classId), ["size-budget"]);
 });
+
+// C33-AFA (AC-108): the report-only class `context-cost` of the boundary check travels through the existing label as one more open class; it is text beside the gate and never its verdict.
+test("AVL10 an open context-cost class is listed beside a blocking PASS in the label and in the projection text, and never changes the gate", () => {
+  const open = [{ classId: "size-budget", open: 2, detail: "2 over-budget entries, advisory" }, { classId: "context-cost", open: 3, detail: "3 entries over a context-cost threshold, report only" }];
+  const projection = labels.currentArchitectureProjection({ boundaryVerdict: blocking("pass", { reportOnlyOpen: open }) });
+  assert.deepEqual([projection.gate.verdict, projection.gate.effect, projection.decidedBy], ["pass", "blocking", "blocking-check"]);
+  assert.deepEqual(projection.gate.reportOnlyOpen, open);
+  assert.ok(projection.summary[0].includes("open report-only: size-budget (2), context-cost (3)"), projection.summary[0]);
+  assert.deepEqual(labels.architectureVerdictLabel({ ...base, reportOnlyOpen: open }).reportOnlyOpen, open, "the validated label keeps the class as written");
+});

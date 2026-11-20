@@ -32,7 +32,7 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadMapBundle, pathMatchesPattern } from "./module-inventory.mjs";
@@ -53,6 +53,32 @@ export const DEFAULT_SOURCE_EXTENSIONS = Object.freeze([
   ".rb", ".cs", ".swift", ".c", ".h", ".cc", ".cpp", ".hpp", ".php", ".scala",
 ]);
 const IMPORT_EXTENSIONS = new Set([".js", ".mjs", ".cjs", ".jsx", ".ts", ".mts", ".cts", ".tsx"]);
+// C33-AFA (AC-108): the numbers below are the JUDGEMENTS of section D (D.1 files, D.2 modules, D.3 calibration) of
+// specs/sprint-alfred-epic/plans/architecture-bounds-verification-2026-11-19.md. They only REPORT: nothing here blocks, DEFAULT_LINE_BOUND stays the one enforced
+// file rule, and a project that measures differently replaces them (D.3). Bytes are UTF-8 bytes of the text the check already reads.
+const KIB = 1024;
+export const CONTEXT_COST_CLASS_ID = "context-cost";
+export const CONTEXT_COST_THRESHOLDS = Object.freeze({
+  sourceBytes: 32 * KIB, // D.1 hand-written source: half a read page
+  testBytes: 64 * KIB, // D.1 test: one read page
+  dataBytes: 64 * KIB, // D.1 data, fixtures, configuration: a hint to read by range
+  conceptFileBytes: 8 * KIB, // D.1 and D.2 map concept file: a quarter of the entry cost
+  mapIndexBytes: 8 * KIB, // D.1 map index
+});
+export const MODULE_REPORT_THRESHOLDS = Object.freeze({
+  maxAllowedDependencies: 8, // D.2: at 2 KiB per interface view, 8 dependencies use half of the entry cost
+  maxFilesPerDirectory: 250, // D.2: a listing at 60 bytes per path stays near a quarter of a read page
+  entryCostBytes: 32 * KIB, // D.2 entry cost: half a read page
+  interfaceViewBytes: 2 * KIB, // D.2 assumption: the size of one dependency's interface view
+  outlierShareOfEven: 2, // D.2 module size: flagged above twice its even share ...
+  outlierMinimumShare: 0.15, // ... and at least 15 per cent of the hand-written source
+});
+const SIZE_PERCENTILES = Object.freeze([50, 75, 90, 95, 99]); // D.3 step 1: the percentiles of the adoption measurement
+const FIRST_FINDINGS_SHOWN = 10; // F change 9: the text output lists this many findings; the full list stays in the JSON
+const CONTEXT_COST_LARGEST_LISTED = 20; // D.1 hand-written source: "distribution, count and the 20 largest"; bounds the JSON line, the totals stay in `open` and `counts`
+const CONTEXT_ENTRIES_SHOWN = 5;
+const MODULE_FLAGS_SHOWN = 5;
+const MAP_INDEX_PATH = "architecture/map/index.md";
 const POLICY_KEYS = new Set(["schema", "lineBound", "excludedPaths", "exceptions"]);
 const EXCEPTION_KEYS = Object.freeze({
   "unowned-path": ["rule", "path", "reason"],
@@ -164,6 +190,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
   const sources = listed.filter((file) => extensions.has(path.extname(file)) && !excluded(file)).sort();
   const violations = [];
   const usage = new Map(); // module id -> { files, lines } of its source files
+  const rows = []; // C33-AFA: one { file, module, lines, bytes, test } per source file that was read, for the size and context-cost reports
   const edges = new Map(); // module id -> Set of module ids its source files really import (allowed or not)
   const mirrored = new Map(); // stem -> Set of module ids owning a non-test source file of that stem
   for (const file of sources) {
@@ -191,6 +218,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
     let text;
     try { text = readFile(path.join(root, file)); } catch { continue; }
     const lines = lineCount(text);
+    rows.push({ file, module: owners.length === 1 ? owners[0].id : null, lines, bytes: Buffer.byteLength(text, "utf8"), test: isTestFile(file) });
     if (owners.length === 1) {
       const row = usage.get(owners[0].id) ?? { files: 0, lines: 0 };
       usage.set(owners[0].id, { files: row.files + 1, lines: row.lines + lines });
@@ -239,7 +267,8 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
         detail: `module ${caller.id} loads the script ${target} of module ${targetOwners[0].id} from ${file}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
     }
   }
-  return { sources, violations: violations.sort(order), usage, edges };
+  const excludedSources = listed.filter((file) => extensions.has(path.extname(file)) && excluded(file)).length;
+  return { sources, violations: violations.sort(order), usage, edges, rows, excluded, excludedSources };
 }
 
 const MARKUP_EXTENSIONS = new Set([".html", ".htm"]);
@@ -253,6 +282,134 @@ export function extractScriptSources(text) {
     found.push(raw);
   }
   return found;
+}
+
+// C33-AFA (AC-108; F changes 1, 2 and 4): the size reports. Pure functions over the rows `observe` already read, plus one guarded `statSync` per non-source file in `contextReportOrNull`;
+// nothing below runs in the blocking path, none can change a status or an exit code, and a file that cannot be sized is skipped, never a failure.
+const sum = (values) => values.reduce((total, value) => total + value, 0);
+const percentOf = (value, whole) => (whole === 0 ? 0 : Math.round((value / whole) * 1000) / 10);
+const plural = (count, one, many) => `${count} ${count === 1 ? one : many}`;
+
+/** Nearest-rank percentile of an ascending list; integer arithmetic so that 90 of 20 is exactly the 18th value. */
+const percentile = (sorted, percent) => (sorted.length === 0 ? null : sorted[Math.ceil((percent * sorted.length) / 100) - 1]);
+
+function valueStats(values) {
+  const sorted = [...values].sort((a, b) => a - b);
+  return { total: sum(sorted), ...Object.fromEntries(SIZE_PERCENTILES.map((percent) => [`p${percent}`, percentile(sorted, percent)])), max: sorted.length === 0 ? null : sorted[sorted.length - 1] };
+}
+
+const populationStats = (rows) => ({ files: rows.length, lines: valueStats(rows.map((row) => row.lines)), bytes: valueStats(rows.map((row) => row.bytes)) });
+
+/** F change 1: lines and bytes of the check's own population, hand-written source and tests apart; generated and excluded source files are only counted (D.1). */
+const sizeDistribution = (rows, excludedFiles) => ({ handWritten: populationStats(rows.filter((row) => !row.test)), tests: populationStats(rows.filter((row) => row.test)), excludedFiles });
+
+const guardedSize = (abs) => { try { return statSync(abs).size; } catch { return null; } };
+
+function mapFileSizes(root, modules) {
+  return { index: guardedSize(path.join(root, MAP_INDEX_PATH)), concept: new Map(modules.map((mod) => [mod.id, typeof mod.conceptFilePath === "string" ? guardedSize(mod.conceptFilePath) : null])) };
+}
+
+const byBytesThenPath = (a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path);
+
+/** F change 2, D.1: every file over the report threshold of its kind. Source and test sizes come from the rows; data, fixtures and the map files are sized by one guarded stat. */
+function contextCost(root, measured, sizes) {
+  const limits = CONTEXT_COST_THRESHOLDS;
+  const entries = [];
+  for (const row of measured.rows) {
+    const threshold = row.test ? limits.testBytes : limits.sourceBytes;
+    if (row.bytes > threshold) entries.push({ kind: row.test ? "test" : "source", path: row.file, module: row.module, lines: row.lines, bytes: row.bytes, threshold });
+  }
+  for (const file of measured.listed) {
+    if (measured.extensions.has(path.extname(file)) || file.startsWith("architecture/map/") || measured.excluded(file)) continue;
+    const owners = owningModules(file, measured.modules);
+    if (owners.length === 0) continue;
+    const bytes = guardedSize(path.join(root, file));
+    if (bytes !== null && bytes > limits.dataBytes) entries.push({ kind: "data", path: file, module: owners.map((owner) => owner.id).sort().join(", "), lines: null, bytes, threshold: limits.dataBytes });
+  }
+  for (const mod of measured.modules) {
+    const bytes = sizes.concept.get(mod.id) ?? null;
+    if (bytes !== null && bytes > limits.conceptFileBytes) entries.push({ kind: "concept-file", path: path.relative(root, mod.conceptFilePath).split(path.sep).join("/"), module: mod.id, lines: null, bytes, threshold: limits.conceptFileBytes });
+  }
+  if (sizes.index !== null && sizes.index > limits.mapIndexBytes) entries.push({ kind: "map-index", path: MAP_INDEX_PATH, module: null, lines: null, bytes: sizes.index, threshold: limits.mapIndexBytes });
+  entries.sort(byBytesThenPath);
+  const counts = Object.fromEntries(["source", "test", "data", "concept-file", "map-index"].map((kind) => [kind, entries.filter((entry) => entry.kind === kind).length]));
+  return { classId: CONTEXT_COST_CLASS_ID, thresholds: { ...limits }, open: entries.length, counts, entries: entries.slice(0, CONTEXT_COST_LARGEST_LISTED) };
+}
+
+/** F change 4, D.2: size and share of the hand-written source, fan-out, source files per directory, concept-file size and the estimated entry cost of each module, with the flags of D.2. */
+function moduleReport(modules, rows, sizes) {
+  const limits = MODULE_REPORT_THRESHOLDS;
+  const written = rows.filter((row) => !row.test);
+  const total = { files: written.length, lines: sum(written.map((row) => row.lines)), bytes: sum(written.map((row) => row.bytes)) };
+  return {
+    thresholds: { ...limits },
+    handWrittenTotal: total,
+    modules: modules.map((mod) => {
+      const mine = rows.filter((row) => row.module === mod.id);
+      const own = mine.filter((row) => !row.test);
+      const handWritten = { files: own.length, lines: sum(own.map((row) => row.lines)), bytes: sum(own.map((row) => row.bytes)) };
+      const directories = new Map();
+      for (const row of mine) directories.set(path.posix.dirname(row.file), (directories.get(path.posix.dirname(row.file)) ?? 0) + 1);
+      const [largest] = [...directories].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
+      const allowedDependencies = (mod.allowedDependencies ?? []).length;
+      const conceptFileBytes = sizes.concept.get(mod.id) ?? null;
+      const entryCostBytes = (sizes.index ?? 0) + (conceptFileBytes ?? 0) + allowedDependencies * limits.interfaceViewBytes;
+      const byteShare = total.bytes === 0 ? 0 : handWritten.bytes / total.bytes;
+      const flags = [
+        allowedDependencies > limits.maxAllowedDependencies ? "allowed-dependencies" : null,
+        largest !== undefined && largest[1] > limits.maxFilesPerDirectory ? "files-per-directory" : null,
+        conceptFileBytes !== null && conceptFileBytes > CONTEXT_COST_THRESHOLDS.conceptFileBytes ? "concept-file-size" : null,
+        entryCostBytes > limits.entryCostBytes ? "entry-cost" : null,
+        byteShare > limits.outlierShareOfEven / modules.length && byteShare >= limits.outlierMinimumShare ? "size-outlier" : null,
+      ].filter(Boolean);
+      return {
+        id: mod.id, handWrittenFiles: handWritten.files, handWrittenLines: handWritten.lines, handWrittenBytes: handWritten.bytes,
+        share: { lines: percentOf(handWritten.lines, total.lines), bytes: percentOf(handWritten.bytes, total.bytes) },
+        allowedDependencies, conceptFileBytes, entryCostBytes,
+        largestDirectory: largest === undefined ? null : { path: largest[0], files: largest[1] }, flags,
+      };
+    }),
+  };
+}
+
+/** The context report of a measured check, or null when it cannot be built: a report never fails a run. */
+function contextReportOrNull(root, measured) {
+  if (!measured) return null;
+  try {
+    const sizes = mapFileSizes(root, measured.modules);
+    return { contextCost: contextCost(root, measured, sizes), moduleReport: moduleReport(measured.modules, measured.rows, sizes) };
+  } catch { return null; }
+}
+
+// F change 9: the text for people. Counts and the first findings come first; the full list stays in the JSON.
+const ruleTally = (violations) => BOUNDARY_RULES.map((rule) => [rule, violations.filter((violation) => violation.rule === rule).length]).filter(([, count]) => count > 0).map(([rule, count]) => `${rule} ${count}`).join(", ");
+
+function findingLines(violations, { indent, bullet, moreHint }) {
+  const shown = violations.slice(0, FIRST_FINDINGS_SHOWN).map((violation) => `${indent}${bullet}[${violation.rule}] ${violation.detail}`);
+  const more = violations.length - shown.length;
+  return more > 0 ? [...shown, `${indent}... and ${plural(more, "more finding", "more findings")}; ${moreHint}`] : shown;
+}
+
+function distributionLines(distribution, indent) {
+  const stats = (values) => ["p50", "p75", "p90", "p95", "p99", "max"].map((key) => `${key} ${values[key]}`).join(", ");
+  return [["hand-written source", distribution?.handWritten], ["tests", distribution?.tests]].filter(([, population]) => population?.files > 0)
+    .map(([name, population]) => `${indent}${name}: ${plural(population.files, "file", "files")}; lines ${stats(population.lines)}; bytes ${stats(population.bytes)}`);
+}
+
+function contextSummaryLines(report, indent) {
+  if (!report) return [];
+  const { contextCost: cost, moduleReport: modules } = report;
+  const lines = [];
+  if (cost.open > 0) {
+    const kinds = Object.entries(cost.counts).filter(([, count]) => count > 0).map(([kind, count]) => `${kind} ${count}`).join(", ");
+    lines.push(`${indent}report-only ${CONTEXT_COST_CLASS_ID}: ${plural(cost.open, "entry", "entries")} over a threshold (${kinds})`);
+    for (const entry of cost.entries.slice(0, CONTEXT_ENTRIES_SHOWN)) lines.push(`${indent}  ${entry.kind} ${entry.path}: ${entry.bytes} bytes, over ${entry.threshold}`);
+    if (cost.open > CONTEXT_ENTRIES_SHOWN) lines.push(`${indent}  ... and ${cost.open - CONTEXT_ENTRIES_SHOWN} more; the JSON lists the ${CONTEXT_COST_LARGEST_LISTED} largest`);
+  }
+  const flagged = modules.modules.filter((row) => row.flags.length > 0);
+  for (const row of flagged.slice(0, MODULE_FLAGS_SHOWN)) lines.push(`${indent}report-only module ${row.id}: ${row.flags.join(", ")} (${row.share.bytes} per cent of the hand-written source)`);
+  if (flagged.length > MODULE_FLAGS_SHOWN) lines.push(`${indent}... and ${flagged.length - MODULE_FLAGS_SHOWN} more flagged modules in the JSON`);
+  return lines;
 }
 
 function headCandidate(rootDir) {
@@ -291,7 +448,8 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
   if (listed === null) return { ...base, status: "unavailable", reason: "git ls-files failed; the check needs a Git work tree", violations: [] };
   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
-  const { sources, violations: observed, usage, edges } = observe(root, bundle.modules, policy, listed, readFile, new Set(sourceExtensions), keepUnowned);
+  const extensions = new Set(sourceExtensions);
+  const { sources, violations: observed, usage, edges, rows, excluded, excludedSources } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
 
   const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
   const used = new Set();
@@ -325,10 +483,11 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
     verdict: boundaryVerdictLabel(root, status, deps),
     policy: { lineBound: policy.lineBound, excludedPaths: policy.excludedPaths.length, exceptions: policy.exceptions.length, source: policy.source },
     counts: { sourceFiles: sources.length, modules: bundle.modules.length, violations: violations.length, excepted },
+    sizeDistribution: sizeDistribution(rows, excludedSources), // C33-AFA, additive and report only
     violations,
     staleExceptions,
     _observed: observed,
-    _measured: { modules: bundle.modules, usage, edges },
+    _measured: { modules: bundle.modules, usage, edges, rows, listed, excluded, extensions },
   };
 }
 
@@ -379,8 +538,15 @@ export function measureArchitecture({ rootDir = process.cwd(), sourceExtensions 
   const budget = { maxFileLines: advisory.budgets.maxFileLines, maxModuleLines: advisory.budgets.maxModuleLines };
   // CGF-23: the over-budget entries are an open report-only class; list them next to the (possibly passing) blocking verdict.
   const openBudgets = advisory.overBudget.length;
-  const verdict = openBudgets === 0 ? publicOut.verdict
-    : architectureVerdictLabel({ ...publicOut.verdict, reportOnlyOpen: [{ classId: "size-budget", open: openBudgets, detail: `${openBudgets} over-budget entries, advisory` }] });
+  // C33-AFA (AC-108, F change 2): `context-cost` is a second report-only class beside it. The label already validates and prints any class; the boundary verdict is read back only by the
+  // Verify output's architecture projection (verify-evidence-producer.mjs), which prints it as text beside the gate and never as the gate.
+  const context = contextReportOrNull(root, measured);
+  const openContext = context?.contextCost.open ?? 0;
+  const reportOnlyOpen = [
+    ...(openBudgets === 0 ? [] : [{ classId: "size-budget", open: openBudgets, detail: `${openBudgets} over-budget entries, advisory` }]),
+    ...(openContext === 0 ? [] : [{ classId: CONTEXT_COST_CLASS_ID, open: openContext, detail: `${plural(openContext, "entry", "entries")} over a context-cost threshold, report only` }]),
+  ];
+  const verdict = reportOnlyOpen.length === 0 ? publicOut.verdict : architectureVerdictLabel({ ...publicOut.verdict, reportOnlyOpen });
   return {
     ...publicOut,
     verdict,
@@ -397,6 +563,7 @@ export function measureArchitecture({ rootDir = process.cwd(), sourceExtensions 
         budget,
         overBudget: advisory.overBudget.filter((entry) => entry.module === mod.id).map(({ scope, path: file, lines, budget: limit }) => ({ scope, path: file, lines, budget: limit })).sort(bySize),
       })),
+      context, // C33-AFA, additive and report only: { contextCost, moduleReport }, or null when it could not be built
     },
   };
 }
@@ -436,7 +603,11 @@ export function runConsumerVerifyCheck(check) {
   if (check !== "architecture") { console.error(`unknown architecture Verify check: ${check}`); return 1; }
   const result = measureArchitecture({ rootDir: process.cwd() });
   console.log(JSON.stringify(result));
-  for (const violation of result.violations ?? []) console.error(`[${violation.rule}] ${violation.detail}`);
+  // F change 9: the counts first, then the first findings; the JSON line above holds the full list and is unchanged.
+  const violations = result.violations ?? [];
+  if (violations.length > 0) console.error(`architecture check ${result.status}: ${plural(violations.length, "violation", "violations")} (${ruleTally(violations)})`);
+  for (const line of findingLines(violations, { indent: "", bullet: "", moreHint: "the full list is the JSON line above" })) console.error(line);
+  for (const line of contextSummaryLines(result.measurement?.context, "")) console.error(line);
   for (const line of result.errors ?? []) console.error(line);
   if (result.reason && result.status !== "not-applicable") console.error(result.reason);
   const code = exitCodeForBoundaryCheck(result);
@@ -471,7 +642,7 @@ function runCli(argv) {
       if (preview.message) process.stdout.write(`  - ${preview.code}: ${preview.message}\n`);
       for (const line of preview.errors ?? []) process.stdout.write(`  - ${line}\n`);
       if (preview.reason) process.stdout.write(`  - ${preview.reason}\n`);
-      for (const violation of preview.violations) process.stdout.write(`  - [${violation.rule}] ${violation.detail}\n`);
+      for (const line of findingLines(preview.violations, { indent: "  ", bullet: "- ", moreHint: "the full list is in --json" })) process.stdout.write(`${line}\n`);
       process.stdout.write(`  ${BOUNDARY_COVERAGE}\n`);
     }
     return exitCodeForBoundaryCheck(preview);
@@ -495,9 +666,16 @@ function runCli(argv) {
   if (json) process.stdout.write(`${JSON.stringify(publicResult(result), null, 2)}\n`);
   else {
     process.stdout.write(`Architecture boundary check: ${result.status}${result.counts ? ` (${result.counts.sourceFiles} source files, ${result.counts.violations} violations, ${result.counts.excepted} accepted)` : ""}\n`);
+    // F change 9: the counts first, then the first findings, then the size and report-only summary; the full list stays in --json.
+    if (result.violations.length > 0) process.stdout.write(`  by rule: ${ruleTally(result.violations)}\n`);
     for (const line of result.errors ?? []) process.stdout.write(`  - ${line}\n`);
     if (result.reason) process.stdout.write(`  - ${result.reason}\n`);
-    for (const violation of result.violations) process.stdout.write(`  - [${violation.rule}] ${violation.detail}\n`);
+    const text = [
+      ...findingLines(result.violations, { indent: "  ", bullet: "- ", moreHint: "the full list is in --json" }),
+      ...distributionLines(result.sizeDistribution, "  "),
+      ...contextSummaryLines(contextReportOrNull(path.resolve(rootDir), result._measured), "  "),
+    ];
+    for (const line of text) process.stdout.write(`${line}\n`);
     process.stdout.write(`  ${BOUNDARY_COVERAGE}\n`);
   }
   return exitCodeForBoundaryCheck(result);

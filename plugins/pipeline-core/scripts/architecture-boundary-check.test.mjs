@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 import {
   BOUNDARY_POLICY_PATH,
@@ -458,4 +458,201 @@ test("ABC19 a test file has no hard line bound, but its ownership and imports ar
   const importing = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "src/lib/y.test.mjs": `import "../app/m.mjs";\n${big}`, "src/app/m.mjs": "export {};\n" } }) });
   assert.deepEqual(rules(importing), [["forbidden-dependency", "src/lib/y.test.mjs", "src/app/m.mjs"]], "the import rule still applies to a long test");
   assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/big.mjs": big } }) })), [["over-line-bound", "src/lib/big.mjs", null]], "a source file keeps the bound");
+});
+
+// C33-AFA (AC-108, architecture-bounds-verification-2026-11-19.md sections D and F, changes 1, 2, 4 and 9): bytes beside lines, percentiles, the report-only
+// `context-cost` class, the module report and summary-first text. Everything here only REPORTS: no case below may change a status or an exit code.
+const KIB = 1024;
+const blob = (bytes) => `// ${"x".repeat(bytes - 4)}\n`; // one line of exactly `bytes` bytes, so it never meets the line bound
+const nearestRank = (sorted, percent) => sorted[Math.ceil((percent * sorted.length) / 100) - 1];
+const PERCENT_KEYS = { p50: 50, p75: 75, p90: 90, p95: 95, p99: 99 };
+
+test("CTX01 bytes are reported beside lines, with the 50th, 75th, 90th, 95th, 99th percentile and the largest, for the check's own population", () => {
+  const counts = Array.from({ length: 20 }, (_unused, index) => index + 1);
+  const files = Object.fromEntries(counts.map((count) => [`src/lib/f${count}.mjs`, lines(count)]));
+  files["src/lib/t1.test.mjs"] = lines(2);
+  files["src/lib/t2.test.mjs"] = lines(4);
+  files["src/lib/gen.bundle.js"] = blob(100 * KIB);
+  const result = checkArchitectureBoundaries({ rootDir: fixture({ files }) });
+  assert.equal(result.status, "pass");
+  const written = result.sizeDistribution.handWritten;
+  assert.equal(written.files, 20, "a test and a generated file are not hand-written source");
+  const bytes = counts.map((count) => Buffer.byteLength(lines(count)));
+  assert.equal(written.lines.total, 210);
+  assert.equal(written.bytes.total, bytes.reduce((sum, value) => sum + value, 0));
+  for (const [key, percent] of Object.entries(PERCENT_KEYS)) {
+    assert.equal(written.lines[key], nearestRank(counts, percent), `lines ${key}`);
+    assert.equal(written.bytes[key], nearestRank(bytes, percent), `bytes ${key}`);
+  }
+  assert.deepEqual([written.lines.max, written.bytes.max], [20, bytes[19]]);
+  assert.deepEqual([result.sizeDistribution.tests.files, result.sizeDistribution.tests.lines.total, result.sizeDistribution.tests.lines.max], [2, 6, 4]);
+  assert.equal(result.sizeDistribution.excludedFiles, 1, "the generated bundle is counted and excluded");
+  assert.equal(result.counts.sourceFiles, 22, "the existing count is unchanged");
+  const measured = measureArchitecture({ rootDir: fixture({ files }) });
+  assert.deepEqual(measured.sizeDistribution, result.sizeDistribution, "the Verify measurement carries the same distribution");
+});
+
+test("CTX01b bytes are UTF-8 bytes, and a population with no hand-written file reports typed nulls", () => {
+  const unicode = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/uni.mjs": "// é\n" } }) });
+  assert.deepEqual([unicode.sizeDistribution.handWritten.lines.total, unicode.sizeDistribution.handWritten.bytes.total], [1, 6]);
+  const empty = checkArchitectureBoundaries({ rootDir: fixture({ files: {} }) });
+  assert.equal(empty.sizeDistribution.handWritten.files, 0);
+  assert.deepEqual([empty.sizeDistribution.handWritten.bytes.p50, empty.sizeDistribution.handWritten.bytes.max, empty.sizeDistribution.handWritten.bytes.total], [null, null, 0]);
+});
+
+test("CTX02 context-cost reports each kind over its threshold, never blocks, and is listed beside the other report-only classes", () => {
+  const conceptText = `${concept("lib", ["src/lib/**"])}${"x".repeat(9 * KIB)}\n`;
+  const indexText = `# Map\n${"y".repeat(9 * KIB)}\n`;
+  const files = {
+    "src/lib/big.mjs": blob(33 * KIB), "src/lib/edge.mjs": blob(32 * KIB), // over / exactly at the report threshold of hand-written source
+    "src/lib/big.test.mjs": blob(65 * KIB), "src/lib/mid.test.mjs": blob(40 * KIB), // a test is reported only over 64 KiB
+    "src/lib/gen.bundle.js": blob(200 * KIB), // generated: counted and excluded
+    "src/lib/data.json": blob(70 * KIB), "src/lib/okay.json": blob(64 * KIB), "other/loose.json": blob(70 * KIB), // data: only under a module's ownedPaths, over 64 KiB
+    "architecture/map/lib.md": conceptText, "architecture/map/index.md": indexText,
+  };
+  const root = fixture({ modules: { app: ["src/app/**"], lib: ["src/lib/**"] }, deps: {}, files });
+  const seams = { readCandidate: () => "a".repeat(40), now: () => new Date("2026-11-19T10:00:00.000Z") };
+  const measured = measureArchitecture({ rootDir: root }, seams);
+  assert.equal(measured.status, "pass", JSON.stringify(measured.violations));
+  assert.equal(exitCodeForBoundaryCheck(measured), 0);
+  const cost = measured.measurement.context.contextCost;
+  const expected = [
+    { kind: "data", path: "src/lib/data.json", module: "lib", bytes: 70 * KIB, threshold: 64 * KIB },
+    { kind: "test", path: "src/lib/big.test.mjs", module: "lib", bytes: 65 * KIB, threshold: 64 * KIB },
+    { kind: "source", path: "src/lib/big.mjs", module: "lib", bytes: 33 * KIB, threshold: 32 * KIB },
+    { kind: "concept-file", path: "architecture/map/lib.md", module: "lib", bytes: Buffer.byteLength(conceptText), threshold: 8 * KIB },
+    { kind: "map-index", path: "architecture/map/index.md", module: null, bytes: Buffer.byteLength(indexText), threshold: 8 * KIB },
+  ].sort((a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path));
+  assert.deepEqual(cost.entries.map(({ kind, path: file, module: owner, bytes, threshold }) => ({ kind, path: file, module: owner, bytes, threshold })), expected);
+  assert.deepEqual(cost.counts, { source: 1, test: 1, data: 1, "concept-file": 1, "map-index": 1 });
+  assert.deepEqual([cost.thresholds.sourceBytes, cost.thresholds.testBytes, cost.thresholds.dataBytes, cost.thresholds.conceptFileBytes, cost.thresholds.mapIndexBytes], [32 * KIB, 64 * KIB, 64 * KIB, 8 * KIB, 8 * KIB]);
+  assert.equal(cost.open, 5);
+  assert.deepEqual([measured.verdict.verdict, measured.verdict.effect, measured.verdict.currency], ["pass", "blocking", "current"], "a report-only class never changes the blocking verdict");
+  assert.deepEqual(measured.verdict.reportOnlyOpen.map(({ classId, open }) => [classId, open]), [["context-cost", 5]]);
+  assert.match(measured.verdict.reportOnlyOpen[0].detail, /5 entries over a context-cost threshold, report only/u);
+  assert.deepEqual(checkArchitectureBoundaries({ rootDir: root }, seams).verdict.reportOnlyOpen, [], "the plain check measures no context cost");
+  // beside the size budgets: size-budget first, context-cost second, each with its own count
+  const model = JSON.stringify({ schema: "pipeline.fitness-model.v1", profileId: "p", revision: 1, modules: ["app", "lib"], allowedBoundaryCrossings: [], sizeBudgets: { maxFileLines: 1, maxModuleLines: 4 } });
+  const both = measureArchitecture({ rootDir: fixture({ modules: { app: ["src/app/**"], lib: ["src/lib/**"] }, deps: {}, files: { ...files, "architecture/fitness-model.json": model, "src/lib/two.mjs": "a\nb\n" } }) }, seams);
+  assert.deepEqual(both.verdict.reportOnlyOpen.map(({ classId }) => classId), ["size-budget", "context-cost"]);
+  assert.equal(both.status, "pass");
+});
+
+test("CTX02b nothing over a threshold opens no class, and a tracked file that is gone from the disk is skipped, never a failure", () => {
+  const files = { "src/lib/a.mjs": "export {};\n", "src/lib/data.json": blob(70 * KIB) };
+  const root = fixture({ files });
+  rmSync(path.join(root, "src/lib/data.json"));
+  const measured = measureArchitecture({ rootDir: root });
+  assert.equal(measured.status, "pass");
+  assert.deepEqual(measured.verdict.reportOnlyOpen, []);
+  assert.deepEqual(measured.measurement.context.contextCost.entries, []);
+  assert.equal(measured.measurement.context.contextCost.open, 0);
+});
+
+test("CTX02c the JSON lists the 20 largest context-cost entries of section D.1, while the open count and the counts per kind keep the totals", () => {
+  const files = Object.fromEntries(Array.from({ length: 25 }, (_unused, index) => [`src/lib/s${index}.mjs`, blob(33 * KIB + index)]));
+  const cost = measureArchitecture({ rootDir: fixture({ files }) }).measurement.context.contextCost;
+  assert.deepEqual([cost.open, cost.counts.source, cost.entries.length], [25, 25, 20]);
+  assert.deepEqual([cost.entries[0].bytes, cost.entries[19].bytes], [33 * KIB + 24, 33 * KIB + 5], "the largest first, the smallest five dropped from the list");
+});
+
+test("CTX03 the module report gives size and share, flags an outlier only above twice its even share and 15 per cent, and never makes a finding", () => {
+  const four = (a, b, c, d) => fixture({ modules: { a: ["src/a/**"], b: ["src/b/**"], c: ["src/c/**"], d: ["src/d/**"] }, deps: {}, files: {
+    "src/a/x.mjs": blob(a), "src/b/x.mjs": blob(b), "src/c/x.mjs": blob(c), "src/d/x.mjs": blob(d), "src/a/x.test.mjs": blob(50 * KIB),
+  } });
+  const outlier = measureArchitecture({ rootDir: four(10000, 500, 500, 500) });
+  assert.equal(outlier.status, "pass");
+  const rows = Object.fromEntries(outlier.measurement.context.moduleReport.modules.map((row) => [row.id, row]));
+  assert.deepEqual([rows.a.handWrittenFiles, rows.a.handWrittenBytes, rows.a.handWrittenLines], [1, 10000, 1], "a test file is not hand-written source");
+  assert.deepEqual([rows.a.share.bytes, rows.b.share.bytes], [87, 4.3]);
+  assert.deepEqual(Object.entries(rows).filter(([, row]) => row.flags.includes("size-outlier")).map(([id]) => id), ["a"]);
+  assert.equal(outlier.measurement.context.moduleReport.handWrittenTotal.bytes, 11500);
+  const even = measureArchitecture({ rootDir: four(4000, 2500, 2000, 1500) });
+  assert.deepEqual(even.measurement.context.moduleReport.modules.filter((row) => row.flags.length > 0), [], "40 per cent of four modules is not above twice the even share");
+  const single = measureArchitecture({ rootDir: fixture({ files: { "src/lib/x.mjs": blob(5000) } }) });
+  assert.deepEqual(single.measurement.context.moduleReport.modules.flatMap((row) => row.flags), [], "one or two modules can never be above twice their even share");
+});
+
+test("CTX04 the module report flags more than 8 allowed dependencies, a concept file over 8 KiB and an entry cost over 32 KiB", () => {
+  const ids = Array.from({ length: 9 }, (_unused, index) => `m${index + 1}`);
+  const modules = { hub: ["src/hub/**"], e8: ["src/e8/**"], ...Object.fromEntries(ids.map((id) => [id, [`src/${id}/**`]])) };
+  const hubConcept = `${concept("hub", ["src/hub/**"], ids)}${"x".repeat(14 * KIB)}\n`;
+  const files = { "architecture/map/hub.md": hubConcept, "src/hub/x.mjs": "export {};\n", "src/e8/x.mjs": "export {};\n", ...Object.fromEntries(ids.map((id) => [`src/${id}/x.mjs`, "export {};\n"])) };
+  const root = fixture({ modules, deps: { hub: ids, e8: ids.slice(0, 8) }, files });
+  const measured = measureArchitecture({ rootDir: root });
+  assert.equal(measured.status, "pass", JSON.stringify(measured.violations));
+  const rows = Object.fromEntries(measured.measurement.context.moduleReport.modules.map((row) => [row.id, row]));
+  const indexBytes = Buffer.byteLength("# Map\n");
+  assert.deepEqual([rows.hub.allowedDependencies, rows.e8.allowedDependencies], [9, 8]);
+  assert.equal(rows.hub.conceptFileBytes, Buffer.byteLength(hubConcept));
+  assert.equal(rows.hub.entryCostBytes, indexBytes + Buffer.byteLength(hubConcept) + 9 * 2 * KIB, "index + concept file + 2 KiB per allowed dependency");
+  assert.deepEqual(rows.hub.flags, ["allowed-dependencies", "concept-file-size", "entry-cost"]);
+  assert.deepEqual(rows.e8.flags, [], "exactly 8 dependencies and a small concept file are not flagged");
+  assert.deepEqual(measured.measurement.context.moduleReport.thresholds, { maxAllowedDependencies: 8, maxFilesPerDirectory: 250, entryCostBytes: 32 * KIB, interfaceViewBytes: 2 * KIB, outlierShareOfEven: 2, outlierMinimumShare: 0.15 });
+});
+
+test("CTX05 the module report flags more than 250 source files directly inside one directory, and names the directory", () => {
+  const many = (count) => Object.fromEntries(Array.from({ length: count }, (_unused, index) => [`src/lib/n${index}.mjs`, "export {};\n"]));
+  const flagged = measureArchitecture({ rootDir: fixture({ files: { ...many(251), "src/lib/deep/y.mjs": "export {};\n" } }) });
+  const lib = flagged.measurement.context.moduleReport.modules.find((row) => row.id === "lib");
+  assert.deepEqual([lib.largestDirectory, lib.flags], [{ path: "src/lib", files: 251 }, ["files-per-directory"]]);
+  const held = measureArchitecture({ rootDir: fixture({ files: many(250) }) });
+  assert.deepEqual(held.measurement.context.moduleReport.modules.find((row) => row.id === "lib").flags, []);
+  assert.equal(flagged.status, "pass");
+});
+
+test("CTX06 every new JSON field is additive: the existing keys of the check and the measurement keep their names and values", () => {
+  const root = fixture({ files: { "src/app/main.mjs": 'import { x } from "../lib/x.mjs";\n', "src/lib/x.mjs": lines(3) } });
+  const checked = checkArchitectureBoundaries({ rootDir: root });
+  assert.deepEqual(Object.keys(checked).filter((key) => key !== "sizeDistribution" && !key.startsWith("_")).sort(), ["counts", "coverage", "policy", "rules", "schema", "staleExceptions", "status", "verdict", "violations"].sort());
+  assert.deepEqual(checked.counts, { sourceFiles: 2, modules: 2, violations: 0, excepted: 0 });
+  assert.equal(DEFAULT_LINE_BOUND, 1000);
+  const measured = measureArchitecture({ rootDir: root });
+  assert.deepEqual(Object.keys(measured.measurement).filter((key) => key !== "context").sort(), ["budgets", "modules", "schema"]);
+  assert.deepEqual(Object.keys(measured.measurement.modules[0]).sort(), ["allowedDependencies", "budget", "id", "measuredDependencies", "overBudget", "ownedPaths", "sourceFiles", "sourceLines"]);
+  assert.equal(measured.measurement.schema, "pipeline.architecture-measurement.v1");
+  assert.deepEqual(JSON.parse(JSON.stringify(measured)), measured, "the output is plain JSON");
+  const big = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/huge.mjs": lines(DEFAULT_LINE_BOUND + 1) } }) });
+  assert.deepEqual(rules(big), [["over-line-bound", "src/lib/huge.mjs", null]], "the line bound still decides, in lines");
+});
+
+const unownedFiles = (count) => Object.fromEntries(Array.from({ length: count }, (_unused, index) => [`tools/u${String(index).padStart(2, "0")}.mjs`, "export {};\n"]));
+
+test("CTX07 the text output gives the counts and the first findings first; the full list stays in --json", () => {
+  const root = fixture({ files: unownedFiles(15) });
+  const run = spawnSync(process.execPath, [SCRIPT, "--root", root], { encoding: "utf8" });
+  assert.equal(run.status, 1);
+  const out = run.stdout.split("\n");
+  assert.match(out[0], /^Architecture boundary check: findings \(15 source files, 15 violations, 0 accepted\)$/u);
+  assert.match(out[1], /^ {2}by rule: unowned-path 15$/u);
+  const findings = out.filter((line) => line.startsWith("  - [unowned-path]"));
+  assert.equal(findings.length, 10, "only the first findings are listed");
+  assert.match(findings[0], /tools\/u00\.mjs/u);
+  assert.ok(out.some((line) => /5 more findings; the full list is in --json/u.test(line)));
+  assert.ok(out.findIndex((line) => line.includes("by rule")) < out.findIndex((line) => line.startsWith("  - [unowned-path]")), "the summary comes before the findings");
+  assert.match(out.filter(Boolean).at(-1), /Not seen: runtime or browser globals/u, "the coverage statement stays");
+  assert.ok(out.some((line) => /^ {2}hand-written source: 15 files/u.test(line)), "the size distribution is in the summary");
+  const json = JSON.parse(spawnSync(process.execPath, [SCRIPT, "--root", root, "--json"], { encoding: "utf8" }).stdout);
+  assert.equal(json.violations.length, 15);
+  assert.equal(json.sizeDistribution.handWritten.files, 15);
+});
+
+test("CTX08 the Verify adapter keeps its JSON line and exit code, and prints the summary and the first findings to stderr", () => {
+  const consumer = (root) => spawnSync(process.execPath, ["--input-type=module", "-e",
+    `const check = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); process.exitCode = check.runConsumerVerifyCheck("architecture");`], { cwd: root, encoding: "utf8" });
+  const failing = consumer(fixture({ files: unownedFiles(15) }));
+  assert.equal(failing.status, 1);
+  const stdout = failing.stdout.trim().split("\n");
+  assert.equal(stdout.length, 1, "stdout is still the one JSON line");
+  const json = JSON.parse(stdout[0]);
+  assert.deepEqual([json.status, json.violations.length, json.measurement.schema], ["findings", 15, "pipeline.architecture-measurement.v1"]);
+  const err = failing.stderr.split("\n");
+  assert.match(err[0], /^architecture check findings: 15 violations \(unowned-path 15\)/u);
+  assert.equal(err.filter((line) => line.startsWith("[unowned-path]")).length, 10);
+  assert.ok(err.some((line) => /5 more findings; the full list is the JSON line above/u.test(line)));
+  assert.ok(err.some((line) => /fix the code or declare the module, path or dependency in architecture\/map/u.test(line)), "the repair line stays");
+  const passing = consumer(fixture({ files: { "src/lib/big.mjs": blob(33 * KIB) } }));
+  assert.equal(passing.status, 0, passing.stderr);
+  assert.equal(JSON.parse(passing.stdout.trim()).verdict.reportOnlyOpen[0].classId, "context-cost");
+  assert.match(passing.stderr, /report-only context-cost: 1 entry over a threshold/u);
 });
