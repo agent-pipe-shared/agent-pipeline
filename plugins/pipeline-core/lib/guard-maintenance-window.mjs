@@ -280,6 +280,16 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/critic-packet-checkout.mjs",
   "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs",
   "plugins/pipeline-core/lib/critic-runner-manifest-parity.mjs",
+  // Candidate 33 (kernel-closure S1): five first-party leaves that kernel files import and that the closure rule did not yet name. Listing them only
+  // enlarges the deny list; no gate, signature, approval or Critic evidence changes.
+  "plugins/pipeline-core/lib/critical-action-approval-card.mjs",
+  "plugins/pipeline-core/lib/human-command-render.mjs",
+  "plugins/pipeline-core/lib/security-scanner-diagnostics.mjs",
+  "plugins/pipeline-core/scripts/security-adapters/osv-scanner.mjs",
+  "plugins/pipeline-core/scripts/security-adapters/semgrep.mjs",
+  // Candidate 33 (kernel-closure S2): the planner of the settled pending states, split out of lib/routine-repair.mjs so that the kernel file
+  // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs itself stays outside the kernel.
+  "plugins/pipeline-core/lib/settled-pending-plan.mjs",
   "plugins/pipeline-core/lib/yaml-lite.mjs",
   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",

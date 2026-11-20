@@ -4,7 +4,7 @@ import { createSessionAuthorityParticipantPorts } from './session-authority-obse
 import { setAdmissionDeadline, clearAdmissionDeadline } from './admission-deadline.mjs';
 import { admissionProgress } from './admission-progress.mjs';
 import { initializeSessionAuthorityRegistry, migrateSourceUpdatedSessionAuthorityRegistry, withSessionAuthorityBoundary, withSessionAuthorityReadScope, readSessionAuthorityGeneration, reserveSessionAuthorityMember, advanceSessionAuthorityMember, refreshSourceOwnedDispatchAuthorityMember, releaseSessionAuthorityMember, recoverSessionAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, inspectSourceOwnedSessionAuthorityMemberRecords, inspectSourceOwnedNativeDispatchPendingRecord, inspectSessionAuthorityLock, healSessionAuthorityDrift } from './session-authority-registry.mjs';
-import { planSettledPending } from './routine-repair.mjs';
+import { planSettledPending } from './settled-pending-plan.mjs';
 import { inspectSignedDescriptorCustodyRepository } from './worktree-lifecycle.mjs';
 import { inspectNativeGoldfishAuthorityTerminal } from './native-goldfish-host-finalizer.mjs';
 /** Private runner-hook correlation state for native Goldfish host commits. */
