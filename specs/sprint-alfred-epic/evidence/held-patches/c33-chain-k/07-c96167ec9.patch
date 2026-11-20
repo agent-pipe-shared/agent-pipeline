@@ -1,0 +1,12 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 52294d7f0510adb93ad2a85ecd333655cefee7bc..ae601e5dc19902cb0c487b4aa12395c520e98bdd 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -400,6 +400,7 @@
+         "verify-phase:harness/scripts/verify.mjs:critic-route-v3-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-skip-coverage-check",
+         "verify-phase:harness/scripts/verify.mjs:critic-skip-decision-tests",
++        "verify-phase:harness/scripts/verify.mjs:critic-split-weight-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-t1-po-override-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-route-tests",
+         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-tests",

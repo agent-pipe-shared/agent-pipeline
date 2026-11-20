@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate33k: 6 held patches exported from the build clone chain 8f03a650e..748f03735
+# PO apply script for candidate33k: 7 held patches exported from the build clone chain 8f03a650e..c96167ec9
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -20,6 +20,7 @@ step 03-97309ffa9 'feat(pipeline-core): the briefing generator takes a pin updat
 step 04-bc15818ad 'feat(pipeline-core): the Critic splitter weighs a part by lines, the merge messages name the real way out, and the new suite is registered'
 step 05-df1073a6d 'feat(pipeline-core): the post-compact re-grounding hook gives a Critic no Coordinator context'
 step 06-748f03735 'test(harness): the invalid-package plan case reads the typed next action the CLI adds to the planner rejection'
+step 07-c96167ec9 'chore(inventory): the capability inventory lists the Critic splitter weight suite'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config
