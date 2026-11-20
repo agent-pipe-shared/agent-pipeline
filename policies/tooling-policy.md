@@ -60,7 +60,7 @@ Choose the required capability first:
 | Guaranteed lifecycle reaction | Lifecycle event or policy check | Named event, matcher, test, and failure behavior |
 | Repository or action boundary | Permission boundary | Least privilege, versioned where portable |
 | Exploration before edits | Plan/read-only mode | Residual side effects stated |
-| Parallel research or migration | Parallel workflow | Opt-in, narrow fan-out, isolation, and budget |
+| Parallel research or migration | Parallel workflow | Default for independent work; narrow scope, isolation, and budget |
 | Reproducible automation | Headless/CI runner | Version pin, controlled inputs, machine evidence |
 | Parallel write isolation | Worktree or equivalent isolation | Coordination and fallback costs calibrated |
 | External-system access | Existing CLI/script or connector | Explicit capability gap and context cost |
@@ -82,11 +82,13 @@ For full input isolation, use the runner's strongest supported isolation mode
 and state any automatically loaded repository instructions, status, memory,
 plugins, or connectors that remain visible.
 
-### T6 — Parallel and headless execution are opt-in
+### T6 — Parallel execution is the default for independent work; headless execution is explicit
 
-Parallel execution is opt-in, narrowly scoped, budgeted, and isolated. Writing
-workers require a named permission boundary and an isolation plan. A
-representative calibration is expected before a novel large fan-out.
+Independent work packages run in parallel by default (serial needs a stated
+reason); each parallel worker is narrowly scoped, budgeted, and isolated by
+disjoint write scopes. Writing workers require a named permission boundary and
+an isolation plan. A representative calibration is expected before a novel
+large fan-out of writers.
 
 Headless and CI execution MUST pin the runner and third-party action versions,
 control discovered inputs, emit machine-readable evidence, use least privilege,

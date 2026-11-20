@@ -189,11 +189,11 @@ Terminology: Ultracode is not an API effort level but a runtime setting — it s
 - **High-risk-project special rule:** for <PROJECT_B> (real devices, high stakes), write-capable workflows are permitted only with explicit PO approval until the guard migration is complete — in addition to the three preconditions. Whether each project's existing, possibly differing git-guard incarnations suffice as a transitional precondition until a shared union ships is governed by the project-specific calibration — ask the PO if in doubt.
 - **How to check:** the structured workflow start request proves mode, side effects, canonical paths, calibrated isolation, active guard, task-tight allowlist, exact verify, and escalation target; capability evidence is evaluable per claimed property. The preflight tests every rejection before adapter invocation. This rule covers only workflow/runner dispatches, not ordinary local or serial writers; those remain worktree-optional.
 
-### MP-11 — Parallelism limit: 3–5 agents by default
+### MP-11 — Parallelism: independent work fans out; no fixed agent ceiling
 
-- **Must:** workflows and manual subagent fan-outs default to **3–5 parallel agents**. More (technically often far more is possible) only with explicit justification in the workflow prompt AND a prior calibration run (MP-09).
-- **Why:** 3–5 matches the common reference pattern (a lead agent spawns 3–5 subagents) and this project's own WIP limit for the serial PO gate. Above that, coordination quality and cost control suffer.
-- **How to check:** the agent count is stated in the workflow prompt; a live status command during the run shows the actual count.
+- **Must:** independent work packages run in parallel by default; serial work on independent packages needs a one-line stated reason. There is no fixed agent count: the wave size follows the packages with disjoint write scopes and no dependencies, paced to the integration and review capacity and to the budget. A novel large fan-out of write workers is preceded by a calibration run (MP-09). Writers never share a Git index concurrently; overlapping scopes wait (`docs/operating-model.md`, Lifecycle).
+- **Why:** a fixed 3–5 ceiling contradicted the Operating Model, which is authoritative on conflict, and made the PO repeat the instruction to fan out. The limits that matter are scope collisions, integration capacity and cost, not a head count.
+- **How to check:** the agent count and the reason for any serial choice are stated in the workflow prompt or the queue record; a live status command during the run shows the actual count.
 
 ### MP-12 — Version proven workflows
 
@@ -515,11 +515,11 @@ Begriffsklärung: Ultracode ist kein API-Effort-Level, sondern ein Runtime-Setti
 - **Hochrisiko-Projekt-Sonderregel:** Bei <PROJECT_B> (reale Geräte, hohe Stakes) sind schreibende Workflows bis zum Abschluss der Guard-Migration nur mit expliziter PO-Freigabe zulässig — zusätzlich zu den drei Vorbedingungen. Ob die je Projekt bestehenden, ggf. abweichenden git-guard-Inkarnationen als Übergangs-Voraussetzung genügen, bis eine gemeinsame Union ausgeliefert ist, regelt die projektspezifische Kalibrierung — im Zweifel den PO fragen.
 - **Prüfweise:** Der strukturierte Workflow-Startauftrag belegt Modus, Side Effects, kanonische Pfade, kalibrierte Isolation, aktiven Guard, enge Task-Allowlist, exakten Verify und Eskalationsziel; Capability-Evidence ist pro beanspruchter Eigenschaft auswertbar. Der Preflight testet jeden Reject vor Adapter-Invocation. Diese Regel betrifft nur Workflow-/Runner-Dispatches, nicht ordentliche lokale oder serielle Writer; diese bleiben worktree-optional.
 
-### MP-11 — Parallel-Limit: 3–5 Agents als Default
+### MP-11 — Parallelität: unabhängige Arbeit läuft parallel; keine feste Agent-Obergrenze
 
-- **Gebot:** Workflows und manuelle Subagent-Fan-outs laufen standardmäßig mit **3–5 parallelen Agents**. Mehr (technisch oft weit darüber möglich) nur mit expliziter Begründung im Workflow-Prompt UND vorherigem Kalibrierlauf (MP-09).
-- **Warum:** 3–5 deckt sich mit dem gängigen Referenzmuster (ein Lead-Agent spawnt 3–5 Subagents) und mit dem eigenen WIP-Limit für das serielle PO-Gate. Darüber leiden Koordinationsqualität und Kostenkontrolle.
-- **Prüfweise:** Agent-Zahl steht im Workflow-Prompt; ein Live-Statuskommando während des Runs zeigt die tatsächliche Zahl.
+- **Gebot:** Unabhängige Arbeitspakete laufen standardmäßig parallel; serielle Arbeit an unabhängigen Paketen braucht eine einzeilige Begründung. Es gibt keine feste Agent-Zahl: die Wellengröße folgt den Paketen mit disjunkten Schreib-Scopes ohne Abhängigkeiten, getaktet nach Integrations- und Review-Kapazität und nach Budget. Vor einem neuartigen großen Fan-out schreibender Worker steht ein Kalibrierlauf (MP-09). Schreiber teilen nie gleichzeitig einen Git-Index; überlappende Scopes warten (`docs/operating-model.md`, Lifecycle).
+- **Warum:** Eine feste 3–5-Obergrenze widersprach dem Operating Model, das im Konfliktfall maßgeblich ist, und zwang den PO, die Anweisung zum Fan-out zu wiederholen. Maßgeblich sind Scope-Kollisionen, Integrationskapazität und Kosten, nicht eine Kopfzahl.
+- **Prüfweise:** Agent-Zahl und der Grund jeder seriellen Wahl stehen im Workflow-Prompt oder im Queue-Eintrag; ein Live-Statuskommando während des Runs zeigt die tatsächliche Zahl.
 
 ### MP-12 — Erprobte Workflows versionieren
 

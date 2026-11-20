@@ -37,5 +37,7 @@ A main session tends to fall back to serial work after a while: one read per mes
 6. `PARALLEL_REMINDER` carries one more sentence: choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted). The limits of Decision 1 are unchanged.
 7. The three slicing nudge texts say "never a gate" instead of "never a requirement" and replace "needs no justification" by the same stated-reason sentence. They stay `additionalContext` only (Decision 3); no ledger entry, no refusal, no counter changes.
 
-**Not changed here, left to the PO** (candidate 33 topic list): the 3 to 5 agent default of MP-11 and the "opt-in" wording of tooling-policy T6, the wording of the one-writer-per-message limit, worktree isolation by default (it needs the briefing generator to prepare the worktree route and the measurement of the Claude worktree probe), and the hard stop after a single-entry `git worktree list`.
+**Aligned in candidate 33 (PO decision 2026-11-20):** MP-11 no longer sets a 3 to 5 agent default and tooling-policy T6 no longer calls parallel execution opt-in; both now follow the Operating Model (no fixed ceiling, serial work on independent packages needs a stated reason), in the English text and in the German reference of the model policy.
+
+**Not changed here, left to the PO** (candidate 33 topic list): the wording of the one-writer-per-message limit, worktree isolation by default (it needs the briefing generator to prepare the worktree route and the measurement of the Claude worktree probe), and the hard stop after a single-entry `git worktree list`.
 - `lib/parallel-reminder.mjs` joins the never-liftable kernel paths, since a kernel hook imports it.
