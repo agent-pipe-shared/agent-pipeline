@@ -240,6 +240,36 @@ More: the [documentation map](README.md) and the
 [Operating Model](operating-model.md), which is the binding contract for roles
 and gates.
 
+## File and module size
+
+The architecture boundary check blocks on one size rule: a hand-written source
+file longer than the project's line bound (default 1000 lines) is a finding,
+unless the project accepted it with a reason in its architecture policy. Beside
+that rule the check only reports. None of these reports blocks, changes an exit
+code or asks you for a decision:
+
+- the size of the hand-written files in lines and bytes, with the median, the
+  90th and 99th percentile and the largest file of your project;
+- files that are costly for an agent to read in one go, in the report-only class
+  `context-cost`: a hand-written source file over 32 KiB, a test file over
+  64 KiB, a data or configuration file over 64 KiB, and an architecture map file
+  over 8 KiB;
+- one row per module: its share of the hand-written source, its allowed
+  dependencies, the files directly inside one directory, the size of its map
+  file and what an agent reads to enter it, with a flag where a module is far
+  larger than its even share;
+- imports that reach a file outside the contracts a module declares.
+
+The figures are judgements, not measured limits for your project. Read them as a
+hint where to cut a module or a file. The check does not enforce a byte ceiling;
+whether it should is still undecided.
+
+The dependency check reads relative imports of JavaScript and TypeScript. For
+other languages, and for imports by package name, it checks file ownership and
+the line bound but not dependencies. For an existing system with many bounded
+contexts the rules are not yet verified; see
+[what's new in 0.7.0](whats-new-0.7.0.md#what-remains-open).
+
 ## Assess architecture adoption in an existing project
 
 Use this only if the installed plugin contains the adoption tool. Check the
