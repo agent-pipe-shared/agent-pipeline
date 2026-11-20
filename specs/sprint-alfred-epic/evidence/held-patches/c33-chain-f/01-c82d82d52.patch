@@ -1,0 +1,478 @@
+diff --git a/plugins/pipeline-core/lib/close-authorship-record.mjs b/plugins/pipeline-core/lib/close-authorship-record.mjs
+index a2f8c120159d7d0a1a837bd23a298106956b4f82..5e2e290bfd98454f84aa0ad7c12b5618f62e2d56 100644
+--- a/plugins/pipeline-core/lib/close-authorship-record.mjs
++++ b/plugins/pipeline-core/lib/close-authorship-record.mjs
+@@ -21,7 +21,7 @@
+  * Read-only; it imports the kernel readers and changes none of them.
+  */
+ import { spawnSync } from "node:child_process";
+-import { walkDispatchRecords } from "../scripts/check-critic-skip-coverage.mjs";
++import { walkDispatchRecords } from "./review-admission-read.mjs";
+ import { readOrchestratorCommitIntegratedSlices } from "./native-goldfish-host-state.mjs";
+ 
+ export const CLOSE_AUTHORSHIP_SCHEMA = "pipeline.close-course-authorship.v1";
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.mjs b/plugins/pipeline-core/lib/critic-course-admission.mjs
+index bce2637bad1153c65af07f02fefda075ecf197d6..620217ac33b47967641c8667b8bce6f1a830d7a4 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.mjs
+@@ -14,7 +14,7 @@ import { discoverRepository } from "./worktree-lifecycle.mjs";
+ import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
+ import { installEvidenceOnlyFollowerClassifier, validateCriticDiagnostic } from "./critic-diagnostic-evidence.mjs";
+ import { validateCriticDispositionAddendum } from "./critic-disposition-addendum.mjs";
+-import { canonicalJson as packetCanonicalJson, readConsumedCandidateReceipt } from "../scripts/critic-packet-preflight.mjs";
++import { canonicalJson as packetCanonicalJson, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+ import { administrationDocumentationOnlyCommit } from "./critic-evidence-carry.mjs";
+ import { locateCourseEvidenceGap } from "./course-evidence-gap.mjs";
+ import { isSpecAddendumPath } from "./spec-addendum.mjs";
+diff --git a/plugins/pipeline-core/lib/critic-export-consent-state.mjs b/plugins/pipeline-core/lib/critic-export-consent-state.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4227660430b0df873db416ffbc4f52eb8eb31ad3
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-export-consent-state.mjs
+@@ -0,0 +1,89 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * State-directory and private-state reader of scripts/critic-export-consent.mjs (candidate 33, layering slice C33-L3CR1): the consent state
++ * location and readCriticExportConsentState, moved here byte-identically so that lib files no longer import the script. The script imports
++ * from this file and re-exports every name it exported before.
++ */
++import { existsSync, lstatSync, mkdirSync, realpathSync, statSync } from "node:fs";
++import { join, basename, isAbsolute } from "node:path";
++import { createHash } from "node:crypto";
++import { execFileSync } from "node:child_process";
++import { resolveOnboardingPrivateState } from "./codex-onboarding-runtime.mjs";
++import { readPrivateJson } from "./private-boundary.mjs";
++import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
++
++// Inspection must not call the onboarding resolver: even create=false can
++// harden existing directories. Keep its local Git-common-directory namespace,
++// but only observe physical, owner-controlled parents and private state files.
++function readOnlyStateDirectory(root) {
++  const raw = execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
++    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
++  if (!isAbsolute(raw)) fail("consent-state-directory-invalid");
++  let directory = realpathSync(raw);
++  if (!lstatSync(directory).isDirectory()) fail("consent-state-directory-invalid");
++  let missing = false;
++  for (const part of ["agent-pipeline", "onboarding"]) {
++    directory = join(directory, part);
++    if (missing) continue;
++    let stat;
++    try { stat = lstatSync(directory); }
++    catch (error) {
++      if (error.code !== "ENOENT") throw error;
++      missing = true;
++      continue;
++    }
++    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(directory) !== directory) fail("consent-state-directory-invalid");
++    if (process.platform === "win32") {
++      if (assessWindowsPrivatePath(directory).status !== "secure") fail("consent-state-directory-invalid");
++    } else if ((stat.mode & 0o022) !== 0 || stat.uid !== process.getuid()) fail("consent-state-directory-invalid");
++  }
++  return directory;
++}
++
++export function resolveCriticExportConsentState(root, create = false) {
++  const directory = create ? resolveOnboardingPrivateState(root, "local", { create: true }).directory
++    : readOnlyStateDirectory(root);
++  const name = `critic-export-consent-${digest(JSON.stringify(physicalProject(root)))}.json`;
++  return { directory, path: join(directory, name) };
++}
++export const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
++export const fail = (code) => { throw new Error(code); };
++
++// No shell or arbitrary executable input. Reject every symlink component,
++// including aliases that resolve back into the project.
++export function localPath(root, relative, { createParents = false } = {}) {
++  if (typeof relative !== "string" || !relative || relative.includes("\\")
++    || /[\x00-\x1f\x7f]/u.test(relative)
++    || relative.split("/").some((part) => !part || part === "." || part === "..")
++    || relative.startsWith("/") || /^[A-Za-z]:/u.test(relative)) fail("consent-path-invalid");
++  const parts = relative.split("/");
++  let current = root;
++  for (let index = 0; index < parts.length; index++) {
++    current = join(current, parts[index]);
++    if (!existsSync(current)) {
++      // existsSync follows symlinks, so dangling links need their own check.
++      try { if (lstatSync(current).isSymbolicLink()) fail("consent-symlink"); }
++      catch (error) { if (error.code !== "ENOENT") throw error; }
++      if (createParents && index < parts.length - 1) mkdirSync(current, { mode: 0o700 });
++      else if (index < parts.length - 1) fail("consent-parent-missing");
++    }
++    if (existsSync(current)) {
++      const stat = lstatSync(current);
++      if (stat.isSymbolicLink()) fail("consent-symlink");
++      if (index < parts.length - 1 && !stat.isDirectory()) fail("consent-parent-invalid");
++    }
++  }
++  return current;
++}
++
++export function physicalProject(root) {
++  const stat = statSync(root, { bigint: true });
++  return { realPath: root, device: String(stat.dev), inode: String(stat.ino) };
++}
++
++export function readCriticExportConsentState(root) {
++  const state = resolveCriticExportConsentState(root);
++  if (!existsSync(state.directory)) return null;
++  const path = localPath(state.directory, basename(state.path));
++  return existsSync(path) ? readPrivateJson(path) : null;
++}
+diff --git a/plugins/pipeline-core/lib/critic-lifecycle-admission.mjs b/plugins/pipeline-core/lib/critic-lifecycle-admission.mjs
+index 8cd4b675f53c819457980faa7d630dea1180571b..df5065d09f5b71835683892fb045c12a21b0835a 100644
+--- a/plugins/pipeline-core/lib/critic-lifecycle-admission.mjs
++++ b/plugins/pipeline-core/lib/critic-lifecycle-admission.mjs
+@@ -6,8 +6,8 @@
+  * This module validates receipts and candidate bindings only. It never starts
+  * a Critic, runs Verify, or upgrades a diagnostic artifact into reviewer proof.
+  */
+-import { validateSessionCriticReceipt } from "../scripts/session-critic-finalizer.mjs";
+-import { canonicalJson, sha256 } from "../scripts/critic-packet-preflight.mjs";
++import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
++import { canonicalJson, sha256 } from "./critic-packet-preflight-read.mjs";
+ 
+ export const CRITIC_LIFECYCLE_ADMISSION_SCHEMA = "pipeline.critic-lifecycle-admission.v1";
+ const SHA = /^[a-f0-9]{64}$/u;
+diff --git a/plugins/pipeline-core/lib/critic-review-lineage.mjs b/plugins/pipeline-core/lib/critic-review-lineage.mjs
+index 18a3ec8d0c595867312e91d35b13a6ba70d89bba..8a6e1f01eca345eaf397873ea470bfa38770c99f 100644
+--- a/plugins/pipeline-core/lib/critic-review-lineage.mjs
++++ b/plugins/pipeline-core/lib/critic-review-lineage.mjs
+@@ -17,7 +17,7 @@ import {
+ import {readCriticCourseAdmission,resolveRegisteredCriticCourseIdentity} from './critic-course-admission.mjs';
+ import {readConsumedCriticCourseResult,readConsumedCourseClaimBinding,projectConsumedCriticFindings} from './critic-verify-lifecycle.mjs';
+ import {execFileSync} from 'node:child_process';
+-import {readConsumedCandidateResult} from '../scripts/critic-packet-preflight.mjs';
++import {readConsumedCandidateResult} from './critic-packet-preflight-read.mjs';
+ import {readAcceptedCriticCriterion} from './critic-accepted-contract.mjs';
+ import {
+   CRITIC_REVIEW_LINEAGE_SCHEMA,
+diff --git a/plugins/pipeline-core/lib/critic-session-result.mjs b/plugins/pipeline-core/lib/critic-session-result.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..51c3c446dd3c52ff1717cf985a14c78e7b354a12
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-session-result.mjs
+@@ -0,0 +1,73 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Pure result and receipt layer of scripts/session-critic-finalizer.mjs (candidate 33, layering slice C33-L3CR1): the session Critic result
++ * schema, the verdict gate, the result validator and the receipt projection, moved here byte-identically so that lib files no longer import
++ * the script. The script imports from this file and re-exports every name it exported before.
++ */
++import { readFileSync } from "node:fs";
++import { validateAgainstSchema } from "./schema-lite.mjs";
++import { criticRoundPassed } from "./critic-round-pass.mjs";
++import { SESSION_PACKET_BINDING_SCHEMA, canonicalJson, packetDigestMatches, sha256 } from "./critic-packet-preflight-read.mjs";
++import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SHA256, exact, fail, independenceFlagsConsistent } from "./session-critic-finalizer-read.mjs";
++
++export const SESSION_CRITIC_RESULT_SCHEMA = "pipeline.session-critic-result.v1";
++const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdict.schema.json", import.meta.url), "utf8"));
++const RESULT_KEYS = Object.freeze(["schema", "packetId", "packetDigest", "session", "candidate", "reviewRange", "rulesetSha", "assurance", "verdict"]);
++export function assertVerdict(verdict) {
++  const result = validateAgainstSchema(verdict, VERDICT_SCHEMA);
++  if (!result.valid) fail("SCF-VERDICT-SCHEMA");
++  const blocking = verdict.findings.some(({ severity }) => severity === "blocker" || severity === "major");
++  if (verdict.pass && (blocking || verdict.briefing_violations.length > 0 || verdict.trajectory_verdict !== "consistent")) {
++    fail("SCF-VERDICT-CONTRADICTION");
++  }
++  return verdict;
++}
++
++export function validateResult(result, packet, packetDigest = sha256(canonicalJson(packet))) {
++  const sessionBinding = packet.request.sessionBinding;
++  if (!exact(result, [...RESULT_KEYS, ...["independence", "splitSha256"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
++    || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
++    || !exact(sessionBinding, Object.hasOwn(sessionBinding ?? {}, "modelRole")
++      ? ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate", "modelRole"]
++      : ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate"])
++    || sessionBinding.schema !== SESSION_PACKET_BINDING_SCHEMA
++    || !exact(result.session, ["id", "freshContext", "historyInherited", "mayDelegate"])
++    || result.session.id !== sessionBinding.sessionId || !independenceFlagsConsistent(result.independence, result.session)
++    || result.session.mayDelegate !== false
++    || packet.route.projectionDigest !== sessionBinding.preflightSha256
++    || packet.route.assurance !== sessionBinding.assurance
++    || canonicalJson(result.candidate) !== canonicalJson({ base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree })
++    || canonicalJson(result.reviewRange) !== canonicalJson({ base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 })
++    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE) fail("SCF-RESULT-BINDING");
++  assertVerdict(result.verdict);
++  return result;
++}
++export function receiptFor(result) {
++  return Object.freeze({
++    schema: SESSION_CRITIC_RECEIPT_SCHEMA,
++    packetId: result.packetId,
++    packetDigest: result.packetDigest,
++    session: result.session,
++    candidate: result.candidate,
++    reviewRange: result.reviewRange,
++    rulesetSha: result.rulesetSha,
++    assurance: result.assurance,
++    verdictSha256: sha256(canonicalJson(result.verdict)),
++    findingCount: result.verdict.findings.length,
++    reviewPass: criticRoundPassed(result.verdict),
++    ...(Object.hasOwn(result, "independence") ? { independence: result.independence } : {}),
++    ...(Object.hasOwn(result, "splitSha256") ? { splitSha256: result.splitSha256 } : {}),
++  });
++}
++
++/** Pure validation only; this does not consume a packet or authorize review. */
++export function validateSessionCriticResult(result, packet) {
++  // A result of the previous build binds the normalized-view digest of a legacy packet; accept it only for the SAME packet.
++  const stored = packetDigestMatches(packet, result?.packetDigest) ? result.packetDigest : undefined;
++  return validateResult(result, packet, stored);
++}
++
++/** Pure receipt projection only; durable consumed readback remains required. */
++export function sessionCriticReceiptForResult(result) {
++  return receiptFor(result);
++}
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+index c3a85ee731b297ba94891dcd2b8d033b0f023573..2d75975db87ff36bb65e9075473b3293a761b536 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+@@ -16,8 +16,9 @@ import { canonicalJson as canonicalCourseJson, sha256Canonical } from "./review-
+ import { validateCriticReviewLineage } from "./critic-review-lineage.mjs";
+ import { sessionLaneMatches } from "./critic-review-lineage-core.mjs";
+ import { isAbsolute, join, resolve } from "node:path";
+-import { canonicalJson, sha256, readConsumedSessionAdmission, readConsumedCandidateResult, readConsumedCandidateReceipt } from "../scripts/critic-packet-preflight.mjs";
+-import { validateSessionCriticResult, sessionCriticReceiptForResult, validateSessionCriticReceipt } from "../scripts/session-critic-finalizer.mjs";
++import { canonicalJson, sha256, readConsumedSessionAdmission, readConsumedCandidateResult, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
++import { validateSessionCriticResult, sessionCriticReceiptForResult } from "./critic-session-result.mjs";
++import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
+ import { classifyRegisteredEvidenceOnlyCommits } from "./critic-course-admission.mjs";
+ import { decideCriticEvidenceCarry } from "./critic-evidence-carry.mjs";
+ import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
+diff --git a/plugins/pipeline-core/lib/critic-verify-readiness.mjs b/plugins/pipeline-core/lib/critic-verify-readiness.mjs
+index 7ca1affca345dff9fda55c2bc0f2ab84166aaf1b..fa4a9966633873896bae2f80a202c4857ea30c23 100644
+--- a/plugins/pipeline-core/lib/critic-verify-readiness.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-readiness.mjs
+@@ -3,7 +3,7 @@
+ import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
+ import { join } from "node:path";
+ import { readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
+-import { canonicalJson } from "../scripts/critic-packet-preflight.mjs";
++import { canonicalJson } from "./critic-packet-preflight-read.mjs";
+ import { OID, RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps } from "./critic-verify-readiness-read.mjs";
+ export { RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps, loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
+ 
+diff --git a/plugins/pipeline-core/lib/feature-package-registration.mjs b/plugins/pipeline-core/lib/feature-package-registration.mjs
+index 8b70a41645da347264231760a1e66f2d9d192e5f..8b6a095aab57019b4d3b32e7945cc4e88cb79d41 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration.mjs
+@@ -44,7 +44,7 @@ import { compileRegisteredCriticReviewLineage } from "./critic-review-lineage.mj
+ import { COURSE_EVIDENCE_GAP_CODES, FEATURE_ID, courseEvidenceGapText, deriveSealedSuccessorOf, discardedFeatureIdsOfState, locateCourseEvidenceGap, prepareRegisteredCriticDeltaRequest, resolveRegisteredCriticCourseIdentity, splitCriticDeltaChangedPaths } from "./critic-course-admission.mjs";
+ import { administrationDocumentationOnlyCommit } from "./critic-evidence-carry.mjs";
+ import { readConsumedCourseClaimBinding } from "./critic-verify-lifecycle.mjs";
+-import { readConsumedCandidateResult } from "../scripts/critic-packet-preflight.mjs";
++import { readConsumedCandidateResult } from "./critic-packet-preflight-read.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+ import { SPEC_ADDENDUM_APPROVAL_FILE, SPEC_ADDENDUM_KIND, isSpecAddendumPath, readSpecAddenda, specAddendumApprovalPath } from "./spec-addendum.mjs";
+ import { criticalActionSubjectSha256 } from "./critical-action-approval-request.mjs";
+diff --git a/plugins/pipeline-core/lib/native-critic-export-admission.mjs b/plugins/pipeline-core/lib/native-critic-export-admission.mjs
+index 5dbe204ab63810a91957f0e471d279f9fbbe2262..4bfcd6ef4f57a35ab5a1a8fbd24d81fd54dac2a3 100644
+--- a/plugins/pipeline-core/lib/native-critic-export-admission.mjs
++++ b/plugins/pipeline-core/lib/native-critic-export-admission.mjs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import { realpathSync, statSync } from "node:fs";
+-import { readCriticExportConsentState } from "../scripts/critic-export-consent.mjs";
++import { readCriticExportConsentState } from "./critic-export-consent-state.mjs";
+ import { checkCriticExportConsent } from "./critic-export-policy.mjs";
+ 
+ /** Admission for the host's already physically verified native references.
+diff --git a/plugins/pipeline-core/scripts/critic-export-consent.mjs b/plugins/pipeline-core/scripts/critic-export-consent.mjs
+index ca6665460b1d6b4e92ca9822d976b10bfb91c6f8..b8e3fad738cf650fd2661da4e665dd1febd3eba3 100755
+--- a/plugins/pipeline-core/scripts/critic-export-consent.mjs
++++ b/plugins/pipeline-core/scripts/critic-export-consent.mjs
+@@ -12,70 +12,10 @@ import { prepareCriticExportConsent, recordCriticExportConsent, revokeCriticExpo
+ import { resolveOnboardingPrivateState } from "../lib/codex-onboarding-runtime.mjs";
+ import { readPrivateJson, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
+ import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
++import { digest, fail, localPath, physicalProject, resolveCriticExportConsentState, readCriticExportConsentState } from "../lib/critic-export-consent-state.mjs";
++export { resolveCriticExportConsentState, readCriticExportConsentState } from "../lib/critic-export-consent-state.mjs";
+ 
+-// Inspection must not call the onboarding resolver: even create=false can
+-// harden existing directories. Keep its local Git-common-directory namespace,
+-// but only observe physical, owner-controlled parents and private state files.
+-function readOnlyStateDirectory(root) {
+-  const raw = execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
+-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+-  if (!isAbsolute(raw)) fail("consent-state-directory-invalid");
+-  let directory = realpathSync(raw);
+-  if (!lstatSync(directory).isDirectory()) fail("consent-state-directory-invalid");
+-  let missing = false;
+-  for (const part of ["agent-pipeline", "onboarding"]) {
+-    directory = join(directory, part);
+-    if (missing) continue;
+-    let stat;
+-    try { stat = lstatSync(directory); }
+-    catch (error) {
+-      if (error.code !== "ENOENT") throw error;
+-      missing = true;
+-      continue;
+-    }
+-    if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(directory) !== directory) fail("consent-state-directory-invalid");
+-    if (process.platform === "win32") {
+-      if (assessWindowsPrivatePath(directory).status !== "secure") fail("consent-state-directory-invalid");
+-    } else if ((stat.mode & 0o022) !== 0 || stat.uid !== process.getuid()) fail("consent-state-directory-invalid");
+-  }
+-  return directory;
+-}
+-
+-export function resolveCriticExportConsentState(root, create = false) {
+-  const directory = create ? resolveOnboardingPrivateState(root, "local", { create: true }).directory
+-    : readOnlyStateDirectory(root);
+-  const name = `critic-export-consent-${digest(JSON.stringify(physicalProject(root)))}.json`;
+-  return { directory, path: join(directory, name) };
+-}
+-const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
+-const fail = (code) => { throw new Error(code); };
+ 
+-// No shell or arbitrary executable input. Reject every symlink component,
+-// including aliases that resolve back into the project.
+-function localPath(root, relative, { createParents = false } = {}) {
+-  if (typeof relative !== "string" || !relative || relative.includes("\\")
+-    || /[\x00-\x1f\x7f]/u.test(relative)
+-    || relative.split("/").some((part) => !part || part === "." || part === "..")
+-    || relative.startsWith("/") || /^[A-Za-z]:/u.test(relative)) fail("consent-path-invalid");
+-  const parts = relative.split("/");
+-  let current = root;
+-  for (let index = 0; index < parts.length; index++) {
+-    current = join(current, parts[index]);
+-    if (!existsSync(current)) {
+-      // existsSync follows symlinks, so dangling links need their own check.
+-      try { if (lstatSync(current).isSymbolicLink()) fail("consent-symlink"); }
+-      catch (error) { if (error.code !== "ENOENT") throw error; }
+-      if (createParents && index < parts.length - 1) mkdirSync(current, { mode: 0o700 });
+-      else if (index < parts.length - 1) fail("consent-parent-missing");
+-    }
+-    if (existsSync(current)) {
+-      const stat = lstatSync(current);
+-      if (stat.isSymbolicLink()) fail("consent-symlink");
+-      if (index < parts.length - 1 && !stat.isDirectory()) fail("consent-parent-invalid");
+-    }
+-  }
+-  return current;
+-}
+ 
+ function readBound(root, path) {
+   const absolute = localPath(root, path);
+@@ -92,17 +32,7 @@ function readBound(root, path) {
+   } finally { closeSync(fd); }
+ }
+ 
+-function physicalProject(root) {
+-  const stat = statSync(root, { bigint: true });
+-  return { realPath: root, device: String(stat.dev), inode: String(stat.ino) };
+-}
+ 
+-export function readCriticExportConsentState(root) {
+-  const state = resolveCriticExportConsentState(root);
+-  if (!existsSync(state.directory)) return null;
+-  const path = localPath(state.directory, basename(state.path));
+-  return existsSync(path) ? readPrivateJson(path) : null;
+-}
+ const readState = readCriticExportConsentState;
+ 
+ function persist(root, consent, previous) {
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 788ab752c8abe293e244418580cd440579c95191..2e5bab51fcc67757d3d8285271f320afe82bba1a 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -26,6 +26,8 @@ import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAd
+ import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
+ import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, validateSessionCriticReceipt, independenceFlagsConsistent, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "../lib/session-critic-finalizer-read.mjs";
+ export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
++import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
++export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
+ /** Durable, runner-neutral acceptance boundary for the ordinary fresh-session Critic. */
+ 
+ 
+@@ -87,7 +89,6 @@ function takeoverTarget(root, featureId, supersede = false) {
+     courseHistoryRegistered: resolved.value.registeredHistory.length > 0, registeredRounds: resolved.value.registeredHistory.length };
+ }
+ 
+-export const SESSION_CRITIC_RESULT_SCHEMA = "pipeline.session-critic-result.v1";
+ export const SESSION_CRITIC_ADMISSION_RESULT_SCHEMA = "pipeline.session-critic-prelaunch-admission.v1";
+ export const SESSION_CRITIC_FINALIZE_RESULT_SCHEMA = "pipeline.session-critic-finalization.v1";
+ export const SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA = "pipeline.session-critic-finalization-request.v1";
+@@ -123,8 +124,6 @@ const CLI_HELP = [
+ ].join("\n");
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+-const VERDICT_SCHEMA = JSON.parse(readFileSync(join(HERE, "critic-verdict.schema.json"), "utf8"));
+-const RESULT_KEYS = Object.freeze(["schema", "packetId", "packetDigest", "session", "candidate", "reviewRange", "rulesetSha", "assurance", "verdict"]);
+ const ROUTE_KEYS = Object.freeze(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"]);
+ const REQUEST_KEYS = Object.freeze(["schema", "taskId", "projectId", "sessionId", "packetId", "trigger", "route", "review", "verdictPath", "event"]);
+ const REVIEW_KEYS = Object.freeze(["base", "candidate", "specPath", "guardrailPaths", "evidencePaths", "priorCriticEvidencePath"]);
+@@ -365,15 +364,6 @@ function validateCliRequest(value) {
+   }
+   return value;
+ }
+-function assertVerdict(verdict) {
+-  const result = validateAgainstSchema(verdict, VERDICT_SCHEMA);
+-  if (!result.valid) fail("SCF-VERDICT-SCHEMA");
+-  const blocking = verdict.findings.some(({ severity }) => severity === "blocker" || severity === "major");
+-  if (verdict.pass && (blocking || verdict.briefing_violations.length > 0 || verdict.trajectory_verdict !== "consistent")) {
+-    fail("SCF-VERDICT-CONTRADICTION");
+-  }
+-  return verdict;
+-}
+ function candidateFor(preflight) {
+   if (preflight.base === undefined) fail("SCF-RANGE");
+   return {
+@@ -594,54 +584,6 @@ function buildResult({ packet, packetDigest, session, verdict, independence, spl
+     verdict: assertVerdict(verdict),
+   });
+ }
+-function validateResult(result, packet, packetDigest = sha256(canonicalJson(packet))) {
+-  const sessionBinding = packet.request.sessionBinding;
+-  if (!exact(result, [...RESULT_KEYS, ...["independence", "splitSha256"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
+-    || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
+-    || !exact(sessionBinding, Object.hasOwn(sessionBinding ?? {}, "modelRole")
+-      ? ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate", "modelRole"]
+-      : ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate"])
+-    || sessionBinding.schema !== SESSION_PACKET_BINDING_SCHEMA
+-    || !exact(result.session, ["id", "freshContext", "historyInherited", "mayDelegate"])
+-    || result.session.id !== sessionBinding.sessionId || !independenceFlagsConsistent(result.independence, result.session)
+-    || result.session.mayDelegate !== false
+-    || packet.route.projectionDigest !== sessionBinding.preflightSha256
+-    || packet.route.assurance !== sessionBinding.assurance
+-    || canonicalJson(result.candidate) !== canonicalJson({ base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree })
+-    || canonicalJson(result.reviewRange) !== canonicalJson({ base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 })
+-    || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE) fail("SCF-RESULT-BINDING");
+-  assertVerdict(result.verdict);
+-  return result;
+-}
+-function receiptFor(result) {
+-  return Object.freeze({
+-    schema: SESSION_CRITIC_RECEIPT_SCHEMA,
+-    packetId: result.packetId,
+-    packetDigest: result.packetDigest,
+-    session: result.session,
+-    candidate: result.candidate,
+-    reviewRange: result.reviewRange,
+-    rulesetSha: result.rulesetSha,
+-    assurance: result.assurance,
+-    verdictSha256: sha256(canonicalJson(result.verdict)),
+-    findingCount: result.verdict.findings.length,
+-    reviewPass: criticRoundPassed(result.verdict),
+-    ...(Object.hasOwn(result, "independence") ? { independence: result.independence } : {}),
+-    ...(Object.hasOwn(result, "splitSha256") ? { splitSha256: result.splitSha256 } : {}),
+-  });
+-}
+-
+-/** Pure validation only; this does not consume a packet or authorize review. */
+-export function validateSessionCriticResult(result, packet) {
+-  // A result of the previous build binds the normalized-view digest of a legacy packet; accept it only for the SAME packet.
+-  const stored = packetDigestMatches(packet, result?.packetDigest) ? result.packetDigest : undefined;
+-  return validateResult(result, packet, stored);
+-}
+-
+-/** Pure receipt projection only; durable consumed readback remains required. */
+-export function sessionCriticReceiptForResult(result) {
+-  return receiptFor(result);
+-}
+ 
+ /**
+  * D223 (slice 1): when a Critic round finishes, the lineage of that round is WRITTEN into the working tree by the very function

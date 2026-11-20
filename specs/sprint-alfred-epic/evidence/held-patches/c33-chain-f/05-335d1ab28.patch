@@ -1,0 +1,79 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index c28966f67af2c52483acce39cb11242f2884b6f2..b5b5cb795e371fe07e8e6c11ecdc4f884c8ff2b2 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -143,6 +143,8 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/successful-spawn.mjs`, `lib/windows-private-state.mjs`,
+   `lib/worktree-lifecycle.mjs`, `lib/worktree-lifecycle-cleanup.mjs`,
+   `lib/worktree-lifecycle-custody.mjs`, `lib/worktree-lifecycle-support.mjs`,
++  `lib/critic-session-result.mjs`, `lib/critic-packet-checkout.mjs`,
++  `lib/critic-skip-coverage-range.mjs`, `lib/critic-runner-manifest-parity.mjs`,
+   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
+   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
+   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 6fb3b310758e60d50bf09688c0a76765ee0613c4..14b73ff67c355e1a695b7ae8ba220d143273651c 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -1448,6 +1448,8 @@
+           "SAR20",
+           "SAR21",
+           "SAR22",
++          "SAR23",
++          "SAR24",
+           "SAS01",
+           "SAS02",
+           "SAS03",
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 64dda318029d08f45005fa8e818123378c31729e..b408287a16096e03acef58db361979ab0846185a 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -275,6 +275,11 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs",
+   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs",
+   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs",
++  // Candidate 33 (L3-critic): the lib files that the critic scripts' shared code moved into, imported by kernel-listed critic and close modules.
++  "plugins/pipeline-core/lib/critic-session-result.mjs",
++  "plugins/pipeline-core/lib/critic-packet-checkout.mjs",
++  "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs",
++  "plugins/pipeline-core/lib/critic-runner-manifest-parity.mjs",
+   "plugins/pipeline-core/lib/yaml-lite.mjs",
+   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
+   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index c7d11e454c5e0b1222437daee0eeb91f2a843454..ea4181c1e1fba92ada145a87a8f70f8b020d2073 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -1054,7 +1054,7 @@ function authoritySources(ctx){
+   if(!bound.ok||bound.value?.repositoryFingerprint!==ctx.repositoryFingerprint)fail('HFR-PLAN-AUTHORITY-UNAVAILABLE');
+   const mode=readHumanApprovalMode(ctx.root);
+   if(!['signature','chat'].includes(mode.mode)||!['default','pipeline.user.yaml'].includes(mode.source))fail('HFR-MODE-UNAVAILABLE');
+-  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','../scripts/critic-packet-preflight.mjs','../scripts/po-human-approval.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
++  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','./critic-skip-coverage-range.mjs','./critic-runner-manifest-parity.mjs','../scripts/critic-packet-preflight.mjs','./critic-packet-checkout.mjs','../scripts/po-human-approval.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
+   return {featureId,plan:plan.fact,spec:spec.fact,state:stateFile.fact,authority:bound.value,mode,sourceCompositionSha256:hfrDigest(sourceComposition),policyRevision:'m4-'+hfrDigest({authority:bound.value,mode}).slice(0,24)};
+ }
+ export function observe(ctx){
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index dffa4f86ac492e9057a72f04f1554bc0d6f8a1b8..6536f16167d7a635391e03cb3070388bc5921af4 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -57,14 +57,13 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+   "analysis-run.mjs", "answered-intake-values.mjs", "architecture-adoption-authority.mjs", "architecture-adoption-orientation.mjs",
+   "architecture-design.mjs", "architecture-effective-decisions.mjs", "architecture-entry-readiness.mjs", "calibration-verify-commit-transition.mjs",
+-  "chat-gate-ceremony.mjs", "close-authorship-record.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
++  "chat-gate-ceremony.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
+   "codex-onboarding-app-server.mjs", "commit-worktree-dependencies.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+-  "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "critic-generic-batch.mjs", "critic-lifecycle-admission.mjs",
+-  "critic-review-lineage.mjs", "critic-verify-lifecycle.mjs", "critic-verify-readiness.mjs", "current-session-artifact-export.mjs",
++  "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "current-session-artifact-export.mjs",
+   "design-readiness-host-evidence.mjs", "dispatch-briefing-route-record.mjs", "dispatch-budget-launch-observation.mjs", "doc-reader-plan-scope.mjs",
+-  "evidence-carry-forward-reader.mjs", "feature-close-audit-executor.mjs", "feature-package-registration.mjs", "gate-definition-changes.mjs",
+-  "historical-fresh-review-admission.mjs", "human-guard-override.mjs", "human-terminal-action-catalog.mjs", "maintenance-delivery.mjs",
+-  "native-critic-export-admission.mjs", "native-goldfish-host-finalizer.mjs", "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
++  "evidence-carry-forward-reader.mjs", "feature-close-audit-executor.mjs", "gate-definition-changes.mjs",
++  "human-guard-override.mjs", "human-terminal-action-catalog.mjs", "maintenance-delivery.mjs",
++  "native-goldfish-host-finalizer.mjs", "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+   "portable-agy-authorship-export.mjs", "project-onboarding-ready-gate.mjs", "project-onboarding-v3.mjs", "protected-test-paths.mjs",
+   "publication-readback-stop.mjs", "read-command-diagnosis.mjs", "rebase-authority.mjs", "rebind-approval.mjs", "rigor-lifecycle.mjs",
+   "sandboxed-readonly-duty.mjs", "session-authority-observers.mjs", "session-authority-registry.mjs", "session-power-owned-lifecycle.mjs",
