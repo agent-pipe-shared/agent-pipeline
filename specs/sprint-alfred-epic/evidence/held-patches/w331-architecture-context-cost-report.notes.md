@@ -1,0 +1,55 @@
+# w331 — the architecture check reports bytes, percentiles, a context-cost class and a module report, summary first (candidate 33, slice C33-AFA)
+
+Slice A of the architecture lane of candidate 33. Slices B (retire the default numbers 500 and 2,500, imports outside public contracts) and C (optional check-profile and dependency-edges files, suffix patterns) build on this file afterwards as chain slices.
+Base: the applied chain at 7b559cb6c (the patch is `git diff --binary <base> HEAD` of one scratch-clone commit and `git apply --check` on the repository HEAD exits 0).
+Source: changes 1, 2, 4 and 9 of section F of `specs/sprint-alfred-epic/plans/architecture-bounds-verification-2026-11-19.md`, with the kinds and thresholds of D.1 and D.2.
+Criterion binding: AC-108 is the closest existing accepted criterion (a fresh bounded attempt under its unchanged Spec text). The PRD and the Spec are unchanged.
+
+## What it adds (all in `plugins/pipeline-core/scripts/architecture-boundary-check.mjs`)
+
+- Change 1, bytes and percentiles. `observe()` records one row per source file it already reads (`file`, `module`, `lines`, `bytes` = UTF-8 bytes of the text it read, `test`) and counts the generated or excluded source-extension files without reading them.
+  `checkArchitectureBoundaries()` returns an additive field `sizeDistribution`: `handWritten` and `tests`, each with `files`, and `lines` and `bytes` carrying `total`, the nearest-rank 50th, 75th, 90th, 95th and 99th percentile (`p50`..`p99`) and `max`; plus `excludedFiles`. Computed by `sizeDistribution()`, `populationStats()`, `valueStats()`, `percentile()`. An empty population gives `null` percentiles and a `total` of 0.
+- Change 2, the class `context-cost`. `measureArchitecture()` adds `measurement.context.contextCost`: `thresholds`, `open` and `counts` per kind (the totals) and `entries` (the 20 largest files over their threshold, `CONTEXT_COST_LARGEST_LISTED` from D.1, largest first, each `{kind, path, module, lines, bytes, threshold}`), built by `contextCost()`. The list is capped so that the JSON line stays small (the Verify projection reader drops a suite log over 4 MiB); the totals are never capped.
+  Kinds and thresholds are the named constants `CONTEXT_COST_THRESHOLDS` (hand-written source over 32 KiB, test over 64 KiB, data/fixtures/configuration over 64 KiB, map concept file over 8 KiB, map index over 8 KiB; generated and excluded are counted, not listed).
+  When `open > 0` it is listed in `verdict.reportOnlyOpen` as `{classId: "context-cost", open, detail}` after `size-budget`, through the unchanged `architectureVerdictLabel()`.
+- Change 4, the module report. `measurement.context.moduleReport` (`moduleReport()`): `thresholds` (`MODULE_REPORT_THRESHOLDS`), `handWrittenTotal`, and per module the hand-written files, lines and bytes, `share` in per cent, `allowedDependencies`, `conceptFileBytes`, `entryCostBytes` (index + concept file + 2 KiB per allowed dependency, the D.2 estimate), `largestDirectory` (source files directly inside one directory, tests included) and `flags`:
+  `allowed-dependencies` (more than 8), `files-per-directory` (more than 250), `concept-file-size` (over 8 KiB), `entry-cost` (over 32 KiB), `size-outlier` (more than twice the even share of the modules and at least 15 per cent of the hand-written bytes). The module report is not listed in `reportOnlyOpen`.
+- Change 9, summary-first text. `runCli()` text branch: headline (unchanged), `by rule:` tally, the first 10 findings and `... and N more findings; the full list is in --json`, the size distribution, the context-cost and module summary, then the unchanged coverage statement. The `--preview-prd` branch lists its findings through the same capped helper.
+  `runConsumerVerifyCheck()`: stdout stays exactly the one JSON line; stderr now starts with `architecture check <status>: N violations (rule counts)`, then the first 10 findings (same `[rule] detail` text) and a pointer to the JSON line, then the report-only summary, then the existing error, reason and repair lines.
+- `architecture-verdict-label.mjs` is NOT changed: it already validates and prints any `classId`. Its test file gets one pinning case (AVL10).
+
+## Why this is additive and cannot block
+
+- No enforced rule, `DEFAULT_LINE_BOUND` (1000), the policy format, the concept-file schema or the design block changed; `BOUNDARY_RULES` is the same four rules and `exitCodeForBoundaryCheck()` is untouched. The context-cost and module computations run only after the check has its result (`measureArchitecture()` and the CLI text branch), each inside `contextReportOrNull()`, which returns `null` instead of throwing; a failed report omits the report and changes nothing else.
+- Every new JSON field is additive: `sizeDistribution` (top level of the check result), `measurement.context`. Existing names, types and meanings are pinned by test CTX06 (key sets of the check result, the measurement and a module row, the counts, and the line bound still deciding).
+  Readers of the JSON in this repository, checked with rg: `verify-evidence-producer.mjs` (`architectureProjectionForRun`) takes the first line starting with `{` of the suite log and reads only `.verdict`; `scripts/arch-measure-summary.mjs` reads `measurement.modules`. Nothing validates the output against a closed schema.
+- Who reads `verdict.reportOnlyOpen` of the boundary check (rg over `plugins` and `harness`, traced to the end): the one reader is `architectureProjectionForRun()` in `verify-evidence-producer.mjs`, which takes the verdict from the retained suite log and builds `currentArchitectureProjection()`; `produceVerifyEvidence()` returns it beside the evidence and the Verify CLI prints it as JSON (the `architectureProjection` field of the CLI output, text in `summary` from `describeVerdictLabel()`).
+  It is not written into the evidence file (the existing CGF-08 case pins that the closed evidence shape gains no key), not hashed and not compared. The other consumers of the label do not see this verdict: `close-quality-readback.mjs` and `architecture-adoption-orientation.mjs` use the stored FITNESS label; the close disposition (`closeArchitectureFitnessDisposition()` in `rigor-lifecycle.mjs`) reads the stored rigor history; `architecture-push-currency.mjs` has no reference to the boundary verdict at all. So listing `context-cost` changes printed text only, and the STOP condition of the briefing does not apply.
+  Visible consequence: in a repository that has files over a threshold (this one has 247), the Verify projection `summary` now reads `open report-only: ... context-cost (N)`.
+- Bytes of source files and tests come from the text the check already reads. Data, fixtures and the map files are not read by the check, so they are sized with one guarded `statSync` each, only in the report path; a failed stat skips the file (CTX02b). This is the one place where a file is touched that the check did not touch before, and it is a deviation from the letter of "bytes from files the check already reads": it cannot fail a run, but the plain CLI text branch now runs it on every call too (`runCli()` builds the context report for its summary).
+  It is isolated in `contextCost()` and `mapFileSizes()`; dropping the `data` kind (and the concept-file and map-index sizes, which also use it) removes every stat without touching anything else.
+
+## Judgement calls the PO or the Critic may overrule
+
+- Population: "hand-written source" in the distribution and the module report is every source-extension file that is read, not a test and not generated or excluded, owned or not (an unowned file counts in the distribution but not in any module row). Applied to this repository it gives 1,181 files and p50 149, p75 329, p90 666, p95 1,040, p99 2,235, max 16,029 lines, in agreement with D.4 (1,179 files at the commit it measured).
+- The outlier share is measured in bytes (D.2 does not say lines or bytes); both shares are in each row. A module that owns a file that two modules own equally is counted to neither.
+- The entry-cost estimate uses the D.2 figure of 2 KiB per interface view for every allowed dependency; no interface view is computed in this slice.
+- Percentiles are nearest-rank; D.4 does not say which method it used.
+- stderr of the Verify adapter no longer lists more than 10 findings; the JSON line in the same log has all of them (the briefing asks for exactly this).
+
+## Checks (run one at a time with the private-TMPDIR runner, in the scratch clone)
+
+- `architecture-boundary-check.test.mjs`: 39 of 39 pass (28 existing cases unchanged, 11 new: CTX01, CTX01b, CTX02, CTX02b, CTX02c, CTX03 to CTX08). Test-first: before any production edit the 10 cases then written were run RED against the original code (38 tests, 9 failed, exit 1); CTX06 (the additive-keys pin) was already green by design. CTX02c (the 20-entry cap) was added after the first implementation in answer to a review point and was not run RED.
+  After the RED run one test helper (`nearestRank`) was changed from `(percent / 100) * length` to `(percent * length) / 100`, to avoid floating-point rounding in the expected value; the expected percentiles and every assertion are the same.
+- `architecture-verdict-label.test.mjs`: 10 of 10 pass (AVL10 is a pin of existing behaviour and needs no production change).
+- Suites that import or read the check or its verdict, final state: `verify-evidence-producer.test.mjs` 63 of 63, `architecture-adoption-orientation.test.mjs` 8 of 8, `architecture-design.test.mjs` 38 of 38, `architecture-close-disposition.test.mjs` 3 of 3, `architecture-push-currency.test.mjs` 9 of 9 (the last four ran before the cap change, which touches only `contextCost()` and one summary line; `verify-evidence-producer.test.mjs` was re-run after it).
+- `w331-architecture-context-cost-report.check.test.mjs`: 3 of 3 (patch exists, `git apply --check` on the repository root exits 0, touches only the briefed files).
+- A manual run of the changed CLI on the clone of this repository printed the summary and the figures quoted above; its exit code (1) and finding counts are those of the unchanged rules.
+
+## Not changed / not proven
+
+- `evaluateSizeBudgets()` and the 500 and 2,500 defaults (slice B), the policy format, the enforced rules, the design block, `architectureDesignTargets()`: untouched.
+- `architecture-verdict-label.mjs`: unchanged. No check-profile or dependency-edges file, no import-contract report, no briefing change (F changes 3, 5 to 8, 10 to 12).
+- Not registered: no new test FILE is added to a suite (the cases are in the two registered files); the `.check.test.mjs` of this package is not part of Verify.
+- Not proven: the 64 KiB figure still lacks the confirming read test of G.2; the thresholds are judgements of section D, not measurements. The full Verify run was not made; independent Critic review and PO acceptance are pending.
+- Speed on a very large tree was not measured; the added work is one pass over rows already held plus one `statSync` per owned non-source file.
