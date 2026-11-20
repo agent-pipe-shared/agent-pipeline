@@ -55,8 +55,8 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // that no longer imports scripts/ or hooks/ must be deleted from the list, so the list is a self-pruning copy of a live fact and is removed
 // when the declared module graph enforces the layer order. Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
-  "analysis-run.mjs", "answered-intake-values.mjs", "architecture-adoption-authority.mjs", "architecture-adoption-orientation.mjs",
-  "architecture-design.mjs", "architecture-effective-decisions.mjs", "architecture-entry-readiness.mjs", "calibration-verify-commit-transition.mjs",
+  "analysis-run.mjs", "answered-intake-values.mjs",
+  "architecture-entry-readiness.mjs", "calibration-verify-commit-transition.mjs",
   "chat-gate-ceremony.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
   "codex-onboarding-app-server.mjs", "commit-worktree-dependencies.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
   "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "current-session-artifact-export.mjs",

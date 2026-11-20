@@ -290,6 +290,12 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   // Candidate 33 (kernel-closure S2): the planner of the settled pending states, split out of lib/routine-repair.mjs so that the kernel file
   // lib/native-goldfish-host-state.mjs imports a leaf with only `node:` imports; routine-repair.mjs itself stays outside the kernel.
   "plugins/pipeline-core/lib/settled-pending-plan.mjs",
+  // Candidate 33 (L3-arch): the implementations that the kernel-listed architecture scripts now import from lib (the scripts keep every export and their CLI).
+  "plugins/pipeline-core/lib/architecture-module-inventory.mjs",
+  "plugins/pipeline-core/lib/architecture-overview.mjs",
+  "plugins/pipeline-core/lib/architecture-baseline-core.mjs",
+  "plugins/pipeline-core/lib/architecture-fitness-baseline.mjs",
+  "plugins/pipeline-core/lib/architecture-adoption-state.mjs",
   "plugins/pipeline-core/lib/yaml-lite.mjs",
   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",

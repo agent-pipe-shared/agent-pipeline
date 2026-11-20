@@ -149,6 +149,8 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/security-scanner-diagnostics.mjs`, `scripts/security-adapters/osv-scanner.mjs`,
   `scripts/security-adapters/semgrep.mjs` (candidate 33, kernel-closure S1: leaves imported by kernel files),
   `lib/settled-pending-plan.mjs` (candidate 33, kernel-closure S2: the settled-pending planner, split out of `lib/routine-repair.mjs`),
+  `lib/architecture-module-inventory.mjs`, `lib/architecture-overview.mjs`, `lib/architecture-baseline-core.mjs`,
+  `lib/architecture-fitness-baseline.mjs`, `lib/architecture-adoption-state.mjs` (candidate 33, L3-arch: the implementations the kernel-listed architecture scripts import from lib),
   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,

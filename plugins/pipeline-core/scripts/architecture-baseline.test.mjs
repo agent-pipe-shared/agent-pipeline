@@ -430,8 +430,9 @@ describe("architecture-baseline & architecture decision continuity (WP-D1)", () 
     });
 
     it("7.3 reads the default schema from the plugin copy through fileURLToPath, never through the repository root", () => {
-      const source = fs.readFileSync(BASELINE, "utf8");
-      const body = source.slice(source.indexOf("export function validateArchitectureDecision"), source.indexOf("function parseArgs"));
+      // Candidate 33 (L3-arch): validateArchitectureDecision moved byte-identically into lib/architecture-baseline-core.mjs, where it is the last declaration.
+      const source = fs.readFileSync(path.join(here, "..", "lib", "architecture-baseline-core.mjs"), "utf8");
+      const body = source.slice(source.indexOf("export function validateArchitectureDecision"));
       assert.match(body, /fileURLToPath\(new URL\(`?"?\.\.\/schemas\//u);
       assert.doesNotMatch(body, /import\.meta\.url\.replace/u);
       assert.doesNotMatch(body, /"\.\.\/\.\.\/\.\."/u);
