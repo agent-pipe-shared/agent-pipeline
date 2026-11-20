@@ -1,0 +1,76 @@
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 0faa9e6b7a101bad3fc95121022b9d64b0d4233e..78fad1f9812a389b9786d3e40c12a645433892b0 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -699,9 +699,11 @@ function sanctionedProofWaitArgs(args, root) {
+ // script's own flags, and g23-read-help.test.mjs runs every entry in an empty directory and fails when a script with a help branch is missing here.
+ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
+ export const SCRIPTS_ANSWERING_HELP = new Map([
+-  ...["antigravity-native-dispatch-prepare", "architecture-baseline", "audit-proof-followup", "check-evidence-drift", "critic-bare", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "maintenance-red-check", "onboarding-init",
++  // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
++  // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
++  ...["antigravity-native-dispatch-prepare", "architecture-baseline", "audit-bundle", "audit-proof-followup", "check-evidence-drift", "critic-bare", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "maintenance-red-check", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3",
+-    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "settings-allowlist-merge", "v3-bootstrap-authority",
++    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "settings-allowlist-merge", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+   ...["check-backlog-done-predicate", "check-protected-delta", "close-coordinator", "codex-host-advisor-route", "critic-diagnostic-evidence", "critic-export-consent", "handover-rotate",
+     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
+@@ -710,12 +712,12 @@ export const SCRIPTS_ANSWERING_HELP = new Map([
+ // PO tile 2026-11-09: these have no help branch but refuse `--help` as an unknown argument and print their usage, with a non-zero exit and no write
+ // (measured for each, and re-run by the same test). Only `--help`: `-h` was not measured for them.
+ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-preflight", "advisory-host-bridge", "agy-native-integrate", "agy-session-consent",
+-  "architecture-boundary-check", "audit-bundle", "audit-pack", "authority-restore", "bootstrap-trust-recovery", "capture-evidence", "change-control",
++  "architecture-boundary-check", "audit-pack", "authority-restore", "bootstrap-trust-recovery", "capture-evidence", "change-control",
+   "check-backlog-state", "check-completeness-vocabulary-doclint", "check-critic-bound-verify", "check-critic-skip-coverage", "check-po-gate-authority",
+   "check-private-identifiers", "check-protected-path-integrity", "check-resume-consumption", "clean-candidate-run", "clone-hook-readiness",
+   "codex-advisory-bootstrap", "codex-app-server-health", "codex-private-overlay-activation", "commit-msg-hook-install", "commit-pipeline-owned",
+   "critic-correction-input-bindings", "critic-notes-write", "critic-t1-po-override", "dispatch-authorship-verify", "dispatch-record-liveness",
+-  "dispatch-record-write", "document-adapter", "document-binding", "durable-evidence", "evidence-viewer", "external-reference", "finish-feature",
++  "dispatch-record-write", "document-adapter", "document-binding", "durable-evidence", "evidence-viewer", "external-reference",
+   "generate-architecture-overview", "generate-runbook", "github-issue-operations", "gitlab-forge-adapter", "goldfish-antigravity-host",
+   "goldfish-host-commit-recover", "governance-authority", "governance-event", "governance-export", "governance-replay", "governance-replay-viewer",
+   "guard-human-override", "guard-maintenance-window", "human-approval-trace", "human-authority-grant", "human-terminal-action",
+diff --git a/plugins/pipeline-core/lib/pins/reconnect-sandbox-empty-child-output-breaks-bootstrap.test.mjs b/plugins/pipeline-core/lib/pins/reconnect-sandbox-empty-child-output-breaks-bootstrap.test.mjs
+index 69fec7f5dba19b9f90f97410b74252e71d613f2d..15c9f471620700fd5e4d6333ccd92f0e46e8a417 100644
+--- a/plugins/pipeline-core/lib/pins/reconnect-sandbox-empty-child-output-breaks-bootstrap.test.mjs
++++ b/plugins/pipeline-core/lib/pins/reconnect-sandbox-empty-child-output-breaks-bootstrap.test.mjs
+@@ -90,7 +90,8 @@ test("structural: inspect maps EMPTY to the typed host recovery, rethrows malfor
+   const empty = body.indexOf('error.code==="GS-RETIREMENT-READBACK-EMPTY"');
+   assert.ok(empty > 0);
+   const branch = body.slice(empty, body.indexOf('if(!["GS-NONGIT-RETAINED-HISTORY"', empty));
+-  assert.match(branch, /status:"enrollment-history-recovery-required"/);
++  // dc24a4a46: the status is checked against the producer's list through requireProjectOnboardingLifecycleStatus(...); the literal is still the one named here.
++  assert.match(branch, /status:(requireProjectOnboardingLifecycleStatus\()?"enrollment-history-recovery-required"/);
+   assert.match(branch, /mutation:false,requiresConfirmation:false/);
+   assert.match(branch, /executionBoundary:"host-authorized-wsl"/);
+   assert.match(branch, /"inspect","--root",root,"--intent",intent,"--runner",runner/);
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index cbbcbbd388bebf7ff33156ba43847ad868e39134..05a7830c0cc74046350a3d9f0b5eeee90f52f873 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -2296,7 +2296,9 @@ test("D216A drift pin: validateDiagnosticBundleShape copied into critic-packet-p
+ 
+ test("D216A drift pin: the coverage advisory readers copied into review-admission-read equal scripts/dispatch-record-write.mjs", async () => {
+   d216aCompare("lib/review-admission-read.mjs", "scripts/dispatch-record-write.mjs", ["CRITIC_COVERAGE_ADVISORY_SCHEMA", "CRITIC_ADDENDUM_COMMAND", "COVERAGE_LISTING_CAP", "reachableCommits",
+-    "listUncoveredCriticRecords", "criticCoverageAdvisory", "physicalRoot"].map((name) => [name, name]), [["advisoryFail", "fail"]]);
++    "listUncoveredCriticRecords", "criticCoverageAdvisory"].map((name) => [name, name]), [["advisoryFail", "fail"]]);
++  // Candidate 33 (L3-pub group 1): physicalRoot moved byte-identically from the script into lib/dispatch-record-write-core.mjs; the pin reads it there (same text, new place).
++  d216aCompare("lib/review-admission-read.mjs", "lib/dispatch-record-write-core.mjs", [["physicalRoot", "physicalRoot"]], [["advisoryFail", "fail"]]);
+   const copy = await import("../lib/review-admission-read.mjs");
+   const original = await import("./dispatch-record-write.mjs");
+   const records = [{ recordPath: "evidence/dispatch-record-X.json", appliedRow: "T1", candidateCommit: "a".repeat(40) }];
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 7dbdd59821d6df3e477fa2a9bd1bd8b25c26fc7b..06a04744320b2cbaf5f2a9fb42d552a9237ec9c7 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1901,7 +1901,8 @@ test("P3: the CLI prints the result JSON on stdout and, for a stop, the typed re
+     const usage = spawnSync(process.execPath, [script, "--one-shot", "--root", f.root, "--bogus", "x"], { encoding: "utf8" });
+     assert.equal(usage.status, 2); assert.match(usage.stderr, /FINISH-USAGE/u);
+     const help = spawnSync(process.execPath, [script, "--help"], { encoding: "utf8" }); // measured: a run asked --help and was never told of the one-shot entry
+-    assert.equal(help.status === 0, false); assert.match(help.stderr, /finish-feature\.mjs --one-shot --by/u);
++    // C32 (commit 48ca10b0a): a lone --help now prints the usage on stdout and exits zero; the usage still names the one-shot entry.
++    assert.equal(help.status, 0, help.stderr); assert.match(help.stdout, /finish-feature\.mjs --one-shot --by/u);
+     // Candidate 29 (Codex run 3, T1): --one-shot and --stage are order-independent; the same close in another order
+     // reaches the same stop instead of FINISH-USAGE. A doubled --one-shot or --stage is still a usage refusal.
+     for (const argv of [["--root", f.root, "--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact"],

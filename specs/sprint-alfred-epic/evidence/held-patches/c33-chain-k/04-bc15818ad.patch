@@ -1,0 +1,348 @@
+diff --git a/harness/verify-suites.json b/harness/verify-suites.json
+index 0638656828bf71ed75821f7d439b95ca0d1c87ef..2ae13fda795c91bdb50855ff26de8fc3966357c1 100644
+--- a/harness/verify-suites.json
++++ b/harness/verify-suites.json
+@@ -4710,6 +4710,12 @@
+       "invariantPinned": "The feature package registration reports whether the push threat model exists and, when it does not, the command that creates it and that its output belongs in the same draft commit before the item binding; the readback is advice only and writes nothing (C19 D4a)",
+       "nonOverlapNote": "Unique cases: the pushThreatModelReadback helper of scripts/register-feature-package.mjs; the pins that run the registration end to end pin the rest of its output"
+     },
++    {
++      "name": "critic-split-weight-tests",
++      "file": "plugins/pipeline-core/lib/critic-split.test.mjs",
++      "invariantPinned": "The Critic splitter bounds a part by the line count of its files as well as by its file count: a light range is cut exactly as before, a heavy part is cut further, a single file above the bound stays alone in its entry, a deleted path weighs nothing and stays covered, and the split object gains no field (candidate 33, Glossover finding 1b)",
++      "nonOverlapNote": "Unique cases: the weight bound of lib/critic-split.mjs (SPLIT_MAX_PART_LINES, pathLines); critic-split-merge and session-critic-finalizer tests pin the merge messages and the finalizer"
++    },
+     {
+       "name": "authority-seal-reader-tests",
+       "file": "plugins/pipeline-core/lib/authority-seal-reader.test.mjs",
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index b13e5b304a3ed167bb4d28e766d9638be4be911d..d83a7022bc351b4432af1da785ce28d2f035f94e 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -39,6 +39,15 @@ const CRITIC_WORKING_CAP = dispatchWorkingCap(CRITIC_MAX_TURNS);
+ const criticReviewNeed = (files) => CRITIC_FIXED_CALLS + CRITIC_READS_PER_FILE * files + CRITIC_VERDICT_RESERVE;
+ /** The ONE size bound: the largest part whose estimated calls end before the checkpoint of the full working cap (28 for the figures above). */
+ export const SPLIT_MAX_CHANGED_FILES = Math.floor((dispatchCheckpointThreshold(CRITIC_WORKING_CAP) - CRITIC_FIXED_CALLS - CRITIC_VERDICT_RESERVE) / CRITIC_READS_PER_FILE);
++/**
++ * C33-FR3 (a consumer run, 2026-11-20): the file-count bound above assumes about 2 reads per file, which puts a part of SPLIT_MAX_CHANGED_FILES files exactly at the checkpoint with no
++ * slack (8 + 2 * 28 + 4 = 68 = the checkpoint of an 85-call working cap). A part of 28 integration test files with more than 1,000 lines in all needed more reads than that: three fresh
++ * Critics ended at the checkpoint with a headroom of 10 calls each. So a part is also bounded by WEIGHT, the total line count of its files at the candidate commit. MEASURED: that one
++ * failing part (1,000 lines and more); the figure is that weight, so the failing part is cut and a part of ordinary small files, which is far below it, is not. One observation, not a
++ * distribution: change the figure here and nowhere else. A single file above it stays alone in its entry (a file is never cut). The split object gets no new field: the bound is
++ * applied when the parts are built and every reader rebuilds the identical object.
++ */
++export const SPLIT_MAX_PART_LINES = 1000;
+ 
+ /** The base tool budget a Critic part of `files` paths is briefed with: the smallest base cap whose checkpoint comes after the estimated review, never above the working cap. */
+ export function criticToolBudget(files) {
+@@ -139,9 +148,10 @@ const isDeliveryRecord = (file) => DELIVERY_RECORD_PATH.test(file) && !SCRIPT_EX
+  * Cuts paths into parts of at most `max` files. A directory that fits stays whole; a larger one is cut along its subdirectories, and only files lying directly in one directory
+  * are chunked. Neighbouring pieces are then packed together while they fit, so a range does not turn into many tiny Critics. Disjoint, covers every path, deterministic.
+  */
+-function cutByDirectory(paths, max) {
++function cutByDirectory(paths, max, weigh) {
++  const fits = (items) => items.length <= max && weigh(items) <= SPLIT_MAX_PART_LINES;
+   const pieces = (items, depth) => {
+-    if (items.length <= max) return [items];
++    if (items.length === 1 || fits(items)) return [items];
+     const byDirectory = new Map();
+     for (const path of items) {
+       const segments = path.split("/");
+@@ -150,13 +160,21 @@ function cutByDirectory(paths, max) {
+     }
+     return [...byDirectory].flatMap(([directory, group]) => {
+       if (directory !== "") return pieces(group, depth + 1);
+-      return Array.from({ length: Math.ceil(group.length / max) }, (_, index) => group.slice(index * max, (index + 1) * max));
++      const chunks = [];
++      let current = [], weight = 0;
++      for (const path of group) {
++        const own = weigh([path]);
++        if (current.length > 0 && (current.length + 1 > max || weight + own > SPLIT_MAX_PART_LINES)) { chunks.push(current); current = []; weight = 0; }
++        current.push(path);
++        weight += own;
++      }
++      return [...chunks, current];
+     });
+   };
+   const parts = [];
+   for (const piece of pieces([...paths].sort(), 0)) {
+     const last = parts.at(-1);
+-    if (last !== undefined && last.length + piece.length <= max) last.push(...piece);
++    if (last !== undefined && fits([...last, ...piece])) last.push(...piece);
+     else parts.push([...piece]);
+   }
+   return parts;
+@@ -167,13 +185,14 @@ function cutByDirectory(paths, max) {
+  * first and into the first one with room, so the round needs as few Critics as the bound allows. A group that stays alone keeps its id and module; a packed one becomes `group-<n>`,
+  * names its members in its scope line and has no single module. A leftover smaller than the bound stays alone: nothing is left to pack it with. Deterministic.
+  */
+-function packSmallGroups(parts, max, taken) {
++function packSmallGroups(parts, max, taken, weigh) {
+   const bins = [];
+   const position = new Map(parts.map((part, index) => [part.id, index]));
+   for (const part of [...parts].sort((left, right) => right.paths.length - left.paths.length || position.get(left.id) - position.get(right.id))) {
+-    const bin = bins.find((candidate) => candidate.size + part.paths.length <= max);
+-    if (bin === undefined) bins.push({ size: part.paths.length, first: position.get(part.id), members: [part] });
+-    else { bin.size += part.paths.length; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
++    const lines = weigh(part.paths);
++    const bin = bins.find((candidate) => candidate.size + part.paths.length <= max && candidate.lines + lines <= SPLIT_MAX_PART_LINES);
++    if (bin === undefined) bins.push({ size: part.paths.length, lines, first: position.get(part.id), members: [part] });
++    else { bin.size += part.paths.length; bin.lines += lines; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
+   }
+   let suffix = 0;
+   return bins.sort((left, right) => left.first - right.first).map(({ members }) => {
+@@ -183,6 +202,38 @@ function packSmallGroups(parts, max, taken) {
+   });
+ }
+ 
++/**
++ * C33-FR3: the line count of each path at the candidate commit (one `git cat-file --batch`). A path that is gone at the candidate (a deletion), has a line break in its name or cannot be
++ * read weighs 0, so a repository Git cannot read falls back to the file-count bound alone.
++ */
++function pathLines(root, candidate, paths) {
++  const lines = new Map(paths.map((path) => [path, 0]));
++  const batchable = paths.filter((path) => !/[\r\n]/u.test(path));
++  if (batchable.length === 0) return lines;
++  const run = spawnSync("git", ["-C", root, "cat-file", "--batch"], { input: batchable.map((path) => `${candidate}:${path}\n`).join(""), shell: false, timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
++  if (run.status !== 0 || !Buffer.isBuffer(run.stdout)) return lines;
++  const out = run.stdout;
++  let at = 0;
++  for (const path of batchable) {
++    const eol = out.indexOf(0x0a, at);
++    if (eol < 0) break;
++    const text = out.toString("utf8", at, eol);
++    at = eol + 1;
++    if (/ (?:missing|ambiguous)$/u.test(text)) continue;
++    const header = text.split(" ");
++    if (header.length !== 3) break;
++    const size = Number(header[2]);
++    if (!Number.isSafeInteger(size) || at + size > out.length) break;
++    if (header[1] === "blob" && size > 0) {
++      let count = 0;
++      for (let index = at; index < at + size; index += 1) if (out[index] === 0x0a) count += 1;
++      lines.set(path, count + (out[at + size - 1] === 0x0a ? 0 : 1));
++    }
++    at += size + 1;
++  }
++  return lines;
++}
++
+ /**
+  * The changed paths of a packet-ready exact-range result and the ones left once the bound exclusions are removed, or null (a review scope, no range, git unreadable).
+  * `remaining` is what a Critic is given as its path list and its diff command: no history path, prior review, verdict or receipt the bindings exclude (C28-CRITIC-TOIL).
+@@ -209,7 +260,7 @@ export function criticReviewPaths({ root, result }) {
+  * One entry per module of the approved architecture plan that owns a changed path (disjoint scopes: a path goes to the module whose owned-path pattern matches it most
+  * specifically, ties by module id), plus ONE shared entry for every changed path no module owns, which is never dropped. Without exactly one approved plan every path is in
+  * the shared group and `plan.status` says why. A group above the bound (the shared group without a plan, or one very large module) is cut along directories into entries
+- * `<group>-part-<n>`, so no entry is larger than one Critic can read. Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
++ * `<group>-part-<n>`, so no entry is larger than one Critic can read: no more than SPLIT_MAX_CHANGED_FILES files and, unless it is one file, no more than SPLIT_MAX_PART_LINES lines (C33-FR3). Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
+  * @param {{ root: string, result: object }} input `result` is the library preflight result (status packet-ready, exact range).
+  */
+ export function buildCriticSplit({ root, result }) {
+@@ -233,16 +284,18 @@ export function buildCriticSplit({ root, result }) {
+   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
+     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
+   const moduleIds = new Set(plan.modules.map((module) => module.id));
++  const lines = pathLines(root, candidate, reviewable);
++  const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
+   const cut = groups.flatMap((group) => {
+-    if (group.paths.length <= SPLIT_MAX_CHANGED_FILES) return [group];
++    if (group.paths.length === 1 || (group.paths.length <= SPLIT_MAX_CHANGED_FILES && weigh(group.paths) <= SPLIT_MAX_PART_LINES)) return [group];
+     let suffix = 0;
+-    return cutByDirectory(group.paths, SPLIT_MAX_CHANGED_FILES).map((paths) => {
++    return cutByDirectory(group.paths, SPLIT_MAX_CHANGED_FILES, weigh).map((paths) => {
+       do suffix += 1; while (moduleIds.has(`${group.id}-part-${suffix}`));
+       const id = `${group.id}-part-${suffix}`;
+       return { id, moduleId: null, paths, label: `path group ${id} of ${group.label}` };
+     });
+   });
+-  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds);
++  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh);
+   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
+   return {
+     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
+@@ -335,7 +388,7 @@ export function mergeSplitVerdicts(split, children) {
+       const others = split.entries.filter((other) => other.id !== entry.id);
+       for (const finding of verdict.findings) {
+         if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
+-          return fail("CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `a child reviews only its own entry's paths; give the finding to the Critic of the entry that owns the path`);
++          return fail("CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE), so ${NEXT_ROUND}; the Critic of the entry that owns the path takes the finding in that new round`);
+         }
+         const id = splitFindingId(finding);
+         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ae4c40c695769f5bd546f2cced5f2bf2ac7cf278
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -0,0 +1,82 @@
++// SPDX-License-Identifier: SUL-1.0
++// C33-FR3 (AC-108, existing accepted criterion): the Critic splitter weighs a part by the lines of its files as well as by their count. Criterion-bound cases, written before the
++// implementation: a part of few files but many lines does not fit one Critic's budget (a consumer run: 28 integration test files, three fresh Critics ended at the budget
++// checkpoint), so a heavy part is cut further; a light part stays exactly as the file-count bound cut it.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++import * as splitLib from "./critic-split.mjs";
++
++const { SPLIT_MAX_CHANGED_FILES, buildCriticSplit, criticSplitProblem } = splitLib;
++
++function git(root, args) {
++  const run = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", root, ...args], { encoding: "utf8" });
++  assert.equal(run.status, 0, run.stderr);
++  return run.stdout.trim();
++}
++const commit = (root, message) => { git(root, ["add", "-A"]); git(root, ["commit", "-q", "-m", message]); return git(root, ["rev-parse", "HEAD"]); };
++const lines = (count) => `${Array.from({ length: count }, (_, index) => `export const l${index} = ${index};`).join("\n")}\n`;
++
++/** A repository whose range adds `files` (path -> line count) and deletes `deleted` (paths that exist at the base). No architecture plan: every path is in the shared group. */
++function rangeFixture(files, deleted = []) {
++  const root = mkdtempSync(join(tmpdir(), "critic-split-weight-"));
++  git(root, ["init", "-q"]);
++  writeFileSync(join(root, "README.md"), "x\n");
++  mkdirSync(join(root, "src", "a"), { recursive: true });
++  for (const path of deleted) writeFileSync(join(root, path), lines(3));
++  const base = commit(root, "base");
++  for (const path of deleted) rmSync(join(root, path));
++  for (const [path, count] of Object.entries(files)) {
++    mkdirSync(join(root, path.slice(0, path.lastIndexOf("/"))), { recursive: true });
++    writeFileSync(join(root, path), lines(count));
++  }
++  const candidate = commit(root, "candidate");
++  const result = { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } };
++  return { root, result, files };
++}
++const many = (count, lineCount, dir = "src/a") => Object.fromEntries(Array.from({ length: count }, (_, index) => [`${dir}/f${String(index).padStart(2, "0")}.mjs`, lineCount]));
++const weightOf = (fx, paths) => paths.reduce((sum, path) => sum + (fx.files[path] ?? 0), 0);
++
++test("C33-FR3 the weight bound is one exported figure next to the file-count bound", () => {
++  assert.ok(Number.isSafeInteger(splitLib.SPLIT_MAX_PART_LINES) && splitLib.SPLIT_MAX_PART_LINES > 0, `SPLIT_MAX_PART_LINES is ${splitLib.SPLIT_MAX_PART_LINES}`);
++});
++
++test("C33-FR3 a part of few files but many lines is cut further: no entry exceeds the weight bound unless it is one file, every path stays in exactly one entry, and the split is deterministic", () => {
++  const files = many(40, 80);
++  const fx = rangeFixture(files);
++  try {
++    const first = buildCriticSplit({ root: fx.root, result: fx.result });
++    assert.ok(first !== null, "40 files are above the file bound");
++    assert.equal(criticSplitProblem(first), null);
++    const bound = splitLib.SPLIT_MAX_PART_LINES;
++    assert.ok(Object.values(files).reduce((sum, count) => sum + count, 0) > 2 * bound, "the fixture is heavy enough to need several parts");
++    for (const entry of first.entries) {
++      assert.ok(entry.paths.length <= SPLIT_MAX_CHANGED_FILES, `${entry.id}: ${entry.paths.length} files`);
++      assert.ok(entry.paths.length === 1 || weightOf(fx, entry.paths) <= bound, `${entry.id}: ${weightOf(fx, entry.paths)} lines above ${bound}`);
++    }
++    assert.deepEqual(first.entries.flatMap((entry) => entry.paths).sort(), Object.keys(files).sort(), "disjoint and covering");
++    assert.deepEqual(buildCriticSplit({ root: fx.root, result: fx.result }), first, "admit rebuilds the identical object");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C33-FR3 a light range is cut exactly as the file-count bound alone cuts it", () => {
++  const fx = rangeFixture(many(SPLIT_MAX_CHANGED_FILES + 12, 5));
++  try {
++    const split = buildCriticSplit({ root: fx.root, result: fx.result });
++    assert.deepEqual(split.entries.map((entry) => entry.paths.length), [SPLIT_MAX_CHANGED_FILES, 12]);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C33-FR3 one file above the weight bound stays alone in its own entry and nothing is dropped; a deleted path weighs nothing and stays covered", () => {
++  const files = { ...many(30, 4), "src/a/huge.mjs": splitLib.SPLIT_MAX_PART_LINES + 500 };
++  const fx = rangeFixture(files, ["src/a/old.mjs"]);
++  try {
++    const split = buildCriticSplit({ root: fx.root, result: fx.result });
++    const holder = split.entries.find((entry) => entry.paths.includes("src/a/huge.mjs"));
++    assert.deepEqual(holder.paths, ["src/a/huge.mjs"], "the heavy file shares its entry with nothing else");
++    assert.deepEqual(split.entries.flatMap((entry) => entry.paths).sort(), [...Object.keys(files), "src/a/old.mjs"].sort());
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 5018546a1f6a60f18ab17662e7864fa915dd6e56..cfec4dfd79f48cc46857382125c14386faabfcbf 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -45,11 +45,19 @@ function childrenFromPacket(root, packetId) {
+   return { split, problems, children: settleSplitReturns(records).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
+ }
+ 
+-/** C23: the recorded reasons as one clause of a refusal, with the step they call for; empty when no Critic left one. */
++/** C23: the recorded reasons as one clause of a refusal; empty when no Critic left one. The step they call for is `missingChildRoute`. */
+ function problemText(problems) {
+-  return problems.length === 0 ? "" : `. A Critic of this round returned without a record because ${problems.slice(0, 3).join("; and ")}. Send that Critic this reason so its corrected final message counts for its entry, or dispatch a fresh Critic for the missing entry`;
++  return problems.length === 0 ? "" : `. A Critic of this round returned without a record because ${problems.slice(0, 3).join("; and ")}`;
+ }
+ 
++/**
++ * C33-FR3: the route that runs today for a split round with a child that has no Source return. A returned Critic cannot be sent a correction (the budget guard refuses every resume
++ * message that is not the generated grant text of its recorded grant), so the only way to a record is a fresh Critic with the unchanged briefing. The PO acknowledgement of
++ * `approve-critic-acknowledgement` is for a packet that holds NO Source return at all (session-critic-finalizer.mjs splitOriginGate); a packet with some records refuses at finalize
++ * (SCF-SPLIT-CHILD-MISSING), so no acknowledgement closes a partial round. The packet route only: the hand-fed route may hold no record at all.
++ */
++const MISSING_CHILD_ROUTE = ". A returned Critic cannot be sent a correction where the budget guard refuses every resume message that is not the generated grant text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED, the Claude SendMessage resume), so the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
++
+ function repoFile(root, path, label) {
+   if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
+   const target = resolve(root, path);
+@@ -92,7 +100,7 @@ export function runCriticSplitMergeCli(argv) {
+       return { split, children };
+     })();
+     const merged = mergeSplitVerdicts(input.split, input.children);
+-    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${merged.code === "CSM-CHILD-MISSING" ? input.problems ?? "" : ""}` })}\n` };
++    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${merged.code === "CSM-CHILD-MISSING" && input.problems !== undefined ? `${input.problems}${MISSING_CHILD_ROUTE}` : ""}` })}\n` };
+     if (flags.out !== undefined) {
+       const out = repoFile(root, flags.out, "--out");
+       let fd;
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 4db40ce66a10e5a06d98e9664507833cccff073c..c17b7b3bfbb6239b1a17b0c7b3ad511f8369f6cf 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -2902,6 +2902,37 @@ test("G20-72 the merge script refuses a missing child, an unknown or duplicated
+   } finally { cleanup(fx); }
+ });
+ 
++test("C33-FR3 the merge refusal of a missing child names the route that runs today: a fresh Critic with the unchanged briefing, and no acknowledgement for a partial round", async () => {
++  const { runCriticSplitMergeCli } = await import("./critic-split-merge.mjs");
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    for (const id of ["api", "shared"]) assert.match(g2072Hook(fx, criticReturn(g2072Child(id))).stderr, /Source return issued/u);
++    const packet = JSON.parse(runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId]).stderr);
++    assert.equal(packet.code, "CSM-CHILD-MISSING");
++    assert.match(packet.message, /no child verdict for entry core/u, packet.message);
++    assert.match(packet.message, /cannot be sent a correction[\s\S]*DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED[\s\S]*start a fresh Critic for each missing entry with its unchanged briefing/u, packet.message);
++    assert.match(packet.message, /approve-critic-acknowledgement does not close a partial round[\s\S]*no Source return at all/u, packet.message);
++    assert.doesNotMatch(packet.message, /Send that Critic this reason|corrected final message/u, packet.message);
++    // The hand-fed route has no packet and may hold no Source return at all: its message keeps the library text and claims nothing about the acknowledgement.
++    const handFed = g2072MergeCli(fx, admitted, [["api", g2072Child("api")], ["core", g2072Child("core")]], null);
++    assert.equal(handFed.json.code, "CSM-CHILD-MISSING");
++    assert.doesNotMatch(handFed.json.message, /approve-critic-acknowledgement|Send that Critic/u, handFed.json.message);
++  } finally { cleanup(fx); }
++});
++
++test("C33-FR3 the merge refusal of an out-of-scope finding says that a repeat inside the packet is a duplicate and that release plus a new round is the exit", () => {
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    const children = [["api", g2072Child("api")], ["core", g2072Child("core", { pass: false, findings: [g2072Finding({ evidence: "src/api/m3.mjs:9" })] })], ["shared", g2072Child("shared")]];
++    const run = g2072MergeCli(fx, admitted, children, null);
++    assert.equal(run.json.code, "CSM-CHILD-OUT-OF-SCOPE", JSON.stringify(run.json));
++    assert.match(run.json.message, /repeat inside this packet is a duplicate[\s\S]*session-critic-finalizer\.mjs release[\s\S]*new packet id/u, run.json.message);
++    assert.doesNotMatch(run.json.message, /give the finding to the Critic of the entry that owns the path/u, run.json.message);
++  } finally { cleanup(fx); }
++});
++
+ test("C21B a scope marker followed by punctuation still names its entry, and a longer id does not", async () => {
+   const { attributeVerdict } = await import("../lib/critic-split.mjs");
+   const split = { entries: [{ id: "core" }, { id: "core-ui" }] };
+@@ -2942,7 +2973,9 @@ test("C23: a Critic return that leaves no record states why in the merge refusal
+     assert.equal(problems().length, 1);
+     const schema = merge();
+     assert.equal(schema.code, "CSM-CHILD-MISSING");
+-    assert.match(schema.message, /no child verdict for entry core[\s\S]*does not match the verdict schema \(.*severity[\s\S]*Send that Critic this reason/u, schema.message);
++    // C33-FR3 (restated in place, AC-108): the budget guard refuses every resume message that is not the generated grant text, so the reason can no longer end in "send that Critic this reason".
++    assert.match(schema.message, /no child verdict for entry core[\s\S]*does not match the verdict schema \(.*severity[\s\S]*start a fresh Critic for each missing entry with its unchanged briefing/u, schema.message);
++    assert.doesNotMatch(schema.message, /Send that Critic this reason|corrected final message/u, schema.message);
+     g2072Hook(fx, "The review is finished, no block here.", child);
+     assert.match(merge().message, /does not end in a fenced JSON verdict/u);
+     g2072Hook(fx, criticReturn(verdict()), child);
