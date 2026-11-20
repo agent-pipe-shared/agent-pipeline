@@ -164,7 +164,11 @@ const FIXTURE_MODULES = Object.freeze([
   "plugins/pipeline-core/lib/scoped-verify-registration.mjs",
   "plugins/pipeline-core/lib/verify-resume.mjs",
   "plugins/pipeline-core/lib/windows-assurance-verify-registration.mjs",
+  "plugins/pipeline-core/lib/project-authority-vendor.mjs", // via project-authority.mjs (vendored-package sync part, candidate 33)
   "plugins/pipeline-core/lib/worktree-lifecycle.mjs", // via project-authority.mjs
+  "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+  "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
+  "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs", // via worktree-lifecycle.mjs (candidate 33 split)
   "plugins/pipeline-core/lib/git-null-device.mjs", // via worktree-lifecycle.mjs
   "plugins/pipeline-core/lib/fs-durability.mjs", // via governance-action-artifact.mjs
   "plugins/pipeline-core/lib/windows-private-state.mjs", // via worktree-lifecycle.mjs

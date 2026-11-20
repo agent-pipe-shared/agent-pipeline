@@ -212,11 +212,16 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/onboarding-continuity-session-cleanup.mjs",
   "plugins/pipeline-core/lib/onboarding-continuity-support.mjs",
   "plugins/pipeline-core/lib/plan-spec-state-v2.mjs",
+  // Candidate 33 (SP-PS2-1): the part files plan-spec-state-v2.mjs imports after its split.
+  "plugins/pipeline-core/lib/plan-spec-state-v2-schema.mjs",
+  "plugins/pipeline-core/lib/plan-spec-state-v2-transitions.mjs",
   "plugins/pipeline-core/lib/po-key-directory.mjs",
   "plugins/pipeline-core/lib/po-gate-authority.mjs",
   "plugins/pipeline-core/lib/po-gate-profile-publisher.mjs",
   "plugins/pipeline-core/lib/private-boundary.mjs",
   "plugins/pipeline-core/lib/project-authority.mjs",
+  // Candidate 33 (SP-PA-1): the vendored-package sync part file project-authority.mjs imports after its split.
+  "plugins/pipeline-core/lib/project-authority-vendor.mjs",
   "plugins/pipeline-core/lib/project-onboarding-ready-gate.mjs",
   "plugins/pipeline-core/lib/project-onboarding-v3.mjs",
   // Pre-existing, unrelated static-import gap found already failing GMWKC01 at this
@@ -266,6 +271,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/successful-spawn.mjs",
   "plugins/pipeline-core/lib/windows-private-state.mjs",
   "plugins/pipeline-core/lib/worktree-lifecycle.mjs",
+  // Candidate 33 (SP-WL-1): the part files worktree-lifecycle.mjs imports after its split.
+  "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs",
+  "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs",
+  "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs",
   "plugins/pipeline-core/lib/yaml-lite.mjs",
   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",
@@ -930,6 +939,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/session-power-owned-lifecycle.mjs",
   "plugins/pipeline-core/lib/session-power.mjs",
   "plugins/pipeline-core/lib/session-requester-bridge.mjs",
+  // Candidate 33 (SP-SRB-1): the part file session-requester-bridge.mjs imports after its split.
+  "plugins/pipeline-core/lib/session-requester-bridge-support.mjs",
   "plugins/pipeline-core/lib/slice-queue.mjs",
   "plugins/pipeline-core/lib/slice-queue-location.mjs",
   "plugins/pipeline-core/lib/source-digest-memo.mjs",
