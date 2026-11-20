@@ -270,6 +270,23 @@ the line bound but not dependencies. For an existing system with many bounded
 contexts the rules are not yet verified; see
 [what's new in 0.7.0](whats-new-0.7.0.md#what-remains-open).
 
+Two optional files in `architecture/` shape the reports. Neither can block, and
+an older plugin ignores them. A file that is malformed, too large (over 256 KiB)
+or carries an unknown key is named in the report and ignored.
+
+- `check-profile.json` has a `version` (1), optional `thresholds` that replace
+  the report thresholds you want to change, and optional `generated` lists of
+  paths, directories and file-name suffixes that the two size reports leave out.
+  A generated file still meets the line bound.
+- `dependency-edges.json` has a `version` (1) and a list of `edges`, each with
+  `from`, `to` and one `evidence` file. Your own tool writes it; the check
+  reports every edge that is not among the importing module's allowed
+  dependencies.
+
+Add these files only after the first design is materialized: in a fresh project
+whose design is not yet materialized, any extra file in `architecture/` is
+refused, as `boundary-policy.json` is.
+
 ## Assess architecture adoption in an existing project
 
 Use this only if the installed plugin contains the adoption tool. Check the
