@@ -1,0 +1,913 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 0df44f5305..e6be8cd9ca 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -167,6 +167,9 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/ruleset-update-policy-core.mjs`, `lib/pipeline-update-channel-core.mjs`, `lib/ruleset-freshness-core.mjs` (candidate 33, layering hooks rest: the update-policy code, the update-channel selection and writer and the update-availability observation moved out of `scripts/ruleset-update-policy.mjs`, `scripts/pipeline-update-channel.mjs` and `scripts/ruleset-freshness.mjs`, which import and re-export them; the kernel hook `hooks/staleness-check.mjs` imports the availability core, so a window must not cover any of the three),
+   `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
+   `lib/po-human-approval-commands-core.mjs` (candidate 33, layering guard imports: the frozen list of attended human signing subcommands, moved out of `scripts/po-human-approval.mjs`, which re-exports it; the kernel-listed guard file `lib/guard/po-commands.mjs` imports it, so a window must not cover it),
++  `lib/owning-verification-controller-core.mjs` (candidate 33, layering guard catalogue: the owning-course task-source reader and its input helpers moved out of `scripts/owning-verification-controller.mjs`, which imports them and re-exports the reader; the kernel-listed guard file `lib/guard/command-catalogue.mjs` imports it, so a window must not cover it),
++  `lib/subagent-identity-core.mjs` (candidate 33, layering guard receipt: the dispatched-subagent identity resolver and its fixed sentinel identity moved out of `hooks/guard-dispatch-budget.mjs`, which re-exports them; the kernel-listed guard file `lib/guard/bootstrap-receipt.mjs` imports it, so a window must not cover it),
++  `lib/tool-identity-core.mjs` (candidate 33, layering security readiness: the whole tool-identity implementation moved out of `scripts/tool-identity.mjs`, which is now its facade and keeps its own entry; the five `scripts/security-readiness/` files import the core, so a window must not cover it),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+   `lib/push-prepare-core.mjs`, `lib/pipeline-state-core.mjs` (candidate 33: the remote-commit reader and the state read port moved out of the kernel scripts `scripts/push-prepare.mjs` and `scripts/pipeline-state.mjs`, which import and re-export them),
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+index 91fc5303d7..5ab6fe3ba5 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+@@ -346,109 +346,8 @@ function counterLockTimeoutBlocked({ agentId, agentType, reason }) {
+   );
+ }
+ 
+-/**
+- * pipeline.identity-attestation-fail-closed-fallback (2026-08-29): the one
+- * caller-visible signal that lets an authority-bearing gate built on top of
+- * this identity resolver (evaluateBootstrapReceiptGate in
+- * guard-lifecycle-ready.mjs, GL-09) tell "genuinely ambiguous -- may still be
+- * the orchestrator's own quirky payload" apart from "a transcript_path field
+- * IS present and is simply not usable". The audited defect (17 live
+- * occurrences in one run, `docs/pipeline-audit-claude-session.md` §3.1) was
+- * that both shapes collapsed into the same `kind: "unresolved"` and every
+- * caller that fails open on "unresolved" therefore fails open on BOTH,
+- * including the second shape, which is never a legitimate orchestrator
+- * payload (an orchestrator's transcript sits directly under the session
+- * directory; it is never a truthy relative or non-string value).
+- *
+- * This constant, `agentId` and `agentType` are a fixed sentinel identity,
+- * never emitted by any real dispatch (a real subagent's `agentId` always
+- * derives from its own `agent-<id>.jsonl` transcript stem). No code in this
+- * repository ever writes a bootstrap-preflight receipt or a dispatch-budget
+- * counter keyed to this sentinel -- `recordBootstrapPreflightReceipt`
+- * (guard-lifecycle-ready.mjs) only writes for `identity.kind === "subagent"`,
+- * and this sentinel's `kind` is deliberately NOT `"subagent"` -- so a
+- * receipt-gated caller's existing, unmodified "no receipt for this agentId"
+- * branch denies it every time, by construction, without that caller's own
+- * code needing to change at all.
+- */
+-export const INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_ID = "pipeline.identity-attestation-fail-closed-fallback";
+-export const INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_TYPE = "unattested-invalid-transcript-path";
+-
+-/**
+- * Distinguishes a dispatched subagent's PreToolUse payload from the
+- * orchestrating session's own, and resolves as much of its identity as the
+- * payload actually supports. See the identity-chain doc block above for
+- * what was empirically confirmed. Never throws.
+- */
+-export function subagentIdentity(input, dependencies = {}) {
+-  const transcriptPath = input?.transcript_path;
+-  // Genuinely absent (or blank) is ambiguous -- a real orchestrator payload
+-  // observed on the Windows runner (the audited defect) carried no usable
+-  // transcript_path at all, so this shape alone stays "unresolved" and
+-  // every existing caller's fail-open-on-ambiguity behaviour is unchanged.
+-  // `null` is included here (NVA-CF-NULLTID, 2026-08-29): a JSON-serialized
+-  // `transcript_path: null` (a host that emits null rather than omitting the
+-  // key entirely) is a legitimate "absent" encoding, not a malformed one --
+-  // it must route the same as undefined/blank-string. Before this fix it
+-  // fell through to the `typeof transcriptPath !== "string"` check below and
+-  // landed in the fail-CLOSED "invalid-identity" lane with the fixed
+-  // sentinel agentId, which guard-lifecycle-ready.mjs's bootstrap-receipt
+-  // gate can never clear (no receipt is ever written for a non-"subagent"
+-  // kind) -- permanently blocking every Edit/Write/NotebookEdit for that
+-  // session with no recovery route. Genuinely malformed values (a non-null,
+-  // non-string, or a non-absolute string) still fall through to the
+-  // fail-closed "invalid-identity" branch below unchanged.
+-  if (
+-    transcriptPath === undefined
+-    || transcriptPath === null
+-    || (typeof transcriptPath === "string" && transcriptPath.trim() === "")
+-  ) {
+-    return { kind: "unresolved", reason: "transcript-path-missing-or-relative" };
+-  }
+-  // PRESENT but not a usable absolute path (wrong type, or a relative
+-  // string) is never a legitimate orchestrator shape -- see the sentinel
+-  // doc block above for why this must not share "unresolved"'s fail-open
+-  // fate on an authority-bearing caller.
+-  if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath)) {
+-    return {
+-      kind: "invalid-identity",
+-      reason: "transcript-path-present-but-not-absolute",
+-      agentId: INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_ID,
+-      agentType: INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_TYPE,
+-      transcriptPath,
+-    };
+-  }
+-  const dir = dirname(transcriptPath);
+-  if (basename(dir) !== "subagents") {
+-    return { kind: "orchestrator" };
+-  }
+-  const base = basename(transcriptPath);
+-  const stemMatch = base.match(/^(agent-.+)\.jsonl$/u);
+-  if (!stemMatch) {
+-    return { kind: "unresolved", reason: "unexpected-transcript-filename", transcriptPath };
+-  }
+-  const stem = stemMatch[1];
+-  const agentId = stem.slice("agent-".length);
+-  const metaPath = join(dir, `${stem}.meta.json`);
+-  const existsSyncFn = dependencies.existsSyncFn ?? existsSync;
+-  const readFileSyncFn = dependencies.readFileSyncFn ?? readFileSync;
+-  if (!existsSyncFn(metaPath)) {
+-    return { kind: "unresolved", reason: "meta-file-missing", agentId, metaPath };
+-  }
+-  let meta;
+-  try {
+-    meta = JSON.parse(readFileSyncFn(metaPath, "utf8"));
+-  } catch {
+-    return { kind: "unresolved", reason: "meta-file-unparseable", agentId, metaPath };
+-  }
+-  if (typeof meta.spawnDepth !== "number" || !Number.isFinite(meta.spawnDepth) || meta.spawnDepth < 1) {
+-    return { kind: "unresolved", reason: "spawn-depth-not-a-dispatch", agentId, meta };
+-  }
+-  if (typeof meta.agentType !== "string" || meta.agentType.trim() === "") {
+-    return { kind: "unresolved", reason: "agent-type-missing", agentId, meta };
+-  }
+-  return { kind: "subagent", agentId, agentType: meta.agentType, meta };
+-}
++// The identity resolver and its fixed sentinel identity live in lib/subagent-identity-core.mjs (layer order: lib never imports hooks).
++export { INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_ID, INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_TYPE, subagentIdentity } from "../lib/subagent-identity-core.mjs";
+ 
+ // The plugin this guard itself ships in (hooks/ -> plugin root). Computed defensively: a
+ // module-load throw here would take down every importer of the guard.
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 02337ed6f8..fe6cb86186 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1050,6 +1050,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
+   // Candidate 33 (layering guard imports): the attended-human signing command list the guard reads lives in lib/ and the kernel-listed script re-exports it.
+   "plugins/pipeline-core/lib/po-human-approval-commands-core.mjs",
++  // Candidate 33 (layering guard catalogue/receipt/tool identity): the owning-course task-source reader, the dispatched-subagent identity resolver and the tool-identity helpers live in lib/ and the kernel-listed guard files, hook and scripts import or re-export them.
++  "plugins/pipeline-core/lib/owning-verification-controller-core.mjs",
++  "plugins/pipeline-core/lib/subagent-identity-core.mjs",
++  "plugins/pipeline-core/lib/tool-identity-core.mjs",
+   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
+   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
+   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",
+diff --git a/plugins/pipeline-core/lib/guard/bootstrap-receipt.mjs b/plugins/pipeline-core/lib/guard/bootstrap-receipt.mjs
+index 34cb95742f..d259d79658 100644
+--- a/plugins/pipeline-core/lib/guard/bootstrap-receipt.mjs
++++ b/plugins/pipeline-core/lib/guard/bootstrap-receipt.mjs
+@@ -3,7 +3,7 @@
+ 
+ import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+-import { subagentIdentity } from "../../hooks/guard-dispatch-budget.mjs";
++import { subagentIdentity } from "../subagent-identity-core.mjs";
+ import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
+ import { RUNTIME_AGENT_ID, RUNTIME_AGENT_TYPE, START_PREFLIGHT_SCRIPT } from "./constants.mjs";
+ import { verdict } from "./verdict.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 78fad1f981..8bb99fc279 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -7,11 +7,11 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+ import { inspectSourceOwnedContinuityVerificationGuardContext, inspectSourceOwnedApprovedControllerCourse } from "../session-requester-bridge.mjs";
+ import { readOwnedVerificationPhysicalFile, recheckOwnedVerificationPhysicalRefs, readOwnedVerificationRegistration } from "../owned-continuity-verification.mjs";
+-import { inspectOwningVerificationControllerTaskSource } from "../../scripts/owning-verification-controller.mjs";
++import { inspectOwningVerificationControllerTaskSource } from "../owning-verification-controller-core.mjs";
+ import { inspectProjectOnboardingV3, renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
+ import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author-identity.mjs";
+ import { observePipelineStartPreflight } from "../../scripts/pipeline-start-preflight.mjs";
+-import { readState as readDesignCourseState } from "../../scripts/pipeline-state.mjs";
++import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
+ import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT,AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
+ import { MODULE_SLICE_PROPOSAL_SCRIPT } from "./constants.mjs";
+ import { exactRoot, matchFlagSpec, simpleWords } from "./shell-grammar.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/constants.mjs b/plugins/pipeline-core/lib/guard/constants.mjs
+index e6ccd2b135..3e147b02fd 100644
+--- a/plugins/pipeline-core/lib/guard/constants.mjs
++++ b/plugins/pipeline-core/lib/guard/constants.mjs
+@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { PROJECT_ONBOARDING_CONTROLLING_NON_READY_STATUSES } from "../project-onboarding-ready-gate.mjs";
+-import { automatedLifecycleArgvCommands } from "../../scripts/project-onboarding-v3.mjs";
++import { automatedLifecycleArgvCommands } from "../onboarding-argv-shapes.mjs";
+ import { loadRuntimeProjectionV3OwnedKeys } from "../runtime-projection-v3.mjs";
+ 
+ // ADR-0059 Decision 3/4: the same generic, exact-command-bound Human-Guard-Override
+diff --git a/plugins/pipeline-core/lib/onboarding-argv-shapes.mjs b/plugins/pipeline-core/lib/onboarding-argv-shapes.mjs
+index 1068f261d0..c0853e2c50 100644
+--- a/plugins/pipeline-core/lib/onboarding-argv-shapes.mjs
++++ b/plugins/pipeline-core/lib/onboarding-argv-shapes.mjs
+@@ -171,3 +171,129 @@ export function mutatingApplyCommandHint(name, placeholders = {}) {
+   for (const flag of shape.required) parts.push(flag);
+   return parts.join(" ");
+ }
++
++// GUARDDERIVE-1 (backlog:
++// 2026-08-16-guard-lifecycle-allowlist-should-derive-from-the-onboarding-cli-table.md).
++// The ONE registered subcommand table of this CLI. Every consumer of "which
++// subcommands exist / which of them write / which of them an automated session
++// may be told to run" derives from this literal, so adding a subcommand is a
++// single edit that forces an explicit decision per property instead of leaving
++// a second, hand-maintained copy somewhere else to drift. Three consumers today:
++//
++//   1. parse() below -- FLAT_COMMANDS, the argv[0] tokens it recognises.
++//   2. APPLY_SHAPED_COMMANDS below -- the --activate validity check and the
++//      exit-status decision, which stay derived from ONE `mutates` declaration
++//      so they can never silently disagree (RUNNERNEUT-1 mechanism C).
++//   3. hooks/guard-lifecycle-ready.mjs -- via automatedLifecycleArgvCommands(),
++//      replacing the hand-maintained plan* array that had gone stale three
++//      separate times (backlog items 2026-08-08, 2026-08-09, 2026-08-16).
++//
++// Per entry:
++//   name    -- the internal command id. `flat: true` entries are also the exact
++//              argv[0] token; `flat: false` entries are synthesized by parse()
++//              from a compound form (`kickoff promote apply` -> kickoff-promote-apply).
++//   mutates -- the DECLARED write property. `true` means the command may write
++//              and therefore accepts --activate. This is what read-only-ness is
++//              keyed on: never the `plan` name prefix, so a future WRITING
++//              subcommand that happens to be named plan-* is not admitted
++//              anywhere merely for matching the naming convention.
++//   automatedArgvShape -- "lifecycle" means an AUTOMATED (machine-issued)
++//              invocation of this command is exactly the bare
++//              lifecycleArgv([SCRIPT, name, "--root", root], runner, intent)
++//              argv: `--root <root> [--runner <claude|codex>] [--intent <value>]`
++//              and nothing wider -- deliberately NOT the full human-invoked CLI
++//              surface, which for some of these commands accepts further flags
++//              (plan-partial-authority's --profile/--source). `null` means the
++//              command has no such bare automated shape (it carries digests,
++//              operands, or arrives through a compound subcommand path); those
++//              are admitted, where they are admitted at all, only by the guard's
++//              own explicit per-command branches. This distinction is the
++//              twice-Critic-reviewed defense-in-depth the guard is built on and
++//              is preserved here on purpose, not widened.
++const ONBOARDING_SUBCOMMANDS = Object.freeze([
++  {name:"plan-enrollment-git-creation",flat:true,mutates:false,automatedArgvShape:"lifecycle"},
++  {name:"apply-enrollment-git-creation",flat:true,mutates:true,automatedArgvShape:null},
++  { name: "inspect", flat: true, mutates: false, automatedArgvShape: null },
++  { name: "plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "plan-reinstall", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "apply-reinstall", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "plan-existing-trust-anchor", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "materialize-existing-trust-anchor", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "plan-partial-authority", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "apply-partial-authority", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "plan-source-recovery", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "plan-manifest-repair", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "apply-manifest-repair", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "apply-portable-seed", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "plan-runtime", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "initialize-runtime", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "plan-repair", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "apply-repair", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "plan-readback", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "apply-readback", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "continuity-inspect", flat: false, mutates: false, automatedArgvShape: null },
++  { name: "kickoff-plan", flat: false, mutates: false, automatedArgvShape: null },
++  { name: "kickoff-apply", flat: false, mutates: true, automatedArgvShape: null },
++  { name: "kickoff-promote-plan", flat: false, mutates: false, automatedArgvShape: null },
++  { name: "kickoff-promote-apply", flat: false, mutates: true, automatedArgvShape: null },
++  { name: "adopt-remote-plan", flat: false, mutates: false, automatedArgvShape: null },
++  { name: "adopt-remote-apply", flat: false, mutates: true, automatedArgvShape: null },
++  // Wave 4 onboarding coordinator, Phase 1 (NVA-W4-COORD-1, specs/wave4-onboarding-coordinator/design.md
++  // SSa.5 steps 1-3). Apply-only: no separate plan step exists for these three (design SSa.5 lists them
++  // as single "-apply" commands, unlike steps 4-5's plan/apply pairs). Like every other `mutates: true`
++  // entry above, GUARDDERIVE-1's derived admission never covers these three names -- but
++  // guard-lifecycle-ready.mjs's sanctionedOnboardingArgs() DOES have its own admission branch for each,
++  // closed by NVA-W5-GUARDADMIT-1 (commit 70bd1fb3, 2026-08-19; backlog:
++  // 2026-08-19-guard-lifecycle-ready-has-no-admission-branch-for-the-intake-checkpoint-subcommands.md).
++  // This is no longer a KNOWN GAP.
++  { name: "intake-consent-apply", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "intake-capture-apply", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "intake-design-questions-apply", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "intake-design-questions-replace", flat: true, mutates: true, automatedArgvShape: null },
++  // Wave 4 onboarding coordinator, step 4 (NVA-W4-COORD-2, design.md SSa.5 point 4). Unlike the
++  // three apply-only commands above, this IS a plan/apply pair (mirroring every other command in
++  // the table, per design): intake-generate-plan needs no operand beyond the bare lifecycle argv
++  // (staging content is a pure function of the already-durable checkpoint), so it is
++  // `automatedArgvShape: "lifecycle"` and is covered automatically by GUARDDERIVE-1's derived
++  // admission -- no guard-lifecycle-ready.mjs change needed for the plan half. intake-generate-apply
++  // mutates, so it needed its own sanctionedOnboardingArgs() admission branch -- added in the same
++  // closure pass as the three commands above, directly (commit 0b2386fd, 2026-08-19; see the
++  // "Closure" note in
++  // backlog/items/2026-08-19-guard-lifecycle-ready-has-no-admission-branch-for-the-intake-checkpoint-subcommands.md).
++  // This is no longer a KNOWN GAP.
++  { name: "intake-generate-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "intake-generate-apply", flat: true, mutates: true, automatedArgvShape: null },
++  // Wave 4 onboarding coordinator, step 5 (NVA-W5-COORD-STEP5-2, design.md SSa.5 point 5, SSc.3).
++  // A plan/apply pair like intake-generate's, same reasoning: bootstrap-bind-plan needs no operand
++  // beyond the bare lifecycle argv (every input -- profile/featureId/prdPath/specPath/designInputPath
++  // -- is derived from the already-durable intake checkpoint, resolveBootstrapBindInputs() in
++  // lib/onboarding-continuity.mjs), so it is `automatedArgvShape: "lifecycle"`, covered automatically
++  // by GUARDDERIVE-1's derived admission. bootstrap-bind-apply mutates, so it needed its own
++  // sanctionedOnboardingArgs() branch too -- added under this same NVA-W5-COORD-STEP5-2 dispatch,
++  // not literally alongside intake-generate-apply's (that one landed earlier, 2026-08-19, under
++  // NVA-W5-GUARDADMIT-1's closure). Both branches exist today.
++  { name: "intake-spec-marker-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "intake-spec-marker-apply", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "bootstrap-bind-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
++  { name: "bootstrap-bind-apply", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "bootstrap-acknowledge-chat-apply", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "bootstrap-acknowledge-plan", flat: true, mutates: true, automatedArgvShape: null },
++  { name: "bootstrap-acknowledge-apply", flat: true, mutates: true, automatedArgvShape: null },
++].map((entry) => Object.freeze(entry)));
++
++export { ONBOARDING_SUBCOMMANDS };
++
++/**
++ * GUARDDERIVE-1: the read-only, bare-lifecycleArgv-shaped subcommand names,
++ * derived from the two DECLARED properties above -- never from the `plan` name
++ * prefix. Both conditions must hold: a mutating command is excluded whatever it
++ * is named, and a read-only command whose automated invocation is not the bare
++ * lifecycle argv is excluded too. Exported for hooks/guard-lifecycle-ready.mjs;
++ * takes the table as a parameter so the derivation itself is unit-testable
++ * against synthetic entries without touching the real registration.
++ */
++export function automatedLifecycleArgvCommands(subcommands = ONBOARDING_SUBCOMMANDS) {
++  return Object.freeze(subcommands
++    .filter((entry) => entry.mutates === false && entry.automatedArgvShape === "lifecycle")
++    .map((entry) => entry.name));
++}
+diff --git a/plugins/pipeline-core/lib/owning-verification-controller-core.mjs b/plugins/pipeline-core/lib/owning-verification-controller-core.mjs
+new file mode 100644
+index 0000000000..aa3f8da411
+--- /dev/null
++++ b/plugins/pipeline-core/lib/owning-verification-controller-core.mjs
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: SUL-1.0
++// Owning-course task-source reader and its shared input helpers (moved out of scripts/owning-verification-controller.mjs so lib/guard needs no scripts/ import).
++// Nonarming observations only; the script stays the fixed consumer entry point and re-exports inspectOwningVerificationControllerTaskSource.
++import {realpathSync,lstatSync} from 'node:fs';
++import {fileURLToPath} from 'node:url';
++import {isAbsolute,relative,resolve,sep,dirname} from 'node:path';
++import {parseStrictJson} from './governance-event.mjs';
++import {inspectSignedDescriptorCustodyRepository} from './worktree-lifecycle.mjs';
++import {readOwnedVerificationPhysicalFile,recheckOwnedVerificationPhysicalRefs,readOwnedVerificationRegistration,collectOwnedVerificationSourceModules} from './owned-continuity-verification.mjs';
++
++// The source closure of the observation starts at the installed entry script, as it did while this code lived in it.
++const SCRIPT_PATH=fileURLToPath(new URL('../scripts/owning-verification-controller.mjs',import.meta.url));
++
++export const MAX_INPUT=1048576;
++const CHECK_CASES=Object.freeze({
++  OSV001:Object.freeze(['standard']),OSV002:Object.freeze(['standard']),OSV003:Object.freeze(['standard']),
++  OSV004:Object.freeze(['complete','missing','malformed','duplicate-declaration','incomplete','real-failure']),
++  OSV005:Object.freeze(['replay','deadline','disconnect']),OSV006:Object.freeze(['standard']),
++  OSV007:Object.freeze(['standard']),OSV008:Object.freeze(['standard'])
++});
++export const exact=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)
++  &&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
++export function refuse(code){const error=new Error(code);error.name='OwningVerificationControllerError';error.code=code;throw error;}
++export function selectors(argv){
++  if(argv.length!==6||argv[0]!=='--root'||argv[2]!=='--suite'||argv[4]!=='--task-source')refuse('OVC-INPUT');
++  const root=argv[1],suiteId=argv[3],taskSource=argv[5];
++  if(!isAbsolute(root)||resolve(root)!==root||realpathSync(root)!==root||process.cwd()!==root
++    ||!isAbsolute(taskSource)||resolve(taskSource)!==taskSource||realpathSync(taskSource)!==taskSource
++    ||typeof suiteId!=='string'||! /^[a-z0-9][a-z0-9._-]{0,119}$/u.test(suiteId))refuse('OVC-INPUT');
++  const tail=relative(root,taskSource);
++  if(!tail||tail==='..'||tail.startsWith('..'+sep)||isAbsolute(tail))refuse('OVC-INPUT');
++  return {root,suiteId,taskSource};
++}
++export function taskInput(selected){
++  const input=readOwnedVerificationPhysicalFile(selected.taskSource,{root:selected.root,maxBytes:MAX_INPUT});
++  const value=parseStrictJson(input.bytes);
++  if(value?.schema==='pipeline.owning-verification-controller-check.v1'){
++    if(!exact(value,['schema','suiteId','caseId','variant'])||value.suiteId!==selected.suiteId
++      ||!Object.hasOwn(CHECK_CASES,value.caseId)||!CHECK_CASES[value.caseId].includes(value.variant)
++      ||value.suiteId!==value.caseId.toLowerCase()+'-'+value.variant)refuse('OVC-CHECK-INPUT');
++    return {value,ref:input.ref,check:true};
++  }
++  if(!exact(value,['schema','suiteId','files'])||value.schema!=='pipeline.owning-verification-task-source.v1'
++    ||value.suiteId!==selected.suiteId||!Array.isArray(value.files)||value.files.length<1||value.files.length>128
++    ||value.files.some(file=>!exact(file,['path','source'])||typeof file.path!=='string'||typeof file.source!=='string'))refuse('OVC-TASK-SOURCE');
++  return {value,ref:input.ref};
++}
++// Nonarming observations only. The constructor independently authenticates the
++// actual fixed kernel invocation and approval; this reader creates no brands.
++export function inspectOwningVerificationControllerTaskSource(input){
++  if(!exact(input,['rootDir','suiteId','taskSource']))refuse('OVC-INPUT');
++  const selected=selectors(['--root',input.rootDir,'--suite',input.suiteId,'--task-source',input.taskSource]);
++  const image=taskInput(selected),repository=inspectSignedDescriptorCustodyRepository(selected.root);
++  if(repository.primaryRoot!==selected.root)refuse('OVC-INPUT');
++  const registration=readOwnedVerificationRegistration(repository,selected.suiteId);
++  try{lstatSync(registration.selectedSuite.file);refuse('OVC-CHECK-TARGET-EXISTS');}
++  catch(error){if(error.code!=='ENOENT')throw error;}
++  if(image.check&&image.value.caseId==='OSV002')readOwnedVerificationRegistration(repository,'osv002-missing');
++  // Infrastructure root derives only from this installed Source location,
++  // separately from the actual owning repository/course/registration.
++  const sourceRoot=resolve(dirname(fileURLToPath(import.meta.url)),'..','..','..');
++  const sourceClosure=collectOwnedVerificationSourceModules({primaryRoot:sourceRoot},[SCRIPT_PATH]);
++  recheckOwnedVerificationPhysicalRefs([...sourceClosure,image.ref]);
++  return Object.freeze({kind:image.check?'check':'task',taskSourceRef:image.ref,sourceClosure,registration});
++}
+diff --git a/plugins/pipeline-core/lib/subagent-identity-core.mjs b/plugins/pipeline-core/lib/subagent-identity-core.mjs
+new file mode 100644
+index 0000000000..668f0ed4cd
+--- /dev/null
++++ b/plugins/pipeline-core/lib/subagent-identity-core.mjs
+@@ -0,0 +1,107 @@
++// SPDX-License-Identifier: SUL-1.0
++import { existsSync, readFileSync } from "node:fs";
++import { basename, dirname, isAbsolute, join } from "node:path";
++
++/**
++ * pipeline.identity-attestation-fail-closed-fallback (2026-08-29): the one
++ * caller-visible signal that lets an authority-bearing gate built on top of
++ * this identity resolver (evaluateBootstrapReceiptGate in
++ * guard-lifecycle-ready.mjs, GL-09) tell "genuinely ambiguous -- may still be
++ * the orchestrator's own quirky payload" apart from "a transcript_path field
++ * IS present and is simply not usable". The audited defect (17 live
++ * occurrences in one run, `docs/pipeline-audit-claude-session.md` §3.1) was
++ * that both shapes collapsed into the same `kind: "unresolved"` and every
++ * caller that fails open on "unresolved" therefore fails open on BOTH,
++ * including the second shape, which is never a legitimate orchestrator
++ * payload (an orchestrator's transcript sits directly under the session
++ * directory; it is never a truthy relative or non-string value).
++ *
++ * This constant, `agentId` and `agentType` are a fixed sentinel identity,
++ * never emitted by any real dispatch (a real subagent's `agentId` always
++ * derives from its own `agent-<id>.jsonl` transcript stem). No code in this
++ * repository ever writes a bootstrap-preflight receipt or a dispatch-budget
++ * counter keyed to this sentinel -- `recordBootstrapPreflightReceipt`
++ * (guard-lifecycle-ready.mjs) only writes for `identity.kind === "subagent"`,
++ * and this sentinel's `kind` is deliberately NOT `"subagent"` -- so a
++ * receipt-gated caller's existing, unmodified "no receipt for this agentId"
++ * branch denies it every time, by construction, without that caller's own
++ * code needing to change at all.
++ */
++export const INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_ID = "pipeline.identity-attestation-fail-closed-fallback";
++export const INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_TYPE = "unattested-invalid-transcript-path";
++
++/**
++ * Distinguishes a dispatched subagent's PreToolUse payload from the
++ * orchestrating session's own, and resolves as much of its identity as the
++ * payload actually supports. See the identity-chain doc block above for
++ * what was empirically confirmed. Never throws.
++ */
++export function subagentIdentity(input, dependencies = {}) {
++  const transcriptPath = input?.transcript_path;
++  // Genuinely absent (or blank) is ambiguous -- a real orchestrator payload
++  // observed on the Windows runner (the audited defect) carried no usable
++  // transcript_path at all, so this shape alone stays "unresolved" and
++  // every existing caller's fail-open-on-ambiguity behaviour is unchanged.
++  // `null` is included here (NVA-CF-NULLTID, 2026-08-29): a JSON-serialized
++  // `transcript_path: null` (a host that emits null rather than omitting the
++  // key entirely) is a legitimate "absent" encoding, not a malformed one --
++  // it must route the same as undefined/blank-string. Before this fix it
++  // fell through to the `typeof transcriptPath !== "string"` check below and
++  // landed in the fail-CLOSED "invalid-identity" lane with the fixed
++  // sentinel agentId, which guard-lifecycle-ready.mjs's bootstrap-receipt
++  // gate can never clear (no receipt is ever written for a non-"subagent"
++  // kind) -- permanently blocking every Edit/Write/NotebookEdit for that
++  // session with no recovery route. Genuinely malformed values (a non-null,
++  // non-string, or a non-absolute string) still fall through to the
++  // fail-closed "invalid-identity" branch below unchanged.
++  if (
++    transcriptPath === undefined
++    || transcriptPath === null
++    || (typeof transcriptPath === "string" && transcriptPath.trim() === "")
++  ) {
++    return { kind: "unresolved", reason: "transcript-path-missing-or-relative" };
++  }
++  // PRESENT but not a usable absolute path (wrong type, or a relative
++  // string) is never a legitimate orchestrator shape -- see the sentinel
++  // doc block above for why this must not share "unresolved"'s fail-open
++  // fate on an authority-bearing caller.
++  if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath)) {
++    return {
++      kind: "invalid-identity",
++      reason: "transcript-path-present-but-not-absolute",
++      agentId: INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_ID,
++      agentType: INVALID_TRANSCRIPT_PATH_SENTINEL_AGENT_TYPE,
++      transcriptPath,
++    };
++  }
++  const dir = dirname(transcriptPath);
++  if (basename(dir) !== "subagents") {
++    return { kind: "orchestrator" };
++  }
++  const base = basename(transcriptPath);
++  const stemMatch = base.match(/^(agent-.+)\.jsonl$/u);
++  if (!stemMatch) {
++    return { kind: "unresolved", reason: "unexpected-transcript-filename", transcriptPath };
++  }
++  const stem = stemMatch[1];
++  const agentId = stem.slice("agent-".length);
++  const metaPath = join(dir, `${stem}.meta.json`);
++  const existsSyncFn = dependencies.existsSyncFn ?? existsSync;
++  const readFileSyncFn = dependencies.readFileSyncFn ?? readFileSync;
++  if (!existsSyncFn(metaPath)) {
++    return { kind: "unresolved", reason: "meta-file-missing", agentId, metaPath };
++  }
++  let meta;
++  try {
++    meta = JSON.parse(readFileSyncFn(metaPath, "utf8"));
++  } catch {
++    return { kind: "unresolved", reason: "meta-file-unparseable", agentId, metaPath };
++  }
++  if (typeof meta.spawnDepth !== "number" || !Number.isFinite(meta.spawnDepth) || meta.spawnDepth < 1) {
++    return { kind: "unresolved", reason: "spawn-depth-not-a-dispatch", agentId, meta };
++  }
++  if (typeof meta.agentType !== "string" || meta.agentType.trim() === "") {
++    return { kind: "unresolved", reason: "agent-type-missing", agentId, meta };
++  }
++  return { kind: "subagent", agentId, agentType: meta.agentType, meta };
++}
+diff --git a/plugins/pipeline-core/lib/tool-identity-core.mjs b/plugins/pipeline-core/lib/tool-identity-core.mjs
+new file mode 100644
+index 0000000000..f28f93aed7
+--- /dev/null
++++ b/plugins/pipeline-core/lib/tool-identity-core.mjs
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: SUL-1.0
++import { createHash } from "node:crypto";
++import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
++import { delimiter } from "node:path";
++import { spawnSync as nodeSpawnSync } from "node:child_process";
++export { assessTrustedExecutablePath, resolveSystemExecutable, resolveTrustedSystemExecutable } from "./trusted-tool-resolution.mjs";
++
++export function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
++export function executableIdentity(path) {
++  let lexical;
++  try { lexical = lstatSync(path); } catch (error) { return { ok: false, status: error?.code === "ENOENT" ? "binary_missing" : "probe_error" }; }
++  if (lexical.isSymbolicLink()) {
++    // Resolve the final system-link once, but never accept an alias supplied by a manifest.
++    try { path = realpathSync(path); lexical = lstatSync(path); } catch { return { ok: false, status: "probe_error" }; }
++  }
++  if (!lexical.isFile()) return { ok: false, status: "probe_error" };
++  const info = statSync(path, { bigint: true });
++  const identity = { realPath: realpathSync(path), device: info.dev.toString(), inode: info.ino.toString(), size: Number(info.size), mtimeNs: info.mtimeNs.toString(), sha256: sha256(readFileSync(path)) };
++  return { ok: true, identity };
++}
++export function sameExecutable(handle) {
++  const observed = executableIdentity(handle?.identity?.realPath);
++  return observed.ok && JSON.stringify(observed.identity) === JSON.stringify(handle.identity);
++}
++export function closedProbeEnv(tempDir, probeEnv = {}) {
++  const allowed = new Set(["SEMGREP_LOG_FILE", "SEMGREP_SETTINGS_FILE", "SEMGREP_SEND_METRICS", "SEMGREP_VERSION_CACHE_PATH"]);
++  for (const [key, value] of Object.entries(probeEnv)) {
++    if (!allowed.has(key) || typeof value !== "string" || value.includes("\0")) throw new Error("unsupported probe environment");
++  }
++  const fixedPath = process.platform === "win32"
++    ? ["C:\\Windows\\System32", "C:\\Windows"].join(delimiter)
++    : ["/usr/local/bin", "/usr/bin", "/bin"].join(delimiter);
++  return { LANG: "C", LC_ALL: "C", PATH: fixedPath, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, ...probeEnv };
++}
++export function runProbe(executable, args, { cwd, tempDir, spawnFn = nodeSpawnSync, timeoutMs = 5000, acceptSuccessfulEperm = false, probeEnv = {} } = {}) {
++  let result;
++  try { result = spawnFn(executable, args, { cwd, encoding: "utf8", env: closedProbeEnv(tempDir, probeEnv), timeout: timeoutMs, shell: false, maxBuffer: 4 * 1024 * 1024 }); }
++  catch (error) { return { ok: false, status: error?.code === "EACCES" || error?.code === "EPERM" ? "execution_environment" : "probe_error" }; }
++  if (result.error?.code === "ETIMEDOUT") return { ok: false, status: "probe_timeout" };
++  // Node can surface EPERM after a sandboxed child has already completed.  This
++  // exception is opt-in and requires the sole conclusive success signal: status 0.
++  // All other errors, absent status, and non-zero exits remain fail-closed.
++  const successfulEperm = acceptSuccessfulEperm === true
++    && result.status === 0
++    && result.error?.code === "EPERM";
++  if (result.error && !successfulEperm) return { ok: false, status: result.error.code === "EACCES" || result.error.code === "EPERM" ? "execution_environment" : "probe_error" };
++  if (result.status !== 0) return { ok: false, status: "probe_error" };
++  return { ok: true, stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") };
++}
++export function buildHandle(tool, identity, version, capabilities, probedAt) {
++  const bound = { schema: "pipeline.prepared-tool.v1", tool, identity, version, capabilities, probedAt };
++  return { ...bound, digest: sha256(JSON.stringify(bound)) };
++}
+diff --git a/plugins/pipeline-core/scripts/owning-verification-controller.mjs b/plugins/pipeline-core/scripts/owning-verification-controller.mjs
+index e317022969..ea130d0509 100644
+--- a/plugins/pipeline-core/scripts/owning-verification-controller.mjs
++++ b/plugins/pipeline-core/scripts/owning-verification-controller.mjs
+@@ -1,68 +1,16 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ // Fixed owning-course consumer. Task selectors/content never issue requester authority.
+-import {realpathSync,lstatSync} from 'node:fs';
+ import {fileURLToPath} from 'node:url';
+-import {isAbsolute,relative,resolve,sep,dirname} from 'node:path';
+-import {parseStrictJson} from '../lib/governance-event.mjs';
++import {resolve} from 'node:path';
+ import {inspectSignedDescriptorCustodyRepository} from '../lib/worktree-lifecycle.mjs';
+ import {createSourceOwnedApprovedControllerRequesterRuntime} from '../lib/session-requester-bridge.mjs';
+ import {bindOnboardingSessionCleanup,observeSessionCleanupState,releaseOnboardingSessionCleanup} from '../lib/onboarding-continuity.mjs';
+ import {createSourceOwnedContinuityVerificationController,readOwnedVerificationPhysicalFile,
+-  recheckOwnedVerificationPhysicalRefs,readOwnedVerificationCandidate,readOwnedVerificationRegistration,collectOwnedVerificationSourceModules} from '../lib/owned-continuity-verification.mjs';
++  recheckOwnedVerificationPhysicalRefs,readOwnedVerificationCandidate,readOwnedVerificationRegistration} from '../lib/owned-continuity-verification.mjs';
++import {MAX_INPUT,exact,inspectOwningVerificationControllerTaskSource,refuse,selectors,taskInput} from '../lib/owning-verification-controller-core.mjs';
++export {inspectOwningVerificationControllerTaskSource};
+ 
+-const MAX_INPUT=1048576;
+-const CHECK_CASES=Object.freeze({
+-  OSV001:Object.freeze(['standard']),OSV002:Object.freeze(['standard']),OSV003:Object.freeze(['standard']),
+-  OSV004:Object.freeze(['complete','missing','malformed','duplicate-declaration','incomplete','real-failure']),
+-  OSV005:Object.freeze(['replay','deadline','disconnect']),OSV006:Object.freeze(['standard']),
+-  OSV007:Object.freeze(['standard']),OSV008:Object.freeze(['standard'])
+-});
+-const exact=(value,keys)=>value!==null&&typeof value==='object'&&!Array.isArray(value)
+-  &&Object.keys(value).sort().join(',')===[...keys].sort().join(',');
+-function refuse(code){const error=new Error(code);error.name='OwningVerificationControllerError';error.code=code;throw error;}
+-function selectors(argv){
+-  if(argv.length!==6||argv[0]!=='--root'||argv[2]!=='--suite'||argv[4]!=='--task-source')refuse('OVC-INPUT');
+-  const root=argv[1],suiteId=argv[3],taskSource=argv[5];
+-  if(!isAbsolute(root)||resolve(root)!==root||realpathSync(root)!==root||process.cwd()!==root
+-    ||!isAbsolute(taskSource)||resolve(taskSource)!==taskSource||realpathSync(taskSource)!==taskSource
+-    ||typeof suiteId!=='string'||! /^[a-z0-9][a-z0-9._-]{0,119}$/u.test(suiteId))refuse('OVC-INPUT');
+-  const tail=relative(root,taskSource);
+-  if(!tail||tail==='..'||tail.startsWith('..'+sep)||isAbsolute(tail))refuse('OVC-INPUT');
+-  return {root,suiteId,taskSource};
+-}
+-function taskInput(selected){
+-  const input=readOwnedVerificationPhysicalFile(selected.taskSource,{root:selected.root,maxBytes:MAX_INPUT});
+-  const value=parseStrictJson(input.bytes);
+-  if(value?.schema==='pipeline.owning-verification-controller-check.v1'){
+-    if(!exact(value,['schema','suiteId','caseId','variant'])||value.suiteId!==selected.suiteId
+-      ||!Object.hasOwn(CHECK_CASES,value.caseId)||!CHECK_CASES[value.caseId].includes(value.variant)
+-      ||value.suiteId!==value.caseId.toLowerCase()+'-'+value.variant)refuse('OVC-CHECK-INPUT');
+-    return {value,ref:input.ref,check:true};
+-  }
+-  if(!exact(value,['schema','suiteId','files'])||value.schema!=='pipeline.owning-verification-task-source.v1'
+-    ||value.suiteId!==selected.suiteId||!Array.isArray(value.files)||value.files.length<1||value.files.length>128
+-    ||value.files.some(file=>!exact(file,['path','source'])||typeof file.path!=='string'||typeof file.source!=='string'))refuse('OVC-TASK-SOURCE');
+-  return {value,ref:input.ref};
+-}
+-// Nonarming observations only. The constructor independently authenticates the
+-// actual fixed kernel invocation and approval; this reader creates no brands.
+-export function inspectOwningVerificationControllerTaskSource(input){
+-  if(!exact(input,['rootDir','suiteId','taskSource']))refuse('OVC-INPUT');
+-  const selected=selectors(['--root',input.rootDir,'--suite',input.suiteId,'--task-source',input.taskSource]);
+-  const image=taskInput(selected),repository=inspectSignedDescriptorCustodyRepository(selected.root);
+-  if(repository.primaryRoot!==selected.root)refuse('OVC-INPUT');
+-  const registration=readOwnedVerificationRegistration(repository,selected.suiteId);
+-  try{lstatSync(registration.selectedSuite.file);refuse('OVC-CHECK-TARGET-EXISTS');}
+-  catch(error){if(error.code!=='ENOENT')throw error;}
+-  if(image.check&&image.value.caseId==='OSV002')readOwnedVerificationRegistration(repository,'osv002-missing');
+-  // Infrastructure root derives only from this installed Source location,
+-  // separately from the actual owning repository/course/registration.
+-  const sourceRoot=resolve(dirname(fileURLToPath(import.meta.url)),'..','..','..');
+-  const sourceClosure=collectOwnedVerificationSourceModules({primaryRoot:sourceRoot},[fileURLToPath(import.meta.url)]);
+-  recheckOwnedVerificationPhysicalRefs([...sourceClosure,image.ref]);
+-  return Object.freeze({kind:image.check?'check':'task',taskSourceRef:image.ref,sourceClosure,registration});
+-}
+ async function runClosedControllerCheck(selected,input,runtime){
+   const repository=inspectSignedDescriptorCustodyRepository(selected.root);
+   const observed=inspectOwningVerificationControllerTaskSource({rootDir:selected.root,suiteId:selected.suiteId,taskSource:selected.taskSource});
+diff --git a/plugins/pipeline-core/scripts/project-onboarding-v3.mjs b/plugins/pipeline-core/scripts/project-onboarding-v3.mjs
+index 5371e8cbf4..329ca3f85c 100644
+--- a/plugins/pipeline-core/scripts/project-onboarding-v3.mjs
++++ b/plugins/pipeline-core/scripts/project-onboarding-v3.mjs
+@@ -76,9 +76,9 @@ import {
+ // imports lib/project-onboarding-v3.mjs, so the guidance side importing back would be a cycle.
+ // Re-exported here unchanged, because guard-lifecycle-ready.mjs and the suites already reach
+ // them through this module's seam.
+-import { MUTATING_ONBOARDING_ARGV_SHAPES, automatedMutatingApplyArgv } from "../lib/onboarding-argv-shapes.mjs";
++import { MUTATING_ONBOARDING_ARGV_SHAPES, ONBOARDING_SUBCOMMANDS, automatedLifecycleArgvCommands, automatedMutatingApplyArgv } from "../lib/onboarding-argv-shapes.mjs";
+ 
+-export { MUTATING_ONBOARDING_ARGV_SHAPES, automatedMutatingApplyArgv };
++export { MUTATING_ONBOARDING_ARGV_SHAPES, ONBOARDING_SUBCOMMANDS, automatedLifecycleArgvCommands, automatedMutatingApplyArgv };
+ 
+ function laterIntakeLanguageAudit(root, repositoryCapability, intakeLanguage) {
+   if (!["de", "en"].includes(intakeLanguage)) return null;
+@@ -207,132 +207,6 @@ function resolveIntakeAnswers(options) {
+   return { text, answersFile: { sha256, byteLength } };
+ }
+ 
+-// GUARDDERIVE-1 (backlog:
+-// 2026-08-16-guard-lifecycle-allowlist-should-derive-from-the-onboarding-cli-table.md).
+-// The ONE registered subcommand table of this CLI. Every consumer of "which
+-// subcommands exist / which of them write / which of them an automated session
+-// may be told to run" derives from this literal, so adding a subcommand is a
+-// single edit that forces an explicit decision per property instead of leaving
+-// a second, hand-maintained copy somewhere else to drift. Three consumers today:
+-//
+-//   1. parse() below -- FLAT_COMMANDS, the argv[0] tokens it recognises.
+-//   2. APPLY_SHAPED_COMMANDS below -- the --activate validity check and the
+-//      exit-status decision, which stay derived from ONE `mutates` declaration
+-//      so they can never silently disagree (RUNNERNEUT-1 mechanism C).
+-//   3. hooks/guard-lifecycle-ready.mjs -- via automatedLifecycleArgvCommands(),
+-//      replacing the hand-maintained plan* array that had gone stale three
+-//      separate times (backlog items 2026-08-08, 2026-08-09, 2026-08-16).
+-//
+-// Per entry:
+-//   name    -- the internal command id. `flat: true` entries are also the exact
+-//              argv[0] token; `flat: false` entries are synthesized by parse()
+-//              from a compound form (`kickoff promote apply` -> kickoff-promote-apply).
+-//   mutates -- the DECLARED write property. `true` means the command may write
+-//              and therefore accepts --activate. This is what read-only-ness is
+-//              keyed on: never the `plan` name prefix, so a future WRITING
+-//              subcommand that happens to be named plan-* is not admitted
+-//              anywhere merely for matching the naming convention.
+-//   automatedArgvShape -- "lifecycle" means an AUTOMATED (machine-issued)
+-//              invocation of this command is exactly the bare
+-//              lifecycleArgv([SCRIPT, name, "--root", root], runner, intent)
+-//              argv: `--root <root> [--runner <claude|codex>] [--intent <value>]`
+-//              and nothing wider -- deliberately NOT the full human-invoked CLI
+-//              surface, which for some of these commands accepts further flags
+-//              (plan-partial-authority's --profile/--source). `null` means the
+-//              command has no such bare automated shape (it carries digests,
+-//              operands, or arrives through a compound subcommand path); those
+-//              are admitted, where they are admitted at all, only by the guard's
+-//              own explicit per-command branches. This distinction is the
+-//              twice-Critic-reviewed defense-in-depth the guard is built on and
+-//              is preserved here on purpose, not widened.
+-const ONBOARDING_SUBCOMMANDS = Object.freeze([
+-  {name:"plan-enrollment-git-creation",flat:true,mutates:false,automatedArgvShape:"lifecycle"},
+-  {name:"apply-enrollment-git-creation",flat:true,mutates:true,automatedArgvShape:null},
+-  { name: "inspect", flat: true, mutates: false, automatedArgvShape: null },
+-  { name: "plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "plan-reinstall", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "apply-reinstall", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "plan-existing-trust-anchor", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "materialize-existing-trust-anchor", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "plan-partial-authority", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "apply-partial-authority", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "plan-source-recovery", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "plan-manifest-repair", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "apply-manifest-repair", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "apply-portable-seed", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "plan-runtime", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "initialize-runtime", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "plan-repair", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "apply-repair", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "plan-readback", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "apply-readback", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "continuity-inspect", flat: false, mutates: false, automatedArgvShape: null },
+-  { name: "kickoff-plan", flat: false, mutates: false, automatedArgvShape: null },
+-  { name: "kickoff-apply", flat: false, mutates: true, automatedArgvShape: null },
+-  { name: "kickoff-promote-plan", flat: false, mutates: false, automatedArgvShape: null },
+-  { name: "kickoff-promote-apply", flat: false, mutates: true, automatedArgvShape: null },
+-  { name: "adopt-remote-plan", flat: false, mutates: false, automatedArgvShape: null },
+-  { name: "adopt-remote-apply", flat: false, mutates: true, automatedArgvShape: null },
+-  // Wave 4 onboarding coordinator, Phase 1 (NVA-W4-COORD-1, specs/wave4-onboarding-coordinator/design.md
+-  // SSa.5 steps 1-3). Apply-only: no separate plan step exists for these three (design SSa.5 lists them
+-  // as single "-apply" commands, unlike steps 4-5's plan/apply pairs). Like every other `mutates: true`
+-  // entry above, GUARDDERIVE-1's derived admission never covers these three names -- but
+-  // guard-lifecycle-ready.mjs's sanctionedOnboardingArgs() DOES have its own admission branch for each,
+-  // closed by NVA-W5-GUARDADMIT-1 (commit 70bd1fb3, 2026-08-19; backlog:
+-  // 2026-08-19-guard-lifecycle-ready-has-no-admission-branch-for-the-intake-checkpoint-subcommands.md).
+-  // This is no longer a KNOWN GAP.
+-  { name: "intake-consent-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "intake-capture-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "intake-design-questions-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "intake-design-questions-replace", flat: true, mutates: true, automatedArgvShape: null },
+-  // Wave 4 onboarding coordinator, step 4 (NVA-W4-COORD-2, design.md SSa.5 point 4). Unlike the
+-  // three apply-only commands above, this IS a plan/apply pair (mirroring every other command in
+-  // the table, per design): intake-generate-plan needs no operand beyond the bare lifecycle argv
+-  // (staging content is a pure function of the already-durable checkpoint), so it is
+-  // `automatedArgvShape: "lifecycle"` and is covered automatically by GUARDDERIVE-1's derived
+-  // admission -- no guard-lifecycle-ready.mjs change needed for the plan half. intake-generate-apply
+-  // mutates, so it needed its own sanctionedOnboardingArgs() admission branch -- added in the same
+-  // closure pass as the three commands above, directly (commit 0b2386fd, 2026-08-19; see the
+-  // "Closure" note in
+-  // backlog/items/2026-08-19-guard-lifecycle-ready-has-no-admission-branch-for-the-intake-checkpoint-subcommands.md).
+-  // This is no longer a KNOWN GAP.
+-  { name: "intake-generate-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "intake-generate-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  // Wave 4 onboarding coordinator, step 5 (NVA-W5-COORD-STEP5-2, design.md SSa.5 point 5, SSc.3).
+-  // A plan/apply pair like intake-generate's, same reasoning: bootstrap-bind-plan needs no operand
+-  // beyond the bare lifecycle argv (every input -- profile/featureId/prdPath/specPath/designInputPath
+-  // -- is derived from the already-durable intake checkpoint, resolveBootstrapBindInputs() in
+-  // lib/onboarding-continuity.mjs), so it is `automatedArgvShape: "lifecycle"`, covered automatically
+-  // by GUARDDERIVE-1's derived admission. bootstrap-bind-apply mutates, so it needed its own
+-  // sanctionedOnboardingArgs() branch too -- added under this same NVA-W5-COORD-STEP5-2 dispatch,
+-  // not literally alongside intake-generate-apply's (that one landed earlier, 2026-08-19, under
+-  // NVA-W5-GUARDADMIT-1's closure). Both branches exist today.
+-  { name: "intake-spec-marker-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "intake-spec-marker-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "bootstrap-bind-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+-  { name: "bootstrap-bind-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "bootstrap-acknowledge-chat-apply", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "bootstrap-acknowledge-plan", flat: true, mutates: true, automatedArgvShape: null },
+-  { name: "bootstrap-acknowledge-apply", flat: true, mutates: true, automatedArgvShape: null },
+-].map((entry) => Object.freeze(entry)));
+-
+-export { ONBOARDING_SUBCOMMANDS };
+-
+-/**
+- * GUARDDERIVE-1: the read-only, bare-lifecycleArgv-shaped subcommand names,
+- * derived from the two DECLARED properties above -- never from the `plan` name
+- * prefix. Both conditions must hold: a mutating command is excluded whatever it
+- * is named, and a read-only command whose automated invocation is not the bare
+- * lifecycle argv is excluded too. Exported for hooks/guard-lifecycle-ready.mjs;
+- * takes the table as a parameter so the derivation itself is unit-testable
+- * against synthetic entries without touching the real registration.
+- */
+-export function automatedLifecycleArgvCommands(subcommands = ONBOARDING_SUBCOMMANDS) {
+-  return Object.freeze(subcommands
+-    .filter((entry) => entry.mutates === false && entry.automatedArgvShape === "lifecycle")
+-    .map((entry) => entry.name));
+-}
+-
+ // NVA-CODEXARGV-1 (backlog: NVA-CODEXARGV-1's own dispatch briefing, 2026-08-27). The exact
+ // admitted automated argv FLAG SET for the five `mutates: true, automatedArgvShape: null`
+ // ONBOARDING_SUBCOMMANDS entries whose admission is not the bare "lifecycle" shape
+diff --git a/plugins/pipeline-core/scripts/security-readiness/gitleaks-readiness.mjs b/plugins/pipeline-core/scripts/security-readiness/gitleaks-readiness.mjs
+index ff62365f94..0d2148ad90 100644
+--- a/plugins/pipeline-core/scripts/security-readiness/gitleaks-readiness.mjs
++++ b/plugins/pipeline-core/scripts/security-readiness/gitleaks-readiness.mjs
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: SUL-1.0
+-import { buildHandle, executableIdentity, resolveSystemExecutable } from "../tool-identity.mjs";
++import { buildHandle, executableIdentity, resolveSystemExecutable } from "../../lib/tool-identity-core.mjs";
+ import { runProbeRetryingEperm as runProbe } from "./probe-retry.mjs";
+ 
+ const GITLEAKS_MODULE = "github.com/zricethezav/gitleaks/v8";
+diff --git a/plugins/pipeline-core/scripts/security-readiness/osv-scanner-readiness.mjs b/plugins/pipeline-core/scripts/security-readiness/osv-scanner-readiness.mjs
+index 024a71f4d1..ae908d1d2d 100644
+--- a/plugins/pipeline-core/scripts/security-readiness/osv-scanner-readiness.mjs
++++ b/plugins/pipeline-core/scripts/security-readiness/osv-scanner-readiness.mjs
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: SUL-1.0
+-import { buildHandle, executableIdentity } from "../tool-identity.mjs";
++import { buildHandle, executableIdentity } from "../../lib/tool-identity-core.mjs";
+ import { runProbeRetryingEperm as runProbe } from "./probe-retry.mjs";
+ export function probeOsvScanner({ executablePath, rootDir, tempDir }, deps = {}) {
+   const observed = executableIdentity(executablePath); if (!observed.ok) return observed;
+diff --git a/plugins/pipeline-core/scripts/security-readiness/probe-retry.mjs b/plugins/pipeline-core/scripts/security-readiness/probe-retry.mjs
+index 3c97a6c5bb..5070bd6bc7 100644
+--- a/plugins/pipeline-core/scripts/security-readiness/probe-retry.mjs
++++ b/plugins/pipeline-core/scripts/security-readiness/probe-retry.mjs
+@@ -2,7 +2,7 @@
+ // W3: a readiness probe that fails with EPERM is retried ONCE before the tool is reported as not ready. A native Windows run saw
+ // gitleaks fail with EPERM and pass two minutes later (antivirus or indexer holding the freshly installed binary), so one pause and
+ // one repeat of the same probe is the whole policy; a second failure is reported exactly as before. The pause is injected.
+-import { runProbe } from "../tool-identity.mjs";
++import { runProbe } from "../../lib/tool-identity-core.mjs";
+ 
+ const RETRY_PAUSE_MS = 750;
+ const pauseMs = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
+diff --git a/plugins/pipeline-core/scripts/security-readiness/semgrep-readiness.mjs b/plugins/pipeline-core/scripts/security-readiness/semgrep-readiness.mjs
+index 951052fcee..2c3bdbabb0 100644
+--- a/plugins/pipeline-core/scripts/security-readiness/semgrep-readiness.mjs
++++ b/plugins/pipeline-core/scripts/security-readiness/semgrep-readiness.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import { mkdtempSync, rmSync } from "node:fs";
+ import { join } from "node:path";
+-import { buildHandle, executableIdentity } from "../tool-identity.mjs";
++import { buildHandle, executableIdentity } from "../../lib/tool-identity-core.mjs";
+ import { runProbeRetryingEperm as runProbe } from "./probe-retry.mjs";
+ export function probeSemgrep({ executablePath, rootDir, tempDir }, deps = {}) {
+   const observed = executableIdentity(executablePath); if (!observed.ok) return observed;
+diff --git a/plugins/pipeline-core/scripts/security-readiness/trivy-readiness.mjs b/plugins/pipeline-core/scripts/security-readiness/trivy-readiness.mjs
+index 56fbe775b4..595f12b2e6 100644
+--- a/plugins/pipeline-core/scripts/security-readiness/trivy-readiness.mjs
++++ b/plugins/pipeline-core/scripts/security-readiness/trivy-readiness.mjs
+@@ -3,7 +3,7 @@
+ // probe environment (tool-identity.mjs: fixed PATH, private temp directory, no HOME and no TRIVY_* variable); neither call touches a cache.
+ import { mkdtempSync, rmSync } from "node:fs";
+ import { join } from "node:path";
+-import { buildHandle, executableIdentity } from "../tool-identity.mjs";
++import { buildHandle, executableIdentity } from "../../lib/tool-identity-core.mjs";
+ import { runProbeRetryingEperm as runProbe } from "./probe-retry.mjs";
+ 
+ /** The switches the close scan passes (security-adapters/trivy.mjs); a release without one of them cannot run that scan. */
+diff --git a/plugins/pipeline-core/scripts/tool-identity.mjs b/plugins/pipeline-core/scripts/tool-identity.mjs
+index 2a14742e43..03204fc29b 100644
+--- a/plugins/pipeline-core/scripts/tool-identity.mjs
++++ b/plugins/pipeline-core/scripts/tool-identity.mjs
+@@ -1,53 +1,3 @@
+ // SPDX-License-Identifier: SUL-1.0
+-import { createHash } from "node:crypto";
+-import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from "node:fs";
+-import { delimiter } from "node:path";
+-import { spawnSync as nodeSpawnSync } from "node:child_process";
+-export { assessTrustedExecutablePath, resolveSystemExecutable, resolveTrustedSystemExecutable } from "../lib/trusted-tool-resolution.mjs";
+-
+-export function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
+-export function executableIdentity(path) {
+-  let lexical;
+-  try { lexical = lstatSync(path); } catch (error) { return { ok: false, status: error?.code === "ENOENT" ? "binary_missing" : "probe_error" }; }
+-  if (lexical.isSymbolicLink()) {
+-    // Resolve the final system-link once, but never accept an alias supplied by a manifest.
+-    try { path = realpathSync(path); lexical = lstatSync(path); } catch { return { ok: false, status: "probe_error" }; }
+-  }
+-  if (!lexical.isFile()) return { ok: false, status: "probe_error" };
+-  const info = statSync(path, { bigint: true });
+-  const identity = { realPath: realpathSync(path), device: info.dev.toString(), inode: info.ino.toString(), size: Number(info.size), mtimeNs: info.mtimeNs.toString(), sha256: sha256(readFileSync(path)) };
+-  return { ok: true, identity };
+-}
+-export function sameExecutable(handle) {
+-  const observed = executableIdentity(handle?.identity?.realPath);
+-  return observed.ok && JSON.stringify(observed.identity) === JSON.stringify(handle.identity);
+-}
+-export function closedProbeEnv(tempDir, probeEnv = {}) {
+-  const allowed = new Set(["SEMGREP_LOG_FILE", "SEMGREP_SETTINGS_FILE", "SEMGREP_SEND_METRICS", "SEMGREP_VERSION_CACHE_PATH"]);
+-  for (const [key, value] of Object.entries(probeEnv)) {
+-    if (!allowed.has(key) || typeof value !== "string" || value.includes("\0")) throw new Error("unsupported probe environment");
+-  }
+-  const fixedPath = process.platform === "win32"
+-    ? ["C:\\Windows\\System32", "C:\\Windows"].join(delimiter)
+-    : ["/usr/local/bin", "/usr/bin", "/bin"].join(delimiter);
+-  return { LANG: "C", LC_ALL: "C", PATH: fixedPath, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, ...probeEnv };
+-}
+-export function runProbe(executable, args, { cwd, tempDir, spawnFn = nodeSpawnSync, timeoutMs = 5000, acceptSuccessfulEperm = false, probeEnv = {} } = {}) {
+-  let result;
+-  try { result = spawnFn(executable, args, { cwd, encoding: "utf8", env: closedProbeEnv(tempDir, probeEnv), timeout: timeoutMs, shell: false, maxBuffer: 4 * 1024 * 1024 }); }
+-  catch (error) { return { ok: false, status: error?.code === "EACCES" || error?.code === "EPERM" ? "execution_environment" : "probe_error" }; }
+-  if (result.error?.code === "ETIMEDOUT") return { ok: false, status: "probe_timeout" };
+-  // Node can surface EPERM after a sandboxed child has already completed.  This
+-  // exception is opt-in and requires the sole conclusive success signal: status 0.
+-  // All other errors, absent status, and non-zero exits remain fail-closed.
+-  const successfulEperm = acceptSuccessfulEperm === true
+-    && result.status === 0
+-    && result.error?.code === "EPERM";
+-  if (result.error && !successfulEperm) return { ok: false, status: result.error.code === "EACCES" || result.error.code === "EPERM" ? "execution_environment" : "probe_error" };
+-  if (result.status !== 0) return { ok: false, status: "probe_error" };
+-  return { ok: true, stdout: String(result.stdout ?? ""), stderr: String(result.stderr ?? "") };
+-}
+-export function buildHandle(tool, identity, version, capabilities, probedAt) {
+-  const bound = { schema: "pipeline.prepared-tool.v1", tool, identity, version, capabilities, probedAt };
+-  return { ...bound, digest: sha256(JSON.stringify(bound)) };
+-}
++// Facade: the implementation lives in lib/tool-identity-core.mjs (layer order: scripts import lib, never the reverse).
++export * from "../lib/tool-identity-core.mjs";
