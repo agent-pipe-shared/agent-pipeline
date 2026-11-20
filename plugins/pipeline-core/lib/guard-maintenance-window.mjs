@@ -275,6 +275,11 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/worktree-lifecycle-cleanup.mjs",
   "plugins/pipeline-core/lib/worktree-lifecycle-custody.mjs",
   "plugins/pipeline-core/lib/worktree-lifecycle-support.mjs",
+  // Candidate 33 (L3-critic): the lib files that the critic scripts' shared code moved into, imported by kernel-listed critic and close modules.
+  "plugins/pipeline-core/lib/critic-session-result.mjs",
+  "plugins/pipeline-core/lib/critic-packet-checkout.mjs",
+  "plugins/pipeline-core/lib/critic-skip-coverage-range.mjs",
+  "plugins/pipeline-core/lib/critic-runner-manifest-parity.mjs",
   "plugins/pipeline-core/lib/yaml-lite.mjs",
   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",

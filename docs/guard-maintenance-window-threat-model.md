@@ -143,6 +143,8 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/successful-spawn.mjs`, `lib/windows-private-state.mjs`,
   `lib/worktree-lifecycle.mjs`, `lib/worktree-lifecycle-cleanup.mjs`,
   `lib/worktree-lifecycle-custody.mjs`, `lib/worktree-lifecycle-support.mjs`,
+  `lib/critic-session-result.mjs`, `lib/critic-packet-checkout.mjs`,
+  `lib/critic-skip-coverage-range.mjs`, `lib/critic-runner-manifest-parity.mjs`,
   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,

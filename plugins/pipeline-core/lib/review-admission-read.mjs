@@ -1054,7 +1054,7 @@ function authoritySources(ctx){
   if(!bound.ok||bound.value?.repositoryFingerprint!==ctx.repositoryFingerprint)fail('HFR-PLAN-AUTHORITY-UNAVAILABLE');
   const mode=readHumanApprovalMode(ctx.root);
   if(!['signature','chat'].includes(mode.mode)||!['default','pipeline.user.yaml'].includes(mode.source))fail('HFR-MODE-UNAVAILABLE');
-  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','../scripts/critic-packet-preflight.mjs','../scripts/po-human-approval.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
+  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','./critic-skip-coverage-range.mjs','./critic-runner-manifest-parity.mjs','../scripts/critic-packet-preflight.mjs','./critic-packet-checkout.mjs','../scripts/po-human-approval.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
   return {featureId,plan:plan.fact,spec:spec.fact,state:stateFile.fact,authority:bound.value,mode,sourceCompositionSha256:hfrDigest(sourceComposition),policyRevision:'m4-'+hfrDigest({authority:bound.value,mode}).slice(0,24)};
 }
 export function observe(ctx){
