@@ -1,0 +1,90 @@
+diff --git a/scripts/arch-measure-size.mjs b/scripts/arch-measure-size.mjs
+index 3eb4ebbc4..97bb21dfb 100644
+--- a/scripts/arch-measure-size.mjs
++++ b/scripts/arch-measure-size.mjs
+@@ -8,8 +8,10 @@ import { dirname, join, normalize, resolve } from "node:path";
+ const root = resolve(process.argv[2] ?? ".");
+ const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 1 << 28 }).toString().split("\0").filter((f) => /\.mjs$/.test(f) && /^(plugins|harness|scripts)\//.test(f));
+ const isTest = (f) => /\.test\.mjs$/.test(f) || /(^|\/)(tests?|__tests__)\//.test(f);
++// same counting as lineCount() in the boundary check: a final newline ends the last line, an empty file has 0 lines
++const lineCount = (text) => text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+ const lines = new Map();
+-for (const f of files) { try { lines.set(f, readFileSync(join(root, f), "utf8").split("\n").length); } catch { /* skip */ } }
++for (const f of files) { try { lines.set(f, lineCount(readFileSync(join(root, f), "utf8"))); } catch { /* skip */ } }
+ const src = files.filter((f) => !isTest(f) && lines.has(f));
+ const tst = files.filter((f) => isTest(f) && lines.has(f));
+ const bucket = (f) => f.startsWith("plugins/") ? f.split("/").slice(0, 3).join("/") : f.split("/").slice(0, 2).join("/");
+diff --git a/scripts/arch-measure-size.test.mjs b/scripts/arch-measure-size.test.mjs
+new file mode 100644
+index 000000000..6f2d5240a
+--- /dev/null
++++ b/scripts/arch-measure-size.test.mjs
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: SUL-1.0
++// The size picture counts lines the way the boundary check does: a final newline ends the last line, it does not start another.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++
++const script = join(import.meta.dirname, "arch-measure-size.mjs");
++
++test("lines per file match the boundary check's counting", () => {
++  const root = mkdtempSync(join(tmpdir(), "arch-size-"));
++  try {
++    mkdirSync(join(root, "scripts"), { recursive: true });
++    writeFileSync(join(root, "scripts/a.mjs"), "a\nb\n");   // 2 lines, final newline
++    writeFileSync(join(root, "scripts/b.mjs"), "a\nb\nc");  // 3 lines, no final newline
++    writeFileSync(join(root, "scripts/c.mjs"), "");         // 0 lines
++    spawnSync("git", ["init", "-q"], { cwd: root });
++    spawnSync("git", ["add", "."], { cwd: root });
++    const run = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
++    assert.equal(run.status, 0, run.stderr);
++    assert.match(run.stdout, /non-test mjs files 3 lines 5 \|/);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/scripts/arch-measure-summary.mjs b/scripts/arch-measure-summary.mjs
+index aa78e0240..4cd8bab1d 100644
+--- a/scripts/arch-measure-summary.mjs
++++ b/scripts/arch-measure-summary.mjs
+@@ -19,4 +19,4 @@ for (const v of over.slice(0, 40)) console.log(" ", v.lines, v.file);
+ for (const v of result.violations.filter((v) => v.rule !== "over-line-bound").slice(0, 30)) console.log(" ", v.rule, v.file, v.target ?? "");
+ let measured;
+ try { measured = measureArchitecture({ rootDir: root }); } catch (error) { console.log("measure failed", String(error.message).slice(0, 200)); }
+-if (measured?.measurement) for (const m of measured.measurement.modules) console.log("module", m.id, "files", m.measuredFiles ?? m.files, "lines", m.measuredLines ?? m.lines, "deps", JSON.stringify(m.measuredDependencies));
++if (measured?.measurement) for (const m of measured.measurement.modules) console.log("module", m.id, "files", m.sourceFiles, "lines", m.sourceLines, "deps", JSON.stringify(m.measuredDependencies));
+diff --git a/scripts/arch-measure-summary.test.mjs b/scripts/arch-measure-summary.test.mjs
+new file mode 100644
+index 000000000..85dacbfd2
+--- /dev/null
++++ b/scripts/arch-measure-summary.test.mjs
+@@ -0,0 +1,27 @@
++// SPDX-License-Identifier: SUL-1.0
++// The summary prints the module files and lines the boundary check measures (measurement.modules[].sourceFiles / sourceLines), never `undefined`.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++import test from "node:test";
++
++const script = join(import.meta.dirname, "arch-measure-summary.mjs");
++
++test("module rows carry the check's sourceFiles and sourceLines", () => {
++  const root = mkdtempSync(join(tmpdir(), "arch-summary-"));
++  try {
++    mkdirSync(join(root, "plugins/pipeline-core/scripts"), { recursive: true });
++    writeFileSync(join(root, "plugins/pipeline-core/scripts/architecture-boundary-check.mjs"), `
++export function checkArchitectureBoundaries() { return { status: "pass", counts: {}, violations: [] }; }
++export function measureArchitecture() {
++  return { measurement: { modules: [{ id: "mod-a", sourceFiles: 7, sourceLines: 1234, measuredDependencies: ["mod-b"] }] } };
++}
++`);
++    const run = spawnSync(process.execPath, [script, root], { encoding: "utf8" });
++    assert.equal(run.status, 0, run.stderr);
++    assert.match(run.stdout, /module mod-a files 7 lines 1234 deps \["mod-b"\]/);
++    assert.doesNotMatch(run.stdout, /undefined/);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
