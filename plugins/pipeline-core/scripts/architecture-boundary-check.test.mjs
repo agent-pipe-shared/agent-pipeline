@@ -50,21 +50,22 @@ function fixture({ modules = { app: ["src/app/**"], lib: ["src/lib/**"] }, deps 
 const lines = (count) => `${Array.from({ length: count }, (_unused, index) => `// ${index}`).join("\n")}\n`;
 const rules = (result) => result.violations.map((violation) => [violation.rule, violation.file, violation.target ?? null]);
 
-// R1 (candidate 33, architecture remediation plan B.5): the layering of this plugin is inverted in 56 lib files that import code from
-// scripts/ or hooks/. The list below only SHRINKS. A new offender fails this case (move the shared code into lib/ instead), and a listed file
-// that no longer imports scripts/ or hooks/ must be deleted from the list, so the list is a self-pruning copy of a live fact and is removed
-// when the declared module graph enforces the layer order. Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+// R1 (candidate 33, architecture remediation plan B.5): the layering of this plugin is inverted in lib files that import code from
+// scripts/ or hooks/ (56 at the start of the candidate; the layering slices shrink the list). The list below only SHRINKS. A new offender
+// fails this case (move the shared code into lib/ instead), and a listed file that no longer imports scripts/ or hooks/ must be deleted
+// from the list, so the list is a self-pruning copy of a live fact and is removed when the declared module graph enforces the layer order.
+// Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
-  "analysis-run.mjs", "answered-intake-values.mjs",
+  "analysis-run.mjs",
   "calibration-verify-commit-transition.mjs",
-  "chat-gate-ceremony.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
-  "codex-onboarding-app-server.mjs", "commit-worktree-dependencies.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
-  "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "current-session-artifact-export.mjs",
+  "chat-gate-ceremony.mjs", "codex-native-critic-tools.mjs",
+  "codex-onboarding-app-server.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+  "critic-evidence-carry.mjs", "current-session-artifact-export.mjs",
   "design-readiness-host-evidence.mjs", "dispatch-briefing-route-record.mjs", "dispatch-budget-launch-observation.mjs", "doc-reader-plan-scope.mjs",
-  "evidence-carry-forward-reader.mjs", "feature-close-audit-executor.mjs", "gate-definition-changes.mjs",
-  "human-guard-override.mjs", "human-terminal-action-catalog.mjs", "maintenance-delivery.mjs",
-  "native-goldfish-host-finalizer.mjs", "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
-  "portable-agy-authorship-export.mjs", "project-onboarding-ready-gate.mjs", "project-onboarding-v3.mjs", "protected-test-paths.mjs",
+  "evidence-carry-forward-reader.mjs", "gate-definition-changes.mjs",
+  "human-guard-override.mjs", "maintenance-delivery.mjs",
+  "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+  "project-onboarding-ready-gate.mjs", "project-onboarding-v3.mjs", "protected-test-paths.mjs",
   "publication-readback-stop.mjs", "read-command-diagnosis.mjs", "rebase-authority.mjs", "rebind-approval.mjs", "rigor-lifecycle.mjs",
   "sandboxed-readonly-duty.mjs", "session-authority-observers.mjs", "session-authority-registry.mjs", "session-power-owned-lifecycle.mjs",
   "session-requester-bridge-owner-route.mjs", "transfer-classification.mjs", "writer-commit-capability.mjs",

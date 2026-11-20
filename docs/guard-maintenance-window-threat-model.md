@@ -152,6 +152,8 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/architecture-module-inventory.mjs`, `lib/architecture-overview.mjs`, `lib/architecture-baseline-core.mjs`,
   `lib/architecture-fitness-baseline.mjs`, `lib/architecture-adoption-state.mjs` (candidate 33, L3-arch: the implementations the kernel-listed architecture scripts import from lib),
   `lib/architecture-fitness-evaluators.mjs`, `lib/architecture-fitness-core.mjs`, `lib/architecture-remedy.mjs` (candidate 33, L3-arch part 2: the fitness evaluators in two parts and the remedy code),
+  `lib/publication-close-journal-core.mjs`, `lib/push-gate-satisfiability-core.mjs`, `lib/capture-evidence-core.mjs`,
+  `lib/dispatch-record-write-core.mjs`, `lib/dispatch-authorship-verify-core.mjs`, `lib/po-human-approval-core.mjs` (candidate 33, L3-pub group 1: the code of the publication, push-gate, evidence, dispatch-record and approval scripts),
   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,

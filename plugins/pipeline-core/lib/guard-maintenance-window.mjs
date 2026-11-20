@@ -300,6 +300,13 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs",
   "plugins/pipeline-core/lib/architecture-fitness-core.mjs",
   "plugins/pipeline-core/lib/architecture-remedy.mjs",
+  // Candidate 33 (L3-pub group 1): the code that the kernel-listed publication, push-gate, evidence, dispatch-record and approval scripts now import from lib.
+  "plugins/pipeline-core/lib/publication-close-journal-core.mjs",
+  "plugins/pipeline-core/lib/push-gate-satisfiability-core.mjs",
+  "plugins/pipeline-core/lib/capture-evidence-core.mjs",
+  "plugins/pipeline-core/lib/dispatch-record-write-core.mjs",
+  "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs",
+  "plugins/pipeline-core/lib/po-human-approval-core.mjs",
   "plugins/pipeline-core/lib/yaml-lite.mjs",
   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",
