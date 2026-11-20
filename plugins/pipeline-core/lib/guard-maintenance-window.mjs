@@ -939,8 +939,11 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/session-power-owned-lifecycle.mjs",
   "plugins/pipeline-core/lib/session-power.mjs",
   "plugins/pipeline-core/lib/session-requester-bridge.mjs",
-  // Candidate 33 (SP-SRB-1): the part file session-requester-bridge.mjs imports after its split.
-  "plugins/pipeline-core/lib/session-requester-bridge-support.mjs",
+  // Candidate 33 (SP-SRB-1): the four part files session-requester-bridge.mjs imports after its split.
+  "plugins/pipeline-core/lib/session-requester-bridge-child.mjs",
+  "plugins/pipeline-core/lib/session-requester-bridge-continuity.mjs",
+  "plugins/pipeline-core/lib/session-requester-bridge-core.mjs",
+  "plugins/pipeline-core/lib/session-requester-bridge-owner-route.mjs",
   "plugins/pipeline-core/lib/slice-queue.mjs",
   "plugins/pipeline-core/lib/slice-queue-location.mjs",
   "plugins/pipeline-core/lib/source-digest-memo.mjs",

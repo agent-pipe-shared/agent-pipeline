@@ -33,7 +33,8 @@ test('live native shared observer selects actual Darwin kernel; Linux API stays 
 
 // Portable branch tests execute the actual bridge function bodies. They are
 // regression unit evidence only, never liveWindows or liveDarwin authority.
-const source=readFileSync(new URL('./session-requester-bridge.mjs',import.meta.url),'utf8');
+// Candidate 33: the bridge is a facade over four part files; the pinned function bodies are read from the facade and its parts.
+const source=['session-requester-bridge.mjs','session-requester-bridge-core.mjs','session-requester-bridge-child.mjs','session-requester-bridge-continuity.mjs','session-requester-bridge-owner-route.mjs'].map((name)=>readFileSync(new URL('./'+name,import.meta.url),'utf8')).join('\n');
 const between=(start,end)=>{const begin=source.indexOf(start),stop=source.indexOf(end,begin);assert.ok(begin>=0&&stop>begin);return source.slice(begin,stop);};
 test('actual Windows program branch keeps executable/module/argv/cwd custody and rejects drift',()=>{
   const body=between('function osvProgram(actual){','\n/** Readonly original');

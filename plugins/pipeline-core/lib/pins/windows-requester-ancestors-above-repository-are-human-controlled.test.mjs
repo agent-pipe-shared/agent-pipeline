@@ -231,7 +231,8 @@ function callsOf(source, name) {
 }
 
 test('case B (structural): the OSV bridge bounds only osvWindowsPrivate with the repository root, after a lexical containment check', () => {
-  const source = libSource('session-requester-bridge.mjs');
+  // Candidate 33: the bridge is a facade over four part files; the structural pin reads the facade and its parts.
+  const source = ['session-requester-bridge.mjs', 'session-requester-bridge-core.mjs', 'session-requester-bridge-child.mjs', 'session-requester-bridge-continuity.mjs', 'session-requester-bridge-owner-route.mjs'].map(libSource).join('\n');
   assert.match(source, /function osvWindowsBoundary\(path,root\)\{/u); // lexical, case-insensitive containment inside the root, else no bound root
   assert.match(source, /function osvWindowsAncestors\(path,boundaryRoot=null\)\{/u);
   assert.match(source, /function osvWindowsRead\(path,maxBytes,privateFile=false,boundaryRoot=null\)\{/u);

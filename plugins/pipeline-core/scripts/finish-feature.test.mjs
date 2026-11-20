@@ -1100,7 +1100,8 @@ test("C21C: the owner route names the typed reason of a refused requester instea
 
 test("C21D: every private record name the requester bridge publishes passes the Windows path check", async () => {
   const { WINDOWS_REQUESTER_PRIVATE_REF: check } = await import("../lib/windows-requester-runtime.mjs");
-  const source = readFileSync(new URL("../lib/session-requester-bridge.mjs", import.meta.url), "utf8");
+  // Candidate 33: the bridge is a facade over four part files; the published names are read from the facade and its parts.
+  const source = ["session-requester-bridge.mjs", "session-requester-bridge-core.mjs", "session-requester-bridge-child.mjs", "session-requester-bridge-continuity.mjs", "session-requester-bridge-owner-route.mjs"].map((name) => readFileSync(new URL(`../lib/${name}`, import.meta.url), "utf8")).join("\n");
   const published = [...source.matchAll(/ensureNamespace\(r\),'(invocations|transports)','([a-z-]+-)'\+randomBytes\(12\)/gu)].map(([, directory, prefix]) => `${directory}/${prefix}`);
   assert.ok(published.length >= 5, `found only: ${published.join(", ")}`);
   for (const name of published) assert.match(`.git/agent-pipeline/run/session-requesters/${name}${"a".repeat(24)}.json`, check, name);
