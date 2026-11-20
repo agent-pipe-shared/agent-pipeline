@@ -1,0 +1,214 @@
+diff --git a/architecture/fitness-model.json b/architecture/fitness-model.json
+index 9602e2ca1..0e85138d2 100644
+--- a/architecture/fitness-model.json
++++ b/architecture/fitness-model.json
+@@ -70,6 +70,23 @@
+       "verificationEntryPoints": [
+         "plugins/pipeline-core/scripts/check-backlog-state.mjs"
+       ]
++    },
++    {
++      "id": "repo-tools",
++      "ownedPaths": [
++        "scripts/**"
++      ],
++      "allowedDependencies": [
++        "pipeline-core",
++        "schemas"
++      ],
++      "authorityEffects": [
++        "read-write-workspace",
++        "execute-node-scripts"
++      ],
++      "verificationEntryPoints": [
++        "plugins/pipeline-core/scripts/module-inventory.test.mjs"
++      ]
+     }
+   ],
+   "allowedBoundaryCrossings": [
+@@ -87,6 +104,16 @@
+       "from": "harness",
+       "to": "schemas",
+       "rationale": "Harness validates schemas and verify suite definitions."
++    },
++    {
++      "from": "pipeline-core",
++      "to": "repo-tools",
++      "rationale": "A pipeline-core change may touch the repository's own operating tools that exercise the plugin library (ADR-0107)."
++    },
++    {
++      "from": "harness",
++      "to": "repo-tools",
++      "rationale": "A harness change may touch the repository's own operating tools that run Verify and its derived-file checks (ADR-0107)."
+     }
+   ],
+   "navigationArtifacts": {
+diff --git a/architecture/map/index.md b/architecture/map/index.md
+index 28fa27f18..e3ca35c85 100644
+--- a/architecture/map/index.md
++++ b/architecture/map/index.md
+@@ -19,10 +19,11 @@ Stateless context-budgeted agents and fresh sessions re-enter this repository by
+ 
+ ## Governed Modules
+ 
+-The repository is partitioned into 5 governed modules:
++The repository is partitioned into 6 governed modules:
+ 
+ - [pipeline-core](pipeline-core.md): Core agent pipeline engine, hooks, lifecycle management, guards, and CLI scripts.
+ - [harness](harness.md): Verification runner, test orchestration, suite registration validation, and CI checks.
+ - [schemas](schemas.md): Canonical JSON schemas defining contracts, profiles, state, and receipts.
+ - [backlog](backlog.md): Sprint backlog items, evidence records, interruption baseline, and ledger history.
+ - [governance](governance.md): Canonical operating rules, agent roles, policies, and guardrails.
++- [repo-tools](repo-tools.md): The repository's own operating tools (the top-level scripts folder), built on the plugin library.
+diff --git a/architecture/map/overview.html b/architecture/map/overview.html
+index db8f36e25..b8a6cc948 100644
+--- a/architecture/map/overview.html
++++ b/architecture/map/overview.html
+@@ -1,14 +1,14 @@
+ <!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'">
+-<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="494d5f524934c0262c2f092f2d9f5e34b9c8a56ff7175f380a7911544db97d43">
++<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="cc4390b341e22a78505dbafd83505ec28adf72809b9257362f15ced26d6b29df">
+ <title>Architecture overview</title><style>
+ :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101a22;color:#e8f1f3}*{box-sizing:border-box}body{margin:0}a{color:#8de7d6}a:focus-visible,summary:focus-visible{outline:3px solid #ffd47c;outline-offset:3px}
+ header{padding:clamp(2rem,6vw,5rem) max(1.25rem,calc((100vw - 80rem)/2));background:linear-gradient(130deg,#173d4a,#1c2839 65%,#2c2840)}header h1{font-size:clamp(2.4rem,6vw,5rem);line-height:1.05;margin:.5rem 0 1rem}header p{max-width:70ch;color:#d0e2e3}.eyebrow{font-size:.75rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#96dfd4}
+ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contract-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem}.module,.contract,.contract-section{background:#1a2b35;border:1px solid #45616b;border-radius:1rem;padding:1.25rem;scroll-margin-top:1rem}.module:target,.contract:target{border-color:#ffd47c;box-shadow:0 0 0 2px #ffd47c}.module h2,.contract h3{overflow-wrap:anywhere}.module h2{margin:.4rem 0}.module p{margin:.5rem 0 1rem}.module .source{display:inline-block;margin-top:1rem}.small{font-size:.85rem;color:#b7c8cd;overflow-wrap:anywhere}details{border-top:1px solid #45616b;padding-top:.7rem}summary{cursor:pointer;font-weight:650}.contract-section{margin-top:2rem}.contract-grid{margin:1rem 0}.contract{background:#10242d}.contract h3{font-size:1rem;margin:0}.contract p{margin:.5rem 0 0}footer{padding:1.5rem;max-width:90rem;margin:auto;border-top:1px solid #45616b;color:#b7c8cd}code{overflow-wrap:anywhere}
+ </style></head><body><header><div class="eyebrow">Agent Pipeline · source-derived view</div><h1>Explore the architecture</h1>
+ <p>Start with a module, then follow its declared dependencies and public contracts. Keyboard links and openable details work without scripts or a server.</p>
+-<p><strong>5 governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>494d5f524934c0262c2f092f2d9f5e34b9c8a56ff7175f380a7911544db97d43</code></p></header>
++<p><strong>6 governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>cc4390b341e22a78505dbafd83505ec28adf72809b9257362f15ced26d6b29df</code></p></header>
+ <main><section aria-labelledby="modules"><h2 id="modules">Modules and dependencies</h2><div class="module-grid"><article class="module" id="module-backlog"><span class="eyebrow">Governed Module</span>
+ <h2>backlog</h2><p>Sprint backlog items, evidence records, interruption baseline, and ledger history.</p>
+ <p><strong>Uses:</strong> none declared<br><strong>Used by:</strong> none declared</p>
+@@ -29,13 +29,19 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ <a class="source" href="harness.md">Open authoritative concept ↗</a></article>
+ <article class="module" id="module-pipeline-core"><span class="eyebrow">Governed Module</span>
+ <h2>pipeline-core</h2><p>Core agent pipeline engine, hooks, lifecycle management, guards, and CLI scripts.</p>
+-<p><strong>Uses:</strong> <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> <a href="#module-harness">harness</a></p>
++<p><strong>Uses:</strong> <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-repo-tools">repo-tools</a></p>
+ <p class="small">Authority effects: read-write-workspace, execute-node-scripts</p>
+ <details><summary>Explore public contracts (132)</summary><ol><li><a href="#contract-pipeline-core-0">plugins/pipeline-core/lib/session-authority-domain-owner.mjs</a></li><li><a href="#contract-pipeline-core-1">plugins/pipeline-core/lib/session-authority-registry.mjs</a></li><li><a href="#contract-pipeline-core-2">plugins/pipeline-core/lib/afk-ledger.mjs</a></li><li><a href="#contract-pipeline-core-3">plugins/pipeline-core/lib/afk-transaction-host.mjs</a></li><li><a href="#contract-pipeline-core-4">plugins/pipeline-core/lib/codex-host-process-journal.mjs</a></li><li><a href="#contract-pipeline-core-5">plugins/pipeline-core/lib/codex-host-process-supervisor.mjs</a></li><li><a href="#contract-pipeline-core-6">plugins/pipeline-core/lib/controlled-method-dispatch-observation.mjs</a></li><li><a href="#contract-pipeline-core-7">plugins/pipeline-core/lib/bound-artifact-transfer.mjs</a></li><li><a href="#contract-pipeline-core-8">plugins/pipeline-core/lib/greenfield-public-comparison.mjs</a></li><li><a href="#contract-pipeline-core-9">plugins/pipeline-core/scripts/bound-artifact-transfer.mjs</a></li><li><a href="#contract-pipeline-core-10">plugins/pipeline-core/scripts/greenfield-public-comparison.mjs</a></li><li><a href="#contract-pipeline-core-11">plugins/pipeline-core/lib/guard/shell-grammar.mjs</a></li><li><a href="#contract-pipeline-core-12">plugins/pipeline-core/lib/passive-read-policy.mjs</a></li><li><a href="#contract-pipeline-core-13">plugins/pipeline-core/lib/intake-material-reference.mjs</a></li><li><a href="#contract-pipeline-core-14">plugins/pipeline-core/lib/po-key-directory.mjs</a></li><li><a href="#contract-pipeline-core-15">plugins/pipeline-core/scripts/bootstrap-trust-recovery.mjs</a></li><li><a href="#contract-pipeline-core-16">plugins/pipeline-core/skills/pipeline-start/SKILL.md</a></li><li><a href="#contract-pipeline-core-17">plugins/pipeline-core/lib/design-advisor-course-store.mjs</a></li><li><a href="#contract-pipeline-core-18">plugins/pipeline-core/lib/design-advisory-coordinator-v2.mjs</a></li><li><a href="#contract-pipeline-core-19">plugins/pipeline-core/lib/design-workflow-package-v2.mjs</a></li><li><a href="#contract-pipeline-core-20">plugins/pipeline-core/lib/native-initial-advisor-execution.mjs</a></li><li><a href="#contract-pipeline-core-21">plugins/pipeline-core/lib/readiness-advisor-context-v2.mjs</a></li><li><a href="#contract-pipeline-core-22">plugins/pipeline-core/lib/runner-readiness-request.mjs</a></li><li><a href="#contract-pipeline-core-23">plugins/pipeline-core/lib/project-uninstall-workspace.mjs</a></li><li><a href="#contract-pipeline-core-24">plugins/pipeline-core/scripts/runner-design-readiness-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-25">plugins/pipeline-core/scripts/codex-design-readiness-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-26">plugins/pipeline-core/lib/design-readiness-host-evidence.mjs</a></li><li><a href="#contract-pipeline-core-27">plugins/pipeline-core/schemas/pipeline.security-scanner-diagnostics.v1.json</a></li><li><a href="#contract-pipeline-core-28">plugins/pipeline-core/lib/security-scanner-diagnostics-publication.mjs</a></li><li><a href="#contract-pipeline-core-29">plugins/pipeline-core/lib/security-scanner-diagnostics.mjs</a></li><li><a href="#contract-pipeline-core-30">plugins/pipeline-core/install-agy.mjs</a></li><li><a href="#contract-pipeline-core-31">plugins/pipeline-core/scripts/pipeline-start-preflight.mjs</a></li><li><a href="#contract-pipeline-core-32">plugins/pipeline-core/scripts/check-private-identifiers.mjs</a></li><li><a href="#contract-pipeline-core-33">plugins/pipeline-core/scripts/ruleset-freshness.mjs</a></li><li><a href="#contract-pipeline-core-34">plugins/pipeline-core/scripts/pipeline-update-channel.mjs</a></li><li><a href="#contract-pipeline-core-35">plugins/pipeline-core/scripts/onboarding-init.mjs</a></li><li><a href="#contract-pipeline-core-36">plugins/pipeline-core/hooks/guard-push.mjs</a></li><li><a href="#contract-pipeline-core-37">plugins/pipeline-core/lib/checkpoint-push-audit.mjs</a></li><li><a href="#contract-pipeline-core-38">plugins/pipeline-core/lib/architecture-entry-readiness.mjs</a></li><li><a href="#contract-pipeline-core-39">plugins/pipeline-core/hooks/antigravity-start-hint.mjs</a></li><li><a href="#contract-pipeline-core-40">plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs</a></li><li><a href="#contract-pipeline-core-41">plugins/pipeline-core/scripts/enforcement-conformance-cli.mjs</a></li><li><a href="#contract-pipeline-core-42">plugins/pipeline-core/scripts/goldfish-antigravity-host.mjs</a></li><li><a href="#contract-pipeline-core-43">plugins/pipeline-core/lib/antigravity-execution-host.mjs</a></li><li><a href="#contract-pipeline-core-44">plugins/pipeline-core/lib/role-dispatch-preflight.mjs</a></li><li><a href="#contract-pipeline-core-45">plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs</a></li><li><a href="#contract-pipeline-core-46">plugins/pipeline-core/scripts/module-inventory.mjs</a></li><li><a href="#contract-pipeline-core-47">plugins/pipeline-core/scripts/generate-architecture-overview.mjs</a></li><li><a href="#contract-pipeline-core-48">plugins/pipeline-core/scripts/architecture-remedy.mjs</a></li><li><a href="#contract-pipeline-core-49">plugins/pipeline-core/scripts/architecture-fitness.mjs</a></li><li><a href="#contract-pipeline-core-50">plugins/pipeline-core/scripts/architecture-adoption.mjs</a></li><li><a href="#contract-pipeline-core-51">plugins/pipeline-core/scripts/architecture-baseline.mjs</a></li><li><a href="#contract-pipeline-core-52">plugins/pipeline-core/scripts/check-protected-delta.mjs</a></li><li><a href="#contract-pipeline-core-53">plugins/pipeline-core/lib/architecture-effective-decisions.mjs</a></li><li><a href="#contract-pipeline-core-54">plugins/pipeline-core/lib/architecture-decision-continuity.mjs</a></li><li><a href="#contract-pipeline-core-55">plugins/pipeline-core/lib/architecture-decision-waiver-store.mjs</a></li><li><a href="#contract-pipeline-core-56">plugins/pipeline-core/lib/organization-architecture-source.mjs</a></li><li><a href="#contract-pipeline-core-57">plugins/pipeline-core/lib/organization-architecture-source-store.mjs</a></li><li><a href="#contract-pipeline-core-58">plugins/pipeline-core/scripts/architecture-inherited-sources.mjs</a></li><li><a href="#contract-pipeline-core-59">plugins/pipeline-core/scripts/architecture-effective-decisions.mjs</a></li><li><a href="#contract-pipeline-core-60">plugins/pipeline-core/scripts/finish-feature.mjs</a></li><li><a href="#contract-pipeline-core-61">plugins/pipeline-core/lib/execution-plane-contract.mjs</a></li><li><a href="#contract-pipeline-core-62">plugins/pipeline-core/scripts/execution-plane-launch.mjs</a></li><li><a href="#contract-pipeline-core-63">plugins/pipeline-core/lib/critic-course-admission.mjs</a></li><li><a href="#contract-pipeline-core-64">plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs</a></li><li><a href="#contract-pipeline-core-65">plugins/pipeline-core/scripts/session-critic-finalizer.mjs</a></li><li><a href="#contract-pipeline-core-66">plugins/pipeline-core/lib/critic-session-model-route.mjs</a></li><li><a href="#contract-pipeline-core-67">plugins/pipeline-core/scripts/codex-critic-session-route.mjs</a></li><li><a href="#contract-pipeline-core-68">plugins/pipeline-core/scripts/verify-evidence-producer.mjs</a></li><li><a href="#contract-pipeline-core-69">plugins/pipeline-core/scripts/check-critic-bound-verify.mjs</a></li><li><a href="#contract-pipeline-core-70">plugins/pipeline-core/lib/critic-verify-lifecycle.mjs</a></li><li><a href="#contract-pipeline-core-71">plugins/pipeline-core/lib/critic-verify-readiness.mjs</a></li><li><a href="#contract-pipeline-core-72">plugins/pipeline-core/scripts/close-coordinator.mjs</a></li><li><a href="#contract-pipeline-core-73">plugins/pipeline-core/scripts/design-advisory-admission.mjs</a></li><li><a href="#contract-pipeline-core-74">plugins/pipeline-core/scripts/design-advisory-coordinator.mjs</a></li><li><a href="#contract-pipeline-core-75">plugins/pipeline-core/lib/design-advisory-transaction.mjs</a></li><li><a href="#contract-pipeline-core-76">plugins/pipeline-core/lib/design-workflow-package.mjs</a></li><li><a href="#contract-pipeline-core-77">plugins/pipeline-core/lib/advisory-attempt-trail.mjs</a></li><li><a href="#contract-pipeline-core-78">plugins/pipeline-core/lib/model-role-session.mjs</a></li><li><a href="#contract-pipeline-core-79">plugins/pipeline-core/lib/model-role-route-source.mjs</a></li><li><a href="#contract-pipeline-core-80">plugins/pipeline-core/lib/model-role-host-session.mjs</a></li><li><a href="#contract-pipeline-core-81">plugins/pipeline-core/lib/model-role-host-observations.mjs</a></li><li><a href="#contract-pipeline-core-82">plugins/pipeline-core/lib/model-role-host-identity.mjs</a></li><li><a href="#contract-pipeline-core-83">plugins/pipeline-core/lib/model-role-approved-policy.mjs</a></li><li><a href="#contract-pipeline-core-84">plugins/pipeline-core/lib/model-role-v3-baseline.mjs</a></li><li><a href="#contract-pipeline-core-85">plugins/pipeline-core/lib/verify-suite-append-policy.mjs</a></li><li><a href="#contract-pipeline-core-86">plugins/pipeline-core/scripts/model-role-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-87">plugins/pipeline-core/scripts/model-role-dispatch-select.mjs</a></li><li><a href="#contract-pipeline-core-88">plugins/pipeline-core/lib/model-role-host-store.mjs</a></li><li><a href="#contract-pipeline-core-89">plugins/pipeline-core/lib/model-role-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-90">plugins/pipeline-core/lib/dispatch-record.mjs</a></li><li><a href="#contract-pipeline-core-91">plugins/pipeline-core/lib/critic-disposition-addendum.mjs</a></li><li><a href="#contract-pipeline-core-92">plugins/pipeline-core/scripts/dispatch-record-write.mjs</a></li><li><a href="#contract-pipeline-core-93">plugins/pipeline-core/lib/pipeline-commit.mjs</a></li><li><a href="#contract-pipeline-core-94">plugins/pipeline-core/scripts/pipeline-commit.mjs</a></li><li><a href="#contract-pipeline-core-95">plugins/pipeline-core/lib/main-session-route.mjs</a></li><li><a href="#contract-pipeline-core-96">plugins/pipeline-core/lib/agy-final-return.mjs</a></li><li><a href="#contract-pipeline-core-97">plugins/pipeline-core/lib/agy-host-observed-receipt.mjs</a></li><li><a href="#contract-pipeline-core-98">plugins/pipeline-core/lib/agy-host-observed-store.mjs</a></li><li><a href="#contract-pipeline-core-99">plugins/pipeline-core/lib/agy-host-observed-local-readback.mjs</a></li><li><a href="#contract-pipeline-core-100">plugins/pipeline-core/lib/portable-agy-authorship-export.mjs</a></li><li><a href="#contract-pipeline-core-101">plugins/pipeline-core/scripts/portable-agy-authorship-export.mjs</a></li><li><a href="#contract-pipeline-core-102">plugins/pipeline-core/lib/portable-critic-export.mjs</a></li><li><a href="#contract-pipeline-core-103">plugins/pipeline-core/scripts/portable-critic-export.mjs</a></li><li><a href="#contract-pipeline-core-104">plugins/pipeline-core/lib/agy-host-commit-admission.mjs</a></li><li><a href="#contract-pipeline-core-105">plugins/pipeline-core/lib/agy-host-commit-execution.mjs</a></li><li><a href="#contract-pipeline-core-106">plugins/pipeline-core/hooks/native-goldfish-host.mjs</a></li><li><a href="#contract-pipeline-core-107">plugins/pipeline-core/lib/native-goldfish-host-return.mjs</a></li><li><a href="#contract-pipeline-core-108">plugins/pipeline-core/lib/native-goldfish-host-state.mjs</a></li><li><a href="#contract-pipeline-core-109">plugins/pipeline-core/lib/native-goldfish-host-observation.mjs</a></li><li><a href="#contract-pipeline-core-110">plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs</a></li><li><a href="#contract-pipeline-core-111">plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs</a></li><li><a href="#contract-pipeline-core-112">plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs</a></li><li><a href="#contract-pipeline-core-113">plugins/pipeline-core/scripts/agy-undelivered-record.mjs</a></li><li><a href="#contract-pipeline-core-114">plugins/pipeline-core/scripts/agy-host-observed-finalize.mjs</a></li><li><a href="#contract-pipeline-core-115">plugins/pipeline-core/scripts/goldfish-antigravity-live-host.mjs</a></li><li><a href="#contract-pipeline-core-116">plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-117">plugins/pipeline-core/scripts/elephant-implementation-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-118">plugins/pipeline-core/lib/governance-scope.mjs</a></li><li><a href="#contract-pipeline-core-119">plugins/pipeline-core/scripts/project-activation.mjs</a></li><li><a href="#contract-pipeline-core-120">plugins/pipeline-core/lib/project-uninstall-contract.mjs</a></li><li><a href="#contract-pipeline-core-121">plugins/pipeline-core/lib/project-uninstall.mjs</a></li><li><a href="#contract-pipeline-core-122">plugins/pipeline-core/lib/runtime-projection-removal.mjs</a></li><li><a href="#contract-pipeline-core-123">plugins/pipeline-core/lib/antigravity-topology-refresh-host.mjs</a></li><li><a href="#contract-pipeline-core-124">plugins/pipeline-core/lib/critic-generic-batch.mjs</a></li><li><a href="#contract-pipeline-core-125">plugins/pipeline-core/lib/darwin-native-process-observer.mjs</a></li><li><a href="#contract-pipeline-core-126">plugins/pipeline-core/lib/native-platform-process-observer.mjs</a></li><li><a href="#contract-pipeline-core-127">plugins/pipeline-core/lib/native/darwin-requester-observer.c</a></li><li><a href="#contract-pipeline-core-128">plugins/pipeline-core/lib/agy-item-delivery.mjs</a></li><li><a href="#contract-pipeline-core-129">plugins/pipeline-core/lib/architecture-prospective-materialization.mjs</a></li><li><a href="#contract-pipeline-core-130">plugins/pipeline-core/lib/architecture-design.mjs</a></li><li><a href="#contract-pipeline-core-131">plugins/pipeline-core/lib/design-decision-bindings.mjs</a></li></ol></details>
+ <a class="source" href="pipeline-core.md">Open authoritative concept ↗</a></article>
++<article class="module" id="module-repo-tools"><span class="eyebrow">Governed Module</span>
++<h2>repo-tools</h2><p>Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.</p>
++<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
++<p class="small">Authority effects: read-write-workspace, execute-node-scripts</p>
++<details><summary>Explore public contracts (0)</summary><ol><li>No contracts declared.</li></ol></details>
++<a class="source" href="repo-tools.md">Open authoritative concept ↗</a></article>
+ <article class="module" id="module-schemas"><span class="eyebrow">Governed Module</span>
+ <h2>schemas</h2><p>Canonical JSON schemas defining contracts, profiles, state, and receipts.</p>
+-<p><strong>Uses:</strong> none declared<br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-pipeline-core">pipeline-core</a></p>
++<p><strong>Uses:</strong> none declared<br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-repo-tools">repo-tools</a></p>
+ <p class="small">Authority effects: schema-validation-contract</p>
+ <details><summary>Explore public contracts (12)</summary><ol><li><a href="#contract-schemas-0">schemas/pipeline.security-scanner-diagnostics.v1.json</a></li><li><a href="#contract-schemas-1">schemas/pipeline.architecture-profile.v1.json</a></li><li><a href="#contract-schemas-2">schemas/pipeline.module-inventory.v1.json</a></li><li><a href="#contract-schemas-3">schemas/pipeline.module-interaction-receipt.v1.json</a></li><li><a href="#contract-schemas-4">schemas/pipeline.architecture-decision.v1.json</a></li><li><a href="#contract-schemas-5">schemas/pipeline.architecture-decision.v2.json</a></li><li><a href="#contract-schemas-6">schemas/pipeline.fitness-evidence.v1.json</a></li><li><a href="#contract-schemas-7">schemas/pipeline.architecture-baseline.v1.json</a></li><li><a href="#contract-schemas-8">schemas/pipeline.adoption-state.v1.json</a></li><li><a href="#contract-schemas-9">schemas/pipeline.adoption-proposal.v1.json</a></li><li><a href="#contract-schemas-10">schemas/pipeline.design-readiness-receipt.v1.json</a></li><li><a href="#contract-schemas-11">schemas/pipeline.design-workflow-package.v1.json</a></li></ol></details>
+ <a class="source" href="schemas.md">Open authoritative concept ↗</a></article></div></section>
+@@ -659,6 +665,16 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ <h3>Why this module depends on others</h3>
+ <ul><li><a href="#module-schemas">schemas</a>: Runtime contracts and receipts are validated against canonical schemas.</li></ul>
+ </details></section>
++<section class="contract-section" aria-labelledby="section-repo-tools">
++<h2 id="section-repo-tools"><a href="#module-repo-tools">repo-tools</a></h2>
++<p>Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.</p>
++<div class="contract-grid"><p>No public contracts declared.</p></div>
++<details><summary>Boundary and decision context</summary>
++<p><strong>Not responsible for:</strong> Plugin runtime hooks and guards; Plugin library and plugin CLI entry points; Verify harness execution and suite registration; Schema definitions; Anything shipped to a consumer project.</p>
++<p><strong>ADRs:</strong> ADR-0107.</p>
++<h3>Why this module depends on others</h3>
++<ul><li><a href="#module-pipeline-core">pipeline-core</a>: The tools import the plugin library (`plugins/pipeline-core/lib`) and nothing else above it.</li><li><a href="#module-schemas">schemas</a>: The tools may read the canonical schemas.</li></ul>
++</details></section>
+ <section class="contract-section" aria-labelledby="section-schemas">
+ <h2 id="section-schemas"><a href="#module-schemas">schemas</a></h2>
+ <p>Canonical JSON schemas defining contracts, profiles, state, and receipts.</p>
+diff --git a/architecture/map/repo-tools.md b/architecture/map/repo-tools.md
+new file mode 100644
+index 000000000..ddbf10d71
+--- /dev/null
++++ b/architecture/map/repo-tools.md
+@@ -0,0 +1,40 @@
++---
++type: Governed Module
++id: repo-tools
++responsibility: Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.
++nonResponsibilities:
++  - Plugin runtime hooks and guards
++  - Plugin library and plugin CLI entry points
++  - Verify harness execution and suite registration
++  - Schema definitions
++  - Anything shipped to a consumer project
++ownedPaths:
++  - scripts/**
++publicContracts: []
++allowedDependencies:
++  - pipeline-core
++  - schemas
++authorityEffects:
++  - read-write-workspace
++  - execute-node-scripts
++verificationEntryPoints:
++  - plugins/pipeline-core/scripts/module-inventory.test.mjs
++adrReferences:
++  - ADR-0107
++---
++
++# Module: repo-tools
++
++## Declared module dependencies
++- [pipeline-core](pipeline-core.md): The tools import the plugin library (`plugins/pipeline-core/lib`) and nothing else above it.
++- [schemas](schemas.md): The tools may read the canonical schemas.
++
++## Responsibility
++The top-level `scripts/` folder: the repository's own operating tools (stamp, parallel and serial test runners, inventory rebaseline, derived-file refresh, delivery remeasure, clone-slice helpers and the like). It is the topmost layer together with `harness`: it imports only the plugin library and nothing imports it. The layer order and the facade policy are recorded in ADR-0107.
++
++## Public Contracts
++None. No tool of this module is a contract of another module; a tool changes its own behaviour without a map commit.
++
++## Verification
++- `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map, the module's declared entry point, as for `schemas` and `governance`)
++- Each tool is otherwise tested by the `.test.mjs` file beside it (for example `node --test scripts/run-parallel.test.mjs`).
+diff --git a/docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md b/docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md
+new file mode 100644
+index 000000000..6a9dee670
+--- /dev/null
++++ b/docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md
+@@ -0,0 +1,28 @@
++# ADR-0107: the layer order, the facade policy, no file moves, and the test-import rule (option O1)
++
++> Agent-Pipeline · Sprint Alfred · 2026-11-20
++
++**Status:** accepted (2026-11-20, PO decisions D-2 and D-4 of the architecture remediation plan). It records a structural decision. The code change that makes the boundary check implement the test-import rule (Decision 4) is **not** part of this ADR's delivery.
++
++**Context source:** [`specs/sprint-alfred-epic/plans/architecture-remediation-plan-2026-11-20.md`](../../specs/sprint-alfred-epic/plans/architecture-remediation-plan-2026-11-20.md), sections A.4 (the measured layering), B.1 to B.3 (the derivation rules, the target modules, question Q-TEST) and F.1 (decisions D-2, D-4, D-5).
++
++## Context
++
++The Pipeline's own source breaks the module and size rules it imposes on the projects it governs. The map declares one large module for the whole plugin (`pipeline-core`), and inside it the real import edges run upward: files in `lib/` import `scripts/` and `hooks/`, and `lib/` imports `lib/guard/`. Many files are over the size bound. Splitting the files and restoring the layering has to be done without breaking any artifact that is bound to the current paths and module ids (public contracts, the Verify suite registry, the protected-source tables, the capability inventory, the install closure). Two questions were open: which order the layers have, and how the boundary check treats the imports of test files, which sit beside their source and legitimately import upward (a lib test that runs the script it exercises; about 400 such edges). A third constraint comes from the ownership grammar, which has no prefix glob: a domain module inside `lib/` would need its files moved.
++
++## Decision
++
++1. **The layer order, lowest first.** `schemas` is below the plugin library (`plugins/pipeline-core/lib/*`). The plugin library is below `lib/guard`. `lib/guard` is below the plugin hooks and the plugin scripts, which are peers (neither imports the other). `harness` is above the plugin. **`repo-tools` is the top-level `scripts/` folder; it imports only the plugin library (through its allowed dependencies) and imports nothing from above, and nothing imports it** (the two root files `setup.mjs` and `install-agy.mjs`, which `harness` imports, stay outside this module). An upward import (lib to scripts or hooks, lib to `lib/guard`, plugin to harness) is a defect to remove by moving the shared piece down, never a dependency to declare.
++2. **The facade policy.** A file that is split keeps its path as a facade that imports and re-exports every name of its parts. Export names and behaviour never change. **The facade is permanent**: it is not removed once its importers could be repointed, because the path is bound by public contracts, registries and installed copies. (Removing a facade of five or fewer importers stays an optional later cleanup that needs its own decision; it is not part of this one.)
++3. **No file moves.** The paths of existing files do not change: the module cut follows folders that already exist, and big files are split in place behind a facade. No test file is moved or renamed, which keeps every entry of the protected Verify registry valid. New files are added only where they stay inside the protection and install surfaces of their folder (for example directly under `lib/guard/` for a guard split).
++4. **Q-TEST: option O1.** A test file's relative imports are **not** treated as edges against the declared dependency set of the module that owns the test. They are checked only against that module plus an explicitly declared test surface, so a test may import upward without a finding and without a declared cycle. Option **O2** (move the tests into a tests module) is rejected: 1,202 test files would move, the registry `harness/verify-suites.json` is a protected path, and 54 policy exceptions name tests. Option **O3** (declare the upward test edges as allowed dependencies) is rejected: it declares a cycle and defeats the layering the module cut exists to enforce.
++5. **What is not delivered here.** The code change that makes the boundary check implement O1 (a product change in the check, with no new policy key and no new map field; an older plugin stays stricter and is never refused for it) is a **prerequisite of the layer-module transaction T2**, which cuts `plugins/pipeline-core` into layer modules. T2 waits for the layering to reach zero non-test violations and for that check change. Until then the declared module graph is not cut and the layering is held by shrink-only cases (plan B.5).
++
++## Consequences
++
++- One decision record backs three kinds of work: layering slices (move the shared piece down), size splits (behind a permanent facade), and the map transactions that follow (T1 `repo-tools`, later T2).
++- The module id `pipeline-core` is never renamed or removed, so every record that names it stays resolvable; carved-out modules get longer `ownedPaths` and `pipeline-core` keeps the residue.
++- Permanent facades cost some indirection and a few lines per split file; they buy stable paths for contracts, registries and installed copies.
++- O1 loosens the gate for test files only. Tests stay owned and size-reported; only their upward imports stop counting as dependency violations. A future reader must not read O1 as "tests are unchecked".
++- Domain modules inside `lib/` (critic, codex, design, governance, model, dispatch, agy) are not decided here: they would need file moves, which Decision 3 excludes for this release.
++- No schema, policy key, map field or status value is added by this ADR, so projects read by an older plugin are unaffected.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 5b3a6f5dc..544f10bb7 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -113,6 +113,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0104](0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md) | An evidence-only follower commit and what a Verify result covers (Option A kept: the exact-commit binding stays; Option B needs a stored provenance field and a new ADR) | accepted | 2026-11-18 |
+ | [0105](0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md) | A PRD may name its user documentation; the review asks and the close offers one reader review, and neither blocks | accepted | 2026-11-19 |
+ | [0106](0106-product-acceptance-in-signature-mode-is-a-signed-proof.md) | Product acceptance in signature mode is a signed proof (stage 1, local; stage 2 needs PO decisions) | accepted | 2026-11-20 |
++| [0107](0107-layer-order-facade-policy-and-test-import-rule.md) | The layer order, the facade policy, no file moves, and the test-import rule (option O1; the check change that implements it is a prerequisite of the layer-module transaction, not part of this ADR) | accepted | 2026-11-20 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
