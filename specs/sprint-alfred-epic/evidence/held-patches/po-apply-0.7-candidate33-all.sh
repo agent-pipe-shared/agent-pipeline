@@ -31,7 +31,9 @@ for script in "${chains[@]}"; do
   present=0
   history=$(git log --format=%s)
   while IFS= read -r line; do
-    subject=$(printf '%s' "$line" | sed -E "s/^step [^ ]+ '(.*)'\$/\\1/")
+    # The line is `step <id> '<subject>'` in shell quoting (an apostrophe in a subject is written '"'"'): let the shell unquote it.
+    eval "set -- ${line#step }"
+    subject=$2
     total=$((total + 1))
     if grep -Fxq -- "$subject" <<<"$history"; then present=$((present + 1)); fi
   done < <(grep -E "^step [^ ]+ '" "$script" || true)
