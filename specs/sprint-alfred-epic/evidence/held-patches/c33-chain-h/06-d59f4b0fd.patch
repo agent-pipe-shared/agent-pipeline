@@ -1,0 +1,53 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index ece04e107e2cd3077eef567b0836b25ccbbf3bbf..3cb563ad69cf6e0fd3b141cfba5d049e0cdca65f 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -151,6 +151,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/settled-pending-plan.mjs` (candidate 33, kernel-closure S2: the settled-pending planner, split out of `lib/routine-repair.mjs`),
+   `lib/architecture-module-inventory.mjs`, `lib/architecture-overview.mjs`, `lib/architecture-baseline-core.mjs`,
+   `lib/architecture-fitness-baseline.mjs`, `lib/architecture-adoption-state.mjs` (candidate 33, L3-arch: the implementations the kernel-listed architecture scripts import from lib),
++  `lib/architecture-fitness-evaluators.mjs`, `lib/architecture-fitness-core.mjs`, `lib/architecture-remedy.mjs` (candidate 33, L3-arch part 2: the fitness evaluators in two parts and the remedy code),
+   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
+   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
+   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
+diff --git a/plugins/pipeline-core/lib/architecture-fitness-baseline.mjs b/plugins/pipeline-core/lib/architecture-fitness-baseline.mjs
+index c76bdf0867ac07526842a21bd2047c21b717538d..769618c921f5cfa51b3c41571f99ae413db25a4c 100644
+--- a/plugins/pipeline-core/lib/architecture-fitness-baseline.mjs
++++ b/plugins/pipeline-core/lib/architecture-fitness-baseline.mjs
+@@ -3,7 +3,7 @@
+  * The architecture baseline ratchet store reader of scripts/architecture-fitness.mjs (candidate 33, layering slice C33-L3AR2):
+  * `loadBaseline`, the baseline schema id and the default root it stands on, moved here byte-identically (DEFAULT_ROOT gains `export`)
+  * so that lib files no longer import the script for them. The script imports from this file and re-exports `loadBaseline` and the schema id.
+- * The evaluators stay in the script: they use scripts/architecture-remedy.mjs, which this slice does not move.
++ * The evaluators live in lib/architecture-fitness-evaluators.mjs and lib/architecture-fitness-core.mjs (candidate 33, layering slice C33-L3AR3).
+  */
+ import fs from "node:fs";
+ import path from "node:path";
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 84523015e10f8419be1398aee3add541b4e071fb..753c0dddadc8ca699f578b2d12af3d3082508e37 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -296,6 +296,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/architecture-baseline-core.mjs",
+   "plugins/pipeline-core/lib/architecture-fitness-baseline.mjs",
+   "plugins/pipeline-core/lib/architecture-adoption-state.mjs",
++  // Candidate 33 (L3-arch part 2): the fitness evaluators in two parts and the remedy code that the kernel-listed fitness and remedy scripts now import from lib.
++  "plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs",
++  "plugins/pipeline-core/lib/architecture-fitness-core.mjs",
++  "plugins/pipeline-core/lib/architecture-remedy.mjs",
+   "plugins/pipeline-core/lib/yaml-lite.mjs",
+   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
+   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index 887378a86cd2d777b9bbd61ccd9c2091c11723ac..44789d779c1567ecb5c46bf595e77bf137280f6d 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -56,7 +56,7 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ // when the declared module graph enforces the layer order. Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+   "analysis-run.mjs", "answered-intake-values.mjs",
+-  "architecture-entry-readiness.mjs", "calibration-verify-commit-transition.mjs",
++  "calibration-verify-commit-transition.mjs",
+   "chat-gate-ceremony.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
+   "codex-onboarding-app-server.mjs", "commit-worktree-dependencies.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+   "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "current-session-artifact-export.mjs",

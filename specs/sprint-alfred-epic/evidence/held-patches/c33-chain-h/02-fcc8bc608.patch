@@ -1,0 +1,2116 @@
+diff --git a/plugins/pipeline-core/lib/architecture-adoption-authority.mjs b/plugins/pipeline-core/lib/architecture-adoption-authority.mjs
+index 3e4d99ff76905959612330de9054fd5c045624a6..a54ac852a0e44ecd147c22edb23215024875852d 100644
+--- a/plugins/pipeline-core/lib/architecture-adoption-authority.mjs
++++ b/plugins/pipeline-core/lib/architecture-adoption-authority.mjs
+@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { createPoApprovalIntent, canonical } from "./po-approval-proof.mjs";
+ import { readHumanApprovalMode, readCriticalHumanProofPolicy, verifyAgainstTrustAnchors } from "./critical-human-proof-policy.mjs";
+-import { loadMapBundle } from "../scripts/module-inventory.mjs";
++import { loadMapBundle } from "./architecture-module-inventory.mjs";
+ const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
+ export const loadAdoptionMap = root => loadMapBundle(root, moduleSchema);
+ 
+diff --git a/plugins/pipeline-core/lib/architecture-baseline-core.mjs b/plugins/pipeline-core/lib/architecture-baseline-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..bfc75e1ff7233ca5c0da638770d81b42c8e92b7c
+--- /dev/null
++++ b/plugins/pipeline-core/lib/architecture-baseline-core.mjs
+@@ -0,0 +1,518 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Architecture baseline assessment of scripts/architecture-baseline.mjs (candidate 33, layering slice C33-L3AR2): the schema and status
++ * constants, the five significance axes, the evaluator, the decision summary compiler and the decision validator, moved here
++ * byte-identically so that lib files no longer import the script. The script imports from this file, re-exports every name it exported
++ * before and keeps the CLI (parseArgs, printHelp, main).
++ */
++import fs from "node:fs";
++import path from "node:path";
++import { createHash } from "node:crypto";
++import { execFileSync } from "node:child_process";
++import { validateAgainstSchema } from "./schema-lite.mjs";
++import { fileURLToPath } from "node:url";
++import { inspectEffectiveArchitectureDecisions, validateArchitectureDecisionSidecar } from "./architecture-effective-decisions.mjs";
++
++export const SCHEMA_BASELINE_RESULT = "pipeline.architecture-baseline-result.v1";
++export const SCHEMA_DECISION = "pipeline.architecture-decision.v1";
++export const SCHEMA_DECISION_V2 = "pipeline.architecture-decision.v2";
++export const SCHEMA_DECISION_SUMMARY = "pipeline.architecture-decisions-summary.v1";
++
++export const STATUS_INITIAL_ADR_REQUIRED = "initial-adr-required";
++export const STATUS_BASELINE_SUFFICIENT = "architecture-baseline-sufficient";
++export const STATUS_NO_MATERIAL_DECISION = "no-material-architecture-decision";
++
++/**
++ * 5 Deterministic Significance Axes from Issue #99 & Spec §7.1.
++ */
++export const SIGNIFICANCE_AXES = Object.freeze([
++  {
++    id: "system-structure-or-boundaries",
++    name: "System structure or component boundaries",
++    description: "Changes to component layout, exported module boundaries, inter-module dependency graph, public APIs, or architecture profiles."
++  },
++  {
++    id: "runtime-framework-dependency-storage-integration",
++    name: "Runtime, framework, dependency, storage, or integration strategy",
++    description: "Changes to language runtimes, package dependencies, storage persistence, database schemas/migrations, or integration adapters."
++  },
++  {
++    id: "deployment-and-execution-environment",
++    name: "Deployment and execution environment",
++    description: "Changes to execution runners, host requirements, external adapters, container specifications, or CI/CD pipelines."
++  },
++  {
++    id: "quality-attributes",
++    name: "Quality attributes",
++    description: "Changes impacting security, privacy, reliability, portability, or performance policies and infrastructure."
++  },
++  {
++    id: "costly-risky-or-hard-to-reverse",
++    name: "Choices that are costly, risky, or hard to reverse",
++    description: "Changes involving public contract freezes, wire protocols, breaking schema migrations, licenses, or irreversible architectural commitments."
++  }
++]);
++
++export function normalizePath(filePath) {
++  return filePath.replace(/\\/g, "/").replace(/^\.\//, "");
++}
++
++export function isNonMaterialPath(filePath) {
++  const normalized = normalizePath(filePath);
++  // Tests, scratch, evidence, markdown docs outside ADRs/architecture
++  if (
++    normalized.startsWith("scratch/") ||
++    normalized.startsWith("evidence/") ||
++    normalized.startsWith("backlog/evidence/") ||
++    /^(?:specs\/[^/]+\/evidence\/)/.test(normalized) ||
++    normalized.endsWith(".test.mjs") ||
++    normalized.endsWith(".test.js") ||
++    normalized.endsWith(".test.ts") ||
++    normalized.endsWith(".spec.mjs") ||
++    normalized.endsWith(".spec.js") ||
++    normalized.endsWith(".spec.ts") ||
++    normalized.includes("/fixtures/") ||
++    normalized.startsWith("fixtures/")
++  ) {
++    return true;
++  }
++  // Markdown docs outside adr/architecture
++  if (
++    normalized.endsWith(".md") &&
++    !normalized.startsWith("docs/adr/") &&
++    !normalized.includes("architecture") &&
++    !normalized.includes("contract") &&
++    !normalized.includes("guardrail") &&
++    !normalized.includes("policy")
++  ) {
++    return true;
++  }
++  return false;
++}
++
++/**
++ * Evaluates which of the 5 significance axes match a given set of file paths.
++ * @param {string[]} files
++ * @param {object} [options]
++ * @returns {{ axesEvaluated: Array, matches: Array }}
++ */
++export function evaluateSignificanceAxes(files, options = {}) {
++  const matches = [];
++  const triggeredAxisIds = new Set();
++
++  for (const rawPath of files) {
++    const p = normalizePath(rawPath);
++
++    // Skip non-material paths
++    if (isNonMaterialPath(p)) {
++      continue;
++    }
++
++    // Axis 1: System structure or component boundaries
++    if (
++      p.startsWith("contracts/") ||
++      p.startsWith("api/") ||
++      p.startsWith("interfaces/") ||
++      p.startsWith("schemas/") ||
++      p.startsWith("project/architecture-") ||
++      p.includes("architecture-profile") ||
++      p.includes("module-inventory") ||
++      p === "docs/adr/0063-repository-directory-contract.md" ||
++      /(?:^|\/)index\.(?:mjs|js|ts|jsx|tsx)$/.test(p) ||
++      (p === "package.json" && options.packageJsonBoundaryChange)
++    ) {
++      triggeredAxisIds.add("system-structure-or-boundaries");
++      matches.push({
++        axis: "system-structure-or-boundaries",
++        path: p,
++        reason: "Component boundary, public interface, module export, or architecture layout changed"
++      });
++    }
++
++    // Axis 2: Runtime, framework, dependency, storage, or integration strategy
++    if (
++      p === "package.json" ||
++      p === "package-lock.json" ||
++      p === "pnpm-lock.yaml" ||
++      p === "yarn.lock" ||
++      p === "bun.lockb" ||
++      p === "Cargo.toml" ||
++      p === "Cargo.lock" ||
++      p === "go.mod" ||
++      p === "go.sum" ||
++      p === "requirements.txt" ||
++      p === "pyproject.toml" ||
++      p === "Gemfile" ||
++      p === "pom.xml" ||
++      p === "build.gradle" ||
++      p === ".nvmrc" ||
++      p === ".node-version" ||
++      p.startsWith("prisma/") ||
++      p.startsWith("migrations/") ||
++      p.startsWith("sql/") ||
++      p.startsWith("db/") ||
++      p.startsWith("orm/") ||
++      p.endsWith(".sql") ||
++      p.includes("/adapters/") ||
++      p.startsWith("adapters/") ||
++      p.startsWith("integrations/")
++    ) {
++      triggeredAxisIds.add("runtime-framework-dependency-storage-integration");
++      matches.push({
++        axis: "runtime-framework-dependency-storage-integration",
++        path: p,
++        reason: "Dependency manifest, storage persistence, runtime version, or integration adapter changed"
++      });
++    }
++
++    // Axis 3: Deployment and execution environment
++    if (
++      p.startsWith(".github/") ||
++      p === ".gitlab-ci.yml" ||
++      p.startsWith(".circleci/") ||
++      p === "Jenkinsfile" ||
++      p.startsWith("Dockerfile") ||
++      p.startsWith("Containerfile") ||
++      p.startsWith("docker-compose") ||
++      p.startsWith("k8s/") ||
++      p.startsWith("helm/") ||
++      p.startsWith("terraform/") ||
++      p === "guard-config.json" ||
++      p.startsWith("project/guard-config") ||
++      p.startsWith(".agents/") ||
++      p.startsWith(".claude/") ||
++      p.startsWith("runners/") ||
++      p === "hooks.json" ||
++      p.endsWith("hooks.json")
++    ) {
++      triggeredAxisIds.add("deployment-and-execution-environment");
++      matches.push({
++        axis: "deployment-and-execution-environment",
++        path: p,
++        reason: "Deployment pipeline, container definition, runner configuration, or execution boundary changed"
++      });
++    }
++
++    // Axis 4: Quality attributes
++    if (
++      p.startsWith("guardrails/") ||
++      p.startsWith("policies/") ||
++      p.startsWith("security/") ||
++      p.startsWith("auth/") ||
++      p.startsWith("crypto/") ||
++      p.startsWith("telemetry/") ||
++      p.startsWith("metrics/") ||
++      p.startsWith("monitoring/")
++    ) {
++      triggeredAxisIds.add("quality-attributes");
++      matches.push({
++        axis: "quality-attributes",
++        path: p,
++        reason: "Security policy, guardrail, privacy control, crypto configuration, or telemetry metric changed"
++      });
++    }
++
++    // Axis 5: Choices that are costly, risky, or hard to reverse
++    if (
++      p.startsWith("LICENSE") ||
++      p.startsWith("COPYING") ||
++      p.includes("contract-freeze") ||
++      p.startsWith("freeze/") ||
++      p.endsWith(".proto") ||
++      p.endsWith(".thrift") ||
++      p.endsWith(".avro") ||
++      p.startsWith("idl/") ||
++      p.includes("deprecation")
++    ) {
++      triggeredAxisIds.add("costly-risky-or-hard-to-reverse");
++      matches.push({
++        axis: "costly-risky-or-hard-to-reverse",
++        path: p,
++        reason: "License, public contract freeze, wire protocol IDL, or irreversible commitment changed"
++      });
++    }
++  }
++
++  const axesEvaluated = SIGNIFICANCE_AXES.map((axis) => ({
++    id: axis.id,
++    name: axis.name,
++    triggered: triggeredAxisIds.has(axis.id)
++  }));
++
++  return { axesEvaluated, matches };
++}
++
++/**
++ * Checks whether baseline ADRs exist in the repository covering architectural decisions.
++ * @param {string} root
++ * @returns {{ hasBaseline: boolean, count: number, acceptedCount: number, adrs: Array }}
++ */
++export function checkBaselineAdrs(root) {
++  const adrDir = path.join(root, "docs", "adr");
++  if (!fs.existsSync(adrDir)) {
++    return { hasBaseline: false, count: 0, acceptedCount: 0, adrs: [] };
++  }
++
++  let entries = [];
++  try {
++    entries = fs.readdirSync(adrDir);
++  } catch {
++    return { hasBaseline: false, count: 0, acceptedCount: 0, adrs: [] };
++  }
++
++  const adrs = [];
++  for (const entry of entries) {
++    if (entry.endsWith(".md") || entry.endsWith(".json")) {
++      const fullPath = path.join(adrDir, entry);
++      try {
++        const content = fs.readFileSync(fullPath, "utf8");
++        let status = "unknown";
++        let id = entry.replace(/\.(?:md|json)$/, "");
++
++        if (entry.endsWith(".json")) {
++          try {
++            const parsed = JSON.parse(content);
++            if (parsed.status) status = parsed.status;
++            if (parsed.id) id = parsed.id;
++          } catch {
++            // ignore malformed json
++          }
++        } else {
++          const statusMatch = /\b(?:status|Status)\b[\s:*]+["']?([a-z]+)["']?/i.exec(content);
++          if (statusMatch) {
++            status = statusMatch[1].toLowerCase();
++          }
++        }
++
++        adrs.push({ id, file: entry, status });
++      } catch {
++        // ignore unreadable file
++      }
++    }
++  }
++
++  const acceptedCount = adrs.filter((a) => a.status === "accepted").length;
++  const hasBaseline = acceptedCount > 0;
++
++  return {
++    hasBaseline,
++    count: adrs.length,
++    acceptedCount,
++    adrs
++  };
++}
++
++/**
++ * Retrieves changed files using git diff inside root.
++ */
++export function getChangedFilesFromGit(root, options = {}) {
++  const { diff, from, through } = options;
++  const execOptions = { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
++
++  try {
++    if (from && through) {
++      const out = execFileSync("git", ["diff", "--name-only", from + ".." + through], execOptions);
++      return out.split("\n").map((s) => s.trim()).filter(Boolean);
++    }
++    if (diff) {
++      const out = execFileSync("git", ["diff", "--name-only", diff], execOptions);
++      return out.split("\n").map((s) => s.trim()).filter(Boolean);
++    }
++
++    const diffHead = execFileSync("git", ["diff", "--name-only", "HEAD"], execOptions);
++    const untracked = execFileSync("git", ["status", "--porcelain"], execOptions);
++    const files = new Set(diffHead.split("\n").map((s) => s.trim()).filter(Boolean));
++
++    for (const line of untracked.split("\n")) {
++      const trimmed = line.trim();
++      if (trimmed) {
++        const p = trimmed.slice(3).trim();
++        if (p) files.add(p);
++      }
++    }
++
++    return Array.from(files);
++  } catch {
++    return [];
++  }
++}
++
++/**
++ * Evaluates architecture baseline assessment against a repo root and changed files.
++ * @param {object} options
++ * @param {string} [options.root]
++ * @param {string} [options.diff]
++ * @param {string} [options.from]
++ * @param {string} [options.through]
++ * @param {string[]} [options.files]
++ * @returns {object} pipeline.architecture-baseline-result.v1
++ */
++export function evaluateArchitectureBaseline(options = {}) {
++  const root = options.root ? path.resolve(options.root) : process.cwd();
++  const files = options.files ?? getChangedFilesFromGit(root, options);
++
++  const { axesEvaluated, matches } = evaluateSignificanceAxes(files, options);
++
++  let status = STATUS_NO_MATERIAL_DECISION;
++  let recommendation = STATUS_NO_MATERIAL_DECISION;
++
++  if (matches.length > 0) {
++    const baselineInfo = checkBaselineAdrs(root);
++    if (baselineInfo.hasBaseline) {
++      status = STATUS_BASELINE_SUFFICIENT;
++      recommendation = STATUS_BASELINE_SUFFICIENT;
++    } else {
++      status = STATUS_INITIAL_ADR_REQUIRED;
++      recommendation = STATUS_INITIAL_ADR_REQUIRED;
++    }
++  }
++
++  return {
++    schema: SCHEMA_BASELINE_RESULT,
++    status,
++    axesEvaluated,
++    matches,
++    recommendation
++  };
++}
++
++/**
++ * Compiles a living decision summary from docs/adr/ into project/architecture-decisions.compiled.json.
++ * @param {string} root
++ * @param {object} [options]
++ * @returns {object} compiled summary payload
++ */
++export function compileDecisionSummary(root, options = {}) {
++  const adrDir = path.join(root, "docs", "adr");
++  const summaryFile = options.outputPath || path.join(root, "project", "architecture-decisions.compiled.json");
++
++  const decisions = [];
++
++  if (fs.existsSync(adrDir)) {
++    const entries = fs.readdirSync(adrDir).sort();
++    for (const entry of entries) {
++      if (entry.endsWith(".json")) {
++        try {
++          const raw = JSON.parse(fs.readFileSync(path.join(adrDir, entry), "utf8"));
++          if (raw.schema === SCHEMA_DECISION || raw.id) {
++            decisions.push({
++              id: raw.id,
++              title: raw.title || entry,
++              status: raw.status || "accepted",
++              scope: raw.scope || "project",
++              digest: raw.digest || null,
++              supersedes: raw.supersedes || null,
++              exception: raw.exception || null,
++              ...(raw.schema === "pipeline.architecture-decision.v2" ? { moduleIds: raw.moduleIds } : {})
++            });
++            // A self-declared `waived` sidecar is not a human-authorized active
++            // exception. Effective status is resolved separately below.
++          }
++        } catch {
++          // ignore malformed
++        }
++      } else if (entry.endsWith(".md")) {
++        const id = entry.replace(/\.md$/, "");
++        const content = fs.readFileSync(path.join(adrDir, entry), "utf8");
++        const statusMatch = /\b(?:status|Status)\b[\s:*]+["']?([a-z]+)["']?/i.exec(content);
++        const status = statusMatch ? statusMatch[1].toLowerCase() : "accepted";
++        const titleMatch = /^#\s+(.+)$/m.exec(content);
++        const title = titleMatch ? titleMatch[1].trim() : id;
++
++        const sidecarPath = path.join(adrDir, entry.replace(/\.md$/, ".json"));
++        if (!fs.existsSync(sidecarPath)) {
++          decisions.push({
++            id,
++            title,
++            status,
++            scope: "project",
++            digest: createHash("sha256").update(content, "utf8").digest("hex"),
++            supersedes: null,
++            exception: null
++          });
++        }
++      }
++    }
++  }
++
++  const effective = inspectEffectiveArchitectureDecisions({
++    rootDir: root,
++    area: "project",
++    now: options.now ?? new Date().toISOString(),
++  });
++  const payload = {
++    schema: SCHEMA_DECISION_SUMMARY,
++    compiledAt: new Date().toISOString(),
++    authorityStatus: effective.status === "ready" ? "source-validated" : "inventory-only",
++    effectiveProjection: {
++      status: effective.status,
++      code: effective.code,
++      projectionSha256: effective.projectionSha256,
++      // Only the byte-validated reader may populate this applicable set.
++      // `decisions` below is a historical inventory, not an authority list.
++      decisions: effective.decisions,
++      decisionIds: effective.decisions.map(({ id }) => id),
++      findings: effective.findings,
++    },
++    count: decisions.length,
++    decisions,
++    activeExceptions: effective.activeExceptions,
++  };
++
++  if (options.write !== false) {
++    const dir = path.dirname(summaryFile);
++    fs.mkdirSync(dir, { recursive: true });
++    fs.writeFileSync(summaryFile, JSON.stringify(payload, null, 2) + "\n", "utf8");
++  }
++
++  return payload;
++}
++
++/**
++ * Validates a decision record object against schema pipeline.architecture-decision.v1.
++ * @param {object} record
++ * @param {object} [schema]
++ * @returns {{ valid: boolean, errors: string[] }}
++ */
++export function validateArchitectureDecision(record, schema) {
++  let activeSchema = schema;
++  if (!activeSchema) {
++    // C20 G20-26: both sidecar schemas ship in the plugin (schemas/, byte-pinned to the repository copies), so a consumer
++    // validates against the same closed shape as this repository. The path comes from fileURLToPath: the earlier
++    // string surgery on the file URL was wrong on Windows and only reached the repository root's schemas/.
++    const version = record?.schema === SCHEMA_DECISION_V2 ? "v2" : "v1";
++    try {
++      activeSchema = JSON.parse(fs.readFileSync(
++        fileURLToPath(new URL(`../schemas/pipeline.architecture-decision.${version}.json`, import.meta.url)), "utf8"));
++    } catch {
++      // fallback: the structural checks below still apply
++    }
++  }
++
++  const baseResult = activeSchema
++    ? validateAgainstSchema(record, activeSchema)
++    : { valid: true, errors: [] };
++  const errors = [...baseResult.errors];
++
++  if (!record || typeof record !== "object") {
++    if (errors.length === 0) errors.push("Decision record must be an object");
++    return { valid: false, errors };
++  }
++
++  if (record.schema && record.schema !== SCHEMA_DECISION && record.schema !== SCHEMA_DECISION_V2) {
++    errors.push("schema must be " + SCHEMA_DECISION + " or " + SCHEMA_DECISION_V2);
++  }
++  if (record.digest !== undefined && (typeof record.digest !== "string" || !/^[a-f0-9]{64}$/u.test(record.digest))) {
++    errors.push("$.digest: digest must be a 64-character lowercase SHA-256 hex string");
++  }
++  if (record.id !== undefined && (typeof record.id !== "string" || !/^[A-Za-z0-9._-]+$/u.test(record.id))) {
++    errors.push("$.id: id must match pattern ^[A-Za-z0-9._-]+$");
++  }
++  // schema-lite does not evaluate const / pattern / minItems / uniqueItems / format, so the closed shape that submit-plan and the
++  // effective-decision reader enforce is applied here too: a record that passes `--validate` also passes the structural ADR check.
++  if (errors.length === 0 && !validateArchitectureDecisionSidecar(record)) {
++    errors.push("$: record fails the structural sidecar check (date YYYY-MM-DD, scope/schema agreement, sorted unique moduleIds for v2, closed keys)");
++  }
++
++  return { valid: errors.length === 0, errors };
++}
+diff --git a/plugins/pipeline-core/lib/architecture-design.mjs b/plugins/pipeline-core/lib/architecture-design.mjs
+index 0206be3a18fd2f2147a79c4bdc384ad870a95301..a03c29da01066c48222122af63a63aa417366f0f 100644
+--- a/plugins/pipeline-core/lib/architecture-design.mjs
++++ b/plugins/pipeline-core/lib/architecture-design.mjs
+@@ -15,9 +15,9 @@ import { inspectApprovedDesignDecisionBindings, retainApprovedDesignArchitecture
+ import { designAdvisoryAdmission } from "./guard-devplan-policy.mjs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
+ import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
+-import { resolveModuleForPath } from "../scripts/module-inventory.mjs";
++import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
+-import { renderArchitectureOverview } from "../scripts/generate-architecture-overview.mjs";
++import { renderArchitectureOverview } from "./architecture-overview.mjs";
+ const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
+ 
+ export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
+diff --git a/plugins/pipeline-core/lib/architecture-effective-decisions.mjs b/plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+index ddfdc947977643d42f51d2de305a68a5da9d9f13..11e60acfc3f05b9e896796a7a3e65d870f7ce0af 100644
+--- a/plugins/pipeline-core/lib/architecture-effective-decisions.mjs
++++ b/plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+@@ -6,7 +6,7 @@
+ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+ import { isAbsolute, join, resolve } from "node:path";
+-import { loadMapBundle } from "../scripts/module-inventory.mjs";
++import { loadMapBundle } from "./architecture-module-inventory.mjs";
+ import { readEffectiveDesignArchitectureAuthority } from "./design-decision-bindings.mjs";
+ 
+ const SCHEMA = "pipeline.architecture-effective-decisions.v1";
+diff --git a/plugins/pipeline-core/lib/architecture-entry-readiness.mjs b/plugins/pipeline-core/lib/architecture-entry-readiness.mjs
+index 8fc0707f0cffa8233ca7acf9ff686c03ae5766a8..2e5b135f4ec11f3cfccee012646fe720a46415ed 100644
+--- a/plugins/pipeline-core/lib/architecture-entry-readiness.mjs
++++ b/plugins/pipeline-core/lib/architecture-entry-readiness.mjs
+@@ -18,7 +18,7 @@ import {
+   resolveAdoptionState,
+ } from "../scripts/architecture-adoption.mjs";
+ import { evaluateArchitectureFitness, evaluateNavigationCurrency } from "../scripts/architecture-fitness.mjs";
+-import { inspectArchitectureReentryPointer, loadMapBundle, resolveModuleForPath } from "../scripts/module-inventory.mjs";
++import { inspectArchitectureReentryPointer, loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
+ import { readCheckpointArchitectureDebt } from "./checkpoint-push-audit.mjs";
+ import { inspectArchitectureDesign } from "./architecture-design.mjs";
+ import { withClass9RequiredScope } from "./architecture-adoption-authority.mjs";
+diff --git a/plugins/pipeline-core/lib/architecture-module-inventory.mjs b/plugins/pipeline-core/lib/architecture-module-inventory.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..93b397947815cea3017130e3dd8c1866fe7ae8a0
+--- /dev/null
++++ b/plugins/pipeline-core/lib/architecture-module-inventory.mjs
+@@ -0,0 +1,340 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Governed module inventory loader, validator and path resolver of scripts/module-inventory.mjs (candidate 33, layering slice C33-L3AR2),
++ * moved here byte-identically so that lib files no longer import the script. The script imports from this file, re-exports every name
++ * it exported before and keeps the CLI.
++ */
++import fs from "node:fs";
++import path from "node:path";
++import { fileURLToPath } from "node:url";
++import { parseYaml, YamlLiteError } from "./yaml-lite.mjs";
++import { validateAgainstSchema } from "./schema-lite.mjs";
++
++const __dirname = path.dirname(fileURLToPath(import.meta.url));
++// This script ships inside `<plugin>/scripts/`; the schema ships beside it at
++// `<plugin>/schemas/`. Resolving through the source repository root happened
++// to work in development but points at the marketplace root after installation.
++const SCHEMA_PATH = path.resolve(__dirname, "../schemas/pipeline.module-inventory.v1.json");
++
++let cachedSchema = null;
++export function getModuleInventorySchema() {
++  if (!cachedSchema) {
++    if (fs.existsSync(SCHEMA_PATH)) {
++      cachedSchema = JSON.parse(fs.readFileSync(SCHEMA_PATH, "utf8"));
++    } else {
++      throw new Error(`Module inventory schema not found at ${SCHEMA_PATH}`);
++    }
++  }
++  return cachedSchema;
++}
++
++/**
++ * Extracts YAML frontmatter and body from markdown content.
++ */
++export function extractFrontmatter(content) {
++  if (!content.startsWith("---")) {
++    return { frontmatterText: null, bodyText: content, hasFrontmatter: false };
++  }
++  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
++  if (!match) {
++    return { frontmatterText: null, bodyText: content, hasFrontmatter: false };
++  }
++  return { frontmatterText: match[1], bodyText: match[2], hasFrontmatter: true };
++}
++
++/**
++ * Loads and parses a single concept file, validating its frontmatter.
++ */
++export function loadConceptFile(filePath, schema = getModuleInventorySchema()) {
++  if (!fs.existsSync(filePath)) {
++    return { ok: false, module: null, errors: [`File not found: ${filePath}`] };
++  }
++  const content = fs.readFileSync(filePath, "utf8");
++  const { frontmatterText, hasFrontmatter } = extractFrontmatter(content);
++  if (!hasFrontmatter || !frontmatterText) {
++    return {
++      ok: false,
++      module: null,
++      errors: [`${filePath}: missing YAML frontmatter (must start and end with '---')`]
++    };
++  }
++
++  let parsedFrontmatter;
++  try {
++    parsedFrontmatter = parseYaml(frontmatterText);
++  } catch (err) {
++    const message = err instanceof YamlLiteError ? err.message : String(err);
++    return {
++      ok: false,
++      module: null,
++      errors: [`${filePath}: YAML frontmatter parse error: ${message}`]
++    };
++  }
++
++  if (!parsedFrontmatter || typeof parsedFrontmatter !== "object" || Array.isArray(parsedFrontmatter)) {
++    return {
++      ok: false,
++      module: null,
++      errors: [`${filePath}: YAML frontmatter must be a key-value mapping`]
++    };
++  }
++
++  // Validate frontmatter against schema
++  const validation = validateAgainstSchema(parsedFrontmatter, schema);
++  if (!validation.valid) {
++    return {
++      ok: false,
++      module: parsedFrontmatter,
++      errors: validation.errors.map((e) => `${filePath}: ${e}`)
++    };
++  }
++
++  const moduleRow = {
++    type: parsedFrontmatter.type ?? null,
++    id: parsedFrontmatter.id,
++    responsibility: parsedFrontmatter.responsibility,
++    nonResponsibilities: parsedFrontmatter.nonResponsibilities || [],
++    ownedPaths: parsedFrontmatter.ownedPaths || [],
++    publicContracts: parsedFrontmatter.publicContracts || [],
++    allowedDependencies: parsedFrontmatter.allowedDependencies || [],
++    authorityEffects: parsedFrontmatter.authorityEffects || [],
++    verificationEntryPoints: parsedFrontmatter.verificationEntryPoints || [],
++    ...(parsedFrontmatter.kind === undefined ? {} : { kind: parsedFrontmatter.kind }),
++    adrReferences: parsedFrontmatter.adrReferences || [],
++    profileSource: parsedFrontmatter.profileSource || "inherited-agent-first",
++    provisional: Boolean(parsedFrontmatter.provisional),
++    candidateBinding: parsedFrontmatter.candidateBinding || null,
++    conceptFilePath: filePath
++  };
++
++  return { ok: true, module: moduleRow, errors: [] };
++}
++
++/**
++ * Loads all concept files from architecture/map in the specified root directory.
++ */
++export function loadMapBundle(rootDir = process.cwd(), schema = getModuleInventorySchema()) {
++  const mapDir = path.join(rootDir, "architecture/map");
++  const errors = [];
++  const modules = [];
++
++  if (!fs.existsSync(mapDir)) {
++    return {
++      ok: false,
++      modules: [],
++      errors: [`Map bundle directory not found: ${mapDir}`],
++      indexFileExists: false
++    };
++  }
++
++  const indexFile = path.join(mapDir, "index.md");
++  const indexFileExists = fs.existsSync(indexFile);
++  const declaresOkfV01 = indexFileExists && /\bOKF v0\.1\b/u.test(fs.readFileSync(indexFile, "utf8"));
++  if (!indexFileExists) {
++    errors.push(`Root map index missing: ${indexFile}`);
++  }
++
++  const entries = fs.readdirSync(mapDir, { withFileTypes: true });
++  const moduleFiles = entries
++    .filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "index.md")
++    .map((e) => path.join(mapDir, e.name));
++
++  const seenIds = new Set();
++
++  for (const file of moduleFiles) {
++    const result = loadConceptFile(file, schema);
++    if (!result.ok) {
++      errors.push(...result.errors);
++    } else {
++      const mod = result.module;
++      if (seenIds.has(mod.id)) {
++        errors.push(`Duplicate module ID "${mod.id}" in ${file}`);
++      } else {
++        if (declaresOkfV01 && (typeof mod.type !== "string" || mod.type.trim() === "")) {
++          errors.push(`${file}: OKF v0.1 concept requires a non-empty type`);
++        }
++        seenIds.add(mod.id);
++        modules.push(mod);
++      }
++    }
++  }
++
++  // Validate allowedDependencies point to known module IDs
++  for (const mod of modules) {
++    for (const dep of mod.allowedDependencies) {
++      if (!seenIds.has(dep)) {
++        errors.push(`Module "${mod.id}" declares unknown allowedDependency "${dep}"`);
++      }
++    }
++  }
++
++  return {
++    ok: errors.length === 0,
++    modules,
++    errors,
++    indexFileExists
++  };
++}
++
++const ADR_DRAFT_REFERENCE = /^(?:\.\/)?docs\/adr\/draft-([a-z0-9][a-z0-9-]{0,63})\.(?:md|json)$/u;
++
++/** C28-PLAN-GATES: the slug when `ref` names an ADR proposal (docs/adr/draft-<slug>.md|json), else null. A draft is never an accepted decision. */
++export function adrDraftReferenceSlug(ref) {
++  return typeof ref === "string" ? ADR_DRAFT_REFERENCE.exec(ref)?.[1] ?? null : null;
++}
++
++/** The adrReferences of `modules` that cite a draft: `{ moduleId, reference, slug }`. Read-only; the map bytes are signed design targets and are never rewritten. */
++export function adrDraftReferenceFindings(modules) {
++  const found = [];
++  for (const module of Array.isArray(modules) ? modules : []) {
++    for (const reference of Array.isArray(module?.adrReferences) ? module.adrReferences : []) {
++      const slug = adrDraftReferenceSlug(reference);
++      if (slug !== null) found.push({ moduleId: module.id, reference, slug });
++    }
++  }
++  return found;
++}
++
++/** One line per finding for a reader that must not fail on it (the map stays valid; the citation is what is wrong). */
++export function adrDraftReferenceWarnings(modules) {
++  return adrDraftReferenceFindings(modules).map(({ moduleId, reference, slug }) => `Warning: module ${moduleId} lists the ADR draft ${reference} in adrReferences; a draft is a proposal, not an accepted decision. `
++    + `Cite the accepted record docs/adr/NNNN-${slug}.md once the proposal is bound (bind-adr-proposals.mjs prints the exact path as adrReferences), or remove the reference if the draft was discarded.`);
++}
++
++/**
++ * Matches a relative file path against a pattern like 'plugins/pipeline-core/**'
++ */
++export function pathMatchesPattern(relPath, pattern) {
++  const normalizedPath = relPath.replace(/\\/g, "/");
++  const normalizedPattern = pattern.replace(/\\/g, "/");
++
++  if (normalizedPattern.endsWith("/**")) {
++    const prefix = normalizedPattern.slice(0, -3);
++    return normalizedPath === prefix || normalizedPath.startsWith(prefix + "/");
++  }
++
++  if (normalizedPattern.endsWith("/*")) {
++    const prefix = normalizedPattern.slice(0, -2);
++    if (!normalizedPath.startsWith(prefix + "/")) return false;
++    const remainder = normalizedPath.slice(prefix.length + 1);
++    return !remainder.includes("/");
++  }
++
++  return normalizedPath === normalizedPattern;
++}
++
++/**
++ * Resolves a file path to its owning governed module.
++ */
++export function resolveModuleForPath(filePath, inventory) {
++  const moduleList = Array.isArray(inventory) ? inventory : (inventory?.modules || []);
++  if (!filePath || moduleList.length === 0) return null;
++
++  // Concept files belong to the consuming repository, not the plugin's own
++  // installation tree. A plugin-only install may live in a wholly different
++  // checkout from the architecture map it is inspecting.
++  let normalizedPath = filePath.replace(/\\/g, "/");
++  if (path.isAbsolute(normalizedPath)) {
++    if (moduleList.some((mod) => typeof mod.conceptFilePath !== "string"
++      || !path.isAbsolute(mod.conceptFilePath))) return null;
++    const roots = new Set(moduleList.map((mod) => mod.conceptFilePath)
++      .map((value) => path.resolve(path.dirname(value), "../..").replace(/\\/g, "/")));
++    if (roots.size !== 1) return null;
++    const [root] = roots;
++    if (!normalizedPath.startsWith(`${root}/`)) return null;
++    normalizedPath = normalizedPath.slice(root.length + 1);
++  }
++  if (normalizedPath.startsWith("./")) {
++    normalizedPath = normalizedPath.slice(2);
++  }
++
++  let bestMatch = null;
++  let bestMatchLength = -1;
++  let ambiguous = false;
++
++  for (const mod of moduleList) {
++    for (const pattern of mod.ownedPaths || []) {
++      if (pathMatchesPattern(normalizedPath, pattern)) {
++        const patternLength = pattern.length;
++        if (patternLength > bestMatchLength) {
++          bestMatch = mod;
++          bestMatchLength = patternLength;
++          ambiguous = false;
++        } else if (patternLength === bestMatchLength && bestMatch?.id !== mod.id) {
++          ambiguous = true;
++        }
++      }
++    }
++  }
++
++  return ambiguous ? null : bestMatch;
++}
++
++/**
++ * Returns the 6-step re-entry reading order for a task touching given module IDs.
++ */
++export function getReentryReadingOrder(rootDir = process.cwd(), touchedModuleIds = []) {
++  const mapDir = path.join(rootDir, "architecture/map");
++  const touchedFiles = (touchedModuleIds || []).map((id) =>
++    path.join(mapDir, `${id}.md`)
++  );
++
++  return [
++    {
++      step: 1,
++      name: "AGENTS.md entry point",
++      path: path.join(rootDir, "AGENTS.md"),
++      description: "Universal entry point, conventions, and pointer to architecture map."
++    },
++    {
++      step: 2,
++      name: "Root map index",
++      path: path.join(mapDir, "index.md"),
++      description: "Root concept map index and inventory overview."
++    },
++    {
++      step: 3,
++      name: "Touched module concept files",
++      paths: touchedFiles,
++      description: "Concept file(s) for exactly the modules touched by the task."
++    },
++    {
++      step: 4,
++      name: "Compiled decision summary",
++      path: path.join(rootDir, "project/architecture-decisions.compiled.json"),
++      description: "Living ADR summaries filtered by task applicability."
++    },
++    {
++      step: 5,
++      name: "Lifecycle state & bootstrap",
++      command: "pipeline-core:pipeline-start",
++      description: "Sanctioned next actions via runtime bootstrap."
++    },
++    {
++      step: 6,
++      name: "Owned implementation surface",
++      description: "Targeted source files owned by the authorized module(s)."
++    }
++  ];
++}
++
++/**
++ * Read-only AC-23 entry check for a governed project. This proves the root
++ * pointer exists; it does not claim that a host executed pipeline-start or
++ * that an ADR summary has been semantically resolved.
++ */
++export function inspectArchitectureReentryPointer(rootDir = process.cwd()) {
++  const entryPath = path.join(path.resolve(rootDir), "AGENTS.md");
++  try {
++    if (!fs.lstatSync(entryPath).isFile()) {
++      return { ok: false, code: "ARCHITECTURE-ENTRY-ALIAS-OR-NONFILE", path: entryPath };
++    }
++    const entry = fs.readFileSync(entryPath, "utf8");
++    if (!/\]\(\s*(?:\.\/)?architecture\/map\/index\.md(?:#[^)]*)?\s*\)/u.test(entry)) {
++      return { ok: false, code: "ARCHITECTURE-ENTRY-MAP-POINTER-MISSING", path: entryPath };
++    }
++    return { ok: true, code: null, path: entryPath, mapPath: "architecture/map/index.md" };
++  } catch (error) {
++    return { ok: false, code: error?.code === "ENOENT" ? "ARCHITECTURE-ENTRY-MISSING" : "ARCHITECTURE-ENTRY-UNREADABLE", path: entryPath };
++  }
++}
+diff --git a/plugins/pipeline-core/lib/architecture-overview.mjs b/plugins/pipeline-core/lib/architecture-overview.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c618471ad83b94776f4c5e7bb103e346feaddd17
+--- /dev/null
++++ b/plugins/pipeline-core/lib/architecture-overview.mjs
+@@ -0,0 +1,140 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * Offline, source-derived human view of the governed architecture map: the renderer, the read and the write of
++ * scripts/generate-architecture-overview.mjs (candidate 33, layering slice C33-L3AR2), moved here byte-identically (OUTPUT gains
++ * `export`) so that lib files no longer import the script. The script imports from this file, re-exports every name it exported
++ * before and keeps the CLI.
++ */
++import { createHash, randomBytes } from "node:crypto";
++import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
++import { dirname, resolve } from "node:path";
++import { loadMapBundle } from "./architecture-module-inventory.mjs";
++
++export const OUTPUT = "architecture/map/overview.html";
++const ID = /^[a-z][a-z0-9-]*$/u;
++const SAFE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_@+./-]+$/u;
++const escapeHtml = (value) => String(value).replace(/[&<>"']/gu, (char) => ({
++  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
++})[char]);
++function safePath(path) {
++  if (typeof path !== "string" || !SAFE_PATH.test(path) || path.includes("//") || path.includes("/./")
++    || path.startsWith("./") || path.includes("\\")) throw new Error("architecture overview contains an unsafe path");
++  return path.split("/").map(encodeURIComponent).join("/");
++}
++function sourceLink(path) { return `../../${safePath(path)}`; }
++function contractTarget(path) {
++  if (path.endsWith("/**")) {
++    safePath(path.slice(0, -3));
++    return `${escapeHtml(path)} <span class="small">(path pattern; no single source file)</span>`;
++  }
++  return `<a href="${escapeHtml(sourceLink(path))}">${escapeHtml(path)} ↗</a>`;
++}
++function conceptDescription(source, path) {
++  const line = source.split("\n").find((entry) => entry.startsWith(`- \`${path}\`: `));
++  return line ? line.slice(`- \`${path}\`: `.length).trim() : null;
++}
++function dependencyDescription(source, id) {
++  const prefix = `- [${id}](${id}.md): `;
++  const line = source.split("\n").find((entry) => entry.startsWith(prefix));
++  return line ? line.slice(prefix.length).trim() : null;
++}
++function linkedModules(ids) {
++  return ids.length ? ids.map((id) => `<a href="#module-${escapeHtml(id)}">${escapeHtml(id)}</a>`).join(", ") : "none declared";
++}
++export function renderArchitectureOverview(modules, conceptSources, sourceDigest) {
++  const ordered = [...modules].sort((a, b) => a.id.localeCompare(b.id));
++  if (!/^[a-f0-9]{64}$/u.test(sourceDigest)) throw new Error("invalid source digest");
++  const byId = new Map(ordered.map((module) => [module.id, module]));
++  if (byId.size !== ordered.length || ordered.some((module) => !ID.test(module.id))) throw new Error("invalid module identity");
++  for (const module of ordered) {
++    for (const id of module.allowedDependencies) if (!byId.has(id)) throw new Error("unknown module dependency");
++    for (const path of module.publicContracts) contractTarget(path);
++    for (const path of module.verificationEntryPoints) safePath(path);
++  }
++  const cards = ordered.map((module) => {
++    const usedBy = ordered.filter((candidate) => candidate.allowedDependencies.includes(module.id)).map((candidate) => candidate.id);
++    const contracts = module.publicContracts.map((path, index) => `<li><a href="#contract-${escapeHtml(module.id)}-${index}">${escapeHtml(path)}</a></li>`).join("");
++    return `<article class="module" id="module-${escapeHtml(module.id)}"><span class="eyebrow">${escapeHtml(module.type ?? "Module")}</span>
++<h2>${escapeHtml(module.id)}</h2><p>${escapeHtml(module.responsibility)}</p>
++<p><strong>Uses:</strong> ${linkedModules(module.allowedDependencies)}<br><strong>Used by:</strong> ${linkedModules(usedBy)}</p>
++<p class="small">Authority effects: ${module.authorityEffects.length ? escapeHtml(module.authorityEffects.join(", ")) : "none declared"}</p>
++<details><summary>Explore public contracts (${module.publicContracts.length})</summary><ol>${contracts || "<li>No contracts declared.</li>"}</ol></details>
++<a class="source" href="${escapeHtml(`${safePath(module.id)}.md`)}">Open authoritative concept ↗</a></article>`;
++  }).join("\n");
++  const contracts = ordered.map((module) => `<section class="contract-section" aria-labelledby="section-${escapeHtml(module.id)}">
++<h2 id="section-${escapeHtml(module.id)}"><a href="#module-${escapeHtml(module.id)}">${escapeHtml(module.id)}</a></h2>
++<p>${escapeHtml(module.responsibility)}</p>
++<div class="contract-grid">${module.publicContracts.map((path, index) => `<article class="contract" id="contract-${escapeHtml(module.id)}-${index}">
++<h3>${contractTarget(path)}</h3>
++<p>${escapeHtml(conceptDescription(conceptSources.get(module.id) ?? "", path) ?? "Purpose not declared in the concept file.")}</p>
++<p class="small">Owner: <a href="#module-${escapeHtml(module.id)}">${escapeHtml(module.id)}</a>. Verification: ${module.verificationEntryPoints.length
++    ? module.verificationEntryPoints.map((entry) => `<a href="${escapeHtml(sourceLink(entry))}">${escapeHtml(entry)}</a>`).join(", ") : "not declared"}.</p>
++</article>`).join("") || "<p>No public contracts declared.</p>"}</div>
++<details><summary>Boundary and decision context</summary>
++<p><strong>Not responsible for:</strong> ${module.nonResponsibilities.length ? escapeHtml(module.nonResponsibilities.join("; ")) : "not declared"}.</p>
++<p><strong>ADRs:</strong> ${module.adrReferences.length ? escapeHtml(module.adrReferences.join(", ")) : "none declared"}.</p>
++<h3>Why this module depends on others</h3>
++${module.allowedDependencies.length ? `<ul>${module.allowedDependencies.map((id) => `<li><a href="#module-${escapeHtml(id)}">${escapeHtml(id)}</a>: ${escapeHtml(dependencyDescription(conceptSources.get(module.id) ?? "", id) ?? "Rationale not documented in the concept file.")}</li>`).join("")}</ul>` : "<p>No outgoing module dependency declared.</p>"}
++</details></section>`).join("\n");
++  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
++<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'">
++<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="${sourceDigest}">
++<title>Architecture overview</title><style>
++:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101a22;color:#e8f1f3}*{box-sizing:border-box}body{margin:0}a{color:#8de7d6}a:focus-visible,summary:focus-visible{outline:3px solid #ffd47c;outline-offset:3px}
++header{padding:clamp(2rem,6vw,5rem) max(1.25rem,calc((100vw - 80rem)/2));background:linear-gradient(130deg,#173d4a,#1c2839 65%,#2c2840)}header h1{font-size:clamp(2.4rem,6vw,5rem);line-height:1.05;margin:.5rem 0 1rem}header p{max-width:70ch;color:#d0e2e3}.eyebrow{font-size:.75rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#96dfd4}
++main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contract-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem}.module,.contract,.contract-section{background:#1a2b35;border:1px solid #45616b;border-radius:1rem;padding:1.25rem;scroll-margin-top:1rem}.module:target,.contract:target{border-color:#ffd47c;box-shadow:0 0 0 2px #ffd47c}.module h2,.contract h3{overflow-wrap:anywhere}.module h2{margin:.4rem 0}.module p{margin:.5rem 0 1rem}.module .source{display:inline-block;margin-top:1rem}.small{font-size:.85rem;color:#b7c8cd;overflow-wrap:anywhere}details{border-top:1px solid #45616b;padding-top:.7rem}summary{cursor:pointer;font-weight:650}.contract-section{margin-top:2rem}.contract-grid{margin:1rem 0}.contract{background:#10242d}.contract h3{font-size:1rem;margin:0}.contract p{margin:.5rem 0 0}footer{padding:1.5rem;max-width:90rem;margin:auto;border-top:1px solid #45616b;color:#b7c8cd}code{overflow-wrap:anywhere}
++</style></head><body><header><div class="eyebrow">Agent Pipeline · source-derived view</div><h1>Explore the architecture</h1>
++<p>Start with a module, then follow its declared dependencies and public contracts. Keyboard links and openable details work without scripts or a server.</p>
++<p><strong>${ordered.length} governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>${sourceDigest}</code></p></header>
++<main><section aria-labelledby="modules"><h2 id="modules">Modules and dependencies</h2><div class="module-grid">${cards}</div></section>
++<section aria-labelledby="contracts"><h2 id="contracts">Public contracts</h2><p>Select a contract for its purpose, owner and verification. These are declared interfaces, not an inferred function-call graph.</p>${contracts}</section></main>
++<footer>Generated offline from the machine-readable map. Edit the concepts, never this HTML.</footer></body></html>\n`;
++}
++
++export function architectureOverview(rootDir) {
++  const root = resolve(rootDir);
++  const map = loadMapBundle(root);
++  if (!map.ok || !map.indexFileExists) throw new Error(`architecture map invalid: ${map.errors.join("; ")}`);
++  const ordered = [...map.modules].sort((a, b) => a.id.localeCompare(b.id));
++  const sources = new Map();
++  const digest = createHash("sha256");
++  digest.update("index\0");
++  digest.update(readFileSync(resolve(root, "architecture/map/index.md")));
++  for (const module of ordered) {
++    if (!ID.test(module.id)) throw new Error("invalid module identity");
++    const source = readFileSync(resolve(root, `architecture/map/${module.id}.md`));
++    digest.update(`${module.id}\0`);
++    digest.update(source);
++    sources.set(module.id, source.toString("utf8"));
++  }
++  return { path: resolve(root, OUTPUT), html: renderArchitectureOverview(ordered, sources, digest.digest("hex")) };
++}
++
++export function checkArchitectureOverview(rootDir) {
++  const rendered = architectureOverview(rootDir);
++  let observed = null;
++  try { observed = readFileSync(rendered.path, "utf8"); } catch { /* missing is stale */ }
++  return { ok: observed === rendered.html, path: rendered.path };
++}
++
++export function writeArchitectureOverview(rootDir) {
++  const rendered = architectureOverview(rootDir);
++  const root = resolve(rootDir);
++  for (const directory of [root, resolve(root, "architecture"), dirname(rendered.path)]) {
++    const row = lstatSync(directory);
++    if (row.isSymbolicLink() || !row.isDirectory()) throw new Error("architecture overview parent is not a physical directory");
++  }
++  try {
++    const target = lstatSync(rendered.path);
++    if (target.isSymbolicLink() || !target.isFile()) throw new Error("architecture overview target is not a regular file");
++  } catch (error) { if (error.code !== "ENOENT") throw error; }
++  const temporary = `${rendered.path}.generating-${randomBytes(8).toString("hex")}`;
++  try {
++    const fd = openSync(temporary, "wx", 0o600);
++    try { writeFileSync(fd, rendered.html, "utf8"); fsyncSync(fd); } finally { closeSync(fd); }
++    renameSync(temporary, rendered.path);
++  } finally {
++    try { unlinkSync(temporary); } catch (error) { if (error.code !== "ENOENT") throw error; }
++  }
++  return rendered.path;
++}
+diff --git a/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs b/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs
+index 13fb4c48e7076a29654c4f8c3c11db1197f31e11..d5baa3730b8b4674f49719f72208fb30295efd5b 100644
+--- a/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs
++++ b/plugins/pipeline-core/lib/architecture-prospective-materialization.fixture.mjs
+@@ -11,7 +11,7 @@ import {inspectArchitectureDesign} from './architecture-design.mjs';
+ import * as po from './po-gate-authority.mjs';
+ import {createDesignReviewReceipt} from './design-review-receipt.mjs';
+ import {initialGreenfieldMapTargets,initialGreenfieldAgentEntryTarget} from './architecture-map-scaffold.mjs';
+-import {compileDecisionSummary} from '../scripts/architecture-baseline.mjs';
++import {compileDecisionSummary} from './architecture-baseline-core.mjs';
+ import {validateFeaturePackage} from './feature-package-topology.mjs';
+ import {createGovernanceScopeController} from './governance-scope.mjs';
+ import {NEUTRAL_MANIFEST,NEUTRAL_STATE} from './project-authority.mjs';
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity.mjs b/plugins/pipeline-core/lib/onboarding-continuity.mjs
+index c93977574ede5e20c7145f471c5b33aefd9b1c25..0719681af40e0d9511ed3036a63929f6ae5fbc06 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity.mjs
+@@ -142,7 +142,7 @@ import {OWNED_VERIFICATION_CODES,ownedVerificationFail,ownedVerificationExact,
+   recheckOwnedVerificationPhysicalRefs,readOwnedVerificationRegistration,collectOwnedVerificationSourceModules,
+   inspectSourceOwnedTaskVerificationPreparation} from "./owned-continuity-verification.mjs";
+ import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
+-import { compileDecisionSummary } from "../scripts/architecture-baseline.mjs";
++import { compileDecisionSummary } from "./architecture-baseline-core.mjs";
+ import { validateFeaturePackage } from "./feature-package-topology.mjs";
+ 
+ import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
+diff --git a/plugins/pipeline-core/scripts/architecture-baseline.mjs b/plugins/pipeline-core/scripts/architecture-baseline.mjs
+index 3b77867b0bb6258ba00377f872efce59159de862..8399051628d44700c67f1f50c74b130c2c73a23a 100644
+--- a/plugins/pipeline-core/scripts/architecture-baseline.mjs
++++ b/plugins/pipeline-core/scripts/architecture-baseline.mjs
+@@ -10,514 +10,9 @@
+ import fs from "node:fs";
+ import path from "node:path";
+ import { createHash } from "node:crypto";
+-import { execFileSync } from "node:child_process";
+-import { validateAgainstSchema } from "../lib/schema-lite.mjs";
+ import { fileURLToPath } from "node:url";
+-import { inspectEffectiveArchitectureDecisions, validateArchitectureDecisionSidecar } from "../lib/architecture-effective-decisions.mjs";
+-
+-export const SCHEMA_BASELINE_RESULT = "pipeline.architecture-baseline-result.v1";
+-export const SCHEMA_DECISION = "pipeline.architecture-decision.v1";
+-export const SCHEMA_DECISION_V2 = "pipeline.architecture-decision.v2";
+-export const SCHEMA_DECISION_SUMMARY = "pipeline.architecture-decisions-summary.v1";
+-
+-export const STATUS_INITIAL_ADR_REQUIRED = "initial-adr-required";
+-export const STATUS_BASELINE_SUFFICIENT = "architecture-baseline-sufficient";
+-export const STATUS_NO_MATERIAL_DECISION = "no-material-architecture-decision";
+-
+-/**
+- * 5 Deterministic Significance Axes from Issue #99 & Spec §7.1.
+- */
+-export const SIGNIFICANCE_AXES = Object.freeze([
+-  {
+-    id: "system-structure-or-boundaries",
+-    name: "System structure or component boundaries",
+-    description: "Changes to component layout, exported module boundaries, inter-module dependency graph, public APIs, or architecture profiles."
+-  },
+-  {
+-    id: "runtime-framework-dependency-storage-integration",
+-    name: "Runtime, framework, dependency, storage, or integration strategy",
+-    description: "Changes to language runtimes, package dependencies, storage persistence, database schemas/migrations, or integration adapters."
+-  },
+-  {
+-    id: "deployment-and-execution-environment",
+-    name: "Deployment and execution environment",
+-    description: "Changes to execution runners, host requirements, external adapters, container specifications, or CI/CD pipelines."
+-  },
+-  {
+-    id: "quality-attributes",
+-    name: "Quality attributes",
+-    description: "Changes impacting security, privacy, reliability, portability, or performance policies and infrastructure."
+-  },
+-  {
+-    id: "costly-risky-or-hard-to-reverse",
+-    name: "Choices that are costly, risky, or hard to reverse",
+-    description: "Changes involving public contract freezes, wire protocols, breaking schema migrations, licenses, or irreversible architectural commitments."
+-  }
+-]);
+-
+-export function normalizePath(filePath) {
+-  return filePath.replace(/\\/g, "/").replace(/^\.\//, "");
+-}
+-
+-export function isNonMaterialPath(filePath) {
+-  const normalized = normalizePath(filePath);
+-  // Tests, scratch, evidence, markdown docs outside ADRs/architecture
+-  if (
+-    normalized.startsWith("scratch/") ||
+-    normalized.startsWith("evidence/") ||
+-    normalized.startsWith("backlog/evidence/") ||
+-    /^(?:specs\/[^/]+\/evidence\/)/.test(normalized) ||
+-    normalized.endsWith(".test.mjs") ||
+-    normalized.endsWith(".test.js") ||
+-    normalized.endsWith(".test.ts") ||
+-    normalized.endsWith(".spec.mjs") ||
+-    normalized.endsWith(".spec.js") ||
+-    normalized.endsWith(".spec.ts") ||
+-    normalized.includes("/fixtures/") ||
+-    normalized.startsWith("fixtures/")
+-  ) {
+-    return true;
+-  }
+-  // Markdown docs outside adr/architecture
+-  if (
+-    normalized.endsWith(".md") &&
+-    !normalized.startsWith("docs/adr/") &&
+-    !normalized.includes("architecture") &&
+-    !normalized.includes("contract") &&
+-    !normalized.includes("guardrail") &&
+-    !normalized.includes("policy")
+-  ) {
+-    return true;
+-  }
+-  return false;
+-}
+-
+-/**
+- * Evaluates which of the 5 significance axes match a given set of file paths.
+- * @param {string[]} files
+- * @param {object} [options]
+- * @returns {{ axesEvaluated: Array, matches: Array }}
+- */
+-export function evaluateSignificanceAxes(files, options = {}) {
+-  const matches = [];
+-  const triggeredAxisIds = new Set();
+-
+-  for (const rawPath of files) {
+-    const p = normalizePath(rawPath);
+-
+-    // Skip non-material paths
+-    if (isNonMaterialPath(p)) {
+-      continue;
+-    }
+-
+-    // Axis 1: System structure or component boundaries
+-    if (
+-      p.startsWith("contracts/") ||
+-      p.startsWith("api/") ||
+-      p.startsWith("interfaces/") ||
+-      p.startsWith("schemas/") ||
+-      p.startsWith("project/architecture-") ||
+-      p.includes("architecture-profile") ||
+-      p.includes("module-inventory") ||
+-      p === "docs/adr/0063-repository-directory-contract.md" ||
+-      /(?:^|\/)index\.(?:mjs|js|ts|jsx|tsx)$/.test(p) ||
+-      (p === "package.json" && options.packageJsonBoundaryChange)
+-    ) {
+-      triggeredAxisIds.add("system-structure-or-boundaries");
+-      matches.push({
+-        axis: "system-structure-or-boundaries",
+-        path: p,
+-        reason: "Component boundary, public interface, module export, or architecture layout changed"
+-      });
+-    }
+-
+-    // Axis 2: Runtime, framework, dependency, storage, or integration strategy
+-    if (
+-      p === "package.json" ||
+-      p === "package-lock.json" ||
+-      p === "pnpm-lock.yaml" ||
+-      p === "yarn.lock" ||
+-      p === "bun.lockb" ||
+-      p === "Cargo.toml" ||
+-      p === "Cargo.lock" ||
+-      p === "go.mod" ||
+-      p === "go.sum" ||
+-      p === "requirements.txt" ||
+-      p === "pyproject.toml" ||
+-      p === "Gemfile" ||
+-      p === "pom.xml" ||
+-      p === "build.gradle" ||
+-      p === ".nvmrc" ||
+-      p === ".node-version" ||
+-      p.startsWith("prisma/") ||
+-      p.startsWith("migrations/") ||
+-      p.startsWith("sql/") ||
+-      p.startsWith("db/") ||
+-      p.startsWith("orm/") ||
+-      p.endsWith(".sql") ||
+-      p.includes("/adapters/") ||
+-      p.startsWith("adapters/") ||
+-      p.startsWith("integrations/")
+-    ) {
+-      triggeredAxisIds.add("runtime-framework-dependency-storage-integration");
+-      matches.push({
+-        axis: "runtime-framework-dependency-storage-integration",
+-        path: p,
+-        reason: "Dependency manifest, storage persistence, runtime version, or integration adapter changed"
+-      });
+-    }
+-
+-    // Axis 3: Deployment and execution environment
+-    if (
+-      p.startsWith(".github/") ||
+-      p === ".gitlab-ci.yml" ||
+-      p.startsWith(".circleci/") ||
+-      p === "Jenkinsfile" ||
+-      p.startsWith("Dockerfile") ||
+-      p.startsWith("Containerfile") ||
+-      p.startsWith("docker-compose") ||
+-      p.startsWith("k8s/") ||
+-      p.startsWith("helm/") ||
+-      p.startsWith("terraform/") ||
+-      p === "guard-config.json" ||
+-      p.startsWith("project/guard-config") ||
+-      p.startsWith(".agents/") ||
+-      p.startsWith(".claude/") ||
+-      p.startsWith("runners/") ||
+-      p === "hooks.json" ||
+-      p.endsWith("hooks.json")
+-    ) {
+-      triggeredAxisIds.add("deployment-and-execution-environment");
+-      matches.push({
+-        axis: "deployment-and-execution-environment",
+-        path: p,
+-        reason: "Deployment pipeline, container definition, runner configuration, or execution boundary changed"
+-      });
+-    }
+-
+-    // Axis 4: Quality attributes
+-    if (
+-      p.startsWith("guardrails/") ||
+-      p.startsWith("policies/") ||
+-      p.startsWith("security/") ||
+-      p.startsWith("auth/") ||
+-      p.startsWith("crypto/") ||
+-      p.startsWith("telemetry/") ||
+-      p.startsWith("metrics/") ||
+-      p.startsWith("monitoring/")
+-    ) {
+-      triggeredAxisIds.add("quality-attributes");
+-      matches.push({
+-        axis: "quality-attributes",
+-        path: p,
+-        reason: "Security policy, guardrail, privacy control, crypto configuration, or telemetry metric changed"
+-      });
+-    }
+-
+-    // Axis 5: Choices that are costly, risky, or hard to reverse
+-    if (
+-      p.startsWith("LICENSE") ||
+-      p.startsWith("COPYING") ||
+-      p.includes("contract-freeze") ||
+-      p.startsWith("freeze/") ||
+-      p.endsWith(".proto") ||
+-      p.endsWith(".thrift") ||
+-      p.endsWith(".avro") ||
+-      p.startsWith("idl/") ||
+-      p.includes("deprecation")
+-    ) {
+-      triggeredAxisIds.add("costly-risky-or-hard-to-reverse");
+-      matches.push({
+-        axis: "costly-risky-or-hard-to-reverse",
+-        path: p,
+-        reason: "License, public contract freeze, wire protocol IDL, or irreversible commitment changed"
+-      });
+-    }
+-  }
+-
+-  const axesEvaluated = SIGNIFICANCE_AXES.map((axis) => ({
+-    id: axis.id,
+-    name: axis.name,
+-    triggered: triggeredAxisIds.has(axis.id)
+-  }));
+-
+-  return { axesEvaluated, matches };
+-}
+-
+-/**
+- * Checks whether baseline ADRs exist in the repository covering architectural decisions.
+- * @param {string} root
+- * @returns {{ hasBaseline: boolean, count: number, acceptedCount: number, adrs: Array }}
+- */
+-export function checkBaselineAdrs(root) {
+-  const adrDir = path.join(root, "docs", "adr");
+-  if (!fs.existsSync(adrDir)) {
+-    return { hasBaseline: false, count: 0, acceptedCount: 0, adrs: [] };
+-  }
+-
+-  let entries = [];
+-  try {
+-    entries = fs.readdirSync(adrDir);
+-  } catch {
+-    return { hasBaseline: false, count: 0, acceptedCount: 0, adrs: [] };
+-  }
+-
+-  const adrs = [];
+-  for (const entry of entries) {
+-    if (entry.endsWith(".md") || entry.endsWith(".json")) {
+-      const fullPath = path.join(adrDir, entry);
+-      try {
+-        const content = fs.readFileSync(fullPath, "utf8");
+-        let status = "unknown";
+-        let id = entry.replace(/\.(?:md|json)$/, "");
+-
+-        if (entry.endsWith(".json")) {
+-          try {
+-            const parsed = JSON.parse(content);
+-            if (parsed.status) status = parsed.status;
+-            if (parsed.id) id = parsed.id;
+-          } catch {
+-            // ignore malformed json
+-          }
+-        } else {
+-          const statusMatch = /\b(?:status|Status)\b[\s:*]+["']?([a-z]+)["']?/i.exec(content);
+-          if (statusMatch) {
+-            status = statusMatch[1].toLowerCase();
+-          }
+-        }
+-
+-        adrs.push({ id, file: entry, status });
+-      } catch {
+-        // ignore unreadable file
+-      }
+-    }
+-  }
+-
+-  const acceptedCount = adrs.filter((a) => a.status === "accepted").length;
+-  const hasBaseline = acceptedCount > 0;
+-
+-  return {
+-    hasBaseline,
+-    count: adrs.length,
+-    acceptedCount,
+-    adrs
+-  };
+-}
+-
+-/**
+- * Retrieves changed files using git diff inside root.
+- */
+-export function getChangedFilesFromGit(root, options = {}) {
+-  const { diff, from, through } = options;
+-  const execOptions = { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] };
+-
+-  try {
+-    if (from && through) {
+-      const out = execFileSync("git", ["diff", "--name-only", from + ".." + through], execOptions);
+-      return out.split("\n").map((s) => s.trim()).filter(Boolean);
+-    }
+-    if (diff) {
+-      const out = execFileSync("git", ["diff", "--name-only", diff], execOptions);
+-      return out.split("\n").map((s) => s.trim()).filter(Boolean);
+-    }
+-
+-    const diffHead = execFileSync("git", ["diff", "--name-only", "HEAD"], execOptions);
+-    const untracked = execFileSync("git", ["status", "--porcelain"], execOptions);
+-    const files = new Set(diffHead.split("\n").map((s) => s.trim()).filter(Boolean));
+-
+-    for (const line of untracked.split("\n")) {
+-      const trimmed = line.trim();
+-      if (trimmed) {
+-        const p = trimmed.slice(3).trim();
+-        if (p) files.add(p);
+-      }
+-    }
+-
+-    return Array.from(files);
+-  } catch {
+-    return [];
+-  }
+-}
+-
+-/**
+- * Evaluates architecture baseline assessment against a repo root and changed files.
+- * @param {object} options
+- * @param {string} [options.root]
+- * @param {string} [options.diff]
+- * @param {string} [options.from]
+- * @param {string} [options.through]
+- * @param {string[]} [options.files]
+- * @returns {object} pipeline.architecture-baseline-result.v1
+- */
+-export function evaluateArchitectureBaseline(options = {}) {
+-  const root = options.root ? path.resolve(options.root) : process.cwd();
+-  const files = options.files ?? getChangedFilesFromGit(root, options);
+-
+-  const { axesEvaluated, matches } = evaluateSignificanceAxes(files, options);
+-
+-  let status = STATUS_NO_MATERIAL_DECISION;
+-  let recommendation = STATUS_NO_MATERIAL_DECISION;
+-
+-  if (matches.length > 0) {
+-    const baselineInfo = checkBaselineAdrs(root);
+-    if (baselineInfo.hasBaseline) {
+-      status = STATUS_BASELINE_SUFFICIENT;
+-      recommendation = STATUS_BASELINE_SUFFICIENT;
+-    } else {
+-      status = STATUS_INITIAL_ADR_REQUIRED;
+-      recommendation = STATUS_INITIAL_ADR_REQUIRED;
+-    }
+-  }
+-
+-  return {
+-    schema: SCHEMA_BASELINE_RESULT,
+-    status,
+-    axesEvaluated,
+-    matches,
+-    recommendation
+-  };
+-}
+-
+-/**
+- * Compiles a living decision summary from docs/adr/ into project/architecture-decisions.compiled.json.
+- * @param {string} root
+- * @param {object} [options]
+- * @returns {object} compiled summary payload
+- */
+-export function compileDecisionSummary(root, options = {}) {
+-  const adrDir = path.join(root, "docs", "adr");
+-  const summaryFile = options.outputPath || path.join(root, "project", "architecture-decisions.compiled.json");
+-
+-  const decisions = [];
+-
+-  if (fs.existsSync(adrDir)) {
+-    const entries = fs.readdirSync(adrDir).sort();
+-    for (const entry of entries) {
+-      if (entry.endsWith(".json")) {
+-        try {
+-          const raw = JSON.parse(fs.readFileSync(path.join(adrDir, entry), "utf8"));
+-          if (raw.schema === SCHEMA_DECISION || raw.id) {
+-            decisions.push({
+-              id: raw.id,
+-              title: raw.title || entry,
+-              status: raw.status || "accepted",
+-              scope: raw.scope || "project",
+-              digest: raw.digest || null,
+-              supersedes: raw.supersedes || null,
+-              exception: raw.exception || null,
+-              ...(raw.schema === "pipeline.architecture-decision.v2" ? { moduleIds: raw.moduleIds } : {})
+-            });
+-            // A self-declared `waived` sidecar is not a human-authorized active
+-            // exception. Effective status is resolved separately below.
+-          }
+-        } catch {
+-          // ignore malformed
+-        }
+-      } else if (entry.endsWith(".md")) {
+-        const id = entry.replace(/\.md$/, "");
+-        const content = fs.readFileSync(path.join(adrDir, entry), "utf8");
+-        const statusMatch = /\b(?:status|Status)\b[\s:*]+["']?([a-z]+)["']?/i.exec(content);
+-        const status = statusMatch ? statusMatch[1].toLowerCase() : "accepted";
+-        const titleMatch = /^#\s+(.+)$/m.exec(content);
+-        const title = titleMatch ? titleMatch[1].trim() : id;
+-
+-        const sidecarPath = path.join(adrDir, entry.replace(/\.md$/, ".json"));
+-        if (!fs.existsSync(sidecarPath)) {
+-          decisions.push({
+-            id,
+-            title,
+-            status,
+-            scope: "project",
+-            digest: createHash("sha256").update(content, "utf8").digest("hex"),
+-            supersedes: null,
+-            exception: null
+-          });
+-        }
+-      }
+-    }
+-  }
+-
+-  const effective = inspectEffectiveArchitectureDecisions({
+-    rootDir: root,
+-    area: "project",
+-    now: options.now ?? new Date().toISOString(),
+-  });
+-  const payload = {
+-    schema: SCHEMA_DECISION_SUMMARY,
+-    compiledAt: new Date().toISOString(),
+-    authorityStatus: effective.status === "ready" ? "source-validated" : "inventory-only",
+-    effectiveProjection: {
+-      status: effective.status,
+-      code: effective.code,
+-      projectionSha256: effective.projectionSha256,
+-      // Only the byte-validated reader may populate this applicable set.
+-      // `decisions` below is a historical inventory, not an authority list.
+-      decisions: effective.decisions,
+-      decisionIds: effective.decisions.map(({ id }) => id),
+-      findings: effective.findings,
+-    },
+-    count: decisions.length,
+-    decisions,
+-    activeExceptions: effective.activeExceptions,
+-  };
+-
+-  if (options.write !== false) {
+-    const dir = path.dirname(summaryFile);
+-    fs.mkdirSync(dir, { recursive: true });
+-    fs.writeFileSync(summaryFile, JSON.stringify(payload, null, 2) + "\n", "utf8");
+-  }
+-
+-  return payload;
+-}
+-
+-/**
+- * Validates a decision record object against schema pipeline.architecture-decision.v1.
+- * @param {object} record
+- * @param {object} [schema]
+- * @returns {{ valid: boolean, errors: string[] }}
+- */
+-export function validateArchitectureDecision(record, schema) {
+-  let activeSchema = schema;
+-  if (!activeSchema) {
+-    // C20 G20-26: both sidecar schemas ship in the plugin (schemas/, byte-pinned to the repository copies), so a consumer
+-    // validates against the same closed shape as this repository. The path comes from fileURLToPath: the earlier
+-    // string surgery on the file URL was wrong on Windows and only reached the repository root's schemas/.
+-    const version = record?.schema === SCHEMA_DECISION_V2 ? "v2" : "v1";
+-    try {
+-      activeSchema = JSON.parse(fs.readFileSync(
+-        fileURLToPath(new URL(`../schemas/pipeline.architecture-decision.${version}.json`, import.meta.url)), "utf8"));
+-    } catch {
+-      // fallback: the structural checks below still apply
+-    }
+-  }
+-
+-  const baseResult = activeSchema
+-    ? validateAgainstSchema(record, activeSchema)
+-    : { valid: true, errors: [] };
+-  const errors = [...baseResult.errors];
+-
+-  if (!record || typeof record !== "object") {
+-    if (errors.length === 0) errors.push("Decision record must be an object");
+-    return { valid: false, errors };
+-  }
+-
+-  if (record.schema && record.schema !== SCHEMA_DECISION && record.schema !== SCHEMA_DECISION_V2) {
+-    errors.push("schema must be " + SCHEMA_DECISION + " or " + SCHEMA_DECISION_V2);
+-  }
+-  if (record.digest !== undefined && (typeof record.digest !== "string" || !/^[a-f0-9]{64}$/u.test(record.digest))) {
+-    errors.push("$.digest: digest must be a 64-character lowercase SHA-256 hex string");
+-  }
+-  if (record.id !== undefined && (typeof record.id !== "string" || !/^[A-Za-z0-9._-]+$/u.test(record.id))) {
+-    errors.push("$.id: id must match pattern ^[A-Za-z0-9._-]+$");
+-  }
+-  // schema-lite does not evaluate const / pattern / minItems / uniqueItems / format, so the closed shape that submit-plan and the
+-  // effective-decision reader enforce is applied here too: a record that passes `--validate` also passes the structural ADR check.
+-  if (errors.length === 0 && !validateArchitectureDecisionSidecar(record)) {
+-    errors.push("$: record fails the structural sidecar check (date YYYY-MM-DD, scope/schema agreement, sorted unique moduleIds for v2, closed keys)");
+-  }
+-
+-  return { valid: errors.length === 0, errors };
+-}
++import { compileDecisionSummary, validateArchitectureDecision, evaluateArchitectureBaseline } from "../lib/architecture-baseline-core.mjs";
++export { SCHEMA_BASELINE_RESULT, SCHEMA_DECISION, SCHEMA_DECISION_V2, SCHEMA_DECISION_SUMMARY, STATUS_INITIAL_ADR_REQUIRED, STATUS_BASELINE_SUFFICIENT, STATUS_NO_MATERIAL_DECISION, SIGNIFICANCE_AXES, normalizePath, isNonMaterialPath, evaluateSignificanceAxes, checkBaselineAdrs, getChangedFilesFromGit, evaluateArchitectureBaseline, compileDecisionSummary, validateArchitectureDecision } from "../lib/architecture-baseline-core.mjs";
+ 
+ function parseArgs(args) {
+   const options = {
+diff --git a/plugins/pipeline-core/scripts/generate-architecture-overview.mjs b/plugins/pipeline-core/scripts/generate-architecture-overview.mjs
+index 7c7e6bbb8e262b867767f38a8d708cfa5fac5010..6056cfa56b726863556fe70dd36b27c56fb0b10e 100644
+--- a/plugins/pipeline-core/scripts/generate-architecture-overview.mjs
++++ b/plugins/pipeline-core/scripts/generate-architecture-overview.mjs
+@@ -1,143 +1,15 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ /** Offline, source-derived human view of the governed architecture map. */
+-import { createHash, randomBytes } from "node:crypto";
+-import { closeSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+-import { dirname, resolve } from "node:path";
++import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { adrDraftReferenceWarnings, loadMapBundle } from "./module-inventory.mjs";
++import { OUTPUT, architectureOverview, checkArchitectureOverview, writeArchitectureOverview } from "../lib/architecture-overview.mjs";
++export { renderArchitectureOverview, architectureOverview, checkArchitectureOverview, writeArchitectureOverview } from "../lib/architecture-overview.mjs";
+ 
+ // The tool ships in an installed plugin; its default target is the consuming
+ // repository, never the plugin or marketplace installation directory.
+ const DEFAULT_ROOT = process.cwd();
+-const OUTPUT = "architecture/map/overview.html";
+-const ID = /^[a-z][a-z0-9-]*$/u;
+-const SAFE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9_@+./-]+$/u;
+-const escapeHtml = (value) => String(value).replace(/[&<>"']/gu, (char) => ({
+-  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+-})[char]);
+-function safePath(path) {
+-  if (typeof path !== "string" || !SAFE_PATH.test(path) || path.includes("//") || path.includes("/./")
+-    || path.startsWith("./") || path.includes("\\")) throw new Error("architecture overview contains an unsafe path");
+-  return path.split("/").map(encodeURIComponent).join("/");
+-}
+-function sourceLink(path) { return `../../${safePath(path)}`; }
+-function contractTarget(path) {
+-  if (path.endsWith("/**")) {
+-    safePath(path.slice(0, -3));
+-    return `${escapeHtml(path)} <span class="small">(path pattern; no single source file)</span>`;
+-  }
+-  return `<a href="${escapeHtml(sourceLink(path))}">${escapeHtml(path)} ↗</a>`;
+-}
+-function conceptDescription(source, path) {
+-  const line = source.split("\n").find((entry) => entry.startsWith(`- \`${path}\`: `));
+-  return line ? line.slice(`- \`${path}\`: `.length).trim() : null;
+-}
+-function dependencyDescription(source, id) {
+-  const prefix = `- [${id}](${id}.md): `;
+-  const line = source.split("\n").find((entry) => entry.startsWith(prefix));
+-  return line ? line.slice(prefix.length).trim() : null;
+-}
+-function linkedModules(ids) {
+-  return ids.length ? ids.map((id) => `<a href="#module-${escapeHtml(id)}">${escapeHtml(id)}</a>`).join(", ") : "none declared";
+-}
+-export function renderArchitectureOverview(modules, conceptSources, sourceDigest) {
+-  const ordered = [...modules].sort((a, b) => a.id.localeCompare(b.id));
+-  if (!/^[a-f0-9]{64}$/u.test(sourceDigest)) throw new Error("invalid source digest");
+-  const byId = new Map(ordered.map((module) => [module.id, module]));
+-  if (byId.size !== ordered.length || ordered.some((module) => !ID.test(module.id))) throw new Error("invalid module identity");
+-  for (const module of ordered) {
+-    for (const id of module.allowedDependencies) if (!byId.has(id)) throw new Error("unknown module dependency");
+-    for (const path of module.publicContracts) contractTarget(path);
+-    for (const path of module.verificationEntryPoints) safePath(path);
+-  }
+-  const cards = ordered.map((module) => {
+-    const usedBy = ordered.filter((candidate) => candidate.allowedDependencies.includes(module.id)).map((candidate) => candidate.id);
+-    const contracts = module.publicContracts.map((path, index) => `<li><a href="#contract-${escapeHtml(module.id)}-${index}">${escapeHtml(path)}</a></li>`).join("");
+-    return `<article class="module" id="module-${escapeHtml(module.id)}"><span class="eyebrow">${escapeHtml(module.type ?? "Module")}</span>
+-<h2>${escapeHtml(module.id)}</h2><p>${escapeHtml(module.responsibility)}</p>
+-<p><strong>Uses:</strong> ${linkedModules(module.allowedDependencies)}<br><strong>Used by:</strong> ${linkedModules(usedBy)}</p>
+-<p class="small">Authority effects: ${module.authorityEffects.length ? escapeHtml(module.authorityEffects.join(", ")) : "none declared"}</p>
+-<details><summary>Explore public contracts (${module.publicContracts.length})</summary><ol>${contracts || "<li>No contracts declared.</li>"}</ol></details>
+-<a class="source" href="${escapeHtml(`${safePath(module.id)}.md`)}">Open authoritative concept ↗</a></article>`;
+-  }).join("\n");
+-  const contracts = ordered.map((module) => `<section class="contract-section" aria-labelledby="section-${escapeHtml(module.id)}">
+-<h2 id="section-${escapeHtml(module.id)}"><a href="#module-${escapeHtml(module.id)}">${escapeHtml(module.id)}</a></h2>
+-<p>${escapeHtml(module.responsibility)}</p>
+-<div class="contract-grid">${module.publicContracts.map((path, index) => `<article class="contract" id="contract-${escapeHtml(module.id)}-${index}">
+-<h3>${contractTarget(path)}</h3>
+-<p>${escapeHtml(conceptDescription(conceptSources.get(module.id) ?? "", path) ?? "Purpose not declared in the concept file.")}</p>
+-<p class="small">Owner: <a href="#module-${escapeHtml(module.id)}">${escapeHtml(module.id)}</a>. Verification: ${module.verificationEntryPoints.length
+-    ? module.verificationEntryPoints.map((entry) => `<a href="${escapeHtml(sourceLink(entry))}">${escapeHtml(entry)}</a>`).join(", ") : "not declared"}.</p>
+-</article>`).join("") || "<p>No public contracts declared.</p>"}</div>
+-<details><summary>Boundary and decision context</summary>
+-<p><strong>Not responsible for:</strong> ${module.nonResponsibilities.length ? escapeHtml(module.nonResponsibilities.join("; ")) : "not declared"}.</p>
+-<p><strong>ADRs:</strong> ${module.adrReferences.length ? escapeHtml(module.adrReferences.join(", ")) : "none declared"}.</p>
+-<h3>Why this module depends on others</h3>
+-${module.allowedDependencies.length ? `<ul>${module.allowedDependencies.map((id) => `<li><a href="#module-${escapeHtml(id)}">${escapeHtml(id)}</a>: ${escapeHtml(dependencyDescription(conceptSources.get(module.id) ?? "", id) ?? "Rationale not documented in the concept file.")}</li>`).join("")}</ul>` : "<p>No outgoing module dependency declared.</p>"}
+-</details></section>`).join("\n");
+-  return `<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'">
+-<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="${sourceDigest}">
+-<title>Architecture overview</title><style>
+-:root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101a22;color:#e8f1f3}*{box-sizing:border-box}body{margin:0}a{color:#8de7d6}a:focus-visible,summary:focus-visible{outline:3px solid #ffd47c;outline-offset:3px}
+-header{padding:clamp(2rem,6vw,5rem) max(1.25rem,calc((100vw - 80rem)/2));background:linear-gradient(130deg,#173d4a,#1c2839 65%,#2c2840)}header h1{font-size:clamp(2.4rem,6vw,5rem);line-height:1.05;margin:.5rem 0 1rem}header p{max-width:70ch;color:#d0e2e3}.eyebrow{font-size:.75rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#96dfd4}
+-main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contract-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem}.module,.contract,.contract-section{background:#1a2b35;border:1px solid #45616b;border-radius:1rem;padding:1.25rem;scroll-margin-top:1rem}.module:target,.contract:target{border-color:#ffd47c;box-shadow:0 0 0 2px #ffd47c}.module h2,.contract h3{overflow-wrap:anywhere}.module h2{margin:.4rem 0}.module p{margin:.5rem 0 1rem}.module .source{display:inline-block;margin-top:1rem}.small{font-size:.85rem;color:#b7c8cd;overflow-wrap:anywhere}details{border-top:1px solid #45616b;padding-top:.7rem}summary{cursor:pointer;font-weight:650}.contract-section{margin-top:2rem}.contract-grid{margin:1rem 0}.contract{background:#10242d}.contract h3{font-size:1rem;margin:0}.contract p{margin:.5rem 0 0}footer{padding:1.5rem;max-width:90rem;margin:auto;border-top:1px solid #45616b;color:#b7c8cd}code{overflow-wrap:anywhere}
+-</style></head><body><header><div class="eyebrow">Agent Pipeline · source-derived view</div><h1>Explore the architecture</h1>
+-<p>Start with a module, then follow its declared dependencies and public contracts. Keyboard links and openable details work without scripts or a server.</p>
+-<p><strong>${ordered.length} governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>${sourceDigest}</code></p></header>
+-<main><section aria-labelledby="modules"><h2 id="modules">Modules and dependencies</h2><div class="module-grid">${cards}</div></section>
+-<section aria-labelledby="contracts"><h2 id="contracts">Public contracts</h2><p>Select a contract for its purpose, owner and verification. These are declared interfaces, not an inferred function-call graph.</p>${contracts}</section></main>
+-<footer>Generated offline from the machine-readable map. Edit the concepts, never this HTML.</footer></body></html>\n`;
+-}
+-
+-export function architectureOverview(rootDir) {
+-  const root = resolve(rootDir);
+-  const map = loadMapBundle(root);
+-  if (!map.ok || !map.indexFileExists) throw new Error(`architecture map invalid: ${map.errors.join("; ")}`);
+-  const ordered = [...map.modules].sort((a, b) => a.id.localeCompare(b.id));
+-  const sources = new Map();
+-  const digest = createHash("sha256");
+-  digest.update("index\0");
+-  digest.update(readFileSync(resolve(root, "architecture/map/index.md")));
+-  for (const module of ordered) {
+-    if (!ID.test(module.id)) throw new Error("invalid module identity");
+-    const source = readFileSync(resolve(root, `architecture/map/${module.id}.md`));
+-    digest.update(`${module.id}\0`);
+-    digest.update(source);
+-    sources.set(module.id, source.toString("utf8"));
+-  }
+-  return { path: resolve(root, OUTPUT), html: renderArchitectureOverview(ordered, sources, digest.digest("hex")) };
+-}
+-
+-export function checkArchitectureOverview(rootDir) {
+-  const rendered = architectureOverview(rootDir);
+-  let observed = null;
+-  try { observed = readFileSync(rendered.path, "utf8"); } catch { /* missing is stale */ }
+-  return { ok: observed === rendered.html, path: rendered.path };
+-}
+-
+-export function writeArchitectureOverview(rootDir) {
+-  const rendered = architectureOverview(rootDir);
+-  const root = resolve(rootDir);
+-  for (const directory of [root, resolve(root, "architecture"), dirname(rendered.path)]) {
+-    const row = lstatSync(directory);
+-    if (row.isSymbolicLink() || !row.isDirectory()) throw new Error("architecture overview parent is not a physical directory");
+-  }
+-  try {
+-    const target = lstatSync(rendered.path);
+-    if (target.isSymbolicLink() || !target.isFile()) throw new Error("architecture overview target is not a regular file");
+-  } catch (error) { if (error.code !== "ENOENT") throw error; }
+-  const temporary = `${rendered.path}.generating-${randomBytes(8).toString("hex")}`;
+-  try {
+-    const fd = openSync(temporary, "wx", 0o600);
+-    try { writeFileSync(fd, rendered.html, "utf8"); fsyncSync(fd); } finally { closeSync(fd); }
+-    renameSync(temporary, rendered.path);
+-  } finally {
+-    try { unlinkSync(temporary); } catch (error) { if (error.code !== "ENOENT") throw error; }
+-  }
+-  return rendered.path;
+-}
+ 
+ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+   const args = process.argv.slice(2);
+diff --git a/plugins/pipeline-core/scripts/module-inventory.mjs b/plugins/pipeline-core/scripts/module-inventory.mjs
+index e97ace4ce7d05e2b741bd309b1124d9ec4e4cdd6..143108a0f5aaf8a434c160de4a6284a8feffedd7 100644
+--- a/plugins/pipeline-core/scripts/module-inventory.mjs
++++ b/plugins/pipeline-core/scripts/module-inventory.mjs
+@@ -5,340 +5,10 @@
+  * (WP-D2, Issue #104, AC-8, AC-22, AC-23, Spec §7.2, Doctrine §3)
+  */
+ 
+-import fs from "node:fs";
+ import path from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { parseYaml, YamlLiteError } from "../lib/yaml-lite.mjs";
+-import { validateAgainstSchema } from "../lib/schema-lite.mjs";
+-
+-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+-// This script ships inside `<plugin>/scripts/`; the schema ships beside it at
+-// `<plugin>/schemas/`. Resolving through the source repository root happened
+-// to work in development but points at the marketplace root after installation.
+-const SCHEMA_PATH = path.resolve(__dirname, "../schemas/pipeline.module-inventory.v1.json");
+-
+-let cachedSchema = null;
+-export function getModuleInventorySchema() {
+-  if (!cachedSchema) {
+-    if (fs.existsSync(SCHEMA_PATH)) {
+-      cachedSchema = JSON.parse(fs.readFileSync(SCHEMA_PATH, "utf8"));
+-    } else {
+-      throw new Error(`Module inventory schema not found at ${SCHEMA_PATH}`);
+-    }
+-  }
+-  return cachedSchema;
+-}
+-
+-/**
+- * Extracts YAML frontmatter and body from markdown content.
+- */
+-export function extractFrontmatter(content) {
+-  if (!content.startsWith("---")) {
+-    return { frontmatterText: null, bodyText: content, hasFrontmatter: false };
+-  }
+-  const match = content.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/);
+-  if (!match) {
+-    return { frontmatterText: null, bodyText: content, hasFrontmatter: false };
+-  }
+-  return { frontmatterText: match[1], bodyText: match[2], hasFrontmatter: true };
+-}
+-
+-/**
+- * Loads and parses a single concept file, validating its frontmatter.
+- */
+-export function loadConceptFile(filePath, schema = getModuleInventorySchema()) {
+-  if (!fs.existsSync(filePath)) {
+-    return { ok: false, module: null, errors: [`File not found: ${filePath}`] };
+-  }
+-  const content = fs.readFileSync(filePath, "utf8");
+-  const { frontmatterText, hasFrontmatter } = extractFrontmatter(content);
+-  if (!hasFrontmatter || !frontmatterText) {
+-    return {
+-      ok: false,
+-      module: null,
+-      errors: [`${filePath}: missing YAML frontmatter (must start and end with '---')`]
+-    };
+-  }
+-
+-  let parsedFrontmatter;
+-  try {
+-    parsedFrontmatter = parseYaml(frontmatterText);
+-  } catch (err) {
+-    const message = err instanceof YamlLiteError ? err.message : String(err);
+-    return {
+-      ok: false,
+-      module: null,
+-      errors: [`${filePath}: YAML frontmatter parse error: ${message}`]
+-    };
+-  }
+-
+-  if (!parsedFrontmatter || typeof parsedFrontmatter !== "object" || Array.isArray(parsedFrontmatter)) {
+-    return {
+-      ok: false,
+-      module: null,
+-      errors: [`${filePath}: YAML frontmatter must be a key-value mapping`]
+-    };
+-  }
+-
+-  // Validate frontmatter against schema
+-  const validation = validateAgainstSchema(parsedFrontmatter, schema);
+-  if (!validation.valid) {
+-    return {
+-      ok: false,
+-      module: parsedFrontmatter,
+-      errors: validation.errors.map((e) => `${filePath}: ${e}`)
+-    };
+-  }
+-
+-  const moduleRow = {
+-    type: parsedFrontmatter.type ?? null,
+-    id: parsedFrontmatter.id,
+-    responsibility: parsedFrontmatter.responsibility,
+-    nonResponsibilities: parsedFrontmatter.nonResponsibilities || [],
+-    ownedPaths: parsedFrontmatter.ownedPaths || [],
+-    publicContracts: parsedFrontmatter.publicContracts || [],
+-    allowedDependencies: parsedFrontmatter.allowedDependencies || [],
+-    authorityEffects: parsedFrontmatter.authorityEffects || [],
+-    verificationEntryPoints: parsedFrontmatter.verificationEntryPoints || [],
+-    ...(parsedFrontmatter.kind === undefined ? {} : { kind: parsedFrontmatter.kind }),
+-    adrReferences: parsedFrontmatter.adrReferences || [],
+-    profileSource: parsedFrontmatter.profileSource || "inherited-agent-first",
+-    provisional: Boolean(parsedFrontmatter.provisional),
+-    candidateBinding: parsedFrontmatter.candidateBinding || null,
+-    conceptFilePath: filePath
+-  };
+-
+-  return { ok: true, module: moduleRow, errors: [] };
+-}
+-
+-/**
+- * Loads all concept files from architecture/map in the specified root directory.
+- */
+-export function loadMapBundle(rootDir = process.cwd(), schema = getModuleInventorySchema()) {
+-  const mapDir = path.join(rootDir, "architecture/map");
+-  const errors = [];
+-  const modules = [];
+-
+-  if (!fs.existsSync(mapDir)) {
+-    return {
+-      ok: false,
+-      modules: [],
+-      errors: [`Map bundle directory not found: ${mapDir}`],
+-      indexFileExists: false
+-    };
+-  }
+-
+-  const indexFile = path.join(mapDir, "index.md");
+-  const indexFileExists = fs.existsSync(indexFile);
+-  const declaresOkfV01 = indexFileExists && /\bOKF v0\.1\b/u.test(fs.readFileSync(indexFile, "utf8"));
+-  if (!indexFileExists) {
+-    errors.push(`Root map index missing: ${indexFile}`);
+-  }
+-
+-  const entries = fs.readdirSync(mapDir, { withFileTypes: true });
+-  const moduleFiles = entries
+-    .filter((e) => e.isFile() && e.name.endsWith(".md") && e.name !== "index.md")
+-    .map((e) => path.join(mapDir, e.name));
+-
+-  const seenIds = new Set();
+-
+-  for (const file of moduleFiles) {
+-    const result = loadConceptFile(file, schema);
+-    if (!result.ok) {
+-      errors.push(...result.errors);
+-    } else {
+-      const mod = result.module;
+-      if (seenIds.has(mod.id)) {
+-        errors.push(`Duplicate module ID "${mod.id}" in ${file}`);
+-      } else {
+-        if (declaresOkfV01 && (typeof mod.type !== "string" || mod.type.trim() === "")) {
+-          errors.push(`${file}: OKF v0.1 concept requires a non-empty type`);
+-        }
+-        seenIds.add(mod.id);
+-        modules.push(mod);
+-      }
+-    }
+-  }
+-
+-  // Validate allowedDependencies point to known module IDs
+-  for (const mod of modules) {
+-    for (const dep of mod.allowedDependencies) {
+-      if (!seenIds.has(dep)) {
+-        errors.push(`Module "${mod.id}" declares unknown allowedDependency "${dep}"`);
+-      }
+-    }
+-  }
+-
+-  return {
+-    ok: errors.length === 0,
+-    modules,
+-    errors,
+-    indexFileExists
+-  };
+-}
+-
+-const ADR_DRAFT_REFERENCE = /^(?:\.\/)?docs\/adr\/draft-([a-z0-9][a-z0-9-]{0,63})\.(?:md|json)$/u;
+-
+-/** C28-PLAN-GATES: the slug when `ref` names an ADR proposal (docs/adr/draft-<slug>.md|json), else null. A draft is never an accepted decision. */
+-export function adrDraftReferenceSlug(ref) {
+-  return typeof ref === "string" ? ADR_DRAFT_REFERENCE.exec(ref)?.[1] ?? null : null;
+-}
+-
+-/** The adrReferences of `modules` that cite a draft: `{ moduleId, reference, slug }`. Read-only; the map bytes are signed design targets and are never rewritten. */
+-export function adrDraftReferenceFindings(modules) {
+-  const found = [];
+-  for (const module of Array.isArray(modules) ? modules : []) {
+-    for (const reference of Array.isArray(module?.adrReferences) ? module.adrReferences : []) {
+-      const slug = adrDraftReferenceSlug(reference);
+-      if (slug !== null) found.push({ moduleId: module.id, reference, slug });
+-    }
+-  }
+-  return found;
+-}
+-
+-/** One line per finding for a reader that must not fail on it (the map stays valid; the citation is what is wrong). */
+-export function adrDraftReferenceWarnings(modules) {
+-  return adrDraftReferenceFindings(modules).map(({ moduleId, reference, slug }) => `Warning: module ${moduleId} lists the ADR draft ${reference} in adrReferences; a draft is a proposal, not an accepted decision. `
+-    + `Cite the accepted record docs/adr/NNNN-${slug}.md once the proposal is bound (bind-adr-proposals.mjs prints the exact path as adrReferences), or remove the reference if the draft was discarded.`);
+-}
+-
+-/**
+- * Matches a relative file path against a pattern like 'plugins/pipeline-core/**'
+- */
+-export function pathMatchesPattern(relPath, pattern) {
+-  const normalizedPath = relPath.replace(/\\/g, "/");
+-  const normalizedPattern = pattern.replace(/\\/g, "/");
+-
+-  if (normalizedPattern.endsWith("/**")) {
+-    const prefix = normalizedPattern.slice(0, -3);
+-    return normalizedPath === prefix || normalizedPath.startsWith(prefix + "/");
+-  }
+-
+-  if (normalizedPattern.endsWith("/*")) {
+-    const prefix = normalizedPattern.slice(0, -2);
+-    if (!normalizedPath.startsWith(prefix + "/")) return false;
+-    const remainder = normalizedPath.slice(prefix.length + 1);
+-    return !remainder.includes("/");
+-  }
+-
+-  return normalizedPath === normalizedPattern;
+-}
+-
+-/**
+- * Resolves a file path to its owning governed module.
+- */
+-export function resolveModuleForPath(filePath, inventory) {
+-  const moduleList = Array.isArray(inventory) ? inventory : (inventory?.modules || []);
+-  if (!filePath || moduleList.length === 0) return null;
+-
+-  // Concept files belong to the consuming repository, not the plugin's own
+-  // installation tree. A plugin-only install may live in a wholly different
+-  // checkout from the architecture map it is inspecting.
+-  let normalizedPath = filePath.replace(/\\/g, "/");
+-  if (path.isAbsolute(normalizedPath)) {
+-    if (moduleList.some((mod) => typeof mod.conceptFilePath !== "string"
+-      || !path.isAbsolute(mod.conceptFilePath))) return null;
+-    const roots = new Set(moduleList.map((mod) => mod.conceptFilePath)
+-      .map((value) => path.resolve(path.dirname(value), "../..").replace(/\\/g, "/")));
+-    if (roots.size !== 1) return null;
+-    const [root] = roots;
+-    if (!normalizedPath.startsWith(`${root}/`)) return null;
+-    normalizedPath = normalizedPath.slice(root.length + 1);
+-  }
+-  if (normalizedPath.startsWith("./")) {
+-    normalizedPath = normalizedPath.slice(2);
+-  }
+-
+-  let bestMatch = null;
+-  let bestMatchLength = -1;
+-  let ambiguous = false;
+-
+-  for (const mod of moduleList) {
+-    for (const pattern of mod.ownedPaths || []) {
+-      if (pathMatchesPattern(normalizedPath, pattern)) {
+-        const patternLength = pattern.length;
+-        if (patternLength > bestMatchLength) {
+-          bestMatch = mod;
+-          bestMatchLength = patternLength;
+-          ambiguous = false;
+-        } else if (patternLength === bestMatchLength && bestMatch?.id !== mod.id) {
+-          ambiguous = true;
+-        }
+-      }
+-    }
+-  }
+-
+-  return ambiguous ? null : bestMatch;
+-}
+-
+-/**
+- * Returns the 6-step re-entry reading order for a task touching given module IDs.
+- */
+-export function getReentryReadingOrder(rootDir = process.cwd(), touchedModuleIds = []) {
+-  const mapDir = path.join(rootDir, "architecture/map");
+-  const touchedFiles = (touchedModuleIds || []).map((id) =>
+-    path.join(mapDir, `${id}.md`)
+-  );
+-
+-  return [
+-    {
+-      step: 1,
+-      name: "AGENTS.md entry point",
+-      path: path.join(rootDir, "AGENTS.md"),
+-      description: "Universal entry point, conventions, and pointer to architecture map."
+-    },
+-    {
+-      step: 2,
+-      name: "Root map index",
+-      path: path.join(mapDir, "index.md"),
+-      description: "Root concept map index and inventory overview."
+-    },
+-    {
+-      step: 3,
+-      name: "Touched module concept files",
+-      paths: touchedFiles,
+-      description: "Concept file(s) for exactly the modules touched by the task."
+-    },
+-    {
+-      step: 4,
+-      name: "Compiled decision summary",
+-      path: path.join(rootDir, "project/architecture-decisions.compiled.json"),
+-      description: "Living ADR summaries filtered by task applicability."
+-    },
+-    {
+-      step: 5,
+-      name: "Lifecycle state & bootstrap",
+-      command: "pipeline-core:pipeline-start",
+-      description: "Sanctioned next actions via runtime bootstrap."
+-    },
+-    {
+-      step: 6,
+-      name: "Owned implementation surface",
+-      description: "Targeted source files owned by the authorized module(s)."
+-    }
+-  ];
+-}
+-
+-/**
+- * Read-only AC-23 entry check for a governed project. This proves the root
+- * pointer exists; it does not claim that a host executed pipeline-start or
+- * that an ADR summary has been semantically resolved.
+- */
+-export function inspectArchitectureReentryPointer(rootDir = process.cwd()) {
+-  const entryPath = path.join(path.resolve(rootDir), "AGENTS.md");
+-  try {
+-    if (!fs.lstatSync(entryPath).isFile()) {
+-      return { ok: false, code: "ARCHITECTURE-ENTRY-ALIAS-OR-NONFILE", path: entryPath };
+-    }
+-    const entry = fs.readFileSync(entryPath, "utf8");
+-    if (!/\]\(\s*(?:\.\/)?architecture\/map\/index\.md(?:#[^)]*)?\s*\)/u.test(entry)) {
+-      return { ok: false, code: "ARCHITECTURE-ENTRY-MAP-POINTER-MISSING", path: entryPath };
+-    }
+-    return { ok: true, code: null, path: entryPath, mapPath: "architecture/map/index.md" };
+-  } catch (error) {
+-    return { ok: false, code: error?.code === "ENOENT" ? "ARCHITECTURE-ENTRY-MISSING" : "ARCHITECTURE-ENTRY-UNREADABLE", path: entryPath };
+-  }
+-}
++import { getModuleInventorySchema, extractFrontmatter, loadConceptFile, loadMapBundle, adrDraftReferenceSlug, adrDraftReferenceFindings, adrDraftReferenceWarnings, pathMatchesPattern, resolveModuleForPath, getReentryReadingOrder, inspectArchitectureReentryPointer } from "../lib/architecture-module-inventory.mjs";
++export { getModuleInventorySchema, extractFrontmatter, loadConceptFile, loadMapBundle, adrDraftReferenceSlug, adrDraftReferenceFindings, adrDraftReferenceWarnings, pathMatchesPattern, resolveModuleForPath, getReentryReadingOrder, inspectArchitectureReentryPointer } from "../lib/architecture-module-inventory.mjs";
+ 
+ // CLI handler
+ function runCli() {

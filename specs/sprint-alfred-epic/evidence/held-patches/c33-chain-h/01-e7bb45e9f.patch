@@ -1,0 +1,51 @@
+diff --git a/harness/scripts/guard-split-map.mjs b/harness/scripts/guard-split-map.mjs
+index 16250eebac7ba5a21a871d9d5a93d91a213e8f22..5e27e515e4dc9e9ce58f047cd6cbe17bc9f09f18 100644
+--- a/harness/scripts/guard-split-map.mjs
++++ b/harness/scripts/guard-split-map.mjs
+@@ -377,6 +377,9 @@ export function scanSource(source) {
+     if (first.s !== lineStartOf(first.s)) throw new Error(`top-level unit does not start at column 0 (offset ${first.s}: ${first.v})`);
+     const head = classify(tokens, idx);
+     const closesOnBrace = head.kind === "declaration" && (head.declKind === "function" || head.declKind === "class");
++    // A trailing braced `if (...) { ... }` statement (the direct-invocation guard of a CLI script) has no depth-0 `;`: it ends at its closing
++    // brace unless an `else` follows (candidate 33). Only a statement whose first token is `if` is treated this way.
++    const closesOnIfBrace = head.kind === "statement" && isId(first, "if");
+     let depth = 0;
+     let j = idx;
+     for (; j < tokens.length; j++) {
+@@ -386,6 +389,7 @@ export function scanSource(source) {
+         else if (t.v === ")" || t.v === "]" || t.v === "}") {
+           depth--;
+           if (depth === 0 && t.v === "}" && closesOnBrace) break;
++          if (depth === 0 && t.v === "}" && closesOnIfBrace && !isId(tokens[j + 1], "else")) break;
+         } else if (t.v === ";" && depth === 0) break;
+       } else if (depth === 0 && j > idx && t.t === "id" && LINE_START_KEYWORDS.has(t.v) && t.s === lineStartOf(t.s)) {
+         throw new Error(`unterminated top-level unit starting at offset ${first.s}: reached '${t.v}' at column 0`);
+diff --git a/harness/scripts/guard-split-map.test.mjs b/harness/scripts/guard-split-map.test.mjs
+index 367a6801a50bcb78f5c49a3979aaf4c437b031cc..105262c289a66e33036e691caf8cbfce1a67c046 100644
+--- a/harness/scripts/guard-split-map.test.mjs
++++ b/harness/scripts/guard-split-map.test.mjs
+@@ -131,6 +131,24 @@ describe("scanSource", () => {
+   });
+ });
+ 
++describe("scanSource: a braced top-level if statement", () => {
++  const head = "export function runCli() {\n  return 1;\n}\n";
++  test("a trailing direct-invocation `if (...) { ... }` block is one statement unit that ends at its closing brace", () => {
++    const model = scanSource(`${head}if (process.argv[1]) {\n  runCli();\n}\n`);
++    assert.deepEqual(model.units.map((u) => u.kind), ["declaration", "statement"]);
++    assert.equal(model.units[1].body, "if (process.argv[1]) {\n  runCli();\n}");
++  });
++  test("an `if ... else` chain stays ONE unit and an unbraced `if ...;` still ends at its semicolon", () => {
++    const chain = scanSource(`${head}if (a) {\n  one();\n} else if (b) {\n  two();\n} else {\n  three();\n}\nif (c) four();\n`);
++    assert.deepEqual(chain.units.map((u) => u.kind), ["declaration", "statement", "statement"]);
++    assert.ok(chain.units[1].body.endsWith("three();\n}"));
++    assert.equal(chain.units[2].body, "if (c) four();");
++  });
++  test("a top-level `for` block without a semicolon is still reported as unterminated (the rule is limited to `if`)", () => {
++    assert.throws(() => scanSource(`${head}for (const a of b) {\n  run(a);\n}\n`), /unterminated top-level unit/u);
++  });
++});
++
+ describe("plan and completeness", () => {
+   test("every declaration mapped once: the completeness line", () => {
+     const plan = buildPlan(scanSource(FIXTURE_SOURCE), FIXTURE_MAP);
