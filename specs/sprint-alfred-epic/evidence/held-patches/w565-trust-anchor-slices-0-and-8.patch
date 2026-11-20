@@ -1,0 +1,39 @@
+diff --git a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+index f6c6d8e3c9..bb3aa1520f 100644
+--- a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
++++ b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
+-import { inspectValidatedCalibrationSourceWitness, retireDeadCalibrationContinuityLock } from "../scripts/pipeline-state.mjs";
++import { inspectValidatedCalibrationSourceWitness } from "../scripts/pipeline-state.mjs";
+ import { classifyVerifyCommand } from "./pipeline-state-core.mjs";
+ import { isActiveSourceOwnedSessionAuthorityBoundary } from "./session-authority-registry.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+index 712f783b64..7794b567a0 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+@@ -306,7 +306,7 @@ const DYNAMIC_IMPORT_EDGES = {
+     "./handover-rotation.mjs",
+     "./guard-maintenance-window.mjs",
+     "./plan-spec-state-v2.mjs",
+-    "../scripts/pipeline-state.mjs",
++    "./pipeline-state-plan-approval-core.mjs",
+     "./staged-observation-doc-classification.mjs",
+     "./calibration-verify-commit-transition.mjs",
+     // C20b G20-46: the mixed-staged-set repair reads the calibration (one builtin load) and asks the already-declared
+diff --git a/plugins/pipeline-core/lib/pre-commit-hook-install-core.mjs b/plugins/pipeline-core/lib/pre-commit-hook-install-core.mjs
+index a769a160b5..be4a5fb97e 100644
+--- a/plugins/pipeline-core/lib/pre-commit-hook-install-core.mjs
++++ b/plugins/pipeline-core/lib/pre-commit-hook-install-core.mjs
+@@ -911,7 +911,7 @@ async function main() {
+     ({ resolveHandoverConfig } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "handover-rotation.mjs")).href));
+     ({ isNeverLiftableKernelPath, windowCoversRule } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "guard-maintenance-window.mjs")).href));
+     ({ derivePlanLifecycle } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "plan-spec-state-v2.mjs")).href));
+-    ({ isLateVerifyRecoveryLifecycle } = await import(pathToFileURL(resolve(PLUGIN_SCRIPTS_DIR, "pipeline-state.mjs")).href));
++    ({ isLateVerifyRecoveryLifecycle } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "pipeline-state-plan-approval-core.mjs")).href));
+   } catch (error) {
+     block([\`the pipeline's own protected-path rule modules could not be loaded from the installed plugin copy (\${error?.name ?? "Error"}) -- cannot evaluate protected-path enforcement.\`]);
+     return;
