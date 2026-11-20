@@ -4,7 +4,7 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -20,6 +20,7 @@ import {
   owningModules,
   previewArchitectureBoundaries,
 } from "./architecture-boundary-check.mjs";
+import { extractJsImports } from "./architecture-fitness.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./architecture-boundary-check.mjs", import.meta.url));
 const roots = [];
@@ -48,6 +49,40 @@ function fixture({ modules = { app: ["src/app/**"], lib: ["src/lib/**"] }, deps 
 
 const lines = (count) => `${Array.from({ length: count }, (_unused, index) => `// ${index}`).join("\n")}\n`;
 const rules = (result) => result.violations.map((violation) => [violation.rule, violation.file, violation.target ?? null]);
+
+// R1 (candidate 33, architecture remediation plan B.5): the layering of this plugin is inverted in 56 lib files that import code from
+// scripts/ or hooks/. The list below only SHRINKS. A new offender fails this case (move the shared code into lib/ instead), and a listed file
+// that no longer imports scripts/ or hooks/ must be deleted from the list, so the list is a self-pruning copy of a live fact and is removed
+// when the declared module graph enforces the layer order. Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+const LIB_INVERSION_OFFENDERS = Object.freeze([
+  "analysis-run.mjs", "answered-intake-values.mjs", "architecture-adoption-authority.mjs", "architecture-adoption-orientation.mjs",
+  "architecture-design.mjs", "architecture-effective-decisions.mjs", "architecture-entry-readiness.mjs", "calibration-verify-commit-transition.mjs",
+  "chat-gate-ceremony.mjs", "close-authorship-record.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
+  "codex-onboarding-app-server.mjs", "commit-worktree-dependencies.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+  "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "critic-generic-batch.mjs", "critic-lifecycle-admission.mjs",
+  "critic-review-lineage.mjs", "critic-verify-lifecycle.mjs", "critic-verify-readiness.mjs", "current-session-artifact-export.mjs",
+  "design-readiness-host-evidence.mjs", "dispatch-briefing-route-record.mjs", "dispatch-budget-launch-observation.mjs", "doc-reader-plan-scope.mjs",
+  "evidence-carry-forward-reader.mjs", "feature-close-audit-executor.mjs", "feature-package-registration.mjs", "gate-definition-changes.mjs",
+  "historical-fresh-review-admission.mjs", "human-guard-override.mjs", "human-terminal-action-catalog.mjs", "maintenance-delivery.mjs",
+  "native-critic-export-admission.mjs", "native-goldfish-host-finalizer.mjs", "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+  "portable-agy-authorship-export.mjs", "project-onboarding-ready-gate.mjs", "project-onboarding-v3.mjs", "protected-test-paths.mjs",
+  "publication-readback-stop.mjs", "read-command-diagnosis.mjs", "rebase-authority.mjs", "rebind-approval.mjs", "rigor-lifecycle.mjs",
+  "sandboxed-readonly-duty.mjs", "session-authority-observers.mjs", "session-authority-registry.mjs", "session-power-owned-lifecycle.mjs",
+  "session-requester-bridge-owner-route.mjs", "transfer-classification.mjs", "writer-commit-capability.mjs",
+]);
+
+test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {
+  const libDir = path.join(fileURLToPath(new URL("..", import.meta.url)), "lib");
+  const found = readdirSync(libDir)
+    .filter((name) => name.endsWith(".mjs") && !name.includes(".test.") && !name.includes("fixture") && !name.startsWith("test-"))
+    .filter((name) => [...new Set(extractJsImports(readFileSync(path.join(libDir, name), "utf8")))].some((spec) => /^\.\.\/(scripts|hooks)\//u.test(spec)))
+    .sort();
+  const listed = [...LIB_INVERSION_OFFENDERS];
+  const added = found.filter((name) => !listed.includes(name));
+  const gone = listed.filter((name) => !found.includes(name));
+  assert.deepEqual(added, [], `lib/ file(s) now import scripts/ or hooks/ (move the shared code into lib/ instead): ${added.join(", ")}`);
+  assert.deepEqual(gone, [], `lib/ file(s) no longer import scripts/ or hooks/ (delete them from LIB_INVERSION_OFFENDERS): ${gone.join(", ")}`);
+});
 
 test("ABC01 a project without an architecture map is not-applicable, never failed", () => {
   const result = checkArchitectureBoundaries({ rootDir: fixture({ map: false, files: { "src/x.mjs": "export {};\n" } }) });
