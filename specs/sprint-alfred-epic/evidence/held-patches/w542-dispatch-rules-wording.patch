@@ -1,0 +1,71 @@
+diff --git a/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md b/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md
+index 4bc2b3234..394fa84ec 100644
+--- a/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md
++++ b/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md
+@@ -41,3 +41,11 @@ A main session tends to fall back to serial work after a while: one read per mes
+ 
+ **Not changed here, left to the PO** (candidate 33 topic list): the wording of the one-writer-per-message limit, worktree isolation by default (it needs the briefing generator to prepare the worktree route and the measurement of the Claude worktree probe), and the hard stop after a single-entry `git worktree list`.
+ - `lib/parallel-reminder.mjs` joins the never-liftable kernel paths, since a kernel hook imports it.
++
++## Clarifications of 2026-11-20
++
++Wording only (PO, 2026-11-20): no hook, guard, generator or runtime behaviour changes and no new refusal. The three points left open above are stated once in `plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md`:
++
++- **One writer per message.** A write dispatch is one Agent call per message; fan-out is several messages in a turn, each with one Agent call. Read-only scouts may share a message, and independent read-only tool calls are sent together. The reminder states the limit as text; the effect found in the code is the session registry lock, where a start still refused after the bounded retry because a sibling start holds it consumes nothing and is sent again after the running start has settled.
++- **Worktree isolation is not the default.** Disjoint write scopes use the host-commit route in the shared tree; an isolated worktree or clone is for overlapping scopes or self-committing slices, with the expected path and SHA, the containment check before any `checkout --detach`, and the start from the LOCAL `origin/HEAD`. Whether isolation should become the default is open and decided by the PO after the Claude worktree probe was measured.
++- **Hard stop after a single-entry worktree list.** After launching a worktree-isolated dispatch, a `git worktree list` with one main entry means isolation was not granted; further worktree-isolated dispatches stop for the session and the remaining work is serialized through the shared tree or re-briefed as a non-isolated dispatch.
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+index 27b284c5b..23cc3fe1d 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+@@ -32,10 +32,30 @@ and the `dispatch-briefing.mjs probe` command to run (fill in the slice's packag
+ each with its reason code) and `waiting` (blocked by a dependency or a live slice). Dispatch every
+ slice of `wave` in the same turn, one Agent call per message.
+ 
+-The default route is a host-commit dispatch per slice with disjoint write scopes: no isolation is
+-needed (the D76 section below, "Parallel host-commit dispatches"). Clone-slice or `isolation:
+-"worktree"` is for overlapping scopes or self-committing slices only. Serializing a member of the
+-wave is a recorded deviation: `slice-queue.mjs defer <id> --reason "<why>"`.
++**One writer per message.** A write dispatch is one Agent call per message. Fan-out means several
++messages in the same turn, each carrying one Agent call, never several Agent calls in one message.
++What the code does: each dispatch start takes the session registry lock and retries while a sibling
++start holds it, within the admission deadline. A start still refused after that consumes nothing
++and is sent again after the running start has settled, alone with one Agent call per message
++(`native-goldfish-host-state.mjs`). The parallel reminder (`parallel-reminder.mjs`) and the `wave`
++instruction (`slice-queue.mjs`) state the one-write-dispatch-per-message limit as text. No refusal
++keyed on the number of Agent calls in one message was found in these files or the hooks; the
++lock refusal is the observable cost. Read-only
++scouts are not write dispatches and may share a message, and independent read-only tool calls are
++sent together.
++
++**Worktree isolation is not the default.** The default route is a host-commit dispatch per slice
++with disjoint write scopes in the shared tree: no isolation is needed (the D76 section below,
++"Parallel host-commit dispatches"). A clone-slice, an isolated worktree or a clone is for
++overlapping scopes or self-committing slices only. When `isolation: "worktree"` is used, the
++briefing supplies the expected worktree path and SHA, the first step is the containment check
++before any `checkout --detach`, and the worktree starts from the LOCAL `origin/HEAD`, not from HEAD
++(the self-heal section below; `CLAUDE.md`'s Environment note states the same). Whether worktree
++isolation should become the default later is open and decided by the PO after the Claude worktree
++probe was measured.
++
++Serializing a member of the wave is a recorded deviation: `slice-queue.mjs defer <id> --reason
++"<why>"`.
+ 
+ ## Outcome ownership, reservations and batch integration
+ 
+@@ -99,11 +119,10 @@ dispatches never actually received a worktree (`git worktree list` showed a
+ single entry) and a retry's self-heal step detached the Elephant's own live
+ HEAD instead.
+ 
+-The `git worktree list` check the Elephant runs right after launching (see
+-CLAUDE.md's Environment note) has a hard failure branch, not just a sanity
+-glance: a result showing only the single main worktree entry means isolation
+-was NOT granted for that dispatch. That is a hard stop for launching further
+-`isolation: "worktree"` dispatches in the same session until the cause is
++**Hard stop after a single-entry worktree list.** Run `git worktree list` right after launching any
++worktree-isolated dispatch (CLAUDE.md's Environment note states the same). A result showing only the
++single main worktree entry means isolation was NOT granted. That is a hard stop for launching
++further `isolation: "worktree"` dispatches in the same session until the cause is
+ understood — serialize the remaining work through the shared tree instead
+ (see the next section), or re-brief it explicitly as a non-isolated,
+ shared-tree dispatch with no self-heal block at all.
