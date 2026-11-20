@@ -1,0 +1,229 @@
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index 1b789a90316f7fa1b859ab683a2288b0643b0c87..522520696005749b383db0c0db417bb1a3097d14 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -192,6 +192,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+   const usage = new Map(); // module id -> { files, lines } of its source files
+   const rows = []; // C33-AFA: one { file, module, lines, bytes, test } per source file that was read, for the size and context-cost reports
+   const edges = new Map(); // module id -> Set of module ids its source files really import (allowed or not)
++  const reaches = []; // C33-AFB: one { file, module, target, targetModule } per relative import of an ALLOWED dependency, for the contract-bypass report; only recorded here, read in `contractBypassReport`
+   const mirrored = new Map(); // stem -> Set of module ids owning a non-test source file of that stem
+   for (const file of sources) {
+     if (isTestFile(file)) continue;
+@@ -241,7 +242,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       if (targetOwners.length !== 1 || targetOwners[0].id === caller.id) continue;
+       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
+       edges.get(caller.id).add(targetOwners[0].id);
+-      if (allowed.includes(targetOwners[0].id)) continue;
++      if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
+       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
+         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
+     }
+@@ -268,7 +269,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+     }
+   }
+   const excludedSources = listed.filter((file) => extensions.has(path.extname(file)) && excluded(file)).length;
+-  return { sources, violations: violations.sort(order), usage, edges, rows, excluded, excludedSources };
++  return { sources, violations: violations.sort(order), usage, edges, reaches, rows, excluded, excludedSources };
+ }
+ 
+ const MARKUP_EXTENSIONS = new Set([".html", ".htm"]);
+@@ -372,12 +373,49 @@ function moduleReport(modules, rows, sizes) {
+   };
+ }
+ 
++// C33-AFB (AC-108; section F row 7): the check enforces only that the importing module may depend on the target module, so any file of an allowed module may be imported. This REPORTS the relative imports
++// (the ones `observe` resolves; a bare package specifier stays unseen) of an allowed dependency whose target file is not one of that module's `publicContracts`. It adds no rule, no exit code and no verdict class.
++const CONTRACT_BYPASS_EXAMPLES_SHOWN = 3; // F row 7: the first few imports per importing module that the JSON lists; the count stays exact
++const CONTRACT_BYPASS_MODULES_IN_TEXT = 5; // F row 7: the importing modules named on the one text line
++const RESOLVE_SUFFIXES = Object.freeze([...IMPORT_EXTENSIONS].flatMap((extension) => [extension, `/index${extension}`]));
++
++/** The tracked file an import path names (as written, with an extension, or a directory index), or null: an unresolved target is skipped, never an error. */
++const trackedTarget = (target, tracked) => (tracked.has(target) ? target : RESOLVE_SUFFIXES.map((suffix) => `${target}${suffix}`).find((candidate) => tracked.has(candidate)) ?? null);
++
++/**
++ * F row 7: per importing module, how many of its imports of an allowed dependency reach a file outside that dependency's `publicContracts`, and the first few. A dependency whose contracts
++ * are empty, or match no tracked file, has no interface to bypass and is never reported (not every import as "outside"). Test files count: a contract is the interface for them as well.
++ */
++function contractBypassReport(measured) {
++  const tracked = new Set(measured.listed);
++  const contractFiles = new Map(); // module id -> Set of tracked files its publicContracts entries match
++  for (const mod of measured.modules) {
++    const entries = (mod.publicContracts ?? []).filter((entry) => typeof entry === "string");
++    const matched = entries.length === 0 ? [] : measured.listed.filter((file) => entries.some((entry) => pathMatchesPattern(file, entry)));
++    // A contract that no import could name (a design skeleton's `docs/contracts/application.md`, a schema) is not an interface of imports: such a module has none to bypass and is not reported.
++    contractFiles.set(mod.id, new Set(matched.some((file) => IMPORT_EXTENSIONS.has(path.extname(file))) ? matched : []));
++  }
++  const found = new Map(); // importing module id -> Map of "file\0target" -> example, so a file that imports one target twice counts once
++  for (const reach of measured.reaches ?? []) {
++    const contracts = contractFiles.get(reach.targetModule);
++    const file = trackedTarget(reach.target, tracked);
++    if (!contracts || contracts.size === 0 || file === null || contracts.has(file)) continue;
++    if (!found.has(reach.module)) found.set(reach.module, new Map());
++    found.get(reach.module).set(`${reach.file}\0${file}`, { file: reach.file, target: file, module: reach.targetModule });
++  }
++  const modules = [...found].sort((a, b) => a[0].localeCompare(b[0])).map(([id, examples]) => {
++    const all = [...examples.values()].sort((a, b) => a.file.localeCompare(b.file) || a.target.localeCompare(b.target));
++    return { id, imports: all.length, examples: all.slice(0, CONTRACT_BYPASS_EXAMPLES_SHOWN) };
++  });
++  return { open: sum(modules.map((row) => row.imports)), modules };
++}
++
+ /** The context report of a measured check, or null when it cannot be built: a report never fails a run. */
+ function contextReportOrNull(root, measured) {
+   if (!measured) return null;
+   try {
+     const sizes = mapFileSizes(root, measured.modules);
+-    return { contextCost: contextCost(root, measured, sizes), moduleReport: moduleReport(measured.modules, measured.rows, sizes) };
++    return { contextCost: contextCost(root, measured, sizes), moduleReport: moduleReport(measured.modules, measured.rows, sizes), contractBypass: contractBypassReport(measured) };
+   } catch { return null; }
+ }
+ 
+@@ -409,6 +447,13 @@ function contextSummaryLines(report, indent) {
+   const flagged = modules.modules.filter((row) => row.flags.length > 0);
+   for (const row of flagged.slice(0, MODULE_FLAGS_SHOWN)) lines.push(`${indent}report-only module ${row.id}: ${row.flags.join(", ")} (${row.share.bytes} per cent of the hand-written source)`);
+   if (flagged.length > MODULE_FLAGS_SHOWN) lines.push(`${indent}... and ${flagged.length - MODULE_FLAGS_SHOWN} more flagged modules in the JSON`);
++  const bypass = report.contractBypass;
++  if (bypass?.open > 0) {
++    const named = bypass.modules.slice(0, CONTRACT_BYPASS_MODULES_IN_TEXT).map((row) => `${row.id} ${row.imports}`).join(", ");
++    const more = bypass.modules.length > CONTRACT_BYPASS_MODULES_IN_TEXT ? `, and ${bypass.modules.length - CONTRACT_BYPASS_MODULES_IN_TEXT} more modules in the JSON` : "";
++    const [first] = bypass.modules[0].examples;
++    lines.push(`${indent}report-only contract-bypass: ${plural(bypass.open, "import reaches", "imports reach")} a file outside the public contracts of an allowed dependency (${named}${more}); first: ${first.file} -> ${first.target} (${first.module})`);
++  }
+   return lines;
+ }
+ 
+@@ -449,7 +494,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+   const readFile = deps.readFile ?? ((abs) => readFileSync(abs, "utf8"));
+   const keepUnowned = new Set(policy.exceptions.filter((entry) => entry.rule === "unowned-path").map((entry) => entry.path));
+   const extensions = new Set(sourceExtensions);
+-  const { sources, violations: observed, usage, edges, rows, excluded, excludedSources } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
++  const { sources, violations: observed, usage, edges, reaches, rows, excluded, excludedSources } = observe(root, bundle.modules, policy, listed, readFile, extensions, keepUnowned);
+ 
+   const accepted = new Map(policy.exceptions.map((entry) => [exceptionKey(entry.rule, entry.path, entry.target ?? null), entry]));
+   const used = new Set();
+@@ -487,7 +532,7 @@ export function checkArchitectureBoundaries({ rootDir = process.cwd(), sourceExt
+     violations,
+     staleExceptions,
+     _observed: observed,
+-    _measured: { modules: bundle.modules, usage, edges, rows, listed, excluded, extensions },
++    _measured: { modules: bundle.modules, usage, edges, reaches, rows, listed, excluded, extensions },
+   };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index f01ec38fdfb7746bcef82bac24577c77bc47ef45..31225c7e85ddbc134d677848c7225c5d6631cfd7 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -25,18 +25,18 @@ const SCRIPT = fileURLToPath(new URL("./architecture-boundary-check.mjs", import
+ const roots = [];
+ after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+ 
+-function concept(id, ownedPaths, allowedDependencies = [], entryPoints = []) {
++function concept(id, ownedPaths, allowedDependencies = [], entryPoints = [], contracts = []) {
+   const list = (values) => (values.length ? `\n${values.map((value) => `  - ${value}`).join("\n")}` : " []");
+-  return `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id} module\nnonResponsibilities: []\nownedPaths:${list(ownedPaths)}\npublicContracts: []\nallowedDependencies:${list(allowedDependencies)}\nauthorityEffects: []\nverificationEntryPoints:${list(entryPoints)}\nadrReferences: []\n---\n\n# ${id}\n`;
++  return `---\ntype: Governed Module\nid: ${id}\nresponsibility: ${id} module\nnonResponsibilities: []\nownedPaths:${list(ownedPaths)}\npublicContracts:${list(contracts)}\nallowedDependencies:${list(allowedDependencies)}\nauthorityEffects: []\nverificationEntryPoints:${list(entryPoints)}\nadrReferences: []\n---\n\n# ${id}\n`;
+ }
+ 
+-function fixture({ modules = { app: ["src/app/**"], lib: ["src/lib/**"] }, deps = { app: ["lib"] }, entries = {}, files = {}, policy = null, map = true } = {}) {
++function fixture({ modules = { app: ["src/app/**"], lib: ["src/lib/**"] }, deps = { app: ["lib"] }, entries = {}, contracts = {}, files = {}, policy = null, map = true } = {}) {
+   const root = mkdtempSync(path.join(os.tmpdir(), "arch-boundary-"));
+   roots.push(root);
+   const write = (rel, text) => { mkdirSync(path.dirname(path.join(root, rel)), { recursive: true }); writeFileSync(path.join(root, rel), text); };
+   if (map) {
+     write("architecture/map/index.md", "# Map\n");
+-    for (const [id, owned] of Object.entries(modules)) write(`architecture/map/${id}.md`, concept(id, owned, deps[id] ?? [], entries[id] ?? []));
++    for (const [id, owned] of Object.entries(modules)) write(`architecture/map/${id}.md`, concept(id, owned, deps[id] ?? [], entries[id] ?? [], contracts[id] ?? []));
+   }
+   for (const [rel, text] of Object.entries(files)) write(rel, text);
+   if (policy) write(BOUNDARY_POLICY_PATH, JSON.stringify(policy));
+@@ -656,3 +656,88 @@ test("CTX08 the Verify adapter keeps its JSON line and exit code, and prints the
+   assert.equal(JSON.parse(passing.stdout.trim()).verdict.reportOnlyOpen[0].classId, "context-cost");
+   assert.match(passing.stderr, /report-only context-cost: 1 entry over a threshold/u);
+ });
++
++// C33-AFB (AC-108, architecture-bounds-verification-2026-11-19.md section F row 7): a relative import of an ALLOWED dependency that reaches a file outside that module's `publicContracts` is REPORTED
++// in the measurement context (`contractBypass`) and as one text line. It only reports: no status, finding, exit code, verdict class or format changes.
++const bypassFiles = (imports) => ({
++  "src/app/main.mjs": `${imports.map((spec, index) => `import x${index} from "${spec}";`).join("\n")}\n`,
++  "src/lib/api.mjs": "export default 1;\n", "src/lib/internal.mjs": "export default 2;\n", "src/lib/more.mjs": "export default 3;\n", "src/lib/last.mjs": "export default 4;\n", "src/lib/public/open.mjs": "export default 5;\n",
++});
++const bypassSeams = { readCandidate: () => "a".repeat(40), now: () => new Date("2026-11-20T10:00:00.000Z") };
++
++test("BYP01 an import of an allowed dependency's file outside its publicContracts is reported with importer, target file and target module; a contract file is not", () => {
++  const root = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/api.mjs", "../lib/internal.mjs"]) });
++  const measured = measureArchitecture({ rootDir: root }, bypassSeams);
++  assert.equal(measured.status, "pass", JSON.stringify(measured.violations));
++  assert.deepEqual(measured.measurement.context.contractBypass, { open: 1, modules: [{ id: "app", imports: 1, examples: [{ file: "src/app/main.mjs", target: "src/lib/internal.mjs", module: "lib" }] }] });
++  const onlyContracts = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/api.mjs"]) }) }, bypassSeams);
++  assert.deepEqual(onlyContracts.measurement.context.contractBypass, { open: 0, modules: [] }, "an import of a contract file is not reported");
++});
++
++test("BYP02 a module with no publicContracts, or with entries that match no tracked file, produces no report", () => {
++  const files = bypassFiles(["../lib/internal.mjs"]);
++  for (const contracts of [{}, { lib: ["src/lib/gone.mjs"] }, { lib: ["not-a-file-symbol"] }]) {
++    const measured = measureArchitecture({ rootDir: fixture({ contracts, files }) }, bypassSeams);
++    assert.deepEqual(measured.measurement.context.contractBypass, { open: 0, modules: [] }, JSON.stringify(contracts));
++  }
++});
++
++test("BYP02b contracts that are documents or schemas (no importable file) produce no report; a mix of a document and a source file makes the source file the interface", () => {
++  const files = { ...bypassFiles(["../lib/internal.mjs"]), "docs/contracts/application.md": "# contract\n" };
++  const docsOnly = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["docs/contracts/application.md"] }, files }) }, bypassSeams);
++  assert.deepEqual(docsOnly.measurement.context.contractBypass, { open: 0, modules: [] }, "an import cannot name a document, so every import would be 'outside'");
++  const mixed = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["docs/contracts/application.md", "src/lib/api.mjs"] }, files }) }, bypassSeams);
++  assert.deepEqual(mixed.measurement.context.contractBypass.modules.map((row) => [row.id, row.imports]), [["app", 1]]);
++});
++
++test("BYP03 a target that cannot be resolved is skipped; an extensionless target and a pattern entry resolve to the tracked file; a forbidden import is a finding, not a report", () => {
++  const unresolved = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/missing.mjs", "../lib/internal.mjs", "../lib/nothing"]) }) }, bypassSeams);
++  assert.equal(unresolved.status, "pass");
++  assert.deepEqual(unresolved.measurement.context.contractBypass.modules.map((row) => [row.id, row.imports]), [["app", 1]], "only the resolvable internal import counts");
++  const resolved = measureArchitecture({ rootDir: fixture({ contracts: { lib: ["src/lib/public/**"] }, files: bypassFiles(["../lib/internal", "../lib/public/open.mjs"]) }) }, bypassSeams);
++  assert.deepEqual(resolved.measurement.context.contractBypass.modules[0].examples.map((row) => row.target), ["src/lib/internal.mjs"], "an extensionless import resolves; a file under a contract pattern is a contract");
++  const forbidden = measureArchitecture({ rootDir: fixture({ deps: {}, contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs"]) }) }, bypassSeams);
++  assert.deepEqual(rules(forbidden), [["forbidden-dependency", "src/app/main.mjs", "src/lib/internal.mjs"]]);
++  assert.equal(forbidden.measurement.context.contractBypass.open, 0, "a dependency that is not allowed is already a finding, so it is not reported again");
++});
++
++test("BYP04 the number of imports is exact and only the first few examples are listed, in file order; two importing modules are counted apart", () => {
++  const files = { ...bypassFiles(["../lib/internal.mjs", "../lib/more.mjs", "../lib/last.mjs", "../lib/api.mjs"]), "src/web/page.mjs": 'import a from "../lib/more.mjs";\n' };
++  const root = fixture({ modules: { app: ["src/app/**"], lib: ["src/lib/**"], web: ["src/web/**"] }, deps: { app: ["lib"], web: ["lib"] }, contracts: { lib: ["src/lib/api.mjs"] }, files });
++  const bypass = measureArchitecture({ rootDir: root }, bypassSeams).measurement.context.contractBypass;
++  assert.equal(bypass.open, 4);
++  assert.deepEqual(bypass.modules.map((row) => [row.id, row.imports, row.examples.length]), [["app", 3, 3], ["web", 1, 1]]);
++  assert.deepEqual(bypass.modules[0].examples.map((row) => row.target), ["src/lib/internal.mjs", "src/lib/last.mjs", "src/lib/more.mjs"]);
++});
++
++test("BYP05 the report changes no status, finding, exit code, verdict class or existing key", () => {
++  const withoutContracts = fixture({ files: bypassFiles(["../lib/internal.mjs", "../lib/more.mjs"]) });
++  const withContracts = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs", "../lib/more.mjs"]) });
++  const before = measureArchitecture({ rootDir: withoutContracts }, bypassSeams);
++  const after = measureArchitecture({ rootDir: withContracts }, bypassSeams);
++  assert.equal(after.measurement.context.contractBypass.open, 2);
++  assert.equal(exitCodeForBoundaryCheck(after), 0);
++  assert.deepEqual([after.status, after.violations, after.counts, after.policy], [before.status, before.violations, before.counts, before.policy]);
++  assert.deepEqual(after.verdict, before.verdict, "the stored verdict, with its reportOnlyOpen, is byte for byte what it was");
++  assert.ok(!(after.verdict.reportOnlyOpen ?? []).some((entry) => /contract/u.test(entry.classId)), "not a report-only class of the verdict");
++  assert.deepEqual(Object.keys(after.measurement.context).filter((key) => key !== "contractBypass").sort(), ["contextCost", "moduleReport"]);
++  const failing = fixture({ deps: {}, contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs"]) });
++  assert.equal(exitCodeForBoundaryCheck(measureArchitecture({ rootDir: failing }, bypassSeams)), 1, "a blocking finding still blocks, as before");
++  assert.deepEqual(Object.keys(checkArchitectureBoundaries({ rootDir: withContracts })).filter((key) => /contract/iu.test(key)), [], "the blocking check result has no new key");
++});
++
++test("BYP06 the text output and the Verify adapter print one summary line, and only when there is something to report", () => {
++  const withBypass = fixture({ contracts: { lib: ["src/lib/api.mjs"] }, files: bypassFiles(["../lib/internal.mjs", "../lib/more.mjs"]) });
++  const run = spawnSync(process.execPath, [SCRIPT, "--root", withBypass], { encoding: "utf8" });
++  assert.equal(run.status, 0, run.stdout);
++  const summary = run.stdout.split("\n").filter((line) => line.includes("contract-bypass"));
++  assert.equal(summary.length, 1);
++  assert.match(summary[0], /^ {2}report-only contract-bypass: 2 imports reach a file outside the public contracts of an allowed dependency \(app 2\); first: src\/app\/main\.mjs -> src\/lib\/internal\.mjs \(lib\)$/u);
++  const adapter = spawnSync(process.execPath, ["--input-type=module", "-e",
++    `const check = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); process.exitCode = check.runConsumerVerifyCheck("architecture");`], { cwd: withBypass, encoding: "utf8" });
++  assert.equal(adapter.status, 0, adapter.stderr);
++  assert.equal(adapter.stdout.trim().split("\n").length, 1, "stdout is still the one JSON line");
++  assert.equal(adapter.stderr.split("\n").filter((line) => line.includes("contract-bypass")).length, 1);
++  const quiet = spawnSync(process.execPath, [SCRIPT, "--root", fixture({ files: bypassFiles(["../lib/internal.mjs"]) })], { encoding: "utf8" });
++  assert.ok(!quiet.stdout.includes("contract-bypass"), "no contracts, no line");
++});

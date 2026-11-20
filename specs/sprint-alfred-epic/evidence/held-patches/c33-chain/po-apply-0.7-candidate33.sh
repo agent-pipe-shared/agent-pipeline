@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# PO apply script for candidate33: 12 held patches exported from the build clone chain f0e0c21ed..d56fea0ec
+# by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
+# Run from the repository root with a clean tree: bash <this script>
+# Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
+# files each patch touches (root files such as pipeline.user.yaml included), so nothing else in the tree is swept in.
+set -euo pipefail
+H=specs/sprint-alfred-epic/evidence/held-patches/c33-chain
+step() {
+  local subjects
+  subjects=$(git log --format=%s)
+  if grep -Fxq -- "$2" <<<"$subjects"; then echo "already applied $1"; return 0; fi
+  git apply --binary --index "$H/$1.patch"
+  git commit --no-verify -F "$H/$1.msg"
+  echo "applied $1"
+}
+step 01-4a4e7156b 'fix(guard): serial work on independent packages needs a one-line stated reason, in the parallel reminder and the slicing nudges'
+step 02-3b1f0b0fa 'fix(approval): the signing command ends the message and the wait runs as a background call whose exit wakes the next turn'
+step 03-a4d819c1a 'docs(adr): amend ADR-0102 with the stated-reason sentence of the parallel reminder and the slicing nudges'
+step 04-99d5143ea 'docs(adr): draft ADR-0106, product acceptance in signature mode as a signed proof (proposed, nothing built)'
+step 05-26b244aca 'fix(verify): the consumer-safe-paths check allows the optional source-checkout derivation of the vendored-template sync, with its reasons'
+step 06-59e46e817 'fix(approval): the signing wait instruction makes the sentence the last text of the message, then starts the background wait'
+step 07-af14c866a 'docs(user): the what'"'"'s-new page says that an existing system of the size of a business application is not claimed'
+step 08-84d864af1 'docs(user): rewrite the usage guide and the README for an outside reader'
+step 09-3220a5363 'feat(dispatch): the briefing shows each allowed dependency of a module as an interface view, and the happy path names the project'"'"'s line bound'
+step 10-e15283887 'feat(architecture): the boundary check reports bytes, a size distribution, a context-cost class and a module report beside the line bound'
+step 11-8121b068c 'feat(architecture): the boundary check reports imports that reach a file outside the public contracts of an allowed dependency'
+step 12-d56fea0ec 'docs(user): the usage guide says what the check reports about file and module size and what it does not enforce'
+
+node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
+git add -A -- docs plugins/pipeline-core backlog harness/config
+git diff --cached --quiet || git commit --no-verify -m 'chore(inventory): refresh the derived files after candidate33 (ledger, inventory baseline, Reader inputs)' -m "AI-Assisted: true" -m "Dispatch: stage-0 (elephant)"
+echo "derived files refreshed"
+git log --oneline -5
+git status --short

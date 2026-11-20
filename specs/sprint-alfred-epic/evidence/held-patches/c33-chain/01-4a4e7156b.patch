@@ -1,0 +1,52 @@
+diff --git a/plugins/pipeline-core/hooks/guard-slicing.mjs b/plugins/pipeline-core/hooks/guard-slicing.mjs
+index e1545c21118af12eb3fab83eac893095c1605611..285a1d02716ac018011b337b704e53caa872107a 100644
+--- a/plugins/pipeline-core/hooks/guard-slicing.mjs
++++ b/plugins/pipeline-core/hooks/guard-slicing.mjs
+@@ -465,16 +465,18 @@ function triggerAMessage(runLength) {
+     + "If the remaining work is >=3 independent work packages with disjoint declared write scopes, no dependency "
+     + "edge between them, and a safe commit surface (worktree isolation, at most one committing slice, or a "
+     + "sequenced round), consider dispatching the next batch in parallel (an Agent-tool fan-out or the Workflow "
+-    + "tool) instead of one more sequential dispatch. This is a nudge, never a requirement: proceeding "
+-    + "sequentially needs no justification.";
++    + "tool) instead of one more sequential dispatch. This is a nudge, never a gate: independent work belongs "
++    + "in parallel, and proceeding sequentially needs a one-line stated reason (a dependency, a shared write "
++    + "scope, isolation not granted).";
+ }
+ 
+ function triggerBMessage(pendingCount) {
+   return `Slicing default: a TodoWrite batch with ${pendingCount} pending items was just recorded. `
+     + "If these are independent work packages with disjoint declared write scopes, no dependency edge between "
+     + "them, and a safe commit surface, consider dispatching them in parallel (an Agent-tool fan-out or the "
+-    + "Workflow tool) rather than one at a time. This is a nudge, never a requirement: sequential work needs no "
+-    + "justification.";
++    + "Workflow tool) rather than one at a time. This is a nudge, never a gate: independent work belongs in "
++    + "parallel, and sequential work needs a one-line stated reason (a dependency, a shared write scope, "
++    + "isolation not granted).";
+ }
+ 
+ function triggerAAlreadyFiredInRun(records, runFingerprint) {
+diff --git a/plugins/pipeline-core/hooks/native-slicing.mjs b/plugins/pipeline-core/hooks/native-slicing.mjs
+index 533464c1b1f5e5e461f2bc92f970ede395f397ef..8841b88f0b74e07c6c96a1b57208525b05081c14 100644
+--- a/plugins/pipeline-core/hooks/native-slicing.mjs
++++ b/plugins/pipeline-core/hooks/native-slicing.mjs
+@@ -26,7 +26,7 @@ const MAX_GROUP_EVENTS = 16;
+ const MAX_STATE_BYTES = 32 * 1024;
+ const HASH_RE = /^[a-f0-9]{64}$/u;
+ 
+-export const SLICING_NUDGE = "Slicing default: if the remaining work is >=3 independent work packages with disjoint declared write scopes, no dependency edge, and a safe commit surface (worktree isolation, at most one committing slice, or a sequenced round), consider native parallel subagent dispatch. This is a nudge, never a requirement: sequential work needs no justification.";
++export const SLICING_NUDGE = "Slicing default: if the remaining work is >=3 independent work packages with disjoint declared write scopes, no dependency edge, and a safe commit surface (worktree isolation, at most one committing slice, or a sequenced round), consider native parallel subagent dispatch. This is a nudge, never a gate: independent work belongs in parallel, and sequential work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted).";
+ 
+ // E4: native Windows runs one Goldfish launch at a time (the session authority registry is not proven for concurrent launches
+ // there), so the parallel offer appears only on the other platforms and Windows gets the sequential rule instead.
+diff --git a/plugins/pipeline-core/lib/parallel-reminder.mjs b/plugins/pipeline-core/lib/parallel-reminder.mjs
+index 9d34ff8b09c2a5757cd5fa2f08e620543cd822b2..8bfd77ae9fda424fc4aae287a3df2339308fad42 100644
+--- a/plugins/pipeline-core/lib/parallel-reminder.mjs
++++ b/plugins/pipeline-core/lib/parallel-reminder.mjs
+@@ -24,6 +24,7 @@ export const PARALLEL_REMINDER_DEFAULT_EVERY = 25;
+ export const PARALLEL_REMINDER_MAX_EVERY = 1000;
+ export const PARALLEL_REMINDER =
+   "Parallel by default: send independent read-only tool calls together in one message, run independent read-only scouts at the same time and independent test files in parallel. "
++  + "Choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted). "
+   + "Limits: never two heavy test suites at once, one write dispatch per message, no write to the tree while a write dispatch runs.";
+ 
+ /** N from an already parsed pipeline.user.yaml value (null when unreadable): the default when absent or invalid. */

@@ -1,0 +1,21 @@
+diff --git a/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md b/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md
+index ad59cb41319717f8c5b522708708f0f242bb5878..f14c5c77fdc2d14ac940259e660dbbb2b547eb70 100644
+--- a/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md
++++ b/docs/adr/0102-the-main-session-is-reminded-to-work-in-parallel.md
+@@ -26,4 +26,16 @@ A main session tends to fall back to serial work after a while: one read per mes
+ - Claude Code gets the reminder at all three points.
+ - Codex gets it after a compact only where its session-start hint carries the compact text; its session start and every-N reminder are not wired. Antigravity has no SessionStart hook and no budget guard here. The reminder is therefore not runner-neutral, and is not reported as such.
+ - The budget guard's hook matcher does not cover every tool (for example Agent, Workflow and MCP tools), so N counts only the matched calls.
++
++## Amendment 2026-11-20: serial work on independent packages needs a stated reason
++
++**Source (PO, 2026-11-19, retro of a greenfield run):** the session had independent modules and knew that worktree isolation works, yet chose the serial route and lost hours. The PO's rule: parallel work is the standard for everything; serial needs a stated reason; this must be prevented in the future.
++
++**Cause found in the product (read from the sources):** the slicing nudges of `hooks/guard-slicing.mjs` (both triggers) and `hooks/native-slicing.mjs` told the agent that "sequential work needs no justification", the opposite of the rule, and the reminder named only limits.
++
++**Decision.**
++6. `PARALLEL_REMINDER` carries one more sentence: choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted). The limits of Decision 1 are unchanged.
++7. The three slicing nudge texts say "never a gate" instead of "never a requirement" and replace "needs no justification" by the same stated-reason sentence. They stay `additionalContext` only (Decision 3); no ledger entry, no refusal, no counter changes.
++
++**Not changed here, left to the PO** (candidate 33 topic list): the 3 to 5 agent default of MP-11 and the "opt-in" wording of tooling-policy T6, the wording of the one-writer-per-message limit, worktree isolation by default (it needs the briefing generator to prepare the worktree route and the measurement of the Claude worktree probe), and the hard stop after a single-entry `git worktree list`.
+ - `lib/parallel-reminder.mjs` joins the never-liftable kernel paths, since a kernel hook imports it.
