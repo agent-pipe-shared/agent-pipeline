@@ -313,8 +313,7 @@ function mapFileSizes(root, modules) {
 const byBytesThenPath = (a, b) => b.bytes - a.bytes || a.path.localeCompare(b.path);
 
 /** F change 2, D.1: every file over the report threshold of its kind. Source and test sizes come from the rows; data, fixtures and the map files are sized by one guarded stat. */
-function contextCost(root, measured, sizes) {
-  const limits = CONTEXT_COST_THRESHOLDS;
+function contextCost(root, measured, sizes, limits = CONTEXT_COST_THRESHOLDS) {
   const entries = [];
   for (const row of measured.rows) {
     const threshold = row.test ? limits.testBytes : limits.sourceBytes;
@@ -338,8 +337,7 @@ function contextCost(root, measured, sizes) {
 }
 
 /** F change 4, D.2: size and share of the hand-written source, fan-out, source files per directory, concept-file size and the estimated entry cost of each module, with the flags of D.2. */
-function moduleReport(modules, rows, sizes) {
-  const limits = MODULE_REPORT_THRESHOLDS;
+function moduleReport(modules, rows, sizes, limits = MODULE_REPORT_THRESHOLDS, conceptFileLimit = CONTEXT_COST_THRESHOLDS.conceptFileBytes) {
   const written = rows.filter((row) => !row.test);
   const total = { files: written.length, lines: sum(written.map((row) => row.lines)), bytes: sum(written.map((row) => row.bytes)) };
   return {
@@ -359,7 +357,7 @@ function moduleReport(modules, rows, sizes) {
       const flags = [
         allowedDependencies > limits.maxAllowedDependencies ? "allowed-dependencies" : null,
         largest !== undefined && largest[1] > limits.maxFilesPerDirectory ? "files-per-directory" : null,
-        conceptFileBytes !== null && conceptFileBytes > CONTEXT_COST_THRESHOLDS.conceptFileBytes ? "concept-file-size" : null,
+        conceptFileBytes !== null && conceptFileBytes > conceptFileLimit ? "concept-file-size" : null,
         entryCostBytes > limits.entryCostBytes ? "entry-cost" : null,
         byteShare > limits.outlierShareOfEven / modules.length && byteShare >= limits.outlierMinimumShare ? "size-outlier" : null,
       ].filter(Boolean);
@@ -410,12 +408,187 @@ function contractBypassReport(measured) {
   return { open: sum(modules.map((row) => row.imports)), modules };
 }
 
+// C33-AFF (AC-108; section F rows 5 and 6): two OPTIONAL files feed the REPORTS only. `architecture/check-profile.json` (row 5) overrides the report thresholds above and marks files as generated for the two
+// size reports; `architecture/dependency-edges.json` (row 6), written by the project's own tool, lists module edges that are reported against `allowedDependencies`. Both are read only by
+// `contextReportOrNull`, never by `checkArchitectureBoundaries`, so no status, finding, exit code, verdict class, source population or format can depend on them. A missing file changes nothing (no key at all); a
+// malformed, oversized, unknown-version or unknown-key file is named with its line or key and ignored as a whole; a reader never throws. An older plugin does not read either file.
+export const CHECK_PROFILE_PATH = "architecture/check-profile.json";
+export const DEPENDENCY_EDGES_PATH = "architecture/dependency-edges.json";
+const OPTIONAL_FILE_VERSION = 1; // F rows 5 and 6: the one format version this plugin reads
+const OPTIONAL_FILE_MAX_BYTES = 256 * KIB; // F rows 5 and 6: a larger file is reported and ignored, so a damaged file cannot cost a run
+const OPTIONAL_FILE_ERRORS_LISTED = 10; // F rows 5 and 6: errors named in the report
+const GENERATED_LIST_MAX = 500; // F row 5: entries per generated-path list
+const DEPENDENCY_EDGES_LISTED = 20; // F row 6: open edges the JSON lists; the count stays exact (D.1 lists the 20 largest as well)
+const DEPENDENCY_EDGE_MODULES_IN_TEXT = 5; // F row 6: importing modules named on the one text line
+const THRESHOLD_GROUPS = Object.freeze({ contextCost: CONTEXT_COST_THRESHOLDS, moduleReport: MODULE_REPORT_THRESHOLDS });
+const GENERATED_LISTS = Object.freeze(["paths", "directories", "suffixes"]);
+
+const isRecord = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const ignoredFile = (relPath, errors) => ({ status: "ignored", path: relPath, errors: errors.slice(0, OPTIONAL_FILE_ERRORS_LISTED).map((line) => `${relPath}: ${line}`) });
+const isPlainRelativePath = (value) => nonEmpty(value) && !value.startsWith("/") && !value.includes("\\") && !/^[a-z]:/iu.test(value) && !/(?:^|\/)\.{1,2}(?:\/|$)/u.test(value);
+
+/** The line of a JSON syntax error: Node names it (`line 3 column 3`) or gives a character position; without either (an empty or cut-off text) no line is claimed, only the message. */
+function jsonErrorLine(text, error) {
+  const message = String(error?.message ?? error);
+  const named = /\(line (\d+) column \d+\)/u.exec(message);
+  const position = /position (\d+)/u.exec(message);
+  if (named) return Number(named[1]);
+  return position ? text.slice(0, Number(position[1])).split("\n").length : null;
+}
+
+/** `{status: "absent"}`, `{status: "read", path, value}` or `{status: "ignored", path, errors}`; never throws. */
+function readOptionalJson(root, relPath) {
+  try {
+    const file = path.join(root, relPath);
+    if (!existsSync(file)) return { status: "absent" };
+    const stat = statSync(file);
+    if (!stat.isFile()) return ignoredFile(relPath, ["is not a regular file"]);
+    if (stat.size > OPTIONAL_FILE_MAX_BYTES) return ignoredFile(relPath, [`larger than ${OPTIONAL_FILE_MAX_BYTES} bytes`]);
+    const text = readFileSync(file, "utf8");
+    let value;
+    try { value = JSON.parse(text); } catch (error) {
+      const line = jsonErrorLine(text, error);
+      return ignoredFile(relPath, [`not JSON${line === null ? "" : ` at line ${line}`} (${error.message})`]);
+    }
+    return isRecord(value) ? { status: "read", path: relPath, value } : ignoredFile(relPath, ["must be an object"]);
+  } catch (error) { return ignoredFile(relPath, [`cannot be read (${error?.code ?? "error"})`]); }
+}
+
+function closedKeyErrors(value, allowed, prefix, errors) {
+  for (const key of Object.keys(value)) if (!allowed.includes(key)) errors.push(`unknown key "${prefix}${key}"`);
+}
+
+function versionErrors(value, errors) {
+  if (value.version === OPTIONAL_FILE_VERSION) return;
+  errors.push(Number.isInteger(value.version) ? `unknown version ${value.version} (this plugin reads version ${OPTIONAL_FILE_VERSION})` : `version must be ${OPTIONAL_FILE_VERSION}`);
+}
+
+function generatedEntryProblem(list, entry) {
+  if (!nonEmpty(entry)) return "must be a non-empty string";
+  if (/[*?[\]{}]/u.test(entry)) return "must be a plain path, no glob";
+  if (list === "suffixes") return entry.includes("/") ? "must not contain a slash" : null;
+  return isPlainRelativePath(entry) ? null : "must be a relative path inside the project";
+}
+
+/** F row 5: reads the optional profile; `{status: "read", path, limits, generated, overridden}` when valid, `{status: "ignored", ...}` when not, `{status: "absent"}` when missing. */
+export function readCheckProfile(rootDir) {
+  const read = readOptionalJson(rootDir, CHECK_PROFILE_PATH);
+  if (read.status !== "read") return read;
+  const { value } = read;
+  const errors = [];
+  closedKeyErrors(value, ["version", "thresholds", "generated"], "", errors);
+  versionErrors(value, errors);
+  const limits = { contextCost: {}, moduleReport: {} };
+  let overridden = 0;
+  if (value.thresholds !== undefined && !isRecord(value.thresholds)) errors.push("thresholds must be an object");
+  else if (value.thresholds !== undefined) {
+    closedKeyErrors(value.thresholds, Object.keys(THRESHOLD_GROUPS), "thresholds.", errors);
+    for (const [group, defaults] of Object.entries(THRESHOLD_GROUPS)) {
+      const given = value.thresholds[group];
+      if (given === undefined) continue;
+      if (!isRecord(given)) { errors.push(`thresholds.${group} must be an object`); continue; }
+      closedKeyErrors(given, Object.keys(defaults), `thresholds.${group}.`, errors);
+      for (const [key, number] of Object.entries(given)) {
+        if (!Object.hasOwn(defaults, key)) continue;
+        if (typeof number !== "number" || !Number.isFinite(number) || number <= 0 || (key === "outlierMinimumShare" && number > 1)) errors.push(`thresholds.${group}.${key} must be a positive number${key === "outlierMinimumShare" ? " not above 1" : ""}`);
+        else { limits[group][key] = number; overridden += 1; }
+      }
+    }
+  }
+  const generated = { paths: [], directories: [], suffixes: [] };
+  if (value.generated !== undefined && !isRecord(value.generated)) errors.push("generated must be an object");
+  else if (value.generated !== undefined) {
+    closedKeyErrors(value.generated, GENERATED_LISTS, "generated.", errors);
+    for (const list of GENERATED_LISTS) {
+      const entries = value.generated[list];
+      if (entries === undefined) continue;
+      if (!Array.isArray(entries) || entries.length > GENERATED_LIST_MAX) { errors.push(`generated.${list} must be a list of at most ${GENERATED_LIST_MAX} entries`); continue; }
+      entries.forEach((entry, index) => {
+        const problem = generatedEntryProblem(list, entry);
+        if (problem) errors.push(`generated.${list}[${index}] ${problem}`);
+        else generated[list].push(list === "directories" ? entry.replace(/\/+$/u, "") : entry);
+      });
+    }
+  }
+  return errors.length > 0 ? ignoredFile(CHECK_PROFILE_PATH, errors) : { status: "read", path: CHECK_PROFILE_PATH, limits, generated, overridden };
+}
+
+/** F row 5: a file is generated when it is a listed path, lies under a listed directory (a whole path segment, not a name prefix) or ends with a listed suffix. */
+function generatedMatcher(generated) {
+  const paths = new Set(generated.paths);
+  const directories = generated.directories.map((entry) => `${entry}/`);
+  return (file) => paths.has(file) || directories.some((entry) => file.startsWith(entry)) || generated.suffixes.some((suffix) => file.endsWith(suffix));
+}
+
+/** F row 6: reads the optional edge list `{version, edges: [{from, to, evidence}]}`; `from` is the importing module, `to` the module it uses, `evidence` one file of the importer. */
+export function readDependencyEdges(rootDir) {
+  const read = readOptionalJson(rootDir, DEPENDENCY_EDGES_PATH);
+  if (read.status !== "read") return read;
+  const { value } = read;
+  const errors = [];
+  closedKeyErrors(value, ["version", "edges"], "", errors);
+  versionErrors(value, errors);
+  const edges = [];
+  if (!Array.isArray(value.edges)) errors.push("edges must be a list");
+  else {
+    value.edges.forEach((entry, index) => {
+      if (!exactKeys(entry, ["from", "to", "evidence"])) { errors.push(`edges[${index}] must be {from, to, evidence}`); return; }
+      const before = errors.length;
+      for (const key of ["from", "to"]) if (!nonEmpty(entry[key])) errors.push(`edges[${index}].${key} must be a non-empty string`);
+      if (!isPlainRelativePath(entry.evidence)) errors.push(`edges[${index}].evidence must be a relative path inside the project`);
+      if (errors.length === before) edges.push({ from: entry.from, to: entry.to, evidence: entry.evidence });
+    });
+  }
+  return errors.length > 0 ? ignoredFile(DEPENDENCY_EDGES_PATH, errors) : { status: "read", path: DEPENDENCY_EDGES_PATH, edges };
+}
+
+/** F row 6: the distinct edges between two different modules that are NOT in the importing module's allowedDependencies, each with its evidence file; an edge naming a module the map lacks is only counted. */
+function dependencyEdgesReport(read, modules) {
+  if (read.status === "ignored") return { status: "ignored", path: read.path, errors: read.errors };
+  const byId = new Map(modules.map((mod) => [mod.id, mod]));
+  const seen = new Set();
+  const open = [];
+  let declared = 0;
+  let unknownModules = 0;
+  for (const edge of read.edges) {
+    const key = JSON.stringify([edge.from, edge.to, edge.evidence]);
+    if (edge.from === edge.to || seen.has(key)) continue;
+    seen.add(key);
+    const caller = byId.get(edge.from);
+    if (!caller || !byId.has(edge.to)) unknownModules += 1;
+    else if ((caller.allowedDependencies ?? []).includes(edge.to)) declared += 1;
+    else open.push(edge);
+  }
+  open.sort((a, b) => a.from.localeCompare(b.from) || a.to.localeCompare(b.to) || a.evidence.localeCompare(b.evidence));
+  const perModule = new Map();
+  for (const edge of open) perModule.set(edge.from, (perModule.get(edge.from) ?? 0) + 1);
+  return { status: "applied", path: read.path, errors: [], edges: seen.size, declared, unknownModules, open: open.length,
+    modules: [...perModule].map(([id, count]) => ({ id, open: count })), entries: open.slice(0, DEPENDENCY_EDGES_LISTED) };
+}
+
+const guardedRead = (relPath, read) => { try { return read(); } catch { return ignoredFile(relPath, ["cannot be applied"]); } };
+
 /** The context report of a measured check, or null when it cannot be built: a report never fails a run. */
 function contextReportOrNull(root, measured) {
   if (!measured) return null;
   try {
+    const profile = guardedRead(CHECK_PROFILE_PATH, () => readCheckProfile(root));
+    const edges = guardedRead(DEPENDENCY_EDGES_PATH, () => readDependencyEdges(root));
+    const applied = profile.status === "read";
+    const isGenerated = applied ? generatedMatcher(profile.generated) : () => false;
+    const view = applied ? { ...measured, rows: measured.rows.filter((row) => !isGenerated(row.file)), excluded: (file) => measured.excluded(file) || isGenerated(file) } : measured;
+    const contextLimits = { ...CONTEXT_COST_THRESHOLDS, ...(applied ? profile.limits.contextCost : {}) };
+    const moduleLimits = { ...MODULE_REPORT_THRESHOLDS, ...(applied ? profile.limits.moduleReport : {}) };
     const sizes = mapFileSizes(root, measured.modules);
-    return { contextCost: contextCost(root, measured, sizes), moduleReport: moduleReport(measured.modules, measured.rows, sizes), contractBypass: contractBypassReport(measured) };
+    return {
+      contextCost: contextCost(root, view, sizes, contextLimits),
+      moduleReport: moduleReport(measured.modules, view.rows, sizes, moduleLimits, contextLimits.conceptFileBytes),
+      contractBypass: contractBypassReport(measured),
+      ...(profile.status === "absent" ? {} : { checkProfile: applied
+        ? { status: "applied", path: profile.path, errors: [], thresholdsOverridden: profile.overridden, generatedSourceFiles: measured.rows.length - view.rows.length }
+        : { status: "ignored", path: profile.path, errors: profile.errors } }),
+      ...(edges.status === "absent" ? {} : { dependencyEdges: dependencyEdgesReport(edges, measured.modules) }),
+    };
   } catch { return null; }
 }
 
@@ -453,6 +626,19 @@ function contextSummaryLines(report, indent) {
     const more = bypass.modules.length > CONTRACT_BYPASS_MODULES_IN_TEXT ? `, and ${bypass.modules.length - CONTRACT_BYPASS_MODULES_IN_TEXT} more modules in the JSON` : "";
     const [first] = bypass.modules[0].examples;
     lines.push(`${indent}report-only contract-bypass: ${plural(bypass.open, "import reaches", "imports reach")} a file outside the public contracts of an allowed dependency (${named}${more}); first: ${first.file} -> ${first.target} (${first.module})`);
+  }
+  // C33-AFF (section F rows 5 and 6): one line per optional file that is present; nothing when a file is absent.
+  const firstError = (file) => `${file.errors[0]}${file.errors.length > 1 ? ` (and ${file.errors.length - 1} more in the JSON)` : ""}`;
+  const profile = report.checkProfile;
+  if (profile?.status === "ignored") lines.push(`${indent}report-only check-profile ignored: ${firstError(profile)}; the built-in thresholds apply`);
+  else if (profile) lines.push(`${indent}check-profile applied: ${plural(profile.thresholdsOverridden, "threshold", "thresholds")} overridden, ${plural(profile.generatedSourceFiles, "source file", "source files")} marked generated for the reports`);
+  const edges = report.dependencyEdges;
+  if (edges?.status === "ignored") lines.push(`${indent}report-only dependency-edges ignored: ${firstError(edges)}; no edge is reported`);
+  else if (edges?.open > 0) {
+    const named = edges.modules.slice(0, DEPENDENCY_EDGE_MODULES_IN_TEXT).map((row) => `${row.id} ${row.open}`).join(", ");
+    const more = edges.modules.length > DEPENDENCY_EDGE_MODULES_IN_TEXT ? `, and ${edges.modules.length - DEPENDENCY_EDGE_MODULES_IN_TEXT} more modules in the JSON` : "";
+    const [first] = edges.entries;
+    lines.push(`${indent}report-only dependency-edges: ${plural(edges.open, "edge is", "edges are")} not in the allowedDependencies of the importing module (${named}${more}); first: ${first.from} -> ${first.to}, evidence ${first.evidence}`);
   }
   return lines;
 }

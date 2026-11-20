@@ -754,3 +754,211 @@ test("BYP06 the text output and the Verify adapter print one summary line, and o
   const quiet = spawnSync(process.execPath, [SCRIPT, "--root", fixture({ files: bypassFiles(["../lib/internal.mjs"]) })], { encoding: "utf8" });
   assert.ok(!quiet.stdout.includes("contract-bypass"), "no contracts, no line");
 });
+
+// C33-AFF (AC-108, architecture-bounds-verification-2026-11-19.md section F rows 5 and 6): two OPTIONAL files feed the REPORTS only. `architecture/check-profile.json` overrides report thresholds and marks files
+// generated for the reports; `architecture/dependency-edges.json` lists module edges that are reported against allowedDependencies. Nothing blocks, a missing file changes nothing, and a malformed
+// file is reported and ignored.
+const PROFILE = "architecture/check-profile.json";
+const EDGES = "architecture/dependency-edges.json";
+const asJson = (value) => JSON.stringify(value, null, 2);
+const profileOf = (rest) => ({ version: 1, ...rest });
+const edgesOf = (edges) => ({ version: 1, edges });
+const optionalBase = { "src/app/main.mjs": 'import x from "../lib/x.mjs";\n', "src/lib/x.mjs": "export default 1;\n" };
+const contextOf = (root) => measureArchitecture({ rootDir: root }, bypassSeams).measurement.context;
+const DEFAULT_COST_THRESHOLDS = { sourceBytes: 32 * KIB, testBytes: 64 * KIB, dataBytes: 64 * KIB, conceptFileBytes: 8 * KIB, mapIndexBytes: 8 * KIB };
+const withWeb = (files, optional = {}) => fixture({ modules: { app: ["src/app/**"], lib: ["src/lib/**"], web: ["src/web/**"] }, deps: { app: ["lib"] }, files: { ...files, ...optional } });
+
+test("PRF01 a valid profile overrides the report thresholds it names and no others; a missing file changes nothing, not even a key", () => {
+  const files = { ...optionalBase, "src/lib/big.mjs": blob(3 * KIB), "src/web/w.mjs": "export {};\n" };
+  const plain = contextOf(withWeb(files));
+  assert.equal(plain.contextCost.open, 0, "3 KiB is under the built-in 32 KiB");
+  assert.deepEqual(Object.keys(plain).sort(), ["contextCost", "contractBypass", "moduleReport"], "no file, no new key");
+  const profile = profileOf({ thresholds: { contextCost: { sourceBytes: 2 * KIB }, moduleReport: { maxAllowedDependencies: 1 } } });
+  const applied = measureArchitecture({ rootDir: withWeb({ ...files }, { [PROFILE]: asJson(profile), "architecture/map/app.md": concept("app", ["src/app/**"], ["lib", "web"]) }) }, bypassSeams);
+  assert.equal(applied.status, "pass", JSON.stringify(applied.violations));
+  const ctx = applied.measurement.context;
+  assert.deepEqual(ctx.contextCost.thresholds, { ...DEFAULT_COST_THRESHOLDS, sourceBytes: 2 * KIB }, "only the named threshold changes");
+  assert.deepEqual(ctx.contextCost.entries.map((entry) => [entry.kind, entry.path, entry.bytes, entry.threshold]), [["source", "src/lib/big.mjs", 3 * KIB, 2 * KIB]]);
+  assert.equal(ctx.moduleReport.thresholds.maxAllowedDependencies, 1);
+  assert.equal(ctx.moduleReport.thresholds.maxFilesPerDirectory, 250, "a threshold the file does not name keeps its built-in value");
+  assert.deepEqual(ctx.moduleReport.modules.find((row) => row.id === "app").flags, ["allowed-dependencies"]);
+  assert.deepEqual(ctx.checkProfile, { status: "applied", path: PROFILE, errors: [], thresholdsOverridden: 2, generatedSourceFiles: 0 });
+  assert.deepEqual(Object.keys(ctx).sort(), ["checkProfile", "contextCost", "contractBypass", "moduleReport"]);
+});
+
+test("PRF02 generated patterns take files out of the two size reports only: exact path, directory (not a name prefix) and suffix; the blocking line bound still applies to them", () => {
+  const files = {
+    ...optionalBase, "src/lib/gen/a.mjs": blob(40 * KIB), "src/lib/schema.g.mjs": blob(40 * KIB), "src/lib/exact.mjs": blob(40 * KIB), "src/lib/real.mjs": blob(40 * KIB),
+    "src/lib/generator.mjs": blob(40 * KIB), "src/lib/data/g.json": blob(70 * KIB), "src/lib/gen/long.mjs": lines(DEFAULT_LINE_BOUND + 1),
+  };
+  const generated = { paths: ["src/lib/exact.mjs"], directories: ["src/lib/gen", "src/lib/data/"], suffixes: [".g.mjs"] };
+  const plainRoot = fixture({ files });
+  const root = fixture({ files: { ...files, [PROFILE]: asJson(profileOf({ generated })) } });
+  const plain = measureArchitecture({ rootDir: plainRoot }, bypassSeams);
+  const measured = measureArchitecture({ rootDir: root }, bypassSeams);
+  const reported = (result) => result.measurement.context.contextCost.entries.map((entry) => entry.path).sort();
+  assert.deepEqual(reported(plain), ["src/lib/data/g.json", "src/lib/exact.mjs", "src/lib/gen/a.mjs", "src/lib/generator.mjs", "src/lib/real.mjs", "src/lib/schema.g.mjs"]);
+  assert.deepEqual(reported(measured), ["src/lib/generator.mjs", "src/lib/real.mjs"], "a directory entry matches the directory, not a file that merely starts with its name");
+  assert.equal(measured.measurement.context.moduleReport.modules.find((row) => row.id === "lib").handWrittenFiles, 3, "x, real and generator.mjs remain hand-written");
+  assert.deepEqual(measured.measurement.context.checkProfile, { status: "applied", path: PROFILE, errors: [], thresholdsOverridden: 0, generatedSourceFiles: 4 });
+  assert.deepEqual(rules(measured), [["over-line-bound", "src/lib/gen/long.mjs", null]], "the line bound still decides over a file the profile calls generated");
+  assert.deepEqual(rules(measured), rules(plain));
+  assert.equal(exitCodeForBoundaryCheck(measured), 1);
+  assert.deepEqual(measured.sizeDistribution, plain.sizeDistribution, "the existing sizeDistribution key is not changed by the profile");
+});
+
+const bigFile = { ...optionalBase, "src/lib/big.mjs": blob(33 * KIB), "db/schema.sql": "select 1;\n" };
+const MALFORMED_PROFILES = [
+  ["not JSON, with the line", "{\n  \"version\": 1,\n  oops\n}", /not JSON at line 3/u],
+  ["a syntax error on line 4 of a longer file", '{\n  "version": 1,\n  "generated": {\n    "paths": ["a.mjs" "b.mjs"]\n  }\n}', /not JSON at line 4/u],
+  ["an empty file, with no line claimed", "", /not JSON \(/u],
+  ["not an object", "[]", /must be an object/u],
+  ["an unknown key (a new source extension cannot be added)", asJson(profileOf({ sourceExtensions: [".sql"] })), /unknown key "sourceExtensions"/u],
+  ["an unknown version", asJson({ version: 2 }), /unknown version 2/u],
+  ["no version", asJson({ thresholds: {} }), /version must be 1/u],
+  ["a threshold of the wrong type", asJson(profileOf({ thresholds: { contextCost: { sourceBytes: "big" } } })), /thresholds\.contextCost\.sourceBytes must be a positive number/u],
+  ["a negative threshold", asJson(profileOf({ thresholds: { moduleReport: { maxFilesPerDirectory: -5 } } })), /thresholds\.moduleReport\.maxFilesPerDirectory must be a positive number/u],
+  ["a share above 1", asJson(profileOf({ thresholds: { moduleReport: { outlierMinimumShare: 1.5 } } })), /thresholds\.moduleReport\.outlierMinimumShare/u],
+  ["an unknown threshold key", asJson(profileOf({ thresholds: { contextCost: { sourceBytez: 1 } } })), /unknown key "thresholds\.contextCost\.sourceBytez"/u],
+  ["an unknown threshold group", asJson(profileOf({ thresholds: { fileLines: { x: 1 } } })), /unknown key "thresholds\.fileLines"/u],
+  ["a glob in a generated path", asJson(profileOf({ generated: { paths: ["src/**/gen.mjs"] } })), /generated\.paths\[0\] must be a plain path, no glob/u],
+  ["a parent segment in a directory", asJson(profileOf({ generated: { directories: ["src/../x"] } })), /generated\.directories\[0\]/u],
+  ["generated.paths not a list", asJson(profileOf({ generated: { paths: "src/a.mjs" } })), /generated\.paths must be a list/u],
+  ["an unknown generated key", asJson(profileOf({ generated: { globs: [] } })), /unknown key "generated\.globs"/u],
+  ["a file over the size cap", `${asJson(profileOf({}))}${" ".repeat(300 * KIB)}`, /larger than 262144 bytes/u],
+];
+
+test("PRF03 a malformed, unknown-version or unknown-key profile is named with its line or key, ignored, and falls back to the built-in numbers; nothing blocks and nothing throws", () => {
+  const plain = measureArchitecture({ rootDir: fixture({ files: bigFile }) }, bypassSeams);
+  for (const [name, content, pattern] of MALFORMED_PROFILES) {
+    const measured = measureArchitecture({ rootDir: fixture({ files: { ...bigFile, [PROFILE]: content } }) }, bypassSeams);
+    const profile = measured.measurement.context.checkProfile;
+    assert.equal(profile.status, "ignored", name);
+    assert.equal(profile.path, PROFILE, name);
+    assert.ok(profile.errors.length >= 1 && profile.errors.every((line) => line.startsWith(`${PROFILE}: `)), name);
+    assert.match(profile.errors.join("\n"), pattern, name);
+    if (name === "an empty file, with no line claimed") assert.ok(!/ at line /u.test(profile.errors[0]), name);
+    assert.deepEqual(measured.measurement.context.contextCost, plain.measurement.context.contextCost, `${name}: the built-in thresholds apply`);
+    assert.deepEqual(measured.measurement.context.moduleReport, plain.measurement.context.moduleReport, name);
+    assert.deepEqual([measured.status, measured.violations, measured.counts, exitCodeForBoundaryCheck(measured)], [plain.status, plain.violations, plain.counts, 0], `${name}: nothing blocks`);
+  }
+});
+
+test("EDG01 an edge that is not in the importing module's allowedDependencies is reported with its evidence file; a declared edge, a self edge and a duplicate are not", () => {
+  const files = { ...optionalBase, "src/web/w.mjs": "export {};\n" };
+  const edges = [
+    { from: "app", to: "lib", evidence: "src/app/main.py" }, // declared
+    { from: "app", to: "web", evidence: "src/app/main.py" }, { from: "app", to: "web", evidence: "src/app/main.py" }, { from: "app", to: "web", evidence: "src/app/b.py" },
+    { from: "web", to: "lib", evidence: "src/web/w.py" }, { from: "web", to: "web", evidence: "src/web/w.py" }, // the second is a self edge
+    { from: "app", to: "ghost", evidence: "src/app/g.py" }, { from: "ghost", to: "app", evidence: "src/app/g.py" }, // modules the map does not have
+  ];
+  const root = withWeb(files, { [EDGES]: asJson(edgesOf(edges)) });
+  const measured = measureArchitecture({ rootDir: root }, bypassSeams);
+  assert.equal(measured.status, "pass", JSON.stringify(measured.violations));
+  assert.equal(exitCodeForBoundaryCheck(measured), 0);
+  assert.deepEqual(measured.measurement.context.dependencyEdges, {
+    status: "applied", path: EDGES, errors: [], edges: 6, declared: 1, unknownModules: 2, open: 3, modules: [{ id: "app", open: 2 }, { id: "web", open: 1 }],
+    entries: [{ from: "app", to: "web", evidence: "src/app/b.py" }, { from: "app", to: "web", evidence: "src/app/main.py" }, { from: "web", to: "lib", evidence: "src/web/w.py" }],
+  });
+  assert.deepEqual(Object.keys(measured.measurement.context).sort(), ["contextCost", "contractBypass", "dependencyEdges", "moduleReport"]);
+});
+
+const MALFORMED_EDGES = [
+  ["not JSON, with the line", "{\n  \"version\": 1,\n  oops\n}", /not JSON at line 3/u],
+  ["a syntax error on line 4 of a longer file", '{\n  "version": 1,\n  "edges": [\n    { "from": "app", "to": "lib" "evidence": "x.py" }\n  ]\n}', /not JSON at line 4/u],
+  ["not an object", "[]", /must be an object/u],
+  ["an unknown top-level key", asJson({ ...edgesOf([]), enforce: true }), /unknown key "enforce"/u],
+  ["an unknown version", asJson({ version: 3, edges: [] }), /unknown version 3/u],
+  ["edges not a list", asJson({ version: 1, edges: {} }), /edges must be a list/u],
+  ["an edge without evidence", asJson(edgesOf([{ from: "app", to: "lib" }])), /edges\[0\] must be \{from, to, evidence\}/u],
+  ["an edge with an extra key", asJson(edgesOf([{ from: "app", to: "lib", evidence: "a.py", weight: 1 }])), /edges\[0\] must be \{from, to, evidence\}/u],
+  ["a module id that is not a string", asJson(edgesOf([{ from: 1, to: "lib", evidence: "a.py" }])), /edges\[0\]\.from must be a non-empty string/u],
+  ["an absolute evidence path", asJson(edgesOf([{ from: "app", to: "lib", evidence: "/etc/passwd" }])), /edges\[0\]\.evidence must be a relative path inside the project/u],
+  ["an evidence path leaving the project", asJson(edgesOf([{ from: "app", to: "lib", evidence: "../x.py" }])), /edges\[0\]\.evidence must be a relative path inside the project/u],
+  ["a file over the size cap", `${asJson(edgesOf([]))}${" ".repeat(300 * KIB)}`, /larger than 262144 bytes/u],
+];
+
+test("EDG02 a malformed dependency-edges file is named with its line or key and ignored; it adds no entry, blocks nothing and throws nothing", () => {
+  const plain = measureArchitecture({ rootDir: fixture({ files: optionalBase }) }, bypassSeams);
+  for (const [name, content, pattern] of MALFORMED_EDGES) {
+    const measured = measureArchitecture({ rootDir: fixture({ files: { ...optionalBase, [EDGES]: content } }) }, bypassSeams);
+    assert.deepEqual(Object.keys(measured.measurement.context.dependencyEdges).sort(), ["errors", "path", "status"], name);
+    const edges = measured.measurement.context.dependencyEdges;
+    assert.deepEqual([edges.status, edges.path], ["ignored", EDGES], name);
+    assert.ok(edges.errors.every((line) => line.startsWith(`${EDGES}: `)), name);
+    assert.match(edges.errors.join("\n"), pattern, name);
+    assert.deepEqual([measured.status, measured.violations, measured.counts, exitCodeForBoundaryCheck(measured)], [plain.status, plain.violations, plain.counts, 0], `${name}: nothing blocks`);
+    assert.deepEqual(measured.verdict, plain.verdict, name);
+  }
+});
+
+test("EDG03 with and without both files the blocking result is byte for byte the same (status, findings, counts, policy, exit code, the verdict's blocking fields, the existing measurement keys); neither file is a verdict class or a new source file", () => {
+  const failingFiles = { ...optionalBase, "src/web/w.mjs": 'import a from "../app/main.mjs";\n', "tools/loose.mjs": "export {};\n", "db/schema.sql": "select 1;\n", "src/lib/gen/g.mjs": lines(DEFAULT_LINE_BOUND + 5), "src/lib/mid.mjs": blob(3 * KIB) };
+  const edges = asJson(edgesOf([{ from: "app", to: "web", evidence: "src/app/main.py" }, { from: "lib", to: "app", evidence: "src/lib/x.py" }]));
+  // `neutral` changes no report number: the whole verdict and the whole text are then equal. `effective` lowers a threshold and marks a directory generated, so the existing `context-cost` class may open
+  // (a printed label in `reportOnlyOpen`, read by nothing else): the blocking fields stay equal and only that class may differ.
+  const variants = [
+    ["neutral", { [PROFILE]: asJson(profileOf({ thresholds: { contextCost: { sourceBytes: 32 * KIB } }, generated: { directories: ["vendor/gen"] } })), [EDGES]: edges }],
+    ["effective", { [PROFILE]: asJson(profileOf({ thresholds: { contextCost: { sourceBytes: KIB } }, generated: { directories: ["src/lib/gen"] } })), [EDGES]: edges }],
+  ];
+  for (const [variant, optional] of variants) for (const files of [{ ...optionalBase, "src/lib/mid.mjs": blob(3 * KIB) }, failingFiles]) {
+    const plainRoot = withWeb(files);
+    const fullRoot = withWeb(files, optional);
+    const [plain, full] = [measureArchitecture({ rootDir: plainRoot }, bypassSeams), measureArchitecture({ rootDir: fullRoot }, bypassSeams)];
+    for (const key of ["status", "violations", "counts", "policy", "staleExceptions", "rules", "coverage", "schema", "sizeDistribution"]) assert.deepEqual(full[key], plain[key], `${variant} ${key}`);
+    assert.deepEqual({ ...full.verdict, reportOnlyOpen: null }, { ...plain.verdict, reportOnlyOpen: null }, `${variant}: the verdict's verdict, effect, currency, scope and candidate`);
+    if (variant === "neutral") assert.deepEqual(full.verdict, plain.verdict, "a profile that changes no number leaves the whole verdict as it was");
+    else {
+      const classes = (result) => result.verdict.reportOnlyOpen.map((entry) => entry.classId);
+      assert.deepEqual(classes(full).filter((id) => !classes(plain).includes(id)), ["context-cost"], "only the existing class may open, and here it does");
+      assert.ok(!classes(plain).includes("context-cost"));
+      assert.deepEqual(classes(plain).filter((id) => !classes(full).includes(id)), [], "no class closes");
+    }
+    assert.deepEqual(Object.keys(full).sort(), Object.keys(plain).sort(), "the result has no new top-level key");
+    for (const key of ["budgets", "modules", "schema"]) assert.deepEqual(full.measurement[key], plain.measurement[key], `${variant} ${key}`);
+    assert.equal(exitCodeForBoundaryCheck(full), exitCodeForBoundaryCheck(plain));
+    assert.ok(!(full.verdict.reportOnlyOpen ?? []).some((entry) => /edge|profile/iu.test(entry.classId)), "neither report is a class of the verdict");
+    assert.ok(full.measurement.context.dependencyEdges.open > 0 && full.measurement.context.checkProfile.status === "applied", "the files were read");
+    const [plainCheck, fullCheck] = [checkArchitectureBoundaries({ rootDir: plainRoot }, bypassSeams), checkArchitectureBoundaries({ rootDir: fullRoot }, bypassSeams)];
+    assert.deepEqual(Object.keys(fullCheck).sort(), Object.keys(plainCheck).sort(), "the blocking check result has no new key");
+    assert.deepEqual([fullCheck.status, fullCheck.violations, fullCheck.counts], [plainCheck.status, plainCheck.violations, plainCheck.counts]);
+    const [plainRun, fullRun] = [spawnSync(process.execPath, [SCRIPT, "--root", plainRoot], { encoding: "utf8" }), spawnSync(process.execPath, [SCRIPT, "--root", fullRoot], { encoding: "utf8" })];
+    assert.equal(fullRun.status, plainRun.status, "the CLI exit code");
+    const blocking = (run) => run.stdout.split("\n").filter((line) => line.startsWith("Architecture boundary check:") || line.startsWith("  by rule:") || line.startsWith("  - ["));
+    assert.deepEqual(blocking(fullRun), blocking(plainRun), `${variant}: the header, the by-rule line and the findings of the text are equal`);
+    if (variant === "neutral") assert.deepEqual(fullRun.stdout.split("\n").filter((line) => !/check-profile|dependency-edges/u.test(line)), plainRun.stdout.split("\n"), "the text output differs only by the new report lines");
+  }
+});
+
+test("EDG04 the text output and the Verify adapter print one summary line per file that is present, naming the first edge and its evidence; a clean or absent file prints no edge line", () => {
+  const edgeRoot = withWeb(optionalBase, { [EDGES]: asJson(edgesOf([{ from: "app", to: "web", evidence: "src/app/main.py" }, { from: "web", to: "lib", evidence: "src/web/w.py" }])), [PROFILE]: asJson(profileOf({ thresholds: { contextCost: { sourceBytes: 4 * KIB } } })) });
+  const run = spawnSync(process.execPath, [SCRIPT, "--root", edgeRoot], { encoding: "utf8" });
+  assert.equal(run.status, 0, run.stdout);
+  const edgeLines = run.stdout.split("\n").filter((line) => line.includes("dependency-edges"));
+  assert.equal(edgeLines.length, 1);
+  assert.match(edgeLines[0], /^ {2}report-only dependency-edges: 2 edges are not in the allowedDependencies of the importing module \(app 1, web 1\); first: app -> web, evidence src\/app\/main\.py$/u);
+  assert.equal(run.stdout.split("\n").filter((line) => line.includes("check-profile")).length, 1);
+  assert.match(run.stdout, /^ {2}check-profile applied: 1 threshold overridden, 0 source files marked generated for the reports$/mu);
+  const adapter = spawnSync(process.execPath, ["--input-type=module", "-e", `const check = await import(${JSON.stringify(pathToFileURL(SCRIPT).href)}); process.exitCode = check.runConsumerVerifyCheck("architecture");`], { cwd: edgeRoot, encoding: "utf8" });
+  assert.equal(adapter.status, 0, adapter.stderr);
+  assert.equal(adapter.stdout.trim().split("\n").length, 1, "stdout is still the one JSON line");
+  assert.equal(adapter.stderr.split("\n").filter((line) => line.includes("dependency-edges")).length, 1);
+  const bad = spawnSync(process.execPath, [SCRIPT, "--root", fixture({ files: { ...optionalBase, [PROFILE]: "{ nope", [EDGES]: asJson({ version: 2, edges: [] }) } })], { encoding: "utf8" });
+  assert.equal(bad.status, 0, bad.stdout);
+  assert.match(bad.stdout, /^ {2}report-only check-profile ignored: architecture\/check-profile\.json: not JSON at line 1.*; the built-in thresholds apply$/mu);
+  assert.match(bad.stdout, /^ {2}report-only dependency-edges ignored: architecture\/dependency-edges\.json: unknown version 2.*; no edge is reported$/mu);
+  const clean = spawnSync(process.execPath, [SCRIPT, "--root", withWeb(optionalBase, { [EDGES]: asJson(edgesOf([{ from: "app", to: "lib", evidence: "src/app/main.py" }])) })], { encoding: "utf8" });
+  assert.ok(!clean.stdout.includes("dependency-edges"), "every edge is declared: nothing to report");
+  const quiet = spawnSync(process.execPath, [SCRIPT, "--root", withWeb(optionalBase)], { encoding: "utf8" });
+  assert.ok(!/check-profile|dependency-edges/u.test(quiet.stdout), "no file, no line");
+});
+
+test("EDG05 the number of open edges is exact and the JSON lists only the first 20, in module and evidence order", () => {
+  const ids = Array.from({ length: 25 }, (_unused, index) => `m${String(index).padStart(2, "0")}`);
+  const root = fixture({ modules: { app: ["src/app/**"], ...Object.fromEntries(ids.map((id) => [id, [`src/${id}/**`]])) }, deps: {}, files: {
+    "src/app/main.mjs": "export {};\n", [EDGES]: asJson(edgesOf(ids.map((id) => ({ from: "app", to: id, evidence: `src/app/${id}.py` })).reverse())),
+  } });
+  const edges = measureArchitecture({ rootDir: root }, bypassSeams).measurement.context.dependencyEdges;
+  assert.deepEqual([edges.open, edges.edges, edges.entries.length], [25, 25, 20]);
+  assert.deepEqual([edges.entries[0].to, edges.entries[19].to], ["m00", "m19"]);
+});
