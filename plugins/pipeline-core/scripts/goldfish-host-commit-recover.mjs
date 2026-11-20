@@ -30,7 +30,8 @@ import { fileURLToPath } from "node:url";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { readNativeGoldfishStopFailure } from "../hooks/native-goldfish-host.mjs";
 import { clearNativeGoldfishStopFailures } from "../lib/native-goldfish-host-finalizer.mjs";
-import { scopesTouch } from "../lib/running-goldfish-scope.mjs";
+import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
 import { integratedResultCovers } from "./agy-native-integrate.mjs";
 
@@ -97,6 +98,22 @@ function readPendingBindings(commonDir) {
     } catch { /* unreadable pending state is not a source */ }
   }
   return found;
+}
+
+/**
+ * C33-FR1: the dispatch ids, other than `own`, that run now. The reader is the commit guard's (lib/running-goldfish-scope.mjs, a pending state younger than
+ * six hours with no stop outcome, stop failure or dispatch record). A child whose latest stop outcome is a budget checkpoint awaits a decision and
+ * executes nothing, so it does not count: two checkpointed slices must stay landable one after the other.
+ */
+function otherRunningDispatches(root, commonDir, pendings, own) {
+  const ids = [];
+  for (const entry of runningGoldfishDispatches({ root })) {
+    if (entry.dispatchId === own) continue;
+    const createdAtMs = Math.max(...pendings.filter((p) => p.dispatchId === entry.dispatchId).map((p) => p.createdAtMs), 0);
+    const stopped = createdAtMs > 0 ? readNativeGoldfishStopOutcome({ commonDir, dispatchId: entry.dispatchId, after: new Date(createdAtMs).toISOString() }) : null;
+    if (stopped?.status !== "checkpoint-recorded") ids.push(entry.dispatchId);
+  }
+  return [...new Set(ids)].sort();
 }
 
 /** The bounded, already scrubbed cause fields of a stop-failure record: the reason (or the detail's own reason), the stage and the detail; absent fields are left out. */
@@ -288,6 +305,18 @@ export function plan(options) {
         landed = findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? null);
         if (!landed) refusals.push(refuse("GHCR-NO-CHANGES", "none of the briefed allowed paths has a change in the tree and no commit of this dispatch exists in the history since its candidate", "nothing to land; check whether the result was already committed"));
       }
+    }
+  }
+  // C33-FR1 (T17 (1), T23 (3)): this recovery is a commit, it moves HEAD, and a write Goldfish that still runs then fails its own host commit with
+  // native-concurrent-unowned-head. A landing that makes no commit (`landed`: already recovered, or only the record is left) disturbs nobody.
+  if (source && dispatchId && landed === null) {
+    const running = otherRunningDispatches(root, commonDir, pendings, dispatchId);
+    if (running.length > 0) {
+      const ids = running.join(", ");
+      const waits = running.map((id) => hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() })
+        ?? `wait-host-commit.mjs --root <root> --dispatch ${id} --after <ISO time now>`).join(" ; ");
+      refusals.push(refuse("GHCR-OTHER-GOLDFISH-RUNNING", `write dispatch ${ids} still runs (no stop outcome, no stop failure, no dispatch record yet): this recovery commits and moves HEAD, and a running dispatch then fails its own host commit with native-concurrent-unowned-head (rule: no recovery commit while another write Goldfish runs)`,
+        `wait for it to stop in this same turn: ${waits}; then plan again: ${commandLine("plan", root, options, dispatchId)}. A pending state that no stop ever ends leaves this reading after six hours`));
     }
   }
   // On Antigravity a code-writing child commits on its own branch and agy-native-integrate carries the result here. Without that take-over the

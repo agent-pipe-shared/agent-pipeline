@@ -14,6 +14,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import { isSanctionedLifecycleCommand } from "../lib/guard/command-catalogue.mjs";
+import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "goldfish-host-commit-recover.mjs");
@@ -300,4 +301,98 @@ test("guard admits the plain plan command and the exact apply shape, nothing loo
     `plan --root '${root}' --expect-sha256 ${"a".repeat(64)}`, `plan --root '${root}' --path ../x`, `plan --root '${root}' --force`,
     `plan --root '${root}' --dispatch-id ../x`, `commit --root '${root}'`,
   ]) assert.equal(admitted(args), false, args);
+});
+
+// C33-FR1 (AC-108; T17 (1), T23 (3)): a recovery commit moves HEAD, and a write Goldfish that still runs then fails its own host commit
+// with native-concurrent-unowned-head. The recover verb refuses while another dispatch runs and names the rule and the runnable way on.
+const OTHER = "C33-OTHER-RUNNING";
+const addPending = (root, dispatchId, over = {}, state = {}) => {
+  const dir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `pending-claude-${dispatchId}.json`), `${JSON.stringify({
+    schema: "pipeline.native-goldfish-host-state.v1", runner: "claude", sessionId: `s-${dispatchId}`, toolUseId: `toolu_${dispatchId}`, createdAtMs: Date.now(),
+    binding: { dispatchId, candidateCommit: git(root, "rev-parse", "HEAD"), allowedPaths: ["elsewhere/y.txt"], ...over }, ...state })}\n`);
+};
+const diagnostics = (root) => join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+
+test("C33-FR1 T17 (1)/T23 (3): plan and apply refuse while another write Goldfish dispatch runs, name the rule and the wait command, and commit nothing", () => {
+  const { root, head } = fixture();
+  try {
+    addPending(root, OTHER);
+    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(planned.status, 2, JSON.stringify(planned.json));
+    assert.equal(planned.json.status, "refused");
+    assert.equal(planned.json.code, "GHCR-OTHER-GOLDFISH-RUNNING");
+    const [refusal] = planned.json.refusals;
+    assert.match(refusal.message, new RegExp(OTHER, "u"));
+    assert.match(refusal.message, /native-concurrent-unowned-head/u);
+    assert.match(refusal.message, /moves HEAD/u);
+    assert.match(refusal.next, /wait-host-commit\.mjs' --root '[^']+' --dispatch C33-OTHER-RUNNING --after \d{4}-\d{2}-\d{2}T[\d:.]+Z/u);
+    assert.match(refusal.next, /plan again/u);
+    assert.equal(Object.hasOwn(planned.json, "planSha256"), false, "a refused plan carries no digest to apply");
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", "f".repeat(64));
+    assert.equal(applied.status, 2);
+    assert.equal(applied.json.code, "GHCR-OTHER-GOLDFISH-RUNNING");
+    assert.equal(commitCount(root), 1, "no commit was made");
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+    assert.equal(existsSync(join(root, "scratch", "commit-msg", `${DISPATCH}.txt`)), false, "no message file was written");
+  } finally { cleanup(root); }
+});
+
+test("C33-FR1: a plan that was ready when nothing ran is refused at apply, with its valid digest, once a sibling started; nothing is committed", () => {
+  const { root, head } = fixture();
+  try {
+    const plan = run(root, "plan", "--dispatch-id", DISPATCH).json;
+    assert.equal(plan.status, "ready");
+    addPending(root, OTHER);
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", plan.planSha256);
+    assert.equal(applied.status, 2, JSON.stringify(applied.json));
+    assert.equal(applied.json.code, "GHCR-OTHER-GOLDFISH-RUNNING");
+    assert.match(applied.json.refusals[0].next, /A pending state that no stop ever ends leaves this reading after six hours/u);
+    assert.equal(commitCount(root), 1);
+    assert.equal(git(root, "rev-parse", "HEAD"), head);
+  } finally { cleanup(root); }
+});
+
+test("C33-FR1: the refusal ends as soon as the other dispatch has stopped, and the second action after the landing is the idempotent answer", () => {
+  const { root } = fixture();
+  try {
+    addPending(root, OTHER);
+    assert.equal(run(root, "plan", "--dispatch-id", DISPATCH).json.code, "GHCR-OTHER-GOLDFISH-RUNNING");
+    // The other dispatch ends: its stop failure is recorded (the same fact the commit guard and the waiter read).
+    mkdirSync(diagnostics(root), { recursive: true });
+    writeFileSync(join(diagnostics(root), "stop-failure-fedcba9876543210fedcba9876543210.json"), `${JSON.stringify({
+      schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: OTHER, status: "recovery-required", code: "NGHF-FIXTURE-OTHER", observedAt: "2026-11-02T10:00:00.000Z" })}\n`);
+    const plan = run(root, "plan", "--dispatch-id", DISPATCH).json;
+    assert.equal(plan.status, "ready", JSON.stringify(plan));
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", plan.planSha256);
+    assert.equal(applied.status, 0, JSON.stringify(applied.json));
+    assert.equal(commitCount(root), 2);
+    // Another dispatch starts running afterwards: the finished recovery stays an answer, never a refusal.
+    addPending(root, "C33-LATE-RUNNING");
+    const again = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(again.status, 0, JSON.stringify(again.json));
+    assert.equal(again.json.status, "already-recovered");
+  } finally { cleanup(root); }
+});
+
+test("C33-FR1: a dispatch that is not running does not block the landing (dispatch record, budget checkpoint, own pending state, too old, not a write runner)", () => {
+  const { root } = fixture();
+  try {
+    addPending(root, "C33-HAS-RECORD");
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence", "dispatch-record-C33-HAS-RECORD.json"), "{}\n");
+    addPending(root, "C33-OLD", {}, { createdAtMs: Date.now() - 7 * 3600 * 1000 });
+    addPending(root, "C33-AGY", {}, { runner: "antigravity" });
+    // A child that stopped at a budget checkpoint awaits a decision and executes nothing: two checkpointed slices must still be landable one after the other.
+    addPending(root, "C33-CHECKPOINTED", {}, { createdAtMs: Date.now() - 60_000 });
+    mkdirSync(diagnostics(root), { recursive: true });
+    writeNativeGoldfishStopOutcome({ commonDir: join(root, ".git"), dispatchId: "C33-CHECKPOINTED", result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE", commit: null }, message: "", now: () => new Date() });
+    // The dispatch being landed may itself still have a live pending state (it stopped at a checkpoint): it never blocks itself.
+    const ownFile = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit", "pending-claude-aaaaaaaa.json");
+    writeFileSync(ownFile, JSON.stringify({ ...JSON.parse(readFileSync(ownFile, "utf8")), createdAtMs: Date.now() }));
+    const plan = run(root, "plan", "--dispatch-id", DISPATCH);
+    assert.equal(plan.status, 0, JSON.stringify(plan.json));
+    assert.equal(plan.json.status, "ready");
+  } finally { cleanup(root); }
 });

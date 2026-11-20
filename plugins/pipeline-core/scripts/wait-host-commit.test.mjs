@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -97,6 +97,57 @@ test("a budget checkpoint is its own status and claims no commit", () => inside(
   assert.match(result.message, /--after 2026-11-10T08:00:30\.001Z/u);
   const next = waitForHostCommit({ root: "unused", dispatch: "fix-1", after: result.nextAfter, timeoutSeconds: 1 }, { commonDir, ...clock() });
   assert.equal(next.result.status, "still-waiting");
+}));
+
+// C33-FR1 (AC-108; T17 (2)/(5), T23 (2)): the steps after a stop without a commit are always the same three, so the messages print them in order.
+const inOrder = (text, patterns) => { let from = 0; for (const pattern of patterns) { const at = text.slice(from).search(pattern); assert.notEqual(at, -1, `${pattern} missing or out of order in: ${text}`); from += at + 1; } };
+
+test("C33-FR1 T17 (5): still-waiting for a child that has ended names the exact recovery commands, in order, and the heal that follows", () => inside((commonDir) => {
+  const { exitCode, result } = waitForHostCommit({ root: "/proj/root", dispatch: "fix-1", after: AFTER, timeoutSeconds: 3 }, { commonDir, ...clock() });
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "still-waiting");
+  assert.match(result.message, /identical command once more/u, "the original wait instruction stays");
+  assert.match(result.message, /records no running dispatch under this id/u, "the host's own reading is stated as read-only, not as proof");
+  assert.match(result.message, /read-only look at what would be landed/u);
+  inOrder(result.message, [
+    /goldfish-host-commit-recover\.mjs' plan --root '\/proj\/root' --dispatch-id fix-1/u,
+    /goldfish-host-commit-recover\.mjs' apply --root '\/proj\/root' --dispatch-id fix-1 --expect-sha256 <planSha256 printed by plan>/u,
+    /routine-repair\.mjs' run heal --no-goldfish-running --root '\/proj\/root' --reason "<why>"/u,
+  ]);
+  assert.match(result.message, /only when no Goldfish runs/u);
+}));
+
+// Written after the first run with a justification tied to item 2 of the slice ("when the child has ended without a host commit"): a dispatch that the host
+// still records as running keeps the original sentence byte for byte and gets no landing steps (landing a live child's partial tree is not what the wait offers).
+test("C33-FR1 T17 (5): a dispatch that the host still records as running keeps the original wait sentence and no landing steps", () => {
+  const root = mkdtempSync(join(tmpdir(), "whc-run-"));
+  try {
+    const git = (...args) => spawnSync("git", args, { cwd: root, encoding: "utf8" });
+    assert.equal(git("init", "-q").status, 0);
+    const dir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "pending-claude-x.json"), JSON.stringify({ runner: "claude", createdAtMs: Date.now(), binding: { dispatchId: "fix-1", candidateCommit: "a".repeat(40), allowedPaths: ["a.txt"] } }));
+    const { result } = waitForHostCommit({ root, dispatch: "fix-1", after: AFTER, timeoutSeconds: 3 }, { commonDir: join(root, ".git"), ...clock() });
+    assert.equal(result.status, "still-waiting");
+    assert.equal(result.message, "The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs.");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C33-FR1 T17 (2)/T23 (2): a checkpoint lists the landing steps in order with the exact placeholders and the refusal that guards them", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE", commit: null }, message: "", now: at("2026-11-10T08:00:30.000Z") });
+  const { result } = waitForHostCommit({ root: "/proj/root", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
+  assert.equal(result.status, "checkpoint");
+  const landing = result.message.slice(result.message.indexOf("Landing a complete result"));
+  assert.ok(landing.length > 0 && result.message.includes("Landing a complete result"), result.message);
+  inOrder(landing, [
+    /goldfish-host-commit-recover\.mjs' plan --root '\/proj\/root' --dispatch-id fix-1/u,
+    /goldfish-host-commit-recover\.mjs' apply --root '\/proj\/root' --dispatch-id fix-1 --expect-sha256 <planSha256 printed by plan>/u,
+    /routine-repair\.mjs' run heal --no-goldfish-running --root '\/proj\/root' --reason "<why>"/u,
+  ]);
+  assert.match(landing, /GHCR-OTHER-GOLDFISH-RUNNING/u);
+  // The four routes and the continuation time stay as they were.
+  assert.match(result.message, /slice-queue\.mjs cancel fix-1 --started --reason "<why>" --class budget/u);
+  assert.equal(result.nextAfter, "2026-11-10T08:00:30.001Z");
 }));
 
 test("the launch notice command carries the exact flags and refuses what it cannot quote", () => {

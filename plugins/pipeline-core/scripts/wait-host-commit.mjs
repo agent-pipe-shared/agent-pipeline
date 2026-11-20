@@ -14,7 +14,9 @@
  * Output: ONE JSON line. Exit 0 committed, checkpoint or still-waiting; 1 stop-failed or refused; 2 usage. It reads one private record and changes nothing.
  */
 import { realpathSync, statSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { runningGoldfishDispatches } from "../lib/running-goldfish-scope.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 
@@ -26,7 +28,20 @@ const DEFAULT_SECONDS = 100, MAX_SECONDS = 170, POLL_MS = 1_500;
 const CONTINUE = "Continue in this same turn with the next step; never end the turn to wait for a notice, because the \"Agent finished\" notice starts no turn.";
 const sleep = (ms) => { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); };
 
-function fromOutcome(outcome, waitedSeconds) {
+const quoted = (value) => (typeof value === "string" && value !== "" && !value.includes("'") ? `'${value}'` : "<project root>");
+const scriptCommand = (name, args) => `node '${fileURLToPath(new URL(`./${name}`, import.meta.url))}' ${args}`;
+/**
+ * C33-FR1: after a stop that committed nothing the next steps are always the same three, so they are printed in order with their exact commands
+ * (the placeholders are the ones the commands themselves print): the plan, the apply with the digest the plan prints, and the heal that follows.
+ */
+function landingSteps(root, id) {
+  const base = `--root ${quoted(root)} --dispatch-id ${id}`;
+  return `(1) ${scriptCommand("goldfish-host-commit-recover.mjs", `plan ${base}`)}; `
+    + `(2) ${scriptCommand("goldfish-host-commit-recover.mjs", `apply ${base} --expect-sha256 <planSha256 printed by plan>`)}; `
+    + `(3) ${scriptCommand("routine-repair.mjs", `run heal --no-goldfish-running --root ${quoted(root)} --reason "<why>"`)} (only when no Goldfish runs; the registry is retained aside, nothing is deleted)`;
+}
+
+function fromOutcome(outcome, waitedSeconds, root) {
   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
   if (outcome.status === "authored-commit-recorded") {
     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
@@ -51,7 +66,9 @@ function fromOutcome(outcome, waitedSeconds) {
       + `(2) stop the work: slice-queue.mjs cancel ${id} --started --reason "<why>" --class budget; `
       + `(3) the scope must change (a check it may not touch, a path it needs outside its scope): slice-queue.mjs cancel ${id} --started --reason "<why>" --class wrong-premise, `
       + `then land any diff it left with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, then dispatch a successor briefing under a NEW id (the id binds the queue row); `
-      + `(4) the work is complete except an out-of-scope item: land it with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, no cancel, and brief the out-of-scope item separately.`;
+      + `(4) the work is complete except an out-of-scope item: land it with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, no cancel, and brief the out-of-scope item separately. `
+      // C33-FR1 (T17 (2), T23 (2)): a landing moves HEAD, so apply refuses (GHCR-OTHER-GOLDFISH-RUNNING) while another write dispatch runs; wait for it first.
+      + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch runs: wait for that dispatch to stop first.`;
     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
   }
   return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, message: `The stop finished without a recorded host commit. Follow this recovery before committing anything by hand: ${outcome.message}`.trim() } };
@@ -66,9 +83,15 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
   for (;;) {
     const elapsed = now() - started;
     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
-    if (outcome !== null) return fromOutcome(outcome, Math.round(elapsed / 1_000));
-    if (elapsed >= timeoutSeconds * 1_000) return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "still-waiting", code: "WHC-NO-STOP-OUTCOME-YET", dispatch, waitedSeconds: Math.round(elapsed / 1_000),
-      message: "The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs." } };
+    if (outcome !== null) return fromOutcome(outcome, Math.round(elapsed / 1_000), root);
+    if (elapsed >= timeoutSeconds * 1_000) {
+      // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.
+      // A dispatch the host still records as running keeps the original sentence byte for byte: nothing is said about landing a live child's tree.
+      const running = runningGoldfishDispatches({ root }).some((entry) => entry.dispatchId === dispatch);
+      const base = "The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs.";
+      return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "still-waiting", code: "WHC-NO-STOP-OUTCOME-YET", dispatch, waitedSeconds: Math.round(elapsed / 1_000),
+        message: running ? base : `${base} The host's pending state records no running dispatch under this id (this reading is read-only and fails open), so if the child has ended without a host commit, the plan below is a read-only look at what would be landed. Recovery, in this order: ${landingSteps(root, dispatch)}.` } };
+    }
     pause(POLL_MS);
   }
 }
