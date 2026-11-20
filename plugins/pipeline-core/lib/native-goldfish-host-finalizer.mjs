@@ -22,7 +22,7 @@ import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
 import { observeClaudeGoldfishReturn, observeCodexGoldfishReturn } from "./native-goldfish-host-return.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
-import { inspectNativeGoldfishDispatchAttempt, bindNativeGoldfishDispatchAttempt, writeNativeGoldfishAttemptTerminalAssociation, writeHostObservedNativeGoldfishDispatchRecord } from "../scripts/dispatch-record-write.mjs";
+import { inspectNativeGoldfishDispatchAttempt, bindNativeGoldfishDispatchAttempt, writeNativeGoldfishAttemptTerminalAssociation, writeHostObservedNativeGoldfishDispatchRecord } from "./dispatch-record-write-core.mjs";
 
 function fail(code, status = "recovery-required") { return { status, code, commit: null, record: null }; }
 // PF-70: a thrown refusal carries its slug reason (e.g. selected-state-invalid-json); only that bounded slug travels, never a message or path.

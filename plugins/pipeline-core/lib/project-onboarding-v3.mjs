@@ -90,7 +90,7 @@ import {
   runtimeRestartBindingCurrent,
 } from "./codex-onboarding-runtime.mjs";
 import { validateV3BootstrapAuthority } from "../scripts/v3-bootstrap-authority.mjs";
-import { checkVerifyContractConfigured } from "../scripts/push-gate-satisfiability.mjs";
+import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
 import { applyInstall as applyPrePushHookInstallOnboarding } from "../scripts/pre-push-hook-install.mjs";
 import { applyInstall as applyPreCommitHookInstallOnboarding } from "../scripts/pre-commit-hook-install.mjs";
 import { applyInstall as applyCommitMsgHookInstallOnboarding } from "../scripts/commit-msg-hook-install.mjs";

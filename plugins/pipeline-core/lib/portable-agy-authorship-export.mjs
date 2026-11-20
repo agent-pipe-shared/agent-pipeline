@@ -38,7 +38,7 @@ export async function preparePortableAgyAuthorshipExport({ root, taskId } = {}) 
   catch { return fail("agy-export-repository-unavailable"); }
   if (repo.start !== repo.primaryRoot) return fail("agy-export-primary-root-required");
   // Dynamic import avoids an initialization cycle with the clone-side verifier.
-  const { gitDeps, verifyCommit, VERDICT } = await import("../scripts/dispatch-authorship-verify.mjs");
+  const { gitDeps, verifyCommit, VERDICT } = await import("./dispatch-authorship-verify-core.mjs");
   const deps = gitDeps({ repoRoot: repo.primaryRoot });
   let record;
   try { record = deps.readRecord(taskId); }

@@ -11,7 +11,7 @@
 import { readOnboardingIntakeCheckpoint } from "./onboarding-continuity.mjs";
 import { intakeGitAuthor } from "./project-onboarding-v3-author-identity.mjs";
 import { heldIdentityChoice } from "./pipeline-actor-assignment.mjs";
-import { checkVerifyContractConfigured } from "../scripts/push-gate-satisfiability.mjs";
+import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
 
 export const ANSWERED_VALUES_SCHEMA = "pipeline.answered-intake-values.v1";
 export const REASK_REFUSED_CODE = "INTAKE-REASK-REFUSED";

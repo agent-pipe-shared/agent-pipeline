@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import { spawnSync } from "node:child_process";
-import { captureEvidence } from "../scripts/capture-evidence.mjs";
+import { captureEvidence } from "./capture-evidence-core.mjs";
 import {
   CRITIC_DIAGNOSTIC_SCHEMA,
   diagnosticDigest,

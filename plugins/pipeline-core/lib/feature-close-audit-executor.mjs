@@ -7,7 +7,7 @@ import { buildAuditBundle } from "./audit-bundle.mjs";
 import { featureRangeCommitSplit } from "./close-commit-split.mjs";
 import { canonicalizeJson } from "./governance-event.mjs";
 import { planFeatureCloseAudit } from "./feature-close-audit-preflight.mjs";
-import { publicationClosePaths, syncPublicationCloseDirectory } from "../scripts/publication-close-journal.mjs";
+import { publicationClosePaths, syncPublicationCloseDirectory } from "./publication-close-journal-core.mjs";
 import { ensurePrivateDirectory } from "./private-boundary.mjs";
 import { auditHash, makeFeatureCloseAuditReceipt, physicalAuditPath, validateFeatureCloseAuditReceipt } from "./feature-close-audit-receipt.mjs";
 

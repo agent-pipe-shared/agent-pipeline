@@ -56,7 +56,6 @@ import { readFileSync, readdirSync, realpathSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { satisfiabilityStatusForFreshnessCode } from "../lib/evidence-freshness-codes.mjs";
@@ -68,18 +67,10 @@ import {
   resolveEvidenceProjectDir,
   resolveHeadCommit,
 } from "./push-prepare.mjs";
+import { checkVerifyContractConfigured } from "../lib/push-gate-satisfiability-core.mjs";
 
 export const SCHEMA = "pipeline.push-gate-satisfiability.v1";
 export const USAGE = "Usage: push-gate-satisfiability.mjs --root <dir>";
-
-/**
- * The exact marker text `UNCONFIGURED_VERIFY` (`lib/project-onboarding-v3.mjs`) always
- * carries. That constant is not exported, so this is a substring match against its stable,
- * documented wording rather than a private import -- a real project verify command
- * legitimately mentioning "not configured" elsewhere would need to reproduce this entire
- * sentence to false-positive here, which is not a realistic accident.
- */
-const UNCONFIGURED_VERIFY_MARKER = "the verify contract of this project is not configured";
 
 /**
  * How much room a signing ceremony (read the command, run it, type the passphrase, retry
@@ -103,37 +94,7 @@ export function parseArgs(argv) {
   return { root: resolve(values.root) };
 }
 
-/** Read-only: resolves the project calibration's `verify` field and classifies it. Never runs it. */
-export function checkVerifyContractConfigured(dir, deps = {}) {
-  const id = "verify-contract-configured";
-  const resolveArtifact = deps.resolveAuthorityArtifactPath ?? resolveAuthorityArtifactPath;
-  let artifact;
-  try {
-    artifact = resolveArtifact("calibration", { rootDir: dir });
-  } catch {
-    return { id, status: "missing", ok: false, message: "project calibration could not be resolved." };
-  }
-  if (!artifact?.exists) {
-    return { id, status: "missing", ok: false, message: "no project calibration found; nothing configures a verify command." };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse((deps.readFile ?? readFileSync)(artifact.path, "utf8"));
-  } catch {
-    return { id, status: "missing", ok: false, message: `${artifact.path} is not valid JSON.` };
-  }
-  const command = parsed?.verify;
-  if (typeof command !== "string" || command.trim() === "") {
-    return { id, status: "baseline-only", ok: true, message: "project calibration names no full command; the shipped baseline remains available and release remains blocked." };
-  }
-  if (command.includes(UNCONFIGURED_VERIFY_MARKER)) {
-    return {
-      id, status: "baseline-only", ok: true,
-      message: "the legacy unconfigured placeholder is treated as no full command; the shipped baseline remains available and release remains blocked.",
-    };
-  }
-  return { id, status: "configured", ok: true, message: `a real verify command is configured: ${command}` };
-}
+export { checkVerifyContractConfigured };
 
 /**
  * Reuses `checkEvidenceFreshness()` from `push-prepare.mjs` for the actual freshness

@@ -4,7 +4,7 @@
 // (its `drive` verb walks them one at a time), this module only names them. The requirement table mirrors transitionPlan() in that script and
 // is pinned to it by close-chain-guide.test.mjs, so a changed requirement there turns the pin red instead of leaving this guide stale.
 
-import { coordinatorNextPhases } from "../scripts/publication-close-journal.mjs";
+import { coordinatorNextPhases } from "./publication-close-journal-core.mjs";
 import { PUSH_THREAT_MODEL_FILE } from "./push-threat-model-gate.mjs";
 
 export const CLOSE_CHAIN_SCHEMA = "pipeline.close-coordinator.chain.v1";

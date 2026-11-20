@@ -12,7 +12,7 @@ import { observeNativeWindowsProcess, sameNativeWindowsProcess } from "./windows
 import { parseStrictJson } from "./governance-event.mjs";
 import { derivePlanLifecycle as deriveApprovedControllerPlanLifecycle } from "./plan-spec-state-v2.mjs";
 import { readAcceptedDeliveryContract as readApprovedControllerAcceptedContract } from "../scripts/pipeline-state.mjs";
-import { COORDINATOR_PHASES as ownerRouteCoordinatorPhases, readCloseCoordinator as readOwnerRouteCloseCoordinator } from "../scripts/publication-close-journal.mjs";
+import { COORDINATOR_PHASES as ownerRouteCoordinatorPhases, readCloseCoordinator as readOwnerRouteCloseCoordinator } from "./publication-close-journal-core.mjs";
 import { ID, MAX, active, bindSourceOwnedRequesterInvocation, createSourceOwnedDescriptorHandle, digest, ensureNamespace, hash, invocations, observePosixProcess, opaque, osvExact, osvFail, osvObservedProcess, osvSame, osvSameProcess, osvWindowsBoundary, osvWindowsRead, ports, publish, readPrivate, repository, repositoryHash, requesters, runtimePortFor, sameProcess, sameRepository, withSourceOwnedAuthorityContext } from "./session-requester-bridge-core.mjs";
 import { osvPhysical, osvPhysicalRef, osvProgram, ownerRouteExpectedArgv, ownerRouteRootArgumentMatches } from "./session-requester-bridge-continuity.mjs";
 

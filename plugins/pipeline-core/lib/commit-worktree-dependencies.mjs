@@ -3,7 +3,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { planEvidenceCommandLaunch } from "../scripts/capture-evidence.mjs";
+import { planEvidenceCommandLaunch } from "./capture-evidence-core.mjs";
 
 export class CommitDependencyError extends Error {
   constructor(code, message) { super(message); this.code = code; }
