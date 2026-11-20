@@ -28,9 +28,11 @@ test("the patch exists and is non-empty", () => {
   assert.ok(statSync(PATCH).size > 0);
 });
 
-test("the patch applies to the repository root", () => {
+test("the patch applies to the repository root, or the tree already carries it (chain patch 24)", () => {
   const result = spawnSync("git", ["apply", "--check", PATCH], { cwd: ROOT, encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
+  if (result.status === 0) return;
+  const reverse = spawnSync("git", ["apply", "--check", "--reverse", PATCH], { cwd: ROOT, encoding: "utf8" });
+  assert.equal(reverse.status, 0, `${result.stderr}\n${reverse.stderr}`);
 });
 
 test("the patch touches the facade and only new onboarding-continuity-*.mjs part files", () => {
