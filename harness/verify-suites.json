@@ -4711,6 +4711,12 @@
       "nonOverlapNote": "Unique cases: the pushThreatModelReadback helper of scripts/register-feature-package.mjs; the pins that run the registration end to end pin the rest of its output"
     },
     {
+      "name": "critic-split-weight-tests",
+      "file": "plugins/pipeline-core/lib/critic-split.test.mjs",
+      "invariantPinned": "The Critic splitter bounds a part by the line count of its files as well as by its file count: a light range is cut exactly as before, a heavy part is cut further, a single file above the bound stays alone in its entry, a deleted path weighs nothing and stays covered, and the split object gains no field (candidate 33, Glossover finding 1b)",
+      "nonOverlapNote": "Unique cases: the weight bound of lib/critic-split.mjs (SPLIT_MAX_PART_LINES, pathLines); critic-split-merge and session-critic-finalizer tests pin the merge messages and the finalizer"
+    },
+    {
       "name": "authority-seal-reader-tests",
       "file": "plugins/pipeline-core/lib/authority-seal-reader.test.mjs",
       "invariantPinned": "The one shared reader of the bound authority documents returns sealed and digests, reads a state without the sealed marker as sealed (the identity for every bound project), reads a draft as paths without digests, fails closed on any invalid shape, never throws, and every refusal names a typed exit so that no state is a dead end (C19 late-binding build step 1a, inert)",

@@ -39,6 +39,15 @@ const CRITIC_WORKING_CAP = dispatchWorkingCap(CRITIC_MAX_TURNS);
 const criticReviewNeed = (files) => CRITIC_FIXED_CALLS + CRITIC_READS_PER_FILE * files + CRITIC_VERDICT_RESERVE;
 /** The ONE size bound: the largest part whose estimated calls end before the checkpoint of the full working cap (28 for the figures above). */
 export const SPLIT_MAX_CHANGED_FILES = Math.floor((dispatchCheckpointThreshold(CRITIC_WORKING_CAP) - CRITIC_FIXED_CALLS - CRITIC_VERDICT_RESERVE) / CRITIC_READS_PER_FILE);
+/**
+ * C33-FR3 (a consumer run, 2026-11-20): the file-count bound above assumes about 2 reads per file, which puts a part of SPLIT_MAX_CHANGED_FILES files exactly at the checkpoint with no
+ * slack (8 + 2 * 28 + 4 = 68 = the checkpoint of an 85-call working cap). A part of 28 integration test files with more than 1,000 lines in all needed more reads than that: three fresh
+ * Critics ended at the checkpoint with a headroom of 10 calls each. So a part is also bounded by WEIGHT, the total line count of its files at the candidate commit. MEASURED: that one
+ * failing part (1,000 lines and more); the figure is that weight, so the failing part is cut and a part of ordinary small files, which is far below it, is not. One observation, not a
+ * distribution: change the figure here and nowhere else. A single file above it stays alone in its entry (a file is never cut). The split object gets no new field: the bound is
+ * applied when the parts are built and every reader rebuilds the identical object.
+ */
+export const SPLIT_MAX_PART_LINES = 1000;
 
 /** The base tool budget a Critic part of `files` paths is briefed with: the smallest base cap whose checkpoint comes after the estimated review, never above the working cap. */
 export function criticToolBudget(files) {
@@ -139,9 +148,10 @@ const isDeliveryRecord = (file) => DELIVERY_RECORD_PATH.test(file) && !SCRIPT_EX
  * Cuts paths into parts of at most `max` files. A directory that fits stays whole; a larger one is cut along its subdirectories, and only files lying directly in one directory
  * are chunked. Neighbouring pieces are then packed together while they fit, so a range does not turn into many tiny Critics. Disjoint, covers every path, deterministic.
  */
-function cutByDirectory(paths, max) {
+function cutByDirectory(paths, max, weigh) {
+  const fits = (items) => items.length <= max && weigh(items) <= SPLIT_MAX_PART_LINES;
   const pieces = (items, depth) => {
-    if (items.length <= max) return [items];
+    if (items.length === 1 || fits(items)) return [items];
     const byDirectory = new Map();
     for (const path of items) {
       const segments = path.split("/");
@@ -150,13 +160,21 @@ function cutByDirectory(paths, max) {
     }
     return [...byDirectory].flatMap(([directory, group]) => {
       if (directory !== "") return pieces(group, depth + 1);
-      return Array.from({ length: Math.ceil(group.length / max) }, (_, index) => group.slice(index * max, (index + 1) * max));
+      const chunks = [];
+      let current = [], weight = 0;
+      for (const path of group) {
+        const own = weigh([path]);
+        if (current.length > 0 && (current.length + 1 > max || weight + own > SPLIT_MAX_PART_LINES)) { chunks.push(current); current = []; weight = 0; }
+        current.push(path);
+        weight += own;
+      }
+      return [...chunks, current];
     });
   };
   const parts = [];
   for (const piece of pieces([...paths].sort(), 0)) {
     const last = parts.at(-1);
-    if (last !== undefined && last.length + piece.length <= max) last.push(...piece);
+    if (last !== undefined && fits([...last, ...piece])) last.push(...piece);
     else parts.push([...piece]);
   }
   return parts;
@@ -167,13 +185,14 @@ function cutByDirectory(paths, max) {
  * first and into the first one with room, so the round needs as few Critics as the bound allows. A group that stays alone keeps its id and module; a packed one becomes `group-<n>`,
  * names its members in its scope line and has no single module. A leftover smaller than the bound stays alone: nothing is left to pack it with. Deterministic.
  */
-function packSmallGroups(parts, max, taken) {
+function packSmallGroups(parts, max, taken, weigh) {
   const bins = [];
   const position = new Map(parts.map((part, index) => [part.id, index]));
   for (const part of [...parts].sort((left, right) => right.paths.length - left.paths.length || position.get(left.id) - position.get(right.id))) {
-    const bin = bins.find((candidate) => candidate.size + part.paths.length <= max);
-    if (bin === undefined) bins.push({ size: part.paths.length, first: position.get(part.id), members: [part] });
-    else { bin.size += part.paths.length; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
+    const lines = weigh(part.paths);
+    const bin = bins.find((candidate) => candidate.size + part.paths.length <= max && candidate.lines + lines <= SPLIT_MAX_PART_LINES);
+    if (bin === undefined) bins.push({ size: part.paths.length, lines, first: position.get(part.id), members: [part] });
+    else { bin.size += part.paths.length; bin.lines += lines; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
   }
   let suffix = 0;
   return bins.sort((left, right) => left.first - right.first).map(({ members }) => {
@@ -181,6 +200,38 @@ function packSmallGroups(parts, max, taken) {
     do suffix += 1; while (taken.has(`group-${suffix}`));
     return { id: `group-${suffix}`, moduleId: null, paths: members.flatMap((member) => member.paths).sort(), label: `path group group-${suffix} (${members.map((member) => member.label).join(", ")})` };
   });
+}
+
+/**
+ * C33-FR3: the line count of each path at the candidate commit (one `git cat-file --batch`). A path that is gone at the candidate (a deletion), has a line break in its name or cannot be
+ * read weighs 0, so a repository Git cannot read falls back to the file-count bound alone.
+ */
+function pathLines(root, candidate, paths) {
+  const lines = new Map(paths.map((path) => [path, 0]));
+  const batchable = paths.filter((path) => !/[\r\n]/u.test(path));
+  if (batchable.length === 0) return lines;
+  const run = spawnSync("git", ["-C", root, "cat-file", "--batch"], { input: batchable.map((path) => `${candidate}:${path}\n`).join(""), shell: false, timeout: 30_000, maxBuffer: 256 * 1024 * 1024 });
+  if (run.status !== 0 || !Buffer.isBuffer(run.stdout)) return lines;
+  const out = run.stdout;
+  let at = 0;
+  for (const path of batchable) {
+    const eol = out.indexOf(0x0a, at);
+    if (eol < 0) break;
+    const text = out.toString("utf8", at, eol);
+    at = eol + 1;
+    if (/ (?:missing|ambiguous)$/u.test(text)) continue;
+    const header = text.split(" ");
+    if (header.length !== 3) break;
+    const size = Number(header[2]);
+    if (!Number.isSafeInteger(size) || at + size > out.length) break;
+    if (header[1] === "blob" && size > 0) {
+      let count = 0;
+      for (let index = at; index < at + size; index += 1) if (out[index] === 0x0a) count += 1;
+      lines.set(path, count + (out[at + size - 1] === 0x0a ? 0 : 1));
+    }
+    at += size + 1;
+  }
+  return lines;
 }
 
 /**
@@ -209,7 +260,7 @@ export function criticReviewPaths({ root, result }) {
  * One entry per module of the approved architecture plan that owns a changed path (disjoint scopes: a path goes to the module whose owned-path pattern matches it most
  * specifically, ties by module id), plus ONE shared entry for every changed path no module owns, which is never dropped. Without exactly one approved plan every path is in
  * the shared group and `plan.status` says why. A group above the bound (the shared group without a plan, or one very large module) is cut along directories into entries
- * `<group>-part-<n>`, so no entry is larger than one Critic can read. Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
+ * `<group>-part-<n>`, so no entry is larger than one Critic can read: no more than SPLIT_MAX_CHANGED_FILES files and, unless it is one file, no more than SPLIT_MAX_PART_LINES lines (C33-FR3). Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
  * @param {{ root: string, result: object }} input `result` is the library preflight result (status packet-ready, exact range).
  */
 export function buildCriticSplit({ root, result }) {
@@ -233,16 +284,18 @@ export function buildCriticSplit({ root, result }) {
   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
   const moduleIds = new Set(plan.modules.map((module) => module.id));
+  const lines = pathLines(root, candidate, reviewable);
+  const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
   const cut = groups.flatMap((group) => {
-    if (group.paths.length <= SPLIT_MAX_CHANGED_FILES) return [group];
+    if (group.paths.length === 1 || (group.paths.length <= SPLIT_MAX_CHANGED_FILES && weigh(group.paths) <= SPLIT_MAX_PART_LINES)) return [group];
     let suffix = 0;
-    return cutByDirectory(group.paths, SPLIT_MAX_CHANGED_FILES).map((paths) => {
+    return cutByDirectory(group.paths, SPLIT_MAX_CHANGED_FILES, weigh).map((paths) => {
       do suffix += 1; while (moduleIds.has(`${group.id}-part-${suffix}`));
       const id = `${group.id}-part-${suffix}`;
       return { id, moduleId: null, paths, label: `path group ${id} of ${group.label}` };
     });
   });
-  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds);
+  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh);
   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
   return {
     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
@@ -335,7 +388,7 @@ export function mergeSplitVerdicts(split, children) {
       const others = split.entries.filter((other) => other.id !== entry.id);
       for (const finding of verdict.findings) {
         if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
-          return fail("CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `a child reviews only its own entry's paths; give the finding to the Critic of the entry that owns the path`);
+          return fail("CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE), so ${NEXT_ROUND}; the Critic of the entry that owns the path takes the finding in that new round`);
         }
         const id = splitFindingId(finding);
         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");

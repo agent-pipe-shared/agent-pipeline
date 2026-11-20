@@ -2902,6 +2902,37 @@ test("G20-72 the merge script refuses a missing child, an unknown or duplicated 
   } finally { cleanup(fx); }
 });
 
+test("C33-FR3 the merge refusal of a missing child names the route that runs today: a fresh Critic with the unchanged briefing, and no acknowledgement for a partial round", async () => {
+  const { runCriticSplitMergeCli } = await import("./critic-split-merge.mjs");
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    for (const id of ["api", "shared"]) assert.match(g2072Hook(fx, criticReturn(g2072Child(id))).stderr, /Source return issued/u);
+    const packet = JSON.parse(runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId]).stderr);
+    assert.equal(packet.code, "CSM-CHILD-MISSING");
+    assert.match(packet.message, /no child verdict for entry core/u, packet.message);
+    assert.match(packet.message, /cannot be sent a correction[\s\S]*DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED[\s\S]*start a fresh Critic for each missing entry with its unchanged briefing/u, packet.message);
+    assert.match(packet.message, /approve-critic-acknowledgement does not close a partial round[\s\S]*no Source return at all/u, packet.message);
+    assert.doesNotMatch(packet.message, /Send that Critic this reason|corrected final message/u, packet.message);
+    // The hand-fed route has no packet and may hold no Source return at all: its message keeps the library text and claims nothing about the acknowledgement.
+    const handFed = g2072MergeCli(fx, admitted, [["api", g2072Child("api")], ["core", g2072Child("core")]], null);
+    assert.equal(handFed.json.code, "CSM-CHILD-MISSING");
+    assert.doesNotMatch(handFed.json.message, /approve-critic-acknowledgement|Send that Critic/u, handFed.json.message);
+  } finally { cleanup(fx); }
+});
+
+test("C33-FR3 the merge refusal of an out-of-scope finding says that a repeat inside the packet is a duplicate and that release plus a new round is the exit", () => {
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    const children = [["api", g2072Child("api")], ["core", g2072Child("core", { pass: false, findings: [g2072Finding({ evidence: "src/api/m3.mjs:9" })] })], ["shared", g2072Child("shared")]];
+    const run = g2072MergeCli(fx, admitted, children, null);
+    assert.equal(run.json.code, "CSM-CHILD-OUT-OF-SCOPE", JSON.stringify(run.json));
+    assert.match(run.json.message, /repeat inside this packet is a duplicate[\s\S]*session-critic-finalizer\.mjs release[\s\S]*new packet id/u, run.json.message);
+    assert.doesNotMatch(run.json.message, /give the finding to the Critic of the entry that owns the path/u, run.json.message);
+  } finally { cleanup(fx); }
+});
+
 test("C21B a scope marker followed by punctuation still names its entry, and a longer id does not", async () => {
   const { attributeVerdict } = await import("../lib/critic-split.mjs");
   const split = { entries: [{ id: "core" }, { id: "core-ui" }] };
@@ -2942,7 +2973,9 @@ test("C23: a Critic return that leaves no record states why in the merge refusal
     assert.equal(problems().length, 1);
     const schema = merge();
     assert.equal(schema.code, "CSM-CHILD-MISSING");
-    assert.match(schema.message, /no child verdict for entry core[\s\S]*does not match the verdict schema \(.*severity[\s\S]*Send that Critic this reason/u, schema.message);
+    // C33-FR3 (restated in place, AC-108): the budget guard refuses every resume message that is not the generated grant text, so the reason can no longer end in "send that Critic this reason".
+    assert.match(schema.message, /no child verdict for entry core[\s\S]*does not match the verdict schema \(.*severity[\s\S]*start a fresh Critic for each missing entry with its unchanged briefing/u, schema.message);
+    assert.doesNotMatch(schema.message, /Send that Critic this reason|corrected final message/u, schema.message);
     g2072Hook(fx, "The review is finished, no block here.", child);
     assert.match(merge().message, /does not end in a fenced JSON verdict/u);
     g2072Hook(fx, criticReturn(verdict()), child);

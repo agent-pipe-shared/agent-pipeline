@@ -45,10 +45,18 @@ function childrenFromPacket(root, packetId) {
   return { split, problems, children: settleSplitReturns(records).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
 }
 
-/** C23: the recorded reasons as one clause of a refusal, with the step they call for; empty when no Critic left one. */
+/** C23: the recorded reasons as one clause of a refusal; empty when no Critic left one. The step they call for is `missingChildRoute`. */
 function problemText(problems) {
-  return problems.length === 0 ? "" : `. A Critic of this round returned without a record because ${problems.slice(0, 3).join("; and ")}. Send that Critic this reason so its corrected final message counts for its entry, or dispatch a fresh Critic for the missing entry`;
+  return problems.length === 0 ? "" : `. A Critic of this round returned without a record because ${problems.slice(0, 3).join("; and ")}`;
 }
+
+/**
+ * C33-FR3: the route that runs today for a split round with a child that has no Source return. A returned Critic cannot be sent a correction (the budget guard refuses every resume
+ * message that is not the generated grant text of its recorded grant), so the only way to a record is a fresh Critic with the unchanged briefing. The PO acknowledgement of
+ * `approve-critic-acknowledgement` is for a packet that holds NO Source return at all (session-critic-finalizer.mjs splitOriginGate); a packet with some records refuses at finalize
+ * (SCF-SPLIT-CHILD-MISSING), so no acknowledgement closes a partial round. The packet route only: the hand-fed route may hold no record at all.
+ */
+const MISSING_CHILD_ROUTE = ". A returned Critic cannot be sent a correction where the budget guard refuses every resume message that is not the generated grant text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED, the Claude SendMessage resume), so the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
 
 function repoFile(root, path, label) {
   if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
@@ -92,7 +100,7 @@ export function runCriticSplitMergeCli(argv) {
       return { split, children };
     })();
     const merged = mergeSplitVerdicts(input.split, input.children);
-    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${merged.code === "CSM-CHILD-MISSING" ? input.problems ?? "" : ""}` })}\n` };
+    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${merged.code === "CSM-CHILD-MISSING" && input.problems !== undefined ? `${input.problems}${MISSING_CHILD_ROUTE}` : ""}` })}\n` };
     if (flags.out !== undefined) {
       const out = repoFile(root, flags.out, "--out");
       let fd;
