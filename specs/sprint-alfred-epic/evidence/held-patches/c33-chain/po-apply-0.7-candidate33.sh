@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate33: 19 held patches exported from the build clone chain f0e0c21ed..c9ef18c39
+# PO apply script for candidate33: 20 held patches exported from the build clone chain f0e0c21ed..62bbbb3a6
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -33,6 +33,7 @@ step 16-e57555ed0 'feat(architecture): two optional files feed the boundary chec
 step 17-7ee5bfc1c 'docs(user): the usage guide describes the two optional architecture files and when to add them'
 step 18-e7c0f519a 'docs(design): the design course, the PRD template and the skeleton state the module cut rule and the size facts as judgements'
 step 19-c9ef18c39 'feat(slice-queue): a new read-only wave verb returns the parallel wave of independent ready slices, and the fan-out texts name it'
+step 20-62bbbb3a6 'test(verify): the case-completion registry pins the new assertion count of the slice-queue suite'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config
