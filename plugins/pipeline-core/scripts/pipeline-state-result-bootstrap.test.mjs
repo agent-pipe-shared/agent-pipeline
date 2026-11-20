@@ -1299,3 +1299,73 @@ test("G20-38: when a non-result entry also drifted the preview names the PO, pri
   assert.deepEqual(readFileSync(join(f.root, manifestPath)), manifestBefore, "zero mutation");
   assert.equal(readLastPrivateApproval(resolveCriticalApprovalCommonDir(f.root), "feature-package-reconcile"), null, "no ledger record");
 });
+
+// C33-GFS2 (greenfield blocker): the reconcile plan digest (planSha256) is printed only by continuity-result-bootstrap-plan, which on a
+// catalogue project ran only on the owner route, so a down registry owner route stopped the close at the stale manifest. Once the Result
+// is bound in State that entry only READS and prints reconciliation-pending (mutated: false); that answer alone now takes the direct
+// lane. The plan of an UNBOUND Result and every apply stay owner-bound.
+test("C33-GFS2: with the Result bound in State a catalogue project prints the reconciliation-pending plan on the direct lane, byte for byte the owner-route answer, with no owner and while a State operation is in flight", () => {
+  const p = ownerRouteProject("gfs2-pending");
+  const planned = ownerRun(p, ["continuity-result-bootstrap-plan"]);
+  assert.equal(planned.status, 0, planned.stderr);
+  const applied = ownerRun(p, JSON.parse(planned.stdout).applyAction.argv.slice(1));
+  assert.equal(applied.status, 0, applied.stderr);
+  assert.notEqual(JSON.parse(readFileSync(p.statePath, "utf8")).continuity.authority.result, null, "the Result is bound in State");
+  const direct = () => spawnNode(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), ["continuity-result-bootstrap-plan"], { cwd: p.root, env: { CLAUDE_PROJECT_DIR: "" } });
+  // The PO-signed plan prints a signing command with a wall-clock expiry (`--expires-at`, `expiresAt`): two calls on the SAME route differ in
+  // exactly those instants, so for that plan the comparison masks every ISO instant and compares the rest, planSha256 included, exactly.
+  const masked = (text) => text.replace(/\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z/gu, "<instant>");
+  const compare = (label, { timed = false } = {}) => {
+    const before = readFileSync(p.statePath);
+    const viaOwner = ownerRun(p, ["continuity-result-bootstrap-plan"]);
+    assert.equal(viaOwner.status, 0, `${label}: ${viaOwner.stderr}`);
+    assert.deepEqual(readFileSync(p.statePath), before, `${label}: the owner route left the State bytes unchanged`);
+    assertReleased(p, label);
+    const plain = direct();
+    assert.equal(plain.status, 0, `${label}: ${plain.stderr}`);
+    assert.deepEqual(readFileSync(p.statePath), before, `${label}: the direct lane left the State bytes unchanged`);
+    if (timed) {
+      assert.equal(masked(plain.stdout), masked(viaOwner.stdout), `${label}: the direct answer equals the owner-route answer, instants masked`);
+      assert.deepEqual(masked(ownerRun(p, ["continuity-result-bootstrap-plan"]).stdout), masked(viaOwner.stdout), `${label}: two owner-route calls differ in the instants alone`);
+    } else assert.equal(plain.stdout, viaOwner.stdout, `${label}: the direct answer equals the owner-route answer byte for byte`);
+    const value = JSON.parse(plain.stdout);
+    assert.equal(value.schema, "pipeline.continuity-result-reconcile-pending.v1", label);
+    assert.equal(value.mutated, false, label);
+    assert.match(value.planSha256, /^[a-f0-9]{64}$/u, label);
+    return value;
+  };
+  const agentRun = compare("result-only plan (agent-run)");
+  assert.equal(agentRun.preview.requiredAuthority, "agent");
+  // A plan that also moves another class keeps the PO-signed route; its answer is the same on both routes.
+  writeFileSync(join(p.root, "specs/feature/candidate-evidence.md"), "candidate evidence changed after the approval\n");
+  const signed = compare("plan with a second class (PO-signed)", { timed: true });
+  assert.equal(signed.preview.requiredAuthority, "po");
+  assert.notEqual(signed.planSha256, agentRun.planSha256);
+  // The registry owner route is down: a State operation is in flight. The lane is a read and takes no in-flight refusal.
+  const producerPath = join(p.repository.commonDir, "agent-pipeline/session-authority/producers/onboarding-continuity.json");
+  const producer = JSON.parse(readFileSync(producerPath));
+  const memberLocal = "agent-pipeline/session-authority/members/onboarding-continuity/fixture-in-flight.json";
+  mkdirSync(join(p.repository.commonDir, "agent-pipeline/session-authority/members/onboarding-continuity"), { recursive: true });
+  writeFileSync(join(p.repository.commonDir, memberLocal), JSON.stringify({ association: { state: "bound" }, phase: "armed" }));
+  writeFileSync(producerPath, JSON.stringify({ ...producer, members: [...producer.members, { memberRef: { path: `.git/${memberLocal}` } }] }));
+  const stateBefore = readFileSync(p.statePath);
+  const held = direct();
+  assert.equal(held.status, 0, held.stderr);
+  assert.equal(masked(held.stdout), masked(`${JSON.stringify(signed, null, 2)}\n`), "the in-flight call prints the same answer");
+  assert.deepEqual(readFileSync(p.statePath), stateBefore);
+  // Still owner-bound: the plan of an UNBOUND Result and the apply refuse a plain call, and write nothing.
+  const fresh = ownerRouteProject("gfs2-unbound");
+  const freshBefore = readFileSync(fresh.statePath);
+  const freshPlan = ownerRun(fresh, ["continuity-result-bootstrap-plan"]);
+  assert.equal(freshPlan.status, 0, freshPlan.stderr);
+  const plainFresh = (argv) => spawnNode(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), argv, { cwd: fresh.root, env: { CLAUDE_PROJECT_DIR: "" } });
+  const unboundPlan = plainFresh(["continuity-result-bootstrap-plan"]);
+  assert.equal(unboundPlan.status, 2); assert.match(unboundPlan.stderr, /companion-owning-lifecycle-context-required/u);
+  const unboundApply = plainFresh(JSON.parse(freshPlan.stdout).applyAction.argv.slice(1));
+  assert.equal(unboundApply.status, 2); assert.match(unboundApply.stderr, /companion-owning-lifecycle-context-required/u);
+  assert.deepEqual(readFileSync(fresh.statePath), freshBefore, "nothing was written");
+  // And the apply of the bound project stays owner-bound too.
+  const boundApply = spawnNode(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), JSON.parse(planned.stdout).applyAction.argv.slice(1), { cwd: p.root, env: { CLAUDE_PROJECT_DIR: "" } });
+  assert.equal(boundApply.status, 2); assert.doesNotMatch(boundApply.stdout, /replayed/u);
+  assert.deepEqual(readFileSync(p.statePath), stateBefore, "nothing was written");
+});

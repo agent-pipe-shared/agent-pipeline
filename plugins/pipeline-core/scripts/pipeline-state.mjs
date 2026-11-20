@@ -6876,6 +6876,22 @@ function featureClosureProgress(queueAction) {
   };
 }
 
+// C33-GFS2: true only when `continuity-result-bootstrap-plan` would answer with the read-only reconciliation-pending plan below (the Result is
+// already bound in State, no legacy repair preview, no caller binding). That answer reads and prints; it writes nothing (`mutated: false`), so
+// the State companion route need not own it. Total: any doubt or throw answers false and the call keeps today's owner route.
+function resultBootstrapPlanIsReadOnlyPending(dir, argv, deps) {
+  if (argv.length !== 1) return false;
+  try {
+    const now = deps.now ?? (() => new Date().toISOString());
+    const current = readStateRaw(dir);
+    const bound = current.status === "ok" ? current.state.continuity?.authority?.result : null;
+    if (typeof bound !== "object" || bound === null) return false;
+    if (buildResultBootstrapPlan(dir, current, now()).ok) return false;
+    const completion = resultBootstrapCompletion(dir, current.state, null, { ...deps, dir, now });
+    return completion.state === "reconciliation-pending" && completion.preview?.status !== "legacy-repair-preview";
+  } catch { return false; }
+}
+
 function runResultBootstrapCommand(sub, rest, deps) {
   if (sub === "continuity-result-bootstrap-plan") {
     if (rest.length !== 0) { console.error("Error: Result bootstrap plan accepts no caller bindings."); return 2; }
@@ -15004,6 +15020,9 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
       if(!Object.keys(deps).every(key=>key === "dir" || key === "now")) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","state-push-injected-route");
       if(criticalProofWaiverFor(dir,"push").waived===true) return runStatePushSource(argv,repository); // K52 (PO, Option A; D53 extension): only a waived (chat) push takes the producer route; signature mode falls through to the PF-54 in-flight gate below and the legacy route, whose detached proof stays bound to the exact commit, remote and destination.
     }
+    // C33-GFS2: the read-only reconciliation-pending answer needs no registry owner, so it takes the direct lane like the read verbs above and
+    // prints its planSha256 although the owner route is down. The plan of an unbound Result and every apply stay on the owner route below.
+    if (sub === "continuity-result-bootstrap-plan" && resultBootstrapPlanIsReadOnlyPending(dir, argv, deps)) return runStateSource(argv,deps);
     if (STATE_COMPANION_ENTRIES.has(sub)) {
       const cataloguePresent=withSessionAuthorityBoundary({repository},()=>stateCataloguePresent(repository));
       if(!cataloguePresent) return runStateSource(argv,deps);
