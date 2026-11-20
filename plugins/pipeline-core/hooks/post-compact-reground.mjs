@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { classifyDispatchBudgetCaller } from "../lib/dispatch-budget-core.mjs";
 import {
   continuityDispatchAllowed,
   queueHeadLag,
@@ -113,6 +114,30 @@ function isObject(value) {
 /** Activate only for the exact compact SessionStart source. */
 export function shouldActivate(input) {
   return isObject(input) && input.source === "compact";
+}
+
+// C33-FR4 (AC-108; Glossover 4, T20 (4), T23 (6)): the Critic's own input is its briefing; docs/state.md and the Coordinator continuity are a bound exclusion of it.
+// The runner's native subagent identity is the only marker used, the same one the other hooks trust: a usable `agent_id` (dispatch-budget-core
+// `classifyDispatchBudgetCaller` kind "subagent") plus an `agent_type` of `critic` / `critic-high-risk`, with or without the `pipeline-core:` prefix
+// (the same role set and prefix rule as lib/critic-source-return.mjs). Anything else -- an Elephant session (no identity keys), another role, a type without
+// an agent_id, a free-text or non-native field -- is NOT identified and keeps the unchanged Coordinator re-grounding: the safe direction, because a
+// mis-identified Elephant would lose its handover context while an unidentified Critic only repeats today's behaviour.
+const CRITIC_AGENT_TYPES = new Set(["critic", "critic-high-risk"]);
+const CRITIC_REGROUND_MESSAGE =
+  "Re-grounding after /compact. This session is a Critic: your own briefing is your only input. Continue from that briefing and from the artifact paths it names; nothing else is injected here.";
+
+/** Pure: true only for a native Critic subagent payload (see the C33-FR4 comment above). */
+export function isCriticSubagentSession(input) {
+  if (!isObject(input)) return false;
+  const caller = classifyDispatchBudgetCaller({
+    agentIdPresent: Object.hasOwn(input, "agent_id"),
+    agentId: input.agent_id,
+    agentTypePresent: Object.hasOwn(input, "agent_type"),
+    agentType: input.agent_type,
+  });
+  if (caller.kind !== "subagent" || typeof caller.agentType !== "string") return false;
+  const role = caller.agentType.startsWith("pipeline-core:") ? caller.agentType.slice("pipeline-core:".length) : caller.agentType;
+  return CRITIC_AGENT_TYPES.has(role);
 }
 
 /** Parse a state file without mutating it; callers decide the fail-closed disposition. */
@@ -348,6 +373,22 @@ export function buildRegroundMessage(stateOrProjection, { stateNarrative = null 
  */
 export function decideOutput(input, state, { rootDir = null, env = process.env } = {}) {
   if (!shouldActivate(input)) return { stdout: "", json: false };
+  if (isCriticSubagentSession(input)) {
+    // No state read, no continuity projection, no active duty, no docs/state.md excerpt, no fan-out, item-delivery or parallel line: only the neutral line.
+    const measurement = measureBootstrapPayload(CRITIC_REGROUND_MESSAGE, { mode: "compact" });
+    const payload = {
+      systemMessage: CRITIC_REGROUND_MESSAGE,
+      hookSpecificOutput: {
+        hookEventName: "SessionStart",
+        additionalContext: CRITIC_REGROUND_MESSAGE,
+        bootstrapPayloadMeasurement: measurement,
+        originalBootstrapPayloadMeasurement: measurement,
+        bootstrapPayloadTruncated: false,
+        bootstrapPayloadOverBudget: false,
+      },
+    };
+    return { stdout: `${JSON.stringify(payload)}\n`, json: true, payload, projection: null, measurement };
+  }
   const projection = resolveRegroundProjection(state, input, { rootDir });
   const bounded = boundedPayload(projection, { mode: "compact" });
   const stateNarrative = rootDir

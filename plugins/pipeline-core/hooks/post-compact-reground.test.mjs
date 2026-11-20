@@ -483,6 +483,76 @@ check("real non-compact and malformed-input CLI calls remain silent", () => {
   }
 });
 
+// C33-FR4 (AC-108; Glossover 4, T20 (4), T23 (6)): docs/state.md is a bound exclusion of the Critic's input, so a Critic that compacts must not be re-grounded with
+// Coordinator context. The Critic is identified only by the native subagent identity every other hook already trusts: a usable `agent_id` plus an `agent_type` of
+// `critic` / `critic-high-risk` (with or without the `pipeline-core:` prefix), never by text.
+const STATE_MARKER = "ELEPHANT-LIVE-STATE-MARKER-c33fr4";
+function criticRoot(name) {
+  const root = freshRoot(name);
+  mkdirSync(join(root, "docs"), { recursive: true });
+  writeFileSync(join(root, "docs", "state.md"), `# Project state\n\n${STATE_MARKER} live open state.\n\n## Archived history\n\n| old |\n`);
+  return root;
+}
+const COORDINATOR_TEXT = [/Active duty/u, /Aktive Duty/u, /Coordinator/u, /Koordinator/u, /continuity projection/iu, /Continuity-Projektion/u, /CONTINUATION/u, /PCR-/u, /featureId/u, new RegExp(STATE_MARKER, "u"), /docs\/state\.md/u, /Fan-out/u, /Item delivery/u];
+
+for (const agentType of ["pipeline-core:critic", "critic", "critic-high-risk", "pipeline-core:critic-high-risk"]) {
+  check(`C33-FR4: a compact in a Critic subagent (${agentType}) injects no Coordinator context, only its own briefing as the input`, () => {
+    const root = criticRoot("critic-child");
+    for (const language of ["en", "de"]) {
+      const state = outer({ runtime: { humanFacingLanguage: language, activeDuty: language === "de" ? "Koordinator" : "Coordinator", sessionCleanup: null } });
+      const decided = decideOutput({ source: "compact", session_id: "critic-session", agent_id: "agent-critic-01", agent_type: agentType }, state, { rootDir: root });
+      assert.equal(decided.json, true);
+      const message = decided.payload.systemMessage;
+      assert.equal(decided.payload.hookSpecificOutput.additionalContext, message);
+      for (const pattern of COORDINATOR_TEXT) assert.doesNotMatch(message, pattern, `${language}: ${pattern}`);
+      assert.match(message, /briefing/u);
+      assert.equal(decided.projection, null, "no continuity projection is built for a Critic");
+      assert.equal(decided.stdout, `${JSON.stringify(decided.payload)}\n`);
+    }
+  });
+}
+
+check("C33-FR4: the real compact CLI with a Critic subagent payload prints no Coordinator context and still exits zero", () => {
+  const root = criticRoot("critic-cli");
+  writeFileSync(join(root, ".claude", "pipeline-state.json"), `${JSON.stringify(outer(), null, 2)}\n`);
+  const result = runCli(root, JSON.stringify({ source: "compact", session_id: "critic-session", agent_id: "agent-critic-02", agent_type: "pipeline-core:critic" }));
+  assert.equal(result.status, 0, result.stderr);
+  const payload = JSON.parse(result.stdout);
+  for (const pattern of COORDINATOR_TEXT) assert.doesNotMatch(payload.systemMessage, pattern, String(pattern));
+  assert.match(payload.systemMessage, /briefing/u);
+});
+
+check("C33-FR4: an Elephant session (no agent identity keys) keeps the Coordinator re-grounding, and so does every session that is not positively a Critic", () => {
+  const root = criticRoot("not-critic");
+  const baseline = decideOutput({ source: "compact", session_id: "s" }, outer(), { rootDir: root });
+  assert.match(baseline.payload.systemMessage, /^Re-grounding after \/compact\.\nActive duty: "Coordinator"\.\nValidated continuity projection: \{/u);
+  assert.match(baseline.payload.systemMessage, /CONTINUATION feature="phase26-test"/u);
+  assert.ok(baseline.payload.systemMessage.includes(STATE_MARKER));
+  assert.notEqual(baseline.projection, null);
+  const unidentified = [
+    { agent_id: "agent-1", agent_type: "pipeline-core:goldfish-deep" }, // another subagent role
+    { agent_type: "critic" }, // a type without a usable agent_id is not a resolved subagent identity
+    { agent_id: "", agent_type: "critic" },
+    { agent_id: "   ", agent_type: "pipeline-core:critic" },
+    { agent_id: 7, agent_type: "critic" },
+    { agent_id: null, agent_type: "critic" },
+    { agent_id: "agent-1" }, // no role marker at all
+    { agent_id: "agent-1", agent_type: "criticism" }, // a near name is not the Critic
+    { agent_id: "agent-1", agent_type: "elephant-critic" },
+    { agent_id: "agent-1", agent_type: "Critic" },
+    { agent_id: "agent-1", agent_type: ["critic"] },
+    { agent_id: "agent-1", agent_type: 7 },
+    { agent_id: "agent-1", agent_type: "pipeline-core:pipeline-core:critic" },
+    { agent_type: "pipeline-core:critic", agentType: "critic" },
+    { role: "critic" }, // free-text or non-native role fields never identify a Critic
+    { agent: "critic", agentType: "critic" },
+  ];
+  for (const extra of unidentified) {
+    const decided = decideOutput({ source: "compact", session_id: "s", ...extra }, outer(), { rootDir: root });
+    assert.equal(decided.stdout, baseline.stdout, JSON.stringify(extra));
+  }
+});
+
 afterTests(() => {
 for (const root of ROOTS) rmSync(root, { recursive: true, force: true });
 process.stdout.write(`${passed} post-compact reground tests passed\n`);
