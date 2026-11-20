@@ -56,7 +56,7 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // when the declared module graph enforces the layer order. Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
   "analysis-run.mjs", "answered-intake-values.mjs",
-  "architecture-entry-readiness.mjs", "calibration-verify-commit-transition.mjs",
+  "calibration-verify-commit-transition.mjs",
   "chat-gate-ceremony.mjs", "close-chain-guide.mjs", "codex-native-critic-tools.mjs",
   "codex-onboarding-app-server.mjs", "commit-worktree-dependencies.mjs", "critic-accepted-contract.mjs", "critic-course-admission.mjs",
   "critic-diagnostic-producer.mjs", "critic-evidence-carry.mjs", "current-session-artifact-export.mjs",

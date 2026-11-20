@@ -296,6 +296,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/architecture-baseline-core.mjs",
   "plugins/pipeline-core/lib/architecture-fitness-baseline.mjs",
   "plugins/pipeline-core/lib/architecture-adoption-state.mjs",
+  // Candidate 33 (L3-arch part 2): the fitness evaluators in two parts and the remedy code that the kernel-listed fitness and remedy scripts now import from lib.
+  "plugins/pipeline-core/lib/architecture-fitness-evaluators.mjs",
+  "plugins/pipeline-core/lib/architecture-fitness-core.mjs",
+  "plugins/pipeline-core/lib/architecture-remedy.mjs",
   "plugins/pipeline-core/lib/yaml-lite.mjs",
   "plugins/pipeline-core/scripts/codex-app-server-health.mjs",
   "plugins/pipeline-core/scripts/codex-critic-session-route.mjs",

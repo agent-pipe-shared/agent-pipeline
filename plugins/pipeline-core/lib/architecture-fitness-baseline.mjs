@@ -3,7 +3,7 @@
  * The architecture baseline ratchet store reader of scripts/architecture-fitness.mjs (candidate 33, layering slice C33-L3AR2):
  * `loadBaseline`, the baseline schema id and the default root it stands on, moved here byte-identically (DEFAULT_ROOT gains `export`)
  * so that lib files no longer import the script for them. The script imports from this file and re-exports `loadBaseline` and the schema id.
- * The evaluators stay in the script: they use scripts/architecture-remedy.mjs, which this slice does not move.
+ * The evaluators live in lib/architecture-fitness-evaluators.mjs and lib/architecture-fitness-core.mjs (candidate 33, layering slice C33-L3AR3).
  */
 import fs from "node:fs";
 import path from "node:path";

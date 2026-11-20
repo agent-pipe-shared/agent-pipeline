@@ -151,6 +151,7 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/settled-pending-plan.mjs` (candidate 33, kernel-closure S2: the settled-pending planner, split out of `lib/routine-repair.mjs`),
   `lib/architecture-module-inventory.mjs`, `lib/architecture-overview.mjs`, `lib/architecture-baseline-core.mjs`,
   `lib/architecture-fitness-baseline.mjs`, `lib/architecture-adoption-state.mjs` (candidate 33, L3-arch: the implementations the kernel-listed architecture scripts import from lib),
+  `lib/architecture-fitness-evaluators.mjs`, `lib/architecture-fitness-core.mjs`, `lib/architecture-remedy.mjs` (candidate 33, L3-arch part 2: the fitness evaluators in two parts and the remedy code),
   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
