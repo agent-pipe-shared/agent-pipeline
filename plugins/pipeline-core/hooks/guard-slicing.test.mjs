@@ -169,6 +169,7 @@ test("GS5: three completed single-dispatch turns fires the nudge on the NEXT dis
   const parsed = JSON.parse(result.stdout);
   assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
   assert.match(parsed.hookSpecificOutput.additionalContext, /3 consecutive/);
+  assert.match(parsed.hookSpecificOutput.additionalContext, /slice-queue\.mjs wave/, "C33-FAN: the nudge names the command that returns the wave");
 });
 
 test("GS5b: SLICING_THRESHOLD is the single source of the count used by trigger A", () => {
@@ -538,6 +539,7 @@ test("GS10: >= SLICING_THRESHOLD pending items fires once, then is rate-limited 
   const parsed = JSON.parse(first.stdout);
   assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
   assert.match(parsed.hookSpecificOutput.additionalContext, /3 pending/);
+  assert.match(parsed.hookSpecificOutput.additionalContext, /slice-queue\.mjs wave/, "C33-FAN: the nudge names the command that returns the wave");
 
   const second = evaluateSlicingGuard(payload, baseOptions(store));
   assert.equal(second.stdout, "", "the identical batch must never nudge twice");
@@ -725,6 +727,7 @@ test("GS18 (subprocess): end-to-end real invocation -- exact stdout bytes and a 
     assert.equal(parsed.hookSpecificOutput.hookEventName, "PreToolUse");
     assert.equal(parsed.hookSpecificOutput.permissionDecision, "allow");
     assert.match(parsed.hookSpecificOutput.additionalContext, /3 pending/);
+    assert.match(parsed.hookSpecificOutput.additionalContext, /slice-queue\.mjs wave/, "C33-FAN: the nudge names the command that returns the wave");
 
     const ledger = join(repo, ".git", "agent-pipeline", "dispatch-slicing", "sess-e2e.jsonl");
     const record = JSON.parse(readFileSync(ledger, "utf8").trim());

@@ -48,6 +48,12 @@ test("the outputs add context only and never carry a permission decision", () =>
   assert.match(PARALLEL_REMINDER, /never two heavy test suites at once/u);
 });
 
+test("C33-FAN: the reminder keeps the stated-reason rule and names the command that returns the wave, and stays short", () => {
+  assert.match(PARALLEL_REMINDER, /one-line stated reason/u);
+  assert.match(PARALLEL_REMINDER, /slice-queue\.mjs wave/u);
+  assert.ok(PARALLEL_REMINDER.length < 700, `the reminder stays short (${PARALLEL_REMINDER.length} characters)`);
+});
+
 test("the counter fires on the N-th, 2N-th call only, per session, under the once-per-session marker directory", () => {
   const commonDir = mkdtempSync(join(tmpdir(), "parallel-reminder-common-"));
   try {

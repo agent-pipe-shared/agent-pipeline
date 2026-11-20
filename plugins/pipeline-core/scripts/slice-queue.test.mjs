@@ -12,6 +12,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { appendEvent, readEvents } from "../lib/fanout-ledger.mjs";
 import { CANCEL_CLASS_HELP, CANCEL_CLASSES } from "../lib/slice-queue.mjs";
+import * as queueCli from "./slice-queue.mjs";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -358,7 +359,132 @@ check("root: --root points every verb at another repository and a relative --que
   assert.equal(cli(elsewhere, ["validate", "--root", dir, "--root", dir, "--queue", REL]).json.code, "SQ-USAGE", "--root given twice is a usage error");
 });
 
-assert.equal(cases.length, 20,"the complete CLI corpus must be registered before execution begins");
+// C33-FAN (AC-108): `wave` returns the parallel wave of the ready slices as one prepared, read-only result.
+const waveIds = (result) => result.json.wave.map((member) => member.id);
+
+check("wave: two independent ready slices come back as ONE wave with the probe command, the scope and the agent type of each", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"], { briefing: { ref: "scratch/pkg-a.json" } }), slice("B", ["lib/b/**"], { tier: "mechanic" }), slice("C", ["c.mjs"], { state: "deferred", holdReason: "later" })]);
+  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.json.ok, true);
+  assert.equal(result.json.verb, "wave");
+  assert.equal(result.json.waveSchema, "pipeline.slice-queue-wave.v1");
+  assert.deepEqual(waveIds(result), ["A", "B"]);
+  assert.deepEqual(result.json.serialized, []);
+  assert.equal(result.json.reason, null);
+  const [a, b] = result.json.wave;
+  assert.equal(a.title, "slice A");
+  assert.deepEqual(a.writeScope, ["a.mjs"]);
+  assert.equal(a.tier, "implementor");
+  assert.equal(a.agentType, "goldfish-implementor");
+  assert.equal(b.agentType, "goldfish-mechanic");
+  assert.equal(a.briefingRef, "scratch/pkg-a.json", "the row's briefing ref is its own field");
+  assert.equal(a.probe, "node <plugin-root>/scripts/dispatch-briefing.mjs probe --package <package.json>", "the ref is a briefing file, so the probe names the closed package placeholder");
+  assert.equal(b.probe, a.probe);
+  assert.equal(b.briefingRef, null);
+  assert.match(result.json.instruction, /Dispatch every slice of `wave` now, one Agent call each/u);
+  assert.match(result.json.instruction, /same turn/u);
+  assert.match(result.json.instruction, /defer <id> --reason/u);
+});
+
+check("wave: a dependent slice is not in the wave (it is listed as waiting with its dependency) until its dependency is done", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"] }), slice("C", ["c.mjs"])]);
+  const before = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(before.status, 0, before.stdout + before.stderr);
+  assert.deepEqual(waveIds(before), ["A", "C"]);
+  assert.deepEqual(before.json.waiting.map((entry) => entry.sliceId), ["B"]);
+  assert.equal(before.json.waiting[0].reasons[0].code, "dependency");
+  mkdirSync(join(dir, "evidence"), { recursive: true });
+  writeFileSync(join(dir, "evidence", "dispatch-record-A.json"), `${JSON.stringify({ taskId: "A", outcome: "completed" })}\n`);
+  const after = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.deepEqual(waveIds(after), ["B", "C"]);
+  assert.deepEqual(after.json.waiting, []);
+});
+
+check("wave: nothing ready returns an EMPTY wave with a reason code and exits 0", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("A", ["a.mjs"], { state: "deferred", holdReason: "later" }), slice("B", ["b.mjs"], { dependsOn: ["A"] })]);
+  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.deepEqual(result.json.wave, []);
+  assert.deepEqual(result.json.serialized, []);
+  assert.equal(result.json.reason.code, "SQW-NO-READY");
+  assert.match(result.json.reason.text, /no ready slice/iu);
+  assert.deepEqual(waveIds(cli(dir, ["wave", "--queue", REL, "--now", NOW, "--limit", "3"])), []);
+});
+
+check("wave: the verb is read-only -- the queue is byte for byte unchanged, no file or directory appears and no ledger is created", () => {
+  const dir = sandbox();
+  const path = writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
+  const before = readFileSync(path);
+  const listing = () => readdirSync(dir, { recursive: true }).sort();
+  const listed = listing();
+  const result = cli(dir, ["wave", "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(readFileSync(path).equals(before), "queue file must be unchanged");
+  assert.deepEqual(listing(), listed, "wave must create nothing");
+});
+
+check("wave: --limit keeps the first slices in queue order and serializes the rest with the capacity code; a bad --limit exits 2", () => {
+  const dir = sandbox();
+  writeQueue(dir, [slice("Z", ["z.mjs"]), slice("A", ["a.mjs"]), slice("M", ["m.mjs"])]);
+  const limited = cli(dir, ["wave", "--queue", REL, "--now", NOW, "--limit", "1"]);
+  assert.equal(limited.status, 0, limited.stdout + limited.stderr);
+  assert.deepEqual(waveIds(limited), ["Z"]);
+  assert.deepEqual(limited.json.serialized.map((entry) => [entry.id, entry.code, entry.cause]), [["A", "PDP-BLOCKED-CAPACITY", "capacity"], ["M", "PDP-BLOCKED-CAPACITY", "capacity"]]);
+  assert.deepEqual(waveIds(cli(dir, ["wave", "--queue", REL, "--now", NOW])), ["Z", "A", "M"], "queue order, not id order");
+  for (const bad of ["0", "x", "-1"]) assert.equal(cli(dir, ["wave", "--queue", REL, "--limit", bad]).status, 2, bad);
+});
+
+check("wave: an absent queue exits 4 and names how to create one, a missing --queue and an unknown flag exit 2, an invalid queue exits 3", () => {
+  const dir = sandbox();
+  const absent = cli(dir, ["wave", "--queue", REL]);
+  assert.equal(absent.status, 4);
+  assert.equal(absent.json.code, "SQ-NOT-FOUND");
+  assert.match(absent.json.repair, /slice-queue\.mjs add --init-feature/u);
+  assert.equal(cli(dir, ["wave"]).status, 2);
+  assert.equal(cli(dir, ["wave", "--queue", REL, "--nope", "1"]).status, 2);
+  writeQueue(dir, [slice("A", ["lib/x.mjs"]), slice("B", ["lib/x.mjs"])]);
+  const invalid = cli(dir, ["wave", "--queue", REL]);
+  assert.equal(invalid.status, 3);
+  assert.ok(codes(invalid.json.errors).includes("SQ-OVERLAP"));
+});
+
+check("planWave: an overlapping ready slice (a glob over a literal) is serialized behind the wave member with its reason; two self-commit slices cannot share a wave", () => {
+  const row = (id, writeScope, extra = {}) => ({ id, title: `slice ${id}`, writeScope, tier: "implementor", commitMode: "host-commit", loadClass: "light", protected: false, briefingRef: null, ...extra });
+  const overlap = queueCli.planWave([row("A", ["lib/**"]), row("B", ["lib/x.mjs"]), row("C", ["docs/c.md"])]);
+  assert.deepEqual(overlap.wave.map((member) => member.id), ["A", "C"]);
+  assert.equal(overlap.serialized.length, 1);
+  assert.equal(overlap.serialized[0].id, "B");
+  assert.equal(overlap.serialized[0].code, "PDP-BLOCKED-RESOURCE");
+  assert.deepEqual(overlap.serialized[0].blockers, ["A"]);
+  assert.match(overlap.serialized[0].reason, /write scope overlaps A/u);
+  assert.equal(overlap.serialized[0].cause, "scope-overlap");
+  const commits = queueCli.planWave([row("S1", ["a.mjs"], { commitMode: "self-commit" }), row("S2", ["b.mjs"], { commitMode: "self-commit" }), row("H", ["h.mjs"])]);
+  assert.deepEqual(commits.wave.map((member) => member.id), ["S1", "H"]);
+  assert.deepEqual(commits.serialized.map((entry) => [entry.id, entry.blockers]), [["S2", ["S1"]]]);
+  assert.match(commits.serialized[0].reason, /self-commit/u);
+  assert.equal(commits.serialized[0].cause, "self-commit");
+  const guarded = queueCli.planWave([row("P1", ["a.mjs"], { protected: true }), row("P2", ["b.mjs"], { protected: true })]);
+  assert.deepEqual(guarded.wave.map((member) => member.id), ["P1"]);
+  assert.match(guarded.serialized[0].reason, /protected/u);
+  assert.equal(guarded.serialized[0].cause, "protected");
+  assert.deepEqual(queueCli.planWave([]), { wave: [], serialized: [] });
+});
+
+check("usage: the verb list, the script header and the help text of the usage error name the wave verb", () => {
+  const dir = sandbox();
+  const unknown = cli(dir, ["nope"]);
+  assert.equal(unknown.status, 2);
+  assert.match(unknown.json.message, /\|wave\b/u);
+  const header = readFileSync(CLI, "utf8").slice(0, 3000);
+  assert.match(header, /wave \[--limit N\]/u);
+  assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
+});
+
+assert.equal(cases.length, 28, "the complete CLI corpus must be registered before execution begins");
 process.on("exit", () => {
   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
 });

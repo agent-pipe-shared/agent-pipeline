@@ -6,7 +6,13 @@
  * 3.2, 3.5, 3.9, 3.10 and 6 (row "S4 CLI").
  *
  *   slice-queue.mjs <verb> [<id> [<dep>]] --queue <path> [flags]
- *   verbs: validate | next | add | defer | hold | depend | cancel | pause | reap | finish | report
+ *   verbs: validate | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
+ *   wave [--limit N] [--session <id>] (C33-FAN, AC-108): the parallel wave of the ready slices as ONE prepared, read-only result
+ *     (`pipeline.slice-queue-wave.v1`): `wave` = the slices to dispatch now (pairwise disjoint in write scope, at most one
+ *     self-commit and one protected slice), each with its write scope, tier, agent type and the `dispatch-briefing.mjs probe`
+ *     command; `serialized` = ready slices that must wait, each with the planner's reason code; `waiting` = slices blocked by
+ *     a dependency or a live slice; `instruction` = what to do next. Dispatch the whole wave in one turn; serializing a member
+ *     is a recorded deviation: `defer <id> --reason "<why>"`. It writes nothing and reuses lib/parallel-dispatch-planner.mjs.
  *   cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
  *     (D75: the class is required; `report` counts cancelled slices per class under queue.cancelClasses)
  *
@@ -44,7 +50,8 @@ import { enterClaudeHookSessionOwner } from "../lib/claude-hook-session-owner.mj
 import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
 import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
 import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
-import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
+import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
 
 export const CLI_SCHEMA = "pipeline.slice-queue-cli.v1";
 export const EXIT = Object.freeze({ OK: 0, USAGE: 2, INVALID: 3, NOT_FOUND: 4, IO: 5 });
@@ -75,6 +82,7 @@ const VERBS = {
   validate: { positional: 0, flags: [...COMMON], repeatable: [] },
   import: { positional: 0, flags: [...COMMON, "take-handover"], repeatable: [], booleans: ["take-handover"] },
   next: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
+  wave: { positional: 0, flags: [...COMMON, ...LEDGER, "limit", "evidence-dir", "stale-after-minutes"], repeatable: [] },
   add: {
     positional: 0,
     flags: [...COMMON, "init-feature", "id", "title", "state", "hold-reason", "tier", "tier-reason", "commit-mode", "load-class", "briefing", "estimated-tool-calls", "write-scope", "read-scope", "depends-on"],
@@ -322,14 +330,17 @@ function verbImport({ flags }) {
   return { status: result.status, code: result.code, ...(result.sha256 ? { sha256: result.sha256 } : {}), ...(result.queuePath ? { queuePath: result.queuePath } : {}) };
 }
 
+function parseLimit(flags) {
+  if (flags.limit === undefined) return null;
+  const limit = Number(flags.limit);
+  if (!Number.isSafeInteger(limit) || limit < 1) throw usage("--limit must be a positive integer");
+  return limit;
+}
+
 function verbNext({ flags }) {
   const loaded = loadRaw(resolve(flags.queue));
   if (loaded.status !== "valid") throw invalidQueue(loaded);
-  let limit = null;
-  if (flags.limit !== undefined) {
-    limit = Number(flags.limit);
-    if (!Number.isSafeInteger(limit) || limit < 1) throw usage("--limit must be a positive integer");
-  }
+  const limit = parseLimit(flags);
   const { status } = deriveStatus(flags, loaded);
   const ready = limit === null ? status.ready : status.ready.slice(0, limit);
   return {
@@ -340,6 +351,100 @@ function verbNext({ flags }) {
     held: status.held,
     blocked: status.blocked,
     foreignLive: status.foreignLive,
+    counts: status.counts,
+    warnings: status.warnings,
+  };
+}
+
+// ------------------------------------------------------------------ wave (C33-FAN, AC-108)
+
+export const WAVE_SCHEMA = "pipeline.slice-queue-wave.v1";
+const WAVE_MAX_PACKAGES = 32; // the planner's own package limit; further ready slices wait for the next wave
+const AGENT_TYPES = Object.freeze({ mechanic: "goldfish-mechanic", implementor: "goldfish-implementor", deep: "goldfish-deep", critic: "critic" });
+const WAVE_PROBE = "node <plugin-root>/scripts/dispatch-briefing.mjs probe --package";
+const WAVE_CREATE_REPAIR = "create the queue with: node <plugin-root>/scripts/slice-queue.mjs add --init-feature <feature> --id <id> --title \"<title>\" --write-scope <path> --queue <path>";
+
+/**
+ * The adapter between the queue and the one scheduler there is (lib/parallel-dispatch-planner.mjs). `rows` are the READY slices in queue
+ * order: `{ id, title, writeScope, tier, commitMode, loadClass, protected, briefingRef }`. The queue's own glob-aware overlap rule
+ * (`scopesOverlap`) and its commit and protection rules become planner resource claims, so the planner selects the largest conflict-free
+ * set and names every serialization. Package ids are zero-padded positions, so the planner's id order IS the queue order. A pure function:
+ * `{ wave, serialized }`, no I/O.
+ */
+export function planWave(rows, { limit = null } = {}) {
+  const considered = rows.slice(0, WAVE_MAX_PACKAGES);
+  if (considered.length === 0) return { wave: [], serialized: [] };
+  const key = (index) => `s${String(index).padStart(2, "0")}`;
+  const claims = considered.map(() => []);
+  considered.forEach((left, i) => {
+    for (let j = i + 1; j < considered.length; j += 1) {
+      if (scopesOverlap(left.writeScope, considered[j].writeScope, { platform: process.platform })) { claims[i].push(`scope-${i}-${j}`); claims[j].push(`scope-${i}-${j}`); }
+    }
+    if (left.commitMode === "self-commit") claims[i].push("self-commit");
+    if (left.protected === true) claims[i].push("protected");
+  });
+  const receipt = planParallelDispatch({
+    schema: PARALLEL_DISPATCH_INPUT_SCHEMA,
+    maxParallel: Math.min(limit ?? WAVE_MAX_PACKAGES, considered.length),
+    reservedSlots: 0,
+    completed: [],
+    packages: considered.map((row, index) => ({ id: key(index), dependencies: [], writePaths: [], resources: claims[index], kind: "slice" })),
+  });
+  const indexOf = (id) => Number(id.slice(1));
+  const wave = receipt.selected.map(indexOf).sort((a, b) => a - b).map((index) => {
+    const row = considered[index];
+    return {
+      id: row.id,
+      title: row.title,
+      writeScope: row.writeScope,
+      tier: row.tier ?? null,
+      agentType: AGENT_TYPES[row.tier] ?? null,
+      commitMode: row.commitMode ?? null,
+      loadClass: row.loadClass ?? null,
+      briefingRef: row.briefingRef ?? null,
+      probe: `${WAVE_PROBE} <package.json>`, // the row's briefing ref is a briefing file, not the closed package the probe reads
+    };
+  });
+  const why = (row, blockers) => {
+    const names = blockers.map((blocker) => blocker.id).join(", ");
+    if (blockers.some((other) => scopesOverlap(row.writeScope, other.writeScope, { platform: process.platform }))) return { cause: "scope-overlap", reason: `its write scope overlaps ${names}` };
+    return row.commitMode === "self-commit" ? { cause: "self-commit", reason: `at most one self-commit slice per wave (${names} is in it)` } : { cause: "protected", reason: `at most one protected slice per wave (${names} is in it)` };
+  };
+  const serialized = receipt.blocked.map((entry) => {
+    const row = considered[indexOf(entry.id)];
+    const blockers = entry.blockers.map((id) => considered[indexOf(id)]);
+    const capacity = entry.code === PARALLEL_DISPATCH_BLOCKED_CODES.CAPACITY;
+    return { id: row.id, title: row.title, code: entry.code, blockers: blockers.map((blocker) => blocker.id), ...(capacity ? { cause: "capacity", reason: `the wave is capped at ${receipt.concurrency.maxParallel} slice(s); it goes in the next wave` } : why(row, blockers)) };
+  }).sort((a, b) => rows.findIndex((row) => row.id === a.id) - rows.findIndex((row) => row.id === b.id));
+  for (const row of rows.slice(WAVE_MAX_PACKAGES)) serialized.push({ id: row.id, title: row.title, code: PARALLEL_DISPATCH_BLOCKED_CODES.CAPACITY, blockers: [], cause: "capacity", reason: `the wave is capped at ${WAVE_MAX_PACKAGES} slices; it goes in the next wave` });
+  return { wave, serialized };
+}
+
+// AC-108 / C33-FAN: read-only. The ready slices of `next`, planned as one parallel wave.
+function verbWave({ flags }) {
+  let loaded;
+  try { loaded = loadRaw(resolve(flags.queue)); }
+  catch (error) {
+    if (error instanceof CliError && error.code === "SQ-NOT-FOUND") throw new CliError(error.code, error.exit, error.message, { ...error.extra, repair: WAVE_CREATE_REPAIR });
+    throw error;
+  }
+  if (loaded.status !== "valid") throw invalidQueue(loaded);
+  const limit = parseLimit(flags);
+  const { status } = deriveStatus(flags, loaded);
+  const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
+  const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
+  const rows = status.ready.map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
+  const { wave, serialized } = planWave(rows, { limit });
+  const empty = wave.length === 0;
+  return {
+    waveSchema: WAVE_SCHEMA,
+    wave,
+    serialized,
+    waiting: status.blocked,
+    reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
+    instruction: empty
+      ? "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on."
+      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
     counts: status.counts,
     warnings: status.warnings,
   };
@@ -538,7 +643,7 @@ function verbReport({ flags }) {
   return { queue: { feature: loaded.queue.feature, size: loaded.queue.slices.length, counts: status.counts, ready: status.ready.length, cancelClasses, ...sourceReadback(loaded) }, ledger };
 }
 
-const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport };
+const HANDLERS = { validate: verbValidate, import: verbImport, next: verbNext, wave: verbWave, add: verbAdd, defer: verbDefer, hold: verbHold, depend: verbDepend, cancel: verbCancel, pause: verbPause, reap: verbReap, finish: verbFinish, report: verbReport };
 
 /** Runs the CLI; returns `{ exit, output }` (never throws, never writes). */
 export function runCli(argv) {

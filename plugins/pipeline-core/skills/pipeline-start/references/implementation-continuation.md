@@ -10,7 +10,9 @@ is the sole direct-implementation exception. Build the dispatch briefing
 from `templates/prompts/goldfish-task.md`, never freehand. For Workflow fan-out
 load `references/workflow-dispatch.md`. This is a followed instruction, not a
 technically guard-enforced one; a skipped dispatch creates no refusal to
-catch later.
+catch later. Fan-out is the default: with a governed queue, `slice-queue.mjs wave`
+returns the independent ready slices to dispatch together (see "Fan-out is the
+default" in that file); serial is a recorded deviation (`defer` with a reason).
 
 Before sealing a model-bearing native dispatch packet, run the installed
 `scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner <current-runner> --task-route <registered-route>`.

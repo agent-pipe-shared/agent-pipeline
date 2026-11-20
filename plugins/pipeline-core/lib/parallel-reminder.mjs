@@ -24,7 +24,7 @@ export const PARALLEL_REMINDER_DEFAULT_EVERY = 25;
 export const PARALLEL_REMINDER_MAX_EVERY = 1000;
 export const PARALLEL_REMINDER =
   "Parallel by default: send independent read-only tool calls together in one message, run independent read-only scouts at the same time and independent test files in parallel. "
-  + "Choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted). "
+  + "Choosing serial for independent work needs a one-line stated reason (a dependency, a shared write scope, isolation not granted); with a governed queue, `slice-queue.mjs wave` returns the wave. "
   + "Limits: never two heavy test suites at once, one write dispatch per message, no write to the tree while a write dispatch runs.";
 
 /** N from an already parsed pipeline.user.yaml value (null when unreadable): the default when absent or invalid. */

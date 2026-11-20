@@ -23,6 +23,20 @@ explicitly in its prompt: "never invoke the Workflow or Agent tool — report
 findings back for the Elephant to act on." A dispatched `goldfish-*`/`critic`
 agent needs no such instruction; it has no access to invoke either tool.
 
+## Fan-out is the default
+
+Independent ready slices are dispatched together; one at a time is the exception. With a governed
+queue, `node <plugin-root>/scripts/slice-queue.mjs wave --queue <path>` (read-only; `--limit N` caps
+it) returns the wave: the ready slices with disjoint write scopes, each with its tier, agent type
+and the `dispatch-briefing.mjs probe` command to run (fill in the slice's package), plus `serialized` (ready slices that must wait,
+each with its reason code) and `waiting` (blocked by a dependency or a live slice). Dispatch every
+slice of `wave` in the same turn, one Agent call per message.
+
+The default route is a host-commit dispatch per slice with disjoint write scopes: no isolation is
+needed (the D76 section below, "Parallel host-commit dispatches"). Clone-slice or `isolation:
+"worktree"` is for overlapping scopes or self-committing slices only. Serializing a member of the
+wave is a recorded deviation: `slice-queue.mjs defer <id> --reason "<why>"`.
+
 ## Outcome ownership, reservations and batch integration
 
 Dispatch one Goldfish per independently verifiable outcome. The item owner

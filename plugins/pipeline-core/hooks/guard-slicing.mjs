@@ -467,7 +467,7 @@ function triggerAMessage(runLength) {
     + "sequenced round), consider dispatching the next batch in parallel (an Agent-tool fan-out or the Workflow "
     + "tool) instead of one more sequential dispatch. This is a nudge, never a gate: independent work belongs "
     + "in parallel, and proceeding sequentially needs a one-line stated reason (a dependency, a shared write "
-    + "scope, isolation not granted).";
+    + "scope, isolation not granted). With a governed queue, `slice-queue.mjs wave` returns the wave.";
 }
 
 function triggerBMessage(pendingCount) {
@@ -476,7 +476,7 @@ function triggerBMessage(pendingCount) {
     + "them, and a safe commit surface, consider dispatching them in parallel (an Agent-tool fan-out or the "
     + "Workflow tool) rather than one at a time. This is a nudge, never a gate: independent work belongs in "
     + "parallel, and sequential work needs a one-line stated reason (a dependency, a shared write scope, "
-    + "isolation not granted).";
+    + "isolation not granted). With a governed queue, `slice-queue.mjs wave` returns the wave.";
 }
 
 function triggerAAlreadyFiredInRun(records, runFingerprint) {
