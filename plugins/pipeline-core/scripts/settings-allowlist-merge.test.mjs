@@ -45,6 +45,8 @@ function installedCacheFixture(version) {
   copyFileSync(join(SOURCE_SCRIPTS_DIR, "settings-allowlist-merge.mjs"), join(plugin, "scripts", "settings-allowlist-merge.mjs"));
   copyFileSync(join(SOURCE_SCRIPTS_DIR, "push-init.mjs"), join(plugin, "scripts", "push-init.mjs"));
   copyFileSync(join(SOURCE_SCRIPTS_DIR, "..", "lib", "entrypoint.mjs"), join(plugin, "lib", "entrypoint.mjs"));
+  // Candidate 33 (L3-pub group 2, QG-04 restated in place, nothing weakened): the script imports its code from lib/settings-allowlist-merge-core.mjs, which every installed plugin ships next to scripts/.
+  copyFileSync(join(SOURCE_SCRIPTS_DIR, "..", "lib", "settings-allowlist-merge-core.mjs"), join(plugin, "lib", "settings-allowlist-merge-core.mjs"));
   mkdirSync(join(plugin, ".claude-plugin"), { recursive: true });
   writeFileSync(join(plugin, ".claude-plugin", "plugin.json"), `${JSON.stringify({ name: "pipeline-core", version })}\n`);
   return { base, plugin, script: join(plugin, "scripts", "settings-allowlist-merge.mjs") };

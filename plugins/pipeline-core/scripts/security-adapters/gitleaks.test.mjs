@@ -212,6 +212,8 @@ function copyGeneratedArtefactClassifier(fixtureRoot) {
   const libDir = join(fixtureRoot, "plugins", "pipeline-core", "lib");
   mkdirSync(libDir, { recursive: true });
   copyFileSync(fileURLToPath(new URL("../../lib/generated-artefact-schema.mjs", import.meta.url)), join(libDir, "generated-artefact-schema.mjs"));
+  // Candidate 33 (L3-pub group 2, QG-04 restated in place, nothing weakened): the adapter imports its code from lib/gitleaks-core.mjs, which every installed plugin ships next to scripts/.
+  copyFileSync(fileURLToPath(new URL("../../lib/gitleaks-core.mjs", import.meta.url)), join(libDir, "gitleaks-core.mjs"));
 }
 
 test("run() resolves the plugin-shipped default config from an installed-plugin fixture with no repo root anywhere (real resolution algorithm via a copied module, not a mocked path)", async () => {

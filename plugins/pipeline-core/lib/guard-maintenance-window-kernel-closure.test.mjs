@@ -229,20 +229,22 @@ const DYNAMIC_IMPORT_EDGES = {
   // install-time-bound absolute path, not a literal specifier the static scanner can read.
   // CLOSURE-REPAIR (Ruling 86a): the declaration had drifted from the source (six declared, eight
   // real); the seventh and eighth are the checkpoint-push approval and the critical human-proof policy.
-  "plugins/pipeline-core/scripts/pre-push-hook-install.mjs": [
-    "../lib/manifest.mjs",
-    "../lib/verify-evidence-path.mjs",
-    "../lib/security-completeness-gate.mjs",
-    "../lib/push-destination-policy.mjs",
-    "../lib/checkpoint-push-audit.mjs",
-    "../lib/project-authority.mjs",
-    "../lib/checkpoint-push-approval.mjs",
-    "../lib/critical-human-proof-policy.mjs",
-    "../lib/critical-action-authorization.mjs",
-    "../lib/published-tag-push.mjs",
+  // Candidate 33 (L3-pub group 2): the code of pre-push-hook-install.mjs moved byte-identically into lib/pre-push-hook-install-core.mjs, so the 12 call sites
+  // (and this entry, restated QG-04 with the specifiers relative to lib/) belong to the core; the script itself keeps no dynamic import.
+  "plugins/pipeline-core/lib/pre-push-hook-install-core.mjs": [
+    "./manifest.mjs",
+    "./verify-evidence-path.mjs",
+    "./security-completeness-gate.mjs",
+    "./push-destination-policy.mjs",
+    "./checkpoint-push-audit.mjs",
+    "./project-authority.mjs",
+    "./checkpoint-push-approval.mjs",
+    "./critical-human-proof-policy.mjs",
+    "./critical-action-authorization.mjs",
+    "./published-tag-push.mjs",
     // Candidate 19c (D4b/E3, w171): the freshness verdict and the carry-forward reader are loaded the same way; the declaration is restated to the 12 real call sites (QG-04).
-    "../lib/evidence-freshness-codes.mjs",
-    "../lib/evidence-carry-forward-reader.mjs",
+    "./evidence-freshness-codes.mjs",
+    "./evidence-carry-forward-reader.mjs",
   ],
   // CLOSURE-REPAIR (Ruling 86a): the start preflight loads the toolchain/readiness coordinator and
   // the model-role bootstrap lazily, so both are edges of the kernel closure.
@@ -312,13 +314,14 @@ const DYNAMIC_IMPORT_EDGES = {
     "./repository-mode-promote.mjs",
     "node:fs",
   ],
-  "plugins/pipeline-core/scripts/commit-msg-hook-install.mjs": [
-    "../lib/commit-message-policy.mjs",
-    "../lib/signed-quality-package.mjs",
-    "../lib/project-authority.mjs",
-    "../lib/guard-devplan-policy.mjs",
-    "../lib/administrative-commit-policy.mjs",
-    "../lib/feature-package-registration.mjs",
+  // Candidate 33 (L3-pub group 2): the code of commit-msg-hook-install.mjs moved byte-identically into lib/commit-msg-hook-install-core.mjs (6 call sites, specifiers relative to lib/).
+  "plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs": [
+    "./commit-message-policy.mjs",
+    "./signed-quality-package.mjs",
+    "./project-authority.mjs",
+    "./guard-devplan-policy.mjs",
+    "./administrative-commit-policy.mjs",
+    "./feature-package-registration.mjs",
   ],
   // closure repair ALF-C-P3-01D: lazily loaded modules of newly reached kernel files.
   "plugins/pipeline-core/scripts/po-human-approval.mjs": [
