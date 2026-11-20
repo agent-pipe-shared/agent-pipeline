@@ -13,7 +13,7 @@ import { admitReviewAttempt, sha256Canonical, CRITIC_DISPATCH_LIMITS } from "./r
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { createDiagnosticBundle } from "./critic-diagnostic-packet.mjs";
 import { isSafeTaskId } from "./dispatch-record.mjs";
-import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "../scripts/check-critic-skip-coverage.mjs";
+import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./critic-skip-coverage-range.mjs";
 import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-packet-preflight-read.mjs";
 import { normalizePacketPath, inspectCandidatePacket, inspectClaimedCandidatePacket } from "./critic-packet-checkout.mjs";
 import { readCriticCourseAdmission } from "./critic-course-admission.mjs";

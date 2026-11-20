@@ -5,7 +5,7 @@ import { closeSync, existsSync, fsyncSync, linkSync, lstatSync, mkdirSync, openS
 import { dirname, join } from "node:path";
 import { canonical, createPoApprovalIntent } from "./po-approval-proof.mjs";
 import { requireAttendedChatGateConfirmation } from "./chat-gate-ceremony.mjs";
-import { observeHistoricalFreshReviewTargetAuthority } from "../scripts/check-critic-skip-coverage.mjs";
+import { observeHistoricalFreshReviewTargetAuthority } from "./critic-skip-coverage-range.mjs";
 import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 import { HISTORICAL_FRESH_REVIEW_REQUEST_SCHEMA, SCOPE, sha, hfrDigest as digest, serialized, own, fail, unavailable, context, observe, makeHandle, readSnapshot, live, requestFor, historicalFreshReviewPacketBinding } from "./review-admission-read.mjs";
 export { revalidateHistoricalFreshReviewPacketBinding } from "./review-admission-read.mjs";
