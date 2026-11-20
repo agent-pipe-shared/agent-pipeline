@@ -19,4 +19,4 @@ for (const v of over.slice(0, 40)) console.log(" ", v.lines, v.file);
 for (const v of result.violations.filter((v) => v.rule !== "over-line-bound").slice(0, 30)) console.log(" ", v.rule, v.file, v.target ?? "");
 let measured;
 try { measured = measureArchitecture({ rootDir: root }); } catch (error) { console.log("measure failed", String(error.message).slice(0, 200)); }
-if (measured?.measurement) for (const m of measured.measurement.modules) console.log("module", m.id, "files", m.measuredFiles ?? m.files, "lines", m.measuredLines ?? m.lines, "deps", JSON.stringify(m.measuredDependencies));
+if (measured?.measurement) for (const m of measured.measurement.modules) console.log("module", m.id, "files", m.sourceFiles, "lines", m.sourceLines, "deps", JSON.stringify(m.measuredDependencies));

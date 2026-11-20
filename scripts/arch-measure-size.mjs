@@ -8,8 +8,10 @@ import { dirname, join, normalize, resolve } from "node:path";
 const root = resolve(process.argv[2] ?? ".");
 const files = execFileSync("git", ["ls-files", "-z"], { cwd: root, maxBuffer: 1 << 28 }).toString().split("\0").filter((f) => /\.mjs$/.test(f) && /^(plugins|harness|scripts)\//.test(f));
 const isTest = (f) => /\.test\.mjs$/.test(f) || /(^|\/)(tests?|__tests__)\//.test(f);
+// same counting as lineCount() in the boundary check: a final newline ends the last line, an empty file has 0 lines
+const lineCount = (text) => text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 const lines = new Map();
-for (const f of files) { try { lines.set(f, readFileSync(join(root, f), "utf8").split("\n").length); } catch { /* skip */ } }
+for (const f of files) { try { lines.set(f, lineCount(readFileSync(join(root, f), "utf8"))); } catch { /* skip */ } }
 const src = files.filter((f) => !isTest(f) && lines.has(f));
 const tst = files.filter((f) => isTest(f) && lines.has(f));
 const bucket = (f) => f.startsWith("plugins/") ? f.split("/").slice(0, 3).join("/") : f.split("/").slice(0, 2).join("/");
