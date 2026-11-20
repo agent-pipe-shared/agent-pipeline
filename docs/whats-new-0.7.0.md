@@ -50,7 +50,11 @@ Codex and Antigravity. At every stop the tool names the reason and the repair.
   complete;
 - that every host and platform enforces the same way: runner evidence and
   platform evidence stay separate ([runner support](runner-support.md));
-- native macOS support.
+- native macOS support;
+- that it has been exercised on an existing system of the size of a business
+  application with many bounded contexts: the module design starts from a new
+  project, and the file and module rules it enforces are not yet verified for
+  such a system.
 
 The [known issues](known-issues.md) list the limits you can meet on the path
 today, each with its repair.
@@ -79,4 +83,7 @@ hinter dem Playwright-/Chromium-Check. Ablehnungen nennen jetzt, was und wo.
 
 **Offen:** keine Veröffentlichung, kein Tag, keine Marketplace-Verfügbarkeit;
 die Läufe ersetzen weder Full Verify noch Review, Abnahme und Remote-Readback;
-Runner- und Plattformnachweise bleiben getrennt; keine native macOS-Unterstützung.
+Runner- und Plattformnachweise bleiben getrennt; keine native macOS-Unterstützung;
+nicht erprobt an einem bestehenden System von der Größe einer Geschäftsanwendung
+mit vielen Teilbereichen: das Moduldesign beginnt bei einem neuen Projekt, und die
+Datei- und Modulregeln sind für ein solches System noch nicht geprüft.
