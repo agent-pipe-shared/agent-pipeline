@@ -7466,18 +7466,35 @@ function continuitySharedStateRecord(data,ref) {
     fail('SDC-AUTHORITY-CAS','continuity indexed record readback changed');
   return record;
 }
+// C33-GFS1: the typed reason of the refusal of continuitySharedStatePrivateOperation. `observations` holds what observeOperation
+// returned for each candidate (an operation that passed the pre-filter and was observed), in order; `matched` is how many equalled
+// `expected`. Only a discriminant, a field NAME and counts: never a digest, path or value. Exported for the three cases.
+export function continuityOperationRefusalReason(expected,observations,matched) {
+  const counts=`candidates=${observations.length} matches=${matched}`;
+  if (matched>1) return `more-than-one-match; ${counts}`;
+  if (observations.length===0) return `no-candidate-operation; ${counts}`;
+  const field=['association','kinds','phase','bindingSha256','sourceFacts']
+    .find(name=>!continuityAuthorityEqual(observations[0]?.[name],expected[name]))??'shape';
+  return `observed-operation-differs-in:${field}; ${counts}`;
+}
 function continuitySharedStatePrivateOperation(data,methods,member,memberRef) {
   const possible=[...new Set([...data.operations,...[...data.legacy.values()]
     .map(handle=>continuityAuthorityOperations.get(handle))])];
+  const expected={association:member.association,kinds:member.kinds,
+    phase:member.phase,bindingSha256:member.bindingSha256,sourceFacts:member.sourceFacts};
+  const observations=[];
   const matches=possible.filter(operation=>{
     if (!operation || operation.data!==data || operation.phase==='terminal-observed') return false;
     const handle=operation.operationHandle;
     if (!handle || continuityAuthorityOperations.get(handle)!==operation) return false;
     const observed=methods.observeOperation(handle);
-    return continuityAuthorityEqual(observed,{association:member.association,kinds:member.kinds,
-      phase:member.phase,bindingSha256:member.bindingSha256,sourceFacts:member.sourceFacts});
+    observations.push(observed);
+    return continuityAuthorityEqual(observed,expected);
   });
-  if (matches.length!==1) fail('SDC-AUTHORITY-UNAVAILABLE','continuity live operation unavailable or ambiguous');
+  // The message and code are unchanged; the reason starts with the message text because the printed refusal shows the reason
+  // INSTEAD of the message once a reason is present (describeStateAuthorityRefusal).
+  if (matches.length!==1) fail('SDC-AUTHORITY-UNAVAILABLE','continuity live operation unavailable or ambiguous',
+    {reason:`continuity live operation unavailable or ambiguous: ${continuityOperationRefusalReason(expected,observations,matches.length)}`});
   const operation=matches[0];
   if (operation.expectedMemberRef && !continuityAuthorityEqual(operation.expectedMemberRef,memberRef))
     fail('SDC-AUTHORITY-CAS','continuity private live member pin changed');

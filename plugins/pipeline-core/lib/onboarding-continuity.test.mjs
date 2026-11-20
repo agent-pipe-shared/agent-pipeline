@@ -87,6 +87,7 @@ import {
   syncStateMdNextAction,
   validateKickoffGoal,
 } from "./onboarding-continuity.mjs";
+import * as continuityOperationModule from "./onboarding-continuity.mjs";
 import { devNull } from "node:os";
 import { derivePatterns, scanChangedContent } from "../scripts/check-private-identifiers.mjs";
 import { bindRealSessionCleanup, startBoundRequester } from "./test-session-cleanup-requester-fixture.mjs";
@@ -5771,7 +5772,52 @@ for (const [label, options] of Object.entries({
   });
 }
 
-assert.equal(cases.length, 330,"the complete onboarding continuity corpus must be registered before execution begins");
+// C33-GFS1 (AC-108): the refusal "continuity live operation unavailable or ambiguous" (SDC-AUTHORITY-UNAVAILABLE) of
+// continuitySharedStatePrivateOperation carries a typed reason: which of three cases happened, and the counts. The reason names a
+// field, never a digest, path or value. One case per discriminant, on the pure reason helper the refusal is built from.
+const OPERATION_EXPECTED = Object.freeze({
+  association: { state: "unbound", target: null },
+  kinds: ["continuity"],
+  phase: "armed",
+  bindingSha256: "a".repeat(64),
+  sourceFacts: [{ namespaceId: "private", pathSha256: "b".repeat(64), sha256: "1".repeat(64) }],
+});
+const operationRefusalReason = (...args) => continuityOperationModule.continuityOperationRefusalReason(...args);
+
+check("continuity live operation refusal reason: no candidate operation (candidates and matches counted, nothing else named)", () => {
+  assert.equal(operationRefusalReason(OPERATION_EXPECTED, [], 0), "no-candidate-operation; candidates=0 matches=0");
+});
+
+check("continuity live operation refusal reason: the observed operation differs, the first differing field is named and never its value", () => {
+  const changed = {
+    association: { state: "bound", target: { sessionId: "secret-session", descriptorSha256: "c".repeat(64) } },
+    kinds: ["other"],
+    phase: "reserved",
+    bindingSha256: "d".repeat(64),
+    sourceFacts: [{ namespaceId: "private", pathSha256: "e".repeat(64), sha256: "2".repeat(64) }],
+  };
+  for (const [field, value] of Object.entries(changed)) {
+    const reason = operationRefusalReason(OPERATION_EXPECTED, [{ ...OPERATION_EXPECTED, [field]: value }], 0);
+    assert.equal(reason, `observed-operation-differs-in:${field}; candidates=1 matches=0`, field);
+    assert.doesNotMatch(reason, /[0-9a-f]{64}|secret-session/u, `${field}: the reason names no digest, path or value`);
+    assert.ok(reason.length <= 150, `${field}: ${reason.length} characters (the printed reason is bounded)`);
+  }
+  // Several fields differ: the first of association, kinds, phase, bindingSha256, sourceFacts is named.
+  assert.equal(operationRefusalReason(OPERATION_EXPECTED, [{ ...OPERATION_EXPECTED, phase: "reserved", sourceFacts: [] }], 0),
+    "observed-operation-differs-in:phase; candidates=1 matches=0");
+  // Several candidates, none matches: the first candidate names the field, the count covers all of them.
+  assert.equal(operationRefusalReason(OPERATION_EXPECTED, [{ ...OPERATION_EXPECTED, bindingSha256: "d".repeat(64) }, { ...OPERATION_EXPECTED, phase: "reserved" }], 0),
+    "observed-operation-differs-in:bindingSha256; candidates=2 matches=0");
+});
+
+check("continuity live operation refusal reason: more than one candidate matches", () => {
+  assert.equal(operationRefusalReason(OPERATION_EXPECTED, [{ ...OPERATION_EXPECTED }, { ...OPERATION_EXPECTED }], 2),
+    "more-than-one-match; candidates=2 matches=2");
+  assert.equal(operationRefusalReason(OPERATION_EXPECTED, [{ ...OPERATION_EXPECTED }, { ...OPERATION_EXPECTED }, { ...OPERATION_EXPECTED, phase: "reserved" }], 2),
+    "more-than-one-match; candidates=3 matches=2");
+});
+
+assert.equal(cases.length, 333,"the complete onboarding continuity corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
