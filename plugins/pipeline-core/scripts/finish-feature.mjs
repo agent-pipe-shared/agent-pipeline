@@ -73,6 +73,20 @@ function readFeatureState(root, deps) {
   if (state === null || typeof state !== "object" || Array.isArray(state)) fail("FINISH-STATE", "Pipeline State is invalid.");
   return state;
 }
+// C33-GFS4 (AC-108, greenfield blocker 7): every stage runs through a spawnSync with no timeout (a kill would leave a half stage) and the one JSON line comes
+// last, so a one-shot close in a background shell was silent for its whole length. One stderr line names the stage (the script and its verb, never a path or a
+// digest) and the seconds since this process started, written before the stage runs; the quick git reads are no stage. stdout, exit codes and stages are unchanged.
+const PROCESS_STARTED_AT = Date.now();
+function withStageProgress(inner) {
+  return (executable, argv) => {
+    if (executable !== "git") {
+      const script = String(argv?.[0] ?? executable).split(/[\\/]/u).at(-1);
+      const verb = /^[a-z][a-z0-9-]*$/u.test(String(argv?.[1] ?? "")) ? ` ${argv[1]}` : "";
+      process.stderr.write(`finish-feature: stage ${script}${verb} started, ${Math.round((Date.now() - PROCESS_STARTED_AT) / 1000)} s elapsed\n`);
+    }
+    return inner(executable, argv);
+  };
+}
 function command(runner, executable, argv, code) { return parseJsonOutput(runner(executable, argv), code); }
 // C30G-D1: a refused owner-route entry ends its stderr with the one-line result envelope, whose `message` is the entry's own refusal text. The plain lines before it stay; the raw JSON does not.
 function withEntryRefusalText(message) {
@@ -142,7 +156,7 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
   if (featureId === undefined && resumeLifecycleId === null) fail("FINISH-FEATURE", "A valid active feature is required.");
   const id = resumeLifecycleId ?? lifecycleId ?? `${featureId}-${(deps.randomBytesFn ?? randomBytes)(12).toString("hex")}`;
   if (!/^[A-Za-z0-9._-]{1,100}$/u.test(id)) fail("FINISH-LIFECYCLE", "Lifecycle ID is invalid.");
-  const runner = deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, {
+  const runner = deps.runCommand ?? withStageProgress((executable, argv) => spawnSync(executable, argv, {
     cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root },
   }));
   const base = { root, lifecycle: id, actor: by.trim() };
@@ -284,7 +298,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
   if (sbomOverrideProof !== null && (typeof sbomOverrideProof !== "string" || !/^scratch\/sbom-override-proof-[a-f0-9]{16}\.json$/u.test(sbomOverrideProof))) fail("FINISH-SBOM-OVERRIDE", "The SBOM override proof must be the file the signing command wrote next to the printed request: scratch/sbom-override-proof-<16 hex>.json.");
   if (humanAcceptance !== null && humanDecline !== null) fail("FINISH-ACCEPTANCE", "--human-acceptance and --human-decline are exclusive: the human either accepted (exactly the fixed yes form) or did not.");
   if (openChecks !== null && (!Array.isArray(openChecks) || openChecks.some((value) => typeof value !== "string"))) fail("FINISH-ACCEPTANCE", "The open checks must be a list of texts.");
-  const runner = deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } }));
+  const runner = withStageProgress(deps.runCommand ?? ((executable, argv) => spawnSync(executable, argv, { cwd: root, encoding: "utf8", shell: false, env: { ...process.env, CLAUDE_PROJECT_DIR: root } })));
   const actor = by.trim();
   const rawGit = (args) => { const out = runner("git", args); return out?.status === 0 ? String(out.stdout ?? "").trim() : null; };
   const state = readFeatureState(root, deps);

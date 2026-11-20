@@ -1919,6 +1919,44 @@ test("P3: the CLI prints the result JSON on stdout and, for a stop, the typed re
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// C33-GFS4 (AC-108, greenfield blocker 7): a one-shot close run in a background shell was silent for its whole length because every stage runs
+// through spawnSync and the one JSON line comes last. One stderr line per stage before its runner call; stdout, exit codes and stages stay as they were.
+const STAGE_LINE = /^finish-feature: stage ([A-Za-z0-9._-]+(?: [a-z][a-z0-9-]*)?) started, (\d+) s elapsed$/u;
+test("C33-GFS4: the one-shot writes one stage line on stderr before each node stage; the result and the stages are unchanged", () => {
+  const f = oneShotFixture();
+  const realWrite = process.stderr.write; const lines = []; let result;
+  try {
+    process.stderr.write = (chunk) => { lines.push(String(chunk)); return true; };
+    result = oneShotClose(f.input, { runCommand: f.runner });
+  } finally { process.stderr.write = realWrite; rmSync(f.root, { recursive: true, force: true }); }
+  assert.ok(lines.length >= 2, "at least one line per node stage");
+  assert.deepEqual(lines.filter((line) => !line.endsWith("\n")), [], "one line each, newline terminated");
+  const stages = lines.map((line) => { const m = STAGE_LINE.exec(line.slice(0, -1)); assert.ok(m, `stage line shape: ${line}`); return m[1]; });
+  assert.ok(stages.includes("verify-evidence-producer.mjs"), stages.join(", "));
+  assert.ok(stages.includes("close-coordinator.mjs inspect") || stages.some((name) => name.startsWith("close-coordinator.mjs")), stages.join(", "));
+  assert.equal(stages.some((name) => name.startsWith("git")), false, "the quick git reads are no stage");
+  const seconds = lines.map((line) => Number(STAGE_LINE.exec(line.slice(0, -1))[2]));
+  assert.deepEqual(seconds, [...seconds].sort((a, b) => a - b), "elapsed seconds never go backwards");
+  assert.equal(lines.some((line) => /[\\/]|[a-f0-9]{32}/u.test(line)), false, "no path and no digest in a stage line");
+  assert.equal(result.schema, "pipeline.one-shot-close.v1");
+  assert.equal(result.status, "commit-required");
+});
+
+test("C33-GFS4: the CLI keeps stdout as exactly one JSON line and the exit code while the stage lines go to stderr", () => {
+  const f = oneShotFixture();
+  try {
+    const script = new URL("./finish-feature.mjs", import.meta.url).pathname;
+    const run = spawnSync(process.execPath, [script, "--one-shot", "--root", f.root, "--by", "PO", "--architecture-impact", "no-architecture-impact", "--critic-packet-id", f.packetId], { encoding: "utf8", timeout: 50000 });
+    assert.equal(run.stdout.slice(0, -1).includes("\n"), false, `stdout must be a single line: ${run.stdout}`);
+    assert.equal(run.stdout, `${JSON.stringify(JSON.parse(run.stdout))}\n`);
+    assert.equal(run.status, JSON.parse(run.stdout).status === "stopped" ? 2 : 0, run.stderr);
+    const stageLines = run.stderr.split("\n").filter((line) => line.startsWith("finish-feature: stage "));
+    assert.ok(stageLines.length >= 1, `a real run writes stage lines: ${run.stderr}`);
+    for (const line of stageLines) assert.match(line, STAGE_LINE);
+    assert.equal(run.stdout.includes("finish-feature: stage"), false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("G20-66: every close stage that writes protected files arms the commit of exactly those bytes, and the result prints the one commit", async () => {
   const { execFileSync } = await import("node:child_process");
   const { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } = await import("node:fs");
