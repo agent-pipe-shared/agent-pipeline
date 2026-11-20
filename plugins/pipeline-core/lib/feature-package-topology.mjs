@@ -235,7 +235,8 @@ const STATE_WRITER_PATH = fileURLToPath(new URL("../scripts/pipeline-state.mjs",
  * names, never rebinds. `null` when no entry is stale.
  *
  * It adds no way to rebind a digest. A `mutable` entry has its explicit agent-run verb (`feature-package-rebind-mutable`, PHX-WP-MUTABLE-ARTIFACT-AUTOREBIND);
- * an `immutable` or `append-only` entry stays with the PO-signed `feature-package-reconcile` ceremony, whose signing command and plan digest the owning command
+ * an `immutable` or `append-only` entry stays with the `feature-package-reconcile` ceremony (a plan that moves only the Result entry is agent-run, any other class needs
+ * the PO's signature; the text leads with the agent-run case when only the Result entry is stale), whose signing command and plan digest the owning command
  * (`continuity-result-bootstrap-plan`, which calls `planFeaturePackageReconcile` and renders the critical-action request) prints, so they are named, never recomputed here.
  */
 export function featurePackageDigestRoute(rootDir = process.cwd(), manifestPath) {
@@ -261,7 +262,10 @@ export function featurePackageDigestRoute(rootDir = process.cwd(), manifestPath)
     "The manifest is never edited by hand. If the file as it is now is the intended content, the manifest is the stale side and the Pipeline's own route rebinds its digest; if the file is not the intended content, restore the bytes that hash to the bound digest instead.",
   ];
   if (mutable.length > 0) parts.push(`Mutable (${named(mutable)}): run node ${STATE_WRITER_PATH} feature-package-rebind-mutable --root ${root} --manifest ${manifestPath} (agent-run, no signature; it rebinds only mutable entries and prints each before and after digest).`);
-  if (gated.length > 0) {
+  if (gated.length > 0 && gated.every((entry) => entry.class === "result")) {
+    // C33-GFS3 (S3): a stale Result entry alone is the agent-run case (reconcilePlanIsResultOnly / requiredAuthority "agent"); the signature applies only to a plan that also moves another class.
+    parts.push(`Result (${named(gated)}): the agent runs the reconcile itself. Read the pending plan with node ${STATE_WRITER_PATH} continuity-result-bootstrap-plan in the project root ${root} (read-only, no flags; for a feature with Continuity authority it prints preview, planSha256, signatureCommand and reconcileCommand while the package lags its bytes). When preview.requiredAuthority is "agent" (the plan moves only the Result entry) run its reconcileCommand as printed (feature-package-reconcile --root ${root} --manifest ${manifestPath} --plan-sha256 <planSha256>): agent-run, no signature. The feature-package-reconcile ceremony needs the PO's own signature in an attended terminal, never the agent's, only if the plan also moves an entry of another class (preview.requiredAuthority is "po"): then hand the PO exactly the signatureCommand line and, afterwards, run reconcileCommand with the PO's name and the three proof files the signing step printed. A signature names HEAD: commit nothing between it and the reconcile.`);
+  } else if (gated.length > 0) {
     parts.push(`Immutable or append-only (${named(gated)}): the digest is rebound only by the feature-package-reconcile ceremony, which needs the PO's own signature in an attended terminal, never the agent's. Read the pending plan with node ${STATE_WRITER_PATH} continuity-result-bootstrap-plan in the project root ${root} (read-only, no flags; for a feature with Continuity authority it prints preview, planSha256, signatureCommand and reconcileCommand while the package lags its bytes). Hand the PO exactly the signatureCommand line; afterwards run reconcileCommand (feature-package-reconcile --root ${root} --manifest ${manifestPath} --plan-sha256 <planSha256>, with the PO's name and the three proof files the signing step printed). A plan whose preview.requiredAuthority is "agent" moves only the Result entry and needs no signature: run its reconcileCommand as printed. A signature names HEAD: commit nothing between it and the reconcile.`);
   }
   return parts.join(" ");

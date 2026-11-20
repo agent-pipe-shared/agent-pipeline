@@ -1242,7 +1242,7 @@ export function readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, c
     cvlFail("CVL-CRITIC-FAILED", "Critic findings remain unresolved; Verify cannot attest this candidate. Correct them through a dispatch and run a Critic delta round on the new candidate; only minor findings, or a major no commit can correct, can instead get a PO residual acceptance (pipeline-state.mjs approve-residual-acceptance, the PO's own attended step), and a statement in chat is not one.");
   }
   if (critic.candidate.commit !== sourceCandidate.commit || critic.candidate.tree !== sourceCandidate.tree
-    || critic.reviewRange.commit !== sourceCandidate.commit) cvlFail("CVL-CRITIC-STALE", "Private Critic receipt is not bound to the Verify candidate.");
+    || critic.reviewRange.commit !== sourceCandidate.commit) cvlFail("CVL-CRITIC-STALE", "Private Critic receipt is not bound to the Verify candidate. If only administration and documentation paths changed since the reviewed commit, run the Verify again with --critic-evidence-feature-id <feature>, which carries the Critic across exactly those paths. A change to the root README is content by design (the product front page, outside that closed set) and needs a new Critic round.");
   const criticReceiptSha256 = bytesSha256(canonicalJson(critic));
   let residual = null;
   if (failedReceipt) {

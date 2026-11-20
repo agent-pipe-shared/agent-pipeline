@@ -355,5 +355,17 @@ try {
   fileIn(routeRoot, acceptance.path, "acceptance\n"); fileIn(routeRoot, result.path, "result with the reconciliation fence\n");
   const appendOnly = topology.featurePackageDigestRoute(routeRoot, manifestPath);
   assert.match(appendOnly, /attended terminal/u); assert.doesNotMatch(appendOnly, /feature-package-rebind-mutable/u);
+  // C33-GFS3 (S3, AC-108 text only): a stale Result entry alone leads with the agent-run reconcile; the PO signature is named after it and only for a plan that also moves another class.
+  const agentLead = appendOnly.search(/agent-run, no signature/u); const signatureAt = appendOnly.indexOf("PO's own signature");
+  assert.ok(agentLead >= 0 && signatureAt > agentLead, "the agent-run reconcile comes before the PO signature");
+  assert.ok(appendOnly.indexOf('requiredAuthority is "agent"') < signatureAt, "the agent-run condition is named before the signature");
+  assert.match(appendOnly, /only if the plan also moves an entry of another class/u);
+  assert.match(appendOnly, /continuity-result-bootstrap-plan/u); assert.match(appendOnly, /feature-package-reconcile --root \S+ --manifest \S+ --plan-sha256 <planSha256>/u);
+  // another gated class stale as well (the immutable candidate evidence): the plan moves more than the Result entry, so the PO signature stays first and unconditional
+  const evidenceEntry = artifacts[4]; fileIn(routeRoot, evidenceEntry.path, "evidence edited later\n");
+  const mixedGated = topology.featurePackageDigestRoute(routeRoot, manifestPath);
+  assert.match(mixedGated, /needs the PO's own signature in an attended terminal/u); assert.doesNotMatch(mixedGated, /agent-run, no signature; run its reconcileCommand|only if the plan also moves/u);
+  assert.equal(mixedGated.includes(evidenceEntry.path) && mixedGated.includes(result.path), true);
+  fileIn(routeRoot, evidenceEntry.path, "candidate-evidence\n");
   console.log("feature-package-topology: stale digest names its route, 1 passed, 0 failed");
 } finally { rmSync(routeRoot, { recursive: true, force: true }); }

@@ -989,6 +989,56 @@ test("AC-108 the course classification with the carry option passes administrati
   assert.deepEqual(without.correctionCommits, [admin, content], "without the option the counters are what they were");
 });
 
+// C33-GFS3 (S4, AC-108 text only): the two stale refusals name their repair. Codes, statuses and decisions are untouched.
+test("C33-GFS3 the stale Critic refusal names the carry flag, the closed path set and the root README rule", t => {
+  const common = fixture(t);
+  const stale = critic({ candidate: { base: oid("f"), commit: oid("4"), tree: candidate.tree }, reviewRange: { base: oid("f"), commit: oid("4"), diffSha256: sha("1") } });
+  let refusal = null;
+  try {
+    recordCriticVerifyLifecycle({ gitCommonDir: common, criticPacketId: stale.packetId, candidate, evidencePath: "evidence/verify.json", evidence },
+      { readConsumedCandidateReceiptFn: () => consumed(stale) });
+  } catch (error) { refusal = error; }
+  assert.equal(refusal?.code, "CVL-CRITIC-STALE");
+  assert.ok(refusal.message.startsWith("Private Critic receipt is not bound to the Verify candidate."), "the first sentence stays as it was");
+  assert.match(refusal.message, /--critic-evidence-feature-id <feature>/u);
+  assert.match(refusal.message, /only administration and documentation paths changed/u);
+  assert.match(refusal.message, /root README[^.]*content by design[^.]*new Critic round/u);
+});
+
+test("C33-GFS3 the carry content refusal names the offending paths, bounded to five with the count", t => {
+  const root = fixture(t);
+  const git = (args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const commitAll = (message) => {
+    git(["add", "-A"]);
+    git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", message]);
+    return { commit: git(["rev-parse", "HEAD"]), tree: git(["rev-parse", "HEAD^{tree}"]) };
+  };
+  const writeAt = (path, text) => { mkdirSync(join(root, path, ".."), { recursive: true }); writeFileSync(join(root, path), text); };
+  const featureId = "carry-text-feature";
+  git(["init", "--quiet"]);
+  writeAt("src/a0.txt", "0\n");
+  writeAt(`specs/${featureId}/lifecycle.json`, `${JSON.stringify({ schema: "pipeline.feature-package.v1", feature: { id: featureId, rigor: 1 }, state: "approved", artifacts: [] })}\n`);
+  const reviewed = commitAll("reviewed");
+  const read = consumed(critic({ candidate: { base: oid("f"), ...reviewed }, reviewRange: { base: oid("f"), commit: reviewed.commit, diffSha256: sha("1") } }));
+  const deps = { readConsumedCandidateReceiptFn: () => read };
+  const input = (target) => ({ repoRoot: root, gitCommonDir: join(root, ".git"), featureId, criticPacketId: read.receipt.packetId, targetCandidate: target });
+  const refusalOf = (target) => { try { inspectConsumedCriticEvidenceCarryForward(input(target), deps); } catch (error) { return error; } return null; };
+  // one content path beside an administration path: only the content path is offending; the README at the root is content by design
+  writeAt("README.md", "front page\n"); writeAt("backlog/items/x.md", "note\n");
+  const one = refusalOf(commitAll("readme and backlog"));
+  assert.equal(one?.code, "CVL-CARRY-CONTENT-CHANGED");
+  assert.ok(one.message.startsWith("Critic carry-forward range contains unreviewed content."), "the first sentence stays as it was");
+  assert.match(one.message, /README\.md/u); assert.doesNotMatch(one.message, /backlog\/items\/x\.md/u);
+  // seven offending paths: the first five by name, the total as a count
+  for (let index = 1; index <= 7; index += 1) writeAt(`src/b${index}.txt`, `${index}\n`);
+  const many = refusalOf(commitAll("many content paths"));
+  assert.equal(many?.code, "CVL-CARRY-CONTENT-CHANGED");
+  const named = ["README.md", ...Array.from({ length: 7 }, (_, index) => `src/b${index + 1}.txt`)].sort();
+  for (const path of named.slice(0, 5)) assert.ok(many.message.includes(path), `names ${path}`);
+  for (const path of named.slice(5)) assert.ok(!many.message.includes(path), `does not name ${path}`);
+  assert.match(many.message, /\b8\b/u, "the total count is stated");
+});
+
 import { validateCriticDispositionAddendum as validateAddendumForMessage } from "./critic-disposition-addendum.mjs";
 
 // 17 (AGY greenfield): the Critic addendum's evidence binding is a closed object whose schema string and fields the agent had to read

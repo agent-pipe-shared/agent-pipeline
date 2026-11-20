@@ -103,7 +103,8 @@ export function inspectConsumedCriticEvidenceCarryForward({ repoRoot, gitCommonD
       reviewedCommit: reviewedCandidate.commit, candidateCommit: targetCandidate.commit, featureIds: [featureId] });
     if (administration.carried !== true || administration.candidateTree !== targetCandidate.tree) {
       if (range === null) fail("CVL-CARRY-RANGE", "Evidence-only Git range cannot be verified.");
-      fail("CVL-CARRY-CONTENT-CHANGED", "Critic carry-forward range contains unreviewed content.");
+      const offending = Array.isArray(administration.offendingPaths) ? administration.offendingPaths.filter((path) => typeof path === "string") : [];
+      fail("CVL-CARRY-CONTENT-CHANGED", `Critic carry-forward range contains unreviewed content.${offending.length === 0 ? "" : ` Paths outside the administration and documentation set (first ${Math.min(5, offending.length)} of ${offending.length}): ${offending.slice(0, 5).map((path) => JSON.stringify(path)).join(", ")}.`}`);
     }
   }
   const proof = Object.freeze({
