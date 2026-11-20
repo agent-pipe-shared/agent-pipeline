@@ -2318,7 +2318,7 @@ test("D216A drift pin: the device-rebind, private-boundary and canonical-JSON re
     [["DEVICE_REBIND_SHA256", "SHA256"], ["DEVICE_REBIND_RECEIPT_KEYS", "RECEIPT_KEYS"]]);
   d216aCompare("lib/po-gate-authority-read.mjs", "lib/private-boundary.mjs", [["PrivateBoundaryError", "PrivateBoundaryError"], ["pbFail", "fail"], ["assertPrivateRegularFile", "assertPrivateRegularFile"],
     ["readPrivateFile", "readPrivateFile"], ["readPrivateJson", "readPrivateJson"]], [["pbFail", "fail"]]);
-  d216aCompare("lib/po-gate-authority-read.mjs", "lib/plan-spec-state-v2.mjs", [["planSpecIsPlainObject", "isPlainObject"], ["canonicalJson", "canonicalJson"], ["sha256CanonicalJson", "sha256CanonicalJson"]],
+  d216aCompare("lib/po-gate-authority-read.mjs", "lib/plan-spec-state-v2-schema.mjs", [["planSpecIsPlainObject", "isPlainObject"], ["canonicalJson", "canonicalJson"], ["sha256CanonicalJson", "sha256CanonicalJson"]],
     [["planSpecIsPlainObject", "isPlainObject"]]);
   const copy = await import("../lib/po-gate-authority-read.mjs");
   const rebind = await import("../lib/plan-approval-device-rebind.mjs");
