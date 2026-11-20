@@ -1,0 +1,177 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 39e0f2a249f01962d8e6ea03cd9d9275daa6129d..9f1ab40e92df1d40babc46af1df622bf9b30409f 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -158,6 +158,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/codex-sandbox-select-core.mjs`, `lib/codex-app-server-health-core.mjs`, `lib/repository-mode-promote-core.mjs`, `lib/check-private-identifiers-core.mjs`,
+   `lib/continuity-status-core.mjs`, `lib/session-power-controller-core.mjs`, `lib/check-spec-retention-core.mjs`, `lib/rigor-floor-core.mjs`,
+   `lib/report-interruptions-core.mjs`, `lib/gitleaks-core.mjs` (candidate 33, L3-pub group 2: the code of the hook-installer, settings, bootstrap-authority, sandbox, health and helper scripts),
++  `lib/guard-command-grammar-core.mjs` (candidate 33, L2-grammar: the implementation of the command grammar, whose hook file `hooks/guard-command-grammar.mjs` is now its facade),
+   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
+   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
+   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 8184e8cf5e362ae2bdfa4701c8513b898d4f22ed..619d31b1dbc8d8757769e7554e8e53e835eae7b4 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -127,6 +127,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/hooks/hooks.json",
+   "plugins/pipeline-core/lib/tool-write-target.mjs",
+   "plugins/pipeline-core/hooks/guard-command-grammar.mjs",
++  // Candidate 33 (L2-grammar): the implementation of the command grammar lives in lib/ and the hook file above is its facade.
++  "plugins/pipeline-core/lib/guard-command-grammar-core.mjs",
+   "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs",
+   "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
+   "project/critical-human-proof.json",
+diff --git a/plugins/pipeline-core/lib/human-guard-override.mjs b/plugins/pipeline-core/lib/human-guard-override.mjs
+index a6cdb3c25ff62bb2de405462ea9421877b45665b..6b01323fa71a7f2725e4e099e65430ca7968f76a 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.mjs
+@@ -872,6 +872,8 @@ function pluginIdentity(pluginRoot, provider = "codex") {
+   const agyManifestPath = join(root, "plugin.json");
+   const adapterPath = join(root, "hooks", "codex-pretool-guard.mjs");
+   const grammarPath = join(root, "hooks", "guard-command-grammar.mjs");
++  // Candidate 33 (L2-grammar): the grammar implementation lives in lib/ and the hook file is its facade, so the identity binds BOTH files.
++  const grammarCorePath = join(root, "lib", "guard-command-grammar-core.mjs");
+   const policyPath = join(root, "lib", "human-guard-override.mjs");
+   const windowsPrivatePath = join(root, "lib", "windows-private-state.mjs");
+   const cliPath = join(root, "scripts", "guard-human-override.mjs");
+@@ -880,6 +882,7 @@ function pluginIdentity(pluginRoot, provider = "codex") {
+     agyManifestPath,
+     adapterPath,
+     grammarPath,
++    grammarCorePath,
+     policyPath,
+     windowsPrivatePath,
+     cliPath,
+@@ -910,7 +913,7 @@ function pluginIdentity(pluginRoot, provider = "codex") {
+     version: manifest.version || "0.0.0",
+     manifestSha256: sha(readFileSync(activeManifestPath)),
+     adapterSha256: sha(readFileSync(adapterPath)),
+-    grammarSha256: sha(readFileSync(grammarPath)),
++    grammarSha256: sha(Buffer.concat([readFileSync(grammarPath), readFileSync(grammarCorePath)])),
+     policySha256: sha(readFileSync(policyPath)),
+     windowsPrivateSha256: sha(readFileSync(windowsPrivatePath)),
+     cliSha256: sha(readFileSync(cliPath)),
+diff --git a/plugins/pipeline-core/lib/human-guard-override.test.mjs b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+index eb9a6a84e9dbf43fa879dca01c10fb6fb1adabae..3b518ecc1a204660e4abebdf115578af09cd864d 100644
+--- a/plugins/pipeline-core/lib/human-guard-override.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override.test.mjs
+@@ -3550,6 +3550,7 @@ test("policy-library and override-CLI drift invalidate the loaded plugin identit
+     [".codex-plugin", "plugin.json"],
+     ["hooks", "codex-pretool-guard.mjs"],
+     ["hooks", "guard-command-grammar.mjs"],
++    ["lib", "guard-command-grammar-core.mjs"],
+     ["lib", "human-guard-override.mjs"],
+     ["lib", "windows-private-state.mjs"],
+     ["scripts", "guard-human-override.mjs"],
+@@ -3561,6 +3562,7 @@ test("policy-library and override-CLI drift invalidate the loaded plugin identit
+         [".codex-plugin", "plugin.json"],
+         ["hooks", "codex-pretool-guard.mjs"],
+         ["hooks", "guard-command-grammar.mjs"],
++        ["lib", "guard-command-grammar-core.mjs"],
+         ["lib", "human-guard-override.mjs"],
+         ["lib", "windows-private-state.mjs"],
+         ["scripts", "guard-human-override.mjs"],
+@@ -3603,6 +3605,7 @@ test("Antigravity HGO binds its own manifest through planning, arming, and consu
+     for (const relative of [
+       ["hooks", "codex-pretool-guard.mjs"],
+       ["hooks", "guard-command-grammar.mjs"],
++      ["lib", "guard-command-grammar-core.mjs"],
+       ["lib", "human-guard-override.mjs"],
+       ["lib", "windows-private-state.mjs"],
+       ["scripts", "guard-human-override.mjs"],
+@@ -5670,6 +5673,7 @@ test("Part A (c): a hand-tampered byte in a pluginIdentity()-hashed file between
+     [".codex-plugin", "plugin.json"],
+     ["hooks", "codex-pretool-guard.mjs"],
+     ["hooks", "guard-command-grammar.mjs"],
++    ["lib", "guard-command-grammar-core.mjs"],
+     ["lib", "human-guard-override.mjs"],
+     ["lib", "windows-private-state.mjs"],
+     ["scripts", "guard-human-override.mjs"],
+@@ -5681,6 +5685,7 @@ test("Part A (c): a hand-tampered byte in a pluginIdentity()-hashed file between
+         [".codex-plugin", "plugin.json"],
+         ["hooks", "codex-pretool-guard.mjs"],
+         ["hooks", "guard-command-grammar.mjs"],
++        ["lib", "guard-command-grammar-core.mjs"],
+         ["lib", "human-guard-override.mjs"],
+         ["lib", "windows-private-state.mjs"],
+         ["scripts", "guard-human-override.mjs"],
+@@ -6093,6 +6098,7 @@ test("Finding 1: a plugin-code tamper between plan and refreeze fails HGO-DRIFT
+     [".codex-plugin", "plugin.json"],
+     ["hooks", "codex-pretool-guard.mjs"],
+     ["hooks", "guard-command-grammar.mjs"],
++    ["lib", "guard-command-grammar-core.mjs"],
+     ["lib", "human-guard-override.mjs"],
+     ["lib", "windows-private-state.mjs"],
+     ["scripts", "guard-human-override.mjs"],
+@@ -6104,6 +6110,7 @@ test("Finding 1: a plugin-code tamper between plan and refreeze fails HGO-DRIFT
+         [".codex-plugin", "plugin.json"],
+         ["hooks", "codex-pretool-guard.mjs"],
+         ["hooks", "guard-command-grammar.mjs"],
++        ["lib", "guard-command-grammar-core.mjs"],
+         ["lib", "human-guard-override.mjs"],
+         ["lib", "windows-private-state.mjs"],
+         ["scripts", "guard-human-override.mjs"],
+diff --git a/plugins/pipeline-core/lib/pins/passive-read-policy-admits-uncovered-credential-files-and-rg-follow.test.mjs b/plugins/pipeline-core/lib/pins/passive-read-policy-admits-uncovered-credential-files-and-rg-follow.test.mjs
+index 40ba58ae9dd93857f0e25d35f57254e7014f7c0d..8ec8ef24de65662811e8db97ca9815adfd5b7aee 100644
+--- a/plugins/pipeline-core/lib/pins/passive-read-policy-admits-uncovered-credential-files-and-rg-follow.test.mjs
++++ b/plugins/pipeline-core/lib/pins/passive-read-policy-admits-uncovered-credential-files-and-rg-follow.test.mjs
+@@ -232,9 +232,10 @@ test("RED mirror: with -L added to the rg boolean set it is admitted (pin can fa
+   withoutRipgrepConfig(t);
+   const { fx, root } = makeFixture(t);
+   const mirrorPath = join(fx, "guard-command-grammar.mirror.mjs");
+-  writeFileSync(mirrorPath, mirrorSource(join(hooksDir, "guard-command-grammar.mjs"), [
+-    ['"../lib/git-cmd.mjs"', JSON.stringify(pathToFileURL(join(libDir, "git-cmd.mjs")).href)],
+-    ['"../lib/passive-read-policy.mjs"', JSON.stringify(pathToFileURL(join(libDir, "passive-read-policy.mjs")).href)],
++  // Candidate 33 (L2-grammar): the implementation lives in lib/guard-command-grammar-core.mjs and imports its siblings with "./".
++  writeFileSync(mirrorPath, mirrorSource(join(libDir, "guard-command-grammar-core.mjs"), [
++    ['"./git-cmd.mjs"', JSON.stringify(pathToFileURL(join(libDir, "git-cmd.mjs")).href)],
++    ['"./passive-read-policy.mjs"', JSON.stringify(pathToFileURL(join(libDir, "passive-read-policy.mjs")).href)],
+     ['"-n", "--line-number",', '"-L", "--follow", "-n", "--line-number",'],
+   ]));
+   const mirror = await import(pathToFileURL(mirrorPath).href);
+diff --git a/plugins/pipeline-core/lib/pins/read-only-guard-admits-execution-and-output-options.test.mjs b/plugins/pipeline-core/lib/pins/read-only-guard-admits-execution-and-output-options.test.mjs
+index 44e06c9bb5aeb99020b7d0bd099f98930aa8f479..4e61daa0687ec574159463f025934cdcbc3c3954 100644
+--- a/plugins/pipeline-core/lib/pins/read-only-guard-admits-execution-and-output-options.test.mjs
++++ b/plugins/pipeline-core/lib/pins/read-only-guard-admits-execution-and-output-options.test.mjs
+@@ -433,12 +433,13 @@ test("A3 directory mode-bit variants of a credential root", (t) => {
+ 
+ // ------------------- mutation proof: the rg option check is what makes the cases meaningful
+ test("meaningful: weakening the rg option check in a scratch mirror admits --pre (RED mirror)", async () => {
+-  const sourcePath = join(pluginRoot, "hooks", "guard-command-grammar.mjs");
++  // Candidate 33 (L2-grammar): the implementation lives in lib/guard-command-grammar-core.mjs; the hook file is a facade that re-exports it.
++  const sourcePath = join(pluginRoot, "lib", "guard-command-grammar-core.mjs");
+   const source = readFileSync(sourcePath, "utf8");
+   const needle = 'arg.includes("=") || (!booleans.has(arg) && !values.has(arg))';
+   assert.ok(source.includes(needle), "production anchor for the mirror mutation must exist");
+   const libUrl = pathToFileURL(join(pluginRoot, "lib") + "/").href;
+-  const mirrorSource = source.replaceAll('from "../lib/', `from "${libUrl}`).replace(needle, "false");
++  const mirrorSource = source.replaceAll('from "./', `from "${libUrl}`).replace(needle, "false");
+   const mirrorPath = join(fixture, "grammar-mirror.mjs");
+   writeFileSync(mirrorPath, mirrorSource);
+   const mirror = await import(pathToFileURL(mirrorPath).href);
+diff --git a/plugins/pipeline-core/scripts/codex-critic-app-server.mjs b/plugins/pipeline-core/scripts/codex-critic-app-server.mjs
+index 429cad2a29d66a632c59f791bdaa237aa4bfcd6f..1b97a766b35b234460548ab6970f8aed39f981ce 100644
+--- a/plugins/pipeline-core/scripts/codex-critic-app-server.mjs
++++ b/plugins/pipeline-core/scripts/codex-critic-app-server.mjs
+@@ -120,6 +120,7 @@ function snapshotRuleset(candidateRoot) {
+     [null, "lib/codex-native-critic-policy.mjs"],
+     [null, "lib/git-cmd.mjs"],
+     [null, "hooks/guard-command-grammar.mjs"],
++    [null, "lib/guard-command-grammar-core.mjs"],
+     [null, "lib/passive-read-policy.mjs"],
+     [null, "lib/machine-plane.mjs"],
+     [null, "lib/po-key-directory.mjs"],
+diff --git a/plugins/pipeline-core/scripts/codex-critic-host.test.mjs b/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
+index e8a8d76187908051b080ac192fd28826f524bd9c..d80b86814f31888bb9340fd2d0b1da50dd4bdcf1 100644
+--- a/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
++++ b/plugins/pipeline-core/scripts/codex-critic-host.test.mjs
+@@ -2338,6 +2338,7 @@ await checkAsync("codex-critic-app-server consumer accepts a complete, valid chi
+     "lib/codex-native-critic-policy.mjs",
+     "lib/git-cmd.mjs",
+     "hooks/guard-command-grammar.mjs",
++    "lib/guard-command-grammar-core.mjs",
+     "lib/passive-read-policy.mjs",
+     "lib/machine-plane.mjs",
+     "lib/po-key-directory.mjs",

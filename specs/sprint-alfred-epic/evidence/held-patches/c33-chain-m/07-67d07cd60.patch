@@ -1,0 +1,229 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 4183fc1942fe684e9fda773b106df6b246d9e55e..31b866ea58d30b4cf1b9e26bd23ce632f8b4da7e 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -159,6 +159,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/continuity-status-core.mjs`, `lib/session-power-controller-core.mjs`, `lib/check-spec-retention-core.mjs`, `lib/rigor-floor-core.mjs`,
+   `lib/report-interruptions-core.mjs`, `lib/gitleaks-core.mjs` (candidate 33, L3-pub group 2: the code of the hook-installer, settings, bootstrap-authority, sandbox, health and helper scripts),
+   `lib/guard-command-grammar-core.mjs` (candidate 33, L2-grammar: the implementation of the command grammar, whose hook file `hooks/guard-command-grammar.mjs` is now its facade),
++  `lib/guard-gate-strength-core.mjs` (candidate 33, L2-gate: the gate-strength table, the live-plugin-root rule (GS-6) and the path matcher, whose hook `hooks/guard-gate-strength.mjs` imports and re-exports them),
+   `lib/guard-dispatch-core.mjs`, `lib/guard-dispatch-budget-core.mjs` (candidate 33, L2-dispatch: the briefing route binding and the launch-observation pieces moved out of the two dispatch hooks, which import them),
+   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
+   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+index 8cbe059dd4997c8507ee54a7c335380639d74399..6a17d417900e5c849fd2844964d6d7ce64a84b83 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+@@ -64,7 +64,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-import { GATE_STRENGTH_PATHS, GATE_STRENGTH_FIELD_EXEMPTIONS, changedGateStrengthDottedPaths } from "../lib/guard-gate-strength-core.mjs";
++import { GATE_STRENGTH_PATHS, GATE_STRENGTH_FIELD_EXEMPTIONS, LIVE_PLUGIN_RULE, changedGateStrengthDottedPaths, gateStrengthRuleFor, insideLivePlugin, livePluginRoots } from "../lib/guard-gate-strength-core.mjs";
+ import { writeTargetPath } from "../lib/tool-write-target.mjs";
+ import { designReviewReceiptWriteRefusal } from "../lib/design-review-receipt-write-guard.mjs";
+ import { privateStateWriteRefusal } from "../lib/private-state-write-guard.mjs";
+@@ -187,66 +187,8 @@ export function evaluateGateStrengthFieldExemption({ toolName, toolInput, curren
+   return { exempt: changedPaths.every((path) => exemptSet.has(path)), changedPaths };
+ }
+ 
+-export const LIVE_PLUGIN_RULE = Object.freeze({
+-  id: "GS-6",
+-  reason: "this file is inside the installed plugin that is enforcing the guards right now, and a guard script is re-read on every invocation — editing it disarms the gate inside this same session.",
+-});
+-
+-/**
+- * GS-6, the same hole one level down: the config above decides a gate's strength, but the
+- * INSTALLED guard code decides whether the config is read at all. `hooks.json` is loaded once
+- * at session start, so rewiring it does not take effect until the next session — but a guard
+- * *script* is re-read on every invocation, so writing `process.exit(0)` into the installed
+- * `guard-push.mjs` disarms the push gate immediately, inside the same session. Measured: with a
+- * ready lifecycle, no guard in the family claimed a write into the installed plugin root.
+- *
+- * Refused here is the copy that is CURRENTLY ENFORCING — the plugin root this guard is itself
+- * running from. That deliberately leaves a source checkout's own `plugins/pipeline-core/`
+- * writable, because in a development session the enforcing copy is the installed one and the
+- * repository copy is ordinary product source under Verify, Critic and the PO gate.
+- */
+-export function livePluginRoots() {
+-  const roots = new Set();
+-  const own = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+-  roots.add(own);
+-  const declared = process.env.CLAUDE_PLUGIN_ROOT;
+-  if (typeof declared === "string" && declared !== "") {
+-    const candidate = resolve(declared);
+-    // A declared root is only honoured when it actually looks like this plugin; an empty or
+-    // over-broad value (`/`, a home directory) must not turn this guard into a blanket refusal.
+-    if (existsSync(join(candidate, "hooks")) && existsSync(join(candidate, ".claude-plugin", "plugin.json"))) {
+-      roots.add(candidate);
+-    }
+-  }
+-  return [...roots];
+-}
+-
+-/** True when `absolute` lies inside one of the currently-enforcing plugin roots. */
+-export function insideLivePlugin(absolute, roots = livePluginRoots()) {
+-  return roots.some((root) => {
+-    const rel = relative(root, absolute);
+-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+-  });
+-}
+-
+-/** Repository-relative, forward-slashed, case-insensitive — matching the sibling guards. */
+-export function gateStrengthRuleFor(filePath, projectDir) {
+-  if (isPhysicalScratchTarget(filePath, { rootDir: projectDir, liveRoots: livePluginRoots() })) return null;
+-  if (typeof filePath !== "string" || filePath.length === 0) return null;
+-  const root = resolve(projectDir);
+-  const absolute = isAbsolute(filePath) ? resolve(filePath) : resolve(root, filePath);
+-  const rel = relative(root, absolute);
+-  if (rel.startsWith(`..${sep}`) || rel === "") return null;
+-  const normalized = rel.split(sep).join("/").toLowerCase();
+-  return GATE_STRENGTH_PATHS.find((rule) => {
+-    const rPath = rule.path.toLowerCase();
+-    if (rPath.endsWith("/*")) {
+-      const prefix = rPath.slice(0, -2);
+-      return normalized === prefix || normalized.startsWith(`${prefix}/`);
+-    }
+-    return rPath === normalized;
+-  }) ?? null;
+-}
++// Moved to lib/guard-gate-strength-core.mjs (C33-L2GS1, part 2): the live-plugin-root rule and the path matcher; imported here and re-exported so every importer of this hook is unchanged.
++export { LIVE_PLUGIN_RULE, gateStrengthRuleFor, insideLivePlugin, livePluginRoots };
+ 
+ // ---------------------------------------------------------------------------------
+ // PHX-WP-HGO-LEDGER-EMISSION-V2 (design specs/sprint-phoenix-epic/design/
+diff --git a/plugins/pipeline-core/lib/guard-gate-strength-core.mjs b/plugins/pipeline-core/lib/guard-gate-strength-core.mjs
+index 5a0fca9e033282202c2878bfc776d73399316446..3c07ac62a45b71351ad7bbe51b91ff26147b5431 100644
+--- a/plugins/pipeline-core/lib/guard-gate-strength-core.mjs
++++ b/plugins/pipeline-core/lib/guard-gate-strength-core.mjs
+@@ -8,7 +8,11 @@
+  * table without importing a hook. The hook stays the PreToolUse entry: it imports these names from here and re-exports them, so
+  * every existing importer of the hook keeps working. Nothing here reads the live plugin root: that logic stays in the hook.
+  */
++import { existsSync } from "node:fs";
++import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
++import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
+ 
+ const [NEUTRAL_CALIBRATION_FILE, LEGACY_CALIBRATION_FILE] = CALIBRATION_PATHS;
+ const CALIBRATION_VERIFY_ROUTE = "To set the project verify command use the sanctioned route node <plugin-root>/scripts/pipeline-state.mjs configure-verify --verify-command <project verify command>; to replace a configured one during implementation add --replace (it runs the new command once, then one PO signature covers both mirrors and the Pipeline writes them, ADR-0100) -- never two overrides for a verify-command change. ";
+@@ -171,3 +175,65 @@ export function changedGateStrengthDottedPaths(before, after) {
+   }
+   return changed;
+ }
++
++// Candidate 33 (L2-gate, part 2): the live-plugin-root rule (GS-6) and the path matcher moved byte for byte out of hooks/guard-gate-strength.mjs; lib/ and hooks/ sit at the same depth, so the plugin root computed from import.meta.url is unchanged.
++export const LIVE_PLUGIN_RULE = Object.freeze({
++  id: "GS-6",
++  reason: "this file is inside the installed plugin that is enforcing the guards right now, and a guard script is re-read on every invocation — editing it disarms the gate inside this same session.",
++});
++
++/**
++ * GS-6, the same hole one level down: the config above decides a gate's strength, but the
++ * INSTALLED guard code decides whether the config is read at all. `hooks.json` is loaded once
++ * at session start, so rewiring it does not take effect until the next session — but a guard
++ * *script* is re-read on every invocation, so writing `process.exit(0)` into the installed
++ * `guard-push.mjs` disarms the push gate immediately, inside the same session. Measured: with a
++ * ready lifecycle, no guard in the family claimed a write into the installed plugin root.
++ *
++ * Refused here is the copy that is CURRENTLY ENFORCING — the plugin root this guard is itself
++ * running from. That deliberately leaves a source checkout's own `plugins/pipeline-core/`
++ * writable, because in a development session the enforcing copy is the installed one and the
++ * repository copy is ordinary product source under Verify, Critic and the PO gate.
++ */
++export function livePluginRoots() {
++  const roots = new Set();
++  const own = resolve(dirname(fileURLToPath(import.meta.url)), "..");
++  roots.add(own);
++  const declared = process.env.CLAUDE_PLUGIN_ROOT;
++  if (typeof declared === "string" && declared !== "") {
++    const candidate = resolve(declared);
++    // A declared root is only honoured when it actually looks like this plugin; an empty or
++    // over-broad value (`/`, a home directory) must not turn this guard into a blanket refusal.
++    if (existsSync(join(candidate, "hooks")) && existsSync(join(candidate, ".claude-plugin", "plugin.json"))) {
++      roots.add(candidate);
++    }
++  }
++  return [...roots];
++}
++
++/** True when `absolute` lies inside one of the currently-enforcing plugin roots. */
++export function insideLivePlugin(absolute, roots = livePluginRoots()) {
++  return roots.some((root) => {
++    const rel = relative(root, absolute);
++    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
++  });
++}
++
++/** Repository-relative, forward-slashed, case-insensitive — matching the sibling guards. */
++export function gateStrengthRuleFor(filePath, projectDir) {
++  if (isPhysicalScratchTarget(filePath, { rootDir: projectDir, liveRoots: livePluginRoots() })) return null;
++  if (typeof filePath !== "string" || filePath.length === 0) return null;
++  const root = resolve(projectDir);
++  const absolute = isAbsolute(filePath) ? resolve(filePath) : resolve(root, filePath);
++  const rel = relative(root, absolute);
++  if (rel.startsWith(`..${sep}`) || rel === "") return null;
++  const normalized = rel.split(sep).join("/").toLowerCase();
++  return GATE_STRENGTH_PATHS.find((rule) => {
++    const rPath = rule.path.toLowerCase();
++    if (rPath.endsWith("/*")) {
++      const prefix = rPath.slice(0, -2);
++      return normalized === prefix || normalized.startsWith(`${prefix}/`);
++    }
++    return rPath === normalized;
++  }) ?? null;
++}
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 899cfd0802dbf2b0d5fcee0ab2f97dbcb98f87b6..ccae024200eb87ec1847fe0751e96e7b4554f1ed 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -129,6 +129,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/hooks/guard-command-grammar.mjs",
+   // Candidate 33 (L2-grammar): the implementation of the command grammar lives in lib/ and the hook file above is its facade.
+   "plugins/pipeline-core/lib/guard-command-grammar-core.mjs",
++  // Candidate 33 (L2-gate): the gate-strength table, the live-plugin-root rule and the path matcher live in lib/ and the hook above imports them.
++  "plugins/pipeline-core/lib/guard-gate-strength-core.mjs",
+   "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs",
+   "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
+   "project/critical-human-proof.json",
+diff --git a/plugins/pipeline-core/lib/writer-commit-capability.mjs b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+index 7bced3fc24428eb25edb31f1d81fdf70d6a8bbb8..b5b3794c01a0e150b14ecb255df95b56f20c21f7 100644
+--- a/plugins/pipeline-core/lib/writer-commit-capability.mjs
++++ b/plugins/pipeline-core/lib/writer-commit-capability.mjs
+@@ -22,7 +22,7 @@ import { spawnSync } from "node:child_process";
+ import { createHash, randomBytes } from "node:crypto";
+ import { existsSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+ import { isAbsolute, join, relative, resolve } from "node:path";
+-import { gateStrengthRuleFor } from "../hooks/guard-gate-strength.mjs";
++import { gateStrengthRuleFor } from "./guard-gate-strength-core.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { loadShippedProtectedBaseline } from "./protected-baseline.mjs";
+ import { loadProtectedTestPathRules, protectedTestPathRuleFor, writerCommitMac, writerCommitStoreDir, WRITER_COMMIT_SCHEMA, WRITER_GATE_STRENGTH_IDS } from "./protected-test-paths.mjs";
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index 4dfda85ce922ca8d5ebc5193c570c00bb276bb9f..a5f72b1ddb6ff9c8628dfc1d6e08fd4b28b27ebf 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -58,17 +58,14 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+   "analysis-run.mjs",
+   "calibration-verify-commit-transition.mjs",
+-  "chat-gate-ceremony.mjs", "codex-native-critic-tools.mjs",
++  "chat-gate-ceremony.mjs",
+   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+-  "current-session-artifact-export.mjs",
+-  "dispatch-briefing-route-record.mjs", "dispatch-budget-launch-observation.mjs", "doc-reader-plan-scope.mjs",
+-  "gate-definition-changes.mjs",
+-  "human-guard-override.mjs", "maintenance-delivery.mjs",
++  "doc-reader-plan-scope.mjs",
+   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+-  "project-onboarding-v3.mjs", "protected-test-paths.mjs",
+-  "publication-readback-stop.mjs", "read-command-diagnosis.mjs", "rebase-authority.mjs", "rebind-approval.mjs",
++  "project-onboarding-v3.mjs",
++  "publication-readback-stop.mjs", "rebind-approval.mjs",
+   "session-authority-observers.mjs", "session-authority-registry.mjs",
+-  "session-requester-bridge-owner-route.mjs", "writer-commit-capability.mjs",
++  "session-requester-bridge-owner-route.mjs",
+ ]);
+ 
+ test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {

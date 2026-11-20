@@ -1,0 +1,582 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 31b866ea58d30b4cf1b9e26bd23ce632f8b4da7e..26b4f948f616adebf545b0fab7bfeeaadae9723d 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -161,6 +161,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/guard-command-grammar-core.mjs` (candidate 33, L2-grammar: the implementation of the command grammar, whose hook file `hooks/guard-command-grammar.mjs` is now its facade),
+   `lib/guard-gate-strength-core.mjs` (candidate 33, L2-gate: the gate-strength table, the live-plugin-root rule (GS-6) and the path matcher, whose hook `hooks/guard-gate-strength.mjs` imports and re-exports them),
+   `lib/guard-dispatch-core.mjs`, `lib/guard-dispatch-budget-core.mjs` (candidate 33, L2-dispatch: the briefing route binding and the launch-observation pieces moved out of the two dispatch hooks, which import them),
++  `lib/push-prepare-core.mjs`, `lib/pipeline-state-core.mjs` (candidate 33: the remote-commit reader and the state read port moved out of the kernel scripts `scripts/push-prepare.mjs` and `scripts/pipeline-state.mjs`, which import and re-export them),
+   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
+   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
+   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
+diff --git a/plugins/pipeline-core/lib/analysis-run.mjs b/plugins/pipeline-core/lib/analysis-run.mjs
+index b14ebccbf9f8564d29864c0690f43c0495b6f234..615fac1948f6c1aad01e46b2d4249f33a8e2c841 100644
+--- a/plugins/pipeline-core/lib/analysis-run.mjs
++++ b/plugins/pipeline-core/lib/analysis-run.mjs
+@@ -14,7 +14,7 @@ import { createHash, randomBytes } from 'node:crypto';
+ import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+ import { isAbsolute, join, resolve } from 'node:path';
+ import { spawnSync as realSpawnSync } from 'node:child_process';
+-import { classifyVerifyCommand } from '../scripts/pipeline-state.mjs';
++import { classifyVerifyCommand } from './pipeline-state-core.mjs';
+ import { CALIBRATION_PATHS } from './project-authority-read.mjs';
+ 
+ export const ANALYSIS_RESULT_SCHEMA = 'pipeline.analysis-run.v1';
+diff --git a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+index 8298c548487e9af02bb0ef3a8ac39e8f79157b04..73229ad3fa59934e55b971d73eedbb1718c5146f 100644
+--- a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
++++ b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+@@ -10,7 +10,8 @@ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { observeCurrentPlanApprovalForCalibration, classifyVerifyCommand, inspectValidatedCalibrationSourceWitness, retireDeadCalibrationContinuityLock } from "../scripts/pipeline-state.mjs";
++import { observeCurrentPlanApprovalForCalibration, inspectValidatedCalibrationSourceWitness, retireDeadCalibrationContinuityLock } from "../scripts/pipeline-state.mjs";
++import { classifyVerifyCommand } from "./pipeline-state-core.mjs";
+ import { isActiveSourceOwnedSessionAuthorityBoundary } from "./session-authority-registry.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+ import { assertPrivateRegularFile, writePrivateFileNoReplaceAtomic } from "./private-boundary.mjs";
+diff --git a/plugins/pipeline-core/lib/doc-reader-plan-scope.mjs b/plugins/pipeline-core/lib/doc-reader-plan-scope.mjs
+index f6aeea401f6b41e6e4c37b251968d37efee419c1..9d7099bf2a1313e84a837f6cd9d0e33dca12162f 100644
+--- a/plugins/pipeline-core/lib/doc-reader-plan-scope.mjs
++++ b/plugins/pipeline-core/lib/doc-reader-plan-scope.mjs
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: SUL-1.0
+-import {readState,statePath} from '../scripts/pipeline-state.mjs';
++import {readState,statePath} from './pipeline-state-core.mjs';
+ import {relative,sep} from 'node:path';
+ import {realpathSync} from 'node:fs';
+ import {canonical,hash,same,exact,requireFact,physicalRoot,physicalBytes,jsonBytes,gitText,safeId,safePath,publicRef,sourceIdentity,sourcePaths,policySha256} from './doc-reader-documentation-snapshot.mjs';
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index ccae024200eb87ec1847fe0751e96e7b4554f1ed..f01386100c8e641e9ba5e5ab6a4e41771be1a4a9 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1029,6 +1029,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   // Candidate 33 (L2-dispatch): the briefing route binding of guard-dispatch.mjs and the launch-observation pieces of guard-dispatch-budget.mjs live in lib/ and the hooks import them.
+   "plugins/pipeline-core/lib/guard-dispatch-core.mjs",
+   "plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs",
++  // Candidate 33 (PS first cut, L3-publication): modules the kernel scripts push-prepare.mjs and pipeline-state.mjs import since their shared code moved into lib/.
++  "plugins/pipeline-core/lib/push-prepare-core.mjs",
++  "plugins/pipeline-core/lib/pipeline-state-core.mjs",
+   "plugins/pipeline-core/lib/advisor-prohibition-binding.mjs",
+   "plugins/pipeline-core/lib/dispatch-briefing-route-record.mjs",
+   "plugins/pipeline-core/lib/fanout-ledger.mjs",
+diff --git a/plugins/pipeline-core/lib/human-guard-override-disjoint.test.mjs b/plugins/pipeline-core/lib/human-guard-override-disjoint.test.mjs
+index 9979c41daaf5d82300b8683368412b0dee3b60ff..457454a43cced941be6efda17877ec79a37dbb8f 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-disjoint.test.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-disjoint.test.mjs
+@@ -377,6 +377,7 @@ for (const [k, [toolName, build]] of [["Write", writeInput], ["apply_patch", pat
+         ".codex-plugin/plugin.json",
+         "hooks/codex-pretool-guard.mjs",
+         "hooks/guard-command-grammar.mjs",
++        "lib/guard-command-grammar-core.mjs",
+         "hooks/guard-lifecycle-ready.mjs",
+         "lib/human-guard-override.mjs",
+         "lib/windows-private-state.mjs",
+diff --git a/plugins/pipeline-core/lib/pipeline-state-core.mjs b/plugins/pipeline-core/lib/pipeline-state-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfed922c19f243052e85f0d7801415340c843b9e
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-state-core.mjs
+@@ -0,0 +1,90 @@
++// SPDX-License-Identifier: SUL-1.0
++// Guard module "pipeline-state-core" (layer 0), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
++
++import { existsSync, readFileSync } from "node:fs";
++import { join } from "node:path";
++import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths, validatePortablePipelineState } from "./project-authority.mjs";
++
++export const SCHEMA_ID = "pipeline.state.v0";
++
++/** Resolves the target project dir: $CLAUDE_PROJECT_DIR, else process.cwd(). */
++export function projectDir() {
++  return process.env.CLAUDE_PROJECT_DIR || process.cwd();
++}
++
++/** Path to the state file under a given project dir. */
++export function statePath(dir = projectDir()) {
++  const authority = resolveProjectAuthorityPaths({ rootDir: dir });
++  if (authority.status === "ready") return join(dir, authority.state);
++  const neutral = join(dir, NEUTRAL_STATE);
++  const legacy = join(dir, LEGACY_STATE);
++  if (existsSync(neutral) || !existsSync(legacy)) return neutral;
++  return legacy;
++}
++
++/**
++ * Reads the state file. Never throws.
++ * Returns one of:
++ *   { status: "absent" }
++ *   { status: "ok", state }
++ *   { status: "malformed", error: "<English reason>" }
++ */
++export function readState(dir = projectDir()) {
++  const p = statePath(dir);
++  let raw;
++  try {
++    raw = readFileSync(p, "utf8");
++  } catch {
++    return { status: "absent" };
++  }
++  let parsed;
++  try {
++    parsed = JSON.parse(raw);
++  } catch (e) {
++    return { status: "malformed", error: `invalid JSON (${e.message})` };
++  }
++  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
++    return { status: "malformed", error: "content is not a top-level JSON object" };
++  }
++  if (parsed.schema !== undefined && parsed.schema !== SCHEMA_ID) {
++    return { status: "malformed", error: `unknown schema "${parsed.schema}" (expected "${SCHEMA_ID}")` };
++  }
++  if (p === join(dir, NEUTRAL_STATE)) {
++    const portability = validatePortablePipelineState(parsed);
++    if (!portability.ok) {
++      return { status: "malformed", error: `${portability.code}: ${portability.reason}` };
++    }
++  }
++  return { status: "ok", state: parsed };
++}
++
++// NVA-CF-VERIFYDEADLOCK (backlog: pipeline.verify-contract-fails-until-configured-
++// but-gs-10-blocks-configuring-it). GS-10 (guard-gate-strength.mjs) refuses any
++// Edit/Write/Bash write to `project/pipeline.json` -- the file the onboarding seed
++// (`UNCONFIGURED_VERIFY`, project-onboarding-v3.mjs) intentionally leaves failing
++// until a real verify command replaces it. Nothing sanctioned let an agent make
++// that replacement, so two independent 2026-08-29 greenfield sessions fell back to
++// a human `git commit --no-verify` bypass. PO decision: fix it the same way the
++// sibling trust-anchor deadlock was fixed -- write the real value as part of the
++// SAME transaction that unlocks the next stage, here `set-phase --phase
++// implementation`, which is the one sanctioned CLI mutation, not a raw Edit/Write
++// tool call, so it is not itself subject to the GS-10 PreToolUse hook.
++//
++// The exact substring `UNCONFIGURED_VERIFY` (project-onboarding-v3.mjs) always
++// carries in its seeded placeholder message. push-gate-satisfiability.mjs already
++// does this exact substring match in `checkVerifyContractConfigured()`, but that
++// function is not imported here: push-gate-satisfiability.mjs imports
++// push-prepare.mjs, which imports `run` FROM this file, so importing back from
++// push-gate-satisfiability.mjs would be circular. This is a narrow, deliberate
++// mirror of that same documented, stable-wording rationale, not a re-derivation.
++const UNCONFIGURED_VERIFY_MARKER = "the verify contract of this project is not configured";
++
++/**
++ * One raw-value classifier for the writer, inspect route and lifecycle guard.
++ * Keeping the placeholder marker here prevents the guard from admitting a value
++ * the writer immediately refuses (or maintaining a second marker that can drift).
++ */
++export function classifyVerifyCommand(command) {
++  if (typeof command !== "string" || command.trim() === "") return "baseline-only";
++  return command.includes(UNCONFIGURED_VERIFY_MARKER) ? "baseline-only" : "configured";
++}
+diff --git a/plugins/pipeline-core/lib/publication-readback-core.mjs b/plugins/pipeline-core/lib/publication-readback-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ea852c5761f6b80dba9692df127a0445866ebca6
+--- /dev/null
++++ b/plugins/pipeline-core/lib/publication-readback-core.mjs
+@@ -0,0 +1,79 @@
++// SPDX-License-Identifier: SUL-1.0
++// Moved verbatim from scripts/publication-readback.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports it and keeps its CLI.
++import { spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
++import { closeSync, existsSync, fsyncSync, openSync, readFileSync, writeSync } from "node:fs";
++import { dirname, join } from "node:path";
++import { ensurePrivateDirectory } from "./private-boundary.mjs";
++import { remoteCommit } from "./push-prepare-core.mjs";
++
++export const PUBLICATION_READBACK_RECORD_SCHEMA = "pipeline.publication-readback.v1";
++export const RESULT_SCHEMA = "pipeline.publication-readback-result.v1";
++const sha256 = (text) => createHash("sha256").update(text).digest("hex");
++
++function git(root, args) {
++  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 1024 * 1024 });
++  return run.error || run.status !== 0 ? null : String(run.stdout).trim();
++}
++
++function recordsPath(root) {
++  const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
++  return common === null ? null : join(common, "agent-pipeline", "publication-readback", "records.jsonl");
++}
++
++/** Reads and checks the whole chain. `damaged` names the first line that does not follow from the one before it. */
++function readRecords(path) {
++  if (!existsSync(path)) return { status: "empty", records: [], lastDigest: null };
++  const lines = readFileSync(path, "utf8").split("\n").filter((line) => line !== "");
++  const records = [];
++  let lastDigest = null;
++  for (const [index, line] of lines.entries()) {
++    let record;
++    try { record = JSON.parse(line); } catch { return { status: "damaged", line: index + 1 }; }
++    if (record?.schema !== PUBLICATION_READBACK_RECORD_SCHEMA || record.previousSha256 !== lastDigest) return { status: "damaged", line: index + 1 };
++    records.push(record);
++    lastDigest = sha256(line);
++  }
++  return { status: records.length === 0 ? "empty" : "read", records, lastDigest };
++}
++
++function appendLine(path, line) {
++  ensurePrivateDirectory(dirname(path));
++  const descriptor = openSync(path, "a", 0o600);
++  try { writeSync(descriptor, `${line}\n`); fsyncSync(descriptor); } finally { closeSync(descriptor); }
++}
++
++const refused = (code, reason, repair) => ({ exitCode: 1, result: { schema: RESULT_SCHEMA, status: "refused", code, reason, repair } });
++const lineFor = (record) => `**Publication:** ${record.destination} on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`;
++const DAMAGED_REPAIR = "Do not edit the file. Compare it with the remote by hand and report it; the record is append-only, so there is no repair command.";
++
++/** @param {{root: string, remote: string, destination: string}} input `deps` ({ now, lsRemoteSpawn }) is for tests. */
++export function recordPublicationReadback({ root, remote, destination }, deps = {}) {
++  const remotes = String(git(root, ["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
++  if (!remotes.includes(remote)) return refused("PRB-REMOTE-UNKNOWN", `this repository has no remote named "${remote}"`, "use a name from git remote");
++  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
++  const path = recordsPath(root);
++  if (head === null || path === null) return refused("PRB-REPOSITORY-UNREADABLE", "HEAD or the Git directory could not be read", "repair the repository, then run this again");
++  const held = remoteCommit(root, remote, destination, deps);
++  if (held === null) return refused("PRB-REMOTE-UNREADABLE", `the remote gave no single answer for ${destination}; nothing was written`, "check that the push really happened and that the remote is reachable, then run this again");
++  const existing = readRecords(path);
++  if (existing.status === "damaged") return refused("PRB-RECORDS-DAMAGED", `line ${existing.line} of the readback record does not follow from the line before it; nothing was written`, DAMAGED_REPAIR);
++  const ancestor = held !== head && spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", held, head], { shell: false, timeout: 15_000 }).status === 0;
++  const status = held === head ? "confirmed" : ancestor ? "local-ahead" : "differs";
++  const last = existing.records.at(-1);
++  const same = last !== undefined && last.remote === remote && last.destination === destination && last.head === head && last.remoteCommit === held && last.status === status;
++  const record = same ? last : { schema: PUBLICATION_READBACK_RECORD_SCHEMA, recordedAt: (deps.now ?? (() => new Date()))().toISOString(), remote, destination, head, remoteCommit: held, status, previousSha256: existing.lastDigest };
++  if (!same) appendLine(path, JSON.stringify(record));
++  const meaning = status === "confirmed" ? "The remote holds HEAD." : status === "local-ahead" ? "The remote holds an ancestor of HEAD; the local commits after it are not published." : "The remote holds a commit that is not HEAD and not one of its ancestors: check what was pushed.";
++  return { exitCode: status === "differs" ? 1 : 0, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record),
++    message: `${meaning} Recorded privately outside the working tree, so no commit is needed. Take handoverLine into the next handover you write anyway; never make a commit only for it, least of all after the freeze.` } };
++}
++
++export function inspectPublicationReadback({ root }) {
++  const path = recordsPath(root);
++  if (path === null) return refused("PRB-REPOSITORY-UNREADABLE", "the Git directory could not be read", "repair the repository, then run this again");
++  const existing = readRecords(path);
++  if (existing.status === "damaged") return refused("PRB-RECORDS-DAMAGED", `line ${existing.line} of the readback record does not follow from the line before it`, DAMAGED_REPAIR);
++  const latest = existing.records.at(-1) ?? null;
++  return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: latest === null ? "no-record" : "read", count: existing.records.length, latest, ...(latest === null ? {} : { handoverLine: lineFor(latest) }) } };
++}
+diff --git a/plugins/pipeline-core/lib/publication-readback-stop.mjs b/plugins/pipeline-core/lib/publication-readback-stop.mjs
+index 88c5605c76588087e650e1f04d16fe867277ac8d..7805a9180b052698d10c600dc4ad79ecd5639ee7 100644
+--- a/plugins/pipeline-core/lib/publication-readback-stop.mjs
++++ b/plugins/pipeline-core/lib/publication-readback-stop.mjs
+@@ -112,7 +112,7 @@ export async function recordPushesAtStop({ cwd }, deps = {}) {
+     return known.has(key) || Object.hasOwn(attempts, key) ? [] : [{ ...found, commit, key }];
+   }).slice(0, MAX_RECORDS_PER_STOP);
+   if (open.length === 0) return { recorded: [], skipped: "nothing-new" };
+-  const recordReadback = deps.recordReadback ?? (await import("../scripts/publication-readback.mjs")).recordPublicationReadback;
++  const recordReadback = deps.recordReadback ?? (await import("./publication-readback-core.mjs")).recordPublicationReadback;
+   const recorded = [];
+   for (const { remote, destination, commit, key } of open) {
+     attempts[key] = nowMs + RETRY_AFTER_MS;
+diff --git a/plugins/pipeline-core/lib/push-prepare-core.mjs b/plugins/pipeline-core/lib/push-prepare-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2d1021afa79bb82c540b108cb87e392314942bea
+--- /dev/null
++++ b/plugins/pipeline-core/lib/push-prepare-core.mjs
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: SUL-1.0
++// Moved verbatim from scripts/push-prepare.mjs (candidate 33, slice C33-L3PR1); the script imports and re-exports remoteCommit and keeps its CLI.
++import { spawnSync } from "node:child_process";
++
++export const REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
++export const DESTINATION_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
++const REMOTE_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
++
++/**
++ * D161: the commit the remote holds at `destination`, or `null` for anything short of one
++ * unambiguous answer. A bounded, read-only `git ls-remote`; it never fetches and never writes a
++ * ref. A remote-tracking ref is deliberately NOT consulted: it only moves on a fetch, and a
++ * repository whose fetch configuration is broken keeps a stale one forever.
++ */
++export function remoteCommit(dir, remote, destination, deps = {}) {
++  if (!REMOTE_RE.test(remote ?? "") || String(remote).startsWith("-")) return null;
++  if (!DESTINATION_RE.test(destination ?? "")) return null;
++  const spawn = deps.lsRemoteSpawn ?? spawnSync;
++  try {
++    const result = spawn("git", ["-C", dir, "ls-remote", "--", remote, destination],
++      { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
++    if (result?.status !== 0 || typeof result.stdout !== "string") return null;
++    const matches = result.stdout.split("\n").filter((line) => line !== "").map((line) => line.split("\t"))
++      .filter((fields) => fields.length === 2 && fields[1] === destination);
++    if (matches.length !== 1 || !REMOTE_OBJECT_ID_RE.test(matches[0][0])) return null;
++    return matches[0][0];
++  } catch { return null; }
++}
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index a5f72b1ddb6ff9c8628dfc1d6e08fd4b28b27ebf..cf4675b53a082bbb63e46dd5fb6539ad76d8c619 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -56,14 +56,12 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ // from the list, so the list is a self-pruning copy of a live fact and is removed when the declared module graph enforces the layer order.
+ // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+-  "analysis-run.mjs",
+   "calibration-verify-commit-transition.mjs",
+   "chat-gate-ceremony.mjs",
+   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+-  "doc-reader-plan-scope.mjs",
+   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+   "project-onboarding-v3.mjs",
+-  "publication-readback-stop.mjs", "rebind-approval.mjs",
++  "rebind-approval.mjs",
+   "session-authority-observers.mjs", "session-authority-registry.mjs",
+   "session-requester-bridge-owner-route.mjs",
+ ]);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index 5a229f4c5424a9338c272def0f48d50ed49bcf95..ddc8e9863113bb8eaaffc56e324fdad4fa7f5e9c 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -623,7 +623,8 @@ import { reopenDesignNextActionText } from "../lib/authority-restore.mjs";
+ 
+ import { prepareCalibrationVerifyCommitTransition, completeCalibrationVerifyCommitTransition, abandonCalibrationVerifyCommitTransition, rollbackCalibrationVerifyCommitTransition, inspectCommittedCalibrationVerifyLayout, inspectReplayableCalibrationVerifyLayout, inspectCurrentCalibrationVerifyReady, configureVerifyRepair } from "../lib/calibration-verify-commit-transition.mjs";
+ 
+-export const SCHEMA_ID = "pipeline.state.v0";
++import { SCHEMA_ID, classifyVerifyCommand, projectDir, readState, statePath } from "../lib/pipeline-state-core.mjs";
++export { SCHEMA_ID, classifyVerifyCommand, projectDir, readState, statePath } from "../lib/pipeline-state-core.mjs";
+ /** C30J-J1: the one list of the two phases an active feature can be in. */
+ const ACTIVE_FEATURE_PHASES = new Set(["design", "implementation"]);
+ export const CONTINUITY_LOCK_SCHEMA_ID = "pipeline.continuity-lock.v0";
+@@ -925,21 +926,6 @@ const LEGACY_PO_GATE_AUTHORITY_KEYS = [
+   "repositoryFingerprint", "planPath", "planSha256",
+ ];
+ 
+-/** Resolves the target project dir: $CLAUDE_PROJECT_DIR, else process.cwd(). */
+-export function projectDir() {
+-  return process.env.CLAUDE_PROJECT_DIR || process.cwd();
+-}
+-
+-/** Path to the state file under a given project dir. */
+-export function statePath(dir = projectDir()) {
+-  const authority = resolveProjectAuthorityPaths({ rootDir: dir });
+-  if (authority.status === "ready") return join(dir, authority.state);
+-  const neutral = join(dir, NEUTRAL_STATE);
+-  const legacy = join(dir, LEGACY_STATE);
+-  if (existsSync(neutral) || !existsSync(legacy)) return neutral;
+-  return legacy;
+-}
+-
+ /** G20-51: run the unchanged register-feature-package.mjs once after the architecture is materialized; its typed result, compacted. */
+ function autoRegisterFeaturePackage(dir) {
+   const script = fileURLToPath(new URL("./register-feature-package.mjs", import.meta.url));
+@@ -994,42 +980,6 @@ function stateDirectory(dir) {
+   return dirname(statePath(dir));
+ }
+ 
+-/**
+- * Reads the state file. Never throws.
+- * Returns one of:
+- *   { status: "absent" }
+- *   { status: "ok", state }
+- *   { status: "malformed", error: "<English reason>" }
+- */
+-export function readState(dir = projectDir()) {
+-  const p = statePath(dir);
+-  let raw;
+-  try {
+-    raw = readFileSync(p, "utf8");
+-  } catch {
+-    return { status: "absent" };
+-  }
+-  let parsed;
+-  try {
+-    parsed = JSON.parse(raw);
+-  } catch (e) {
+-    return { status: "malformed", error: `invalid JSON (${e.message})` };
+-  }
+-  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+-    return { status: "malformed", error: "content is not a top-level JSON object" };
+-  }
+-  if (parsed.schema !== undefined && parsed.schema !== SCHEMA_ID) {
+-    return { status: "malformed", error: `unknown schema "${parsed.schema}" (expected "${SCHEMA_ID}")` };
+-  }
+-  if (p === join(dir, NEUTRAL_STATE)) {
+-    const portability = validatePortablePipelineState(parsed);
+-    if (!portability.ok) {
+-      return { status: "malformed", error: `${portability.code}: ${portability.reason}` };
+-    }
+-  }
+-  return { status: "ok", state: parsed };
+-}
+-
+ function writeState(dir, state, expectedState, options = {}) {
+   const frame = stateAuthorityInvocation;
+   if(frame?.deferredCompanion && !frame.validatingCompanion) {
+@@ -3718,37 +3668,6 @@ function isBlank(v) {
+   return v === undefined || v === null || String(v).trim() === "";
+ }
+ 
+-// NVA-CF-VERIFYDEADLOCK (backlog: pipeline.verify-contract-fails-until-configured-
+-// but-gs-10-blocks-configuring-it). GS-10 (guard-gate-strength.mjs) refuses any
+-// Edit/Write/Bash write to `project/pipeline.json` -- the file the onboarding seed
+-// (`UNCONFIGURED_VERIFY`, project-onboarding-v3.mjs) intentionally leaves failing
+-// until a real verify command replaces it. Nothing sanctioned let an agent make
+-// that replacement, so two independent 2026-08-29 greenfield sessions fell back to
+-// a human `git commit --no-verify` bypass. PO decision: fix it the same way the
+-// sibling trust-anchor deadlock was fixed -- write the real value as part of the
+-// SAME transaction that unlocks the next stage, here `set-phase --phase
+-// implementation`, which is the one sanctioned CLI mutation, not a raw Edit/Write
+-// tool call, so it is not itself subject to the GS-10 PreToolUse hook.
+-//
+-// The exact substring `UNCONFIGURED_VERIFY` (project-onboarding-v3.mjs) always
+-// carries in its seeded placeholder message. push-gate-satisfiability.mjs already
+-// does this exact substring match in `checkVerifyContractConfigured()`, but that
+-// function is not imported here: push-gate-satisfiability.mjs imports
+-// push-prepare.mjs, which imports `run` FROM this file, so importing back from
+-// push-gate-satisfiability.mjs would be circular. This is a narrow, deliberate
+-// mirror of that same documented, stable-wording rationale, not a re-derivation.
+-const UNCONFIGURED_VERIFY_MARKER = "the verify contract of this project is not configured";
+-
+-/**
+- * One raw-value classifier for the writer, inspect route and lifecycle guard.
+- * Keeping the placeholder marker here prevents the guard from admitting a value
+- * the writer immediately refuses (or maintaining a second marker that can drift).
+- */
+-export function classifyVerifyCommand(command) {
+-  if (typeof command !== "string" || command.trim() === "") return "baseline-only";
+-  return command.includes(UNCONFIGURED_VERIFY_MARKER) ? "baseline-only" : "configured";
+-}
+-
+ /**
+  * Read-only: classifies the project calibration's `verify` field the same way
+  * push-gate-satisfiability.mjs's `checkVerifyContractConfigured()` does (missing /
+diff --git a/plugins/pipeline-core/scripts/publication-readback.mjs b/plugins/pipeline-core/scripts/publication-readback.mjs
+index 28b9151cda3c7bd312e1a547582252a6201ced17..9f0603b44543330df7998f2cf39a19f04cfde543 100644
+--- a/plugins/pipeline-core/scripts/publication-readback.mjs
++++ b/plugins/pipeline-core/scripts/publication-readback.mjs
+@@ -15,86 +15,13 @@
+  * Status: `confirmed` (the remote holds HEAD), `local-ahead` (the remote holds an ancestor of HEAD), `differs` (anything else).
+  * Output: ONE JSON line. Exit 0 confirmed, local-ahead or a readable inspect; 1 refused or differs; 2 usage. It never pushes, fetches or changes a ref.
+  */
+-import { spawnSync } from "node:child_process";
+-import { createHash } from "node:crypto";
+-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, realpathSync, statSync, writeSync } from "node:fs";
+-import { dirname, join } from "node:path";
++import { realpathSync, statSync } from "node:fs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { ensurePrivateDirectory } from "../lib/private-boundary.mjs";
+-import { remoteCommit } from "./push-prepare.mjs";
++import { PUBLICATION_READBACK_RECORD_SCHEMA, RESULT_SCHEMA, inspectPublicationReadback, recordPublicationReadback } from "../lib/publication-readback-core.mjs";
+ 
+-export const PUBLICATION_READBACK_RECORD_SCHEMA = "pipeline.publication-readback.v1";
+-const RESULT_SCHEMA = "pipeline.publication-readback-result.v1";
++export { PUBLICATION_READBACK_RECORD_SCHEMA, inspectPublicationReadback, recordPublicationReadback };
+ const DESTINATION = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+ const USAGE = "usage: publication-readback.mjs record --root <project-root> --remote <name> --destination refs/heads/<branch> | publication-readback.mjs inspect --root <project-root>";
+-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+-
+-function git(root, args) {
+-  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 1024 * 1024 });
+-  return run.error || run.status !== 0 ? null : String(run.stdout).trim();
+-}
+-
+-function recordsPath(root) {
+-  const common = git(root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+-  return common === null ? null : join(common, "agent-pipeline", "publication-readback", "records.jsonl");
+-}
+-
+-/** Reads and checks the whole chain. `damaged` names the first line that does not follow from the one before it. */
+-function readRecords(path) {
+-  if (!existsSync(path)) return { status: "empty", records: [], lastDigest: null };
+-  const lines = readFileSync(path, "utf8").split("\n").filter((line) => line !== "");
+-  const records = [];
+-  let lastDigest = null;
+-  for (const [index, line] of lines.entries()) {
+-    let record;
+-    try { record = JSON.parse(line); } catch { return { status: "damaged", line: index + 1 }; }
+-    if (record?.schema !== PUBLICATION_READBACK_RECORD_SCHEMA || record.previousSha256 !== lastDigest) return { status: "damaged", line: index + 1 };
+-    records.push(record);
+-    lastDigest = sha256(line);
+-  }
+-  return { status: records.length === 0 ? "empty" : "read", records, lastDigest };
+-}
+-
+-function appendLine(path, line) {
+-  ensurePrivateDirectory(dirname(path));
+-  const descriptor = openSync(path, "a", 0o600);
+-  try { writeSync(descriptor, `${line}\n`); fsyncSync(descriptor); } finally { closeSync(descriptor); }
+-}
+-
+-const refused = (code, reason, repair) => ({ exitCode: 1, result: { schema: RESULT_SCHEMA, status: "refused", code, reason, repair } });
+-const lineFor = (record) => `**Publication:** ${record.destination} on remote ${record.remote} holds ${record.remoteCommit.slice(0, 12)}, read back ${record.recordedAt} (${record.status}).`;
+-const DAMAGED_REPAIR = "Do not edit the file. Compare it with the remote by hand and report it; the record is append-only, so there is no repair command.";
+-
+-/** @param {{root: string, remote: string, destination: string}} input `deps` ({ now, lsRemoteSpawn }) is for tests. */
+-export function recordPublicationReadback({ root, remote, destination }, deps = {}) {
+-  const remotes = String(git(root, ["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+-  if (!remotes.includes(remote)) return refused("PRB-REMOTE-UNKNOWN", `this repository has no remote named "${remote}"`, "use a name from git remote");
+-  const head = git(root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+-  const path = recordsPath(root);
+-  if (head === null || path === null) return refused("PRB-REPOSITORY-UNREADABLE", "HEAD or the Git directory could not be read", "repair the repository, then run this again");
+-  const held = remoteCommit(root, remote, destination, deps);
+-  if (held === null) return refused("PRB-REMOTE-UNREADABLE", `the remote gave no single answer for ${destination}; nothing was written`, "check that the push really happened and that the remote is reachable, then run this again");
+-  const existing = readRecords(path);
+-  if (existing.status === "damaged") return refused("PRB-RECORDS-DAMAGED", `line ${existing.line} of the readback record does not follow from the line before it; nothing was written`, DAMAGED_REPAIR);
+-  const ancestor = held !== head && spawnSync("git", ["-C", root, "merge-base", "--is-ancestor", held, head], { shell: false, timeout: 15_000 }).status === 0;
+-  const status = held === head ? "confirmed" : ancestor ? "local-ahead" : "differs";
+-  const last = existing.records.at(-1);
+-  const same = last !== undefined && last.remote === remote && last.destination === destination && last.head === head && last.remoteCommit === held && last.status === status;
+-  const record = same ? last : { schema: PUBLICATION_READBACK_RECORD_SCHEMA, recordedAt: (deps.now ?? (() => new Date()))().toISOString(), remote, destination, head, remoteCommit: held, status, previousSha256: existing.lastDigest };
+-  if (!same) appendLine(path, JSON.stringify(record));
+-  const meaning = status === "confirmed" ? "The remote holds HEAD." : status === "local-ahead" ? "The remote holds an ancestor of HEAD; the local commits after it are not published." : "The remote holds a commit that is not HEAD and not one of its ancestors: check what was pushed.";
+-  return { exitCode: status === "differs" ? 1 : 0, result: { schema: RESULT_SCHEMA, status, record, unchanged: same, handoverLine: lineFor(record),
+-    message: `${meaning} Recorded privately outside the working tree, so no commit is needed. Take handoverLine into the next handover you write anyway; never make a commit only for it, least of all after the freeze.` } };
+-}
+-
+-export function inspectPublicationReadback({ root }) {
+-  const path = recordsPath(root);
+-  if (path === null) return refused("PRB-REPOSITORY-UNREADABLE", "the Git directory could not be read", "repair the repository, then run this again");
+-  const existing = readRecords(path);
+-  if (existing.status === "damaged") return refused("PRB-RECORDS-DAMAGED", `line ${existing.line} of the readback record does not follow from the line before it`, DAMAGED_REPAIR);
+-  const latest = existing.records.at(-1) ?? null;
+-  return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: latest === null ? "no-record" : "read", count: existing.records.length, latest, ...(latest === null ? {} : { handoverLine: lineFor(latest) }) } };
+-}
+ 
+ function parse(argv) {
+   const [verb, ...rest] = argv;
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index 3c754ef966b5f38e34dae845dd3cc71a5b69b369..bf4883ec2b80b70bde7e2f34639a7fba65795fc6 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -70,11 +70,10 @@ import { requiresPublicationReview } from "../lib/publication-review-requirement
+ import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
+ import { isConsumerReleaseProject } from "../lib/critical-action-authorization.mjs";
+ import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
++import { DESTINATION_RE, REMOTE_RE, remoteCommit } from "../lib/push-prepare-core.mjs";
+ 
+ export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
+ export const PIPELINE_STATE_SCRIPT_PATH = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
+-const REMOTE_RE = /^[A-Za-z0-9._-]{1,80}$/u;
+-const DESTINATION_RE = /^refs\/heads\/[A-Za-z0-9._/-]{1,200}$/u;
+ export const PUSH_THREAT_MODEL_PATH = "project/push-threat-model.md";
+ 
+ function readCandidateSource(dir, commit, path) {
+@@ -664,28 +663,8 @@ export function criticalArtifactPaths(dir, deps = {}) {
+   return build(dir, gitCommonDir);
+ }
+ 
+-const REMOTE_OBJECT_ID_RE = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+ 
+-/**
+- * D161: the commit the remote holds at `destination`, or `null` for anything short of one
+- * unambiguous answer. A bounded, read-only `git ls-remote`; it never fetches and never writes a
+- * ref. A remote-tracking ref is deliberately NOT consulted: it only moves on a fetch, and a
+- * repository whose fetch configuration is broken keeps a stale one forever.
+- */
+-export function remoteCommit(dir, remote, destination, deps = {}) {
+-  if (!REMOTE_RE.test(remote ?? "") || String(remote).startsWith("-")) return null;
+-  if (!DESTINATION_RE.test(destination ?? "")) return null;
+-  const spawn = deps.lsRemoteSpawn ?? spawnSync;
+-  try {
+-    const result = spawn("git", ["-C", dir, "ls-remote", "--", remote, destination],
+-      { encoding: "utf8", shell: false, timeout: 15000, maxBuffer: 65536, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
+-    if (result?.status !== 0 || typeof result.stdout !== "string") return null;
+-    const matches = result.stdout.split("\n").filter((line) => line !== "").map((line) => line.split("\t"))
+-      .filter((fields) => fields.length === 2 && fields[1] === destination);
+-    if (matches.length !== 1 || !REMOTE_OBJECT_ID_RE.test(matches[0][0])) return null;
+-    return matches[0][0];
+-  } catch { return null; }
+-}
++export { remoteCommit };
+ 
+ /**
+  * D206 NOTE -- LEGACY ONLY. `approve-push` no longer writes `pushApproval.lastApproved` into the

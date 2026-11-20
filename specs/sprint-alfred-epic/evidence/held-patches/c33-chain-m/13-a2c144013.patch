@@ -1,0 +1,13 @@
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index 4611963d76c920578e69466ffe7a56c501aeeb81..932aee4f0f25c19f52e173527bae7ac45261b68a 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -6188,6 +6188,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
+       ["./security-scanner-diagnostics-publication.mjs", ["plugins", "pipeline-core", "lib", "security-scanner-diagnostics-publication.mjs"]],
+       ["./security-remote-identity.mjs", ["plugins", "pipeline-core", "lib", "security-remote-identity.mjs"]],
+       ["../scripts/security-adapters/gitleaks.mjs", ["plugins", "pipeline-core", "scripts", "security-adapters", "gitleaks.mjs"]],
++      // Candidate 33 (L3-pub group 2): the gitleaks adapter re-exports its code from lib/gitleaks-core.mjs, so the import closure of this fixture grew by it.
++      ["./gitleaks-core.mjs", ["plugins", "pipeline-core", "lib", "gitleaks-core.mjs"]],
+       // QG-04 restatement (candidate 22b CGF-06): the gitleaks adapter now reads the known Pipeline schemas from this module, so the import closure of this fixture grew by it.
+       ["./generated-artefact-schema.mjs", ["plugins", "pipeline-core", "lib", "generated-artefact-schema.mjs"]],
+       ["../scripts/security-adapters/osv-scanner.mjs", ["plugins", "pipeline-core", "scripts", "security-adapters", "osv-scanner.mjs"]],

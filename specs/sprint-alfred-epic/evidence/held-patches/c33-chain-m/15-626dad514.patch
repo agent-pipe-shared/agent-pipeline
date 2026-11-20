@@ -1,0 +1,2426 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 1d0b19a340fda03fab8d07fdc39627421e675c26..5630dcad4e4c4ef1754c35d901a898925eba22c9 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -162,6 +162,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/guard-gate-strength-core.mjs` (candidate 33, L2-gate: the gate-strength table, the live-plugin-root rule (GS-6) and the path matcher, whose hook `hooks/guard-gate-strength.mjs` imports and re-exports them),
+   `lib/guard-dispatch-core.mjs`, `lib/guard-dispatch-budget-core.mjs` (candidate 33, L2-dispatch: the briefing route binding and the launch-observation pieces moved out of the two dispatch hooks, which import them),
+   `lib/project-onboarding-v3-core.mjs`, `lib/project-onboarding-v3-recovery-core.mjs`, `lib/human-guard-override-patch-core.mjs` (candidate 33: the onboarding source-recovery and manifest-repair block and the override patch-envelope converter, moved out of the two kernel-listed lib files, which import and re-export them; `policySha256` of the override plugin identity binds the facade together with every `lib/human-guard-override-*-core.mjs` file, so a cut of the override code never drops bytes out of the identity),
++  `lib/critic-accepted-contract-core.mjs`, `lib/pipeline-state-accepted-contract-core.mjs`, `lib/pipeline-state-plan-approval-core.mjs` (candidate 33, PS second cut: the accepted-delivery-contract reader, the plan-approval observer for calibration and the critic accepted-contract implementation, moved out of `scripts/pipeline-state.mjs` and `lib/critic-accepted-contract.mjs`, which import and re-export them; they hold no state write),
+   `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+diff --git a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+index 73229ad3fa59934e55b971d73eedbb1718c5146f..f6c6d8e3c92cecb3270966dc67058471570728a7 100644
+--- a/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
++++ b/plugins/pipeline-core/lib/calibration-verify-commit-transition.mjs
+@@ -10,7 +10,8 @@ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { observeCurrentPlanApprovalForCalibration, inspectValidatedCalibrationSourceWitness, retireDeadCalibrationContinuityLock } from "../scripts/pipeline-state.mjs";
++import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
++import { inspectValidatedCalibrationSourceWitness, retireDeadCalibrationContinuityLock } from "../scripts/pipeline-state.mjs";
+ import { classifyVerifyCommand } from "./pipeline-state-core.mjs";
+ import { isActiveSourceOwnedSessionAuthorityBoundary } from "./session-authority-registry.mjs";
+ import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";
+diff --git a/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs b/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..60426ac2f80a1d62cb3043c2253448431e605e97
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs
+@@ -0,0 +1,447 @@
++// SPDX-License-Identifier: SUL-1.0
++// Guard module "critic-accepted-contract-core" (layer 0), split out of critic-accepted-contract.mjs; declarations moved verbatim (s2-guard-split-plan.md).
++
++import { createHash } from "node:crypto";
++import { canonical, verifyPoApprovalProof } from "./po-approval-proof.mjs";
++import { verifyAgainstTrustAnchors } from "./critical-human-proof-policy.mjs";
++import { createDesignApprovalRequest, verifyDesignApprovalRequest } from "./design-approval-binding.mjs";
++import { validPlanSubmission, validCurrentPlanApproval, sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
++
++export const ACCEPTED_DELIVERY_CONTRACT_SCHEMA = 'pipeline.accepted-delivery-contract-evidence.v1';
++
++export const ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA = 'pipeline.accepted-delivery-contract-reference.v1';
++
++export const SHA = /^[a-f0-9]{64}$/u;
++
++const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
++
++/**
++ * The one acceptance-criterion id grammar; every site that names a criterion id uses it.
++ * Closed: the plain `AC-<n>` and the compound `AC-E<epic>-<story>-<nn>` (three numeric segments).
++ * The compound form is deliberately not a general `AC-` plus alphanumeric segments: with exactly three
++ * numeric segments no admitted id is a `-`-delimited prefix of another admitted id (a general form would
++ * admit `AC-E1-01` beside `AC-E1-01-09`), and the plain form cannot prefix a compound one because a
++ * compound segment starts with `E`. `{0,60}` keeps every admitted id within 64 characters.
++ * Unanchored source for embedding in a larger expression; match an id with `isCriterionId`, never by prefix.
++ */
++export const CRITERION_ID_SOURCE = 'AC-(?:[1-9][0-9]{0,60}|E[1-9][0-9]{0,3}-[0-9]{1,4}-[0-9]{1,4})';
++
++export const CRITERION_ID = new RegExp(`^${CRITERION_ID_SOURCE}$`, 'u');
++
++export const CRITERION_ID_MAX_LENGTH = 64;
++
++export const isCriterionId = value => typeof value === 'string' && value.length <= CRITERION_ID_MAX_LENGTH && CRITERION_ID.test(value);
++
++const BULLET_ITEM = new RegExp(`^[-+*] \\*\\*(${CRITERION_ID_SOURCE}):\\*\\* (\\S.*)$`, 'u');
++
++const NUMBERED_ITEM = new RegExp(`^([1-9][0-9]*)\\. \\*\\*(${CRITERION_ID_SOURCE}):\\*\\* (\\S.*)$`, 'u');
++
++const BULLET_CONTINUATION = /^(?: {2,}|\t)\S/u;
++
++export const own = (v, keys) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k));
++
++export const eq = (a,b) => canonical(a) === canonical(b);
++
++const hash = v => createHash('sha256').update(canonical(v)).digest('hex');
++
++const no = code => ({ok:false,code});
++
++const envelopeKeys = ['schema','repositoryFingerprint','featureId','manifestPath','submission','approval','request','policyBinding'];
++
++const inputKeys = envelopeKeys.filter(k => k !== 'schema');
++
++const observationKeys = ['repositoryFingerprint','manifestPath','submission','approval','candidate','receipts','currentSources','policy','policyBinding','selectedMode'];
++
++const pathFor = (featureId, digest) => `specs/${featureId}/evidence/accepted-delivery-contract-${digest}.json`;
++
++function validEnvelope(envelope) {
++  if (!own(envelope,envelopeKeys) || envelope.schema !== ACCEPTED_DELIVERY_CONTRACT_SCHEMA || !SHA.test(envelope.repositoryFingerprint)
++    || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(envelope.featureId ?? '') || envelope.manifestPath !== `specs/${envelope.featureId}/lifecycle.json`
++    || !validPlanSubmission(envelope.submission) || envelope.submission.featureId !== envelope.featureId
++    || envelope.approval?.schema !== 'pipeline.plan-approval.v8' || !validCurrentPlanApproval(envelope.approval)
++    || envelope.approval.submissionSha256 !== sha256CanonicalJson(envelope.submission) || envelope.approval.profileSha256 !== envelope.submission.profileSha256
++    || envelope.approval.poGateAuthority.repositoryFingerprint !== envelope.repositoryFingerprint
++    || envelope.approval.poGateAuthority.planPath !== envelope.submission.planPath || envelope.approval.poGateAuthority.planSha256 !== envelope.submission.planSha256
++    || envelope.approval.poGateAuthority.specPath !== envelope.submission.specPath || envelope.approval.poGateAuthority.specSha256 !== envelope.submission.specSha256
++    || !own(envelope.policyBinding,['path','blobOid','sha256','mode']) || !OID.test(envelope.policyBinding.blobOid) || !SHA.test(envelope.policyBinding.sha256)
++    || !['signature','chat'].includes(envelope.policyBinding.mode) || envelope.policyBinding.path !== (envelope.policyBinding.mode === 'chat' ? 'pipeline.user.yaml' : 'project/critical-human-proof.json')) return false;
++  const approval = envelope.approval.designApproval;
++  if (!approval || approval.mode !== envelope.policyBinding.mode || approval.approvedBy !== envelope.approval.approvedBy
++    || !eq(envelope.request?.binding,envelope.approval.designApprovalBinding)
++    || envelope.request?.binding?.sources?.prd?.path !== envelope.submission.planPath || envelope.request?.binding?.sources?.prd?.sha256 !== envelope.submission.planSha256
++    || envelope.request?.binding?.sources?.spec?.path !== envelope.submission.specPath || envelope.request?.binding?.sources?.spec?.sha256 !== envelope.submission.specSha256) return false;
++  const made = createDesignApprovalRequest({binding:envelope.request?.binding,candidate:envelope.request?.approvalIntent?.value?.candidate});
++  return made.ok && eq(made.request,envelope.request) && made.request.bindingSha256 === approval.bindingSha256 && made.intentSha256 === approval.intentSha256;
++}
++
++export function createAcceptedDeliveryContractEnvelope(input) {
++  try {
++    if (!own(input,inputKeys)) return no('CAC-ENVELOPE-INVALID');
++    const envelope = structuredClone({schema:ACCEPTED_DELIVERY_CONTRACT_SCHEMA,...input});
++    if (!validEnvelope(envelope)) return no('CAC-ENVELOPE-INVALID');
++    const sha256 = hash(envelope);
++    return {ok:true,envelope,sha256,path:pathFor(envelope.featureId,sha256)};
++  } catch { return no('CAC-ENVELOPE-INVALID'); }
++}
++
++function originalProjection(approval, envelope) {
++  if (approval?.schema === 'pipeline.plan-approval.v8') return approval;
++  if (approval?.schema !== 'pipeline.plan-approval.v9' || !validCurrentPlanApproval(approval)) return null;
++  const digest = hash(envelope);
++  if (!eq(approval.acceptedContract,{schema:ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA,path:pathFor(envelope.featureId,digest),sha256:digest})) return null;
++  const projected = {...approval,schema:'pipeline.plan-approval.v8'};
++  delete projected.acceptedContract;
++  return projected;
++}
++
++/** Controlled unit observations are not a serialized authorization token. Runtime reads them afresh. */
++export function verifyAcceptedDeliveryContract({envelope,observations} = {}) {
++  try {
++    if (!validEnvelope(envelope) || !own(observations,observationKeys)) return no('CAC-ENVELOPE-INVALID');
++    if (observations.repositoryFingerprint !== envelope.repositoryFingerprint || observations.manifestPath !== envelope.manifestPath
++      || !eq(observations.submission,envelope.submission)) return no('CAC-SOURCE-BINDING-MISMATCH');
++    if (!eq(originalProjection(observations.approval,envelope),envelope.approval)) return no('CAC-APPROVAL-STALE');
++    if (!eq(observations.candidate,envelope.request.approvalIntent.value.candidate)) return no('CAC-SOURCE-BINDING-MISMATCH');
++    if (!eq(observations.policyBinding,envelope.policyBinding)) return no('CAC-POLICY-BINDING-MISMATCH');
++    const mode = observations.selectedMode;
++    if (!own(mode,['mode','scope','source']) || mode.mode !== envelope.policyBinding.mode
++      || !['signature','chat'].includes(mode.mode)) return no('CAC-MODE-UNAVAILABLE');
++    // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
++    const sealPlanSha256 = envelope.request.binding?.sealPlanSha256;
++    const bound = verifyDesignApprovalRequest({request:envelope.request,featureId:envelope.featureId,receipts:observations.receipts,currentSources:observations.currentSources,
++      ...(sealPlanSha256 === undefined ? {} : {sealPlanSha256})});
++    if (!bound.ok) return no('CAC-SOURCE-BINDING-MISMATCH');
++    const approval = envelope.approval.designApproval;
++    let signer = null;
++    if (mode.mode === 'chat') {
++      if (mode.scope !== 'global' || mode.source !== 'pipeline.user.yaml' || approval.proof !== null || approval.proofSha256 !== null) return no('CAC-MODE-UNAVAILABLE');
++    } else {
++      const policy = observations.policy;
++      if (!policy?.ok || !approval.proof || approval.proofSha256 !== hash(approval.proof)
++        || approval.approvedBy !== `verified:${approval.proof.keyReference}`) return no('CAC-PROOF-INVALID');
++      const verified = Array.isArray(policy.trustAnchors)
++        ? verifyAgainstTrustAnchors({intent:envelope.request.approvalIntent,anchors:policy.trustAnchors,proof:approval.proof})
++        : verifyPoApprovalProof({intent:envelope.request.approvalIntent,trustPolicy:policy.trustAnchor,proof:approval.proof});
++      if (!verified.verified || verified.proofSha256 !== approval.proofSha256) return no('CAC-PROOF-INVALID');
++      signer = verified.signer ?? {keyReference:policy.trustAnchor.keyReference,publicKeySha256:policy.trustAnchor.publicKeySha256};
++    }
++    return {ok:true,authorityBasis:mode.mode === 'chat' ? 'chat-attributed-unattested' : 'signature',cryptographicallyAuthenticated:mode.mode === 'signature',
++      envelopeSha256:hash(envelope),featureId:envelope.featureId,manifestPath:envelope.manifestPath,submissionSha256:hash(envelope.submission),
++      bindingSha256:bound.bindingSha256,intentSha256:bound.intentSha256,candidate:structuredClone(bound.candidate),sources:structuredClone(observations.currentSources),signer};
++  } catch { return no('CAC-ENVELOPE-INVALID'); }
++}
++
++export function prepareAcceptedContractCapture({state,expectedStateSha256,approval,envelope} = {}) {
++  try {
++    if (!state || sha256CanonicalJson(state) !== expectedStateSha256) return no('CAC-APPROVAL-STALE');
++    if (!validEnvelope(envelope) || !eq(approval,envelope.approval) || !eq(state.planSubmission,envelope.submission)) return no('CAC-SOURCE-BINDING-MISMATCH');
++    const sha256 = hash(envelope), path = pathFor(envelope.featureId,sha256);
++    const nextApproval = {...structuredClone(approval),schema:'pipeline.plan-approval.v9',acceptedContract:{schema:ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA,path,sha256}};
++    if (!validCurrentPlanApproval(nextApproval)) return no('CAC-ENVELOPE-INVALID');
++    const next = {...state,planApproved:true,planApproval:nextApproval};
++    delete next.planRevocation;
++    return {ok:true,state:next,envelope:structuredClone(envelope),sha256,path};
++  } catch { return no('CAC-ENVELOPE-INVALID'); }
++}
++
++/** Publication ordering only; production supplies lock-held CAS and durable readback. */
++export function commitAcceptedContractCapture({capture,persistEnvelope,publishState} = {}) {
++  let retained = false;
++  try {
++    if (!capture?.ok || !validEnvelope(capture.envelope) || hash(capture.envelope) !== capture.sha256
++      || capture.path !== pathFor(capture.envelope.featureId,capture.sha256) || typeof persistEnvelope !== 'function' || typeof publishState !== 'function') return {...no('CAC-ENVELOPE-INVALID'),committed:false,envelopeRetained:false};
++    const stored = persistEnvelope({path:capture.path,sha256:capture.sha256,envelope:capture.envelope});
++    if (!stored?.ok || stored.path !== capture.path || stored.sha256 !== capture.sha256) return {...no('CAC-CAPTURE-READBACK'),committed:false,envelopeRetained:false};
++    retained = true;
++    if (!publishState(capture.state)?.ok) return {...no('CAC-CAPTURE-PUBLICATION'),committed:false,envelopeRetained:true};
++    return {ok:true,committed:true,envelopeRetained:true};
++  } catch { return {...no(retained ? 'CAC-CAPTURE-PUBLICATION' : 'CAC-CAPTURE-READBACK'),committed:false,envelopeRetained:retained}; }
++}
++
++// Normative and excluded heading vocabulary of the criterion scan (shared with `inspectSpecCriterionRows`).
++const NORMATIVE_HEADING = /\b(?:acceptance\s+(?:criteria|requirements)|abnahmekriterien|akzeptanzkriterien|abnahmeanforderungen)\b/iu;
++
++const EXCLUDED_HEADING = /\b(?:examples?|notes?|commentary|beispiele?|hinweise?|anmerkung(?:en)?|kommentare?)\b/iu;
++
++/**
++ * The ordered criterion-row scan of the host parser, exported unchanged so other readers (plan-readiness
++ * hand-off, lib/plan-handoff-readiness.mjs) see exactly the rows `parseAcceptedCriticCriterion` selects from.
++ * Pure and byte-offset exact: `source` is the strictly decoded Spec text; each row carries `id`, `normative`,
++ * `text`, `startByte`, `endByte` and (where the shape has one) `valid` and `parserVersion`. A row is a candidate,
++ * never an acceptance: only the parser's later checks decide whether a locator on it is supported.
++ */
++export function scanAcceptedCriterionRows(source) {
++    const lines = []; let byteOffset = 0;
++    for (const raw of source.split(/(?<=\n)/u)) {
++      lines.push({text:raw.replace(/\r?\n$/u,''),byteOffset}); byteOffset += Buffer.byteLength(raw);
++    }
++    // Normative and excluded heading vocabulary, shared by the table and the clause scanners below (module level).
++    // Two-column acceptance table: a number cell, then a criterion cell. Rows `n` and `R-n` map to `AC-n`.
++    const TWO_COLUMN_NUMBER = /^(?:#|nr\.?|id)$/iu;
++    const TWO_COLUMN_CRITERION = /^(?:kriterium|kriterien|abnahmekriterium|anforderung|criterion|requirement)$/iu;
++    const cells = (text, width = 3) => {
++      // Escaped pipes require a separate Markdown representation; never miscount their columns.
++      if (text.includes('\\|')) return null;
++      const separators = [...text.matchAll(/\|/gu)].map(match => match.index);
++      if (separators.length < 2) return null;
++      const outerLeft = text.slice(0,separators[0]).trim() === '', outerRight = text.slice(separators.at(-1)+1).trim() === '';
++      const limits = [outerLeft ? separators[0]+1 : 0];
++      const ends = [];
++      for (let index = outerLeft ? 1 : 0; index < separators.length - (outerRight ? 1 : 0); index++) {
++        ends.push(separators[index]); limits.push(separators[index]+1);
++      }
++      ends.push(outerRight ? separators.at(-1) : text.length);
++      if (limits.length !== width || ends.length !== width) return null;
++      return limits.map((start,index) => {
++        const raw = text.slice(start,ends[index]), leading = raw.length - raw.trimStart().length;
++        const value = raw.trim(); return {value,start:start+leading,end:start+leading+value.length};
++      });
++    };
++    const headings = [], rows = []; let comment = false, fence = null, table = null;
++    for (let index=0; index<lines.length; index++) {
++      const line = lines[index], text = line.text;
++      if (comment || text.includes('<!--')) {
++        if (text.includes('<!--')) comment = true;
++        if (text.includes('-->')) comment = false;
++        table = null; continue;
++      }
++      const marker = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
++      if (fence) {
++        if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && marker[2].trim() === '') fence = null;
++        table = null; continue;
++      }
++      if (marker) { fence = {char:marker[1][0],length:marker[1].length}; table = null; continue; }
++      if (/^(?: {0,3}>| {4}|\t)/u.test(text)) { table = null; continue; }
++      const heading = text.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u);
++      if (heading) {
++        while (headings.length && headings.at(-1).level >= heading[1].length) headings.pop();
++        headings.push({level:heading[1].length,text:heading[2]}); table = null; continue;
++      }
++      const parts = cells(text), pair = cells(text, 2);
++      const threeColumn = parts !== null && parts.map(cell=>cell.value).join('\0') === '#\0Criterion\0Evidence';
++      const twoColumn = !threeColumn && pair !== null && TWO_COLUMN_NUMBER.test(pair[0].value) && TWO_COLUMN_CRITERION.test(pair[1].value);
++      if (threeColumn || twoColumn) {
++        const width = threeColumn ? 3 : 2, delimiter = cells(lines[index+1]?.text ?? '', width);
++        if (delimiter?.every(cell=>/^:?-{3,}:?$/u.test(cell.value))) {
++          table = {width,normative:headings.some(entry=>NORMATIVE_HEADING.test(entry.text))
++            && !headings.some(entry=>EXCLUDED_HEADING.test(entry.text))}; index++; continue;
++        }
++      }
++      const row = table ? cells(text, table.width) : null;
++      if (!table || !row) { table = null; continue; }
++      const number = table.width === 2 ? row[0].value.match(/^(?:R-)?([1-9][0-9]*)$/u)?.[1] : null;
++      const rowId = table.width === 3 ? row[0].value : (number ? `AC-${number}` : null);
++      if (rowId !== null && isCriterionId(rowId)) {
++        const cell = row[1]; rows.push({id:rowId,normative:table.normative,text:cell.value,
++          startByte:line.byteOffset+Buffer.byteLength(text.slice(0,cell.start)),endByte:line.byteOffset+Buffer.byteLength(text.slice(0,cell.end)),
++          ...(table.width === 2 ? {parserVersion:'markdown-acceptance-table-two-column.v1'} : {})});
++      }
++    }
++    // Heading paragraphs and numbered AC items have separate, closed renderings.
++    // Observe their whole structural scope; a locator cannot trim a second body
++    // paragraph, continuation, excluded context or contradictory sentence away.
++    const clauseHeadings = []; let clauseComment=false, clauseFence=null, active=null;
++    const normative = () => clauseHeadings.some(h=>NORMATIVE_HEADING.test(h.text))
++      && !clauseHeadings.some(h=>EXCLUDED_HEADING.test(h.text));
++    const markExcluded = () => { if(active)active.valid=false; };
++    for(const line of lines){const text=line.text;
++      if(clauseComment || text.includes('<!--')){markExcluded();if(text.includes('<!--'))clauseComment=true;if(text.includes('-->'))clauseComment=false;continue;}
++      const marker=text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
++      if(clauseFence){markExcluded();if(marker&&marker[1][0]===clauseFence.char&&marker[1].length>=clauseFence.length&&marker[2].trim()==='')clauseFence=null;continue;}
++      if(marker){markExcluded();clauseFence={char:marker[1][0],length:marker[1].length};continue;}
++      if(active?.kind==='bullet'){
++        // A bullet item's scope is its line plus the directly following indented continuation lines (sub-bullets or
++        // wrapped text). It ends at a blank line, a heading or the next top-level item; any other adjacent line may be a
++        // lazy continuation, so it invalidates the item instead of being trimmed away. Continuations are consumed here,
++        // before the four-space code-block rule below would drop them.
++        if(!text.trim()){active=null;continue;}
++        if(BULLET_CONTINUATION.test(text)){const end=text.trimEnd();active.text+='\n'+end;active.endByte=line.byteOffset+Buffer.byteLength(end);continue;}
++        if(!/^ {0,3}(?:#{1,6}\s|[-+*]\s|[0-9]+[.)]\s)/u.test(text))active.valid=false;
++        active=null;
++      }
++      if(/^(?: {0,3}>| {4}|\t)/u.test(text)){markExcluded();continue;}
++      const heading=text.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u);
++      if(heading){
++        if(active?.kind==='paragraph'&&heading[1].length>active.level)active.valid=false;
++        active=null;
++        while(clauseHeadings.length&&clauseHeadings.at(-1).level>=heading[1].length)clauseHeadings.pop();
++        clauseHeadings.push({level:heading[1].length,text:heading[2]});
++        if(isCriterionId(heading[2])){
++          active={id:heading[2],kind:'paragraph',level:heading[1].length,normative:normative(),valid:true,text:'',startByte:null,endByte:null,bodyEnded:false,parserVersion:'markdown-acceptance-heading-paragraph.v1'};rows.push(active);
++        }
++        continue;
++      }
++      const item=text.match(NUMBERED_ITEM);
++      if(item){
++        if(active?.kind==='paragraph')active.valid=false;
++        const start=text.length-item[3].length;
++        active={id:item[2],kind:'numbered',normative:normative(),valid:true,text:item[3],startByte:line.byteOffset+Buffer.byteLength(text.slice(0,start)),endByte:line.byteOffset+Buffer.byteLength(text),parserVersion:'markdown-acceptance-numbered-item.v1'};rows.push(active);continue;
++      }
++      const bullet=text.match(BULLET_ITEM);
++      if(bullet){
++        if(active?.kind==='paragraph')active.valid=false;
++        const start=text.length-bullet[2].length,first=text.trimEnd();
++        active={id:bullet[1],kind:'bullet',normative:normative(),valid:true,text:first.slice(start),startByte:line.byteOffset+Buffer.byteLength(text.slice(0,start)),endByte:line.byteOffset+Buffer.byteLength(first),parserVersion:'markdown-acceptance-bullet-item.v1'};rows.push(active);continue;
++      }
++      if(!text.trim()){if(active?.kind==='paragraph'&&active.startByte!==null)active.bodyEnded=true;continue;}
++      if(active?.kind==='numbered'){active.valid=false;continue;}
++      if(active?.kind==='paragraph'){
++        if(active.bodyEnded||cells(text)||/^ {0,3}(?:[-+*]\s|[0-9]+[.)]\s)/u.test(text)){active.valid=false;continue;}
++        if(active.startByte===null){active.startByte=line.byteOffset;active.text=text;}
++        else active.text+='\n'+text;
++        active.endByte=line.byteOffset+Buffer.byteLength(text);
++      }
++    }
++    return rows;
++}
++
++/** The criterion shapes the host parser locates, as named in a refusal (D64: the repair is stated where the refusal is). */
++export const SUPPORTED_CRITERION_SHAPES = Object.freeze([
++  'a three-column table with the header `| # | Criterion | Evidence |` and the id (AC-<n>) in the first cell',
++  'a two-column table with the header `| # | Criterion |` (or `| Nr. | Kriterium |`) whose first cell is `n`, `R-n` or `AC-n`',
++  'a heading `AC-<n>` followed by one paragraph',
++  'a bullet `- **AC-<n>:** text` or a numbered item `1. **AC-<n>:** text`',
++]);
++
++export const CRITERION_ID_RULE = 'an id is AC-<n> (n without a leading zero) or AC-E<epic>-<story>-<nn>';
++
++const CRITERION_CANDIDATE_TOKEN = 'AC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*';
++
++const TABLE_CANDIDATE = new RegExp(`^\\s*\\|\\s*(?:\\*\\*|\`)?(${CRITERION_CANDIDATE_TOKEN})(?:\\*\\*|\`)?\\s*\\|`, 'u');
++
++const ITEM_CANDIDATE = new RegExp(`^\\s*(?:[-+*]|[0-9]+[.)])\\s+(?:\\*\\*|\`)?(${CRITERION_CANDIDATE_TOKEN})(?:\\*\\*|\`)?[:.)]?(?:\\s|$|\\*)`, 'u');
++
++const HEADING_CANDIDATE = new RegExp(`^ {0,3}#{1,6}\\s+(${CRITERION_CANDIDATE_TOKEN})(?:\\s+#+)?\\s*$`, 'u');
++
++/**
++ * D64 (present-plan): is every acceptance-criterion row of the Spec one the registration and dispatch parser locates?
++ * Reuses `scanAcceptedCriterionRows` for what is located; the only addition is the list of CANDIDATE rows under a
++ * normative acceptance heading (a line that starts with an `AC-` token in a table cell, list item or heading), so a
++ * row the scan silently ignores -- the four-column table, a leading-zero id -- is named instead of first failing at
++ * dispatch preparation. A Spec with no candidate row is outside this check (the delivery hand-off, which also wants
++ * a row to exist, is a separate and deferred concern, PO decision D85). `source` is the strictly decoded Spec text.
++ * @returns {{ok: true, located: string[]} | {ok: false, code: 'CAC-CRITERION-UNSUPPORTED', located: string[], unsupported: {id: string, line: number, reason: string}[], message: string}}
++ */
++export function inspectSpecCriterionRows(source) {
++  const rows = scanAcceptedCriterionRows(source);
++  const counts = new Map();
++  for (const row of rows) if (row.normative) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
++  const located = [...new Set(rows.filter(row => row.normative && row.valid !== false).map(row => row.id))];
++  const unsupported = [];
++  for (const row of rows) {
++    if (!row.normative) continue;
++    if (row.valid === false) unsupported.push({id: row.id, line: 0, reason: 'shape'});
++    else if (counts.get(row.id) > 1 && !unsupported.some(entry => entry.id === row.id && entry.reason === 'duplicate')) unsupported.push({id: row.id, line: 0, reason: 'duplicate'});
++  }
++  const headings = []; let comment = false, fence = null;
++  const lines = source.split(/\r?\n/u);
++  for (let index = 0; index < lines.length; index++) {
++    const text = lines[index];
++    if (comment || text.includes('<!--')) { if (text.includes('<!--')) comment = true; if (text.includes('-->')) comment = false; continue; }
++    const marker = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
++    if (fence) { if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && marker[2].trim() === '') fence = null; continue; }
++    if (marker) { fence = {char: marker[1][0], length: marker[1].length}; continue; }
++    if (/^(?: {0,3}>| {4}|\t)/u.test(text)) continue;
++    const heading = text.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u);
++    if (heading) {
++      while (headings.length && headings.at(-1).level >= heading[1].length) headings.pop();
++      headings.push({level: heading[1].length, text: heading[2]});
++    }
++    if (!headings.some(entry => NORMATIVE_HEADING.test(entry.text)) || headings.some(entry => EXCLUDED_HEADING.test(entry.text))) continue;
++    const token = (heading ? text.match(HEADING_CANDIDATE) : text.match(TABLE_CANDIDATE) ?? text.match(ITEM_CANDIDATE))?.[1];
++    if (!token) continue;
++    if (!isCriterionId(token)) unsupported.push({id: token, line: index + 1, reason: 'id'});
++    else if (!located.includes(token)) unsupported.push({id: token, line: index + 1, reason: 'shape'});
++  }
++  if (unsupported.length === 0) return {ok: true, located};
++  const why = {id: `not a criterion id (${CRITERION_ID_RULE}; a leading zero is not allowed)`, shape: 'row shape the parser does not locate', duplicate: 'stated more than once'};
++  const named = unsupported.slice(0, 8).map(entry => `${entry.id}${entry.line ? ` (line ${entry.line}` : ' ('}${entry.line ? ', ' : ''}${why[entry.reason]})`).join('; ');
++  return {ok: false, code: 'CAC-CRITERION-UNSUPPORTED', located, unsupported,
++    message: `acceptance criterion rows the registration and dispatch parser cannot locate: ${named}${unsupported.length > 8 ? '; ...' : ''}. Supported shapes: ${SUPPORTED_CRITERION_SHAPES.join('; ')}. Example: | # | Criterion | Evidence | with | AC-1 | WHEN an event occurs, the system SHALL respond. | tests/example.test.mjs |. ${CRITERION_ID_RULE}; a leading zero is not allowed. Re-render the row; the criterion text itself need not change.`};
++}
++
++/** Pure original-byte interpretation only. Locators and parser success confer no authority. */
++export function parseAcceptedCriticCriterion(input) {
++  let parserVersion = 'markdown-acceptance-table.v1';
++  const locator = input?.locator;
++  const diagnostic = (status, code) => ({status, code, parserVersion,
++    sourcePath: typeof locator?.sourcePath === 'string' && /^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(locator.sourcePath)
++      && !locator.sourcePath.split('/').some(part => part === '.' || part === '..' || part === '') ? locator.sourcePath : null,
++    sourceSha256: typeof locator?.sourceSha256 === 'string' && SHA.test(locator.sourceSha256) ? locator.sourceSha256 : null,
++    criterionId: isCriterionId(locator?.criterionId) ? locator.criterionId : null,
++    excerptSha256: typeof locator?.excerptSha256 === 'string' && SHA.test(locator.excerptSha256) ? locator.excerptSha256 : null});
++  const binding = () => diagnostic('unsupported-or-ambiguous', 'CAC-CRITERION-BINDING');
++  const unsupported = () => diagnostic('unsupported-or-ambiguous', 'CAC-CRITERION-UNSUPPORTED');
++  const absent = () => diagnostic('no-explicit-criterion', 'CAC-CRITERION-NOT-EXPLICIT');
++  try {
++    if (!own(input, ['sourceBytes','locator','packageContext']) || !(input.sourceBytes instanceof Uint8Array)
++      || input.sourceBytes.byteLength < 1 || input.sourceBytes.byteLength > 1048576
++      || !own(locator, ['schema','sourcePath','sourceSha256','criterionId','startByte','endByte','excerptSha256'])
++      || locator.schema !== 'pipeline.critic-criterion-locator.v1' || !diagnostic('', '').sourcePath
++      || typeof locator.sourceSha256 !== 'string' || !SHA.test(locator.sourceSha256)
++      || typeof locator.excerptSha256 !== 'string' || !SHA.test(locator.excerptSha256)
++      || !isCriterionId(locator.criterionId)
++      || !Number.isSafeInteger(locator.startByte) || !Number.isSafeInteger(locator.endByte)
++      || locator.startByte < 0 || locator.endByte > input.sourceBytes.byteLength
++      || locator.endByte <= locator.startByte || locator.endByte - locator.startByte > 4096) return binding();
++    const context = input.packageContext;
++    if (!own(context, ['featureId','sourceBindings']) || typeof context.featureId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(context.featureId)
++      || !Array.isArray(context.sourceBindings) || context.sourceBindings.length < 1 || context.sourceBindings.length > 16) return binding();
++    // Candidate 29 (Glossover K-25): the approved PRD and Spec may stay in the earlier (dated) specs/ folder after the
++    // feature id changed -- the same one exception lib/feature-package-topology.mjs featurePackageArtifactPath() grants
++    // the package (28e). The bindings handed in here are the approved ones (plan approval sourceRefs, or the signed
++    // envelope's request binding), so a prd/spec binding is admitted under any canonical specs/<folder>/ path; a
++    // companion still has to sit inside specs/<featureId>/.
++    const prefix = `specs/${context.featureId}/`, seen = new Set();
++    const placed = entry => entry.path.startsWith(prefix) || entry.role === 'prd' || entry.role === 'spec';
++    for (const entry of context.sourceBindings) {
++      if (!own(entry, ['path','sha256','role']) || typeof entry.path !== 'string' || !placed(entry)
++        || !/^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(entry.path)
++        || entry.path.split('/').some(part => part === '.' || part === '..' || part === '')
++        || typeof entry.sha256 !== 'string' || !SHA.test(entry.sha256) || !['prd','spec','companion'].includes(entry.role) || seen.has(entry.path)) return binding();
++      seen.add(entry.path);
++    }
++    const matched = context.sourceBindings.filter(entry => entry.path === locator.sourcePath && entry.sha256 === locator.sourceSha256);
++    if (matched.length !== 1 || !placed(matched[0])) return binding();
++    const bytes = Buffer.from(input.sourceBytes), byteHash = value => createHash('sha256').update(value).digest('hex');
++    if (byteHash(bytes) !== locator.sourceSha256) return binding();
++    const decoder = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true});
++    const source = decoder.decode(bytes);
++    // Independently decode both boundaries, so rehashed split UTF-8 cannot masquerade as a cell.
++    decoder.decode(bytes.subarray(0,locator.startByte));
++    const excerpt = bytes.subarray(locator.startByte,locator.endByte);
++    decoder.decode(excerpt); decoder.decode(bytes.subarray(locator.endByte));
++    if (byteHash(excerpt) !== locator.excerptSha256) return binding();
++    const rows = scanAcceptedCriterionRows(source);
++    const selected = rows.filter(row=>row.id === locator.criterionId);
++    if (selected.length !== 1 || !selected[0].normative || selected[0].valid===false || selected[0].startByte !== locator.startByte || selected[0].endByte !== locator.endByte) return unsupported();
++    parserVersion=selected[0].parserVersion??parserVersion;
++    let criterion = selected[0].text;
++    // Inline markup is only a hazard for text that can speak about the critic: a code span, quote or stray
++    // emphasis marker can hide a negation or a second condition from the patterns below. A criterion that never
++    // names the critic cannot be (mis)read as a critic-pass criterion, so markup alone no longer refuses it.
++    // `_` and `*` count as delimiters here (so `_critic_` is vocabulary); `critical` is not.
++    const criticVocabulary = /(?<![A-Za-z0-9])critics?(?![A-Za-z0-9])/iu.test(criterion);
++    if (criticVocabulary && (criterion.includes('`') || /[“”"]/u.test(criterion))) {
++      if (/\b(?:implementor|self[- ]verif)/iu.test(criterion)) return absent();
++      return unsupported();
++    }
++    criterion = criterion.replace(/(\*\*|__)([^\n]+?)\1/gu,'$2').replace(/(\*|_)([^\n]+?)\1/gu,'$2');
++    if (criticVocabulary && /[*_]/u.test(criterion)) return unsupported();
++    const normalized = criterion.toLowerCase().replace(/\s+/gu,' ').trim().replace(/\.$/u,'');
++    const patterns = [
++      /^(?:the|this(?: delivery)?) package must (?:receive|obtain) a (?:pass|passing) verdict from an independent critic before (?:acceptance|delivery)$/u,
++      /^acceptance of this (?:delivery )?package requires an actual independent critic pass$/u,
++      /^an independent critic must issue a passing verdict for this (?:delivery )?package before (?:delivery|acceptance)$/u,
++      /^this delivery package is acceptable only when its independent critic review passes$/u,
++      /^all deliverables in this package must pass independent (?:read-only )?critic review$/u
++    ];
++    const firstSentence = normalized.split(/\.\s+|;\s+/u)[0];
++    const contradicts = /\b(?:not|no|never|may|optional|advisory|should|if|recommend\w*|implementor|self[- ]verif\w*)\b/u.test(normalized);
++    if (contradicts) return patterns.some(pattern=>pattern.test(firstSentence)) ? unsupported() : absent();
++    if (patterns.some(pattern=>pattern.test(normalized))) return diagnostic('explicit-actual-independent-pass','CAC-CRITERION-EXPLICIT');
++    if (/\b(?:another|other) package\b/u.test(normalized)
++      || (/\bindependent\b/u.test(normalized) && /\bcritic\b/u.test(normalized) && /\b(?:pass|passing|passes)\b/u.test(normalized))) return unsupported();
++    return absent();
++  } catch { return binding(); }
++}
+diff --git a/plugins/pipeline-core/lib/critic-accepted-contract.mjs b/plugins/pipeline-core/lib/critic-accepted-contract.mjs
+index 08d6b44196966cf51ed9fda4a5baf64d1b1b5127..6577513c2a0f9822cdcf231b280ccb9657d4ec46 100644
+--- a/plugins/pipeline-core/lib/critic-accepted-contract.mjs
++++ b/plugins/pipeline-core/lib/critic-accepted-contract.mjs
+@@ -5,426 +5,13 @@ import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+ import { join, resolve } from 'node:path';
+ import { spawnSync } from 'node:child_process';
+ import { isSuccessfulSpawn } from './successful-spawn.mjs';
+-import { readAcceptedDeliveryContract } from '../scripts/pipeline-state.mjs';
++import { readAcceptedDeliveryContract } from './pipeline-state-accepted-contract-core.mjs';
+ import { canonical, verifyPoApprovalProof } from './po-approval-proof.mjs';
+ import { verifyAgainstTrustAnchors } from './critical-human-proof-policy.mjs';
+ import { createDesignApprovalRequest, verifyDesignApprovalRequest } from './design-approval-binding.mjs';
+ import { validPlanSubmission, validCurrentPlanApproval, sha256CanonicalJson } from './plan-spec-state-v2.mjs';
+-
+-export const ACCEPTED_DELIVERY_CONTRACT_SCHEMA = 'pipeline.accepted-delivery-contract-evidence.v1';
+-export const ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA = 'pipeline.accepted-delivery-contract-reference.v1';
+-const SHA = /^[a-f0-9]{64}$/u;
+-const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+-/**
+- * The one acceptance-criterion id grammar; every site that names a criterion id uses it.
+- * Closed: the plain `AC-<n>` and the compound `AC-E<epic>-<story>-<nn>` (three numeric segments).
+- * The compound form is deliberately not a general `AC-` plus alphanumeric segments: with exactly three
+- * numeric segments no admitted id is a `-`-delimited prefix of another admitted id (a general form would
+- * admit `AC-E1-01` beside `AC-E1-01-09`), and the plain form cannot prefix a compound one because a
+- * compound segment starts with `E`. `{0,60}` keeps every admitted id within 64 characters.
+- * Unanchored source for embedding in a larger expression; match an id with `isCriterionId`, never by prefix.
+- */
+-export const CRITERION_ID_SOURCE = 'AC-(?:[1-9][0-9]{0,60}|E[1-9][0-9]{0,3}-[0-9]{1,4}-[0-9]{1,4})';
+-export const CRITERION_ID = new RegExp(`^${CRITERION_ID_SOURCE}$`, 'u');
+-export const CRITERION_ID_MAX_LENGTH = 64;
+-export const isCriterionId = value => typeof value === 'string' && value.length <= CRITERION_ID_MAX_LENGTH && CRITERION_ID.test(value);
+-const BULLET_ITEM = new RegExp(`^[-+*] \\*\\*(${CRITERION_ID_SOURCE}):\\*\\* (\\S.*)$`, 'u');
+-const NUMBERED_ITEM = new RegExp(`^([1-9][0-9]*)\\. \\*\\*(${CRITERION_ID_SOURCE}):\\*\\* (\\S.*)$`, 'u');
+-const BULLET_CONTINUATION = /^(?: {2,}|\t)\S/u;
+-const own = (v, keys) => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k));
+-const eq = (a,b) => canonical(a) === canonical(b);
+-const hash = v => createHash('sha256').update(canonical(v)).digest('hex');
+-const no = code => ({ok:false,code});
+-const envelopeKeys = ['schema','repositoryFingerprint','featureId','manifestPath','submission','approval','request','policyBinding'];
+-const inputKeys = envelopeKeys.filter(k => k !== 'schema');
+-const observationKeys = ['repositoryFingerprint','manifestPath','submission','approval','candidate','receipts','currentSources','policy','policyBinding','selectedMode'];
+-const pathFor = (featureId, digest) => `specs/${featureId}/evidence/accepted-delivery-contract-${digest}.json`;
+-
+-function validEnvelope(envelope) {
+-  if (!own(envelope,envelopeKeys) || envelope.schema !== ACCEPTED_DELIVERY_CONTRACT_SCHEMA || !SHA.test(envelope.repositoryFingerprint)
+-    || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(envelope.featureId ?? '') || envelope.manifestPath !== `specs/${envelope.featureId}/lifecycle.json`
+-    || !validPlanSubmission(envelope.submission) || envelope.submission.featureId !== envelope.featureId
+-    || envelope.approval?.schema !== 'pipeline.plan-approval.v8' || !validCurrentPlanApproval(envelope.approval)
+-    || envelope.approval.submissionSha256 !== sha256CanonicalJson(envelope.submission) || envelope.approval.profileSha256 !== envelope.submission.profileSha256
+-    || envelope.approval.poGateAuthority.repositoryFingerprint !== envelope.repositoryFingerprint
+-    || envelope.approval.poGateAuthority.planPath !== envelope.submission.planPath || envelope.approval.poGateAuthority.planSha256 !== envelope.submission.planSha256
+-    || envelope.approval.poGateAuthority.specPath !== envelope.submission.specPath || envelope.approval.poGateAuthority.specSha256 !== envelope.submission.specSha256
+-    || !own(envelope.policyBinding,['path','blobOid','sha256','mode']) || !OID.test(envelope.policyBinding.blobOid) || !SHA.test(envelope.policyBinding.sha256)
+-    || !['signature','chat'].includes(envelope.policyBinding.mode) || envelope.policyBinding.path !== (envelope.policyBinding.mode === 'chat' ? 'pipeline.user.yaml' : 'project/critical-human-proof.json')) return false;
+-  const approval = envelope.approval.designApproval;
+-  if (!approval || approval.mode !== envelope.policyBinding.mode || approval.approvedBy !== envelope.approval.approvedBy
+-    || !eq(envelope.request?.binding,envelope.approval.designApprovalBinding)
+-    || envelope.request?.binding?.sources?.prd?.path !== envelope.submission.planPath || envelope.request?.binding?.sources?.prd?.sha256 !== envelope.submission.planSha256
+-    || envelope.request?.binding?.sources?.spec?.path !== envelope.submission.specPath || envelope.request?.binding?.sources?.spec?.sha256 !== envelope.submission.specSha256) return false;
+-  const made = createDesignApprovalRequest({binding:envelope.request?.binding,candidate:envelope.request?.approvalIntent?.value?.candidate});
+-  return made.ok && eq(made.request,envelope.request) && made.request.bindingSha256 === approval.bindingSha256 && made.intentSha256 === approval.intentSha256;
+-}
+-
+-export function createAcceptedDeliveryContractEnvelope(input) {
+-  try {
+-    if (!own(input,inputKeys)) return no('CAC-ENVELOPE-INVALID');
+-    const envelope = structuredClone({schema:ACCEPTED_DELIVERY_CONTRACT_SCHEMA,...input});
+-    if (!validEnvelope(envelope)) return no('CAC-ENVELOPE-INVALID');
+-    const sha256 = hash(envelope);
+-    return {ok:true,envelope,sha256,path:pathFor(envelope.featureId,sha256)};
+-  } catch { return no('CAC-ENVELOPE-INVALID'); }
+-}
+-
+-function originalProjection(approval, envelope) {
+-  if (approval?.schema === 'pipeline.plan-approval.v8') return approval;
+-  if (approval?.schema !== 'pipeline.plan-approval.v9' || !validCurrentPlanApproval(approval)) return null;
+-  const digest = hash(envelope);
+-  if (!eq(approval.acceptedContract,{schema:ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA,path:pathFor(envelope.featureId,digest),sha256:digest})) return null;
+-  const projected = {...approval,schema:'pipeline.plan-approval.v8'};
+-  delete projected.acceptedContract;
+-  return projected;
+-}
+-
+-/** Controlled unit observations are not a serialized authorization token. Runtime reads them afresh. */
+-export function verifyAcceptedDeliveryContract({envelope,observations} = {}) {
+-  try {
+-    if (!validEnvelope(envelope) || !own(observations,observationKeys)) return no('CAC-ENVELOPE-INVALID');
+-    if (observations.repositoryFingerprint !== envelope.repositoryFingerprint || observations.manifestPath !== envelope.manifestPath
+-      || !eq(observations.submission,envelope.submission)) return no('CAC-SOURCE-BINDING-MISMATCH');
+-    if (!eq(originalProjection(observations.approval,envelope),envelope.approval)) return no('CAC-APPROVAL-STALE');
+-    if (!eq(observations.candidate,envelope.request.approvalIntent.value.candidate)) return no('CAC-SOURCE-BINDING-MISMATCH');
+-    if (!eq(observations.policyBinding,envelope.policyBinding)) return no('CAC-POLICY-BINDING-MISMATCH');
+-    const mode = observations.selectedMode;
+-    if (!own(mode,['mode','scope','source']) || mode.mode !== envelope.policyBinding.mode
+-      || !['signature','chat'].includes(mode.mode)) return no('CAC-MODE-UNAVAILABLE');
+-    // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
+-    const sealPlanSha256 = envelope.request.binding?.sealPlanSha256;
+-    const bound = verifyDesignApprovalRequest({request:envelope.request,featureId:envelope.featureId,receipts:observations.receipts,currentSources:observations.currentSources,
+-      ...(sealPlanSha256 === undefined ? {} : {sealPlanSha256})});
+-    if (!bound.ok) return no('CAC-SOURCE-BINDING-MISMATCH');
+-    const approval = envelope.approval.designApproval;
+-    let signer = null;
+-    if (mode.mode === 'chat') {
+-      if (mode.scope !== 'global' || mode.source !== 'pipeline.user.yaml' || approval.proof !== null || approval.proofSha256 !== null) return no('CAC-MODE-UNAVAILABLE');
+-    } else {
+-      const policy = observations.policy;
+-      if (!policy?.ok || !approval.proof || approval.proofSha256 !== hash(approval.proof)
+-        || approval.approvedBy !== `verified:${approval.proof.keyReference}`) return no('CAC-PROOF-INVALID');
+-      const verified = Array.isArray(policy.trustAnchors)
+-        ? verifyAgainstTrustAnchors({intent:envelope.request.approvalIntent,anchors:policy.trustAnchors,proof:approval.proof})
+-        : verifyPoApprovalProof({intent:envelope.request.approvalIntent,trustPolicy:policy.trustAnchor,proof:approval.proof});
+-      if (!verified.verified || verified.proofSha256 !== approval.proofSha256) return no('CAC-PROOF-INVALID');
+-      signer = verified.signer ?? {keyReference:policy.trustAnchor.keyReference,publicKeySha256:policy.trustAnchor.publicKeySha256};
+-    }
+-    return {ok:true,authorityBasis:mode.mode === 'chat' ? 'chat-attributed-unattested' : 'signature',cryptographicallyAuthenticated:mode.mode === 'signature',
+-      envelopeSha256:hash(envelope),featureId:envelope.featureId,manifestPath:envelope.manifestPath,submissionSha256:hash(envelope.submission),
+-      bindingSha256:bound.bindingSha256,intentSha256:bound.intentSha256,candidate:structuredClone(bound.candidate),sources:structuredClone(observations.currentSources),signer};
+-  } catch { return no('CAC-ENVELOPE-INVALID'); }
+-}
+-
+-export function prepareAcceptedContractCapture({state,expectedStateSha256,approval,envelope} = {}) {
+-  try {
+-    if (!state || sha256CanonicalJson(state) !== expectedStateSha256) return no('CAC-APPROVAL-STALE');
+-    if (!validEnvelope(envelope) || !eq(approval,envelope.approval) || !eq(state.planSubmission,envelope.submission)) return no('CAC-SOURCE-BINDING-MISMATCH');
+-    const sha256 = hash(envelope), path = pathFor(envelope.featureId,sha256);
+-    const nextApproval = {...structuredClone(approval),schema:'pipeline.plan-approval.v9',acceptedContract:{schema:ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA,path,sha256}};
+-    if (!validCurrentPlanApproval(nextApproval)) return no('CAC-ENVELOPE-INVALID');
+-    const next = {...state,planApproved:true,planApproval:nextApproval};
+-    delete next.planRevocation;
+-    return {ok:true,state:next,envelope:structuredClone(envelope),sha256,path};
+-  } catch { return no('CAC-ENVELOPE-INVALID'); }
+-}
+-
+-/** Publication ordering only; production supplies lock-held CAS and durable readback. */
+-export function commitAcceptedContractCapture({capture,persistEnvelope,publishState} = {}) {
+-  let retained = false;
+-  try {
+-    if (!capture?.ok || !validEnvelope(capture.envelope) || hash(capture.envelope) !== capture.sha256
+-      || capture.path !== pathFor(capture.envelope.featureId,capture.sha256) || typeof persistEnvelope !== 'function' || typeof publishState !== 'function') return {...no('CAC-ENVELOPE-INVALID'),committed:false,envelopeRetained:false};
+-    const stored = persistEnvelope({path:capture.path,sha256:capture.sha256,envelope:capture.envelope});
+-    if (!stored?.ok || stored.path !== capture.path || stored.sha256 !== capture.sha256) return {...no('CAC-CAPTURE-READBACK'),committed:false,envelopeRetained:false};
+-    retained = true;
+-    if (!publishState(capture.state)?.ok) return {...no('CAC-CAPTURE-PUBLICATION'),committed:false,envelopeRetained:true};
+-    return {ok:true,committed:true,envelopeRetained:true};
+-  } catch { return {...no(retained ? 'CAC-CAPTURE-PUBLICATION' : 'CAC-CAPTURE-READBACK'),committed:false,envelopeRetained:retained}; }
+-}
+-
+-// Normative and excluded heading vocabulary of the criterion scan (shared with `inspectSpecCriterionRows`).
+-const NORMATIVE_HEADING = /\b(?:acceptance\s+(?:criteria|requirements)|abnahmekriterien|akzeptanzkriterien|abnahmeanforderungen)\b/iu;
+-const EXCLUDED_HEADING = /\b(?:examples?|notes?|commentary|beispiele?|hinweise?|anmerkung(?:en)?|kommentare?)\b/iu;
+-
+-/**
+- * The ordered criterion-row scan of the host parser, exported unchanged so other readers (plan-readiness
+- * hand-off, lib/plan-handoff-readiness.mjs) see exactly the rows `parseAcceptedCriticCriterion` selects from.
+- * Pure and byte-offset exact: `source` is the strictly decoded Spec text; each row carries `id`, `normative`,
+- * `text`, `startByte`, `endByte` and (where the shape has one) `valid` and `parserVersion`. A row is a candidate,
+- * never an acceptance: only the parser's later checks decide whether a locator on it is supported.
+- */
+-export function scanAcceptedCriterionRows(source) {
+-    const lines = []; let byteOffset = 0;
+-    for (const raw of source.split(/(?<=\n)/u)) {
+-      lines.push({text:raw.replace(/\r?\n$/u,''),byteOffset}); byteOffset += Buffer.byteLength(raw);
+-    }
+-    // Normative and excluded heading vocabulary, shared by the table and the clause scanners below (module level).
+-    // Two-column acceptance table: a number cell, then a criterion cell. Rows `n` and `R-n` map to `AC-n`.
+-    const TWO_COLUMN_NUMBER = /^(?:#|nr\.?|id)$/iu;
+-    const TWO_COLUMN_CRITERION = /^(?:kriterium|kriterien|abnahmekriterium|anforderung|criterion|requirement)$/iu;
+-    const cells = (text, width = 3) => {
+-      // Escaped pipes require a separate Markdown representation; never miscount their columns.
+-      if (text.includes('\\|')) return null;
+-      const separators = [...text.matchAll(/\|/gu)].map(match => match.index);
+-      if (separators.length < 2) return null;
+-      const outerLeft = text.slice(0,separators[0]).trim() === '', outerRight = text.slice(separators.at(-1)+1).trim() === '';
+-      const limits = [outerLeft ? separators[0]+1 : 0];
+-      const ends = [];
+-      for (let index = outerLeft ? 1 : 0; index < separators.length - (outerRight ? 1 : 0); index++) {
+-        ends.push(separators[index]); limits.push(separators[index]+1);
+-      }
+-      ends.push(outerRight ? separators.at(-1) : text.length);
+-      if (limits.length !== width || ends.length !== width) return null;
+-      return limits.map((start,index) => {
+-        const raw = text.slice(start,ends[index]), leading = raw.length - raw.trimStart().length;
+-        const value = raw.trim(); return {value,start:start+leading,end:start+leading+value.length};
+-      });
+-    };
+-    const headings = [], rows = []; let comment = false, fence = null, table = null;
+-    for (let index=0; index<lines.length; index++) {
+-      const line = lines[index], text = line.text;
+-      if (comment || text.includes('<!--')) {
+-        if (text.includes('<!--')) comment = true;
+-        if (text.includes('-->')) comment = false;
+-        table = null; continue;
+-      }
+-      const marker = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
+-      if (fence) {
+-        if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && marker[2].trim() === '') fence = null;
+-        table = null; continue;
+-      }
+-      if (marker) { fence = {char:marker[1][0],length:marker[1].length}; table = null; continue; }
+-      if (/^(?: {0,3}>| {4}|\t)/u.test(text)) { table = null; continue; }
+-      const heading = text.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u);
+-      if (heading) {
+-        while (headings.length && headings.at(-1).level >= heading[1].length) headings.pop();
+-        headings.push({level:heading[1].length,text:heading[2]}); table = null; continue;
+-      }
+-      const parts = cells(text), pair = cells(text, 2);
+-      const threeColumn = parts !== null && parts.map(cell=>cell.value).join('\0') === '#\0Criterion\0Evidence';
+-      const twoColumn = !threeColumn && pair !== null && TWO_COLUMN_NUMBER.test(pair[0].value) && TWO_COLUMN_CRITERION.test(pair[1].value);
+-      if (threeColumn || twoColumn) {
+-        const width = threeColumn ? 3 : 2, delimiter = cells(lines[index+1]?.text ?? '', width);
+-        if (delimiter?.every(cell=>/^:?-{3,}:?$/u.test(cell.value))) {
+-          table = {width,normative:headings.some(entry=>NORMATIVE_HEADING.test(entry.text))
+-            && !headings.some(entry=>EXCLUDED_HEADING.test(entry.text))}; index++; continue;
+-        }
+-      }
+-      const row = table ? cells(text, table.width) : null;
+-      if (!table || !row) { table = null; continue; }
+-      const number = table.width === 2 ? row[0].value.match(/^(?:R-)?([1-9][0-9]*)$/u)?.[1] : null;
+-      const rowId = table.width === 3 ? row[0].value : (number ? `AC-${number}` : null);
+-      if (rowId !== null && isCriterionId(rowId)) {
+-        const cell = row[1]; rows.push({id:rowId,normative:table.normative,text:cell.value,
+-          startByte:line.byteOffset+Buffer.byteLength(text.slice(0,cell.start)),endByte:line.byteOffset+Buffer.byteLength(text.slice(0,cell.end)),
+-          ...(table.width === 2 ? {parserVersion:'markdown-acceptance-table-two-column.v1'} : {})});
+-      }
+-    }
+-    // Heading paragraphs and numbered AC items have separate, closed renderings.
+-    // Observe their whole structural scope; a locator cannot trim a second body
+-    // paragraph, continuation, excluded context or contradictory sentence away.
+-    const clauseHeadings = []; let clauseComment=false, clauseFence=null, active=null;
+-    const normative = () => clauseHeadings.some(h=>NORMATIVE_HEADING.test(h.text))
+-      && !clauseHeadings.some(h=>EXCLUDED_HEADING.test(h.text));
+-    const markExcluded = () => { if(active)active.valid=false; };
+-    for(const line of lines){const text=line.text;
+-      if(clauseComment || text.includes('<!--')){markExcluded();if(text.includes('<!--'))clauseComment=true;if(text.includes('-->'))clauseComment=false;continue;}
+-      const marker=text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
+-      if(clauseFence){markExcluded();if(marker&&marker[1][0]===clauseFence.char&&marker[1].length>=clauseFence.length&&marker[2].trim()==='')clauseFence=null;continue;}
+-      if(marker){markExcluded();clauseFence={char:marker[1][0],length:marker[1].length};continue;}
+-      if(active?.kind==='bullet'){
+-        // A bullet item's scope is its line plus the directly following indented continuation lines (sub-bullets or
+-        // wrapped text). It ends at a blank line, a heading or the next top-level item; any other adjacent line may be a
+-        // lazy continuation, so it invalidates the item instead of being trimmed away. Continuations are consumed here,
+-        // before the four-space code-block rule below would drop them.
+-        if(!text.trim()){active=null;continue;}
+-        if(BULLET_CONTINUATION.test(text)){const end=text.trimEnd();active.text+='\n'+end;active.endByte=line.byteOffset+Buffer.byteLength(end);continue;}
+-        if(!/^ {0,3}(?:#{1,6}\s|[-+*]\s|[0-9]+[.)]\s)/u.test(text))active.valid=false;
+-        active=null;
+-      }
+-      if(/^(?: {0,3}>| {4}|\t)/u.test(text)){markExcluded();continue;}
+-      const heading=text.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u);
+-      if(heading){
+-        if(active?.kind==='paragraph'&&heading[1].length>active.level)active.valid=false;
+-        active=null;
+-        while(clauseHeadings.length&&clauseHeadings.at(-1).level>=heading[1].length)clauseHeadings.pop();
+-        clauseHeadings.push({level:heading[1].length,text:heading[2]});
+-        if(isCriterionId(heading[2])){
+-          active={id:heading[2],kind:'paragraph',level:heading[1].length,normative:normative(),valid:true,text:'',startByte:null,endByte:null,bodyEnded:false,parserVersion:'markdown-acceptance-heading-paragraph.v1'};rows.push(active);
+-        }
+-        continue;
+-      }
+-      const item=text.match(NUMBERED_ITEM);
+-      if(item){
+-        if(active?.kind==='paragraph')active.valid=false;
+-        const start=text.length-item[3].length;
+-        active={id:item[2],kind:'numbered',normative:normative(),valid:true,text:item[3],startByte:line.byteOffset+Buffer.byteLength(text.slice(0,start)),endByte:line.byteOffset+Buffer.byteLength(text),parserVersion:'markdown-acceptance-numbered-item.v1'};rows.push(active);continue;
+-      }
+-      const bullet=text.match(BULLET_ITEM);
+-      if(bullet){
+-        if(active?.kind==='paragraph')active.valid=false;
+-        const start=text.length-bullet[2].length,first=text.trimEnd();
+-        active={id:bullet[1],kind:'bullet',normative:normative(),valid:true,text:first.slice(start),startByte:line.byteOffset+Buffer.byteLength(text.slice(0,start)),endByte:line.byteOffset+Buffer.byteLength(first),parserVersion:'markdown-acceptance-bullet-item.v1'};rows.push(active);continue;
+-      }
+-      if(!text.trim()){if(active?.kind==='paragraph'&&active.startByte!==null)active.bodyEnded=true;continue;}
+-      if(active?.kind==='numbered'){active.valid=false;continue;}
+-      if(active?.kind==='paragraph'){
+-        if(active.bodyEnded||cells(text)||/^ {0,3}(?:[-+*]\s|[0-9]+[.)]\s)/u.test(text)){active.valid=false;continue;}
+-        if(active.startByte===null){active.startByte=line.byteOffset;active.text=text;}
+-        else active.text+='\n'+text;
+-        active.endByte=line.byteOffset+Buffer.byteLength(text);
+-      }
+-    }
+-    return rows;
+-}
+-
+-/** The criterion shapes the host parser locates, as named in a refusal (D64: the repair is stated where the refusal is). */
+-export const SUPPORTED_CRITERION_SHAPES = Object.freeze([
+-  'a three-column table with the header `| # | Criterion | Evidence |` and the id (AC-<n>) in the first cell',
+-  'a two-column table with the header `| # | Criterion |` (or `| Nr. | Kriterium |`) whose first cell is `n`, `R-n` or `AC-n`',
+-  'a heading `AC-<n>` followed by one paragraph',
+-  'a bullet `- **AC-<n>:** text` or a numbered item `1. **AC-<n>:** text`',
+-]);
+-export const CRITERION_ID_RULE = 'an id is AC-<n> (n without a leading zero) or AC-E<epic>-<story>-<nn>';
+-const CRITERION_CANDIDATE_TOKEN = 'AC-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*';
+-const TABLE_CANDIDATE = new RegExp(`^\\s*\\|\\s*(?:\\*\\*|\`)?(${CRITERION_CANDIDATE_TOKEN})(?:\\*\\*|\`)?\\s*\\|`, 'u');
+-const ITEM_CANDIDATE = new RegExp(`^\\s*(?:[-+*]|[0-9]+[.)])\\s+(?:\\*\\*|\`)?(${CRITERION_CANDIDATE_TOKEN})(?:\\*\\*|\`)?[:.)]?(?:\\s|$|\\*)`, 'u');
+-const HEADING_CANDIDATE = new RegExp(`^ {0,3}#{1,6}\\s+(${CRITERION_CANDIDATE_TOKEN})(?:\\s+#+)?\\s*$`, 'u');
+-
+-/**
+- * D64 (present-plan): is every acceptance-criterion row of the Spec one the registration and dispatch parser locates?
+- * Reuses `scanAcceptedCriterionRows` for what is located; the only addition is the list of CANDIDATE rows under a
+- * normative acceptance heading (a line that starts with an `AC-` token in a table cell, list item or heading), so a
+- * row the scan silently ignores -- the four-column table, a leading-zero id -- is named instead of first failing at
+- * dispatch preparation. A Spec with no candidate row is outside this check (the delivery hand-off, which also wants
+- * a row to exist, is a separate and deferred concern, PO decision D85). `source` is the strictly decoded Spec text.
+- * @returns {{ok: true, located: string[]} | {ok: false, code: 'CAC-CRITERION-UNSUPPORTED', located: string[], unsupported: {id: string, line: number, reason: string}[], message: string}}
+- */
+-export function inspectSpecCriterionRows(source) {
+-  const rows = scanAcceptedCriterionRows(source);
+-  const counts = new Map();
+-  for (const row of rows) if (row.normative) counts.set(row.id, (counts.get(row.id) ?? 0) + 1);
+-  const located = [...new Set(rows.filter(row => row.normative && row.valid !== false).map(row => row.id))];
+-  const unsupported = [];
+-  for (const row of rows) {
+-    if (!row.normative) continue;
+-    if (row.valid === false) unsupported.push({id: row.id, line: 0, reason: 'shape'});
+-    else if (counts.get(row.id) > 1 && !unsupported.some(entry => entry.id === row.id && entry.reason === 'duplicate')) unsupported.push({id: row.id, line: 0, reason: 'duplicate'});
+-  }
+-  const headings = []; let comment = false, fence = null;
+-  const lines = source.split(/\r?\n/u);
+-  for (let index = 0; index < lines.length; index++) {
+-    const text = lines[index];
+-    if (comment || text.includes('<!--')) { if (text.includes('<!--')) comment = true; if (text.includes('-->')) comment = false; continue; }
+-    const marker = text.match(/^ {0,3}(`{3,}|~{3,})(.*)$/u);
+-    if (fence) { if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length && marker[2].trim() === '') fence = null; continue; }
+-    if (marker) { fence = {char: marker[1][0], length: marker[1].length}; continue; }
+-    if (/^(?: {0,3}>| {4}|\t)/u.test(text)) continue;
+-    const heading = text.match(/^ {0,3}(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/u);
+-    if (heading) {
+-      while (headings.length && headings.at(-1).level >= heading[1].length) headings.pop();
+-      headings.push({level: heading[1].length, text: heading[2]});
+-    }
+-    if (!headings.some(entry => NORMATIVE_HEADING.test(entry.text)) || headings.some(entry => EXCLUDED_HEADING.test(entry.text))) continue;
+-    const token = (heading ? text.match(HEADING_CANDIDATE) : text.match(TABLE_CANDIDATE) ?? text.match(ITEM_CANDIDATE))?.[1];
+-    if (!token) continue;
+-    if (!isCriterionId(token)) unsupported.push({id: token, line: index + 1, reason: 'id'});
+-    else if (!located.includes(token)) unsupported.push({id: token, line: index + 1, reason: 'shape'});
+-  }
+-  if (unsupported.length === 0) return {ok: true, located};
+-  const why = {id: `not a criterion id (${CRITERION_ID_RULE}; a leading zero is not allowed)`, shape: 'row shape the parser does not locate', duplicate: 'stated more than once'};
+-  const named = unsupported.slice(0, 8).map(entry => `${entry.id}${entry.line ? ` (line ${entry.line}` : ' ('}${entry.line ? ', ' : ''}${why[entry.reason]})`).join('; ');
+-  return {ok: false, code: 'CAC-CRITERION-UNSUPPORTED', located, unsupported,
+-    message: `acceptance criterion rows the registration and dispatch parser cannot locate: ${named}${unsupported.length > 8 ? '; ...' : ''}. Supported shapes: ${SUPPORTED_CRITERION_SHAPES.join('; ')}. Example: | # | Criterion | Evidence | with | AC-1 | WHEN an event occurs, the system SHALL respond. | tests/example.test.mjs |. ${CRITERION_ID_RULE}; a leading zero is not allowed. Re-render the row; the criterion text itself need not change.`};
+-}
+-
+-/** Pure original-byte interpretation only. Locators and parser success confer no authority. */
+-export function parseAcceptedCriticCriterion(input) {
+-  let parserVersion = 'markdown-acceptance-table.v1';
+-  const locator = input?.locator;
+-  const diagnostic = (status, code) => ({status, code, parserVersion,
+-    sourcePath: typeof locator?.sourcePath === 'string' && /^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(locator.sourcePath)
+-      && !locator.sourcePath.split('/').some(part => part === '.' || part === '..' || part === '') ? locator.sourcePath : null,
+-    sourceSha256: typeof locator?.sourceSha256 === 'string' && SHA.test(locator.sourceSha256) ? locator.sourceSha256 : null,
+-    criterionId: isCriterionId(locator?.criterionId) ? locator.criterionId : null,
+-    excerptSha256: typeof locator?.excerptSha256 === 'string' && SHA.test(locator.excerptSha256) ? locator.excerptSha256 : null});
+-  const binding = () => diagnostic('unsupported-or-ambiguous', 'CAC-CRITERION-BINDING');
+-  const unsupported = () => diagnostic('unsupported-or-ambiguous', 'CAC-CRITERION-UNSUPPORTED');
+-  const absent = () => diagnostic('no-explicit-criterion', 'CAC-CRITERION-NOT-EXPLICIT');
+-  try {
+-    if (!own(input, ['sourceBytes','locator','packageContext']) || !(input.sourceBytes instanceof Uint8Array)
+-      || input.sourceBytes.byteLength < 1 || input.sourceBytes.byteLength > 1048576
+-      || !own(locator, ['schema','sourcePath','sourceSha256','criterionId','startByte','endByte','excerptSha256'])
+-      || locator.schema !== 'pipeline.critic-criterion-locator.v1' || !diagnostic('', '').sourcePath
+-      || typeof locator.sourceSha256 !== 'string' || !SHA.test(locator.sourceSha256)
+-      || typeof locator.excerptSha256 !== 'string' || !SHA.test(locator.excerptSha256)
+-      || !isCriterionId(locator.criterionId)
+-      || !Number.isSafeInteger(locator.startByte) || !Number.isSafeInteger(locator.endByte)
+-      || locator.startByte < 0 || locator.endByte > input.sourceBytes.byteLength
+-      || locator.endByte <= locator.startByte || locator.endByte - locator.startByte > 4096) return binding();
+-    const context = input.packageContext;
+-    if (!own(context, ['featureId','sourceBindings']) || typeof context.featureId !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u.test(context.featureId)
+-      || !Array.isArray(context.sourceBindings) || context.sourceBindings.length < 1 || context.sourceBindings.length > 16) return binding();
+-    // Candidate 29 (Glossover K-25): the approved PRD and Spec may stay in the earlier (dated) specs/ folder after the
+-    // feature id changed -- the same one exception lib/feature-package-topology.mjs featurePackageArtifactPath() grants
+-    // the package (28e). The bindings handed in here are the approved ones (plan approval sourceRefs, or the signed
+-    // envelope's request binding), so a prd/spec binding is admitted under any canonical specs/<folder>/ path; a
+-    // companion still has to sit inside specs/<featureId>/.
+-    const prefix = `specs/${context.featureId}/`, seen = new Set();
+-    const placed = entry => entry.path.startsWith(prefix) || entry.role === 'prd' || entry.role === 'spec';
+-    for (const entry of context.sourceBindings) {
+-      if (!own(entry, ['path','sha256','role']) || typeof entry.path !== 'string' || !placed(entry)
+-        || !/^specs\/[A-Za-z0-9][A-Za-z0-9_-]{0,127}\/[A-Za-z0-9_./-]+$/u.test(entry.path)
+-        || entry.path.split('/').some(part => part === '.' || part === '..' || part === '')
+-        || typeof entry.sha256 !== 'string' || !SHA.test(entry.sha256) || !['prd','spec','companion'].includes(entry.role) || seen.has(entry.path)) return binding();
+-      seen.add(entry.path);
+-    }
+-    const matched = context.sourceBindings.filter(entry => entry.path === locator.sourcePath && entry.sha256 === locator.sourceSha256);
+-    if (matched.length !== 1 || !placed(matched[0])) return binding();
+-    const bytes = Buffer.from(input.sourceBytes), byteHash = value => createHash('sha256').update(value).digest('hex');
+-    if (byteHash(bytes) !== locator.sourceSha256) return binding();
+-    const decoder = new TextDecoder('utf-8', {fatal:true,ignoreBOM:true});
+-    const source = decoder.decode(bytes);
+-    // Independently decode both boundaries, so rehashed split UTF-8 cannot masquerade as a cell.
+-    decoder.decode(bytes.subarray(0,locator.startByte));
+-    const excerpt = bytes.subarray(locator.startByte,locator.endByte);
+-    decoder.decode(excerpt); decoder.decode(bytes.subarray(locator.endByte));
+-    if (byteHash(excerpt) !== locator.excerptSha256) return binding();
+-    const rows = scanAcceptedCriterionRows(source);
+-    const selected = rows.filter(row=>row.id === locator.criterionId);
+-    if (selected.length !== 1 || !selected[0].normative || selected[0].valid===false || selected[0].startByte !== locator.startByte || selected[0].endByte !== locator.endByte) return unsupported();
+-    parserVersion=selected[0].parserVersion??parserVersion;
+-    let criterion = selected[0].text;
+-    // Inline markup is only a hazard for text that can speak about the critic: a code span, quote or stray
+-    // emphasis marker can hide a negation or a second condition from the patterns below. A criterion that never
+-    // names the critic cannot be (mis)read as a critic-pass criterion, so markup alone no longer refuses it.
+-    // `_` and `*` count as delimiters here (so `_critic_` is vocabulary); `critical` is not.
+-    const criticVocabulary = /(?<![A-Za-z0-9])critics?(?![A-Za-z0-9])/iu.test(criterion);
+-    if (criticVocabulary && (criterion.includes('`') || /[“”"]/u.test(criterion))) {
+-      if (/\b(?:implementor|self[- ]verif)/iu.test(criterion)) return absent();
+-      return unsupported();
+-    }
+-    criterion = criterion.replace(/(\*\*|__)([^\n]+?)\1/gu,'$2').replace(/(\*|_)([^\n]+?)\1/gu,'$2');
+-    if (criticVocabulary && /[*_]/u.test(criterion)) return unsupported();
+-    const normalized = criterion.toLowerCase().replace(/\s+/gu,' ').trim().replace(/\.$/u,'');
+-    const patterns = [
+-      /^(?:the|this(?: delivery)?) package must (?:receive|obtain) a (?:pass|passing) verdict from an independent critic before (?:acceptance|delivery)$/u,
+-      /^acceptance of this (?:delivery )?package requires an actual independent critic pass$/u,
+-      /^an independent critic must issue a passing verdict for this (?:delivery )?package before (?:delivery|acceptance)$/u,
+-      /^this delivery package is acceptable only when its independent critic review passes$/u,
+-      /^all deliverables in this package must pass independent (?:read-only )?critic review$/u
+-    ];
+-    const firstSentence = normalized.split(/\.\s+|;\s+/u)[0];
+-    const contradicts = /\b(?:not|no|never|may|optional|advisory|should|if|recommend\w*|implementor|self[- ]verif\w*)\b/u.test(normalized);
+-    if (contradicts) return patterns.some(pattern=>pattern.test(firstSentence)) ? unsupported() : absent();
+-    if (patterns.some(pattern=>pattern.test(normalized))) return diagnostic('explicit-actual-independent-pass','CAC-CRITERION-EXPLICIT');
+-    if (/\b(?:another|other) package\b/u.test(normalized)
+-      || (/\bindependent\b/u.test(normalized) && /\bcritic\b/u.test(normalized) && /\b(?:pass|passing|passes)\b/u.test(normalized))) return unsupported();
+-    return absent();
+-  } catch { return binding(); }
+-}
++import { SHA, eq, isCriterionId, own, parseAcceptedCriticCriterion } from "./critic-accepted-contract-core.mjs";
++export { ACCEPTED_DELIVERY_CONTRACT_REFERENCE_SCHEMA, ACCEPTED_DELIVERY_CONTRACT_SCHEMA, CRITERION_ID, CRITERION_ID_MAX_LENGTH, CRITERION_ID_RULE, CRITERION_ID_SOURCE, SUPPORTED_CRITERION_SHAPES, commitAcceptedContractCapture, createAcceptedDeliveryContractEnvelope, inspectSpecCriterionRows, isCriterionId, parseAcceptedCriticCriterion, prepareAcceptedContractCapture, scanAcceptedCriterionRows, verifyAcceptedDeliveryContract } from "./critic-accepted-contract-core.mjs";
+ 
+ /** Read-only bridge from actual original acceptance to its bounded criterion bytes. */
+ export function readAcceptedCriticCriterion(input) {
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.mjs b/plugins/pipeline-core/lib/critic-course-admission.mjs
+index 620217ac33b47967641c8667b8bce6f1a830d7a4..ce08d495691230c1a3f0b6b714a4ee56f6a99bf0 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.mjs
+@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, join } from "node:path";
+-import { readAcceptedDeliveryContract } from "../scripts/pipeline-state.mjs";
++import { readAcceptedDeliveryContract } from "./pipeline-state-accepted-contract-core.mjs";
+ import { readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle.mjs";
+ import { discoverRepository } from "./worktree-lifecycle.mjs";
+ import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index a3cb482bcca7ef612c841c35bce3ce008dd74352..838a8d4e81ffed9a4dcc99d76db1b4cec57929f0 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1036,6 +1036,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs",
+   "plugins/pipeline-core/lib/project-onboarding-v3-recovery-core.mjs",
+   "plugins/pipeline-core/lib/human-guard-override-patch-core.mjs",
++  // Candidate 33 (PS second cut): the accepted-delivery-contract reader, the plan-approval observer and the critic accepted-contract implementation live in lib/ and the kernel-listed script and facade import them.
++  "plugins/pipeline-core/lib/critic-accepted-contract-core.mjs",
++  "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs",
++  "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
+   // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
+   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
+   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
+diff --git a/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..124807d1c206ade53ae30f56e1bda52051369d93
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs
+@@ -0,0 +1,316 @@
++// SPDX-License-Identifier: SUL-1.0
++// Guard module "pipeline-state-accepted-contract-core" (layer 1), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
++
++import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
++import { createHash } from "node:crypto";
++import { createAcceptedDeliveryContractEnvelope, verifyAcceptedDeliveryContract } from "./critic-accepted-contract-core.mjs";
++import { resolveCanonicalArtifactIdentity as acceptedContractArtifactIdentity } from "./feature-package-topology.mjs";
++import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
++import { spawnSync } from "node:child_process";
++import { canonical as canonicalDesignApproval } from "./po-approval-proof.mjs";
++import { validatePoGateAuthorityForRepository } from "./po-gate-authority.mjs";
++import { profileSourceChangedKeys } from "./plan-approval-device-rebind.mjs";
++import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
++import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
++import { projectDir, readState } from "./pipeline-state-core.mjs";
++
++export function sha256Bytes(value) {
++  return createHash("sha256").update(value).digest("hex");
++}
++
++export function physicalRebindFile(dir, relativePath) {
++  if (typeof relativePath !== "string" || relativePath.length < 1 || relativePath.length > 240
++    || isAbsolute(relativePath) || relativePath.includes("\\") || relativePath.includes("\0")) return null;
++  const parts = relativePath.split("/");
++  if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
++  let root;
++  try {
++    root = realpathSync(resolve(dir));
++    if (root !== resolve(dir) || !lstatSync(root).isDirectory()) return null;
++    let cursor = root;
++    for (const part of parts) {
++      cursor = join(cursor, part);
++      const info = lstatSync(cursor);
++      if (info.isSymbolicLink()) return null;
++    }
++    const info = lstatSync(cursor);
++    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || realpathSync(cursor) !== cursor) return null;
++    const bytes = readFileSync(cursor);
++    const after = lstatSync(cursor);
++    if (!after.isFile() || after.isSymbolicLink() || after.nlink !== 1
++      || info.dev !== after.dev || info.ino !== after.ino || info.mode !== after.mode
++      || info.size !== after.size || info.mtimeMs !== after.mtimeMs || realpathSync(cursor) !== cursor) return null;
++    return {
++      path: relativePath,
++      absolute: cursor,
++      bytes,
++      sha256: sha256Bytes(bytes),
++      // Canonical plan JSON accepts safe integers only; filesystem identity
++      // values are platform-width values and mtimeMs may be fractional.
++      identity: { dev: String(info.dev), ino: String(info.ino), mode: String(info.mode), size: String(info.size), mtimeMs: String(info.mtimeMs) },
++    };
++  } catch { return null; }
++}
++
++export function acceptedContractBlob(bytes, length = 40) {
++  const raw = Buffer.from(bytes);
++  return createHash(length === 64 ? "sha256" : "sha1").update(Buffer.from("blob " + raw.length + "\0")).update(raw).digest("hex");
++}
++
++export function acceptedContractFile(dir, path, maxBytes = 1048576) {
++  const root = realpathSync(resolve(dir));
++  if (typeof path !== "string" || !/^(?:specs\/[A-Za-z0-9_-]+\/evidence\/accepted-delivery-contract-[a-f0-9]{64}\.json)$/u.test(path)) throw Error("unsafe retained path");
++  let target = root;
++  for (const part of path.split("/")) {
++    target = join(target, part);
++    const stat = lstatSync(target);
++    if (stat.isSymbolicLink() || realpathSync(target) !== target) throw Error("unsafe retained component");
++    if (target === join(root,path) && (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)) throw Error("unsafe retained file");
++  }
++  return readFileSync(target);
++}
++
++export function acceptedCandidateFile({dir,candidate,path}) {
++  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate?.commit ?? "") || typeof path !== "string" || path.startsWith("/") || path.split("/").some(part=>part === ".." || part === "")) throw Error("unsafe candidate source");
++  const result = spawnSync("git",["show",candidate.commit + ":" + path],{cwd:dir,maxBuffer:1048576});
++  if (result.status !== 0) throw Error("original source unavailable");
++  return result.stdout;
++}
++
++export function acceptedCandidateAt({dir,candidate}) {
++  const result = spawnSync("git",["rev-parse",candidate.commit,candidate.commit + "^{tree}"],{cwd:dir,encoding:"utf8"});
++  const values = result.stdout?.trim().split(/\s+/u);
++  return result.status === 0 && values?.length === 2 ? {ok:true,commit:values[0],tree:values[1]} : {ok:false};
++}
++
++function acceptedOriginalPolicy({dir,candidate,path}, reader) {
++  const bytes = acceptedCandidateFile({dir,candidate,path});
++  const physical = physicalRebindFile(dir,path);
++  if (!physical) throw Error("current policy differs from original approval policy");
++  // G20-64: the PO profile source may differ from the approved bytes in its model routing only (the rule rebind-approval
++  // applies, G20-58); the approval mode, gates and every other key still have to be the approved ones.
++  const routingOnly = path === "pipeline.user.yaml"
++    && profileSourceChangedKeys(Buffer.from(bytes).toString("utf8"), Buffer.from(physical.bytes).toString("utf8")).length === 0;
++  if (!Buffer.from(physical.bytes).equals(Buffer.from(bytes)) && !routingOnly) throw Error("current policy differs from original approval policy");
++  return reader(dir);
++}
++
++function acceptedOriginalMode({dir,candidate}) {
++  const selected = readHumanApprovalMode(dir);
++  if (selected.scope === "default" && selected.source === "default") {
++    // Default approval KEY may coexist with a committed language policy file.
++    // Preserve original/current file equality before accepting that same mode.
++    if (existsSync(join(dir,"pipeline.user.yaml"))) return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
++    const listed = spawnSync("git",["ls-tree",candidate.commit,"--","pipeline.user.yaml"],{cwd:dir,encoding:"utf8"});
++    if (listed.status !== 0 || listed.stdout.trim() !== "") throw Error("original selected mode differs");
++    return selected;
++  }
++  return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
++}
++
++/** N14: the first registration check that fails, with the expected and the observed value, so a refusal says what to change. */
++function acceptedRegistrationFault(registration, envelope, made, envelopePath) {
++  const id = registration?.identity;
++  if (registration?.status !== "resolved" || !id) return `the feature manifest registers no artifact at ${envelopePath} (resolver status ${registration?.status ?? "unavailable"})`;
++  const show = value => typeof value === "string" && value.length === 64 ? `${value.slice(0,12)}...` : JSON.stringify(value);
++  const checks = [["featureId",envelope.featureId,id.featureId],["manifest",envelope.manifestPath,id.manifest],["path",envelopePath,id.path],["sha256",made.sha256,id.sha256],
++    ["class","candidate-evidence",id.class],["authority",false,id.authority],["mutability","immutable",id.mutability],["retention","retain",id.retention]];
++  const bad = checks.find(([,expected,observed]) => expected !== observed);
++  return bad ? `registration field ${bad[0]} is ${show(bad[2])}, the accepted-contract envelope needs ${show(bad[1])}` : null;
++}
++
++export function readAcceptedDeliveryContract({dir,envelopePath} = {}, deps = {}) {
++  try {
++    const raw = (deps.readRetainedEnvelope ?? (({dir,path})=>acceptedContractFile(dir,path)))({dir,path:envelopePath});
++    const envelope = JSON.parse(Buffer.from(raw).toString("utf8"));
++    const made = createAcceptedDeliveryContractEnvelope(envelope && Object.fromEntries(Object.entries(envelope).filter(([key])=>key !== "schema")));
++    if (!made.ok || envelope.schema !== "pipeline.accepted-delivery-contract-evidence.v1" || made.path !== envelopePath || !Buffer.from(raw).equals(Buffer.from(canonicalDesignApproval(envelope)))) return {ok:false,code:"CAC-ENVELOPE-UNAVAILABLE"};
++    const registration = (deps.resolveCanonicalArtifactIdentity ?? acceptedContractArtifactIdentity)(dir,envelopePath);
++    const id = registration?.identity;
++    const registrationFault = acceptedRegistrationFault(registration,envelope,made,envelopePath);
++    if (registrationFault) return {ok:false,code:"CAC-REGISTRATION-INVALID",detail:registrationFault};
++    const current = (deps.readState ?? readState)(dir);
++    const currentLifecycle = current?.status === "ok" ? derivePlanLifecycle(current.state) : null;
++    if (current?.status !== "ok" || current.state?.planApproved !== true || !currentLifecycle?.ok || currentLifecycle.approvalCurrent !== true || !["approved", "implementing"].includes(currentLifecycle.status)) return {ok:false,code:"CAC-APPROVAL-STALE"};
++    const candidate = envelope.request.approvalIntent.value.candidate;
++    const candidateAt = (deps.gitCandidateAt ?? acceptedCandidateAt)({dir,candidate});
++    if (!candidateAt?.ok || candidateAt.commit !== candidate.commit || candidateAt.tree !== candidate.tree) return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"};
++    const read = path => Buffer.from((deps.readCandidateFile ?? acceptedCandidateFile)({dir,candidate,path}));
++    const policyBytes = read(envelope.policyBinding.path);
++    if (sha256Bytes(policyBytes) !== envelope.policyBinding.sha256 || acceptedContractBlob(policyBytes,envelope.policyBinding.blobOid.length) !== envelope.policyBinding.blobOid) return {ok:false,code:"CAC-POLICY-BINDING-MISMATCH"};
++    const selectedModeRaw = (deps.readOriginalApprovalMode ?? acceptedOriginalMode)({dir,candidate});
++    const selectedMode = {mode:selectedModeRaw.mode,scope:selectedModeRaw.scope,source:selectedModeRaw.source};
++    const policy = envelope.policyBinding.mode === "chat"
++      ? (deps.readOriginalProofPolicy ? deps.readOriginalProofPolicy({dir,candidate}) : readCriticalHumanProofPolicy(dir))
++      : (deps.readOriginalProofPolicy ?? ((request)=>acceptedOriginalPolicy({...request,path:"project/critical-human-proof.json"},readCriticalHumanProofPolicy)))({dir,candidate});
++    const original = envelope.request.binding.sources;
++    const source = entry => ({path:entry.path,sha256:sha256Bytes(read(entry.path))});
++    const currentSources = {prd:source(original.prd),spec:source(original.spec),companions:original.companions.map(source)};
++    const receipts = envelope.request.binding.reviewReceipts.map(entry=>({path:entry.path,bytes:read(entry.path)}));
++    // Default runtime also rejects current source drift. Controlled fixture observations replace only public reads.
++    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>physicalRebindFile(dir,entry.path)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
++    const observedAuthority = deps.readState ? current.state.planApproval?.poGateAuthority : checkPoGateAuthority({repoRoot:dir}, deps)?.value;
++    return verifyAcceptedDeliveryContract({envelope,observations:{repositoryFingerprint:observedAuthority?.repositoryFingerprint,manifestPath:id.manifest,submission:current.state.planSubmission,approval:current.state.planApproval,candidate:{commit:candidateAt.commit,tree:candidateAt.tree},receipts,currentSources,policy,policyBinding:envelope.policyBinding,selectedMode}});
++  } catch { return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"}; }
++}
++
++/**
++ * Authority gate worktree/HEAD divergence checking (WP-A5-iii, Issue #106, AC-5, IR-1).
++ *
++ * Compares each authority path's worktree bytes against HEAD (`git show HEAD:<path>`).
++ * Pre-commit checking is the gate's purpose, so worktree/HEAD divergence is emitted
++ * as a warning/diagnostic rather than a hard refusal.
++ * The PRD-cardinality check runs against both views and reports per view.
++ */
++export function checkPoGateAuthority(request = {}, deps = {}) {
++  const dir = request.repoRoot ?? deps.dir ?? projectDir();
++  const baseResult = (deps.validateAuthority ?? validatePoGateAuthorityForRepository)({ ...request, repoRoot: dir }, deps);
++
++  const spawn = deps.spawn ?? spawnSync;
++  const divergences = [];
++  let prdCardinality = {
++    worktree: { count: 0, paths: [], ok: false },
++    head: { count: 0, paths: [], ok: false },
++  };
++
++  try {
++    let featureDir = null;
++    let planPath = baseResult.value?.planPath ?? null;
++    let specPath = baseResult.value?.specPath ?? null;
++
++    if (planPath) {
++      featureDir = dirname(planPath).split(sep).join("/");
++    } else {
++      const state = readState(dir);
++      if (state.status === "ok" && state.state.activeFeature?.planPath) {
++        planPath = state.state.activeFeature.planPath;
++        featureDir = dirname(planPath).split(sep).join("/");
++        specPath = `${featureDir}/spec.md`;
++      }
++    }
++
++    if (featureDir) {
++      const resolvedFeatureDir = resolve(dir, featureDir);
++      let worktreePrds = [];
++      if (existsSync(resolvedFeatureDir)) {
++        try {
++          const files = readdirSync(resolvedFeatureDir);
++          worktreePrds = files
++            .filter((name) => /^prd_[^/\\]+\.md$/u.test(name))
++            .map((name) => `${featureDir}/${name}`)
++            .sort();
++        } catch {}
++      }
++      prdCardinality.worktree = {
++        count: worktreePrds.length,
++        paths: worktreePrds,
++        ok: worktreePrds.length === 1,
++      };
++
++      let headPrds = [];
++      // C28: the PRD sits directly in the feature directory, exactly as the worktree read above takes it, so only the direct entries are listed.
++      // A recursive list of a feature directory that holds its evidence (thousands of files after a few candidates) outgrew the 1 MiB default
++      // buffer of spawnSync: the call failed with ENOBUFS, HEAD counted no PRD and every dispatch and close stopped with CVCT-AUTHORITY-STALE.
++      const gitLs = spawn("git", ["ls-tree", "--name-only", "HEAD", `${featureDir}/`], {
++        cwd: dir,
++        encoding: "utf8",
++        maxBuffer: 16 * 1024 * 1024,
++      });
++      if (gitLs.status === 0 && typeof gitLs.stdout === "string") {
++        const lines = gitLs.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
++        headPrds = lines
++          .filter((p) => /^prd_[^/\\]+\.md$/u.test(basename(p)))
++          .sort();
++      }
++      prdCardinality.head = {
++        count: headPrds.length,
++        paths: headPrds,
++        ok: headPrds.length === 1,
++      };
++
++      if (headPrds.length !== 1) {
++        divergences.push({
++          code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++          path: featureDir,
++          divergence: "prd-cardinality-divergence",
++          message: `PRD cardinality in HEAD is ${headPrds.length}, expected 1.`,
++          headPrds,
++          worktreePrds,
++        });
++      }
++
++      const allAuthorityPaths = new Set([
++        ...(planPath ? [planPath] : []),
++        ...(specPath ? [specPath] : []),
++        ...worktreePrds,
++        ...headPrds,
++      ]);
++
++      for (const authPath of allAuthorityPaths) {
++        const fullWorktree = resolve(dir, authPath);
++        const existsInWorktree = existsSync(fullWorktree);
++        let worktreeSha256 = null;
++        if (existsInWorktree) {
++          try {
++            worktreeSha256 = sha256Bytes(readFileSync(fullWorktree));
++          } catch {}
++        }
++
++        const gitShow = spawn("git", ["show", `HEAD:${authPath}`], {
++          cwd: dir,
++          encoding: "buffer",
++        });
++        const existsInHead = gitShow.status === 0;
++        let headSha256 = null;
++        if (existsInHead) {
++          headSha256 = sha256Bytes(gitShow.stdout);
++        }
++
++        if (existsInWorktree && !existsInHead) {
++          divergences.push({
++            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++            path: authPath,
++            divergence: "missing-in-head",
++            message: `Authority path "${authPath}" exists in worktree but is untracked/unstaged in HEAD.`,
++            worktreeSha256,
++            headSha256: null,
++          });
++        } else if (!existsInWorktree && existsInHead) {
++          divergences.push({
++            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++            path: authPath,
++            divergence: "missing-in-worktree",
++            message: `Authority path "${authPath}" exists in HEAD but is missing in worktree.`,
++            worktreeSha256: null,
++            headSha256,
++          });
++        } else if (existsInWorktree && existsInHead && worktreeSha256 !== headSha256) {
++          divergences.push({
++            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
++            path: authPath,
++            divergence: "differs",
++            message: `Authority path "${authPath}" differs between worktree and HEAD.`,
++            worktreeSha256,
++            headSha256,
++          });
++        }
++      }
++    }
++  } catch {
++    // Non-fatal git errors
++  }
++
++  return {
++    ...baseResult,
++    divergences,
++    prdCardinality,
++    warnings: [
++      ...(baseResult.warnings ?? []),
++      ...divergences,
++    ],
++    diagnostics: [
++      ...(baseResult.diagnostics ?? []),
++      ...divergences,
++    ],
++  };
++}
+diff --git a/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs b/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..5a492c08cedebf0c05ecf7ebf5fd9227d7f4a9a7
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
+@@ -0,0 +1,362 @@
++// SPDX-License-Identifier: SUL-1.0
++// Guard module "pipeline-state-plan-approval-core" (layer 2), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
++
++import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
++import { verifyAgainstTrustAnchors as verifyAcceptedTrustAnchors, readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
++import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
++import { spawnSync } from "node:child_process";
++import { checkDesignConsistency, registerFromRequirementTraceability } from "./design-consistency-check.mjs";
++import { DESIGN_REVIEW_MAX_ROUNDS, summarizeDesignReviewReceipt } from "./design-review-receipt.mjs";
++import { verifyDesignApprovalRequest, validateDesignApprovalBinding } from "./design-approval-binding.mjs";
++import { inspectDesignDecisionBindingsDraft } from "./design-decision-bindings.mjs";
++import { canonical as canonicalDesignApproval, verifyPoApprovalProof } from "./po-approval-proof.mjs";
++import { evaluateRequirementTraceability, requirementMapPath } from "./requirement-traceability.mjs";
++import { isSuccessfulSpawn } from "./successful-spawn.mjs";
++import { validatePoGateProfileForRepository } from "./po-gate-authority.mjs";
++import { derivePlanLifecycle, sha256CanonicalJson, validCurrentPlanApproval, validPlanSubmission } from "./plan-spec-state-v2.mjs";
++import { parseStrictJson } from "./governance-event.mjs";
++import { discoverRepository } from "./worktree-lifecycle.mjs";
++import { observeOnboardingBootstrapPlanApproval } from "./onboarding-continuity.mjs";
++import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
++import { inspectWindowsOwnedAuthorityPath } from "./windows-owned-authority-backend.mjs";
++import { windowsAuthorityCause } from "./windows-authority-readiness.mjs";
++import { statePath } from "./pipeline-state-core.mjs";
++import { checkPoGateAuthority, physicalRebindFile, readAcceptedDeliveryContract, sha256Bytes } from "./pipeline-state-accepted-contract-core.mjs";
++
++export const SHA256_RE = /^[a-f0-9]{64}$/;
++
++export function stateRelativePath(dir) {
++  return relative(resolve(dir), statePath(dir)).split(sep).join("/");
++}
++
++/**
++ * The late route is narrower than merely having `phase: implementation`: the
++ * shared lifecycle projection must confirm a current, authorized approval.
++ * Keeping this predicate exported lets every caller which advertises or admits
++ * the route use the writer's exact authority boundary.
++ */
++export function isLateVerifyRecoveryLifecycle(lifecycle) {
++  return lifecycle?.ok === true
++    && lifecycle.status === "implementing"
++    && lifecycle.code === "PLAN-LIFECYCLE-CURRENT"
++    && lifecycle.approvalCurrent === true;
++}
++
++/** Default `git rev-parse HEAD` runner; injectable for tests. Never throws. */
++export function defaultGitHead(dir) {
++  const res = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" });
++  if (!isSuccessfulSpawn(res)) {
++    return { ok: false, error: res.error?.message ?? (res.stderr || `git rev-parse HEAD exited ${res.status}`).trim() };
++  }
++  if (!res.stdout || res.stdout.trim() === "") {
++    return { ok: false, error: (res.stderr || "git rev-parse HEAD returned no output").trim() };
++  }
++  return { ok: true, commit: res.stdout.trim() };
++}
++
++export function defaultGitCandidate(dir) {
++  const commit = defaultGitHead(dir);
++  if (!commit.ok) return commit;
++  const tree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: dir, encoding: "utf8" });
++  if (!isSuccessfulSpawn(tree) || !/^[0-9a-f]{40,64}$/u.test(tree.stdout?.trim() ?? "")) {
++    return { ok: false, error: tree.error?.message ?? (tree.stderr || "git rev-parse HEAD^{tree} failed").trim() };
++  }
++  return { ok: true, commit: commit.commit, tree: tree.stdout.trim() };
++}
++
++function isPlainRecord(value) {
++  return value !== null && typeof value === "object" && !Array.isArray(value);
++}
++
++export function hasExactBriefingKeys(value, keys) {
++  return isPlainRecord(value)
++    && Object.keys(value).length === keys.length
++    && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
++}
++
++/**
++ * NVA-R22-PLANSHOWN: closes the gap named in
++ * backlog/items/2026-08-29-plan-approval-is-recorded-without-a-check-that-the-design-was-shown.md
++ * -- `approve-plan` previously checked WHO approved (`--by`) and WHICH plan
++ * (lifecycle-match) but never WHETHER the plan/design content was actually
++ * rendered to the human first. `present-plan` is the new, separate CLI step
++ * (mirroring EL-19's "present readably + wait for 'approved'") that records
++ * this fact; it must run after `submit-plan` and before `approve-plan`.
++ *
++ * Bound to `submissionSha256` (the same digest `derivePlanLifecycle` already
++ * computes from `state.planSubmission`, and the same one `approve-plan`
++ * already requires to be current) rather than to raw plan/spec digests
++ * directly: this ties the presentation record to the EXACT submission (plan
++ * + spec + profile, as bound at submit time) that is later approved, so a
++ * resubmission (new plan, new spec, or even just a new profile) invalidates
++ * any prior presentation and forces a fresh `present-plan` call -- exactly
++ * the "was THIS content shown" question, not "was something once shown".
++ *
++ * Deliberately a top-level sibling of `planApproval`/`planSubmission`
++ * (mirrors `planApprovalBriefing` immediately above) rather than a field
++ * inside either: `plan-spec-state-v2.mjs` owns the closed key sets of those
++ * two records and stays untouched by this change.
++ *
++ * Deliberately a session-side ATTESTATION (an explicit "I rendered this"
++ * claim by the caller, like `--by` is an explicit "I am this person" claim)
++ * rather than a hash of literally-rendered bytes or a passive flag some
++ * other step sets as a side effect: this CLI has no channel to observe what
++ * actually appeared on a human's screen, so the strongest available
++ * mechanism is the same one `--by` already relies on -- a caller-supplied,
++ * non-blank, exactly-bound claim, refused unattributed exactly like every
++ * other `--by`-taking mutation in this file.
++ */
++export const PLAN_PRESENTATION_SCHEMA = "pipeline.plan-presentation.v1";
++
++export const PLAN_PRESENTATION_DWP_SCHEMA = "pipeline.plan-presentation.v2";
++
++export const PLAN_PRESENTATION_DESIGN_SCHEMA = "pipeline.plan-presentation.v3";
++
++const PLAN_PRESENTATION_DESIGN_KEYS = ["schema", "submissionSha256", "presentedBy", "presentedAt", "designApprovalBinding", "designApprovalRequestPath"];
++
++const PLAN_PRESENTATION_KEYS = ["schema", "submissionSha256", "presentedBy", "presentedAt"];
++
++const PLAN_PRESENTATION_DWP_KEYS = [...PLAN_PRESENTATION_KEYS, "designWorkflowPackagePath", "designWorkflowPackageSha256", "designWorkflowApprovalRequestPath"];
++
++export const DESIGN_WORKFLOW_PACKAGE_PATH_RE = /^(?!\/)(?!.*\\)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._/@:-]+$/u;
++
++export function validPlanPresentation(value) {
++  const legacy = hasExactBriefingKeys(value, PLAN_PRESENTATION_KEYS) && value.schema === PLAN_PRESENTATION_SCHEMA;
++  const workflow = hasExactBriefingKeys(value, PLAN_PRESENTATION_DWP_KEYS) && value.schema === PLAN_PRESENTATION_DWP_SCHEMA
++    && DESIGN_WORKFLOW_PACKAGE_PATH_RE.test(value.designWorkflowPackagePath ?? "")
++    && SHA256_RE.test(value.designWorkflowPackageSha256 ?? "")
++    && value.designWorkflowApprovalRequestPath === `scratch/design-workflow-approval-request-${value.designWorkflowPackageSha256}.json`;
++  const design = hasExactBriefingKeys(value, PLAN_PRESENTATION_DESIGN_KEYS)
++    && value.schema === PLAN_PRESENTATION_DESIGN_SCHEMA
++    && validateDesignApprovalBinding(value.designApprovalBinding).ok
++    && value.designApprovalRequestPath === `scratch/design-approval-request-${sha256Bytes(canonicalDesignApproval(value.designApprovalBinding))}.json`;
++  return (legacy || workflow || design)
++    && SHA256_RE.test(value.submissionSha256)
++    && typeof value.presentedBy === "string" && value.presentedBy.length > 0
++    && typeof value.presentedAt === "string" && value.presentedAt.length > 0;
++}
++
++// ADR-0085: observe physical, tracked, clean sources and the explicit receipt chain.
++export function readDesignApprovalInputs(dir, submission, paths) {
++  try {
++    if (!Array.isArray(paths) || paths.length < 1 || new Set(paths).size !== paths.length) return { ok: false, code: "DCC-REVIEW-RECEIPT-MISSING" };
++    // L3: every receipt of the chain is passed (initial first); above the structural bound the chain check names DCC-REVIEW-ROUND-EXCEEDED.
++    if (paths.length > DESIGN_REVIEW_MAX_ROUNDS) return { ok: false, code: "DCC-REVIEW-ROUND-EXCEEDED" };
++    const receipts = paths.map(path => ({ path, bytes: physicalRebindFile(dir, path)?.bytes }));
++    const summaries = receipts.map(entry => summarizeDesignReviewReceipt(entry));
++    const refused = summaries.find(entry => !entry.ok);
++    if (refused) return refused;
++    const latest = summaries.at(-1).summary;
++    // Folder rebind: when the submission's feature directory differs from the latest receipt's, a path under the old directory is
++    // observed at the same relative position under the new one if it exists there; otherwise the receipt's own path is kept.
++    const fromDir = dirname(latest.sources.prd.path).replaceAll("\\", "/"), toDir = dirname(submission.planPath).replaceAll("\\", "/");
++    const moved = path => {
++      if (fromDir === toDir || !path.startsWith(`${fromDir}/`)) return path;
++      const candidate = `${toDir}/${path.slice(fromDir.length + 1)}`;
++      return physicalRebindFile(dir, candidate) !== null ? candidate : path;
++    };
++    const companions = latest.sources.companions.map(entry => moved(entry.path));
++    const bound = [...new Set([submission.planPath, submission.specPath, ...companions, ...paths, ...summaries.map(entry => moved(entry.summary.report.path))])];
++    const git = (...args) => { const out = spawnSync("git", args, { cwd: dir, encoding: "utf8" }); if (out.status !== 0 && out.status !== 1) throw Error("git observation unavailable"); return out; };
++    const pathStates = bound.map(path => {
++      const file = physicalRebindFile(dir, path);
++      const tracked = git("ls-files", "--error-unmatch", "--", path).status === 0;
++      return { path, tracked, modified: tracked && git("status", "--porcelain", "--", path).stdout.length > 0,
++        ignored: !tracked && git("check-ignore", "--quiet", "--", path).status === 0,
++        regular: file !== null, sha256: file?.sha256 ?? null };
++    });
++    const prd = physicalRebindFile(dir, submission.planPath), spec = physicalRebindFile(dir, submission.specPath);
++    if (!prd || !spec) return { ok: false, code: "DCC-PATH-UNSAFE" };
++    const candidate = designWorkflowGitCandidate(dir);
++    // One ls-tree for the whole HEAD tree instead of one spawn per path (Windows: minutes).
++    const tree = spawnSync("git", ["ls-tree", "-r", "--full-tree", "HEAD"], { cwd: dir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
++    if (tree.status !== 0) throw Error("git observation unavailable");
++    const inventory = new Map(tree.stdout.split("\n").filter(Boolean).map(line => { const tab = line.indexOf("\t"); return [line.slice(tab + 1), { readable: line.startsWith("100") }]; }));
++    let traceabilityResult;
++    try { traceabilityResult = evaluateRequirementTraceability({ specPath: submission.specPath, candidate, candidateFiles: inventory,
++      readCandidateFile: path => { const out = spawnSync("git", ["show", `HEAD:${path}`], { cwd: dir }); if (out.status !== 0) throw Error("candidate read unavailable"); return out.stdout; } }); }
++    catch (error) { traceabilityResult = error; }
++    const tracePath = `${dirname(submission.specPath).replaceAll("\\", "/")}/traceability.md`;
++    const trace = physicalRebindFile(dir, tracePath);
++    const checked = checkDesignConsistency({ submission: { featureId: submission.featureId, planPath: submission.planPath, planSha256: submission.planSha256, specPath: submission.specPath, specSha256: submission.specSha256 }, prdBytes: prd.bytes, specBytes: spec.bytes, companions,
++      traceability: trace ? { path: tracePath, bytes: trace.bytes } : null,
++      register: registerFromRequirementTraceability(traceabilityResult, requirementMapPath(submission.specPath)),
++      pathStates, reviewReceipts: summaries.map(entry => entry.summary) });
++    if (!checked.ok) {
++      // The entry gate still runs the checks that need the source set, so one dirty file does not hide a second fault.
++      const digestOf = new Map(pathStates.map(entry => [entry.path, entry.sha256]));
++      const draftSources = [submission.planPath, submission.specPath, ...companions].every(path => typeof digestOf.get(path) === "string")
++        ? { prd: { path: submission.planPath, sha256: digestOf.get(submission.planPath) }, spec: { path: submission.specPath, sha256: digestOf.get(submission.specPath) },
++          companions: [...new Set(companions)].sort().map(path => ({ path, sha256: digestOf.get(path) })) } : null;
++      return { ok: false, code: checked.inconsistencies[0].code, inconsistencies: checked.inconsistencies, draftSources };
++    }
++    return { ok: true, receipts, currentSources: checked.sources };
++  } catch { return { ok: false, code: "DCC-INPUT" }; }
++}
++
++export function observeDesignApprovalRequest({ dir, presentation, submission, deps = {}, signature = false }) {
++  const requestPath = presentation?.designApprovalRequestPath;
++  const request = readPhysicalScratchJson(dir, requestPath);
++  if (!request || !validPlanPresentation(presentation) || presentation.schema !== PLAN_PRESENTATION_DESIGN_SCHEMA) return { ok: false, code: "DAB-REQUEST-UNAVAILABLE" };
++  const inputs = readDesignApprovalInputs(dir, submission, request.binding?.reviewReceipts?.map(entry => entry.path));
++  if (!inputs.ok) return inputs;
++  const decisionDraft = inspectDesignDecisionBindingsDraft({rootDir:dir,sources:inputs.currentSources});
++  if (!decisionDraft.ok) return {ok:false,code:decisionDraft.code};
++  // The seal plan digest of a draft package travels inside the binding the PO signs; a package without one verifies exactly as before.
++  const presentedSealPlan = presentation.designApprovalBinding?.sealPlanSha256;
++  const checked = verifyDesignApprovalRequest({ request, featureId: submission.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
++    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }) });
++  if (!checked.ok) return checked;
++  if (canonicalDesignApproval(request.binding) !== canonicalDesignApproval(presentation.designApprovalBinding)
++    || canonicalDesignApproval(checked.candidate) !== canonicalDesignApproval(designWorkflowGitCandidate(dir, deps))) return { ok: false, code: "DAB-CANDIDATE-DRIFT" };
++  if (!signature) return { ...checked, request, decisionBindingsRequired:decisionDraft.required, decisionBindingsDisclosure:decisionDraft.disclosure ?? null };
++  const proof = readPhysicalScratchJson(dir, requestPath.replace("request-", "proof-"));
++  const policy = (deps.readCriticalHumanProofPolicy ?? readCriticalHumanProofPolicy)(dir);
++  if (!policy?.ok) return { ok: false, code: policy?.code ?? "DAB-TRUST-POLICY" };
++  const anchors = policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : []);
++  const verified = Array.isArray(policy.trustAnchors)
++    ? verifyAcceptedTrustAnchors({ intent: request.approvalIntent, anchors: policy.trustAnchors, proof })
++    : anchors.map(trustPolicy => verifyPoApprovalProof({ intent: request.approvalIntent, trustPolicy, proof })).find(value => value.verified);
++  if (!verified?.verified) return { ok: false, code: "DAB-APPROVAL-PROOF-INVALID" };
++  return { ...checked, request, proof, proofSha256: verified.proofSha256, signer: { keyReference: proof.keyReference }, decisionBindingsRequired:decisionDraft.required, decisionBindingsDisclosure:decisionDraft.disclosure ?? null };
++}
++
++export function designWorkflowGitCandidate(dir, deps = {}) {
++  const candidate = (deps.gitCandidate ?? defaultGitCandidate)(dir);
++  return candidate?.ok === true ? { commit: candidate.commit, tree: candidate.tree } : null;
++}
++
++export function readPhysicalScratchJson(dir, relativePath) {
++  if (typeof relativePath !== "string" || !/^scratch\/[A-Za-z0-9._-]+\.json$/u.test(relativePath)) return null;
++  const root = realpathSync(resolve(dir));
++  const scratch = join(root, "scratch");
++  const target = resolve(root, relativePath);
++  try {
++    const directory = lstatSync(scratch);
++    const file = lstatSync(target);
++    if (!directory.isDirectory() || directory.isSymbolicLink() || realpathSync(scratch) !== scratch
++      || !file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || file.size > 1024 * 1024
++      || dirname(realpathSync(target)) !== scratch || realpathSync(target) !== target) return null;
++    return parseStrictJson(readFileSync(target));
++  } catch { return null; }
++}
++
++// P16: factual source approval observation for the narrow normal calibration
++// commit route. No caller observations, injected proof readers or native grant.
++export function calibrationApprovalFile(root, path, {privateState = false} = {}) {
++  if (typeof path !== "string" || !path || path.length > 240 || isAbsolute(path)
++    || path.includes("\\") || path.includes("\0") || path.split("/").some(part => !part || part === "." || part === "..")) throw Error("CVCT-PATH");
++  let target = root;
++  for (const part of path.split("/")) {
++    target = join(target, part);
++    const info = lstatSync(target);
++    if (info.isSymbolicLink() || realpathSync(target) !== target) throw Error("CVCT-PATH");
++  }
++  const before = lstatSync(target);
++  if (!before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > 1048576
++    || (typeof process.getuid === "function" && before.uid !== process.getuid())
++    || (privateState && process.platform !== "win32" && (before.mode & 0o077) !== 0)) throw Error("CVCT-FILE");
++  if (privateState && process.platform === "win32" && assessWindowsPrivatePath(target).status !== "secure") {
++    const error = Error("CVCT-FILE");
++    try { inspectWindowsOwnedAuthorityPath({ path: target, directory: false }); }
++    catch (nativeError) { error.windowsAuthorityCause = windowsAuthorityCause(nativeError); }
++    throw error;
++  }
++  const same = info => info.isFile() && info.dev === before.dev && info.ino === before.ino
++    && info.mode === before.mode && info.nlink === 1 && info.size === before.size;
++  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
++  let bytes;
++  try {
++    if (!same(fstatSync(fd))) throw Error("CVCT-CAS");
++    const first = Buffer.alloc(before.size + 1), second = Buffer.alloc(before.size + 1);
++    const one = readSync(fd, first, 0, first.length, 0), two = readSync(fd, second, 0, second.length, 0);
++    if (one !== before.size || two !== before.size || !first.equals(second) || !same(fstatSync(fd)) || !same(lstatSync(target))) throw Error("CVCT-CAS");
++    bytes = first.subarray(0, one);
++  } finally { closeSync(fd); }
++  return {bytes,ref:Object.freeze({path,sha256:sha256Bytes(bytes),size:bytes.length})};
++}
++
++export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = false} = {}) {
++  const unavailable = (code, windowsAuthorityCause = null, detail = null) => Object.freeze({status:"unavailable",code,reason:"Current original approval evidence or its physical source binding is unavailable.",
++    ...(windowsAuthorityCause ? {windowsAuthorityCause} : {}), ...(typeof detail === "string" && detail !== "" ? {detail} : {})});
++  try {
++    const root = resolve(rootDir);
++    if (realpathSync(root) !== root || !lstatSync(root).isDirectory()) return unavailable("CVCT-ROOT");
++    const repository = discoverRepository(root, {timeout:5000});
++    if (!repository?.primaryRoot || !repository?.commonDir) return unavailable("CVCT-ROOT");
++    const selected = stateRelativePath(root);
++    const physical = calibrationApprovalFile(root, selected, {privateState:true});
++    const state = JSON.parse(physical.bytes.toString("utf8"));
++    const lifecycle = derivePlanLifecycle(state);
++    const eligibleLifecycle = phaseEntry === true
++      ? lifecycle.ok && lifecycle.status === "approved" && state.activeFeature?.phase === "design"
++      : isLateVerifyRecoveryLifecycle(lifecycle);
++    if (!eligibleLifecycle || !validCurrentPlanApproval(state.planApproval)
++      || !validPlanSubmission(state.planSubmission)) return unavailable("CVCT-APPROVAL-UNAVAILABLE");
++    const authority = checkPoGateAuthority({repoRoot:root});
++    if (!authority?.ok || authority.divergences?.length !== 0
++      || !authority.prdCardinality?.head?.ok || !authority.prdCardinality?.worktree?.ok
++      || canonicalDesignApproval(authority.value) !== canonicalDesignApproval(state.planApproval.poGateAuthority)) return unavailable("CVCT-AUTHORITY-STALE");
++    const candidate = defaultGitCandidate(root);
++    if (!candidate.ok || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.commit)
++      || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.tree)) return unavailable("CVCT-HEAD-UNAVAILABLE");
++    const profile = validatePoGateProfileForRepository({repoRoot:root});
++    if (!profile?.ok || sha256CanonicalJson(profile.value) !== state.planSubmission.profileSha256) return unavailable("CVCT-PROFILE-STALE");
++    const mode = readHumanApprovalMode(root);
++    if (!mode || !["signature","chat"].includes(mode.mode)) return unavailable("CVCT-MODE-UNAVAILABLE");
++    const refs = [physical.ref];
++    const retain = path => { const read = calibrationApprovalFile(root,path); refs.push(read.ref); return read; };
++    retain(state.planSubmission.planPath); retain(state.planSubmission.specPath);
++    if (existsSync(join(root,"pipeline.user.yaml"))) retain("pipeline.user.yaml");
++    let approvalBasis;
++    if (state.planApproval.schema === "pipeline.plan-approval.v9") {
++      const observed = readAcceptedDeliveryContract({dir:root,envelopePath:state.planApproval.acceptedContract.path});
++      if (!observed.ok || observed.authorityBasis !== (mode.mode === "signature" ? "signature" : "chat-attributed-unattested")) return unavailable(observed.code ?? "CVCT-APPROVAL-UNAVAILABLE", null, observed.detail);
++      retain(state.planApproval.acceptedContract.path);
++      const envelope = JSON.parse(calibrationApprovalFile(root,state.planApproval.acceptedContract.path).bytes.toString("utf8"));
++      retain(envelope.policyBinding.path);
++      for (const entry of envelope.request.binding.reviewReceipts) retain(entry.path);
++      for (const entry of envelope.request.binding.sources.companions) retain(entry.path);
++      approvalBasis = observed.authorityBasis;
++    } else if (["epic","feature"].includes(state.planSubmission.profile)) {
++      const observed = observeDesignApprovalRequest({dir:root,presentation:state.planPresentation,submission:state.planSubmission,signature:mode.mode === "signature"});
++      if (!observed.ok) return unavailable(/^(?:CVCT|DAB)-[A-Z0-9-]+$/u.test(observed.code ?? "") ? observed.code : "CVCT-DESIGN-REQUEST-UNAVAILABLE"); const stored = state.planApproval.designApproval;
++      if (!observed.ok || !stored || stored.mode !== mode.mode
++        || stored.bindingSha256 !== observed.bindingSha256 || stored.intentSha256 !== observed.intentSha256
++        || canonicalDesignApproval(state.planApproval.designApprovalBinding) !== canonicalDesignApproval(observed.request.binding)
++        || (mode.mode === "signature" && (stored.proofSha256 !== observed.proofSha256
++          || canonicalDesignApproval(stored.proof) !== canonicalDesignApproval(observed.proof)
++          || stored.approvedBy !== `verified:${observed.signer.keyReference}`))
++        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml"
++          || stored.proof !== null || stored.proofSha256 !== null))) return unavailable("CVCT-DESIGN-APPROVAL-MISMATCH");
++      retain(state.planPresentation.designApprovalRequestPath);
++      if (mode.mode === "signature") retain(state.planPresentation.designApprovalRequestPath.replace("request-","proof-"));
++      for (const entry of observed.request.binding.reviewReceipts) retain(entry.path);
++      for (const entry of observed.request.binding.sources.companions) retain(entry.path);
++      retain(mode.mode === "chat" ? "pipeline.user.yaml" : "project/critical-human-proof.json");
++      approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
++    } else if (state.planSubmission.profile === "mini") {
++      const observed = observeOnboardingBootstrapPlanApproval({rootDir:root,authority:{planPath:authority.value.planPath,specPath:authority.value.specPath}});
++      if ((mode.mode === "signature" && (observed.status !== "verified" || state.planApproval.approvedBy !== `verified:${observed.signer?.keyReference}`))
++        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml" || observed.status !== "chat"))) return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
++      retain(observed.receiptPath);
++      if (mode.mode === "signature") { retain(observed.proofPath); retain("project/critical-human-proof.json"); }
++      else retain("pipeline.user.yaml");
++      approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
++    } else return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
++    const after = calibrationApprovalFile(root,selected,{privateState:true});
++    const finalCandidate = defaultGitCandidate(root);
++    if (after.ref.sha256 !== physical.ref.sha256 || !finalCandidate.ok
++      || finalCandidate.commit !== candidate.commit || finalCandidate.tree !== candidate.tree) return unavailable("CVCT-APPROVAL-CAS");
++    for (const ref of refs) {
++      const current = calibrationApprovalFile(root,ref.path,{privateState:ref.path === selected});
++      if (current.ref.sha256 !== ref.sha256 || current.ref.size !== ref.size) return unavailable("CVCT-APPROVAL-CAS");
++    }
++    return Object.freeze({status:"eligible",rootDir:root,statePath:selected,stateSha256:physical.ref.sha256,
++      stateRevision:Number.isSafeInteger(state.continuity?.revision) ? state.continuity.revision : null,
++      candidate:Object.freeze({commit:candidate.commit,tree:candidate.tree}),
++      submissionSha256:sha256CanonicalJson(state.planSubmission),approvalSha256:sha256CanonicalJson(state.planApproval),
++      authoritySha256:sha256CanonicalJson(authority.value),approvalBasis,
++      sourceRefs:Object.freeze([...new Map(refs.map(ref=>[ref.path,ref])).values()].sort((a,b)=>a.path.localeCompare(b.path)))});
++  } catch (error) { return unavailable(/^CVCT-[A-Z0-9-]+$/u.test(error?.message ?? "") ? error.message : error?.code === "ENOENT" ? "CVCT-SOURCE-MISSING" : "CVCT-APPROVAL-UNAVAILABLE", error?.windowsAuthorityCause); } // AC-140: keep the typed source failure
++}
+diff --git a/plugins/pipeline-core/lib/rebind-approval.mjs b/plugins/pipeline-core/lib/rebind-approval.mjs
+index c56c82e250b5cbf868313a2ca27f6b6585978001..6fc02f3d17966dd989c9d8b32bd5e5ba1657f264 100644
+--- a/plugins/pipeline-core/lib/rebind-approval.mjs
++++ b/plugins/pipeline-core/lib/rebind-approval.mjs
+@@ -35,7 +35,8 @@ import { poGateProfileProjectionPaths, validatePoGateAuthorityForRepository, val
+ import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
+ import { createPlanApprovalDeviceRebindReceipt, differsOnlyInDeviceFields, PROFILE_ROUTING_REBIND_FIELDS, profileRuntimeChangedKeys, profileSourceChangedKeys,
+   withOriginDeviceValues, writePlanApprovalDeviceRebindReceipt } from "./plan-approval-device-rebind.mjs";
+-import { observeCurrentPlanApprovalForCalibration, readAcceptedDeliveryContract } from "../scripts/pipeline-state.mjs";
++import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
++import { readAcceptedDeliveryContract } from "./pipeline-state-accepted-contract-core.mjs";
+ 
+ export const REBIND_APPROVAL_SCHEMA = "pipeline.rebind-approval.v1";
+ export const REBIND_RECEIPT_SCHEMA = "pipeline.rebind-approval-receipt.v1";
+diff --git a/plugins/pipeline-core/lib/session-requester-bridge-owner-route.mjs b/plugins/pipeline-core/lib/session-requester-bridge-owner-route.mjs
+index 473453ceafa7a2dd534d3f12783478e1137694ab..5dec4f585644c71cf72b75a403cb326aec619b48 100644
+--- a/plugins/pipeline-core/lib/session-requester-bridge-owner-route.mjs
++++ b/plugins/pipeline-core/lib/session-requester-bridge-owner-route.mjs
+@@ -11,7 +11,7 @@ import * as continuityVerificationIssuer from "./onboarding-continuity.mjs";
+ import { observeNativeWindowsProcess, sameNativeWindowsProcess } from "./windows-native-process-observer.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+ import { derivePlanLifecycle as deriveApprovedControllerPlanLifecycle } from "./plan-spec-state-v2.mjs";
+-import { readAcceptedDeliveryContract as readApprovedControllerAcceptedContract } from "../scripts/pipeline-state.mjs";
++import { readAcceptedDeliveryContract as readApprovedControllerAcceptedContract } from "./pipeline-state-accepted-contract-core.mjs";
+ import { COORDINATOR_PHASES as ownerRouteCoordinatorPhases, readCloseCoordinator as readOwnerRouteCloseCoordinator } from "./publication-close-journal-core.mjs";
+ import { ID, MAX, active, bindSourceOwnedRequesterInvocation, createSourceOwnedDescriptorHandle, digest, ensureNamespace, hash, invocations, observePosixProcess, opaque, osvExact, osvFail, osvObservedProcess, osvSame, osvSameProcess, osvWindowsBoundary, osvWindowsRead, ports, publish, readPrivate, repository, repositoryHash, requesters, runtimePortFor, sameProcess, sameRepository, withSourceOwnedAuthorityContext } from "./session-requester-bridge-core.mjs";
+ import { osvPhysical, osvPhysicalRef, osvProgram, ownerRouteExpectedArgv, ownerRouteRootArgumentMatches } from "./session-requester-bridge-continuity.mjs";
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index cd8e4a3392d81dce2417644e1dc99223a8700103..e8e9f60d3b4c85d0b03ae9bdb74b1225bd7072a5 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -57,11 +57,8 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+   "calibration-verify-commit-transition.mjs",
+-  "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+-  "rebind-approval.mjs",
+   "session-authority-observers.mjs", "session-authority-registry.mjs",
+-  "session-requester-bridge-owner-route.mjs",
+ ]);
+ 
+ test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index ddc8e9863113bb8eaaffc56e324fdad4fa7f5e9c..79a6d07c079a2943fb3654356856638a19c7e350 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -625,6 +625,10 @@ import { prepareCalibrationVerifyCommitTransition, completeCalibrationVerifyComm
+ 
+ import { SCHEMA_ID, classifyVerifyCommand, projectDir, readState, statePath } from "../lib/pipeline-state-core.mjs";
+ export { SCHEMA_ID, classifyVerifyCommand, projectDir, readState, statePath } from "../lib/pipeline-state-core.mjs";
++import { acceptedCandidateAt, acceptedCandidateFile, acceptedContractBlob, acceptedContractFile, checkPoGateAuthority, physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
++export { checkPoGateAuthority, readAcceptedDeliveryContract } from "../lib/pipeline-state-accepted-contract-core.mjs";
++import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, PLAN_PRESENTATION_SCHEMA, SHA256_RE, calibrationApprovalFile, defaultGitCandidate, defaultGitHead, designWorkflowGitCandidate, hasExactBriefingKeys, isLateVerifyRecoveryLifecycle, observeDesignApprovalRequest, readDesignApprovalInputs, readPhysicalScratchJson, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
++export { isLateVerifyRecoveryLifecycle, observeCurrentPlanApprovalForCalibration } from "../lib/pipeline-state-plan-approval-core.mjs";
+ /** C30J-J1: the one list of the two phases an active feature can be in. */
+ const ACTIVE_FEATURE_PHASES = new Set(["design", "implementation"]);
+ export const CONTINUITY_LOCK_SCHEMA_ID = "pipeline.continuity-lock.v0";
+@@ -895,7 +899,6 @@ const PUBLICATION_COMMAND_SCHEMA = "pipeline.publication-command.v1";
+ const PUBLICATION_PROJECTION_SCHEMA = "pipeline.publication-projection.v1";
+ const PUBLICATION_AUTHORIZATION_SCHEMA = "pipeline.publication-authorization.v1";
+ const LOCK_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+-const SHA256_RE = /^[a-f0-9]{64}$/;
+ const LEGACY_WRITER_LOCK_TOKEN = "pipeline-legacy-writer-v0";
+ export { CLOSED_EVIDENCE_REPAIR_SCHEMA } from "../lib/closed-evidence-repair.mjs";
+ const RESULT_CLOSE_PLAN_SCHEMA = "pipeline.continuity-result-close-plan.v1";
+@@ -972,10 +975,6 @@ function advanceRegisteredPackageToImplementing(dir, planPath, deps = {}) {
+     : { status: "refused", manifest, code: "feature-package-apply", detail: printed.join(" ").slice(0, 400), repair: manual };
+ }
+ 
+-function stateRelativePath(dir) {
+-  return relative(resolve(dir), statePath(dir)).split(sep).join("/");
+-}
+-
+ function stateDirectory(dir) {
+   return dirname(statePath(dir));
+ }
+@@ -1776,10 +1775,6 @@ function exactObjectKeys(value, keys) {
+     && Object.keys(value).every((key) => keys.includes(key));
+ }
+ 
+-function sha256Bytes(value) {
+-  return createHash("sha256").update(value).digest("hex");
+-}
+-
+ function sameJson(left, right) {
+   try {
+     const leftStack = new Set();
+@@ -3698,19 +3693,6 @@ function readIdenticalCalibrationVerifyTwins(dir) {
+   return inspectCommittedCalibrationVerifyLayout({ rootDir: dir });
+ }
+ 
+-/**
+- * The late route is narrower than merely having `phase: implementation`: the
+- * shared lifecycle projection must confirm a current, authorized approval.
+- * Keeping this predicate exported lets every caller which advertises or admits
+- * the route use the writer's exact authority boundary.
+- */
+-export function isLateVerifyRecoveryLifecycle(lifecycle) {
+-  return lifecycle?.ok === true
+-    && lifecycle.status === "implementing"
+-    && lifecycle.code === "PLAN-LIFECYCLE-CURRENT"
+-    && lifecycle.approvalCurrent === true;
+-}
+-
+ const LATE_VERIFY_CONFIRMATION_GATES = Object.freeze([
+   "Gate 1: the Pipeline asks for confirmation before the calibration is changed; a human (the PO or the runner permission prompt) clears it, the pipeline never approves it itself.",
+   "Gate 2: the runner's permission layer may refuse the same call independently of gate 1.",
+@@ -3861,18 +3843,6 @@ function projectV1LegacyApprovalForSpecBind(state, expectedPlanSha256) {
+   };
+ }
+ 
+-/** Default `git rev-parse HEAD` runner; injectable for tests. Never throws. */
+-function defaultGitHead(dir) {
+-  const res = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" });
+-  if (!isSuccessfulSpawn(res)) {
+-    return { ok: false, error: res.error?.message ?? (res.stderr || `git rev-parse HEAD exited ${res.status}`).trim() };
+-  }
+-  if (!res.stdout || res.stdout.trim() === "") {
+-    return { ok: false, error: (res.stderr || "git rev-parse HEAD returned no output").trim() };
+-  }
+-  return { ok: true, commit: res.stdout.trim() };
+-}
+-
+ // The persisted approval is an audit record, not an inspect API. In particular
+ // its detached proof and remote coordinates must not be copied into a routine
+ // bootstrap readback. Candidate equality is only a freshness observation;
+@@ -3890,16 +3860,6 @@ function inspectPushApproval(state, readHead) {
+   return { present: true, relevance: approval.forCommit === head.commit ? "candidate-match" : "stale-candidate" };
+ }
+ 
+-function defaultGitCandidate(dir) {
+-  const commit = defaultGitHead(dir);
+-  if (!commit.ok) return commit;
+-  const tree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: dir, encoding: "utf8" });
+-  if (!isSuccessfulSpawn(tree) || !/^[0-9a-f]{40,64}$/u.test(tree.stdout?.trim() ?? "")) {
+-    return { ok: false, error: tree.error?.message ?? (tree.stderr || "git rev-parse HEAD^{tree} failed").trim() };
+-  }
+-  return { ok: true, commit: commit.commit, tree: tree.stdout.trim() };
+-}
+-
+ /** ADR-0055: one shared implementation, so the push guard reads the same policy. */
+ const criticalHumanProofPolicy = (dir) => readCriticalHumanProofPolicy(dir);
+ 
+@@ -7281,40 +7241,6 @@ const PO_PROFILE_KEYS = ["schema", "humanFacing", "sourceSha256", "runtimeSha256
+ 
+ function rebindTransactionPath(dir) { return `${statePath(dir)}.po-authority-rebind.v1`; }
+ 
+-function physicalRebindFile(dir, relativePath) {
+-  if (typeof relativePath !== "string" || relativePath.length < 1 || relativePath.length > 240
+-    || isAbsolute(relativePath) || relativePath.includes("\\") || relativePath.includes("\0")) return null;
+-  const parts = relativePath.split("/");
+-  if (parts.some((part) => part === "" || part === "." || part === "..")) return null;
+-  let root;
+-  try {
+-    root = realpathSync(resolve(dir));
+-    if (root !== resolve(dir) || !lstatSync(root).isDirectory()) return null;
+-    let cursor = root;
+-    for (const part of parts) {
+-      cursor = join(cursor, part);
+-      const info = lstatSync(cursor);
+-      if (info.isSymbolicLink()) return null;
+-    }
+-    const info = lstatSync(cursor);
+-    if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || realpathSync(cursor) !== cursor) return null;
+-    const bytes = readFileSync(cursor);
+-    const after = lstatSync(cursor);
+-    if (!after.isFile() || after.isSymbolicLink() || after.nlink !== 1
+-      || info.dev !== after.dev || info.ino !== after.ino || info.mode !== after.mode
+-      || info.size !== after.size || info.mtimeMs !== after.mtimeMs || realpathSync(cursor) !== cursor) return null;
+-    return {
+-      path: relativePath,
+-      absolute: cursor,
+-      bytes,
+-      sha256: sha256Bytes(bytes),
+-      // Canonical plan JSON accepts safe integers only; filesystem identity
+-      // values are platform-width values and mtimeMs may be fractional.
+-      identity: { dev: String(info.dev), ino: String(info.ino), mode: String(info.mode), size: String(info.size), mtimeMs: String(info.mtimeMs) },
+-    };
+-  } catch { return null; }
+-}
+-
+ function rebindMarker(text) {
+   const markers = [...text.matchAll(TECHNICAL_SPEC_MARKER_RE)];
+   return markers.length === 1 ? { digest: markers[0][1], index: markers[0].index, length: markers[0][0].length } : null;
+@@ -10501,16 +10427,6 @@ const PLAN_APPROVAL_BRIEFING_EXCLUDES = Object.freeze([
+ ]);
+ const PROFILES_ENUM = new Set(["epic", "feature", "mini"]);
+ 
+-function isPlainRecord(value) {
+-  return value !== null && typeof value === "object" && !Array.isArray(value);
+-}
+-
+-function hasExactBriefingKeys(value, keys) {
+-  return isPlainRecord(value)
+-    && Object.keys(value).length === keys.length
+-    && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+-}
+-
+ function validPlanApprovalBriefing(value) {
+   return hasExactBriefingKeys(value, PLAN_APPROVAL_BRIEFING_KEYS)
+     && value.schema === PLAN_APPROVAL_BRIEFING_SCHEMA
+@@ -10530,121 +10446,6 @@ function validPlanApprovalBriefing(value) {
+     && value.excludes.every((entry) => PLAN_APPROVAL_BRIEFING_EXCLUDES.includes(entry));
+ }
+ 
+-/**
+- * NVA-R22-PLANSHOWN: closes the gap named in
+- * backlog/items/2026-08-29-plan-approval-is-recorded-without-a-check-that-the-design-was-shown.md
+- * -- `approve-plan` previously checked WHO approved (`--by`) and WHICH plan
+- * (lifecycle-match) but never WHETHER the plan/design content was actually
+- * rendered to the human first. `present-plan` is the new, separate CLI step
+- * (mirroring EL-19's "present readably + wait for 'approved'") that records
+- * this fact; it must run after `submit-plan` and before `approve-plan`.
+- *
+- * Bound to `submissionSha256` (the same digest `derivePlanLifecycle` already
+- * computes from `state.planSubmission`, and the same one `approve-plan`
+- * already requires to be current) rather than to raw plan/spec digests
+- * directly: this ties the presentation record to the EXACT submission (plan
+- * + spec + profile, as bound at submit time) that is later approved, so a
+- * resubmission (new plan, new spec, or even just a new profile) invalidates
+- * any prior presentation and forces a fresh `present-plan` call -- exactly
+- * the "was THIS content shown" question, not "was something once shown".
+- *
+- * Deliberately a top-level sibling of `planApproval`/`planSubmission`
+- * (mirrors `planApprovalBriefing` immediately above) rather than a field
+- * inside either: `plan-spec-state-v2.mjs` owns the closed key sets of those
+- * two records and stays untouched by this change.
+- *
+- * Deliberately a session-side ATTESTATION (an explicit "I rendered this"
+- * claim by the caller, like `--by` is an explicit "I am this person" claim)
+- * rather than a hash of literally-rendered bytes or a passive flag some
+- * other step sets as a side effect: this CLI has no channel to observe what
+- * actually appeared on a human's screen, so the strongest available
+- * mechanism is the same one `--by` already relies on -- a caller-supplied,
+- * non-blank, exactly-bound claim, refused unattributed exactly like every
+- * other `--by`-taking mutation in this file.
+- */
+-const PLAN_PRESENTATION_SCHEMA = "pipeline.plan-presentation.v1";
+-const PLAN_PRESENTATION_DWP_SCHEMA = "pipeline.plan-presentation.v2";
+-const PLAN_PRESENTATION_DESIGN_SCHEMA = "pipeline.plan-presentation.v3";
+-const PLAN_PRESENTATION_DESIGN_KEYS = ["schema", "submissionSha256", "presentedBy", "presentedAt", "designApprovalBinding", "designApprovalRequestPath"];
+-const PLAN_PRESENTATION_KEYS = ["schema", "submissionSha256", "presentedBy", "presentedAt"];
+-const PLAN_PRESENTATION_DWP_KEYS = [...PLAN_PRESENTATION_KEYS, "designWorkflowPackagePath", "designWorkflowPackageSha256", "designWorkflowApprovalRequestPath"];
+-const DESIGN_WORKFLOW_PACKAGE_PATH_RE = /^(?!\/)(?!.*\\)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._/@:-]+$/u;
+-
+-function validPlanPresentation(value) {
+-  const legacy = hasExactBriefingKeys(value, PLAN_PRESENTATION_KEYS) && value.schema === PLAN_PRESENTATION_SCHEMA;
+-  const workflow = hasExactBriefingKeys(value, PLAN_PRESENTATION_DWP_KEYS) && value.schema === PLAN_PRESENTATION_DWP_SCHEMA
+-    && DESIGN_WORKFLOW_PACKAGE_PATH_RE.test(value.designWorkflowPackagePath ?? "")
+-    && SHA256_RE.test(value.designWorkflowPackageSha256 ?? "")
+-    && value.designWorkflowApprovalRequestPath === `scratch/design-workflow-approval-request-${value.designWorkflowPackageSha256}.json`;
+-  const design = hasExactBriefingKeys(value, PLAN_PRESENTATION_DESIGN_KEYS)
+-    && value.schema === PLAN_PRESENTATION_DESIGN_SCHEMA
+-    && validateDesignApprovalBinding(value.designApprovalBinding).ok
+-    && value.designApprovalRequestPath === `scratch/design-approval-request-${sha256Bytes(canonicalDesignApproval(value.designApprovalBinding))}.json`;
+-  return (legacy || workflow || design)
+-    && SHA256_RE.test(value.submissionSha256)
+-    && typeof value.presentedBy === "string" && value.presentedBy.length > 0
+-    && typeof value.presentedAt === "string" && value.presentedAt.length > 0;
+-}
+-
+-
+-// ADR-0085: observe physical, tracked, clean sources and the explicit receipt chain.
+-function readDesignApprovalInputs(dir, submission, paths) {
+-  try {
+-    if (!Array.isArray(paths) || paths.length < 1 || new Set(paths).size !== paths.length) return { ok: false, code: "DCC-REVIEW-RECEIPT-MISSING" };
+-    // L3: every receipt of the chain is passed (initial first); above the structural bound the chain check names DCC-REVIEW-ROUND-EXCEEDED.
+-    if (paths.length > DESIGN_REVIEW_MAX_ROUNDS) return { ok: false, code: "DCC-REVIEW-ROUND-EXCEEDED" };
+-    const receipts = paths.map(path => ({ path, bytes: physicalRebindFile(dir, path)?.bytes }));
+-    const summaries = receipts.map(entry => summarizeDesignReviewReceipt(entry));
+-    const refused = summaries.find(entry => !entry.ok);
+-    if (refused) return refused;
+-    const latest = summaries.at(-1).summary;
+-    // Folder rebind: when the submission's feature directory differs from the latest receipt's, a path under the old directory is
+-    // observed at the same relative position under the new one if it exists there; otherwise the receipt's own path is kept.
+-    const fromDir = dirname(latest.sources.prd.path).replaceAll("\\", "/"), toDir = dirname(submission.planPath).replaceAll("\\", "/");
+-    const moved = path => {
+-      if (fromDir === toDir || !path.startsWith(`${fromDir}/`)) return path;
+-      const candidate = `${toDir}/${path.slice(fromDir.length + 1)}`;
+-      return physicalRebindFile(dir, candidate) !== null ? candidate : path;
+-    };
+-    const companions = latest.sources.companions.map(entry => moved(entry.path));
+-    const bound = [...new Set([submission.planPath, submission.specPath, ...companions, ...paths, ...summaries.map(entry => moved(entry.summary.report.path))])];
+-    const git = (...args) => { const out = spawnSync("git", args, { cwd: dir, encoding: "utf8" }); if (out.status !== 0 && out.status !== 1) throw Error("git observation unavailable"); return out; };
+-    const pathStates = bound.map(path => {
+-      const file = physicalRebindFile(dir, path);
+-      const tracked = git("ls-files", "--error-unmatch", "--", path).status === 0;
+-      return { path, tracked, modified: tracked && git("status", "--porcelain", "--", path).stdout.length > 0,
+-        ignored: !tracked && git("check-ignore", "--quiet", "--", path).status === 0,
+-        regular: file !== null, sha256: file?.sha256 ?? null };
+-    });
+-    const prd = physicalRebindFile(dir, submission.planPath), spec = physicalRebindFile(dir, submission.specPath);
+-    if (!prd || !spec) return { ok: false, code: "DCC-PATH-UNSAFE" };
+-    const candidate = designWorkflowGitCandidate(dir);
+-    // One ls-tree for the whole HEAD tree instead of one spawn per path (Windows: minutes).
+-    const tree = spawnSync("git", ["ls-tree", "-r", "--full-tree", "HEAD"], { cwd: dir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+-    if (tree.status !== 0) throw Error("git observation unavailable");
+-    const inventory = new Map(tree.stdout.split("\n").filter(Boolean).map(line => { const tab = line.indexOf("\t"); return [line.slice(tab + 1), { readable: line.startsWith("100") }]; }));
+-    let traceabilityResult;
+-    try { traceabilityResult = evaluateRequirementTraceability({ specPath: submission.specPath, candidate, candidateFiles: inventory,
+-      readCandidateFile: path => { const out = spawnSync("git", ["show", `HEAD:${path}`], { cwd: dir }); if (out.status !== 0) throw Error("candidate read unavailable"); return out.stdout; } }); }
+-    catch (error) { traceabilityResult = error; }
+-    const tracePath = `${dirname(submission.specPath).replaceAll("\\", "/")}/traceability.md`;
+-    const trace = physicalRebindFile(dir, tracePath);
+-    const checked = checkDesignConsistency({ submission: { featureId: submission.featureId, planPath: submission.planPath, planSha256: submission.planSha256, specPath: submission.specPath, specSha256: submission.specSha256 }, prdBytes: prd.bytes, specBytes: spec.bytes, companions,
+-      traceability: trace ? { path: tracePath, bytes: trace.bytes } : null,
+-      register: registerFromRequirementTraceability(traceabilityResult, requirementMapPath(submission.specPath)),
+-      pathStates, reviewReceipts: summaries.map(entry => entry.summary) });
+-    if (!checked.ok) {
+-      // The entry gate still runs the checks that need the source set, so one dirty file does not hide a second fault.
+-      const digestOf = new Map(pathStates.map(entry => [entry.path, entry.sha256]));
+-      const draftSources = [submission.planPath, submission.specPath, ...companions].every(path => typeof digestOf.get(path) === "string")
+-        ? { prd: { path: submission.planPath, sha256: digestOf.get(submission.planPath) }, spec: { path: submission.specPath, sha256: digestOf.get(submission.specPath) },
+-          companions: [...new Set(companions)].sort().map(path => ({ path, sha256: digestOf.get(path) })) } : null;
+-      return { ok: false, code: checked.inconsistencies[0].code, inconsistencies: checked.inconsistencies, draftSources };
+-    }
+-    return { ok: true, receipts, currentSources: checked.sources };
+-  } catch { return { ok: false, code: "DCC-INPUT" }; }
+-}
+-
+ /**
+  * The implementation entry gate, in front of the PO's signature. Each check is the reader the same condition meets after the signature;
+  * every one runs, so the PO is asked to sign only when nothing behind the signature can still refuse, and the agent reads all open points at once.
+@@ -10788,28 +10589,6 @@ function uncommittedSubmissionSources(dir, planPath, specPath) {
+ }
+ 
+ 
+-function acceptedContractBlob(bytes, length = 40) {
+-  const raw = Buffer.from(bytes);
+-  return createHash(length === 64 ? "sha256" : "sha1").update(Buffer.from("blob " + raw.length + "\0")).update(raw).digest("hex");
+-}
+-function acceptedContractFile(dir, path, maxBytes = 1048576) {
+-  const root = realpathSync(resolve(dir));
+-  if (typeof path !== "string" || !/^(?:specs\/[A-Za-z0-9_-]+\/evidence\/accepted-delivery-contract-[a-f0-9]{64}\.json)$/u.test(path)) throw Error("unsafe retained path");
+-  let target = root;
+-  for (const part of path.split("/")) {
+-    target = join(target, part);
+-    const stat = lstatSync(target);
+-    if (stat.isSymbolicLink() || realpathSync(target) !== target) throw Error("unsafe retained component");
+-    if (target === join(root,path) && (!stat.isFile() || stat.nlink !== 1 || stat.size > maxBytes)) throw Error("unsafe retained file");
+-  }
+-  return readFileSync(target);
+-}
+-function acceptedCandidateFile({dir,candidate,path}) {
+-  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate?.commit ?? "") || typeof path !== "string" || path.startsWith("/") || path.split("/").some(part=>part === ".." || part === "")) throw Error("unsafe candidate source");
+-  const result = spawnSync("git",["show",candidate.commit + ":" + path],{cwd:dir,maxBuffer:1048576});
+-  if (result.status !== 0) throw Error("original source unavailable");
+-  return result.stdout;
+-}
+ /**
+  * The files the accepted delivery contract later reads from the request's commit, checked before the request exists: each one
+  * must be in that commit and byte-equal to the working tree. Returns null when all are, otherwise one entry per file
+@@ -10836,78 +10615,6 @@ function designCandidateSourceGaps(dir, candidate, paths, deps = {}) {
+   }
+   return gaps.length > 0 ? gaps : null;
+ }
+-function acceptedCandidateAt({dir,candidate}) {
+-  const result = spawnSync("git",["rev-parse",candidate.commit,candidate.commit + "^{tree}"],{cwd:dir,encoding:"utf8"});
+-  const values = result.stdout?.trim().split(/\s+/u);
+-  return result.status === 0 && values?.length === 2 ? {ok:true,commit:values[0],tree:values[1]} : {ok:false};
+-}
+-function acceptedOriginalPolicy({dir,candidate,path}, reader) {
+-  const bytes = acceptedCandidateFile({dir,candidate,path});
+-  const physical = physicalRebindFile(dir,path);
+-  if (!physical) throw Error("current policy differs from original approval policy");
+-  // G20-64: the PO profile source may differ from the approved bytes in its model routing only (the rule rebind-approval
+-  // applies, G20-58); the approval mode, gates and every other key still have to be the approved ones.
+-  const routingOnly = path === "pipeline.user.yaml"
+-    && profileSourceChangedKeys(Buffer.from(bytes).toString("utf8"), Buffer.from(physical.bytes).toString("utf8")).length === 0;
+-  if (!Buffer.from(physical.bytes).equals(Buffer.from(bytes)) && !routingOnly) throw Error("current policy differs from original approval policy");
+-  return reader(dir);
+-}
+-function acceptedOriginalMode({dir,candidate}) {
+-  const selected = readHumanApprovalMode(dir);
+-  if (selected.scope === "default" && selected.source === "default") {
+-    // Default approval KEY may coexist with a committed language policy file.
+-    // Preserve original/current file equality before accepting that same mode.
+-    if (existsSync(join(dir,"pipeline.user.yaml"))) return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
+-    const listed = spawnSync("git",["ls-tree",candidate.commit,"--","pipeline.user.yaml"],{cwd:dir,encoding:"utf8"});
+-    if (listed.status !== 0 || listed.stdout.trim() !== "") throw Error("original selected mode differs");
+-    return selected;
+-  }
+-  return acceptedOriginalPolicy({dir,candidate,path:"pipeline.user.yaml"},readHumanApprovalMode);
+-}
+-/** N14: the first registration check that fails, with the expected and the observed value, so a refusal says what to change. */
+-function acceptedRegistrationFault(registration, envelope, made, envelopePath) {
+-  const id = registration?.identity;
+-  if (registration?.status !== "resolved" || !id) return `the feature manifest registers no artifact at ${envelopePath} (resolver status ${registration?.status ?? "unavailable"})`;
+-  const show = value => typeof value === "string" && value.length === 64 ? `${value.slice(0,12)}...` : JSON.stringify(value);
+-  const checks = [["featureId",envelope.featureId,id.featureId],["manifest",envelope.manifestPath,id.manifest],["path",envelopePath,id.path],["sha256",made.sha256,id.sha256],
+-    ["class","candidate-evidence",id.class],["authority",false,id.authority],["mutability","immutable",id.mutability],["retention","retain",id.retention]];
+-  const bad = checks.find(([,expected,observed]) => expected !== observed);
+-  return bad ? `registration field ${bad[0]} is ${show(bad[2])}, the accepted-contract envelope needs ${show(bad[1])}` : null;
+-}
+-export function readAcceptedDeliveryContract({dir,envelopePath} = {}, deps = {}) {
+-  try {
+-    const raw = (deps.readRetainedEnvelope ?? (({dir,path})=>acceptedContractFile(dir,path)))({dir,path:envelopePath});
+-    const envelope = JSON.parse(Buffer.from(raw).toString("utf8"));
+-    const made = createAcceptedDeliveryContractEnvelope(envelope && Object.fromEntries(Object.entries(envelope).filter(([key])=>key !== "schema")));
+-    if (!made.ok || envelope.schema !== "pipeline.accepted-delivery-contract-evidence.v1" || made.path !== envelopePath || !Buffer.from(raw).equals(Buffer.from(canonicalDesignApproval(envelope)))) return {ok:false,code:"CAC-ENVELOPE-UNAVAILABLE"};
+-    const registration = (deps.resolveCanonicalArtifactIdentity ?? acceptedContractArtifactIdentity)(dir,envelopePath);
+-    const id = registration?.identity;
+-    const registrationFault = acceptedRegistrationFault(registration,envelope,made,envelopePath);
+-    if (registrationFault) return {ok:false,code:"CAC-REGISTRATION-INVALID",detail:registrationFault};
+-    const current = (deps.readState ?? readState)(dir);
+-    const currentLifecycle = current?.status === "ok" ? derivePlanLifecycle(current.state) : null;
+-    if (current?.status !== "ok" || current.state?.planApproved !== true || !currentLifecycle?.ok || currentLifecycle.approvalCurrent !== true || !["approved", "implementing"].includes(currentLifecycle.status)) return {ok:false,code:"CAC-APPROVAL-STALE"};
+-    const candidate = envelope.request.approvalIntent.value.candidate;
+-    const candidateAt = (deps.gitCandidateAt ?? acceptedCandidateAt)({dir,candidate});
+-    if (!candidateAt?.ok || candidateAt.commit !== candidate.commit || candidateAt.tree !== candidate.tree) return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"};
+-    const read = path => Buffer.from((deps.readCandidateFile ?? acceptedCandidateFile)({dir,candidate,path}));
+-    const policyBytes = read(envelope.policyBinding.path);
+-    if (sha256Bytes(policyBytes) !== envelope.policyBinding.sha256 || acceptedContractBlob(policyBytes,envelope.policyBinding.blobOid.length) !== envelope.policyBinding.blobOid) return {ok:false,code:"CAC-POLICY-BINDING-MISMATCH"};
+-    const selectedModeRaw = (deps.readOriginalApprovalMode ?? acceptedOriginalMode)({dir,candidate});
+-    const selectedMode = {mode:selectedModeRaw.mode,scope:selectedModeRaw.scope,source:selectedModeRaw.source};
+-    const policy = envelope.policyBinding.mode === "chat"
+-      ? (deps.readOriginalProofPolicy ? deps.readOriginalProofPolicy({dir,candidate}) : readCriticalHumanProofPolicy(dir))
+-      : (deps.readOriginalProofPolicy ?? ((request)=>acceptedOriginalPolicy({...request,path:"project/critical-human-proof.json"},readCriticalHumanProofPolicy)))({dir,candidate});
+-    const original = envelope.request.binding.sources;
+-    const source = entry => ({path:entry.path,sha256:sha256Bytes(read(entry.path))});
+-    const currentSources = {prd:source(original.prd),spec:source(original.spec),companions:original.companions.map(source)};
+-    const receipts = envelope.request.binding.reviewReceipts.map(entry=>({path:entry.path,bytes:read(entry.path)}));
+-    // Default runtime also rejects current source drift. Controlled fixture observations replace only public reads.
+-    if (!deps.readCandidateFile && [currentSources.prd,currentSources.spec,...currentSources.companions].some(entry=>physicalRebindFile(dir,entry.path)?.sha256 !== entry.sha256)) return {ok:false,code:"CAC-SOURCE-BINDING-MISMATCH"};
+-    const observedAuthority = deps.readState ? current.state.planApproval?.poGateAuthority : checkPoGateAuthority({repoRoot:dir}, deps)?.value;
+-    return verifyAcceptedDeliveryContract({envelope,observations:{repositoryFingerprint:observedAuthority?.repositoryFingerprint,manifestPath:id.manifest,submission:current.state.planSubmission,approval:current.state.planApproval,candidate:{commit:candidateAt.commit,tree:candidateAt.tree},receipts,currentSources,policy,policyBinding:envelope.policyBinding,selectedMode}});
+-  } catch { return {ok:false,code:"CAC-SOURCE-UNAVAILABLE"}; }
+-}
+ function persistAcceptedContractEnvelope({dir,path,sha256,envelope}) {
+   let created = false, fd;
+   try {
+@@ -10945,33 +10652,6 @@ function acceptedContractPolicyBinding(dir,request,mode) {
+   return {path,blobOid:acceptedContractBlob(bytes,candidate.commit.length),sha256:sha256Bytes(bytes),mode};
+ }
+ 
+-function observeDesignApprovalRequest({ dir, presentation, submission, deps = {}, signature = false }) {
+-  const requestPath = presentation?.designApprovalRequestPath;
+-  const request = readPhysicalScratchJson(dir, requestPath);
+-  if (!request || !validPlanPresentation(presentation) || presentation.schema !== PLAN_PRESENTATION_DESIGN_SCHEMA) return { ok: false, code: "DAB-REQUEST-UNAVAILABLE" };
+-  const inputs = readDesignApprovalInputs(dir, submission, request.binding?.reviewReceipts?.map(entry => entry.path));
+-  if (!inputs.ok) return inputs;
+-  const decisionDraft = inspectDesignDecisionBindingsDraft({rootDir:dir,sources:inputs.currentSources});
+-  if (!decisionDraft.ok) return {ok:false,code:decisionDraft.code};
+-  // The seal plan digest of a draft package travels inside the binding the PO signs; a package without one verifies exactly as before.
+-  const presentedSealPlan = presentation.designApprovalBinding?.sealPlanSha256;
+-  const checked = verifyDesignApprovalRequest({ request, featureId: submission.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
+-    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }) });
+-  if (!checked.ok) return checked;
+-  if (canonicalDesignApproval(request.binding) !== canonicalDesignApproval(presentation.designApprovalBinding)
+-    || canonicalDesignApproval(checked.candidate) !== canonicalDesignApproval(designWorkflowGitCandidate(dir, deps))) return { ok: false, code: "DAB-CANDIDATE-DRIFT" };
+-  if (!signature) return { ...checked, request, decisionBindingsRequired:decisionDraft.required, decisionBindingsDisclosure:decisionDraft.disclosure ?? null };
+-  const proof = readPhysicalScratchJson(dir, requestPath.replace("request-", "proof-"));
+-  const policy = (deps.readCriticalHumanProofPolicy ?? readCriticalHumanProofPolicy)(dir);
+-  if (!policy?.ok) return { ok: false, code: policy?.code ?? "DAB-TRUST-POLICY" };
+-  const anchors = policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : []);
+-  const verified = Array.isArray(policy.trustAnchors)
+-    ? verifyAcceptedTrustAnchors({ intent: request.approvalIntent, anchors: policy.trustAnchors, proof })
+-    : anchors.map(trustPolicy => verifyPoApprovalProof({ intent: request.approvalIntent, trustPolicy, proof })).find(value => value.verified);
+-  if (!verified?.verified) return { ok: false, code: "DAB-APPROVAL-PROOF-INVALID" };
+-  return { ...checked, request, proof, proofSha256: verified.proofSha256, signer: { keyReference: proof.keyReference }, decisionBindingsRequired:decisionDraft.required, decisionBindingsDisclosure:decisionDraft.disclosure ?? null };
+-}
+-
+ function approveDesignSubmittedPlan({ state, expectedSubmissionSha256, profileSha256, authority, by, at, binding, approval }) {
+   const lifecycle = derivePlanLifecycle(state);
+   const submission = state.planSubmission;
+@@ -10988,11 +10668,6 @@ function approveDesignSubmittedPlan({ state, expectedSubmissionSha256, profileSh
+   return { ok: true, replay: false, state: next, approval: record };
+ }
+ 
+-function designWorkflowGitCandidate(dir, deps = {}) {
+-  const candidate = (deps.gitCandidate ?? defaultGitCandidate)(dir);
+-  return candidate?.ok === true ? { commit: candidate.commit, tree: candidate.tree } : null;
+-}
+-
+ // Submission binds physical authoring sources before taking the State writer
+ // lock, and repeats the same observation at its commit boundary. Review receipt
+ // provenance remains the separate present-plan admission.
+@@ -11067,21 +10742,6 @@ function writeDesignWorkflowApprovalRequest(dir, request) {
+   } catch { return { ok: false, code: "DWP-REQUEST-WRITE" }; }
+ }
+ 
+-function readPhysicalScratchJson(dir, relativePath) {
+-  if (typeof relativePath !== "string" || !/^scratch\/[A-Za-z0-9._-]+\.json$/u.test(relativePath)) return null;
+-  const root = realpathSync(resolve(dir));
+-  const scratch = join(root, "scratch");
+-  const target = resolve(root, relativePath);
+-  try {
+-    const directory = lstatSync(scratch);
+-    const file = lstatSync(target);
+-    if (!directory.isDirectory() || directory.isSymbolicLink() || realpathSync(scratch) !== scratch
+-      || !file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || file.size > 1024 * 1024
+-      || dirname(realpathSync(target)) !== scratch || realpathSync(target) !== target) return null;
+-    return parseStrictJson(readFileSync(target));
+-  } catch { return null; }
+-}
+-
+ function designWorkflowApprovalProofPath(requestPath) {
+   const name = typeof requestPath === "string" ? requestPath.slice("scratch/".length) : "";
+   if (!/^design-workflow-approval-request-[a-f0-9]{64}\.json$/u.test(name)) return null;
+@@ -11318,167 +10978,6 @@ const closedEvidenceRepair = () => (closedEvidenceRepairBound ??= closedEvidence
+ function runClosedEvidenceRestoreCommand(sub, rest, deps) { return closedEvidenceRepair().runClosedEvidenceRestoreCommand(sub, rest, deps); }
+ function runClosedEvidenceRepinCommand(sub, rest, deps) { return closedEvidenceRepair().runClosedEvidenceRepinCommand(sub, rest, deps); }
+ 
+-/**
+- * Authority gate worktree/HEAD divergence checking (WP-A5-iii, Issue #106, AC-5, IR-1).
+- *
+- * Compares each authority path's worktree bytes against HEAD (`git show HEAD:<path>`).
+- * Pre-commit checking is the gate's purpose, so worktree/HEAD divergence is emitted
+- * as a warning/diagnostic rather than a hard refusal.
+- * The PRD-cardinality check runs against both views and reports per view.
+- */
+-export function checkPoGateAuthority(request = {}, deps = {}) {
+-  const dir = request.repoRoot ?? deps.dir ?? projectDir();
+-  const baseResult = (deps.validateAuthority ?? validatePoGateAuthorityForRepository)({ ...request, repoRoot: dir }, deps);
+-
+-  const spawn = deps.spawn ?? spawnSync;
+-  const divergences = [];
+-  let prdCardinality = {
+-    worktree: { count: 0, paths: [], ok: false },
+-    head: { count: 0, paths: [], ok: false },
+-  };
+-
+-  try {
+-    let featureDir = null;
+-    let planPath = baseResult.value?.planPath ?? null;
+-    let specPath = baseResult.value?.specPath ?? null;
+-
+-    if (planPath) {
+-      featureDir = dirname(planPath).split(sep).join("/");
+-    } else {
+-      const state = readState(dir);
+-      if (state.status === "ok" && state.state.activeFeature?.planPath) {
+-        planPath = state.state.activeFeature.planPath;
+-        featureDir = dirname(planPath).split(sep).join("/");
+-        specPath = `${featureDir}/spec.md`;
+-      }
+-    }
+-
+-    if (featureDir) {
+-      const resolvedFeatureDir = resolve(dir, featureDir);
+-      let worktreePrds = [];
+-      if (existsSync(resolvedFeatureDir)) {
+-        try {
+-          const files = readdirSync(resolvedFeatureDir);
+-          worktreePrds = files
+-            .filter((name) => /^prd_[^/\\]+\.md$/u.test(name))
+-            .map((name) => `${featureDir}/${name}`)
+-            .sort();
+-        } catch {}
+-      }
+-      prdCardinality.worktree = {
+-        count: worktreePrds.length,
+-        paths: worktreePrds,
+-        ok: worktreePrds.length === 1,
+-      };
+-
+-      let headPrds = [];
+-      // C28: the PRD sits directly in the feature directory, exactly as the worktree read above takes it, so only the direct entries are listed.
+-      // A recursive list of a feature directory that holds its evidence (thousands of files after a few candidates) outgrew the 1 MiB default
+-      // buffer of spawnSync: the call failed with ENOBUFS, HEAD counted no PRD and every dispatch and close stopped with CVCT-AUTHORITY-STALE.
+-      const gitLs = spawn("git", ["ls-tree", "--name-only", "HEAD", `${featureDir}/`], {
+-        cwd: dir,
+-        encoding: "utf8",
+-        maxBuffer: 16 * 1024 * 1024,
+-      });
+-      if (gitLs.status === 0 && typeof gitLs.stdout === "string") {
+-        const lines = gitLs.stdout.split("\n").map((l) => l.trim()).filter(Boolean);
+-        headPrds = lines
+-          .filter((p) => /^prd_[^/\\]+\.md$/u.test(basename(p)))
+-          .sort();
+-      }
+-      prdCardinality.head = {
+-        count: headPrds.length,
+-        paths: headPrds,
+-        ok: headPrds.length === 1,
+-      };
+-
+-      if (headPrds.length !== 1) {
+-        divergences.push({
+-          code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-          path: featureDir,
+-          divergence: "prd-cardinality-divergence",
+-          message: `PRD cardinality in HEAD is ${headPrds.length}, expected 1.`,
+-          headPrds,
+-          worktreePrds,
+-        });
+-      }
+-
+-      const allAuthorityPaths = new Set([
+-        ...(planPath ? [planPath] : []),
+-        ...(specPath ? [specPath] : []),
+-        ...worktreePrds,
+-        ...headPrds,
+-      ]);
+-
+-      for (const authPath of allAuthorityPaths) {
+-        const fullWorktree = resolve(dir, authPath);
+-        const existsInWorktree = existsSync(fullWorktree);
+-        let worktreeSha256 = null;
+-        if (existsInWorktree) {
+-          try {
+-            worktreeSha256 = sha256Bytes(readFileSync(fullWorktree));
+-          } catch {}
+-        }
+-
+-        const gitShow = spawn("git", ["show", `HEAD:${authPath}`], {
+-          cwd: dir,
+-          encoding: "buffer",
+-        });
+-        const existsInHead = gitShow.status === 0;
+-        let headSha256 = null;
+-        if (existsInHead) {
+-          headSha256 = sha256Bytes(gitShow.stdout);
+-        }
+-
+-        if (existsInWorktree && !existsInHead) {
+-          divergences.push({
+-            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-            path: authPath,
+-            divergence: "missing-in-head",
+-            message: `Authority path "${authPath}" exists in worktree but is untracked/unstaged in HEAD.`,
+-            worktreeSha256,
+-            headSha256: null,
+-          });
+-        } else if (!existsInWorktree && existsInHead) {
+-          divergences.push({
+-            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-            path: authPath,
+-            divergence: "missing-in-worktree",
+-            message: `Authority path "${authPath}" exists in HEAD but is missing in worktree.`,
+-            worktreeSha256: null,
+-            headSha256,
+-          });
+-        } else if (existsInWorktree && existsInHead && worktreeSha256 !== headSha256) {
+-          divergences.push({
+-            code: "AUTHORITY-WORKTREE-HEAD-DIVERGENCE",
+-            path: authPath,
+-            divergence: "differs",
+-            message: `Authority path "${authPath}" differs between worktree and HEAD.`,
+-            worktreeSha256,
+-            headSha256,
+-          });
+-        }
+-      }
+-    }
+-  } catch {
+-    // Non-fatal git errors
+-  }
+-
+-  return {
+-    ...baseResult,
+-    divergences,
+-    prdCardinality,
+-    warnings: [
+-      ...(baseResult.warnings ?? []),
+-      ...divergences,
+-    ],
+-    diagnostics: [
+-      ...(baseResult.diagnostics ?? []),
+-      ...divergences,
+-    ],
+-  };
+-}
+-
+ // Canonical enrollment commands: configuration lock -> State lock -> intake/consent owner locks.
+ // This code belongs only to pipeline-state.mjs; it is never an alternate State writer.
+ function retirementPhysicalAbsent(path) {
+@@ -15828,126 +15327,6 @@ if (isDirectRun) {
+ }
+ 
+ 
+-// P16: factual source approval observation for the narrow normal calibration
+-// commit route. No caller observations, injected proof readers or native grant.
+-function calibrationApprovalFile(root, path, {privateState = false} = {}) {
+-  if (typeof path !== "string" || !path || path.length > 240 || isAbsolute(path)
+-    || path.includes("\\") || path.includes("\0") || path.split("/").some(part => !part || part === "." || part === "..")) throw Error("CVCT-PATH");
+-  let target = root;
+-  for (const part of path.split("/")) {
+-    target = join(target, part);
+-    const info = lstatSync(target);
+-    if (info.isSymbolicLink() || realpathSync(target) !== target) throw Error("CVCT-PATH");
+-  }
+-  const before = lstatSync(target);
+-  if (!before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > 1048576
+-    || (typeof process.getuid === "function" && before.uid !== process.getuid())
+-    || (privateState && process.platform !== "win32" && (before.mode & 0o077) !== 0)) throw Error("CVCT-FILE");
+-  if (privateState && process.platform === "win32" && assessWindowsPrivatePath(target).status !== "secure") {
+-    const error = Error("CVCT-FILE");
+-    try { inspectWindowsOwnedAuthorityPath({ path: target, directory: false }); }
+-    catch (nativeError) { error.windowsAuthorityCause = windowsAuthorityCause(nativeError); }
+-    throw error;
+-  }
+-  const same = info => info.isFile() && info.dev === before.dev && info.ino === before.ino
+-    && info.mode === before.mode && info.nlink === 1 && info.size === before.size;
+-  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+-  let bytes;
+-  try {
+-    if (!same(fstatSync(fd))) throw Error("CVCT-CAS");
+-    const first = Buffer.alloc(before.size + 1), second = Buffer.alloc(before.size + 1);
+-    const one = readSync(fd, first, 0, first.length, 0), two = readSync(fd, second, 0, second.length, 0);
+-    if (one !== before.size || two !== before.size || !first.equals(second) || !same(fstatSync(fd)) || !same(lstatSync(target))) throw Error("CVCT-CAS");
+-    bytes = first.subarray(0, one);
+-  } finally { closeSync(fd); }
+-  return {bytes,ref:Object.freeze({path,sha256:sha256Bytes(bytes),size:bytes.length})};
+-}
+-
+-export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = false} = {}) {
+-  const unavailable = (code, windowsAuthorityCause = null, detail = null) => Object.freeze({status:"unavailable",code,reason:"Current original approval evidence or its physical source binding is unavailable.",
+-    ...(windowsAuthorityCause ? {windowsAuthorityCause} : {}), ...(typeof detail === "string" && detail !== "" ? {detail} : {})});
+-  try {
+-    const root = resolve(rootDir);
+-    if (realpathSync(root) !== root || !lstatSync(root).isDirectory()) return unavailable("CVCT-ROOT");
+-    const repository = discoverRepository(root, {timeout:5000});
+-    if (!repository?.primaryRoot || !repository?.commonDir) return unavailable("CVCT-ROOT");
+-    const selected = stateRelativePath(root);
+-    const physical = calibrationApprovalFile(root, selected, {privateState:true});
+-    const state = JSON.parse(physical.bytes.toString("utf8"));
+-    const lifecycle = derivePlanLifecycle(state);
+-    const eligibleLifecycle = phaseEntry === true
+-      ? lifecycle.ok && lifecycle.status === "approved" && state.activeFeature?.phase === "design"
+-      : isLateVerifyRecoveryLifecycle(lifecycle);
+-    if (!eligibleLifecycle || !validCurrentPlanApproval(state.planApproval)
+-      || !validPlanSubmission(state.planSubmission)) return unavailable("CVCT-APPROVAL-UNAVAILABLE");
+-    const authority = checkPoGateAuthority({repoRoot:root});
+-    if (!authority?.ok || authority.divergences?.length !== 0
+-      || !authority.prdCardinality?.head?.ok || !authority.prdCardinality?.worktree?.ok
+-      || canonicalDesignApproval(authority.value) !== canonicalDesignApproval(state.planApproval.poGateAuthority)) return unavailable("CVCT-AUTHORITY-STALE");
+-    const candidate = defaultGitCandidate(root);
+-    if (!candidate.ok || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.commit)
+-      || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.tree)) return unavailable("CVCT-HEAD-UNAVAILABLE");
+-    const profile = validatePoGateProfileForRepository({repoRoot:root});
+-    if (!profile?.ok || sha256CanonicalJson(profile.value) !== state.planSubmission.profileSha256) return unavailable("CVCT-PROFILE-STALE");
+-    const mode = readHumanApprovalMode(root);
+-    if (!mode || !["signature","chat"].includes(mode.mode)) return unavailable("CVCT-MODE-UNAVAILABLE");
+-    const refs = [physical.ref];
+-    const retain = path => { const read = calibrationApprovalFile(root,path); refs.push(read.ref); return read; };
+-    retain(state.planSubmission.planPath); retain(state.planSubmission.specPath);
+-    if (existsSync(join(root,"pipeline.user.yaml"))) retain("pipeline.user.yaml");
+-    let approvalBasis;
+-    if (state.planApproval.schema === "pipeline.plan-approval.v9") {
+-      const observed = readAcceptedDeliveryContract({dir:root,envelopePath:state.planApproval.acceptedContract.path});
+-      if (!observed.ok || observed.authorityBasis !== (mode.mode === "signature" ? "signature" : "chat-attributed-unattested")) return unavailable(observed.code ?? "CVCT-APPROVAL-UNAVAILABLE", null, observed.detail);
+-      retain(state.planApproval.acceptedContract.path);
+-      const envelope = JSON.parse(calibrationApprovalFile(root,state.planApproval.acceptedContract.path).bytes.toString("utf8"));
+-      retain(envelope.policyBinding.path);
+-      for (const entry of envelope.request.binding.reviewReceipts) retain(entry.path);
+-      for (const entry of envelope.request.binding.sources.companions) retain(entry.path);
+-      approvalBasis = observed.authorityBasis;
+-    } else if (["epic","feature"].includes(state.planSubmission.profile)) {
+-      const observed = observeDesignApprovalRequest({dir:root,presentation:state.planPresentation,submission:state.planSubmission,signature:mode.mode === "signature"});
+-      if (!observed.ok) return unavailable(/^(?:CVCT|DAB)-[A-Z0-9-]+$/u.test(observed.code ?? "") ? observed.code : "CVCT-DESIGN-REQUEST-UNAVAILABLE"); const stored = state.planApproval.designApproval;
+-      if (!observed.ok || !stored || stored.mode !== mode.mode
+-        || stored.bindingSha256 !== observed.bindingSha256 || stored.intentSha256 !== observed.intentSha256
+-        || canonicalDesignApproval(state.planApproval.designApprovalBinding) !== canonicalDesignApproval(observed.request.binding)
+-        || (mode.mode === "signature" && (stored.proofSha256 !== observed.proofSha256
+-          || canonicalDesignApproval(stored.proof) !== canonicalDesignApproval(observed.proof)
+-          || stored.approvedBy !== `verified:${observed.signer.keyReference}`))
+-        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml"
+-          || stored.proof !== null || stored.proofSha256 !== null))) return unavailable("CVCT-DESIGN-APPROVAL-MISMATCH");
+-      retain(state.planPresentation.designApprovalRequestPath);
+-      if (mode.mode === "signature") retain(state.planPresentation.designApprovalRequestPath.replace("request-","proof-"));
+-      for (const entry of observed.request.binding.reviewReceipts) retain(entry.path);
+-      for (const entry of observed.request.binding.sources.companions) retain(entry.path);
+-      retain(mode.mode === "chat" ? "pipeline.user.yaml" : "project/critical-human-proof.json");
+-      approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
+-    } else if (state.planSubmission.profile === "mini") {
+-      const observed = observeOnboardingBootstrapPlanApproval({rootDir:root,authority:{planPath:authority.value.planPath,specPath:authority.value.specPath}});
+-      if ((mode.mode === "signature" && (observed.status !== "verified" || state.planApproval.approvedBy !== `verified:${observed.signer?.keyReference}`))
+-        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml" || observed.status !== "chat"))) return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+-      retain(observed.receiptPath);
+-      if (mode.mode === "signature") { retain(observed.proofPath); retain("project/critical-human-proof.json"); }
+-      else retain("pipeline.user.yaml");
+-      approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
+-    } else return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+-    const after = calibrationApprovalFile(root,selected,{privateState:true});
+-    const finalCandidate = defaultGitCandidate(root);
+-    if (after.ref.sha256 !== physical.ref.sha256 || !finalCandidate.ok
+-      || finalCandidate.commit !== candidate.commit || finalCandidate.tree !== candidate.tree) return unavailable("CVCT-APPROVAL-CAS");
+-    for (const ref of refs) {
+-      const current = calibrationApprovalFile(root,ref.path,{privateState:ref.path === selected});
+-      if (current.ref.sha256 !== ref.sha256 || current.ref.size !== ref.size) return unavailable("CVCT-APPROVAL-CAS");
+-    }
+-    return Object.freeze({status:"eligible",rootDir:root,statePath:selected,stateSha256:physical.ref.sha256,
+-      stateRevision:Number.isSafeInteger(state.continuity?.revision) ? state.continuity.revision : null,
+-      candidate:Object.freeze({commit:candidate.commit,tree:candidate.tree}),
+-      submissionSha256:sha256CanonicalJson(state.planSubmission),approvalSha256:sha256CanonicalJson(state.planApproval),
+-      authoritySha256:sha256CanonicalJson(authority.value),approvalBasis,
+-      sourceRefs:Object.freeze([...new Map(refs.map(ref=>[ref.path,ref])).values()].sort((a,b)=>a.path.localeCompare(b.path)))});
+-  } catch (error) { return unavailable(/^CVCT-[A-Z0-9-]+$/u.test(error?.message ?? "") ? error.message : error?.code === "ENOENT" ? "CVCT-SOURCE-MISSING" : "CVCT-APPROVAL-UNAVAILABLE", error?.windowsAuthorityCause); } // AC-140: keep the typed source failure
+-}
+-
+ /**
+  * D247 (PO tile 2026-11-13, label per runner): the present-plan line that names how one review round's reviewer model is
+  * known -- observed by the host, or unobserved on a runner with no observation route. Read from the receipt file itself; an

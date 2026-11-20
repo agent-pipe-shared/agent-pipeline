@@ -1,0 +1,195 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index fc23fdeca3fd81d10fe47f613bdd93da62608cc8..1d0b19a340fda03fab8d07fdc39627421e675c26 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -162,6 +162,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/guard-gate-strength-core.mjs` (candidate 33, L2-gate: the gate-strength table, the live-plugin-root rule (GS-6) and the path matcher, whose hook `hooks/guard-gate-strength.mjs` imports and re-exports them),
+   `lib/guard-dispatch-core.mjs`, `lib/guard-dispatch-budget-core.mjs` (candidate 33, L2-dispatch: the briefing route binding and the launch-observation pieces moved out of the two dispatch hooks, which import them),
+   `lib/project-onboarding-v3-core.mjs`, `lib/project-onboarding-v3-recovery-core.mjs`, `lib/human-guard-override-patch-core.mjs` (candidate 33: the onboarding source-recovery and manifest-repair block and the override patch-envelope converter, moved out of the two kernel-listed lib files, which import and re-export them; `policySha256` of the override plugin identity binds the facade together with every `lib/human-guard-override-*-core.mjs` file, so a cut of the override code never drops bytes out of the identity),
++  `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+   `lib/push-prepare-core.mjs`, `lib/pipeline-state-core.mjs` (candidate 33: the remote-commit reader and the state read port moved out of the kernel scripts `scripts/push-prepare.mjs` and `scripts/pipeline-state.mjs`, which import and re-export them),
+diff --git a/plugins/pipeline-core/lib/chat-gate-ceremony.mjs b/plugins/pipeline-core/lib/chat-gate-ceremony.mjs
+index 1c0e9d324acf7f4360354dac701bb71fc0407a9e..a85f0473d54145d326871fd2c94fc73c67c31083 100644
+--- a/plugins/pipeline-core/lib/chat-gate-ceremony.mjs
++++ b/plugins/pipeline-core/lib/chat-gate-ceremony.mjs
+@@ -173,7 +173,7 @@ import { assertPrivateRegularFile, writePrivateFileNoReplaceAtomic } from "./pri
+ import { parseStrictJson } from "./governance-event.mjs";
+ import { readSourceOwnedAuthorityContext, createSignedCleanupRequesterObserver } from "./session-requester-bridge.mjs";
+ import * as ceremonyRegistry from "./session-authority-registry.mjs";
+-import * as poCeremonyOwner from "../scripts/po-human-approval.mjs";
++import * as poCeremonyOwner from "./po-human-approval-ceremony-core.mjs";
+ 
+ const ceremonyPorts = new WeakMap(), ceremonyOperations = new WeakMap(), ceremonyTerminals = new WeakMap();
+ const ceremonyPortCache = new Map(), ceremonyContext = new AsyncLocalStorage();
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index ff0365b81c30c87c742111b7bbc319916900efbe..a3cb482bcca7ef612c841c35bce3ce008dd74352 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1036,6 +1036,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs",
+   "plugins/pipeline-core/lib/project-onboarding-v3-recovery-core.mjs",
+   "plugins/pipeline-core/lib/human-guard-override-patch-core.mjs",
++  // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
++  "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
+   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
+   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
+   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",
+diff --git a/plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs b/plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..30077d58e0feeb0bcf989f4257ef0164ddff9c9a
+--- /dev/null
++++ b/plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs
+@@ -0,0 +1,72 @@
++// SPDX-License-Identifier: SUL-1.0
++// Ceremony-owner seam of scripts/po-human-approval.mjs (candidate 33, slice C33-L3CER1).
++//
++// The registry of source-owned PO ceremony operations and the three members that
++// lib/chat-gate-ceremony.mjs reads it through. They moved here from the script,
++// byte-identical, so that the library no longer imports the script. Two things are new
++// and nothing else: the executor is no longer a direct call of the script's private
++// `executeHumanApprovalCore`; the script registers it once through
++// `registerPoHumanApprovalCeremonyExecutor`, which hands back the one operation opener, and
++// the single place that filled the registry (`executeHumanApproval`) fills it through that
++// opener. The registry and the opener stay module-private: no other caller can fill the
++// registry, so none can run the ceremony body on arguments the script's parser never saw.
++import { canonical as canonicalProofJson } from "./po-approval-proof.mjs";
++import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
++// The same one-line `fail` as lib/po-human-approval-core.mjs exports. It is repeated here instead of
++// imported because that file's import closure reaches chat-gate-ceremony.mjs (through copy-safe-command,
++// project-onboarding-v3, onboarding-continuity and session-authority-registry), which would make this
++// file part of an import cycle with its only importer.
++function fail(message) { throw new Error(message); }
++
++const poCeremonyOperations = new WeakMap();
++export function isOwnedPoHumanApprovalCeremonyOperation(handle,{repository}={}) {
++  const data=handle&&poCeremonyOperations.get(handle);
++  if(!data)return false;
++  try{return canonicalProofJson(data.repository)===canonicalProofJson(repository)
++    &&canonicalProofJson(inspectSignedDescriptorCustodyRepository(data.repository.primaryRoot))===canonicalProofJson(repository);}catch{return false;}
++}
++export function observePoHumanApprovalCeremonyOperation(handle) {
++  const data=handle&&poCeremonyOperations.get(handle);
++  if(!data||!isOwnedPoHumanApprovalCeremonyOperation(handle,{repository:data.repository}))fail("PO ceremony operation unavailable");
++  return Object.freeze({entry:"po-human-approval",inputSha256:data.inputSha256});
++}
++export function executeOwnedPoHumanApprovalCeremonyOperation(handle) {
++  const data=handle&&poCeremonyOperations.get(handle);
++  if(!data||data.executed||!isOwnedPoHumanApprovalCeremonyOperation(handle,{repository:data.repository}))fail("PO ceremony operation unavailable or replayed");
++  if(poCeremonyExecutor===null)throw poCeremonyOwnerRefusal("PO-CEREMONY-EXECUTOR-UNREGISTERED","PO ceremony executor is not registered");
++  data.executed=true;
++  return poCeremonyExecutor(data.args,data.dependencies);
++}
++
++// Set-once registration port. The script registers its ceremony body here; this file
++// never imports the script. Registering the same function again returns the same
++// operation opener; a second, different function is refused, and so is running an
++// operation before any registration. The opener (the only writer of the registry) is NOT
++// exported: it is handed back to the registrar alone, so only the holder of the registered
++// executor can open an operation on it, exactly as only the script could before the move.
++let poCeremonyExecutor=null,poCeremonyOpener=null;
++function poCeremonyOwnerRefusal(code,message) {
++  const error=new Error(message);
++  error.name="PoCeremonyOwnerError";
++  error.code=code;
++  return error;
++}
++export function registerPoHumanApprovalCeremonyExecutor(executor) {
++  if(typeof executor!=="function")throw poCeremonyOwnerRefusal("PO-CEREMONY-EXECUTOR-INVALID","PO ceremony executor must be a function");
++  if(poCeremonyExecutor!==null){
++    if(poCeremonyExecutor!==executor)throw poCeremonyOwnerRefusal("PO-CEREMONY-EXECUTOR-CONFLICT","a different PO ceremony executor is already registered");
++    return poCeremonyOpener;
++  }
++  poCeremonyExecutor=executor;
++  poCeremonyOpener=withPoHumanApprovalCeremonyOperation;
++  return poCeremonyOpener;
++}
++
++// The one writer of the registry (it was inline in the script's `executeHumanApproval`):
++// create the handle, record the operation, run, and always drop the record again.
++function withPoHumanApprovalCeremonyOperation({repository,args,dependencies,inputSha256},run) {
++  const handle=Object.freeze({});
++  poCeremonyOperations.set(handle,{repository,args,dependencies,executed:false,inputSha256});
++  try{return run(handle);}
++  finally{poCeremonyOperations.delete(handle);}
++}
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index ea4181c1e1fba92ada145a87a8f70f8b020d2073..e2f500667cdb64dadbb809e47478f569a3459311 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -1054,7 +1054,7 @@ function authoritySources(ctx){
+   if(!bound.ok||bound.value?.repositoryFingerprint!==ctx.repositoryFingerprint)fail('HFR-PLAN-AUTHORITY-UNAVAILABLE');
+   const mode=readHumanApprovalMode(ctx.root);
+   if(!['signature','chat'].includes(mode.mode)||!['default','pipeline.user.yaml'].includes(mode.source))fail('HFR-MODE-UNAVAILABLE');
+-  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','./critic-skip-coverage-range.mjs','./critic-runner-manifest-parity.mjs','../scripts/critic-packet-preflight.mjs','./critic-packet-checkout.mjs','../scripts/po-human-approval.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
++  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','./critic-skip-coverage-range.mjs','./critic-runner-manifest-parity.mjs','../scripts/critic-packet-preflight.mjs','./critic-packet-checkout.mjs','../scripts/po-human-approval.mjs','./po-human-approval-ceremony-core.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
+   return {featureId,plan:plan.fact,spec:spec.fact,state:stateFile.fact,authority:bound.value,mode,sourceCompositionSha256:hfrDigest(sourceComposition),policyRevision:'m4-'+hfrDigest({authority:bound.value,mode}).slice(0,24)};
+ }
+ export function observe(ctx){
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index 1d33536b6dff4266f6e8372a0797c7cd8c4a7972..cd8e4a3392d81dce2417644e1dc99223a8700103 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -57,7 +57,6 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+   "calibration-verify-commit-transition.mjs",
+-  "chat-gate-ceremony.mjs",
+   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
+   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+   "rebind-approval.mjs",
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index d11256fad9d6025a2da51ddb0461d34f9db54e6e..a86a40caf09aa57107b269a8b16753774a07930a 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
+ import { isatty as nodeIsatty } from "node:tty";
+ import { approvalRequestFromExternalJson, observeCleanCandidate, run as runApprovalRequest } from "./po-approval-request.mjs";
+ import { decodeTypedLine, runOwnedPoHumanApprovalCeremony } from "../lib/chat-gate-ceremony.mjs";
++import { registerPoHumanApprovalCeremonyExecutor } from "../lib/po-human-approval-ceremony-core.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
+ import { readPublicRepositoryFile, verifyThreatModelApprovalRequest } from "../lib/threat-model-approval-request.mjs";
+ import { criticalActionSubjectSha256, createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest } from "../lib/critical-action-approval-request.mjs";
+@@ -2328,36 +2329,18 @@ export function runHumanApproval(argv = process.argv.slice(2), dependencies = {}
+  * away). This split adds neither: every caller outside this module still enters
+  * through `runHumanApproval` and its parser.
+  */
+-const poCeremonyOperations = new WeakMap();
+-export function isOwnedPoHumanApprovalCeremonyOperation(handle,{repository}={}) {
+-  const data=handle&&poCeremonyOperations.get(handle);
+-  if(!data)return false;
+-  try{return canonicalProofJson(data.repository)===canonicalProofJson(repository)
+-    &&canonicalProofJson(inspectSignedDescriptorCustodyRepository(data.repository.primaryRoot))===canonicalProofJson(repository);}catch{return false;}
+-}
+-export function observePoHumanApprovalCeremonyOperation(handle) {
+-  const data=handle&&poCeremonyOperations.get(handle);
+-  if(!data||!isOwnedPoHumanApprovalCeremonyOperation(handle,{repository:data.repository}))fail("PO ceremony operation unavailable");
+-  return Object.freeze({entry:"po-human-approval",inputSha256:data.inputSha256});
+-}
+-export function executeOwnedPoHumanApprovalCeremonyOperation(handle) {
+-  const data=handle&&poCeremonyOperations.get(handle);
+-  if(!data||data.executed||!isOwnedPoHumanApprovalCeremonyOperation(handle,{repository:data.repository}))fail("PO ceremony operation unavailable or replayed");
+-  data.executed=true;
+-  return executeHumanApprovalCore(data.args,data.dependencies);
+-}
++export { isOwnedPoHumanApprovalCeremonyOperation, observePoHumanApprovalCeremonyOperation, executeOwnedPoHumanApprovalCeremonyOperation } from "../lib/po-human-approval-ceremony-core.mjs";
+ function executeHumanApproval(args, dependencies = {}) {
+   // Preparations/readbacks create no human ceremony; -all delegates to its
+   // original individually parsed children, preserving one signing body.
+   if(!new Set(["setup","approve","approve-critical","authorize-critical","sign-intent"]).has(args.command)) {
+     return executeHumanApprovalCore(args,dependencies);
+   }
++  const openOperation=registerPoHumanApprovalCeremonyExecutor(executeHumanApprovalCore);
+   const repository=inspectSignedDescriptorCustodyRepository(resolve(args.repoRoot));
+-  const handle=Object.freeze({});
+-  poCeremonyOperations.set(handle,{repository,args,dependencies,executed:false,
+-    inputSha256:createHash("sha256").update(canonicalProofJson({repository,command:args.command,args})).digest("hex")});
+-  try{return runOwnedPoHumanApprovalCeremony({repository,sourceOperationHandle:handle});}
+-  finally{poCeremonyOperations.delete(handle);}
++  return openOperation({repository,args,dependencies,
++    inputSha256:createHash("sha256").update(canonicalProofJson({repository,command:args.command,args})).digest("hex")},
++    handle=>runOwnedPoHumanApprovalCeremony({repository,sourceOperationHandle:handle}));
+ }
+ 
+ function executeHumanApprovalCore(args, dependencies = {}) {
