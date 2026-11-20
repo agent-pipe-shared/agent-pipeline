@@ -17,7 +17,8 @@ import {
   generateAdoptionProposal,
   resolveAdoptionState,
 } from "./architecture-adoption-state.mjs";
-import { evaluateArchitectureFitness, evaluateNavigationCurrency } from "../scripts/architecture-fitness.mjs";
+import { evaluateNavigationCurrency } from "./architecture-fitness-evaluators.mjs";
+import { evaluateArchitectureFitness } from "./architecture-fitness-core.mjs";
 import { inspectArchitectureReentryPointer, loadMapBundle, resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readCheckpointArchitectureDebt } from "./checkpoint-push-audit.mjs";
 import { inspectArchitectureDesign } from "./architecture-design.mjs";
