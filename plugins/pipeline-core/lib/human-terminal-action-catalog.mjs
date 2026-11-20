@@ -12,7 +12,7 @@ import {
   authorizeCriticalReleasePreflightCommand,
   poHumanApprovalSetupCommand,
   readPoHumanApprovalAuthority,
-} from "../scripts/po-human-approval.mjs";
+} from "./po-human-approval-core.mjs";
 
 export const HUMAN_TERMINAL_ACTION_CATALOG_SCHEMA = "pipeline.human-terminal-action-catalog.v1";
 export const HUMAN_TERMINAL_ACTION_CATALOG_PATH = fileURLToPath(
