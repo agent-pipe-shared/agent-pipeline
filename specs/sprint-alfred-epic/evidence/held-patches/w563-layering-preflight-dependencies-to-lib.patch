@@ -1,0 +1,1616 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index e6be8cd9ca..4e1c61b905 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -170,6 +170,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/owning-verification-controller-core.mjs` (candidate 33, layering guard catalogue: the owning-course task-source reader and its input helpers moved out of `scripts/owning-verification-controller.mjs`, which imports them and re-exports the reader; the kernel-listed guard file `lib/guard/command-catalogue.mjs` imports it, so a window must not cover it),
+   `lib/subagent-identity-core.mjs` (candidate 33, layering guard receipt: the dispatched-subagent identity resolver and its fixed sentinel identity moved out of `hooks/guard-dispatch-budget.mjs`, which re-exports them; the kernel-listed guard file `lib/guard/bootstrap-receipt.mjs` imports it, so a window must not cover it),
+   `lib/tool-identity-core.mjs` (candidate 33, layering security readiness: the whole tool-identity implementation moved out of `scripts/tool-identity.mjs`, which is now its facade and keeps its own entry; the five `scripts/security-readiness/` files import the core, so a window must not cover it),
++  `lib/check-clone-provisioning-core.mjs`, `lib/installed-plugin-attestation-host-core.mjs` (candidate 33, layering preflight dependencies: the whole implementation of `scripts/check-clone-provisioning.mjs` and `scripts/installed-plugin-attestation-host.mjs` moved into lib; the two scripts keep their command lines and their own entries and re-export every name; the kernel-listed `scripts/pipeline-start-preflight.mjs` imports both cores, so a window must not cover either),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+   `lib/push-prepare-core.mjs`, `lib/pipeline-state-core.mjs` (candidate 33: the remote-commit reader and the state read port moved out of the kernel scripts `scripts/push-prepare.mjs` and `scripts/pipeline-state.mjs`, which import and re-export them),
+diff --git a/plugins/pipeline-core/lib/check-clone-provisioning-core.mjs b/plugins/pipeline-core/lib/check-clone-provisioning-core.mjs
+new file mode 100644
+index 0000000000..a3a9cb48ec
+--- /dev/null
++++ b/plugins/pipeline-core/lib/check-clone-provisioning-core.mjs
+@@ -0,0 +1,247 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * check-clone-provisioning-core.mjs — check machine-local state provisioning in a fresh or existing clone.
++ * The implementation of scripts/check-clone-provisioning.mjs (a facade with the command line), moved so that lib
++ * modules can read it without importing scripts/ (candidate 33 layering).
++ */
++import { execFileSync } from "node:child_process";
++import { existsSync, readFileSync, statSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++import { validatePoGateProfileReceipt, poGateReceiptFingerprintMatches, poGateProfileReceiptPath } from "./po-gate-authority.mjs";
++import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
++import { gateConfig, loadManifest } from "./manifest.mjs";
++import { createOnceSourceInspector } from "./hook-currentness.mjs";
++import { planInstall as planPrePushHookInstall } from "./pre-push-hook-install-core.mjs";
++import { planInstall as planPreCommitHookInstall } from "./pre-commit-hook-install-core.mjs";
++import { planInstall as planCommitMsgHookInstall } from "./commit-msg-hook-install-core.mjs";
++export const CLONE_PROVISIONING_REPORT_SCHEMA = "pipeline.clone-provisioning-report.v1";
++
++// C20b G20-53: the receipt repair names the agent-admitted repair route (its plan returns the exact apply action);
++// the source-checkout publisher is refused to an agent and does not exist in a consumer project.
++const PROFILE_REPAIR_SCRIPT = fileURLToPath(new URL("../scripts/po-gate-profile-repair.mjs", import.meta.url));
++function profileReceiptRepairAction(root) {
++  return `node "${PROFILE_REPAIR_SCRIPT}" plan --root "${root}"`;
++}
++
++/** The hooks readiness GATES on. Single source for assessment and the clone apply step. */
++export const MANDATORY_HOOK_IDS = Object.freeze(["pre-commit-hook", "commit-msg-hook"]);
++/** AC-116 / PO decision 13: hooks the clone apply step installs but readiness never gates on (the pre-push backstop). */
++export const NON_GATING_INSTALLED_HOOK_IDS = Object.freeze(["pre-push-hook"]);
++
++export function assessMandatoryHookReadiness(report) {
++  const checks = Array.isArray(report?.checks) ? report.checks : [];
++  const byId = new Map(checks.map((entry) => [entry.id, entry]));
++  const observed = MANDATORY_HOOK_IDS.map((id) => byId.get(id));
++  if (observed.some((entry) => !entry)) return { status: "unresolved", code: "HOOK-READINESS-OBSERVATION-INCOMPLETE", required: [] };
++  const projection = observed.map(({ id, status, repairAction, path }) => ({ id, status, path, repairAction }));
++  // Non-gating observation only: reported beside the verdict, never an input to it.
++  const nonGatingEntries = NON_GATING_INSTALLED_HOOK_IDS.map((id) => byId.get(id)).filter(Boolean)
++    .map(({ id, status, repairAction, path }) => ({ id, status, path, repairAction }));
++  const withNonGating = (verdict) => (nonGatingEntries.length > 0 ? { ...verdict, nonGating: nonGatingEntries } : verdict);
++  return withNonGating(assessGatingProjection(projection));
++}
++
++function assessGatingProjection(projection) {
++  // `refresh` (HOOKREFRESH-S1) is an installed, still-owned hook bound to an older plugin snapshot. It
++  // keeps enforcing its older rules, so for readiness it counts as `current` and is only listed: it
++  // must never turn a mixed current+stale pair into `blocked / HOOK-READINESS-STATE-UNSUPPORTED`.
++  const refreshAvailable = projection.filter((entry) => entry.status === "refresh").map((entry) => entry.id);
++  const required = projection.map((entry) => (entry.status === "refresh" ? { ...entry, status: "current" } : entry));
++  if (required.every((entry) => entry.status === "current")) {
++    return { status: "ready", code: null, required: projection, ...(refreshAvailable.length > 0 ? { refreshAvailable } : {}) };
++  }
++  if (required.some((entry) => entry.status === "foreign-owner" || entry.status === "decline")) {
++    return { status: "blocked", code: "HOOK-READINESS-OWNER-OR-DECLINE", required: projection };
++  }
++  if (required.some((entry) => entry.status === "unresolved")) {
++    return { status: "unresolved", code: "HOOK-READINESS-REPOSITORY-UNRESOLVED", required: projection };
++  }
++  // Partial provisioning (Ruling 84 F1): at least one hook is missing (`install`) and every other mandatory hook is
++  // `current` (a stale `refresh` was mapped to `current` above). Foreign, declined and unresolved entries were already
++  // answered above, so this is installable by the coordinator, which installs only the `install` entries.
++  if (required.some((entry) => entry.status === "install") && required.every((entry) => entry.status === "install" || entry.status === "current")) {
++    return { status: "provisioning-required", code: "HOOK-READINESS-INSTALL-REQUIRED", required: projection };
++  }
++  // Any other (unknown) status stays unsupported: the guard against an unclassified projection.
++  return { status: "blocked", code: "HOOK-READINESS-STATE-UNSUPPORTED", required: projection };
++}
++
++export function applyMandatoryHookGate(status, readiness) {
++  if (status !== "ready") return status;
++  if (readiness?.status === "ready") return status;
++  if (readiness?.status === "provisioning-required") return "hook-provisioning-required";
++  return "hook-provisioning-blocked";
++}
++
++const HOOK_SPECS = Object.freeze([
++  { id: "pre-push-hook", name: "pre-push", planInstall: planPrePushHookInstall, installer: "pre-push-hook-install.mjs", pushBackstop: true },
++  { id: "pre-commit-hook", name: "pre-commit", planInstall: planPreCommitHookInstall, installer: "pre-commit-hook-install.mjs" },
++  { id: "commit-msg-hook", name: "commit-msg", planInstall: planCommitMsgHookInstall, installer: "commit-msg-hook-install.mjs" },
++]);
++
++/** A deliberately small projection over each installer's authoritative plan.
++ * The installer keeps ownership/mutation rules; this function merely gives all
++ * three hooks one vocabulary for bootstrap, clone and release surfaces.
++ * `inspectSource` (HOOKREFRESH-S1c) is the optional loaded-plugin-tree inspector shared by one planning
++ * pass; it is handed to `planInstall` only when given, so without it the call is exactly what it was. */
++export function projectHookProvisioning({ spec, rootDir, commonDir = null, inspectSource } = {}) {
++  let plan;
++  try { plan = spec.planInstall(inspectSource === undefined ? { rootDir } : { rootDir, inspectSource }); } catch { plan = { status: "repository-unresolved" }; }
++  const repairAction = `node plugins/pipeline-core/scripts/${spec.installer} --install`;
++  switch (plan.status) {
++    case "ready-to-upgrade":
++      // A hook that is ours and intact but bound to an older plugin snapshot (every installer reports
++      // `updateRequired` since HOOKREFRESH-S1) is `refresh`: reported, never gating, never `install`
++      // (which would read as an absent hook) and never a block. Only the ready-to-upgrade state can be
++      // refreshable, so foreign, modified, declined and unresolved plans can never project to it.
++      if (plan.updateRequired === true) return { id: spec.id, status: "refresh", path: plan.hookPath, repairAction };
++      // A plan carrying only the older `current: false` still needs an explicit reinstall, not a misleading "current".
++      if (plan.current === false) return { id: spec.id, status: "install", path: plan.hookPath, repairAction };
++      return { id: spec.id, status: "current", path: plan.hookPath, repairAction: null };
++    case "ready":
++      return { id: spec.id, status: "install", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction };
++    case "declined":
++      return { id: spec.id, status: "decline", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction, declinedAt: plan.declinedAt };
++    case "foreign-hook-present":
++    case "modified-or-unreadable-managed-install":
++    case "orphan-managed-file":
++    case "unreadable-managed-state":
++      // Do not present an installer command as a repair: it must never overwrite this.
++      return { id: spec.id, status: "foreign-owner", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction: null, detail: plan.detail };
++    default:
++      return { id: spec.id, status: "unresolved", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction: null, detail: plan.status };
++  }
++}
++
++/** Shared release-boundary reading.  A blocking push declaration is only backed
++ * by the generated, verified pre-push hook.  A decline, foreign hook, modified
++ * hook, unresolved repository, or stale binding remains explicitly unbacked;
++ * no caller may infer security merely from a file being present. */
++export function assessPushHookBackstop(rootDir = process.cwd(), { load = loadManifest, project = projectHookProvisioning } = {}) {
++  const root = resolve(rootDir);
++  let manifest = null;
++  try { manifest = load(root); } catch { /* an unrelated manifest error belongs to its native validator */ }
++  const blocking = gateConfig(manifest, "push")?.mode === "blocking";
++  const spec = HOOK_SPECS[0];
++  const hook = project({ spec, rootDir: root });
++  const backed = !blocking || hook.status === "current";
++  return {
++    blocking,
++    backed,
++    hook,
++    code: backed ? null : "UNBACKED_GATE",
++    message: backed ? null : "UNBACKED_GATE: gates.push is blocking, but the generated pre-push backstop is not current.",
++    remedy: backed ? null : hook.status === "foreign-owner"
++      ? "A foreign pre-push hook owns this path; do not overwrite it. Resolve ownership, then install the generated backstop."
++      : `Install the generated pre-push backstop: ${hook.repairAction ?? "inspect hook provisioning"}`,
++  };
++}
++
++/** `options.inspectSource` replaces the loaded-plugin-tree inspector (a test seam); either way the
++ * three installers share ONE once-only inspector for this call, so the plugin tree's digest is read
++ * at most once per call instead of once per installer (HOOKREFRESH-S1c). */
++export function checkCloneProvisioning(rootDir = process.cwd(), options = {}) {
++  const resolvedRoot = resolve(rootDir);
++  const checks = [];
++
++  let commonDir = null;
++  try {
++    commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
++      cwd: resolvedRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
++    }).trim();
++  } catch {
++    // Non-git repository or unresolvable
++    return {
++      schema: CLONE_PROVISIONING_REPORT_SCHEMA,
++      status: "provisioning-required",
++      checks: [
++        ...HOOK_SPECS.map((spec) => ({ id: spec.id, status: "unresolved", path: `hooks/${spec.name}`, repairAction: "git init" })),
++        { id: "po-profile-receipt", status: "absent", path: "agent-pipeline/po-gate/profile-receipt.json", repairAction: profileReceiptRepairAction(resolvedRoot) },
++        { id: "private-state-directory", status: "absent", path: "agent-pipeline", repairAction: "mkdir -p .git/agent-pipeline" },
++      ],
++    };
++  }
++
++  // Hook provisioning is intentionally projected via the installers, not merely
++  // existsSync(): a present foreign/modified hook is not a usable pipeline hook.
++  const inspectSource = createOnceSourceInspector(options?.inspectSource);
++  for (const spec of HOOK_SPECS) checks.push(projectHookProvisioning({ spec, rootDir: resolvedRoot, commonDir, inspectSource }));
++
++  // 2. PO-profile receipt validity check
++  let receiptPath = join(commonDir, "agent-pipeline", "po-gate", "profile-receipt.json");
++  if (!existsSync(receiptPath)) {
++    checks.push({
++      id: "po-profile-receipt",
++      status: "absent",
++      path: receiptPath,
++      repairAction: profileReceiptRepairAction(resolvedRoot),
++    });
++  } else {
++    let valid = false;
++    try {
++      const raw = readFileSync(receiptPath, "utf8");
++      const receipt = JSON.parse(raw);
++      if (validatePoGateProfileReceipt(receipt) && poGateReceiptFingerprintMatches({
++        receiptFingerprint: receipt.repositoryFingerprint,
++        gitCommonDir: commonDir,
++        primaryRoot: resolvedRoot,
++      })) {
++        valid = true;
++      }
++    } catch {
++      valid = false;
++    }
++    checks.push({
++      id: "po-profile-receipt",
++      status: valid ? "present" : "invalid",
++      path: receiptPath,
++      repairAction: valid ? null : profileReceiptRepairAction(resolvedRoot),
++    });
++  }
++
++  // 3. Private state directory health
++  const privateDir = join(commonDir, "agent-pipeline");
++  if (!existsSync(privateDir)) {
++    checks.push({
++      id: "private-state-directory",
++      status: "absent",
++      path: privateDir,
++      repairAction: "mkdir -p " + privateDir,
++    });
++  } else {
++    let secure = false;
++    try {
++      if (process.platform === "win32") {
++        const assessment = assessWindowsPrivatePath(privateDir);
++        secure = assessment.status === "secure" || assessment.status === "unavailable";
++      } else {
++        const stats = statSync(privateDir);
++        if (stats.isDirectory()) {
++          const mode = stats.mode & 0o777;
++          // Secure if not group-writable or other-writable
++          secure = (mode & 0o022) === 0;
++        }
++      }
++    } catch {
++      secure = false;
++    }
++    checks.push({
++      id: "private-state-directory",
++      status: secure ? "present" : "invalid",
++      path: privateDir,
++      repairAction: secure ? null : "chmod 0700 " + privateDir,
++    });
++  }
++
++  // `refresh` is detection only and never gates: a stale-but-owned hook still enforces its older rules.
++  const refreshAvailable = checks.filter((c) => c.status === "refresh").map((c) => c.id);
++  const allReady = checks.every((c) => c.status === "present" || c.status === "current" || c.status === "refresh");
++  return {
++    schema: CLONE_PROVISIONING_REPORT_SCHEMA,
++    status: allReady ? "ready" : "provisioning-required",
++    checks,
++    ...(refreshAvailable.length > 0 ? { refreshAvailable } : {}),
++  };
++}
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index fe6cb86186..310522dde1 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1054,6 +1054,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/owning-verification-controller-core.mjs",
+   "plugins/pipeline-core/lib/subagent-identity-core.mjs",
+   "plugins/pipeline-core/lib/tool-identity-core.mjs",
++  // Candidate 33 (layering preflight dependencies): the clone-provisioning check and the installed-plugin attestation host code live in lib/ and the kernel-listed preflight and the two facade scripts import or re-export them.
++  "plugins/pipeline-core/lib/check-clone-provisioning-core.mjs",
++  "plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs",
+   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
+   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
+   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",
+diff --git a/plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs b/plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs
+new file mode 100644
+index 0000000000..d89ee487a6
+--- /dev/null
++++ b/plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs
+@@ -0,0 +1,514 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/** Host-side post-install receipt writer and read-only receipt adapter (implementation of scripts/installed-plugin-attestation-host.mjs, which keeps the command line). */
++import { createHash } from "node:crypto";
++import { spawnSync } from "node:child_process";
++import {
++  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync,
++  readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
++} from "node:fs";
++import { homedir } from "node:os";
++import { isAbsolute, join, relative, resolve, sep } from "node:path";
++import { fileURLToPath } from "node:url";
++
++import { verifyInstalledPluginAttestation } from "./installed-plugin-attestation.mjs";
++import { observeRunnerPublicCoreIdentity } from "./public-core-observation.mjs";
++import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
++import { observeAntigravityLoadedTopologyWithWiring as observeAntigravityLoadedTopology } from "./antigravity-topology-refresh-host.mjs";
++
++// The command line stays in scripts/installed-plugin-attestation-host.mjs; the setup command names that script.
++const SCRIPT_PATH = fileURLToPath(new URL("../scripts/installed-plugin-attestation-host.mjs", import.meta.url));
++export const HOST_RESULT_SCHEMA = "pipeline.installed-plugin-attestation-host-result.v1";
++export const INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY = Object.freeze({
++  executionBoundary: "host",
++  invocation: "agent-tool-call",
++  codexToolCallPermitted: true,
++});
++const RECEIPT_SCHEMA = "pipeline.installed-plugin-attestation.v1";
++const REQUEST_SCHEMA = "pipeline.installed-plugin-attestation-authority-request.v1";
++const SHA256 = /^[0-9a-f]{64}$/u;
++const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
++const VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/u;
++const SAFE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\\)(?!.*\0)[^\r\n]+$/u;
++export const INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER = Object.freeze({
++  codex: Object.freeze([".codex-plugin/plugin.json", "agents/critic.md", "hooks/codex-hooks.json", "hooks/codex-pretool-guard.mjs", "skills/critic-review/SKILL.md"]),
++  claude: Object.freeze([".claude-plugin/plugin.json", "agents/critic.md", "hooks.json", "hooks/guard-lifecycle-ready.mjs", "skills/critic-review/SKILL.md"]),
++  antigravity: Object.freeze(["hooks.json", "hooks/antigravity-pretool-guard.mjs", "hooks/antigravity-start-hint.mjs", "plugin.json", "skills/critic-review/SKILL.md"]),
++});
++export const DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS = INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER.codex;
++const identityKeys = ["dev", "ino", "mode", "uid", "gid", "nlink", "size", "mtimeNs", "ctimeNs"];
++
++const hash = (value) => createHash("sha256").update(value).digest("hex");
++function canonical(value) {
++  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
++  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
++  return JSON.stringify(value);
++}
++const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
++  && Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
++
++function inside(root, candidate) {
++  const rel = relative(root, candidate);
++  return rel === "" || rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
++}
++
++// Threat model (PO decision 2026-10-17): the pipeline protects against the agent, not against other local OS accounts;
++// the host is protected by the OS login. Native Windows reports synthetic POSIX mode bits (0o666 / 0o777) that carry
++// no information, so only there the mode-bit checks are skipped. Every other check (type, symlink, link count,
++// atomic readback) is unchanged, and every other platform keeps the owner-only mode gate. `platform` is a test seam
++// that lets any host drive the win32 branch; production callers never pass it.
++const modeBitsApply = (platform) => platform !== "win32";
++
++function physicalDirectory(path, mode = null, platform = process.platform) {
++  if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path || path.includes("\0")) throw new Error("IPA-HOST-DIRECTORY");
++  mkdirSync(path, { recursive: true, mode: mode ?? 0o700 });
++  const info = lstatSync(path, { bigint: true });
++  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path || (modeBitsApply(platform) && (info.mode & 0o022n) !== 0n)) throw new Error("IPA-HOST-DIRECTORY");
++  return { path, info };
++}
++
++function captureIdentity(info, physicalPath, bytes) {
++  return {
++    physicalPath,
++    physicalPathSha256: hash(physicalPath),
++    dev: Number(info.dev), ino: Number(info.ino), mode: Number(info.mode), uid: Number(info.uid),
++    gid: Number(info.gid), nlink: Number(info.nlink), size: Number(info.size),
++    mtimeNs: String(info.mtimeNs), ctimeNs: String(info.ctimeNs), contentSha256: hash(bytes),
++  };
++}
++
++function requestValid(request) {
++  return exact(request, ["schema", "provider", "plugin", "sourceClass", "physicalRootPathSha256", "physicalRootIdentitySha256", "installedContentSha256", "protectedGraphSha256"])
++    && request.schema === REQUEST_SCHEMA && ID.test(request.provider ?? "")
++    && exact(request.plugin, ["name", "version"]) && ID.test(request.plugin.name ?? "") && VERSION.test(request.plugin.version ?? "")
++    && request.sourceClass === "local-development"
++    && [request.physicalRootPathSha256, request.physicalRootIdentitySha256, request.installedContentSha256, request.protectedGraphSha256].every((value) => SHA256.test(value ?? ""));
++}
++
++function receiptName(request) {
++  if (!requestValid(request)) throw new Error("IPA-HOST-REQUEST");
++  return `${hash(canonical(request))}.json`;
++}
++
++function locatorBinding({ provider, plugin, installedPluginRoot }) {
++  if (!ID.test(provider ?? "") || !exact(plugin, ["name", "version"]) || !ID.test(plugin.name ?? "") || !VERSION.test(plugin.version ?? "")
++    || typeof installedPluginRoot !== "string" || !isAbsolute(installedPluginRoot) || resolve(installedPluginRoot) !== installedPluginRoot) throw new Error("IPA-HOST-LOCATOR-INPUT");
++  return { provider, plugin, installedRootPathSha256: hash(installedPluginRoot) };
++}
++
++function locatorName(binding) {
++  return `${hash(canonical({ schema: "pipeline.installed-plugin-source-locator-key.v1", ...binding }))}.source.json`;
++}
++
++function locatorValid(value, binding) {
++  return exact(value, ["schema", "provider", "plugin", "installedRootPathSha256", "sourcePluginRoot", "sourcePluginRootSha256"])
++    && value.schema === "pipeline.installed-plugin-source-locator.v1"
++    && canonical({ provider: value.provider, plugin: value.plugin, installedRootPathSha256: value.installedRootPathSha256 }) === canonical(binding)
++    && typeof value.sourcePluginRoot === "string" && isAbsolute(value.sourcePluginRoot) && resolve(value.sourcePluginRoot) === value.sourcePluginRoot
++    && value.sourcePluginRootSha256 === hash(value.sourcePluginRoot);
++}
++
++function defaultReceiptDirectory(provider = "codex") {
++  const base = provider === "codex" && process.env.CODEX_HOME && isAbsolute(process.env.CODEX_HOME)
++    ? resolve(process.env.CODEX_HOME)
++    : resolve(homedir(), provider === "claude" ? ".claude" : provider === "antigravity" ? ".gemini" : ".codex");
++  return join(base, "agent-pipeline", "installed-plugin-attestations");
++}
++
++function readExistingAuthorityDirectory(directory, platform = process.platform) {
++  const path = resolve(directory);
++  const info = lstatSync(path, { bigint: true });
++  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path || (modeBitsApply(platform) && (info.mode & 0o022n) !== 0n)) throw new Error("IPA-HOST-DIRECTORY");
++  return path;
++}
++
++function assertExternalDirectory(directory, sourcePluginRoot, installedPluginRoot, platform = process.platform) {
++  const resolved = resolve(directory);
++  for (const root of [sourcePluginRoot, installedPluginRoot]) {
++    const physical = realpathSync(root);
++    if (inside(physical, resolved) || inside(resolved, physical)) throw new Error("IPA-HOST-RECEIPT-LOCAL");
++  }
++  return physicalDirectory(resolved, 0o700, platform);
++}
++
++function readAuthorityFile(path, platform = process.platform) {
++  const before = lstatSync(path, { bigint: true });
++  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || (modeBitsApply(platform) && (before.mode & 0o077n) !== 0n)) throw new Error("IPA-HOST-RECEIPT-UNSAFE");
++  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
++  try {
++    const opened = fstatSync(fd, { bigint: true });
++    const bytes = readFileSync(fd);
++    const after = fstatSync(fd, { bigint: true });
++    const current = lstatSync(path, { bigint: true });
++    for (const key of ["dev", "ino", "mode", "uid", "gid", "nlink", "size", "mtimeNs", "ctimeNs"]) {
++      if (opened[key] !== after[key] || after[key] !== current[key]) throw new Error("IPA-HOST-RECEIPT-CHANGED");
++    }
++    if (after.size !== BigInt(bytes.length)) throw new Error("IPA-HOST-RECEIPT-CHANGED");
++    return { receiptBytes: bytes, receiptIdentity: captureIdentity(after, path, bytes), releaseAttestation: null };
++  } finally { closeSync(fd); }
++}
++
++function writeAtomic(directory, name, bytes, platform = process.platform) {
++  const target = join(directory, name);
++  const temp = join(directory, `.${name}.${process.pid}.${Date.now()}.tmp`);
++  let fd;
++  try {
++    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
++    writeFileSync(fd, bytes);
++    const info = fstatSync(fd, { bigint: true });
++    if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(bytes.length) || (modeBitsApply(platform) && (info.mode & 0o077n) !== 0n)) throw new Error("IPA-HOST-WRITE");
++    closeSync(fd); fd = undefined;
++    renameSync(temp, target);
++    chmodSync(target, 0o600);
++    return target;
++  } catch (error) {
++    if (fd !== undefined) closeSync(fd);
++    rmSync(temp, { force: true });
++    throw error;
++  }
++}
++
++/** Read-only callback for verifyInstalledPluginAttestation; the request alone selects the receipt. */
++export function readExternalInstalledPluginReceipt(request, { receiptDirectory = defaultReceiptDirectory(request?.provider), platform = process.platform } = {}) {
++  try {
++    const path = readExistingAuthorityDirectory(receiptDirectory, platform);
++    return readAuthorityFile(join(path, receiptName(request)), platform);
++  } catch {
++    return null;
++  }
++}
++
++/** Bootstrap/readback consumer. The private source path is loaded only from a 0600 host locator. */
++export function verifyLocalDevelopmentInstalledPluginReceipt(input, {
++  antigravityConfigRoot = join(homedir(), ".gemini"),
++  antigravityWorkspaceRoot = process.cwd(),
++  receiptDirectory = defaultReceiptDirectory(input?.provider),
++  verify = verifyInstalledPluginAttestation,
++  observe = (value, deps) => observeRunnerPublicCoreIdentity(input?.provider, value, deps),
++  platform = process.platform,
++} = {}) {
++  try {
++    const protectedPaths = input?.protectedPaths ?? INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[input?.provider];
++    const normalized = { ...input, protectedPaths };
++    const expectedKeys = ["antigravity", "claude"].includes(normalized.provider)
++      ? ["provider", "plugin", "installedPluginRoot", "registryInstalledPluginRoot", "protectedPaths"]
++      : ["provider", "plugin", "installedPluginRoot", "registrySourcePluginRoot", "protectedPaths"];
++    if (!exact(normalized, expectedKeys) || !Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, normalized.provider)) throw new Error("IPA-HOST-INPUT");
++    const binding = locatorBinding(normalized);
++    const authorityDirectory = readExistingAuthorityDirectory(receiptDirectory, platform);
++    const locatorAuthority = readAuthorityFile(join(authorityDirectory, locatorName(binding)), platform);
++    const installedOwner = lstatSync(normalized.installedPluginRoot, { bigint: true });
++    if (BigInt(locatorAuthority.receiptIdentity.uid) !== installedOwner.uid
++      || BigInt(locatorAuthority.receiptIdentity.gid) !== installedOwner.gid) throw new Error("IPA-HOST-LOCATOR-OWNER");
++    const locator = JSON.parse(Buffer.from(locatorAuthority.receiptBytes).toString("utf8"));
++    if (!locatorValid(locator, binding)) throw new Error("IPA-HOST-LOCATOR");
++    if (normalized.provider === "antigravity") {
++      const topology = observeAntigravityLoadedTopology({ loadedPluginRoot: normalized.installedPluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: antigravityWorkspaceRoot });
++      if (topology.status !== "current") throw new Error("IPA-HOST-LOCATOR-SOURCE");
++      if (topology.sourcePluginRoot !== locator.sourcePluginRoot) {
++        // A registered marketplace mirror and managed copy may both derive from
++        // the same approved Git source. Revalidate the physical registered copy,
++        // then verify the loaded copy against that source below. No gitless root
++        // gains origin authority from its registry name or manifest alone.
++        const registryCopy = observe({ sourcePluginRoot: locator.sourcePluginRoot, installedPluginRoot: topology.sourcePluginRoot });
++        if (registryCopy?.status !== "ready" || registryCopy.plugin.name !== normalized.plugin.name
++          || registryCopy.plugin.version !== normalized.plugin.version) throw new Error("IPA-HOST-LOCATOR-SOURCE");
++      }
++    }
++    if (["antigravity", "claude"].includes(normalized.provider)) {
++      if (realpathSync(normalized.registryInstalledPluginRoot) !== realpathSync(normalized.installedPluginRoot)) throw new Error("IPA-HOST-LOCATOR-INSTALLED");
++    } else if (realpathSync(normalized.registrySourcePluginRoot) !== locator.sourcePluginRoot) {
++      const registryCopy = observe({
++        sourcePluginRoot: locator.sourcePluginRoot,
++        installedPluginRoot: normalized.registrySourcePluginRoot,
++      });
++      if (registryCopy?.status !== "ready"
++        || registryCopy.plugin.name !== normalized.plugin.name
++        || registryCopy.plugin.version !== normalized.plugin.version) {
++        throw new Error("IPA-HOST-LOCATOR-SOURCE");
++      }
++    }
++    return verify({
++      provider: normalized.provider, plugin: normalized.plugin,
++      installedPluginRoot: normalized.installedPluginRoot,
++      source: { class: "local-development", sourcePluginRoot: locator.sourcePluginRoot },
++      protectedPaths,
++    }, {
++      observeLocal: observe,
++      readExternalReceipt: (request) => readExternalInstalledPluginReceipt(request, { receiptDirectory, platform }),
++      platform,
++    });
++  } catch {
++    return { schema: "pipeline.installed-plugin-attestation-verification.v1", status: "unavailable", reasonCodes: ["IPA-HOST-LOCATOR-UNAVAILABLE"] };
++  }
++}
++
++/** Resolve exactly one enabled Codex local-development source from host registry readback. */
++export function resolveCodexRegistrySource({ plugin, readPluginList = () => {
++  const result = spawnSync("codex", ["plugin", "list", "--json"], { encoding: "utf8", shell: false, timeout: 5_000, maxBuffer: 1024 * 1024 });
++  return result.status === 0 ? result.stdout : null;
++} } = {}) {
++  try {
++    const payload = JSON.parse(readPluginList());
++    const matches = payload.installed.filter((entry) => entry?.pluginId === "pipeline-core@agent-pipeline-local"
++      && entry.name === plugin.name && entry.version === plugin.version && entry.installed === true && entry.enabled === true
++      && entry.marketplaceName === "agent-pipeline-local"
++      && entry.marketplaceSource?.sourceType === "local" && typeof entry.marketplaceSource.source === "string"
++      && entry.source?.source === "local" && typeof entry.source.path === "string"
++      && isAbsolute(entry.marketplaceSource.source) && resolve(entry.marketplaceSource.source) === entry.marketplaceSource.source
++      && isAbsolute(entry.source.path) && resolve(entry.source.path) === entry.source.path
++      && resolve(entry.marketplaceSource.source, "plugins", "pipeline-core") === resolve(entry.source.path));
++    if (matches.length !== 1) return null;
++    const root = realpathSync(matches[0].source.path);
++    const info = lstatSync(root, { bigint: true });
++    return info.isDirectory() && !info.isSymbolicLink() ? root : null;
++  } catch { return null; }
++}
++
++/** Resolve one exact Claude local marketplace registration and its loaded cache root. */
++export function resolveClaudeRegistryBinding({
++  plugin,
++  installedPluginRoot,
++  readPluginList = () => {
++    const result = spawnSync("claude", ["plugin", "list", "--json"], { encoding: "utf8", shell: false, timeout: 5_000, maxBuffer: 1024 * 1024 });
++    return result.status === 0 ? result.stdout : null;
++  },
++  readKnownMarketplaces = () => readFileSync(resolve(homedir(), ".claude", "plugins", "known_marketplaces.json"), "utf8"),
++} = {}) {
++  try {
++    const entries = JSON.parse(readPluginList());
++    const registry = JSON.parse(readKnownMarketplaces());
++    const matches = entries.filter((entry) => entry?.id === "pipeline-core@agent-pipeline-local"
++      && entry.version === plugin.version && entry.enabled === true);
++    if (matches.length !== 1) return null;
++    const source = registry?.["agent-pipeline-local"]?.source;
++    if (source?.source !== "directory" || typeof source.path !== "string" || !isAbsolute(source.path)
++      || resolve(source.path) !== source.path) return null;
++    const marketplacePluginRoot = realpathSync(resolve(source.path, "plugins", "pipeline-core"));
++    // Claude's list payload has shipped both with and without `installPath`.
++    // When it is absent, the executing script's physical root is the only
++    // observed loaded root; it is not reconstructed from the marketplace.
++    // A present installPath remains an exact, non-negotiable cross-check.
++    const loadedPluginRoot = realpathSync(installedPluginRoot);
++    const installPath = matches[0].installPath;
++    if (installPath !== undefined && (typeof installPath !== "string" || !isAbsolute(installPath)
++      || resolve(installPath) !== installPath)) return null;
++    const marketplaceInfo = lstatSync(marketplacePluginRoot, { bigint: true });
++    const loadedInfo = lstatSync(loadedPluginRoot, { bigint: true });
++    if (!marketplaceInfo.isDirectory() || marketplaceInfo.isSymbolicLink()
++      || !loadedInfo.isDirectory() || loadedInfo.isSymbolicLink()) return null;
++    // Claude may report a retained cache mirror in installPath while it is
++    // executing the plugin directly from the registered directory source.
++    // The actual script URL is the observed loaded root.  When that root is
++    // exactly the registered non-symlink marketplace root, it is the direct
++    // topology and the cache metadata must not make the reachable direct path
++    // disappear.  For every non-direct topology, installPath remains an exact
++    // physical-root cross-check before a receipt can be considered.
++    if (marketplacePluginRoot === loadedPluginRoot) {
++      if (typeof installPath === "string") {
++        const cacheInfo = lstatSync(realpathSync(installPath), { bigint: true });
++        if (!cacheInfo.isDirectory() || cacheInfo.isSymbolicLink()) return null;
++      }
++      return { installedPluginRoot: loadedPluginRoot, marketplacePluginRoot };
++    }
++    const installedRoot = typeof installPath === "string" ? realpathSync(installPath) : loadedPluginRoot;
++    if (installedRoot !== loadedPluginRoot) return null;
++    const installedInfo = lstatSync(installedRoot, { bigint: true });
++    if (!installedInfo.isDirectory() || installedInfo.isSymbolicLink()) return null;
++    return { installedPluginRoot: installedRoot, marketplacePluginRoot };
++  } catch { return null; }
++}
++
++/** Resolve the exact Antigravity path registration selecting this loaded plugin. */
++export function resolveAntigravityRegistryInstalledRoot({ installedPluginRoot, configRoot = join(homedir(), ".gemini"), workspaceRoot = process.cwd() } = {}) {
++  const observation = observeAntigravityLoadedTopology({ loadedPluginRoot: installedPluginRoot, configRoot, workspaceRoot });
++  return observation.status === "current" ? observation.loadedPluginRoot : null;
++}
++
++export function writeCodexRegistryInstalledPluginReceipt(input, dependencies = {}) {
++  const registrySourcePluginRoot = resolveCodexRegistrySource({
++    plugin: input?.plugin,
++    ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
++  });
++  if (registrySourcePluginRoot === null) {
++    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-REGISTRY-SOURCE" };
++  }
++
++  let sourcePluginRoot = registrySourcePluginRoot;
++  if (typeof input?.sourcePluginRoot === "string") {
++    try {
++      sourcePluginRoot = realpathSync(input.sourcePluginRoot);
++      if (sourcePluginRoot !== registrySourcePluginRoot) {
++        const observe = dependencies.observe
++          ?? ((value, deps) => observeRunnerPublicCoreIdentity("codex", value, deps));
++        const registryCopy = observe({
++          sourcePluginRoot,
++          installedPluginRoot: registrySourcePluginRoot,
++        });
++        if (registryCopy?.status !== "ready"
++          || registryCopy.plugin.name !== input.plugin.name
++          || registryCopy.plugin.version !== input.plugin.version) {
++          return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-READBACK" };
++        }
++      }
++    } catch {
++      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-READBACK" };
++    }
++  }
++
++  return writeLocalDevelopmentInstalledPluginReceipt({ ...input, sourcePluginRoot }, dependencies);
++}
++
++/**
++ * Copy-safe rendering of the existing host writer. The operation selection is
++ * exactly the CLI's current provider contract; no second attestation path is
++ * introduced here.
++ */
++export function installedPluginAttestationSetupCommand({
++  provider, version, sourcePluginRoot = null, installedPluginRoot,
++  launcher = SCRIPT_PATH,
++} = {}) {
++  if (!Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, provider)
++    || !VERSION.test(version ?? "") || typeof installedPluginRoot !== "string" || !isAbsolute(installedPluginRoot)
++    || typeof launcher !== "string" || !isAbsolute(launcher)) throw new TypeError("installedPluginAttestationSetupCommand requires a supported provider, version, and absolute launcher/installed root");
++  const operation = provider === "codex" ? "write-local-from-codex-registry"
++    : provider === "claude" ? "write-local-from-registry" : "write-local";
++  if ((sourcePluginRoot !== null
++      && (typeof sourcePluginRoot !== "string" || !isAbsolute(sourcePluginRoot)))
++    || (provider !== "codex" && sourcePluginRoot === null)) {
++    throw new TypeError("installedPluginAttestationSetupCommand source root does not match provider contract");
++  }
++  const argv = [launcher, operation];
++  if (provider !== "codex") argv.push("--provider", provider);
++  argv.push("--version", version);
++  if (sourcePluginRoot !== null) argv.push("--source-plugin-root", sourcePluginRoot);
++  argv.push("--installed-plugin-root", installedPluginRoot);
++  return boundedCopySafeCommand({ executable: "node", argv });
++}
++
++/** Independent receipt verification used after the host writer exits. */
++export function readInstalledPluginAttestationSetup({ provider, version, sourcePluginRoot = null, installedPluginRoot } = {}, dependencies = {}) {
++  try {
++    const plugin = { name: "pipeline-core", version };
++    let locator = {};
++    if (provider === "codex") {
++      const registrySourcePluginRoot = resolveCodexRegistrySource({
++        plugin,
++        ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
++      });
++      if (registrySourcePluginRoot === null) throw new Error("registry source unavailable");
++      locator = { registrySourcePluginRoot };
++    } else if (provider === "claude") {
++      const binding = resolveClaudeRegistryBinding({
++        plugin, installedPluginRoot,
++        ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
++        ...(typeof dependencies.readKnownMarketplaces === "function" ? { readKnownMarketplaces: dependencies.readKnownMarketplaces } : {}),
++      });
++      if (binding === null || binding.marketplacePluginRoot !== realpathSync(sourcePluginRoot)) throw new Error("registry binding unavailable");
++      locator = { registryInstalledPluginRoot: binding.installedPluginRoot };
++    } else if (provider === "antigravity") {
++      if (typeof sourcePluginRoot !== "string") throw new Error("source unavailable");
++      locator = { registryInstalledPluginRoot: realpathSync(installedPluginRoot) };
++    } else throw new Error("provider unsupported");
++    const result = verifyLocalDevelopmentInstalledPluginReceipt({
++      provider, plugin, installedPluginRoot, ...locator,
++      protectedPaths: INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[provider],
++    }, dependencies);
++    return result.status === "verified"
++      ? { status: "verified", schema: HOST_RESULT_SCHEMA, code: "IPA-HOST-RECEIPT-VERIFIED", digest: result.receiptId }
++      : { status: "failed", schema: HOST_RESULT_SCHEMA, code: result.reasonCodes?.[0] ?? "IPA-HOST-READBACK" };
++  } catch {
++    return { status: "failed", schema: HOST_RESULT_SCHEMA, code: "IPA-HOST-READBACK" };
++  }
++}
++
++export function writeClaudeRegistryInstalledPluginReceipt(input, dependencies = {}) {
++  if (typeof input?.sourcePluginRoot !== "string") {
++    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-SOURCE-REQUIRED" };
++  }
++  const binding = resolveClaudeRegistryBinding({
++    plugin: input?.plugin,
++    installedPluginRoot: input?.installedPluginRoot,
++    ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
++    ...(typeof dependencies.readKnownMarketplaces === "function" ? { readKnownMarketplaces: dependencies.readKnownMarketplaces } : {}),
++  });
++  if (binding === null) return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-REGISTRY-BINDING" };
++  return writeLocalDevelopmentInstalledPluginReceipt({ ...input, provider: "claude" }, dependencies);
++}
++
++/**
++ * Post-install host operation. It never installs or copies the plugin. It first
++ * verifies a clean source↔installed readback, writes a path-free receipt outside
++ * both trees, then asks the provider-neutral core to read and verify that file.
++ */
++export function writeLocalDevelopmentInstalledPluginReceipt(input, {
++  receiptDirectory = defaultReceiptDirectory(input?.provider),
++  observe = (value, deps) => observeRunnerPublicCoreIdentity(input?.provider, value, deps),
++  platform = process.platform,
++} = {}) {
++  const protectedPaths = input?.protectedPaths ?? INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[input?.provider];
++  const normalized = { ...input, protectedPaths };
++  if (!exact(normalized, ["provider", "plugin", "sourcePluginRoot", "installedPluginRoot", "protectedPaths"])
++    || !Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, normalized.provider) || !ID.test(normalized.plugin?.name ?? "") || !VERSION.test(normalized.plugin?.version ?? "")
++    || !isAbsolute(normalized.sourcePluginRoot ?? "") || !isAbsolute(normalized.installedPluginRoot ?? "")
++    || !Array.isArray(protectedPaths) || protectedPaths.length === 0 || !protectedPaths.every((path) => SAFE_PATH.test(path))
++    || new Set(protectedPaths).size !== protectedPaths.length || [...protectedPaths].sort().join("\0") !== protectedPaths.join("\0")) {
++    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-INPUT" };
++  }
++  try {
++    const directory = assertExternalDirectory(receiptDirectory, normalized.sourcePluginRoot, normalized.installedPluginRoot, platform);
++    const observation = observe({ sourcePluginRoot: normalized.sourcePluginRoot, installedPluginRoot: normalized.installedPluginRoot });
++    if (observation?.status !== "ready" || observation.plugin.name !== normalized.plugin.name || observation.plugin.version !== normalized.plugin.version) {
++      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-READBACK" };
++    }
++    const binding = locatorBinding(normalized);
++    const locator = {
++      schema: "pipeline.installed-plugin-source-locator.v1", ...binding,
++      sourcePluginRoot: normalized.sourcePluginRoot,
++      sourcePluginRootSha256: hash(normalized.sourcePluginRoot),
++    };
++    const locatorPath = writeAtomic(directory.path, locatorName(binding), Buffer.from(`${JSON.stringify(locator)}\n`), platform);
++    let writtenPath = null;
++    const verification = verifyInstalledPluginAttestation({
++      provider: normalized.provider,
++      plugin: normalized.plugin,
++      installedPluginRoot: normalized.installedPluginRoot,
++      source: { class: "local-development", sourcePluginRoot: normalized.sourcePluginRoot },
++      protectedPaths,
++    }, {
++      observeLocal: observe,
++      platform,
++      readExternalReceipt(request) {
++        const protectedFiles = protectedPaths.map((path) => {
++          const snapshot = readFileSync(join(normalized.installedPluginRoot, path));
++          return { path, sha256: hash(snapshot) };
++        });
++        const unsigned = {
++          schema: RECEIPT_SCHEMA, provider: request.provider, plugin: request.plugin,
++          installed: {
++            physicalRootPathSha256: request.physicalRootPathSha256,
++            physicalRootIdentitySha256: request.physicalRootIdentitySha256,
++            contentSha256: request.installedContentSha256,
++          },
++          source: { class: "local-development", ...observation.candidate },
++          protected: { graphSha256: request.protectedGraphSha256, files: protectedFiles },
++        };
++        const receipt = { ...unsigned, receiptId: hash(canonical(unsigned)) };
++        writtenPath = writeAtomic(directory.path, receiptName(request), Buffer.from(`${JSON.stringify(receipt)}\n`), platform);
++        return readAuthorityFile(writtenPath, platform);
++      },
++    });
++    if (verification.status !== "verified") {
++      if (writtenPath !== null) rmSync(writtenPath, { force: true });
++      rmSync(locatorPath, { force: true });
++      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: verification.reasonCodes[0] };
++    }
++    return {
++      schema: HOST_RESULT_SCHEMA, status: "written", provider: normalized.provider,
++      plugin: normalized.plugin, receiptId: verification.receiptId,
++      requestSha256: hash(canonical(verification.request)),
++    };
++  } catch {
++    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-OPERATION" };
++  }
++}
+diff --git a/plugins/pipeline-core/scripts/check-clone-provisioning.mjs b/plugins/pipeline-core/scripts/check-clone-provisioning.mjs
+index a5297ff06a..701a18ecc9 100644
+--- a/plugins/pipeline-core/scripts/check-clone-provisioning.mjs
++++ b/plugins/pipeline-core/scripts/check-clone-provisioning.mjs
+@@ -2,249 +2,13 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /**
+  * check-clone-provisioning.mjs — check machine-local state provisioning in a fresh or existing clone.
++ * The implementation lives in ../lib/check-clone-provisioning-core.mjs; this script keeps the command line and re-exports its names.
+  */
+-import { execFileSync } from "node:child_process";
+-import { existsSync, readFileSync, statSync } from "node:fs";
+-import { join, resolve } from "node:path";
++import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-import { validatePoGateProfileReceipt, poGateReceiptFingerprintMatches, poGateProfileReceiptPath } from "../lib/po-gate-authority.mjs";
+-import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
+-import { gateConfig, loadManifest } from "../lib/manifest.mjs";
+-import { createOnceSourceInspector } from "../lib/hook-currentness.mjs";
+-import { planInstall as planPrePushHookInstall } from "./pre-push-hook-install.mjs";
+-import { planInstall as planPreCommitHookInstall } from "./pre-commit-hook-install.mjs";
+-import { planInstall as planCommitMsgHookInstall } from "./commit-msg-hook-install.mjs";
+-
+-export const CLONE_PROVISIONING_REPORT_SCHEMA = "pipeline.clone-provisioning-report.v1";
+-
+-// C20b G20-53: the receipt repair names the agent-admitted repair route (its plan returns the exact apply action);
+-// the source-checkout publisher is refused to an agent and does not exist in a consumer project.
+-const PROFILE_REPAIR_SCRIPT = fileURLToPath(new URL("./po-gate-profile-repair.mjs", import.meta.url));
+-function profileReceiptRepairAction(root) {
+-  return `node "${PROFILE_REPAIR_SCRIPT}" plan --root "${root}"`;
+-}
+-
+-/** The hooks readiness GATES on. Single source for assessment and the clone apply step. */
+-export const MANDATORY_HOOK_IDS = Object.freeze(["pre-commit-hook", "commit-msg-hook"]);
+-/** AC-116 / PO decision 13: hooks the clone apply step installs but readiness never gates on (the pre-push backstop). */
+-export const NON_GATING_INSTALLED_HOOK_IDS = Object.freeze(["pre-push-hook"]);
+-
+-export function assessMandatoryHookReadiness(report) {
+-  const checks = Array.isArray(report?.checks) ? report.checks : [];
+-  const byId = new Map(checks.map((entry) => [entry.id, entry]));
+-  const observed = MANDATORY_HOOK_IDS.map((id) => byId.get(id));
+-  if (observed.some((entry) => !entry)) return { status: "unresolved", code: "HOOK-READINESS-OBSERVATION-INCOMPLETE", required: [] };
+-  const projection = observed.map(({ id, status, repairAction, path }) => ({ id, status, path, repairAction }));
+-  // Non-gating observation only: reported beside the verdict, never an input to it.
+-  const nonGatingEntries = NON_GATING_INSTALLED_HOOK_IDS.map((id) => byId.get(id)).filter(Boolean)
+-    .map(({ id, status, repairAction, path }) => ({ id, status, path, repairAction }));
+-  const withNonGating = (verdict) => (nonGatingEntries.length > 0 ? { ...verdict, nonGating: nonGatingEntries } : verdict);
+-  return withNonGating(assessGatingProjection(projection));
+-}
+-
+-function assessGatingProjection(projection) {
+-  // `refresh` (HOOKREFRESH-S1) is an installed, still-owned hook bound to an older plugin snapshot. It
+-  // keeps enforcing its older rules, so for readiness it counts as `current` and is only listed: it
+-  // must never turn a mixed current+stale pair into `blocked / HOOK-READINESS-STATE-UNSUPPORTED`.
+-  const refreshAvailable = projection.filter((entry) => entry.status === "refresh").map((entry) => entry.id);
+-  const required = projection.map((entry) => (entry.status === "refresh" ? { ...entry, status: "current" } : entry));
+-  if (required.every((entry) => entry.status === "current")) {
+-    return { status: "ready", code: null, required: projection, ...(refreshAvailable.length > 0 ? { refreshAvailable } : {}) };
+-  }
+-  if (required.some((entry) => entry.status === "foreign-owner" || entry.status === "decline")) {
+-    return { status: "blocked", code: "HOOK-READINESS-OWNER-OR-DECLINE", required: projection };
+-  }
+-  if (required.some((entry) => entry.status === "unresolved")) {
+-    return { status: "unresolved", code: "HOOK-READINESS-REPOSITORY-UNRESOLVED", required: projection };
+-  }
+-  // Partial provisioning (Ruling 84 F1): at least one hook is missing (`install`) and every other mandatory hook is
+-  // `current` (a stale `refresh` was mapped to `current` above). Foreign, declined and unresolved entries were already
+-  // answered above, so this is installable by the coordinator, which installs only the `install` entries.
+-  if (required.some((entry) => entry.status === "install") && required.every((entry) => entry.status === "install" || entry.status === "current")) {
+-    return { status: "provisioning-required", code: "HOOK-READINESS-INSTALL-REQUIRED", required: projection };
+-  }
+-  // Any other (unknown) status stays unsupported: the guard against an unclassified projection.
+-  return { status: "blocked", code: "HOOK-READINESS-STATE-UNSUPPORTED", required: projection };
+-}
+-
+-export function applyMandatoryHookGate(status, readiness) {
+-  if (status !== "ready") return status;
+-  if (readiness?.status === "ready") return status;
+-  if (readiness?.status === "provisioning-required") return "hook-provisioning-required";
+-  return "hook-provisioning-blocked";
+-}
+-
+-const HOOK_SPECS = Object.freeze([
+-  { id: "pre-push-hook", name: "pre-push", planInstall: planPrePushHookInstall, installer: "pre-push-hook-install.mjs", pushBackstop: true },
+-  { id: "pre-commit-hook", name: "pre-commit", planInstall: planPreCommitHookInstall, installer: "pre-commit-hook-install.mjs" },
+-  { id: "commit-msg-hook", name: "commit-msg", planInstall: planCommitMsgHookInstall, installer: "commit-msg-hook-install.mjs" },
+-]);
+-
+-/** A deliberately small projection over each installer's authoritative plan.
+- * The installer keeps ownership/mutation rules; this function merely gives all
+- * three hooks one vocabulary for bootstrap, clone and release surfaces.
+- * `inspectSource` (HOOKREFRESH-S1c) is the optional loaded-plugin-tree inspector shared by one planning
+- * pass; it is handed to `planInstall` only when given, so without it the call is exactly what it was. */
+-export function projectHookProvisioning({ spec, rootDir, commonDir = null, inspectSource } = {}) {
+-  let plan;
+-  try { plan = spec.planInstall(inspectSource === undefined ? { rootDir } : { rootDir, inspectSource }); } catch { plan = { status: "repository-unresolved" }; }
+-  const repairAction = `node plugins/pipeline-core/scripts/${spec.installer} --install`;
+-  switch (plan.status) {
+-    case "ready-to-upgrade":
+-      // A hook that is ours and intact but bound to an older plugin snapshot (every installer reports
+-      // `updateRequired` since HOOKREFRESH-S1) is `refresh`: reported, never gating, never `install`
+-      // (which would read as an absent hook) and never a block. Only the ready-to-upgrade state can be
+-      // refreshable, so foreign, modified, declined and unresolved plans can never project to it.
+-      if (plan.updateRequired === true) return { id: spec.id, status: "refresh", path: plan.hookPath, repairAction };
+-      // A plan carrying only the older `current: false` still needs an explicit reinstall, not a misleading "current".
+-      if (plan.current === false) return { id: spec.id, status: "install", path: plan.hookPath, repairAction };
+-      return { id: spec.id, status: "current", path: plan.hookPath, repairAction: null };
+-    case "ready":
+-      return { id: spec.id, status: "install", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction };
+-    case "declined":
+-      return { id: spec.id, status: "decline", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction, declinedAt: plan.declinedAt };
+-    case "foreign-hook-present":
+-    case "modified-or-unreadable-managed-install":
+-    case "orphan-managed-file":
+-    case "unreadable-managed-state":
+-      // Do not present an installer command as a repair: it must never overwrite this.
+-      return { id: spec.id, status: "foreign-owner", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction: null, detail: plan.detail };
+-    default:
+-      return { id: spec.id, status: "unresolved", path: plan.hookPath || join(commonDir || "", "hooks", spec.name), repairAction: null, detail: plan.status };
+-  }
+-}
+-
+-/** Shared release-boundary reading.  A blocking push declaration is only backed
+- * by the generated, verified pre-push hook.  A decline, foreign hook, modified
+- * hook, unresolved repository, or stale binding remains explicitly unbacked;
+- * no caller may infer security merely from a file being present. */
+-export function assessPushHookBackstop(rootDir = process.cwd(), { load = loadManifest, project = projectHookProvisioning } = {}) {
+-  const root = resolve(rootDir);
+-  let manifest = null;
+-  try { manifest = load(root); } catch { /* an unrelated manifest error belongs to its native validator */ }
+-  const blocking = gateConfig(manifest, "push")?.mode === "blocking";
+-  const spec = HOOK_SPECS[0];
+-  const hook = project({ spec, rootDir: root });
+-  const backed = !blocking || hook.status === "current";
+-  return {
+-    blocking,
+-    backed,
+-    hook,
+-    code: backed ? null : "UNBACKED_GATE",
+-    message: backed ? null : "UNBACKED_GATE: gates.push is blocking, but the generated pre-push backstop is not current.",
+-    remedy: backed ? null : hook.status === "foreign-owner"
+-      ? "A foreign pre-push hook owns this path; do not overwrite it. Resolve ownership, then install the generated backstop."
+-      : `Install the generated pre-push backstop: ${hook.repairAction ?? "inspect hook provisioning"}`,
+-  };
+-}
+-
+-/** `options.inspectSource` replaces the loaded-plugin-tree inspector (a test seam); either way the
+- * three installers share ONE once-only inspector for this call, so the plugin tree's digest is read
+- * at most once per call instead of once per installer (HOOKREFRESH-S1c). */
+-export function checkCloneProvisioning(rootDir = process.cwd(), options = {}) {
+-  const resolvedRoot = resolve(rootDir);
+-  const checks = [];
+-
+-  let commonDir = null;
+-  try {
+-    commonDir = execFileSync("git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+-      cwd: resolvedRoot, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
+-    }).trim();
+-  } catch {
+-    // Non-git repository or unresolvable
+-    return {
+-      schema: CLONE_PROVISIONING_REPORT_SCHEMA,
+-      status: "provisioning-required",
+-      checks: [
+-        ...HOOK_SPECS.map((spec) => ({ id: spec.id, status: "unresolved", path: `hooks/${spec.name}`, repairAction: "git init" })),
+-        { id: "po-profile-receipt", status: "absent", path: "agent-pipeline/po-gate/profile-receipt.json", repairAction: profileReceiptRepairAction(resolvedRoot) },
+-        { id: "private-state-directory", status: "absent", path: "agent-pipeline", repairAction: "mkdir -p .git/agent-pipeline" },
+-      ],
+-    };
+-  }
+-
+-  // Hook provisioning is intentionally projected via the installers, not merely
+-  // existsSync(): a present foreign/modified hook is not a usable pipeline hook.
+-  const inspectSource = createOnceSourceInspector(options?.inspectSource);
+-  for (const spec of HOOK_SPECS) checks.push(projectHookProvisioning({ spec, rootDir: resolvedRoot, commonDir, inspectSource }));
+-
+-  // 2. PO-profile receipt validity check
+-  let receiptPath = join(commonDir, "agent-pipeline", "po-gate", "profile-receipt.json");
+-  if (!existsSync(receiptPath)) {
+-    checks.push({
+-      id: "po-profile-receipt",
+-      status: "absent",
+-      path: receiptPath,
+-      repairAction: profileReceiptRepairAction(resolvedRoot),
+-    });
+-  } else {
+-    let valid = false;
+-    try {
+-      const raw = readFileSync(receiptPath, "utf8");
+-      const receipt = JSON.parse(raw);
+-      if (validatePoGateProfileReceipt(receipt) && poGateReceiptFingerprintMatches({
+-        receiptFingerprint: receipt.repositoryFingerprint,
+-        gitCommonDir: commonDir,
+-        primaryRoot: resolvedRoot,
+-      })) {
+-        valid = true;
+-      }
+-    } catch {
+-      valid = false;
+-    }
+-    checks.push({
+-      id: "po-profile-receipt",
+-      status: valid ? "present" : "invalid",
+-      path: receiptPath,
+-      repairAction: valid ? null : profileReceiptRepairAction(resolvedRoot),
+-    });
+-  }
+-
+-  // 3. Private state directory health
+-  const privateDir = join(commonDir, "agent-pipeline");
+-  if (!existsSync(privateDir)) {
+-    checks.push({
+-      id: "private-state-directory",
+-      status: "absent",
+-      path: privateDir,
+-      repairAction: "mkdir -p " + privateDir,
+-    });
+-  } else {
+-    let secure = false;
+-    try {
+-      if (process.platform === "win32") {
+-        const assessment = assessWindowsPrivatePath(privateDir);
+-        secure = assessment.status === "secure" || assessment.status === "unavailable";
+-      } else {
+-        const stats = statSync(privateDir);
+-        if (stats.isDirectory()) {
+-          const mode = stats.mode & 0o777;
+-          // Secure if not group-writable or other-writable
+-          secure = (mode & 0o022) === 0;
+-        }
+-      }
+-    } catch {
+-      secure = false;
+-    }
+-    checks.push({
+-      id: "private-state-directory",
+-      status: secure ? "present" : "invalid",
+-      path: privateDir,
+-      repairAction: secure ? null : "chmod 0700 " + privateDir,
+-    });
+-  }
+-
+-  // `refresh` is detection only and never gates: a stale-but-owned hook still enforces its older rules.
+-  const refreshAvailable = checks.filter((c) => c.status === "refresh").map((c) => c.id);
+-  const allReady = checks.every((c) => c.status === "present" || c.status === "current" || c.status === "refresh");
+-  return {
+-    schema: CLONE_PROVISIONING_REPORT_SCHEMA,
+-    status: allReady ? "ready" : "provisioning-required",
+-    checks,
+-    ...(refreshAvailable.length > 0 ? { refreshAvailable } : {}),
+-  };
+-}
++import { checkCloneProvisioning } from "../lib/check-clone-provisioning-core.mjs";
++export { CLONE_PROVISIONING_REPORT_SCHEMA, MANDATORY_HOOK_IDS, NON_GATING_INSTALLED_HOOK_IDS, assessMandatoryHookReadiness, applyMandatoryHookGate, projectHookProvisioning, assessPushHookBackstop, checkCloneProvisioning } from "../lib/check-clone-provisioning-core.mjs";
+ 
+ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+   let root = process.cwd();
+diff --git a/plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs b/plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs
+index 28b24e3154..39d41105c6 100644
+--- a/plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs
++++ b/plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs
+@@ -1,517 +1,12 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ 
+-/** Host-side post-install receipt writer and read-only receipt adapter. */
+-import { createHash } from "node:crypto";
+-import { spawnSync } from "node:child_process";
+-import {
+-  chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync,
+-  readFileSync, realpathSync, renameSync, rmSync, writeFileSync,
+-} from "node:fs";
+-import { homedir } from "node:os";
+-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { fileURLToPath } from "node:url";
++/** Host-side post-install receipt writer and read-only receipt adapter. The implementation lives in ../lib/installed-plugin-attestation-host-core.mjs; this script keeps the command line and re-exports its names. */
++import { resolve } from "node:path";
+ 
+-import { verifyInstalledPluginAttestation } from "../lib/installed-plugin-attestation.mjs";
+-import { observeRunnerPublicCoreIdentity } from "../lib/public-core-observation.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { boundedCopySafeCommand } from "../lib/copy-safe-command.mjs";
+-import { observeAntigravityLoadedTopologyWithWiring as observeAntigravityLoadedTopology } from "../lib/antigravity-topology-refresh-host.mjs";
+-
+-export const HOST_RESULT_SCHEMA = "pipeline.installed-plugin-attestation-host-result.v1";
+-export const INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY = Object.freeze({
+-  executionBoundary: "host",
+-  invocation: "agent-tool-call",
+-  codexToolCallPermitted: true,
+-});
+-const RECEIPT_SCHEMA = "pipeline.installed-plugin-attestation.v1";
+-const REQUEST_SCHEMA = "pipeline.installed-plugin-attestation-authority-request.v1";
+-const SHA256 = /^[0-9a-f]{64}$/u;
+-const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+-const VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/u;
+-const SAFE_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))(?!.*\\)(?!.*\0)[^\r\n]+$/u;
+-export const INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER = Object.freeze({
+-  codex: Object.freeze([".codex-plugin/plugin.json", "agents/critic.md", "hooks/codex-hooks.json", "hooks/codex-pretool-guard.mjs", "skills/critic-review/SKILL.md"]),
+-  claude: Object.freeze([".claude-plugin/plugin.json", "agents/critic.md", "hooks.json", "hooks/guard-lifecycle-ready.mjs", "skills/critic-review/SKILL.md"]),
+-  antigravity: Object.freeze(["hooks.json", "hooks/antigravity-pretool-guard.mjs", "hooks/antigravity-start-hint.mjs", "plugin.json", "skills/critic-review/SKILL.md"]),
+-});
+-export const DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS = INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER.codex;
+-const identityKeys = ["dev", "ino", "mode", "uid", "gid", "nlink", "size", "mtimeNs", "ctimeNs"];
+-
+-const hash = (value) => createHash("sha256").update(value).digest("hex");
+-function canonical(value) {
+-  if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
+-  if (value !== null && typeof value === "object") return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonical(value[key])}`).join(",")}}`;
+-  return JSON.stringify(value);
+-}
+-const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
+-  && Object.keys(value).sort().join("\0") === [...keys].sort().join("\0");
+-
+-function inside(root, candidate) {
+-  const rel = relative(root, candidate);
+-  return rel === "" || rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+-}
+-
+-// Threat model (PO decision 2026-10-17): the pipeline protects against the agent, not against other local OS accounts;
+-// the host is protected by the OS login. Native Windows reports synthetic POSIX mode bits (0o666 / 0o777) that carry
+-// no information, so only there the mode-bit checks are skipped. Every other check (type, symlink, link count,
+-// atomic readback) is unchanged, and every other platform keeps the owner-only mode gate. `platform` is a test seam
+-// that lets any host drive the win32 branch; production callers never pass it.
+-const modeBitsApply = (platform) => platform !== "win32";
+-
+-function physicalDirectory(path, mode = null, platform = process.platform) {
+-  if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path || path.includes("\0")) throw new Error("IPA-HOST-DIRECTORY");
+-  mkdirSync(path, { recursive: true, mode: mode ?? 0o700 });
+-  const info = lstatSync(path, { bigint: true });
+-  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path || (modeBitsApply(platform) && (info.mode & 0o022n) !== 0n)) throw new Error("IPA-HOST-DIRECTORY");
+-  return { path, info };
+-}
+-
+-function captureIdentity(info, physicalPath, bytes) {
+-  return {
+-    physicalPath,
+-    physicalPathSha256: hash(physicalPath),
+-    dev: Number(info.dev), ino: Number(info.ino), mode: Number(info.mode), uid: Number(info.uid),
+-    gid: Number(info.gid), nlink: Number(info.nlink), size: Number(info.size),
+-    mtimeNs: String(info.mtimeNs), ctimeNs: String(info.ctimeNs), contentSha256: hash(bytes),
+-  };
+-}
+-
+-function requestValid(request) {
+-  return exact(request, ["schema", "provider", "plugin", "sourceClass", "physicalRootPathSha256", "physicalRootIdentitySha256", "installedContentSha256", "protectedGraphSha256"])
+-    && request.schema === REQUEST_SCHEMA && ID.test(request.provider ?? "")
+-    && exact(request.plugin, ["name", "version"]) && ID.test(request.plugin.name ?? "") && VERSION.test(request.plugin.version ?? "")
+-    && request.sourceClass === "local-development"
+-    && [request.physicalRootPathSha256, request.physicalRootIdentitySha256, request.installedContentSha256, request.protectedGraphSha256].every((value) => SHA256.test(value ?? ""));
+-}
+-
+-function receiptName(request) {
+-  if (!requestValid(request)) throw new Error("IPA-HOST-REQUEST");
+-  return `${hash(canonical(request))}.json`;
+-}
+-
+-function locatorBinding({ provider, plugin, installedPluginRoot }) {
+-  if (!ID.test(provider ?? "") || !exact(plugin, ["name", "version"]) || !ID.test(plugin.name ?? "") || !VERSION.test(plugin.version ?? "")
+-    || typeof installedPluginRoot !== "string" || !isAbsolute(installedPluginRoot) || resolve(installedPluginRoot) !== installedPluginRoot) throw new Error("IPA-HOST-LOCATOR-INPUT");
+-  return { provider, plugin, installedRootPathSha256: hash(installedPluginRoot) };
+-}
+-
+-function locatorName(binding) {
+-  return `${hash(canonical({ schema: "pipeline.installed-plugin-source-locator-key.v1", ...binding }))}.source.json`;
+-}
+-
+-function locatorValid(value, binding) {
+-  return exact(value, ["schema", "provider", "plugin", "installedRootPathSha256", "sourcePluginRoot", "sourcePluginRootSha256"])
+-    && value.schema === "pipeline.installed-plugin-source-locator.v1"
+-    && canonical({ provider: value.provider, plugin: value.plugin, installedRootPathSha256: value.installedRootPathSha256 }) === canonical(binding)
+-    && typeof value.sourcePluginRoot === "string" && isAbsolute(value.sourcePluginRoot) && resolve(value.sourcePluginRoot) === value.sourcePluginRoot
+-    && value.sourcePluginRootSha256 === hash(value.sourcePluginRoot);
+-}
+-
+-function defaultReceiptDirectory(provider = "codex") {
+-  const base = provider === "codex" && process.env.CODEX_HOME && isAbsolute(process.env.CODEX_HOME)
+-    ? resolve(process.env.CODEX_HOME)
+-    : resolve(homedir(), provider === "claude" ? ".claude" : provider === "antigravity" ? ".gemini" : ".codex");
+-  return join(base, "agent-pipeline", "installed-plugin-attestations");
+-}
+-
+-function readExistingAuthorityDirectory(directory, platform = process.platform) {
+-  const path = resolve(directory);
+-  const info = lstatSync(path, { bigint: true });
+-  if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path || (modeBitsApply(platform) && (info.mode & 0o022n) !== 0n)) throw new Error("IPA-HOST-DIRECTORY");
+-  return path;
+-}
+-
+-function assertExternalDirectory(directory, sourcePluginRoot, installedPluginRoot, platform = process.platform) {
+-  const resolved = resolve(directory);
+-  for (const root of [sourcePluginRoot, installedPluginRoot]) {
+-    const physical = realpathSync(root);
+-    if (inside(physical, resolved) || inside(resolved, physical)) throw new Error("IPA-HOST-RECEIPT-LOCAL");
+-  }
+-  return physicalDirectory(resolved, 0o700, platform);
+-}
+-
+-function readAuthorityFile(path, platform = process.platform) {
+-  const before = lstatSync(path, { bigint: true });
+-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1n || (modeBitsApply(platform) && (before.mode & 0o077n) !== 0n)) throw new Error("IPA-HOST-RECEIPT-UNSAFE");
+-  const fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+-  try {
+-    const opened = fstatSync(fd, { bigint: true });
+-    const bytes = readFileSync(fd);
+-    const after = fstatSync(fd, { bigint: true });
+-    const current = lstatSync(path, { bigint: true });
+-    for (const key of ["dev", "ino", "mode", "uid", "gid", "nlink", "size", "mtimeNs", "ctimeNs"]) {
+-      if (opened[key] !== after[key] || after[key] !== current[key]) throw new Error("IPA-HOST-RECEIPT-CHANGED");
+-    }
+-    if (after.size !== BigInt(bytes.length)) throw new Error("IPA-HOST-RECEIPT-CHANGED");
+-    return { receiptBytes: bytes, receiptIdentity: captureIdentity(after, path, bytes), releaseAttestation: null };
+-  } finally { closeSync(fd); }
+-}
+-
+-function writeAtomic(directory, name, bytes, platform = process.platform) {
+-  const target = join(directory, name);
+-  const temp = join(directory, `.${name}.${process.pid}.${Date.now()}.tmp`);
+-  let fd;
+-  try {
+-    fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
+-    writeFileSync(fd, bytes);
+-    const info = fstatSync(fd, { bigint: true });
+-    if (!info.isFile() || info.nlink !== 1n || info.size !== BigInt(bytes.length) || (modeBitsApply(platform) && (info.mode & 0o077n) !== 0n)) throw new Error("IPA-HOST-WRITE");
+-    closeSync(fd); fd = undefined;
+-    renameSync(temp, target);
+-    chmodSync(target, 0o600);
+-    return target;
+-  } catch (error) {
+-    if (fd !== undefined) closeSync(fd);
+-    rmSync(temp, { force: true });
+-    throw error;
+-  }
+-}
+-
+-/** Read-only callback for verifyInstalledPluginAttestation; the request alone selects the receipt. */
+-export function readExternalInstalledPluginReceipt(request, { receiptDirectory = defaultReceiptDirectory(request?.provider), platform = process.platform } = {}) {
+-  try {
+-    const path = readExistingAuthorityDirectory(receiptDirectory, platform);
+-    return readAuthorityFile(join(path, receiptName(request)), platform);
+-  } catch {
+-    return null;
+-  }
+-}
+-
+-/** Bootstrap/readback consumer. The private source path is loaded only from a 0600 host locator. */
+-export function verifyLocalDevelopmentInstalledPluginReceipt(input, {
+-  antigravityConfigRoot = join(homedir(), ".gemini"),
+-  antigravityWorkspaceRoot = process.cwd(),
+-  receiptDirectory = defaultReceiptDirectory(input?.provider),
+-  verify = verifyInstalledPluginAttestation,
+-  observe = (value, deps) => observeRunnerPublicCoreIdentity(input?.provider, value, deps),
+-  platform = process.platform,
+-} = {}) {
+-  try {
+-    const protectedPaths = input?.protectedPaths ?? INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[input?.provider];
+-    const normalized = { ...input, protectedPaths };
+-    const expectedKeys = ["antigravity", "claude"].includes(normalized.provider)
+-      ? ["provider", "plugin", "installedPluginRoot", "registryInstalledPluginRoot", "protectedPaths"]
+-      : ["provider", "plugin", "installedPluginRoot", "registrySourcePluginRoot", "protectedPaths"];
+-    if (!exact(normalized, expectedKeys) || !Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, normalized.provider)) throw new Error("IPA-HOST-INPUT");
+-    const binding = locatorBinding(normalized);
+-    const authorityDirectory = readExistingAuthorityDirectory(receiptDirectory, platform);
+-    const locatorAuthority = readAuthorityFile(join(authorityDirectory, locatorName(binding)), platform);
+-    const installedOwner = lstatSync(normalized.installedPluginRoot, { bigint: true });
+-    if (BigInt(locatorAuthority.receiptIdentity.uid) !== installedOwner.uid
+-      || BigInt(locatorAuthority.receiptIdentity.gid) !== installedOwner.gid) throw new Error("IPA-HOST-LOCATOR-OWNER");
+-    const locator = JSON.parse(Buffer.from(locatorAuthority.receiptBytes).toString("utf8"));
+-    if (!locatorValid(locator, binding)) throw new Error("IPA-HOST-LOCATOR");
+-    if (normalized.provider === "antigravity") {
+-      const topology = observeAntigravityLoadedTopology({ loadedPluginRoot: normalized.installedPluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: antigravityWorkspaceRoot });
+-      if (topology.status !== "current") throw new Error("IPA-HOST-LOCATOR-SOURCE");
+-      if (topology.sourcePluginRoot !== locator.sourcePluginRoot) {
+-        // A registered marketplace mirror and managed copy may both derive from
+-        // the same approved Git source. Revalidate the physical registered copy,
+-        // then verify the loaded copy against that source below. No gitless root
+-        // gains origin authority from its registry name or manifest alone.
+-        const registryCopy = observe({ sourcePluginRoot: locator.sourcePluginRoot, installedPluginRoot: topology.sourcePluginRoot });
+-        if (registryCopy?.status !== "ready" || registryCopy.plugin.name !== normalized.plugin.name
+-          || registryCopy.plugin.version !== normalized.plugin.version) throw new Error("IPA-HOST-LOCATOR-SOURCE");
+-      }
+-    }
+-    if (["antigravity", "claude"].includes(normalized.provider)) {
+-      if (realpathSync(normalized.registryInstalledPluginRoot) !== realpathSync(normalized.installedPluginRoot)) throw new Error("IPA-HOST-LOCATOR-INSTALLED");
+-    } else if (realpathSync(normalized.registrySourcePluginRoot) !== locator.sourcePluginRoot) {
+-      const registryCopy = observe({
+-        sourcePluginRoot: locator.sourcePluginRoot,
+-        installedPluginRoot: normalized.registrySourcePluginRoot,
+-      });
+-      if (registryCopy?.status !== "ready"
+-        || registryCopy.plugin.name !== normalized.plugin.name
+-        || registryCopy.plugin.version !== normalized.plugin.version) {
+-        throw new Error("IPA-HOST-LOCATOR-SOURCE");
+-      }
+-    }
+-    return verify({
+-      provider: normalized.provider, plugin: normalized.plugin,
+-      installedPluginRoot: normalized.installedPluginRoot,
+-      source: { class: "local-development", sourcePluginRoot: locator.sourcePluginRoot },
+-      protectedPaths,
+-    }, {
+-      observeLocal: observe,
+-      readExternalReceipt: (request) => readExternalInstalledPluginReceipt(request, { receiptDirectory, platform }),
+-      platform,
+-    });
+-  } catch {
+-    return { schema: "pipeline.installed-plugin-attestation-verification.v1", status: "unavailable", reasonCodes: ["IPA-HOST-LOCATOR-UNAVAILABLE"] };
+-  }
+-}
+-
+-/** Resolve exactly one enabled Codex local-development source from host registry readback. */
+-export function resolveCodexRegistrySource({ plugin, readPluginList = () => {
+-  const result = spawnSync("codex", ["plugin", "list", "--json"], { encoding: "utf8", shell: false, timeout: 5_000, maxBuffer: 1024 * 1024 });
+-  return result.status === 0 ? result.stdout : null;
+-} } = {}) {
+-  try {
+-    const payload = JSON.parse(readPluginList());
+-    const matches = payload.installed.filter((entry) => entry?.pluginId === "pipeline-core@agent-pipeline-local"
+-      && entry.name === plugin.name && entry.version === plugin.version && entry.installed === true && entry.enabled === true
+-      && entry.marketplaceName === "agent-pipeline-local"
+-      && entry.marketplaceSource?.sourceType === "local" && typeof entry.marketplaceSource.source === "string"
+-      && entry.source?.source === "local" && typeof entry.source.path === "string"
+-      && isAbsolute(entry.marketplaceSource.source) && resolve(entry.marketplaceSource.source) === entry.marketplaceSource.source
+-      && isAbsolute(entry.source.path) && resolve(entry.source.path) === entry.source.path
+-      && resolve(entry.marketplaceSource.source, "plugins", "pipeline-core") === resolve(entry.source.path));
+-    if (matches.length !== 1) return null;
+-    const root = realpathSync(matches[0].source.path);
+-    const info = lstatSync(root, { bigint: true });
+-    return info.isDirectory() && !info.isSymbolicLink() ? root : null;
+-  } catch { return null; }
+-}
+-
+-/** Resolve one exact Claude local marketplace registration and its loaded cache root. */
+-export function resolveClaudeRegistryBinding({
+-  plugin,
+-  installedPluginRoot,
+-  readPluginList = () => {
+-    const result = spawnSync("claude", ["plugin", "list", "--json"], { encoding: "utf8", shell: false, timeout: 5_000, maxBuffer: 1024 * 1024 });
+-    return result.status === 0 ? result.stdout : null;
+-  },
+-  readKnownMarketplaces = () => readFileSync(resolve(homedir(), ".claude", "plugins", "known_marketplaces.json"), "utf8"),
+-} = {}) {
+-  try {
+-    const entries = JSON.parse(readPluginList());
+-    const registry = JSON.parse(readKnownMarketplaces());
+-    const matches = entries.filter((entry) => entry?.id === "pipeline-core@agent-pipeline-local"
+-      && entry.version === plugin.version && entry.enabled === true);
+-    if (matches.length !== 1) return null;
+-    const source = registry?.["agent-pipeline-local"]?.source;
+-    if (source?.source !== "directory" || typeof source.path !== "string" || !isAbsolute(source.path)
+-      || resolve(source.path) !== source.path) return null;
+-    const marketplacePluginRoot = realpathSync(resolve(source.path, "plugins", "pipeline-core"));
+-    // Claude's list payload has shipped both with and without `installPath`.
+-    // When it is absent, the executing script's physical root is the only
+-    // observed loaded root; it is not reconstructed from the marketplace.
+-    // A present installPath remains an exact, non-negotiable cross-check.
+-    const loadedPluginRoot = realpathSync(installedPluginRoot);
+-    const installPath = matches[0].installPath;
+-    if (installPath !== undefined && (typeof installPath !== "string" || !isAbsolute(installPath)
+-      || resolve(installPath) !== installPath)) return null;
+-    const marketplaceInfo = lstatSync(marketplacePluginRoot, { bigint: true });
+-    const loadedInfo = lstatSync(loadedPluginRoot, { bigint: true });
+-    if (!marketplaceInfo.isDirectory() || marketplaceInfo.isSymbolicLink()
+-      || !loadedInfo.isDirectory() || loadedInfo.isSymbolicLink()) return null;
+-    // Claude may report a retained cache mirror in installPath while it is
+-    // executing the plugin directly from the registered directory source.
+-    // The actual script URL is the observed loaded root.  When that root is
+-    // exactly the registered non-symlink marketplace root, it is the direct
+-    // topology and the cache metadata must not make the reachable direct path
+-    // disappear.  For every non-direct topology, installPath remains an exact
+-    // physical-root cross-check before a receipt can be considered.
+-    if (marketplacePluginRoot === loadedPluginRoot) {
+-      if (typeof installPath === "string") {
+-        const cacheInfo = lstatSync(realpathSync(installPath), { bigint: true });
+-        if (!cacheInfo.isDirectory() || cacheInfo.isSymbolicLink()) return null;
+-      }
+-      return { installedPluginRoot: loadedPluginRoot, marketplacePluginRoot };
+-    }
+-    const installedRoot = typeof installPath === "string" ? realpathSync(installPath) : loadedPluginRoot;
+-    if (installedRoot !== loadedPluginRoot) return null;
+-    const installedInfo = lstatSync(installedRoot, { bigint: true });
+-    if (!installedInfo.isDirectory() || installedInfo.isSymbolicLink()) return null;
+-    return { installedPluginRoot: installedRoot, marketplacePluginRoot };
+-  } catch { return null; }
+-}
+-
+-/** Resolve the exact Antigravity path registration selecting this loaded plugin. */
+-export function resolveAntigravityRegistryInstalledRoot({ installedPluginRoot, configRoot = join(homedir(), ".gemini"), workspaceRoot = process.cwd() } = {}) {
+-  const observation = observeAntigravityLoadedTopology({ loadedPluginRoot: installedPluginRoot, configRoot, workspaceRoot });
+-  return observation.status === "current" ? observation.loadedPluginRoot : null;
+-}
+-
+-export function writeCodexRegistryInstalledPluginReceipt(input, dependencies = {}) {
+-  const registrySourcePluginRoot = resolveCodexRegistrySource({
+-    plugin: input?.plugin,
+-    ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
+-  });
+-  if (registrySourcePluginRoot === null) {
+-    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-REGISTRY-SOURCE" };
+-  }
+-
+-  let sourcePluginRoot = registrySourcePluginRoot;
+-  if (typeof input?.sourcePluginRoot === "string") {
+-    try {
+-      sourcePluginRoot = realpathSync(input.sourcePluginRoot);
+-      if (sourcePluginRoot !== registrySourcePluginRoot) {
+-        const observe = dependencies.observe
+-          ?? ((value, deps) => observeRunnerPublicCoreIdentity("codex", value, deps));
+-        const registryCopy = observe({
+-          sourcePluginRoot,
+-          installedPluginRoot: registrySourcePluginRoot,
+-        });
+-        if (registryCopy?.status !== "ready"
+-          || registryCopy.plugin.name !== input.plugin.name
+-          || registryCopy.plugin.version !== input.plugin.version) {
+-          return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-READBACK" };
+-        }
+-      }
+-    } catch {
+-      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-READBACK" };
+-    }
+-  }
+-
+-  return writeLocalDevelopmentInstalledPluginReceipt({ ...input, sourcePluginRoot }, dependencies);
+-}
+-
+-/**
+- * Copy-safe rendering of the existing host writer. The operation selection is
+- * exactly the CLI's current provider contract; no second attestation path is
+- * introduced here.
+- */
+-export function installedPluginAttestationSetupCommand({
+-  provider, version, sourcePluginRoot = null, installedPluginRoot,
+-  launcher = fileURLToPath(import.meta.url),
+-} = {}) {
+-  if (!Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, provider)
+-    || !VERSION.test(version ?? "") || typeof installedPluginRoot !== "string" || !isAbsolute(installedPluginRoot)
+-    || typeof launcher !== "string" || !isAbsolute(launcher)) throw new TypeError("installedPluginAttestationSetupCommand requires a supported provider, version, and absolute launcher/installed root");
+-  const operation = provider === "codex" ? "write-local-from-codex-registry"
+-    : provider === "claude" ? "write-local-from-registry" : "write-local";
+-  if ((sourcePluginRoot !== null
+-      && (typeof sourcePluginRoot !== "string" || !isAbsolute(sourcePluginRoot)))
+-    || (provider !== "codex" && sourcePluginRoot === null)) {
+-    throw new TypeError("installedPluginAttestationSetupCommand source root does not match provider contract");
+-  }
+-  const argv = [launcher, operation];
+-  if (provider !== "codex") argv.push("--provider", provider);
+-  argv.push("--version", version);
+-  if (sourcePluginRoot !== null) argv.push("--source-plugin-root", sourcePluginRoot);
+-  argv.push("--installed-plugin-root", installedPluginRoot);
+-  return boundedCopySafeCommand({ executable: "node", argv });
+-}
+-
+-/** Independent receipt verification used after the host writer exits. */
+-export function readInstalledPluginAttestationSetup({ provider, version, sourcePluginRoot = null, installedPluginRoot } = {}, dependencies = {}) {
+-  try {
+-    const plugin = { name: "pipeline-core", version };
+-    let locator = {};
+-    if (provider === "codex") {
+-      const registrySourcePluginRoot = resolveCodexRegistrySource({
+-        plugin,
+-        ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
+-      });
+-      if (registrySourcePluginRoot === null) throw new Error("registry source unavailable");
+-      locator = { registrySourcePluginRoot };
+-    } else if (provider === "claude") {
+-      const binding = resolveClaudeRegistryBinding({
+-        plugin, installedPluginRoot,
+-        ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
+-        ...(typeof dependencies.readKnownMarketplaces === "function" ? { readKnownMarketplaces: dependencies.readKnownMarketplaces } : {}),
+-      });
+-      if (binding === null || binding.marketplacePluginRoot !== realpathSync(sourcePluginRoot)) throw new Error("registry binding unavailable");
+-      locator = { registryInstalledPluginRoot: binding.installedPluginRoot };
+-    } else if (provider === "antigravity") {
+-      if (typeof sourcePluginRoot !== "string") throw new Error("source unavailable");
+-      locator = { registryInstalledPluginRoot: realpathSync(installedPluginRoot) };
+-    } else throw new Error("provider unsupported");
+-    const result = verifyLocalDevelopmentInstalledPluginReceipt({
+-      provider, plugin, installedPluginRoot, ...locator,
+-      protectedPaths: INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[provider],
+-    }, dependencies);
+-    return result.status === "verified"
+-      ? { status: "verified", schema: HOST_RESULT_SCHEMA, code: "IPA-HOST-RECEIPT-VERIFIED", digest: result.receiptId }
+-      : { status: "failed", schema: HOST_RESULT_SCHEMA, code: result.reasonCodes?.[0] ?? "IPA-HOST-READBACK" };
+-  } catch {
+-    return { status: "failed", schema: HOST_RESULT_SCHEMA, code: "IPA-HOST-READBACK" };
+-  }
+-}
+-
+-export function writeClaudeRegistryInstalledPluginReceipt(input, dependencies = {}) {
+-  if (typeof input?.sourcePluginRoot !== "string") {
+-    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-SOURCE-REQUIRED" };
+-  }
+-  const binding = resolveClaudeRegistryBinding({
+-    plugin: input?.plugin,
+-    installedPluginRoot: input?.installedPluginRoot,
+-    ...(typeof dependencies.readPluginList === "function" ? { readPluginList: dependencies.readPluginList } : {}),
+-    ...(typeof dependencies.readKnownMarketplaces === "function" ? { readKnownMarketplaces: dependencies.readKnownMarketplaces } : {}),
+-  });
+-  if (binding === null) return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-REGISTRY-BINDING" };
+-  return writeLocalDevelopmentInstalledPluginReceipt({ ...input, provider: "claude" }, dependencies);
+-}
+-
+-/**
+- * Post-install host operation. It never installs or copies the plugin. It first
+- * verifies a clean source↔installed readback, writes a path-free receipt outside
+- * both trees, then asks the provider-neutral core to read and verify that file.
+- */
+-export function writeLocalDevelopmentInstalledPluginReceipt(input, {
+-  receiptDirectory = defaultReceiptDirectory(input?.provider),
+-  observe = (value, deps) => observeRunnerPublicCoreIdentity(input?.provider, value, deps),
+-  platform = process.platform,
+-} = {}) {
+-  const protectedPaths = input?.protectedPaths ?? INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[input?.provider];
+-  const normalized = { ...input, protectedPaths };
+-  if (!exact(normalized, ["provider", "plugin", "sourcePluginRoot", "installedPluginRoot", "protectedPaths"])
+-    || !Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, normalized.provider) || !ID.test(normalized.plugin?.name ?? "") || !VERSION.test(normalized.plugin?.version ?? "")
+-    || !isAbsolute(normalized.sourcePluginRoot ?? "") || !isAbsolute(normalized.installedPluginRoot ?? "")
+-    || !Array.isArray(protectedPaths) || protectedPaths.length === 0 || !protectedPaths.every((path) => SAFE_PATH.test(path))
+-    || new Set(protectedPaths).size !== protectedPaths.length || [...protectedPaths].sort().join("\0") !== protectedPaths.join("\0")) {
+-    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-INPUT" };
+-  }
+-  try {
+-    const directory = assertExternalDirectory(receiptDirectory, normalized.sourcePluginRoot, normalized.installedPluginRoot, platform);
+-    const observation = observe({ sourcePluginRoot: normalized.sourcePluginRoot, installedPluginRoot: normalized.installedPluginRoot });
+-    if (observation?.status !== "ready" || observation.plugin.name !== normalized.plugin.name || observation.plugin.version !== normalized.plugin.version) {
+-      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-READBACK" };
+-    }
+-    const binding = locatorBinding(normalized);
+-    const locator = {
+-      schema: "pipeline.installed-plugin-source-locator.v1", ...binding,
+-      sourcePluginRoot: normalized.sourcePluginRoot,
+-      sourcePluginRootSha256: hash(normalized.sourcePluginRoot),
+-    };
+-    const locatorPath = writeAtomic(directory.path, locatorName(binding), Buffer.from(`${JSON.stringify(locator)}\n`), platform);
+-    let writtenPath = null;
+-    const verification = verifyInstalledPluginAttestation({
+-      provider: normalized.provider,
+-      plugin: normalized.plugin,
+-      installedPluginRoot: normalized.installedPluginRoot,
+-      source: { class: "local-development", sourcePluginRoot: normalized.sourcePluginRoot },
+-      protectedPaths,
+-    }, {
+-      observeLocal: observe,
+-      platform,
+-      readExternalReceipt(request) {
+-        const protectedFiles = protectedPaths.map((path) => {
+-          const snapshot = readFileSync(join(normalized.installedPluginRoot, path));
+-          return { path, sha256: hash(snapshot) };
+-        });
+-        const unsigned = {
+-          schema: RECEIPT_SCHEMA, provider: request.provider, plugin: request.plugin,
+-          installed: {
+-            physicalRootPathSha256: request.physicalRootPathSha256,
+-            physicalRootIdentitySha256: request.physicalRootIdentitySha256,
+-            contentSha256: request.installedContentSha256,
+-          },
+-          source: { class: "local-development", ...observation.candidate },
+-          protected: { graphSha256: request.protectedGraphSha256, files: protectedFiles },
+-        };
+-        const receipt = { ...unsigned, receiptId: hash(canonical(unsigned)) };
+-        writtenPath = writeAtomic(directory.path, receiptName(request), Buffer.from(`${JSON.stringify(receipt)}\n`), platform);
+-        return readAuthorityFile(writtenPath, platform);
+-      },
+-    });
+-    if (verification.status !== "verified") {
+-      if (writtenPath !== null) rmSync(writtenPath, { force: true });
+-      rmSync(locatorPath, { force: true });
+-      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: verification.reasonCodes[0] };
+-    }
+-    return {
+-      schema: HOST_RESULT_SCHEMA, status: "written", provider: normalized.provider,
+-      plugin: normalized.plugin, receiptId: verification.receiptId,
+-      requestSha256: hash(canonical(verification.request)),
+-    };
+-  } catch {
+-    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-OPERATION" };
+-  }
+-}
++import { writeLocalDevelopmentInstalledPluginReceipt, writeClaudeRegistryInstalledPluginReceipt, writeCodexRegistryInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
++export { HOST_RESULT_SCHEMA, INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY, INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS, readExternalInstalledPluginReceipt, verifyLocalDevelopmentInstalledPluginReceipt, resolveCodexRegistrySource, resolveClaudeRegistryBinding, resolveAntigravityRegistryInstalledRoot, writeCodexRegistryInstalledPluginReceipt, installedPluginAttestationSetupCommand, readInstalledPluginAttestationSetup, writeClaudeRegistryInstalledPluginReceipt, writeLocalDevelopmentInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
+ 
+ function parse(argv) {
+   if (!["write-local", "write-local-from-registry", "write-local-from-codex-registry"].includes(argv[0])) return null;
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index d396075780..5ab4279c9c 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -19,7 +19,7 @@ import { observeArchitectureAdoptionOrientation } from "../lib/architecture-adop
+ import { inspectArchitectureDecisionContinuity } from "../lib/architecture-decision-continuity.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
+-import { readState as readContinuityState } from "./continuity-status.mjs";
++import { readState as readContinuityState } from "../lib/continuity-status-core.mjs";
+ // NVA-K-DRIVERREACH (backlog: 2026-08-28-the-guided-driver-is-neither-discoverable-nor-
+ // runnable.md): the same typed readiness check the readiness guard itself uses
+ // (guard-lifecycle-ready.mjs), reused here read-only to decide whether THIS bootstrap's
+@@ -60,8 +60,8 @@ import {
+   inspectSignedDescriptorCustodyRepository,
+   listActiveSessionDescriptors,
+ } from "../lib/worktree-lifecycle.mjs";
+-import { planInstall } from "./pre-push-hook-install.mjs";
+-import { MANDATORY_HOOK_IDS, applyMandatoryHookGate, assessMandatoryHookReadiness, checkCloneProvisioning } from "./check-clone-provisioning.mjs";
++import { planInstall } from "../lib/pre-push-hook-install-core.mjs";
++import { MANDATORY_HOOK_IDS, applyMandatoryHookGate, assessMandatoryHookReadiness, checkCloneProvisioning } from "../lib/check-clone-provisioning-core.mjs";
+ import { WSL_FRESHNESS_BOUNDARY_ID } from "./ruleset-freshness.mjs";
+ // The manifest-version resolver and the bootstrap scratch lifecycle live in a lib core so hooks import them without reaching into scripts/.
+ // `export ... from` makes no local binding, so the two functions this file calls itself are imported separately.
+@@ -77,7 +77,7 @@ import {
+   installedPluginAttestationSetupCommand,
+   writeClaudeRegistryInstalledPluginReceipt,
+   verifyLocalDevelopmentInstalledPluginReceipt,
+-} from "./installed-plugin-attestation-host.mjs";
++} from "../lib/installed-plugin-attestation-host-core.mjs";
+ 
+ function collectRelativeFiles(rootDir, subdirs = ["agents", "skills", "templates"]) {
+   const files = [];
