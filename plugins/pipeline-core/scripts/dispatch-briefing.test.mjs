@@ -366,8 +366,72 @@ test("the skeleton names the owning module, its allowed dependencies and contrac
   assert.equal(mapped.ok, true, JSON.stringify(mapped));
   const field2 = mapped.skeleton.slice(mapped.skeleton.indexOf("### 2. Context files"), mapped.skeleton.indexOf("### 3. DoD checks"));
   assert.match(field2, /- Architecture, module `x` \(`plugins\/x\/y\.mjs`, `plugins\/x\/y\.test\.mjs`\): Owns the x code\. Imports only within the module or from: `shared`; public contracts `plugins\/x\/api\.mjs`\./u);
+  assert.match(field2, /- Architecture, interface of `shared` \(allowed dependency of `x`\): Owns the shared code\. No public contracts are declared\./u, "C33: the dependency's interface view reaches the skeleton");
   assert.match(field2, /no single module owns `tools\/loose\.mjs`/u);
   assert.ok(field2.includes("{{CONTEXT_FILES}}"), "the hand-authored context stays a placeholder");
+});
+
+// C33 (architecture bounds verification, change 8): each allowed dependency of a touched module is shown as an interface view
+// (responsibility and first public contracts), computed at dispatch time from the map; nothing is stored, nothing is refused.
+function architectureView(modules) {
+  return { ok: true, modules: modules.map((m) => ({ nonResponsibilities: [], authorityEffects: [], verificationEntryPoints: [], adrReferences: [], publicContracts: [], allowedDependencies: [], ...m })) };
+}
+
+test("the briefing shows each allowed dependency of the touched module as an interface view (C33 change 8)", async () => {
+  const { architectureContextLines } = await lib();
+  const fx = makeFixture();
+  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
+  const modules = architectureView([
+    { id: "x", responsibility: "Owns the x code", ownedPaths: ["plugins/x/**"], allowedDependencies: ["shared", "pricing", "ghost"], publicContracts: ["plugins/x/api.mjs"] },
+    { id: "shared", responsibility: "Owns   the shared\nkernel.", ownedPaths: ["shared/**"], publicContracts: ["shared/a.mjs", "shared/b.mjs", "shared/c.mjs", "shared/d.mjs", "shared/e.mjs"] },
+    { id: "pricing", responsibility: "Prices quotes", ownedPaths: ["pricing/**"], publicContracts: ["pricing/api.mjs"] },
+  ]);
+  const lines = architectureContextLines(fx.root, ["plugins/x/y.mjs"], () => modules);
+  assert.equal(lines.length, 4, lines.join("\n"));
+  assert.equal(lines[0], "- Architecture, module `x` (`plugins/x/y.mjs`): Owns the x code. Imports only within the module or from: `shared`, `pricing`, `ghost`; public contracts `plugins/x/api.mjs`.");
+  assert.equal(lines[1], "- Architecture, interface of `shared` (allowed dependency of `x`): Owns the shared kernel. Public contracts `shared/a.mjs`, `shared/b.mjs`, `shared/c.mjs` and 2 more.");
+  assert.equal(lines[2], "- Architecture, interface of `pricing` (allowed dependency of `x`): Prices quotes. Public contracts `pricing/api.mjs`.");
+  assert.equal(lines[3], "- Architecture, interface of `ghost` (allowed dependency of `x`): the map has no module with this id.");
+});
+
+test("an interface view is bounded: a long responsibility is cut, no contract is none, eight dependencies at most, each dependency once (C33 change 8)", async () => {
+  const { architectureContextLines } = await lib();
+  const fx = makeFixture();
+  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
+  const deps = Array.from({ length: 10 }, (_, i) => `d${i}`);
+  const modules = architectureView([
+    { id: "x", responsibility: "Owns x", ownedPaths: ["plugins/x/**"], allowedDependencies: deps },
+    { id: "y", responsibility: "Owns y", ownedPaths: ["plugins/y/**"], allowedDependencies: ["d0"] },
+    ...deps.map((id, i) => ({ id, responsibility: i === 0 ? `${"w".repeat(400)}.` : `Owns ${id}`, ownedPaths: [`${id}/**`] })),
+  ]);
+  const lines = architectureContextLines(fx.root, ["plugins/x/a.mjs", "plugins/y/b.mjs"], () => modules);
+  const views = lines.filter((l) => l.startsWith("- Architecture, interface of "));
+  assert.equal(views.length, 8, lines.join("\n"));
+  assert.equal(views.filter((l) => l.includes("`d0`")).length, 1, "a dependency shared by two touched modules is shown once");
+  assert.ok(views[0].includes("(allowed dependency of `x`, `y`)"), views[0]);
+  assert.ok(views[0].includes(`${"w".repeat(237)}...`) && !views[0].includes("w".repeat(238)), "the responsibility is cut at 240 characters");
+  assert.ok(views[1].endsWith("Owns d1. No public contracts are declared."), views[1]);
+  assert.equal(lines.at(-1), "- Architecture: 2 more allowed dependencies are not shown; the map concept files name them.");
+});
+
+test("a module without allowed dependencies gets exactly the briefing it got before the interface view (C33 change 8)", async () => {
+  const { architectureContextLines } = await lib();
+  const fx = makeFixture();
+  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
+  const modules = architectureView([
+    { id: "shared", responsibility: "Owns the shared code.", ownedPaths: ["shared/**"], publicContracts: ["shared/a.mjs"] },
+    { id: "x", responsibility: "Owns x", ownedPaths: ["plugins/x/**"], allowedDependencies: ["shared"] },
+  ]);
+  assert.deepEqual(architectureContextLines(fx.root, ["shared/a.mjs", "tools/loose.mjs"], () => modules), [
+    "- Architecture, module `shared` (`shared/a.mjs`): Owns the shared code. Imports only within the module or from: none; public contracts `shared/a.mjs`.",
+    "- Architecture: no single module owns `tools/loose.mjs`; the boundary check reports such a source file until the map assigns it.",
+  ]);
+});
+
+test("the happy path names the project's line bound, not a bare 1000 (C33 change 10, neutral part)", () => {
+  const guide = readFileSync(join(HERE, "../skills/pipeline-start/references/happy-path.md"), "utf8");
+  assert.ok(guide.includes("line bound: the project's line bound (default 1000)"), "the bound is the project's, with its default named");
+  assert.ok(!/\b1000 lines\b/u.test(guide), "a bare 1000 is not stated as the rule");
 });
 
 test("a dispatch id that names a governed queue row must match its write scope, item and state (PF-47)", async () => {

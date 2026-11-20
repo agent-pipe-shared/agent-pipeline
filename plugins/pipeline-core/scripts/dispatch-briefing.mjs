@@ -787,6 +787,37 @@ export function assertBindingInvariants(binding) {
   if (!delivery.ok) refuse("DBG-BINDING-INVALID", `item delivery is invalid: ${delivery.code}`);
 }
 
+// C33 (change 8): an interface view is one line per allowed dependency, computed here from the map's own data (nothing stored):
+// at most 8 dependencies (the report threshold of the bounds verification), a responsibility of at most 240 characters and
+// the first 3 public contracts. A module without allowed dependencies adds no line, so its briefing is unchanged.
+const INTERFACE_VIEW_MAX_DEPENDENCIES = 8;
+const INTERFACE_VIEW_MAX_RESPONSIBILITY = 240;
+const INTERFACE_VIEW_MAX_CONTRACTS = 3;
+
+function dependencyInterfaceViews(touchedModules, allModules) {
+  const consumers = new Map();
+  for (const module of touchedModules) {
+    for (const id of module.allowedDependencies) {
+      if (!consumers.has(id)) consumers.set(id, []);
+      consumers.get(id).push(module.id);
+    }
+  }
+  const ids = [...consumers.keys()];
+  const lines = ids.slice(0, INTERFACE_VIEW_MAX_DEPENDENCIES).map((id) => {
+    const who = `allowed dependency of ${consumers.get(id).map((c) => `\`${c}\``).join(", ")}`;
+    const dependency = allModules.find((m) => m.id === id);
+    if (!dependency) return `- Architecture, interface of \`${id}\` (${who}): the map has no module with this id.`;
+    const said = dependency.responsibility.trim().replace(/\s+/gu, " ");
+    const responsibility = said.length > INTERFACE_VIEW_MAX_RESPONSIBILITY ? `${said.slice(0, INTERFACE_VIEW_MAX_RESPONSIBILITY - 3)}...` : said.replace(/\.?$/u, ".");
+    const contracts = dependency.publicContracts;
+    const shown = contracts.slice(0, INTERFACE_VIEW_MAX_CONTRACTS).map((p) => `\`${p}\``).join(", ");
+    const more = contracts.length > INTERFACE_VIEW_MAX_CONTRACTS ? ` and ${contracts.length - INTERFACE_VIEW_MAX_CONTRACTS} more` : "";
+    return `- Architecture, interface of \`${id}\` (${who}): ${responsibility} ${contracts.length ? `Public contracts ${shown}${more}.` : "No public contracts are declared."}`;
+  });
+  if (ids.length > INTERFACE_VIEW_MAX_DEPENDENCIES) lines.push(`- Architecture: ${ids.length - INTERFACE_VIEW_MAX_DEPENDENCIES} more allowed dependencies are not shown; the map concept files name them.`);
+  return lines;
+}
+
 /**
  * FB3-PF-54 (D56 (1)): the architecture map's facts for the touched paths, one line per owning
  * module, so a briefing names the boundary instead of leaving it to whoever writes the context.
@@ -809,6 +840,7 @@ export function architectureContextLines(root, paths, loadMap = loadMapBundle) {
     const contracts = module.publicContracts.length ? `; public contracts ${module.publicContracts.slice(0, 8).map((p) => `\`${p}\``).join(", ")}${module.publicContracts.length > 8 ? ` and ${module.publicContracts.length - 8} more` : ""}` : "";
     return `- Architecture, module \`${module.id}\` (${owned.map((p) => `\`${p}\``).join(", ")}): ${module.responsibility.trim().replace(/\.?$/u, ".")} Imports only within the module or from: ${deps}${contracts}.`;
   });
+  lines.push(...dependencyInterfaceViews([...byModule.values()].sort((a, b) => a.module.id.localeCompare(b.module.id)).map(({ module }) => module), bundle.modules));
   if (unowned.length) lines.push(`- Architecture: no single module owns ${unowned.map((p) => `\`${p}\``).join(", ")}; the boundary check reports such a source file until the map assigns it.`);
   return lines;
 }
