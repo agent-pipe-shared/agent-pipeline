@@ -1,0 +1,142 @@
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index beddb3b9e..fb4af8b0e 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -787,6 +787,37 @@ export function assertBindingInvariants(binding) {
+   if (!delivery.ok) refuse("DBG-BINDING-INVALID", `item delivery is invalid: ${delivery.code}`);
+ }
+ 
++// C33 (change 8): an interface view is one line per allowed dependency, computed here from the map's own data (nothing stored):
++// at most 8 dependencies (the report threshold of the bounds verification), a responsibility of at most 240 characters and
++// the first 3 public contracts. A module without allowed dependencies adds no line, so its briefing is unchanged.
++const INTERFACE_VIEW_MAX_DEPENDENCIES = 8;
++const INTERFACE_VIEW_MAX_RESPONSIBILITY = 240;
++const INTERFACE_VIEW_MAX_CONTRACTS = 3;
++
++function dependencyInterfaceViews(touchedModules, allModules) {
++  const consumers = new Map();
++  for (const module of touchedModules) {
++    for (const id of module.allowedDependencies) {
++      if (!consumers.has(id)) consumers.set(id, []);
++      consumers.get(id).push(module.id);
++    }
++  }
++  const ids = [...consumers.keys()];
++  const lines = ids.slice(0, INTERFACE_VIEW_MAX_DEPENDENCIES).map((id) => {
++    const who = `allowed dependency of ${consumers.get(id).map((c) => `\`${c}\``).join(", ")}`;
++    const dependency = allModules.find((m) => m.id === id);
++    if (!dependency) return `- Architecture, interface of \`${id}\` (${who}): the map has no module with this id.`;
++    const said = dependency.responsibility.trim().replace(/\s+/gu, " ");
++    const responsibility = said.length > INTERFACE_VIEW_MAX_RESPONSIBILITY ? `${said.slice(0, INTERFACE_VIEW_MAX_RESPONSIBILITY - 3)}...` : said.replace(/\.?$/u, ".");
++    const contracts = dependency.publicContracts;
++    const shown = contracts.slice(0, INTERFACE_VIEW_MAX_CONTRACTS).map((p) => `\`${p}\``).join(", ");
++    const more = contracts.length > INTERFACE_VIEW_MAX_CONTRACTS ? ` and ${contracts.length - INTERFACE_VIEW_MAX_CONTRACTS} more` : "";
++    return `- Architecture, interface of \`${id}\` (${who}): ${responsibility} ${contracts.length ? `Public contracts ${shown}${more}.` : "No public contracts are declared."}`;
++  });
++  if (ids.length > INTERFACE_VIEW_MAX_DEPENDENCIES) lines.push(`- Architecture: ${ids.length - INTERFACE_VIEW_MAX_DEPENDENCIES} more allowed dependencies are not shown; the map concept files name them.`);
++  return lines;
++}
++
+ /**
+  * FB3-PF-54 (D56 (1)): the architecture map's facts for the touched paths, one line per owning
+  * module, so a briefing names the boundary instead of leaving it to whoever writes the context.
+@@ -809,6 +840,7 @@ export function architectureContextLines(root, paths, loadMap = loadMapBundle) {
+     const contracts = module.publicContracts.length ? `; public contracts ${module.publicContracts.slice(0, 8).map((p) => `\`${p}\``).join(", ")}${module.publicContracts.length > 8 ? ` and ${module.publicContracts.length - 8} more` : ""}` : "";
+     return `- Architecture, module \`${module.id}\` (${owned.map((p) => `\`${p}\``).join(", ")}): ${module.responsibility.trim().replace(/\.?$/u, ".")} Imports only within the module or from: ${deps}${contracts}.`;
+   });
++  lines.push(...dependencyInterfaceViews([...byModule.values()].sort((a, b) => a.module.id.localeCompare(b.module.id)).map(({ module }) => module), bundle.modules));
+   if (unowned.length) lines.push(`- Architecture: no single module owns ${unowned.map((p) => `\`${p}\``).join(", ")}; the boundary check reports such a source file until the map assigns it.`);
+   return lines;
+ }
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 8c26f0665..42faf026d 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -366,10 +366,74 @@ test("the skeleton names the owning module, its allowed dependencies and contrac
+   assert.equal(mapped.ok, true, JSON.stringify(mapped));
+   const field2 = mapped.skeleton.slice(mapped.skeleton.indexOf("### 2. Context files"), mapped.skeleton.indexOf("### 3. DoD checks"));
+   assert.match(field2, /- Architecture, module `x` \(`plugins\/x\/y\.mjs`, `plugins\/x\/y\.test\.mjs`\): Owns the x code\. Imports only within the module or from: `shared`; public contracts `plugins\/x\/api\.mjs`\./u);
++  assert.match(field2, /- Architecture, interface of `shared` \(allowed dependency of `x`\): Owns the shared code\. No public contracts are declared\./u, "C33: the dependency's interface view reaches the skeleton");
+   assert.match(field2, /no single module owns `tools\/loose\.mjs`/u);
+   assert.ok(field2.includes("{{CONTEXT_FILES}}"), "the hand-authored context stays a placeholder");
+ });
+ 
++// C33 (architecture bounds verification, change 8): each allowed dependency of a touched module is shown as an interface view
++// (responsibility and first public contracts), computed at dispatch time from the map; nothing is stored, nothing is refused.
++function architectureView(modules) {
++  return { ok: true, modules: modules.map((m) => ({ nonResponsibilities: [], authorityEffects: [], verificationEntryPoints: [], adrReferences: [], publicContracts: [], allowedDependencies: [], ...m })) };
++}
++
++test("the briefing shows each allowed dependency of the touched module as an interface view (C33 change 8)", async () => {
++  const { architectureContextLines } = await lib();
++  const fx = makeFixture();
++  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
++  const modules = architectureView([
++    { id: "x", responsibility: "Owns the x code", ownedPaths: ["plugins/x/**"], allowedDependencies: ["shared", "pricing", "ghost"], publicContracts: ["plugins/x/api.mjs"] },
++    { id: "shared", responsibility: "Owns   the shared\nkernel.", ownedPaths: ["shared/**"], publicContracts: ["shared/a.mjs", "shared/b.mjs", "shared/c.mjs", "shared/d.mjs", "shared/e.mjs"] },
++    { id: "pricing", responsibility: "Prices quotes", ownedPaths: ["pricing/**"], publicContracts: ["pricing/api.mjs"] },
++  ]);
++  const lines = architectureContextLines(fx.root, ["plugins/x/y.mjs"], () => modules);
++  assert.equal(lines.length, 4, lines.join("\n"));
++  assert.equal(lines[0], "- Architecture, module `x` (`plugins/x/y.mjs`): Owns the x code. Imports only within the module or from: `shared`, `pricing`, `ghost`; public contracts `plugins/x/api.mjs`.");
++  assert.equal(lines[1], "- Architecture, interface of `shared` (allowed dependency of `x`): Owns the shared kernel. Public contracts `shared/a.mjs`, `shared/b.mjs`, `shared/c.mjs` and 2 more.");
++  assert.equal(lines[2], "- Architecture, interface of `pricing` (allowed dependency of `x`): Prices quotes. Public contracts `pricing/api.mjs`.");
++  assert.equal(lines[3], "- Architecture, interface of `ghost` (allowed dependency of `x`): the map has no module with this id.");
++});
++
++test("an interface view is bounded: a long responsibility is cut, no contract is none, eight dependencies at most, each dependency once (C33 change 8)", async () => {
++  const { architectureContextLines } = await lib();
++  const fx = makeFixture();
++  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
++  const deps = Array.from({ length: 10 }, (_, i) => `d${i}`);
++  const modules = architectureView([
++    { id: "x", responsibility: "Owns x", ownedPaths: ["plugins/x/**"], allowedDependencies: deps },
++    { id: "y", responsibility: "Owns y", ownedPaths: ["plugins/y/**"], allowedDependencies: ["d0"] },
++    ...deps.map((id, i) => ({ id, responsibility: i === 0 ? `${"w".repeat(400)}.` : `Owns ${id}`, ownedPaths: [`${id}/**`] })),
++  ]);
++  const lines = architectureContextLines(fx.root, ["plugins/x/a.mjs", "plugins/y/b.mjs"], () => modules);
++  const views = lines.filter((l) => l.startsWith("- Architecture, interface of "));
++  assert.equal(views.length, 8, lines.join("\n"));
++  assert.equal(views.filter((l) => l.includes("`d0`")).length, 1, "a dependency shared by two touched modules is shown once");
++  assert.ok(views[0].includes("(allowed dependency of `x`, `y`)"), views[0]);
++  assert.ok(views[0].includes(`${"w".repeat(237)}...`) && !views[0].includes("w".repeat(238)), "the responsibility is cut at 240 characters");
++  assert.ok(views[1].endsWith("Owns d1. No public contracts are declared."), views[1]);
++  assert.equal(lines.at(-1), "- Architecture: 2 more allowed dependencies are not shown; the map concept files name them.");
++});
++
++test("a module without allowed dependencies gets exactly the briefing it got before the interface view (C33 change 8)", async () => {
++  const { architectureContextLines } = await lib();
++  const fx = makeFixture();
++  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
++  const modules = architectureView([
++    { id: "shared", responsibility: "Owns the shared code.", ownedPaths: ["shared/**"], publicContracts: ["shared/a.mjs"] },
++    { id: "x", responsibility: "Owns x", ownedPaths: ["plugins/x/**"], allowedDependencies: ["shared"] },
++  ]);
++  assert.deepEqual(architectureContextLines(fx.root, ["shared/a.mjs", "tools/loose.mjs"], () => modules), [
++    "- Architecture, module `shared` (`shared/a.mjs`): Owns the shared code. Imports only within the module or from: none; public contracts `shared/a.mjs`.",
++    "- Architecture: no single module owns `tools/loose.mjs`; the boundary check reports such a source file until the map assigns it.",
++  ]);
++});
++
++test("the happy path names the project's line bound, not a bare 1000 (C33 change 10, neutral part)", () => {
++  const guide = readFileSync(join(HERE, "../skills/pipeline-start/references/happy-path.md"), "utf8");
++  assert.ok(guide.includes("line bound: the project's line bound (default 1000)"), "the bound is the project's, with its default named");
++  assert.ok(!/\b1000 lines\b/u.test(guide), "a bare 1000 is not stated as the rule");
++});
++
+ test("a dispatch id that names a governed queue row must match its write scope, item and state (PF-47)", async () => {
+   const { runDispatchBriefing } = await lib();
+   const fx = makeFixture();
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index b051c4b7d..ff6f8542e 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -48,7 +48,7 @@ The acceptance question of the one-shot close is asked after the candidate Verif
+    names the next command in every state (`none`, `draft`, `bound-unapproved`, `sealed`).
+ 4. `pipeline-state.mjs present-plan --by <name> [--review-receipt <repo-relative-json>]` (agent). Needs the exact current submission from step 3 and, for a draft, the prepared seal plan (step 3b):
+    present the plan to the PO; its digest is part of what the one signature covers. Pass every receipt of the review chain, initial first; while the last one is `open-findings` and a delta round is left it refuses (`PLAN-DESIGN-REVIEW-OPEN`) until a delta round passes; the review is one full round and at most two delta rounds, and after round 3 the open findings go to the PO's signature (C30-6). This step and `set-phase implementation` also check the scanners the close will need: in a critical calibration a missing one is refused here with its install guidance or the named exception route, otherwise it prints a notice. Ask the PO to install it now, while nothing waits on it. The first `pipeline-start-preflight` output carries the same facts in `environmentReadiness` once the project's manifest enables scanners.
+-   Before asking for a signature on a design that changes the architecture rules of code that already exists, preview what the check will say: `architecture-boundary-check.mjs --root <root> --preview-prd <repo-relative PRD path>` (read-only, no signature, writes nothing). It checks the tracked tree against the modules of the PRD's PROPOSED design block, with the same rules as the real check (ownership, forbidden dependency, line bound: 1000 lines per hand-written source file; generated output such as `*.bundle.js`, `*.min.js` and `dist/` and the files the Pipeline keeps in the project are no source, and a test file has no hard line bound); the map that the real check reads exists only after the signature. Fix the PRD, not the code, when it names a finding the design should have allowed. A pass is a preview, not an approval.
++   Before asking for a signature on a design that changes the architecture rules of code that already exists, preview what the check will say: `architecture-boundary-check.mjs --root <root> --preview-prd <repo-relative PRD path>` (read-only, no signature, writes nothing). It checks the tracked tree against the modules of the PRD's PROPOSED design block, with the same rules as the real check (ownership, forbidden dependency, line bound: the project's line bound (default 1000) in lines per hand-written source file; generated output such as `*.bundle.js`, `*.min.js` and `dist/` and the files the Pipeline keeps in the project are no source, and a test file has no hard line bound); the map that the real check reads exists only after the signature. Fix the PRD, not the code, when it names a finding the design should have allowed. A pass is a preview, not an approval.
+ 5. `pipeline-state.mjs approve-plan` (PO ceremony): in `signature` mode the flag `--by` is forbidden; in `chat` mode the PO's explicit actor name is
+    required. A bootstrap acknowledgement receipt and a prior `present-plan` for this exact submission are required. **No further syntax documented**: follow
+    the action `pipeline-state.mjs inspect` returns. Whenever you wait for a PO signature (this one, a push, a residual acceptance), the
