@@ -11,6 +11,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
 
 export const ACCEPTANCE_BEGIN = "<!-- close-acceptance:begin -->";
 export const ACCEPTANCE_END = "<!-- close-acceptance:end -->";
@@ -137,10 +138,95 @@ export function writeDeclineRecord({ root, featureId, record, now = () => new Da
   return { path, sha256: sha256Hex(readFileSync(file)) };
 }
 
-export function renderAcceptanceSection({ candidate, answer, openChecks }) {
+/**
+ * ADR-0106 stage 1 (slice S2; AC-108; PO decisions 2026-11-20): in signature mode the feature acceptance is a signed proof. The request is built exactly like the SBOM override request
+ * (`lib/sbom-override-authority.mjs`): an approval intent of the kind `feature-acceptance` over `po-human-approval.mjs sign-intent --request`, no member of the critical-action kind list.
+ * What binds: the feature, the candidate commit and tree (HEAD at the question), the Critic COURSE key (`courseIdentity.courseKey` of `critic-course-admission.mjs`: it is derived from the
+ * course genesis and stays the same in every round of the course, so a later delta round on the same commit stays covered; null binds commit and tree only), the exact open checks
+ * the human was shown and the optional note of how the feature was really started. The shared intent primitive wants a plan and a specification digest; a close-time acceptance has
+ * neither of its own, so both carry the digest of the subject, as the SBOM request does. The Verify result is not part of the proof (E5): the rerun regenerates it.
+ */
+export const FEATURE_ACCEPTANCE_REQUEST_SCHEMA = "pipeline.feature-acceptance-request.v1";
+export const FEATURE_ACCEPTANCE_KIND = "feature-acceptance";
+export const FEATURE_ACCEPTANCE_CODES = Object.freeze({ invalid: "ACCEPTANCE-PROOF-INVALID", untrusted: "ACCEPTANCE-PROOF-KEY-UNTRUSTED", noAnchor: "ACCEPTANCE-NO-TRUST-ANCHOR", unreadable: "ACCEPTANCE-PROOF-UNREADABLE" });
+const OID = /^[a-f0-9]{40,64}$/u;
+const SHA = /^[a-f0-9]{64}$/u;
+const REQUEST_KEYS = ["schema", "intentSha256", "approvalIntent", "featureId", "criticCourseKey", "openChecks", "startedNote", "candidate"];
+const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+const validCandidate = (candidate) => exact(candidate, ["commit", "tree"]) && OID.test(candidate.commit) && OID.test(candidate.tree) && candidate.commit !== candidate.tree;
+const validOpenChecks = (checks) => Array.isArray(checks) && checks.length >= 1 && checks.length <= 9 && checks.every((check) => typeof check === "string" && check !== "" && check.length <= 200 && check === check.replace(/\s+/gu, " ").trim());
+// At most 500 characters, one line, no control character, no path (the repository carries no machine path): the note is shown to the signer and kept in the record.
+const PATH_IN_NOTE = /(?:^|[\s"'(=])(?:\/[^\s/]+\/|~\/|[A-Za-z]:[\\/]|\\\\)/u;
+const validNote = (note) => note === null || (typeof note === "string" && note !== "" && note.length <= 500 && note === note.trim() && !/[\u0000-\u001f\u007f]/u.test(note) && !PATH_IN_NOTE.test(note));
+const validCourseKey = (key) => key === null || (typeof key === "string" && SHA.test(key));
+const subjectSha256Of = (subject) => createHash("sha256").update(canonical({ schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, ...subject })).digest("hex");
+
+/** The request the human signs; null when its inputs are not a feature id, a candidate, a Critic course key (or null), a list of open checks and (optionally) a safe note. */
+export function createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote = null } = {}) {
+  const note = startedNote ?? null;
+  if (typeof featureId !== "string" || !FEATURE.test(featureId) || !validCandidate(candidate) || !validCourseKey(criticCourseKey) || !validOpenChecks(openChecks) || !validNote(note)) return null;
+  const subjectSha256 = subjectSha256Of({ featureId, criticCourseKey, openChecks, startedNote: note });
+  const approvalIntent = createPoApprovalIntent({ kind: FEATURE_ACCEPTANCE_KIND, featureId, planSha256: subjectSha256, specSha256: subjectSha256, candidate: { commit: candidate.commit, tree: candidate.tree }, policyRevision: "feature-acceptance-1", subjectSha256, decision: "accept-feature" });
+  return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree } };
+}
+
+/** What the signer is shown, derived from the request alone and only when it re-derives to the digest being signed; null otherwise (the signature then refuses). */
+export function describeFeatureAcceptanceRequest(record, intentSha256) {
+  if (!exact(record, REQUEST_KEYS) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
+  const rebuilt = createFeatureAcceptanceRequest({ featureId: record.featureId, candidate: record.candidate, criticCourseKey: record.criticCourseKey, openChecks: record.openChecks, startedNote: record.startedNote });
+  if (rebuilt === null || canonical(rebuilt) !== canonical(record)) return null;
+  return {
+    resolved: true,
+    lines: [
+      "action: accept this feature package as the product owner (product acceptance at a feature close)",
+      `feature: ${record.featureId}`,
+      `candidate commit: ${record.candidate.commit}`,
+      `candidate tree: ${record.candidate.tree}`,
+      record.criticCourseKey === null ? "Critic course: not bound (no Critic course key was available at the close)" : `Critic course: ${record.criticCourseKey}`,
+      "the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)",
+      ...record.openChecks.map((check) => `open check: ${check}`),
+      record.startedNote === null ? "how it was really started: no note was given" : `how it was really started (the agent's note): ${record.startedNote}`,
+      "this accepts ONLY this feature at this candidate; the open checks above stay open; it approves no push, publication or release",
+    ],
+  };
+}
+
+/**
+ * Verifies a detached proof for exactly this feature, candidate, Critic course, open checks and note. `trustAnchors` comes from the project's configured policy, never from the proof.
+ * Returns { verified: true, request, authority } with the record fields the close keeps, or { verified: false, code }.
+ */
+export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCourseKey, openChecks, startedNote, proof, trustAnchors } = {}) {
+  const request = createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote });
+  if (request === null || !exact(proof, ["schema", "intentSha256", "keyReference", "publicKey", "signatureBase64"])) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
+  if (!Array.isArray(trustAnchors) || trustAnchors.length === 0) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.noAnchor };
+  const anchor = trustAnchors.find((entry) => entry?.keyReference === proof.keyReference);
+  if (anchor === undefined) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.untrusted };
+  const checked = verifyPoApprovalProof({ intent: request.approvalIntent, trustPolicy: anchor, proof });
+  if (checked.verified !== true) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
+  return { verified: true, request, authority: { kind: "po-signature", keyReference: proof.keyReference, intentSha256: request.intentSha256, proofSha256: checked.proofSha256, candidateCommit: request.candidate.commit } };
+}
+
+// The signed basis of a record. A chat record has none and renders byte-identically to what the close always wrote. A signed record adds ONE top-level line before the open checks and
+// states what it is in its Record type line; Candidate, Answer and the open checks list keep their old shape, so an older parseAcceptanceRecord still reads it as an acceptance.
+const KEY_REFERENCE = /^[^\s(),\u0000-\u001f\u007f]{1,80}$/u;
+const BASIS_LINE = /^- Basis: signature \(key ([^\s(),]{1,80}), intent ([0-9a-f]{16}), proof ([0-9a-f]{16})\)\s*$/u;
+// `basis` is the word parseAcceptanceRecord returns ("attribution" renders as a chat record, so a parsed chat record written back stays byte-identical); "signature" needs the `authority`
+// verifyFeatureAcceptanceProof returns (key reference, intent digest, proof digest).
+function basisLineOf(basis, authority) {
+  if (basis === undefined || basis === null || basis === "attribution") return null;
+  if (basis !== "signature" || authority === null || typeof authority !== "object" || typeof authority.keyReference !== "string" || !KEY_REFERENCE.test(authority.keyReference) || !SHA.test(authority.intentSha256 ?? "") || !SHA.test(authority.proofSha256 ?? "")) {
+    throw new TypeError('the acceptance record basis is "attribution" or "signature" with an authority of a key reference without spaces, parentheses or commas, an intent digest and a proof digest');
+  }
+  return `- Basis: signature (key ${authority.keyReference}, intent ${authority.intentSha256.slice(0, 16)}, proof ${authority.proofSha256.slice(0, 16)})`;
+}
+const CHAT_RECORD_TYPE = "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.";
+const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
+
+export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority }) {
+  const basisLine = basisLineOf(basis, authority);
   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
-    `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
-    "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.",
+    `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
+    basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
     ACCEPTANCE_END].join("\n");
 }
 
@@ -154,7 +240,9 @@ export function parseAcceptanceRecord(text) {
   if (!found || typeof literal !== "string" || literal.trim() === "") return null;
   const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
   const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
-  return { candidate: found[1], answer: literal, openChecks };
+  // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
+  const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
+  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null };
 }
 
 /** The text with the managed section replaced (or appended), in the line ending the text already uses; a missing text becomes a small document. */
@@ -220,7 +308,7 @@ export function writeAcceptanceRecord({ root, featureId, record, now = () => new
     const digest = sha256Hex(readFileSync(file));
     if (index >= 0 && manifest.artifacts[index].sha256 !== digest) {
       const previous = manifest.artifacts[index].sha256;
-      manifest.artifacts[index] = { ...manifest.artifacts[index], sha256: digest, amendment: { at: now(), reason: "close acceptance record: the human's answer was recorded in this acceptance file (attribution record, no signature)", previousSha256: previous } };
+      manifest.artifacts[index] = { ...manifest.artifacts[index], sha256: digest, amendment: { at: now(), reason: record.basis !== "signature" ? "close acceptance record: the human's answer was recorded in this acceptance file (attribution record, no signature)" : "close acceptance record: a signed acceptance of the human was recorded in this acceptance file (see its Basis line; the proof is kept in the feature's evidence folder)", previousSha256: previous } };
       writeFileSync(manifestFile, `${JSON.stringify(manifest, null, 2)}\n`); written.push(target.manifestPath);
     }
   }
@@ -250,6 +338,6 @@ export function closedHandoverLines(root, featureId, entry = null) {
   return [`Feature \`${featureId}\` is closed locally; its verified candidate is ${candidate === null ? "not readable from its package" : `\`${candidate}\``}, and the close commit that carries this text is the one the close then freezes as the candidate.`,
     technicalCloseLine(entry),
     record === null ? "**Product acceptance:** not recorded in this feature's acceptance record; the human has not answered the acceptance question through the close."
-      : `**Product acceptance:** recorded in \`${record.path}\` for candidate \`${record.candidate}\` (an attribution record of the human's answer, not a signature); open checks: ${record.openChecks.join("; ")}.`,
+      : `**Product acceptance:** recorded in \`${record.path}\` for candidate \`${record.candidate}\` (${record.basis === "signature" ? `a signed acceptance by the PO's key ${record.signature.keyReference}, intent ${record.signature.intent}, proof ${record.signature.proof}; the close verified the proof when it wrote the record, it is not verified again here` : "an attribution record of the human's answer, not a signature"}); open checks: ${record.openChecks.join("; ")}.`,
     "**Push:** not done by the close. Publication and push are separate human-gated steps. This sentence is written before any push and is not updated by one: what a remote holds is read with `<plugin-root>/scripts/publication-readback.mjs inspect --root <repo>`."];
 }

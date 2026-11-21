@@ -61,6 +61,7 @@ import { run as runApprovalGate } from "./po-approval-gate.mjs";
 import { canonical, createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA, verifyPoApprovalProof } from "../lib/po-approval-proof.mjs";
 import { GIT_NULL_DEVICE } from "../lib/git-null-device.mjs";
 import { createSbomOverrideRequest } from "../lib/sbom-override-authority.mjs";
+import * as faRecord from "../lib/close-acceptance-record.mjs";
 
 /**
  * ALF-C-W2-03D: where the fixtures of this suite live.
@@ -1444,6 +1445,247 @@ test("sign-intent rejects an SBOM override request whose findings no longer bind
     assert.equal(existsSync(join(dirs.repoRoot, "scratch", name.replace("request", "proof"))), false);
   } finally {
     cleanup(dirs);
+  }
+});
+
+// ADR-0106 stage 1, slice S2 (AC-108; PO decisions E1-E6 of 2026-11-20): the feature acceptance is a signed proof in signature mode. The request is built exactly like the SBOM
+// override request (an approval-intent kind over `sign-intent --request`, no new critical-action kind). It binds the feature, the candidate commit and tree, the Critic COURSE
+// key (not a round or packet id: a later delta round of the same course on the same commit stays covered), the exact open checks and the optional started note.
+const FA_COMMIT = "1".repeat(40);
+const FA_TREE = "2".repeat(40);
+const FA_COURSE = "c".repeat(64);
+const faInput = (extra = {}) => ({ featureId: "greenfield-42", candidate: { commit: FA_COMMIT, tree: FA_TREE }, criticCourseKey: FA_COURSE, openChecks: ["a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK], startedNote: "started with the build script, restarted once", ...extra });
+const faRequestName = (request) => `acceptance-request-${request.intentSha256.slice(0, 16)}.json`;
+function faWriteRequest(dirs, record) {
+  const name = faRequestName(record);
+  mkdirSync(join(dirs.repoRoot, "scratch"), { recursive: true });
+  writeFileSync(join(dirs.repoRoot, "scratch", name), `${JSON.stringify(record, null, 2)}\n`);
+  return name;
+}
+function faSignedFixture(input = faInput()) {
+  const dirs = fixtureDirs();
+  const { authority } = keyFixture(dirs.directory);
+  anchorFixtureKey(dirs.repoRoot, dirs.directory);
+  const request = faRecord.createFeatureAcceptanceRequest(input);
+  const name = faWriteRequest(dirs, request);
+  const prompts = [];
+  const result = runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`],
+    disclosureChannel({ readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; } }));
+  const proofFile = join(dirs.repoRoot, "scratch", name.replace("request", "proof"));
+  return { dirs, authority, request, name, prompts, result, proofFile, proof: existsSync(proofFile) ? JSON.parse(readFileSync(proofFile, "utf8")) : null };
+}
+
+test("sign-intent discloses the feature, commit, Critic course, open checks and started note of a feature-acceptance request and mirrors a verifiable proof next to it", { skip: REQUIRES_OPENSSL }, () => {
+  const fixture = faSignedFixture();
+  try {
+    assert.equal(fixture.result.ok, true);
+    assert.equal(fixture.prompts.length, 1);
+    for (const shown of ["greenfield-42", FA_COMMIT, FA_COURSE, "a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK, "started with the build script, restarted once", "no push, publication or release"]) {
+      assert.ok(fixture.prompts[0].includes(shown), `the signer is shown: ${shown}`);
+    }
+    assert.notEqual(fixture.proof, null, "the proof is mirrored next to the request");
+    const checked = faRecord.verifyFeatureAcceptanceProof({ ...faInput(), proof: fixture.proof, trustAnchors: [fixture.authority] });
+    assert.equal(checked.verified, true);
+    assert.equal(checked.authority.kind, "po-signature");
+    assert.equal(checked.authority.candidateCommit, FA_COMMIT);
+    assert.equal(checked.authority.intentSha256, fixture.request.intentSha256);
+    assert.equal(checked.authority.keyReference, fixture.authority.keyReference);
+    // A later delta round of the same course on the same commit builds the same request, so the same proof still covers it.
+    assert.equal(faRecord.createFeatureAcceptanceRequest(faInput()).intentSha256, fixture.request.intentSha256);
+  } finally {
+    cleanup(fixture.dirs);
+  }
+});
+
+test("a feature-acceptance proof is refused for another candidate, course, open checks or note, for an untrusted key, a wrong key under the trusted name and no trust anchor, each with its own code", { skip: REQUIRES_OPENSSL }, () => {
+  const fixture = faSignedFixture();
+  try {
+    assert.equal(fixture.result.ok, true);
+    const anchors = [fixture.authority];
+    const codeOf = (extra, trustAnchors = anchors, proof = fixture.proof) => faRecord.verifyFeatureAcceptanceProof({ ...faInput(extra), proof, trustAnchors });
+    for (const [what, extra] of Object.entries({
+      "another commit": { candidate: { commit: "3".repeat(40), tree: FA_TREE } },
+      "another tree": { candidate: { commit: FA_COMMIT, tree: "4".repeat(40) } },
+      "another feature": { featureId: "greenfield-43" },
+      "another Critic course": { criticCourseKey: "d".repeat(64) },
+      "no Critic course": { criticCourseKey: null },
+      "other open checks": { openChecks: [faRecord.STANDING_OPEN_CHECK] },
+      "another started note": { startedNote: "another note" },
+      "no started note": { startedNote: null },
+    })) {
+      const refused = codeOf(extra);
+      assert.deepEqual([refused.verified, refused.code], [false, "ACCEPTANCE-PROOF-INVALID"], what);
+    }
+    assert.deepEqual(codeOf({}, [{ keyReference: "another-key", publicKeySha256: fixture.authority.publicKeySha256 }]), { verified: false, code: "ACCEPTANCE-PROOF-KEY-UNTRUSTED" });
+    assert.deepEqual(codeOf({}, []), { verified: false, code: "ACCEPTANCE-NO-TRUST-ANCHOR" });
+    assert.deepEqual(codeOf({}, null), { verified: false, code: "ACCEPTANCE-NO-TRUST-ANCHOR" });
+    assert.deepEqual(codeOf({}, [{ keyReference: fixture.authority.keyReference, publicKeySha256: "e".repeat(64) }]), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" }, "the trusted name with another key");
+    assert.deepEqual(codeOf({}, anchors, { ...fixture.proof, signatureBase64: Buffer.from("not the signature").toString("base64") }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" });
+    assert.deepEqual(codeOf({}, anchors, { ...fixture.proof, extra: true }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" });
+    assert.deepEqual(codeOf({}, anchors, null), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" });
+    assert.deepEqual(codeOf({ openChecks: [] }), { verified: false, code: "ACCEPTANCE-PROOF-INVALID" }, "inputs that build no request are refused, never verified");
+    assert.deepEqual(Object.values(faRecord.FEATURE_ACCEPTANCE_CODES).sort(), ["ACCEPTANCE-NO-TRUST-ANCHOR", "ACCEPTANCE-PROOF-INVALID", "ACCEPTANCE-PROOF-KEY-UNTRUSTED", "ACCEPTANCE-PROOF-UNREADABLE"]);
+  } finally {
+    cleanup(fixture.dirs);
+  }
+});
+
+test("sign-intent refuses a feature-acceptance request whose bound parts no longer match its intent digest before any passphrase prompt", () => {
+  const dirs = fixtureDirs();
+  try {
+    keyFixture(dirs.directory);
+    const request = faRecord.createFeatureAcceptanceRequest(faInput());
+    const tampered = [
+      { ...request, openChecks: [...request.openChecks, "an extra check"] },
+      { ...request, openChecks: request.openChecks.slice(1) },
+      { ...request, startedNote: "another note" },
+      { ...request, criticCourseKey: "d".repeat(64) },
+      { ...request, candidate: { commit: "3".repeat(40), tree: FA_TREE } },
+      { ...request, featureId: "greenfield-43" },
+      { ...request, surplus: true },
+    ];
+    for (const record of tampered) {
+      const name = faWriteRequest(dirs, { ...record, intentSha256: request.intentSha256 });
+      let asked = 0;
+      assert.throws(() => runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], { readConfirmation: () => { asked += 1; return "approve"; } }),
+        /feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest/);
+      assert.equal(asked, 0, "refused before the signer is asked anything");
+      assert.equal(existsSync(join(dirs.repoRoot, "scratch", name.replace("request", "proof"))), false);
+    }
+  } finally {
+    cleanup(dirs);
+  }
+});
+
+test("a feature-acceptance request is built only from a feature, a candidate, open checks and a safe note, and the Critic course key may be absent (null) but never malformed", () => {
+  const built = faRecord.createFeatureAcceptanceRequest(faInput());
+  assert.equal(built.schema, faRecord.FEATURE_ACCEPTANCE_REQUEST_SCHEMA);
+  assert.equal(built.approvalIntent.value.kind, "feature-acceptance");
+  assert.equal(built.approvalIntent.value.decision, "accept-feature");
+  assert.equal(built.criticCourseKey, FA_COURSE);
+  assert.equal(built.approvalIntent.sha256, built.intentSha256);
+  const fallback = faRecord.createFeatureAcceptanceRequest(faInput({ criticCourseKey: null }));
+  assert.equal(fallback.criticCourseKey, null, "the fallback binds commit and tree only");
+  assert.notEqual(fallback.intentSha256, built.intentSha256, "the course key is part of what is signed");
+  assert.equal(faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })).startedNote, null);
+  assert.equal(faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: undefined })).startedNote, null, "an absent note is null");
+  const refused = {
+    "no feature": { featureId: "" }, "bad feature": { featureId: "Not A Feature" },
+    "no candidate": { candidate: null }, "equal commit and tree": { candidate: { commit: FA_COMMIT, tree: FA_COMMIT } }, "short commit": { candidate: { commit: "abc", tree: FA_TREE } },
+    "short course key": { criticCourseKey: "abc" }, "empty course key": { criticCourseKey: "" }, "numeric course key": { criticCourseKey: 7 },
+    "no open checks": { openChecks: [] }, "blank open check": { openChecks: ["  "] }, "not a list": { openChecks: "a check" },
+    "empty note": { startedNote: "" }, "control character": { startedNote: "line one\nline two" }, "too long": { startedNote: "x".repeat(501) },
+    "a posix path": { startedNote: "started from /home/someone/work/run.sh" }, "a drive path": { startedNote: "started from C:\\work\\run.cmd" },
+  };
+  for (const [what, extra] of Object.entries(refused)) assert.equal(faRecord.createFeatureAcceptanceRequest(faInput(extra)), null, what);
+  assert.notEqual(faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: "x".repeat(500) })), null, "500 characters are the limit");
+  assert.equal(faRecord.createFeatureAcceptanceRequest(), null);
+  const described = faRecord.describeFeatureAcceptanceRequest(built, built.intentSha256);
+  assert.equal(described.resolved, true);
+  assert.equal(faRecord.describeFeatureAcceptanceRequest(built, "f".repeat(64)), null, "another digest than the one signed");
+  assert.equal(faRecord.describeFeatureAcceptanceRequest({ ...built, surplus: 1 }, built.intentSha256), null);
+  assert.equal(faRecord.describeFeatureAcceptanceRequest(null, built.intentSha256), null);
+  assert.ok(faRecord.describeFeatureAcceptanceRequest(fallback, fallback.intentSha256).lines.some((line) => /Critic course: not bound/u.test(line)));
+  assert.ok(faRecord.describeFeatureAcceptanceRequest(faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })), faRecord.createFeatureAcceptanceRequest(faInput({ startedNote: null })).intentSha256).lines.some((line) => /no note was given/u.test(line)));
+});
+
+// The record: a chat record is byte-identical to what the close writes today; a signed record keeps Candidate, Answer and the Open checks list in the old shape, so an older plugin
+// still reads it as an acceptance of that candidate (it ignores every other line), and only a well-formed Basis line makes a record signed.
+const FA_RECORD_CHECKS = ["a manual check of the sign-in screen", faRecord.STANDING_OPEN_CHECK];
+const FA_BASIS = { keyReference: "local-po-key", intentSha256: "a".repeat(64), proofSha256: "b".repeat(64) };
+const faChatRecord = () => ["<!-- close-acceptance:begin -->", "## Human acceptance of this feature package", "", `- Candidate: \`${FA_COMMIT}\``, "- Answer (literal): \"yes, I accept\"", "- Open checks:",
+  ...FA_RECORD_CHECKS.map((check) => `  - ${check}`),
+  "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.", "<!-- close-acceptance:end -->"].join("\n");
+const faSignedInput = () => ({ candidate: FA_COMMIT, answer: `accepted by signature (intent ${"a".repeat(16)})`, openChecks: FA_RECORD_CHECKS, basis: "signature", authority: FA_BASIS });
+// A verbatim copy of parseAcceptanceRecord as it was before the basis (what an older plugin runs).
+function faOldParse(text) {
+  const all = String(text).split(/\r?\n/u); const from = all.findIndex((line) => line.trim() === "<!-- close-acceptance:begin -->"); const to = all.findIndex((line, index) => index > from && line.trim() === "<!-- close-acceptance:end -->");
+  if (from < 0 || to < 0) return null;
+  const block = all.slice(from, to); const candidate = /^- Candidate: `([0-9a-f]{40}|[0-9a-f]{64})`\s*$/u; const answer = /^- Answer \(literal\): (".*")\s*$/u;
+  const found = block.map((line) => candidate.exec(line)).find((match) => match !== null); let literal = null;
+  for (const line of block) { const match = answer.exec(line); if (match !== null) { try { literal = JSON.parse(match[1]); } catch { literal = null; } } }
+  if (!found || typeof literal !== "string" || literal.trim() === "") return null;
+  const checksAt = block.findIndex((line) => line.trim() === "- Open checks:");
+  const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
+  return { candidate: found[1], answer: literal, openChecks };
+}
+
+test("a chat acceptance record renders byte-identically to today, with or without a basis argument, and parses as an attribution record", () => {
+  const chat = { candidate: FA_COMMIT, answer: "yes, I accept", openChecks: FA_RECORD_CHECKS };
+  assert.equal(faRecord.renderAcceptanceSection(chat), faChatRecord());
+  assert.equal(faRecord.renderAcceptanceSection({ ...chat, basis: undefined }), faChatRecord());
+  assert.equal(faRecord.renderAcceptanceSection({ ...chat, basis: null }), faChatRecord());
+  const parsed = faRecord.parseAcceptanceRecord(faChatRecord());
+  assert.deepEqual([parsed.candidate, parsed.answer, parsed.openChecks, parsed.basis, parsed.signature], [FA_COMMIT, "yes, I accept", FA_RECORD_CHECKS, "attribution", null]);
+  assert.equal(faRecord.renderAcceptanceSection(parsed), faChatRecord(), "a parsed chat record written back (a rerun) stays byte-identical");
+});
+
+test("a signed acceptance record adds a Basis line before the open checks, names itself a signed record, parses as signature and is still read as an acceptance by the old parser", () => {
+  const signed = faRecord.renderAcceptanceSection(faSignedInput());
+  const basisLine = `- Basis: signature (key local-po-key, intent ${"a".repeat(16)}, proof ${"b".repeat(16)})`;
+  const chatLines = faChatRecord().split("\n");
+  const rows = signed.split("\n");
+  assert.equal(rows[rows.findIndex((line) => line.startsWith("- Open checks:")) - 1], basisLine, "the only new top-level line stands right before the open checks");
+  assert.deepEqual(rows.filter((line) => !line.startsWith("- Answer (literal)") && line !== basisLine && !line.startsWith("- Record type:")), chatLines.filter((line) => !line.startsWith("- Answer (literal)") && !line.startsWith("- Record type:")), "everything else is as in a chat record");
+  const recordType = rows.find((line) => line.startsWith("- Record type:"));
+  assert.match(recordType, /signed acceptance by the PO's key/u);
+  assert.doesNotMatch(recordType, /not a signature|attribution/u, "a signed record never says it is an attribution record");
+  assert.ok(!signed.includes("attribution record of the human's answer in the chat"));
+  const parsed = faRecord.parseAcceptanceRecord(signed);
+  assert.equal(parsed.basis, "signature");
+  assert.deepEqual(parsed.signature, { keyReference: "local-po-key", intent: "a".repeat(16), proof: "b".repeat(16) });
+  assert.deepEqual([parsed.candidate, parsed.answer, parsed.openChecks], [FA_COMMIT, `accepted by signature (intent ${"a".repeat(16)})`, FA_RECORD_CHECKS]);
+  assert.deepEqual(faOldParse(signed), { candidate: FA_COMMIT, answer: `accepted by signature (intent ${"a".repeat(16)})`, openChecks: FA_RECORD_CHECKS }, "an older plugin reads the signed record as an acceptance of that candidate");
+  assert.deepEqual(faOldParse(faRecord.applyAcceptanceSection("# Acceptance\r\n\r\nintro\r\n", signed)), faOldParse(signed), "also in a CRLF file");
+  assert.equal(faRecord.parseAcceptanceRecord(faRecord.applyAcceptanceSection("# Acceptance\r\n\r\nintro\r\n", signed)).basis, "signature");
+});
+
+test("only a well-formed Basis line inside the managed section makes a record signed, and a malformed basis is never rendered", () => {
+  for (const line of ["- Basis: signature", "- Basis: signature (key local-po-key, intent short, proof bbbbbbbbbbbbbbbb)", "- Basis: attribution", "- Basis: signature (key a b, intent aaaaaaaaaaaaaaaa, proof bbbbbbbbbbbbbbbb)", "  - Basis: signature (key k, intent aaaaaaaaaaaaaaaa, proof bbbbbbbbbbbbbbbb)"]) {
+    const text = faChatRecord().replace("- Open checks:", `${line}\n- Open checks:`);
+    assert.equal(faRecord.parseAcceptanceRecord(text).basis, "attribution", line);
+  }
+  const outside = `- Basis: signature (key k, intent ${"a".repeat(16)}, proof ${"b".repeat(16)})\n${faChatRecord()}`;
+  assert.equal(faRecord.parseAcceptanceRecord(outside).basis, "attribution", "a line outside the managed section does not count");
+  for (const authority of [{}, undefined, null, "local-po-key", { ...FA_BASIS, keyReference: "" }, { ...FA_BASIS, keyReference: "two words" }, { ...FA_BASIS, keyReference: "a,b" }, { ...FA_BASIS, intentSha256: "xyz" }, { ...FA_BASIS, proofSha256: undefined }]) {
+    assert.throws(() => faRecord.renderAcceptanceSection({ ...faSignedInput(), authority }), /basis/iu);
+  }
+  for (const basis of ["other", "Signature", {}, true]) assert.throws(() => faRecord.renderAcceptanceSection({ ...faSignedInput(), basis }), /basis/iu);
+});
+
+test("writing and reading a signed acceptance record keeps the record, its basis and an honest amendment reason, and the handover names a signed record as signed", () => {
+  const root = mkdtempSync(join(tmpdir(), "fa-record-"));
+  try {
+    const feature = "greenfield-42";
+    const writeAt = (name, record) => { const file = join(root, "specs", name, "acceptance.md"); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, "# Acceptance\n"); return faRecord.writeAcceptanceRecord({ root, featureId: name, record }); };
+    // chat: the handover sentence is exactly today's.
+    writeAt(feature, { candidate: FA_COMMIT, answer: "yes, I accept", openChecks: FA_RECORD_CHECKS });
+    const chatRead = faRecord.readAcceptanceRecord(root, feature);
+    assert.equal(chatRead.basis, "attribution");
+    const chatLine = faRecord.closedHandoverLines(root, feature)[2];
+    assert.equal(chatLine, `**Product acceptance:** recorded in \`specs/${feature}/acceptance.md\` for candidate \`${FA_COMMIT}\` (an attribution record of the human's answer, not a signature); open checks: ${FA_RECORD_CHECKS.join("; ")}.`);
+    // signature.
+    const other = "greenfield-43";
+    writeAt(other, faSignedInput());
+    const signedRead = faRecord.readAcceptanceRecord(root, other);
+    assert.equal(signedRead.basis, "signature");
+    assert.equal(signedRead.path, `specs/${other}/acceptance.md`);
+    const signedLine = faRecord.closedHandoverLines(root, other)[2];
+    assert.match(signedLine, /^\*\*Product acceptance:\*\* recorded in `specs\/greenfield-43\/acceptance\.md` for candidate `1{40}` \(a signed acceptance/u);
+    assert.ok(signedLine.includes("local-po-key") && signedLine.includes("a".repeat(16)) && signedLine.includes("b".repeat(16)) && signedLine.includes(FA_RECORD_CHECKS.join("; ")));
+    assert.doesNotMatch(signedLine, /not a signature/u);
+    assert.match(signedLine, /not verified again here/u, "the handover does not claim to have verified the proof");
+    // the amendment reason of a registered, non-authority entry says what the record is.
+    const manifest = (name, reason) => { const file = join(root, "specs", name, "lifecycle.json"); mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, `${JSON.stringify({ artifacts: [{ class: "acceptance", path: `specs/${name}/acceptance.md`, sha256: "0".repeat(64) }] })}\n`); return { file, reason }; };
+    for (const [name, record, expected] of [["greenfield-44", { candidate: FA_COMMIT, answer: "yes, I accept", openChecks: FA_RECORD_CHECKS, basis: "attribution" }, /attribution record, no signature/u], ["greenfield-45", faSignedInput(), /signed acceptance/u]]) {
+      const { file } = manifest(name, expected);
+      mkdirSync(dirname(join(root, "specs", name, "acceptance.md")), { recursive: true }); writeFileSync(join(root, "specs", name, "acceptance.md"), "# Acceptance\n");
+      assert.ok(faRecord.writeAcceptanceRecord({ root, featureId: name, record }).includes(`specs/${name}/lifecycle.json`));
+      assert.match(JSON.parse(readFileSync(file, "utf8")).artifacts[0].amendment.reason, expected);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });
 

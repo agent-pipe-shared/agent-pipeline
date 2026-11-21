@@ -60,6 +60,7 @@ import { ORGANIZATION_ARCHITECTURE_CONFIG_PATH, organizationArchitectureConfigIn
 import { MODEL_FAMILY_APPROVAL_REQUEST_SCHEMA, describeModelFamilyApprovalRequest } from "./model-family-approval-request.mjs";
 import { canonical as canonicalProofJson } from "../lib/po-approval-proof.mjs";
 import { SBOM_OVERRIDE_REQUEST_SCHEMA, describeSbomOverrideRequest } from "../lib/sbom-override-authority.mjs";
+import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
 import { resolveTrustedSystemExecutable, trustedToolRepairHint } from "../lib/trusted-tool-resolution.mjs";
 import { PO_APPROVAL_DIRECTORY_ENV, own, text, resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
 export { resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
@@ -2758,6 +2759,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       case SBOM_OVERRIDE_REQUEST_SCHEMA:
         record = describeSbomOverrideRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the SBOM override request does not bind its exact feature, findings, candidate and intent digest"; break;
+      case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
+        record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
+        invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest"; break;
       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
       default:
