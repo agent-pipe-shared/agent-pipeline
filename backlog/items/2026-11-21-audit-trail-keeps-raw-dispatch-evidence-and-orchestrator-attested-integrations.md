@@ -24,6 +24,10 @@ An auditor package was cheap in the greenfield run: `finish-feature.mjs` and `au
 - For 1: keep the raw records out of the push but put them, with their digests, into the local audit bundle so `audit-bundle.mjs verify` can check the projection against them; or move the durable records to a tracked path after a redaction check; or keep the projection as the only record and say so in the bundle's index.
 - For 2: let `agy-native-integrate.mjs` land every branch of a wave with its original commit metadata when it is rebased or cherry-picked onto the same parent tree, and record which ones the host observed; a branch that cannot keep its metadata stays `orchestrator-attested`.
 
+## PO decision (tile of 2026-11-21)
+
+For 1: the local audit bundle carries the raw records, and `audit-bundle.mjs verify` checks the redacted projection against them. Only the redacted projection is pushed, so no host path reaches the remote.
+
 ## Done when
 
 The PO's choice for 1 is built and tested on a consumer greenfield; for 2, a parallel wave of three branches lands with each branch's own authorship, or its record states why it could not.

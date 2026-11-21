@@ -39,6 +39,11 @@ An Antigravity greenfield run on candidate 33 delivered a feature end to end in 
 | S9 | `GUARD-LIFECYCLE-NOT-READY` before `bootstrap-bind` does not name the step that comes first. | report | fix in 34 (text) |
 | S10 | `gh auth switch` is refused (`DELIVERY-GH-UNCLASSIFIED`). | report | check in 34 whether an account switch should be classified |
 
+## PO decisions (tiles of 2026-11-21)
+
+- **F2:** the artefacts of a closed feature (`spec.md`, the PRD, the acceptance file) are write-protected for good; a product-code edit with no active feature is admitted with a warning that names the start of a feature or a `mini` change. Work between features (handover, backlog, docs) is not blocked.
+- **F5b:** parallel Correction Goldfish are admitted when every finding is local to one module and the architecture ownership separates the modules; otherwise one Correction Goldfish takes the whole batch. Operating Model §307-312 and the briefing check change with it.
+
 The agent's own errors in the report (guessed template paths, a wrong function name in a smoke test) need no Pipeline change.
 
 ## Done when
