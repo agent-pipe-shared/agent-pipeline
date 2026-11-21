@@ -41,6 +41,12 @@ import {
   isValidGrantAgentId,
   validateGrantRecord,
 } from "../lib/dispatch-budget-core.mjs";
+import { REPAIR_GRANT_EXTRA, criticRepairCode, criticRepairText, criticResumeText } from "../lib/dispatch-budget-notice.mjs";
+
+// C33-CRR1: a repair resume is an ordinary grant whose recorded reason is exactly one code of the closed set of the notice library. The repair grant adds the fixed small number of calls
+// only, goes to a Critic only, and is recorded at most once per agent; any other reason that starts with the code family prefix is refused rather than taken as free text.
+const REPAIR_FAMILY_PREFIX = "CSM-CHILD-";
+const CRITIC_COUNTER_TYPE = /^(?:pipeline-core:)?critic(?:-high-risk)?$/u;
 
 const REFUSAL_PREFIX = "DISPATCH-BUDGET-GRANT-REFUSED";
 const MAX_FILE_BYTES = 32768;
@@ -102,6 +108,13 @@ function readJson(path, what) {
 export function grantDispatchBudget(argv, dependencies = {}) {
   try {
     const args = parseArgs(argv);
+    const repairCode = criticRepairCode(args.reason);
+    if (repairCode === null && args.reason.startsWith(REPAIR_FAMILY_PREFIX)) {
+      throw new Refusal("repair-code-unknown", `the reason ${JSON.stringify(args.reason.slice(0, 60))} starts with ${REPAIR_FAMILY_PREFIX} but is not exactly one code of the repair set; a repair resume uses the code that critic-split-merge printed, unchanged`);
+    }
+    if (repairCode !== null && args.extra !== REPAIR_GRANT_EXTRA) {
+      throw new Refusal("repair-extra-not-fixed", `a repair resume (${repairCode}) is granted with exactly --extra ${REPAIR_GRANT_EXTRA}; a larger grant is an ordinary budget grant with its own reason`);
+    }
     const root = args.root ?? dependencies.cwd ?? process.cwd();
     const commonDir = resolveCommonDir(root, dependencies);
     if (commonDir === null) throw new Refusal("git-common-dir-unresolved", "no git common directory resolves from the working directory");
@@ -111,6 +124,9 @@ export function grantDispatchBudget(argv, dependencies = {}) {
     const counter = readJson(counterFile, "counter");
     if (counter?.agentId !== args.agentId || !Number.isSafeInteger(counter.maxTurns) || !Number.isSafeInteger(counter.baseCalls) || !Number.isSafeInteger(counter.workingCap)) {
       throw new Refusal("counter-unbound", "the agent's counter is not bound to this agent id");
+    }
+    if (repairCode !== null && !CRITIC_COUNTER_TYPE.test(String(counter.agentType ?? ""))) {
+      throw new Refusal("repair-not-critic", "a repair resume is granted only to a Critic; this agent's counter is not a Critic's, so use an ordinary budget grant with its own reason");
     }
     // The small-role lane already spends maxTurns - closing allowance; nothing is left to grant.
     const tierCap = dispatchWorkingCap(counter.maxTurns);
@@ -125,6 +141,9 @@ export function grantDispatchBudget(argv, dependencies = {}) {
       const checked = validateGrantRecord(existingRecord, args.agentId);
       if (!checked.ok) throw new Refusal(checked.code, "the existing grant record does not verify; it is left untouched");
       alreadyGranted = checked.totalExtra;
+      if (repairCode !== null && Array.isArray(existingRecord.grants) && existingRecord.grants.some((entry) => criticRepairCode(entry?.reason) !== null)) {
+        throw new Refusal("repair-already-granted", "this Critic already had its one repair resume; dispatch the same entry again from the Critic template as a fresh Critic");
+      }
     }
     const remainingHeadroom = Math.max(0, headroom - alreadyGranted);
     if (args.extra > remainingHeadroom) {
@@ -155,7 +174,8 @@ export function grantDispatchBudget(argv, dependencies = {}) {
         workingCapBefore: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, alreadyGranted),
         workingCapAfter: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, appended.record.totalExtra),
         digest: appended.record.digest,
-        continuationMessage: `Grant digest ${appended.record.digest} is recorded (a grant is repeatable; resume this same agent with SendMessage). When you receive this message, make exactly one read-only tool call first; continue from your continuation card only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found.`,
+        // The one text the budget hook admits to a Critic: the repair text for a repair reason, the ordinary resume text (byte-identical to before) otherwise.
+        continuationMessage: repairCode !== null ? criticRepairText({ digest: appended.record.digest, code: repairCode }) : criticResumeText({ digest: appended.record.digest }),
       },
     };
   } catch (error) {

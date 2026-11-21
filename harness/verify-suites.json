@@ -4711,6 +4711,12 @@
       "nonOverlapNote": "Unique cases: the pushThreatModelReadback helper of scripts/register-feature-package.mjs; the pins that run the registration end to end pin the rest of its output"
     },
     {
+      "name": "critic-split-merge-repair-tests",
+      "file": "plugins/pipeline-core/scripts/critic-split-merge.test.mjs",
+      "invariantPinned": "The split merge names the generated repair resume of ONE Critic whose final message failed the verdict schema (the grant command with its closed repair code and the fixed small extra, then the generated text sent with SendMessage), says when the repair does not apply (a Critic with no final message at all, a repair already used) and leaves every other refusal untouched; a later return of the same recorded child replaces its earlier one for the merge (candidate 33, Glossover finding 1d)",
+      "nonOverlapNote": "Unique cases: the repair route text of scripts/critic-split-merge.mjs; the guard and grant cases of the repair resume live in the guard-dispatch-budget-checkpoint suite; the session finalizer suite pins the packet route wording"
+    },
+    {
       "name": "critic-split-weight-tests",
       "file": "plugins/pipeline-core/lib/critic-split.test.mjs",
       "invariantPinned": "The Critic splitter bounds a part by the line count of its files as well as by its file count: a light range is cut exactly as before, a heavy part is cut further, a single file above the bound stays alone in its entry, a deleted path weighs nothing and stays covered, and the split object gains no field (candidate 33, Glossover finding 1b)",

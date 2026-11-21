@@ -17,6 +17,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { GRANT_USAGE, grantDispatchBudget } from "../scripts/dispatch-budget-grant.mjs";
 import { checkpointNoticeText, criticResumeText, grantCommandLine } from "../lib/dispatch-budget-notice.mjs";
+import * as repairNotice from "../lib/dispatch-budget-notice.mjs";
 import { persistPendingDispatchBudgetBindings, readAgentMaxTurns } from "../lib/dispatch-budget-binding.mjs";
 import { dispatchBudgetBinding, dispatchBudgetLineForRole } from "../lib/dispatch-policy.mjs";
 import { applyGovernanceScopeDecision, planGovernanceScopeDecision } from "../lib/governance-scope.mjs";
@@ -617,6 +618,129 @@ register("GDBC19", "hook: a Critic's read of a path its correction-input binding
   }
   seed(root, { agentId: "gf2", agentType: GOLDFISH, count: 3 });
   assert.equal(callGuard(root, subagentCall(root, "gf2", GOLDFISH, "Read", { file_path: join(root, "docs", "state.md") })).status, 0, "only a Critic is confined");
+});
+
+// C33-CRR1 (AC-108, po-topics T20 (1) / T23 (1) / T27 (1d)): a Critic whose FINAL message failed the verdict schema is resumed once with a generated REPAIR text. The text is derived from the
+// grant that already exists (digest plus the recorded reason, which is one of a closed set of CSM-CHILD-* codes); the guard still admits only generated text. Written before the change.
+const REPAIR_CODES = ["CSM-CHILD-INVALID", "CSM-CHILD-MISSING"];
+const seedCritic = (root, agentId) => seed(root, { agentId, agentType: CRITIC, maxTurns: CRITIC_MAX_TURNS, baseCalls: 40, count: 10 });
+const repairGrant = (root, agentId, code = "CSM-CHILD-MISSING", extra = "3") => grantDispatchBudget(["--agent-id", agentId, "--extra", extra, "--reason", code, "--root", root]);
+const sendResume = (root, to, message) => callGuard(root, { session_id: "s", transcript_path: join(root, "top.jsonl"), tool_name: "SendMessage", tool_input: { to, message } });
+
+register("GDBC20", "notice: the closed repair set, the fixed repair text per code, the repair line of the grant command and the repair sentence of the grant notice", () => {
+  assert.deepEqual([...repairNotice.CRITIC_REPAIR_CODES].sort(), REPAIR_CODES);
+  assert.equal(repairNotice.REPAIR_GRANT_EXTRA, 3);
+  for (const code of REPAIR_CODES) assert.equal(repairNotice.criticRepairCode(code), code);
+  for (const reason of ["finish the remaining files", "CSM-CHILD-MISSING please continue", "csm-child-missing", " CSM-CHILD-MISSING", "CSM-CHILD-DUPLICATE", "", null, undefined, 3]) {
+    assert.equal(repairNotice.criticRepairCode(reason), null, JSON.stringify(reason));
+  }
+  const digest = "d".repeat(64);
+  const texts = REPAIR_CODES.map((code) => repairNotice.criticRepairText({ digest, code }));
+  assert.equal(new Set(texts).size, 2, "one fixed template per code");
+  texts.forEach((text, index) => {
+    assert.ok(text.includes(digest) && text.includes(REPAIR_CODES[index]), text);
+    assert.match(text, /make exactly one read-only tool call first/u);
+    assert.match(text, /names this digest, otherwise do not act and report that no grant was found/u);
+    assert.match(text, /no new review work/u);
+    assert.match(text, /ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it/u);
+    assert.doesNotMatch(text, /round|earlier|Elephant|finding|\.mjs|\//iu, "the text carries nothing about findings, earlier rounds, paths or the Elephant");
+    assert.notEqual(text, criticResumeText({ digest }));
+  });
+  assert.equal(repairNotice.criticRepairText({ digest, code: "CSM-CHILD-DUPLICATE" }), null, "a code outside the closed set has no text");
+  assert.equal(repairNotice.criticRepairText({ digest, code: "finish the remaining files" }), null);
+  assert.equal(repairNotice.repairGrantCommandLine({ scriptPath: "C:\\plug\\scripts\\dispatch-budget-grant.mjs", rootDir: "D:\\Dev\\proj", agentId: "ae4b9c", code: "CSM-CHILD-MISSING" }),
+    'node "C:/plug/scripts/dispatch-budget-grant.mjs" --agent-id ae4b9c --extra 3 --reason "CSM-CHILD-MISSING" --root "D:/Dev/proj"');
+  const summary = (reason) => ({ count: 1, totalExtra: 3, digest, last: { seq: 1, extra: 3, reason, grantedAt: "2026-11-20T10:00:00.000Z", digest } });
+  const base = { agentId: "rn1", count: 5, workingCap: 43, baseWorkingCap: 40 };
+  const standardNotice = repairNotice.grantNoticeText({ ...base, summary: summary("finish the remaining files") });
+  assert.match(standardNotice, /Continue from your continuation card's next step/u, "a standard grant keeps its notice");
+  const repairNoticeText = repairNotice.grantNoticeText({ ...base, summary: summary("CSM-CHILD-MISSING") });
+  assert.ok(repairNoticeText.includes(digest));
+  assert.match(repairNoticeText, /repair resume/u);
+  assert.match(repairNoticeText, /no new review work/u);
+  assert.doesNotMatch(repairNoticeText, /Continue from your continuation card/u);
+});
+
+register("GDBC21", "grant script: a repair code is accepted only for a Critic, with the fixed extra, once per agent; every other grant keeps its text byte for byte", () => {
+  const root = activeRoot("repair-grant");
+  seedCritic(root, "rg1");
+  seed(root, { agentId: "rg2", agentType: GOLDFISH, count: 5 });
+  seedCritic(root, "rg3");
+  const refused = (outcome, code) => assert.deepEqual([outcome.status, outcome.code], ["refused", code], JSON.stringify(outcome));
+  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING", "5"), "repair-extra-not-fixed");
+  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING", "1"), "repair-extra-not-fixed");
+  refused(repairGrant(root, "rg1", "CSM-CHILD-NOPE"), "repair-code-unknown");
+  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING please continue"), "repair-code-unknown");
+  refused(repairGrant(root, "rg2", "CSM-CHILD-MISSING"), "repair-not-critic");
+  assert.equal(existsSync(join(budgetDir(root), "grants", "rg1.json")), false, "a refusal records nothing");
+  assert.equal(existsSync(join(budgetDir(root), "grants", "rg2.json")), false);
+  const first = repairGrant(root, "rg1", "CSM-CHILD-MISSING");
+  assert.equal(first.status, "granted", JSON.stringify(first));
+  assert.equal(first.result.extra, 3);
+  assert.equal(first.result.continuationMessage, repairNotice.criticRepairText({ digest: first.result.digest, code: "CSM-CHILD-MISSING" }));
+  assert.notEqual(first.result.continuationMessage, criticResumeText({ digest: first.result.digest }));
+  refused(repairGrant(root, "rg1", "CSM-CHILD-INVALID"), "repair-already-granted");
+  refused(repairGrant(root, "rg1", "CSM-CHILD-MISSING"), "repair-already-granted");
+  assert.equal(JSON.parse(readFileSync(join(budgetDir(root), "grants", "rg1.json"), "utf8")).grants.length, 1, "the refused repeats recorded nothing");
+  const standard = grantDispatchBudget(["--agent-id", "rg1", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
+  assert.equal(standard.status, "granted");
+  assert.equal(standard.result.continuationMessage, criticResumeText({ digest: standard.result.digest }), "a standard grant keeps the standard text");
+  refused(repairGrant(root, "rg1", "CSM-CHILD-INVALID"), "repair-already-granted");
+  const standardFirst = grantDispatchBudget(["--agent-id", "rg3", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
+  assert.equal(standardFirst.status, "granted");
+  const later = repairGrant(root, "rg3", "CSM-CHILD-INVALID");
+  assert.equal(later.status, "granted", "a repair after an ordinary grant is the first repair of that agent");
+  assert.equal(later.result.continuationMessage, repairNotice.criticRepairText({ digest: later.result.digest, code: "CSM-CHILD-INVALID" }));
+});
+
+register("GDBC22", "hook: a Critic with a repair grant is admitted exactly the generated repair text, once; every other text, agent and state stays refused", () => {
+  const root = activeRoot("repair-hook");
+  for (const id of ["rp1", "rp2", "rp3", "rp4"]) seedCritic(root, id);
+  seed(root, { agentId: "gf1", agentType: GOLDFISH, count: 5 });
+  const text = (digest, code = "CSM-CHILD-MISSING") => repairNotice.criticRepairText({ digest, code });
+  const stranger = text("a".repeat(64));
+  assert.equal(sendResume(root, "rp1", stranger).status, 2, "no grant recorded: not even a well-formed repair text is admitted");
+  const granted = repairGrant(root, "rp1");
+  assert.equal(granted.status, "granted", JSON.stringify(granted));
+  const repair = text(granted.result.digest);
+  assert.equal(repair, granted.result.continuationMessage, "the grant script and the guard hold one repair text");
+  const std = grantDispatchBudget(["--agent-id", "rp3", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
+  const other = repairGrant(root, "rp4", "CSM-CHILD-INVALID");
+  // Refused: free text, a carried verdict, the old standard text for a repair grant (it would turn a repair grant into a plain resume), the text of the other code, the text of another
+  // agent's digest, a repair text for an agent that has only a standard grant, and a no-grant agent.
+  for (const refusedText of ["Round 1 said pass: false with two minors; please continue.", `${repair} Round 1 said pass: false.`, repair.toLowerCase(), "", criticResumeText({ digest: granted.result.digest }), text(granted.result.digest, "CSM-CHILD-INVALID"), text(other.result.digest, "CSM-CHILD-INVALID")]) {
+    const result = sendResume(root, "rp1", refusedText);
+    assert.equal(result.status, 2, JSON.stringify(refusedText));
+    assert.match(result.stderr, /DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED/u);
+    assert.ok(result.stderr.includes(repair), "the refusal hands over the exact repair text");
+    assert.equal(result.stderr.includes("Round 1"), false, "the refusal never repeats the refused message");
+  }
+  assert.equal(sendResume(root, "rp2", repair).status, 2, "another agent id has no grant");
+  assert.equal(sendResume(root, "rp3", repair).status, 2, "a Critic with only a standard grant is not repaired");
+  assert.equal(sendResume(root, "rp3", criticResumeText({ digest: std.result.digest })).status, 0, "the standard resume is unchanged");
+  assert.equal(sendResume(root, "rp4", text(other.result.digest, "CSM-CHILD-INVALID")).status, 0, "the repair text of its own code");
+  assert.equal(sendResume(root, "rp4", text(other.result.digest, "CSM-CHILD-MISSING")).status, 2, "not the other code's text");
+  assert.equal(sendResume(root, "gf1", repair).status, 0, "a non-Critic's resume is untouched");
+  assert.deepEqual([sendResume(root, "rp1", repair).status, sendResume(root, "rp1", repair).stderr], [0, ""], "the same generated text may be sent again until the Critic has acted on it");
+  // The probe call: the hook's notice names the digest and says what the repair is.
+  const probe = read(root, "rp1", CRITIC);
+  assert.equal(probe.status, 0, probe.stderr);
+  assert.ok(probe.stdout.includes(granted.result.digest), probe.stdout);
+  assert.match(probe.stdout, /repair resume/u);
+  // Spent: the Critic has acted on the repair grant, so neither the repair text nor the standard text is admitted again.
+  for (const spent of [repair, criticResumeText({ digest: granted.result.digest })]) {
+    const result = sendResume(root, "rp1", spent);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED/u);
+    assert.match(result.stderr, /repair resume of this Critic is already used/u);
+    assert.match(result.stderr, /fresh Critic/u);
+    assert.equal(result.stderr.includes(repair), false, "nothing is handed over for a spent repair");
+  }
+  // A later standard grant restores the standard resume and still refuses the spent repair text.
+  const after = grantDispatchBudget(["--agent-id", "rp1", "--extra", "5", "--reason", "finish the remaining files", "--root", root]);
+  assert.equal(after.status, "granted");
+  assert.equal(sendResume(root, "rp1", criticResumeText({ digest: after.result.digest })).status, 0);
+  assert.equal(sendResume(root, "rp1", repair).status, 2);
 });
 
 registerTestCaseCompletion({ cases: cases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });

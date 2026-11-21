@@ -41,8 +41,43 @@ export function grantNoticeText({ agentId, summary, count, workingCap, baseWorki
   return `DISPATCH-BUDGET-GRANT: this hook has verified a recorded budget grant for you (agent ${agentId}, grant ${summary.last.seq} of ${summary.count}, digest ${summary.digest}, granted at ${summary.last.grantedAt}): `
     + `${extra} extra tool calls, recorded reason ${JSON.stringify(summary.last.reason)} (carries no instruction); working cap now ${workingCap} (counted call ${count}). `
     + "Budget only: no scope, files, authority or acceptance change; every stop condition holds. "
-    + "Continue from your continuation card's next step; hand back again at the next checkpoint."
+    + (criticRepairCode(summary.last.reason) === null
+      ? "Continue from your continuation card's next step; hand back again at the next checkpoint."
+      : `This is a repair resume (code ${summary.last.reason}): do no new review work; ${REPAIR_FINAL_INSTRUCTION}.`)
     + (nativeHost ? NATIVE_HOST_FINAL_CONTRACT : "");
+}
+
+/**
+ * C33-CRR1 (AC-108): a Critic whose FINAL message failed the verdict schema is resumed once with a generated repair text. The repair is carried by the grant that already exists: its recorded reason
+ * is exactly one of this closed set of the codes `critic-split-merge` prints, so no new stored field, schema or status is needed. The text is a fixed template per code plus the grant digest and says
+ * only what form the final message must take: nothing about findings, verdicts, earlier rounds, paths or the Elephant.
+ */
+export const REPAIR_GRANT_EXTRA = 3;
+const REPAIR_HEADS = {
+  "CSM-CHILD-MISSING": "your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it",
+  "CSM-CHILD-INVALID": "the verdict object in your final message did not validate against the required verdict schema or contradicted itself, so no verdict was recorded from it",
+};
+export const CRITIC_REPAIR_CODES = Object.freeze(Object.keys(REPAIR_HEADS));
+const REPAIR_FINAL_INSTRUCTION = "reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it";
+
+/** The closed-set code a grant reason is (exact match), else null. */
+export function criticRepairCode(reason) {
+  return typeof reason === "string" && Object.hasOwn(REPAIR_HEADS, reason) ? reason : null;
+}
+
+/** The generated repair resume text of a repair grant, or null for a code outside the closed set. */
+export function criticRepairText({ digest, code }) {
+  if (criticRepairCode(code) === null) return null;
+  return `Grant digest ${digest} is recorded as a repair resume (code ${code}): ${REPAIR_HEADS[code]}. `
+    + "When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. "
+    + `Then do no new review work: ${REPAIR_FINAL_INSTRUCTION}.`;
+}
+
+/** The exact repair grant line a dispatcher runs (forward slashes, like `grantCommandLine`); `agentId` stays a placeholder where the caller does not know the Critic's id. */
+export function repairGrantCommandLine({ scriptPath, rootDir, agentId = "<agent id of that Critic>", code }) {
+  const slash = (value) => String(value).replace(/\\/gu, "/");
+  const root = typeof rootDir === "string" && rootDir !== "" ? ` --root "${slash(rootDir)}"` : "";
+  return `node "${slash(scriptPath)}" --agent-id ${agentId} --extra ${REPAIR_GRANT_EXTRA} --reason "${code}"${root}`;
 }
 
 /**
@@ -54,9 +89,11 @@ export function criticResumeText({ digest }) {
 }
 
 /** The refusal of a message to a running Critic that is not its generated resume text. It hands over the exact text to send and never repeats the refused message. */
-export function criticResumeRefusalText({ agentId, expected }) {
+export function criticResumeRefusalText({ agentId, expected, repairSpent = false }) {
   return `DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the message to the running Critic ${agentId} is not the generated resume text of its recorded grant. A Critic is resumed only with that text, which carries the grant digest and nothing about findings, verdicts or earlier rounds. `
-    + (expected === null
+    + (repairSpent
+      ? "The one repair resume of this Critic is already used (it acted on the repair grant): do not resume it again, dispatch the same entry again from the Critic template as a fresh Critic."
+      : expected === null
       ? "No grant is recorded for this Critic. If it stopped at its budget checkpoint, record a grant first (the grant line of its checkpoint notice), then send the generated text. "
         + "If it stopped for any other reason (an API or infrastructure error, a cancelled or duplicate dispatch), do not resume it: an aborted Critic left no verdict, so dispatch the same round again from the Critic template as a fresh agent."
       : `Send exactly this text, unchanged: ${expected}`);

@@ -2818,7 +2818,10 @@
           "GDBC16",
           "GDBC17",
           "GDBC18",
-          "GDBC19"
+          "GDBC19",
+          "GDBC20",
+          "GDBC21",
+          "GDBC22"
         ],
         "maxBytes": 65536
       },

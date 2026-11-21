@@ -16,10 +16,12 @@
  * All files are repository-relative regular files (no symlink, at most 1 MiB).
  */
 import { closeSync, lstatSync, openSync, readFileSync, realpathSync, writeSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
 import { mergeSplitVerdicts } from "../lib/critic-split.mjs";
 import { describeCriticStopNote, readAdmittedSplit, readCriticReturnProblems, readCriticSplitSourceReturns, readCriticStopNote, settleSplitReturns } from "../lib/critic-source-return.mjs";
 
@@ -56,7 +58,18 @@ function problemText(problems) {
  * `approve-critic-acknowledgement` is for a packet that holds NO Source return at all (session-critic-finalizer.mjs splitOriginGate); a packet with some records refuses at finalize
  * (SCF-SPLIT-CHILD-MISSING), so no acknowledgement closes a partial round. The packet route only: the hand-fed route may hold no record at all.
  */
-const MISSING_CHILD_ROUTE = ". A returned Critic cannot be sent a correction where the budget guard refuses every resume message that is not the generated grant text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED, the Claude SendMessage resume), so the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
+const MISSING_CHILD_ROUTE_TAIL = " Where the repair does not apply (or on a runner without the budget guard), the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
+const FREE_TEXT_REFUSED = ". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
+
+/**
+ * C33-CRR1 (PO 2026-11-20): the generated repair resume of ONE Critic whose final message failed the verdict schema. The grant carries the code as its reason (closed set in
+ * lib/dispatch-budget-notice.mjs), the budget guard admits exactly the text the grant prints, and a Critic gets at most one such repair. It does not apply to a Critic that stopped
+ * with no final message at all, nor to one that already had its repair: those get a fresh Critic. The command names `<agent id of that Critic>` where only the Critic's own record knows it.
+ */
+function repairRoute(code, root) {
+  const grantScript = join(dirname(fileURLToPath(import.meta.url)), "dispatch-budget-grant.mjs");
+  return ` Repair route, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. It does not apply to a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing.`;
+}
 
 function repoFile(root, path, label) {
   if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
@@ -71,6 +84,13 @@ function readJsonFile(root, path, label) {
   try { info = lstatSync(target); } catch { throw new MergeUsageError(`${label} could not be read; repair: ${USAGE}`); }
   if (!info.isFile() || info.isSymbolicLink() || info.size > MAX_BYTES) throw new MergeUsageError(`${label} must be a regular file of at most 1 MiB; repair: ${USAGE}`);
   try { return JSON.parse(readFileSync(target, "utf8")); } catch { throw new MergeUsageError(`${label} is not JSON; repair: ${USAGE}`); }
+}
+
+/** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
+function mergeRepairSuffix(code, input, root) {
+  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
+  if (code === "CSM-CHILD-INVALID") return repairRoute(code, root);
+  return "";
 }
 
 /** Pure-ish entry for tests and the CLI: parse argv, read the files, merge, optionally write. Returns `{ exitCode, stdout, stderr }`. */
@@ -100,7 +120,7 @@ export function runCriticSplitMergeCli(argv) {
       return { split, children };
     })();
     const merged = mergeSplitVerdicts(input.split, input.children);
-    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${merged.code === "CSM-CHILD-MISSING" && input.problems !== undefined ? `${input.problems}${MISSING_CHILD_ROUTE}` : ""}` })}\n` };
+    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root)}` })}\n` };
     if (flags.out !== undefined) {
       const out = repoFile(root, flags.out, "--out");
       let fd;

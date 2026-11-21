@@ -226,7 +226,7 @@ import { bindDispatchBudget, consumePendingDispatchBudgetBinding, persistPending
 import { dispatchBudgetContractForRole } from "../lib/dispatch-policy.mjs";
 import { criticExcludedRole } from "../lib/critic-correction-input-bindings.mjs";
 import { CALIBRATION_PATHS } from "../lib/project-authority-read.mjs";
-import { allowContextStdout, checkpointNoticeText, criticResumeRefusalText, criticResumeText, grantCommandLine, grantNoticeText, grantStateSentence, nativeHostBlockedContinuation } from "../lib/dispatch-budget-notice.mjs";
+import { allowContextStdout, checkpointNoticeText, criticRepairCode, criticRepairText, criticResumeRefusalText, criticResumeText, grantCommandLine, grantNoticeText, grantStateSentence, nativeHostBlockedContinuation } from "../lib/dispatch-budget-notice.mjs";
 import {
   CLOSING_ALLOWANCE,
   DENIAL_CODE,
@@ -1713,10 +1713,25 @@ function criticResumeRefusal(input, commonDir, dependencies) {
   } catch { return null; }
   if (counter?.agentId !== target || !isCriticAgentType(counter?.agentType)) return null;
   const grant = readGrantedCalls(path, target, dependencies);
-  const expected = grant.summary === null ? null : criticResumeText({ digest: grant.summary.digest });
+  // C33-CRR1: when the LAST recorded grant reason is exactly one code of the closed repair set, the one admitted text is the generated repair text of that grant, and only until the
+  // Critic has acted on it (the `.announced` marker holds the repair digest once the notice rode a counted call); a repair grant never admits the ordinary resume text.
+  const repairCode = grant.summary === null ? null : criticRepairCode(grant.summary.last.reason);
+  const repairSpent = repairCode !== null && criticRepairSpent(path, target, grant.summary.digest, dependencies);
+  const expected = grant.summary === null ? null
+    : repairCode === null ? criticResumeText({ digest: grant.summary.digest })
+      : repairSpent ? null : criticRepairText({ digest: grant.summary.digest, code: repairCode });
   const message = toolInput.message ?? toolInput.content ?? toolInput.text;
   if (expected !== null && message === expected) return null;
-  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected })}\n`);
+  return verdict(2, `BLOCKED (guard-dispatch-budget, plugin pipeline-core): ${criticResumeRefusalText({ agentId: target, expected, repairSpent })}\n`);
+}
+
+/** C33-CRR1: whether the repair grant of this digest was already announced to the Critic (it acted on the repair), read from the `.announced` marker the grant notice writes. An unreadable marker means not spent. */
+function criticRepairSpent(counterFilePath, agentId, digest, dependencies) {
+  try {
+    const marker = join(dirname(counterFilePath), "grants", `${agentId}.announced`);
+    if (!(dependencies.existsSyncFn ?? existsSync)(marker)) return false;
+    return String((dependencies.readFileSyncFn ?? readFileSync)(marker, "utf8")).trim().split(/\s+/u)[0] === digest;
+  } catch { return false; }
 }
 
 /**
