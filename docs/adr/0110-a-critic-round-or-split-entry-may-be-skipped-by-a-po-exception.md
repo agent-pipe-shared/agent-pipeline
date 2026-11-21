@@ -1,8 +1,8 @@
-# ADR draft: a Critic round or a split entry may be skipped by a PO exception, graded PASS with the evidence of the approval mode
+# ADR-0110: a Critic round or a split entry may be skipped by a PO exception, graded PASS with the evidence of the approval mode
 
 > Agent-Pipeline · Sprint Alfred · 2026-11-21 · candidate 33a
 
-**Status:** proposed (2026-11-21). The PO asked for it and decided its shape in three tiles (below); the number is allocated at acceptance ([ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md)). Nothing is built by this draft.
+**Status:** accepted (2026-11-21). The PO asked for it, and decided its shape in three tiles (below). PO acceptance of the built behaviour is still open. Built in candidate 33a: `lib/critic-po-exception.mjs` (kind, request, clearing, fragment, verifier, report lines), `lib/critic-po-exception-host.mjs` (the host effects of the two finalizer verbs), and the call sites in the finalizer, the split merge, the receipt readers and the close report. Follow-ups of the build are listed under Consequences.
 
 **Context source (PO, 2026-11-21):** "ich möchte einen weg haben in 33a womit signatur critics übersprungen werden können! das muss möglich sein weil zu teuer" and "das wird dann als PO ausnahme PASS bewertet mit evidence durch signatur oder chat je modus". Trigger: a consumer round of 32 split entries had 31 valid returns; the 32nd (two full runs of about 80 calls each) held a complete verdict (FAIL, 2 major, 2 minor) that no route could take over, so a third run of about 80 calls was the only way to close the round.
 
@@ -33,6 +33,8 @@ Every gate that needs a Critic (Verify attestation, feature close, push) reads o
 - New kind in a trust-boundary file (protected plugin source). Tests: one per scope, per mode, blocker refusal, missing or expired or foreign approval, and an open finding that reaches the close report.
 - An existing pin may restate that a gate passes only on a consumed Critic receipt or a residual acceptance (QG-04, legitimate).
 - Windows and WSL signing parity is checked like the other approval kinds.
+- Build decisions (candidate 33a): an entries exception derives `reviewPass` from the real returned verdicts of the other entries; the approval's expiry is checked again at every read; the approval is written by the finalizer verb through `writeCriticalApproval`, never by hand.
+- A PO exception round writes no review lineage (`SCF-PO-EXCEPTION-NO-LINEAGE`): its receipt digest is the request digest, not that of a verdict. The receipt and its approval are the record.
 
 ## PO tiles 2026-11-21
 
