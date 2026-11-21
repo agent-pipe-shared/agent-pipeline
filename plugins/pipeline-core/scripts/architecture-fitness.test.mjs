@@ -345,7 +345,7 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
         rootDir: REPO_ROOT,
         inventory,
         candidatePaths: ["plugins/pipeline-core/scripts/architecture-fitness.mjs"],
-        plannedModules: ["pipeline-core"]
+        plannedModules: ["pipeline-core-scripts"]
       });
       assert.equal(valid.outcome, OUTCOME_PASS);
 
@@ -672,7 +672,7 @@ describe("architecture-fitness evaluator & ratchet store (WP-D3, Issue #106, AC-
     assert.equal(boundary.outcome, OUTCOME_FINDING);
     const comparison = boundary.evidence.remedyComparisons[0];
     assert.equal(comparison.findingType, "boundary-crossing");
-    assert.equal(comparison.currentModule, "pipeline-core");
+    assert.equal(comparison.currentModule, "pipeline-core-scripts");
     assert.equal(comparison.target, options.candidatePaths[0]);
     assert.ok(comparison.remedies.length >= 2);
     assert.equal(comparison.bestRemedy.conformant, true);

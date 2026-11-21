@@ -13,6 +13,7 @@ ownedPaths:
 publicContracts: []
 allowedDependencies:
   - pipeline-core
+  - pipeline-core-lib
   - schemas
 authorityEffects:
   - read-write-workspace
@@ -27,6 +28,7 @@ adrReferences:
 
 ## Declared module dependencies
 - [pipeline-core](pipeline-core.md): The tools import the plugin library (`plugins/pipeline-core/lib`) and nothing else above it.
+- [pipeline-core-lib](pipeline-core-lib.md): The plugin library is now its own layer module; the tools import it directly (ADR-0107).
 - [schemas](schemas.md): The tools may read the canonical schemas.
 
 ## Responsibility

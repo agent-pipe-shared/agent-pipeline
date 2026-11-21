@@ -60,7 +60,7 @@ const overObserved = measured ? result._observed.filter((violation) => violation
 const policy = measured ? readBoundaryPolicy(root) : null;
 const byRule = (rule) => (measured ? result.violations.filter((violation) => violation.rule === rule).length : 0);
 
-const isTestSupportName = (file) => { const name = path.posix.basename(file); return name.includes(".test.") || name.includes("fixture") || name.startsWith("test-"); }; // the name rule of case R1, rows 4 and 5
+const isTestSupportName = (file) => { const name = path.posix.basename(file); return name.includes(".test.") || name.includes("fixture") || name.startsWith("test-"); }; // the name rule of rows 4 and 5
 
 function inversion() {
   const counted = rows.filter((entry) => !entry.test && [LIB, LIB_GUARD].includes(path.posix.dirname(entry.file)))
@@ -114,7 +114,7 @@ const table = [
     const overLine = policy.policy.exceptions.filter((entry) => entry.rule === "over-line-bound").length;
     return { values: { all, overLine }, text: `${all} / ${overLine}` };
   }),
-  row(4, "lib and lib/guard imports of scripts/ and hooks/ (edges / importing files)", PRODUCER, `non-test files directly in ${LIB} and ${LIB_GUARD} (case R1 of plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs counts files the same way, for ${LIB} only); fixture and test-helper names are left out`, () => {
+  row(4, "lib and lib/guard imports of scripts/ and hooks/ (edges / importing files)", PRODUCER, `non-test files directly in ${LIB} and ${LIB_GUARD} (the layer graph of the map enforces the same order through case T2-01 of plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs); fixture and test-helper names are left out`, () => {
     const values = inversion();
     return { values, text: `${values.edges} edges from ${values.files} files (lib ${values.lib.edges} / ${values.lib.files}, lib/guard ${values.libGuard.edges} / ${values.libGuard.files})` };
   }),

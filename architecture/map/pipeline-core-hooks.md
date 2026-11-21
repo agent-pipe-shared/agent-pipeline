@@ -1,0 +1,48 @@
+---
+type: Governed Module
+id: pipeline-core-hooks
+responsibility: The hook entry points of the plugin (the hooks folder), the runner-facing guards and bridges built on the plugin library and the guard layer.
+nonResponsibilities:
+  - The plugin library and its guard folder
+  - Script entry points
+  - Skills, agents, runbooks and the install files
+ownedPaths:
+  - plugins/pipeline-core/hooks/**
+publicContracts:
+  - plugins/pipeline-core/hooks/guard-push.mjs
+  - plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+  - plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+  - plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs
+  - plugins/pipeline-core/hooks/native-goldfish-host.mjs
+allowedDependencies:
+  - pipeline-core-lib
+  - pipeline-core-guard
+authorityEffects:
+  - read-write-workspace
+  - execute-node-scripts
+verificationEntryPoints:
+  - plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs
+  - plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+  - plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+  - plugins/pipeline-core/hooks/codex-compact-session-output.test.mjs
+  - plugins/pipeline-core/hooks/hook-governance-scope.test.mjs
+  - plugins/pipeline-core/hooks/lifecycle-denial-loop-guard.test.mjs
+adrReferences:
+  - ADR-0107
+---
+
+# Module: pipeline-core-hooks
+
+## Declared module dependencies
+- [pipeline-core-lib](pipeline-core-lib.md): The hooks import the plugin library.
+- [pipeline-core-guard](pipeline-core-guard.md): The hooks apply the guard classification.
+
+## Responsibility
+The folder `plugins/pipeline-core/hooks`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. The layer order and the facade policy are recorded in ADR-0107.
+
+## Public Contracts
+The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+
+## Verification
+- `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
+- `node --test plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs` (the declared layer graph on the live tree)

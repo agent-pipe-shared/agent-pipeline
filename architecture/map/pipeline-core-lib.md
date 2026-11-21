@@ -1,0 +1,180 @@
+---
+type: Governed Module
+id: pipeline-core-lib
+responsibility: The plugin library, the shared foundation that the guard, hook and script layers import, together with the configuration and schema data it reads.
+nonResponsibilities:
+  - The guard folder of the library
+  - Hook entry points
+  - Script entry points
+  - Skills, agents, runbooks, reader inputs, the native and pins folders and the install files
+ownedPaths:
+  - plugins/pipeline-core/lib/*
+  - plugins/pipeline-core/config/**
+  - plugins/pipeline-core/schemas/**
+publicContracts:
+  - plugins/pipeline-core/lib/session-authority-domain-owner.mjs
+  - plugins/pipeline-core/lib/session-authority-registry.mjs
+  - plugins/pipeline-core/lib/afk-ledger.mjs
+  - plugins/pipeline-core/lib/afk-transaction-host.mjs
+  - plugins/pipeline-core/lib/codex-host-process-journal.mjs
+  - plugins/pipeline-core/lib/codex-host-process-supervisor.mjs
+  - plugins/pipeline-core/lib/controlled-method-dispatch-observation.mjs
+  - plugins/pipeline-core/lib/bound-artifact-transfer.mjs
+  - plugins/pipeline-core/lib/greenfield-public-comparison.mjs
+  - plugins/pipeline-core/lib/passive-read-policy.mjs
+  - plugins/pipeline-core/lib/intake-material-reference.mjs
+  - plugins/pipeline-core/lib/po-key-directory.mjs
+  - plugins/pipeline-core/lib/design-advisor-course-store.mjs
+  - plugins/pipeline-core/lib/design-advisory-coordinator-v2.mjs
+  - plugins/pipeline-core/lib/design-workflow-package-v2.mjs
+  - plugins/pipeline-core/lib/native-initial-advisor-execution.mjs
+  - plugins/pipeline-core/lib/readiness-advisor-context-v2.mjs
+  - plugins/pipeline-core/lib/runner-readiness-request.mjs
+  - plugins/pipeline-core/lib/project-uninstall-workspace.mjs
+  - plugins/pipeline-core/lib/design-readiness-host-evidence.mjs
+  - plugins/pipeline-core/schemas/pipeline.security-scanner-diagnostics.v1.json
+  - plugins/pipeline-core/lib/security-scanner-diagnostics-publication.mjs
+  - plugins/pipeline-core/lib/security-scanner-diagnostics.mjs
+  - plugins/pipeline-core/lib/checkpoint-push-audit.mjs
+  - plugins/pipeline-core/lib/architecture-entry-readiness.mjs
+  - plugins/pipeline-core/lib/antigravity-execution-host.mjs
+  - plugins/pipeline-core/lib/role-dispatch-preflight.mjs
+  - plugins/pipeline-core/lib/architecture-effective-decisions.mjs
+  - plugins/pipeline-core/lib/architecture-decision-continuity.mjs
+  - plugins/pipeline-core/lib/architecture-decision-waiver-store.mjs
+  - plugins/pipeline-core/lib/organization-architecture-source.mjs
+  - plugins/pipeline-core/lib/organization-architecture-source-store.mjs
+  - plugins/pipeline-core/lib/execution-plane-contract.mjs
+  - plugins/pipeline-core/lib/critic-course-admission.mjs
+  - plugins/pipeline-core/lib/critic-session-model-route.mjs
+  - plugins/pipeline-core/lib/critic-verify-lifecycle.mjs
+  - plugins/pipeline-core/lib/critic-verify-readiness.mjs
+  - plugins/pipeline-core/lib/design-advisory-transaction.mjs
+  - plugins/pipeline-core/lib/design-workflow-package.mjs
+  - plugins/pipeline-core/lib/advisory-attempt-trail.mjs
+  - plugins/pipeline-core/lib/model-role-session.mjs
+  - plugins/pipeline-core/lib/model-role-route-source.mjs
+  - plugins/pipeline-core/lib/model-role-host-session.mjs
+  - plugins/pipeline-core/lib/model-role-host-observations.mjs
+  - plugins/pipeline-core/lib/model-role-host-identity.mjs
+  - plugins/pipeline-core/lib/model-role-approved-policy.mjs
+  - plugins/pipeline-core/lib/model-role-v3-baseline.mjs
+  - plugins/pipeline-core/lib/verify-suite-append-policy.mjs
+  - plugins/pipeline-core/lib/model-role-host-store.mjs
+  - plugins/pipeline-core/lib/model-role-dispatch.mjs
+  - plugins/pipeline-core/lib/dispatch-record.mjs
+  - plugins/pipeline-core/lib/critic-disposition-addendum.mjs
+  - plugins/pipeline-core/lib/pipeline-commit.mjs
+  - plugins/pipeline-core/lib/main-session-route.mjs
+  - plugins/pipeline-core/lib/agy-final-return.mjs
+  - plugins/pipeline-core/lib/agy-host-observed-receipt.mjs
+  - plugins/pipeline-core/lib/agy-host-observed-store.mjs
+  - plugins/pipeline-core/lib/agy-host-observed-local-readback.mjs
+  - plugins/pipeline-core/lib/portable-agy-authorship-export.mjs
+  - plugins/pipeline-core/lib/portable-critic-export.mjs
+  - plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+  - plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-observation.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+  - plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
+  - plugins/pipeline-core/lib/governance-scope.mjs
+  - plugins/pipeline-core/lib/project-uninstall-contract.mjs
+  - plugins/pipeline-core/lib/project-uninstall.mjs
+  - plugins/pipeline-core/lib/runtime-projection-removal.mjs
+  - plugins/pipeline-core/lib/antigravity-topology-refresh-host.mjs
+  - plugins/pipeline-core/lib/critic-generic-batch.mjs
+  - plugins/pipeline-core/lib/darwin-native-process-observer.mjs
+  - plugins/pipeline-core/lib/native-platform-process-observer.mjs
+  - plugins/pipeline-core/lib/agy-item-delivery.mjs
+  - plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
+  - plugins/pipeline-core/lib/architecture-design.mjs
+  - plugins/pipeline-core/lib/design-decision-bindings.mjs
+allowedDependencies: []
+authorityEffects:
+  - read-write-workspace
+  - execute-node-scripts
+verificationEntryPoints:
+  - plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs
+  - plugins/pipeline-core/lib/passive-read-policy.test.mjs
+  - plugins/pipeline-core/lib/intake-material-reference.test.mjs
+  - plugins/pipeline-core/lib/security-scanner-diagnostics.test.mjs
+  - plugins/pipeline-core/lib/advisory-route-selection.test.mjs
+  - plugins/pipeline-core/lib/antigravity-execution-host.test.mjs
+  - plugins/pipeline-core/lib/dispatch-policy.test.mjs
+  - plugins/pipeline-core/lib/architecture-effective-decisions.test.mjs
+  - plugins/pipeline-core/lib/architecture-decision-continuity.test.mjs
+  - plugins/pipeline-core/lib/architecture-decision-waiver-store.test.mjs
+  - plugins/pipeline-core/lib/organization-architecture-source.test.mjs
+  - plugins/pipeline-core/lib/organization-architecture-source-store.test.mjs
+  - plugins/pipeline-core/lib/execution-plane-contract-real.test.mjs
+  - plugins/pipeline-core/lib/critic-course-admission.test.mjs
+  - plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+  - plugins/pipeline-core/lib/design-advisory-coordinator.test.mjs
+  - plugins/pipeline-core/lib/design-advisory-transaction.test.mjs
+  - plugins/pipeline-core/lib/design-workflow-package.test.mjs
+  - plugins/pipeline-core/lib/model-role-session.test.mjs
+  - plugins/pipeline-core/lib/model-role-host-session.test.mjs
+  - plugins/pipeline-core/lib/model-role-host-observations.test.mjs
+  - plugins/pipeline-core/lib/model-role-host-identity.test.mjs
+  - plugins/pipeline-core/lib/model-role-approved-policy.test.mjs
+  - plugins/pipeline-core/lib/model-role-v3-baseline.test.mjs
+  - plugins/pipeline-core/lib/verify-suite-append-policy.test.mjs
+  - plugins/pipeline-core/lib/model-role-host-store.test.mjs
+  - plugins/pipeline-core/lib/model-role-dispatch.test.mjs
+  - plugins/pipeline-core/lib/dispatch-record.test.mjs
+  - plugins/pipeline-core/lib/pipeline-commit.test.mjs
+  - plugins/pipeline-core/lib/main-session-route.test.mjs
+  - plugins/pipeline-core/lib/agy-final-return.test.mjs
+  - plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+  - plugins/pipeline-core/lib/agy-host-commit-execution.test.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+  - plugins/pipeline-core/lib/native-goldfish-host-commit-execution.test.mjs
+  - plugins/pipeline-core/lib/portable-agy-authorship-export.test.mjs
+  - plugins/pipeline-core/lib/portable-critic-export.test.mjs
+  - plugins/pipeline-core/lib/antigravity-topology-refresh-host.test.mjs
+  - plugins/pipeline-core/lib/codex-advisor-execution.test.mjs
+  - plugins/pipeline-core/lib/critic-route-v3.test.mjs
+  - plugins/pipeline-core/lib/design-advisor-course-store.test.mjs
+  - plugins/pipeline-core/lib/design-advisor-course.test.mjs
+  - plugins/pipeline-core/lib/design-advisor-provenance.test.mjs
+  - plugins/pipeline-core/lib/design-advisory-coordinator-v2.test.mjs
+  - plugins/pipeline-core/lib/design-workflow-package-v2.test.mjs
+  - plugins/pipeline-core/lib/governance-onboarding.test.mjs
+  - plugins/pipeline-core/lib/governance-scope.test.mjs
+  - plugins/pipeline-core/lib/human-guard-override-capability-scan.test.mjs
+  - plugins/pipeline-core/lib/lifecycle-denial-loop.test.mjs
+  - plugins/pipeline-core/lib/onboarding-first-restart-intake.test.mjs
+  - plugins/pipeline-core/lib/physical-scratch-boundary.test.mjs
+  - plugins/pipeline-core/lib/project-uninstall-contract.test.mjs
+  - plugins/pipeline-core/lib/project-uninstall.test.mjs
+  - plugins/pipeline-core/lib/runtime-projection-removal.test.mjs
+  - plugins/pipeline-core/lib/critic-generic-batch.test.mjs
+  - plugins/pipeline-core/lib/critic-packet-release.test.mjs
+  - plugins/pipeline-core/lib/darwin-native-process-observer.test.mjs
+  - plugins/pipeline-core/lib/native-platform-process-observer.test.mjs
+  - plugins/pipeline-core/lib/darwin-requester-integration.test.mjs
+  - plugins/pipeline-core/lib/agy-item-delivery.test.mjs
+  - plugins/pipeline-core/lib/architecture-prospective-materialization.test.mjs
+  - plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs
+adrReferences:
+  - ADR-0107
+---
+
+# Module: pipeline-core-lib
+
+## Declared module dependencies
+None. The module is the lowest plugin layer and imports nothing from another module; it reads its own `config` and `schemas` data folders.
+
+## Responsibility
+The files directly in `plugins/pipeline-core/lib` and the plugin's own data folders `config` and `schemas`. It is the lowest plugin layer: it imports nothing from the other layers (a lib file that needs code from a script or a hook moves that code down into lib), and it reads its own configuration and schema data. Shared pieces that a hook and a script both need live here, for example the gate-strength table core and the native Goldfish host finalizer. The layer order and the facade policy are recorded in ADR-0107.
+
+## Public Contracts
+The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+
+## Verification
+- `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
+- `node --test plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs` (the declared layer graph on the live tree)

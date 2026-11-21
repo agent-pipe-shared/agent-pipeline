@@ -13,7 +13,9 @@
         "plugins/pipeline-core/**"
       ],
       "allowedDependencies": [
-        "schemas"
+        "schemas",
+        "pipeline-core-lib",
+        "pipeline-core-scripts"
       ],
       "authorityEffects": [
         "read-write-workspace",
@@ -28,12 +30,86 @@
       ]
     },
     {
+      "id": "pipeline-core-lib",
+      "ownedPaths": [
+        "plugins/pipeline-core/lib/*",
+        "plugins/pipeline-core/config/**",
+        "plugins/pipeline-core/schemas/**"
+      ],
+      "allowedDependencies": [],
+      "authorityEffects": [
+        "read-write-workspace",
+        "execute-node-scripts"
+      ],
+      "verificationEntryPoints": [
+        "plugins/pipeline-core/scripts/module-inventory.test.mjs",
+        "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+      ]
+    },
+    {
+      "id": "pipeline-core-guard",
+      "ownedPaths": [
+        "plugins/pipeline-core/lib/guard/**"
+      ],
+      "allowedDependencies": [
+        "pipeline-core-lib"
+      ],
+      "authorityEffects": [
+        "read-write-workspace",
+        "execute-node-scripts"
+      ],
+      "verificationEntryPoints": [
+        "plugins/pipeline-core/scripts/module-inventory.test.mjs",
+        "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+      ]
+    },
+    {
+      "id": "pipeline-core-hooks",
+      "ownedPaths": [
+        "plugins/pipeline-core/hooks/**"
+      ],
+      "allowedDependencies": [
+        "pipeline-core-lib",
+        "pipeline-core-guard"
+      ],
+      "authorityEffects": [
+        "read-write-workspace",
+        "execute-node-scripts"
+      ],
+      "verificationEntryPoints": [
+        "plugins/pipeline-core/scripts/module-inventory.test.mjs",
+        "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+      ]
+    },
+    {
+      "id": "pipeline-core-scripts",
+      "ownedPaths": [
+        "plugins/pipeline-core/scripts/**"
+      ],
+      "allowedDependencies": [
+        "pipeline-core-lib",
+        "pipeline-core-guard"
+      ],
+      "authorityEffects": [
+        "read-write-workspace",
+        "execute-node-scripts"
+      ],
+      "verificationEntryPoints": [
+        "plugins/pipeline-core/scripts/module-inventory.test.mjs",
+        "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+      ]
+    },
+    {
       "id": "harness",
       "ownedPaths": [
         "harness/**"
       ],
       "allowedDependencies": [
         "pipeline-core",
+        "pipeline-core-lib",
+        "pipeline-core-guard",
+        "pipeline-core-hooks",
+        "pipeline-core-scripts",
         "schemas"
       ],
       "authorityEffects": [
@@ -78,6 +154,7 @@
       ],
       "allowedDependencies": [
         "pipeline-core",
+        "pipeline-core-lib",
         "schemas"
       ],
       "authorityEffects": [
@@ -114,6 +191,76 @@
       "from": "harness",
       "to": "repo-tools",
       "rationale": "A harness change may touch the repository's own operating tools that run Verify and its derived-file checks (ADR-0107)."
+    },
+    {
+      "from": "pipeline-core",
+      "to": "pipeline-core-lib",
+      "rationale": "A pipeline-core change may touch the pipeline-core-lib layer module the plugin was cut into (ADR-0107, map transaction T2); the residue keeps the plugin-wide planning scope it had before the cut."
+    },
+    {
+      "from": "pipeline-core",
+      "to": "pipeline-core-guard",
+      "rationale": "A pipeline-core change may touch the pipeline-core-guard layer module the plugin was cut into (ADR-0107, map transaction T2); the residue keeps the plugin-wide planning scope it had before the cut."
+    },
+    {
+      "from": "pipeline-core",
+      "to": "pipeline-core-hooks",
+      "rationale": "A pipeline-core change may touch the pipeline-core-hooks layer module the plugin was cut into (ADR-0107, map transaction T2); the residue keeps the plugin-wide planning scope it had before the cut."
+    },
+    {
+      "from": "pipeline-core",
+      "to": "pipeline-core-scripts",
+      "rationale": "A pipeline-core change may touch the pipeline-core-scripts layer module the plugin was cut into (ADR-0107, map transaction T2); the residue keeps the plugin-wide planning scope it had before the cut."
+    },
+    {
+      "from": "harness",
+      "to": "pipeline-core-lib",
+      "rationale": "Test harness executes and inspects the plugin; it imports pipeline-core-lib directly (ADR-0107)."
+    },
+    {
+      "from": "harness",
+      "to": "pipeline-core-guard",
+      "rationale": "Test harness executes and inspects the plugin; it imports pipeline-core-guard directly (ADR-0107)."
+    },
+    {
+      "from": "harness",
+      "to": "pipeline-core-hooks",
+      "rationale": "Test harness executes and inspects the plugin; it imports pipeline-core-hooks directly (ADR-0107)."
+    },
+    {
+      "from": "harness",
+      "to": "pipeline-core-scripts",
+      "rationale": "Test harness executes and inspects the plugin; it imports pipeline-core-scripts directly (ADR-0107)."
+    },
+    {
+      "from": "repo-tools",
+      "to": "pipeline-core-lib",
+      "rationale": "The repository's own operating tools import the plugin library directly (ADR-0107)."
+    },
+    {
+      "from": "pipeline-core-guard",
+      "to": "pipeline-core-lib",
+      "rationale": "The guard layer imports the plugin library (ADR-0107)."
+    },
+    {
+      "from": "pipeline-core-hooks",
+      "to": "pipeline-core-lib",
+      "rationale": "The hooks import the plugin library (ADR-0107)."
+    },
+    {
+      "from": "pipeline-core-hooks",
+      "to": "pipeline-core-guard",
+      "rationale": "The hooks apply the guard classification (ADR-0107)."
+    },
+    {
+      "from": "pipeline-core-scripts",
+      "to": "pipeline-core-lib",
+      "rationale": "The scripts import the plugin library (ADR-0107)."
+    },
+    {
+      "from": "pipeline-core-scripts",
+      "to": "pipeline-core-guard",
+      "rationale": "A few scripts apply the guard evaluation (ADR-0107)."
     }
   ],
   "navigationArtifacts": {

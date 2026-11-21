@@ -28,14 +28,14 @@ describe("module-inventory (WP-D2, AC-8, AC-22, AC-23)", () => {
   const schema = getModuleInventorySchema();
 
   describe("1. Map bundle loading and validation", () => {
-    it("successfully loads live map bundle with 6 governed modules", () => {
+    it("successfully loads live map bundle with 10 governed modules", () => {
       const result = loadMapBundle(REPO_ROOT, schema);
       assert.equal(result.ok, true, `loadMapBundle failed: ${result.errors.join("; ")}`);
       assert.equal(result.indexFileExists, true, "Root map index must exist");
-      assert.equal(result.modules.length, 6, "Must load exactly 6 governed modules");
+      assert.equal(result.modules.length, 10, "Must load exactly 10 governed modules");
 
       const moduleIds = result.modules.map((m) => m.id).sort();
-      assert.deepEqual(moduleIds, ["backlog", "governance", "harness", "pipeline-core", "repo-tools", "schemas"]);
+      assert.deepEqual(moduleIds, ["backlog", "governance", "harness", "pipeline-core", "pipeline-core-guard", "pipeline-core-hooks", "pipeline-core-lib", "pipeline-core-scripts", "repo-tools", "schemas"]);
     });
 
     it("ensures each governed module satisfies all 6 contract-sufficiency fields", () => {
@@ -127,10 +127,19 @@ describe("module-inventory (WP-D2, AC-8, AC-22, AC-23)", () => {
     assert.equal(bundle.ok, true);
     const inventory = bundle.modules;
 
-    it("resolves files under plugins/pipeline-core to pipeline-core", () => {
+    it("resolves files under plugins/pipeline-core to their layer module, and the rest to pipeline-core (ADR-0107)", () => {
       const mod = resolveModuleForPath("plugins/pipeline-core/scripts/module-inventory.mjs", inventory);
       assert.ok(mod, "Must resolve module");
-      assert.equal(mod.id, "pipeline-core");
+      assert.equal(mod.id, "pipeline-core-scripts");
+      for (const [owned, id] of [
+        ["plugins/pipeline-core/lib/entrypoint.mjs", "pipeline-core-lib"],
+        ["plugins/pipeline-core/config/runner-capabilities.json", "pipeline-core-lib"],
+        ["plugins/pipeline-core/schemas/pipeline.module-inventory.v1.json", "pipeline-core-lib"],
+        ["plugins/pipeline-core/lib/guard/evaluate.mjs", "pipeline-core-guard"],
+        ["plugins/pipeline-core/hooks/guard-git.mjs", "pipeline-core-hooks"],
+        ["plugins/pipeline-core/lib/pins/kernel-closure-check-masks-violations-after-the-first.test.mjs", "pipeline-core"],
+        ["plugins/pipeline-core/install-agy.mjs", "pipeline-core"],
+      ]) assert.equal(resolveModuleForPath(owned, inventory)?.id, id, owned);
     });
 
     it("resolves files under harness to harness", () => {
@@ -169,7 +178,7 @@ describe("module-inventory (WP-D2, AC-8, AC-22, AC-23)", () => {
     it("handles leading './' in path resolution", () => {
       const mod = resolveModuleForPath("./plugins/pipeline-core/hooks/guard-git.mjs", inventory);
       assert.ok(mod);
-      assert.equal(mod.id, "pipeline-core");
+      assert.equal(mod.id, "pipeline-core-hooks");
     });
 
     it("handles absolute paths within repo", () => {

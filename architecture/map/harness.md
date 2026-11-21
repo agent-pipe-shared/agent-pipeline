@@ -17,6 +17,10 @@ publicContracts:
   - harness/verify-suites.json
 allowedDependencies:
   - pipeline-core
+  - pipeline-core-lib
+  - pipeline-core-guard
+  - pipeline-core-hooks
+  - pipeline-core-scripts
   - schemas
 authorityEffects:
   - execute-verify-suites
@@ -35,6 +39,7 @@ adrReferences:
 
 ## Declared module dependencies
 - [pipeline-core](pipeline-core.md): The harness runs checks against the plugin's public verification contracts.
+- [pipeline-core-lib](pipeline-core-lib.md), [pipeline-core-guard](pipeline-core-guard.md), [pipeline-core-hooks](pipeline-core-hooks.md) and [pipeline-core-scripts](pipeline-core-scripts.md): The harness imports the plugin layer modules directly (ADR-0107); the plugin is cut along its folders and the harness sits above all of them.
 - [schemas](schemas.md): The harness validates evidence against canonical schemas.
 
 ## Responsibility

@@ -19,9 +19,13 @@ Stateless context-budgeted agents and fresh sessions re-enter this repository by
 
 ## Governed Modules
 
-The repository is partitioned into 6 governed modules:
+The repository is partitioned into 10 governed modules:
 
-- [pipeline-core](pipeline-core.md): Core agent pipeline engine, hooks, lifecycle management, guards, and CLI scripts.
+- [pipeline-core](pipeline-core.md): Core agent pipeline engine, hooks, lifecycle management, guards, and CLI scripts (the residue of the plugin after the four layer modules below).
+- [pipeline-core-lib](pipeline-core-lib.md): The plugin library, the foundation that the guard, hook and script layers import, with the configuration and schema data it reads.
+- [pipeline-core-guard](pipeline-core-guard.md): The guard layer of the plugin library (the lib/guard folder).
+- [pipeline-core-hooks](pipeline-core-hooks.md): The hook entry points of the plugin.
+- [pipeline-core-scripts](pipeline-core-scripts.md): The command-line entry points of the plugin.
 - [harness](harness.md): Verification runner, test orchestration, suite registration validation, and CI checks.
 - [schemas](schemas.md): Canonical JSON schemas defining contracts, profiles, state, and receipts.
 - [backlog](backlog.md): Sprint backlog items, evidence records, interruption baseline, and ledger history.

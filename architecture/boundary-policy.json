@@ -132,42 +132,6 @@
       "reason": "over the bound when the check was adopted on 2026-10-20; split it before it grows"
     },
     {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/lib/pins/agent-obligations-says-no-and-and-while-the-guard-admits-six-segments.test.mjs",
-      "target": "harness/scripts/generate-agent-obligations.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs",
-      "target": "harness/scripts/pipeline-state.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs",
-      "target": "harness/scripts/check-doc-reader-binding.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs",
-      "target": "harness/scripts/doc-reader-terminal-binding.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/lib/pins/capability-inventory-checker-is-red-at-head.test.mjs",
-      "target": "harness/scripts/check-product-capability-inventory.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/lib/po-gate-authority.test.mjs",
-      "target": "harness/scripts/pipeline-state.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
       "rule": "over-line-bound",
       "path": "plugins/pipeline-core/lib/project-onboarding-v3.mjs",
       "maxLines": 7807,
@@ -222,12 +186,6 @@
       "reason": "over the bound when the check was adopted on 2026-10-20; split it before it grows"
     },
     {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/scripts/codex-advisory-bootstrap.test.mjs",
-      "target": "harness/scripts/security-readiness/tool-identity.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
       "rule": "over-line-bound",
       "path": "plugins/pipeline-core/scripts/codex-critic-host.mjs",
       "maxLines": 2157,
@@ -252,21 +210,9 @@
       "reason": "over the bound when the check was adopted on 2026-10-20; split it before it grows"
     },
     {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/scripts/document-hooks-manifest.test.mjs",
-      "target": "harness/scripts/validate-manifest.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
       "rule": "over-line-bound",
       "path": "plugins/pipeline-core/scripts/onboarding-init.mjs",
       "maxLines": 1800,
-      "reason": "over the bound when the check was adopted on 2026-10-20; split it before it grows"
-    },
-    {
-      "rule": "over-line-bound",
-      "path": "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
-      "maxLines": 2374,
       "reason": "over the bound when the check was adopted on 2026-10-20; split it before it grows"
     },
     {
@@ -288,28 +234,10 @@
       "reason": "over the bound when the check was adopted on 2026-10-20; split it before it grows"
     },
     {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/scripts/release-preflight-cli.test.mjs",
-      "target": "harness/scripts/check-doc-reader-binding.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
       "rule": "over-line-bound",
       "path": "plugins/pipeline-core/scripts/security-scan.mjs",
       "maxLines": 1211,
       "reason": "over the bound when the check was adopted on 2026-10-20 (1189); raised to 1211 for the scanMode option (PO decision D102, 2026-10-22), temporary: owner Elephant, expiry 2026-11-30, split the script in 0.7.1 and lower this entry"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/scripts/toolchain-preflight.test.mjs",
-      "target": "harness/scripts/security-readiness/semgrep-readiness.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "forbidden-dependency",
-      "path": "plugins/pipeline-core/scripts/toolchain-preflight.test.mjs",
-      "target": "harness/scripts/security-readiness/tool-identity.mjs",
-      "reason": "a pipeline-core test drives a harness script, while the map admits only harness -> pipeline-core; backlog (the-architecture-map-is-not-enforced)"
     },
     {
       "rule": "over-line-bound",
