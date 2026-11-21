@@ -28,6 +28,11 @@
 //         without origin is a producer record (role-dispatch-preflight) and stays authoritative: a tampered briefing after
 //         it is refused DISPATCH-BRIEFING-DIGEST-MISMATCH, as are two different briefings of one slice in one call.
 //         Only a dispatch that is itself recorded (a Goldfish briefing) can supersede an admission record.
+//         Candidate 33 (L2-dispatch, commit a76ea6462f): the route binding (buildBriefingRoute, evaluateBriefingRoute, briefingSha256) is DEFINED in
+//         lib/guard-dispatch-core.mjs; hooks/guard-dispatch.mjs imports and re-exports it and still holds the admission step
+//         (recordAdmittedBriefingRoutes). The caller set below is therefore stated against the new defining file: buildBriefingRoute is
+//         CALLED only by the producer lib/dispatch-briefing-route-record.mjs (which now imports it from the core); the hook's mention is the
+//         re-export, not a call and not a new route. recordDispatchBriefingRoute keeps its two callers.
 //         Typed gaps (no fake record is written for any of them):
 //         V-10 Critic and unrelated-role dispatches are not recorded (critic-review.md carries no Slice line): dispositioned, out of scope of V-10
 //              (PO decision 2026-10-22, ALF-K35, commit 38e94a0ef: a Critic has no slice of its own, so a slice-keyed record has no governed effect)
@@ -438,7 +443,8 @@ function callersOf(name, definingRel, pluginRoot) {
 function checkV10Callers(pluginRoot) {
   const expected = [
     ["recordDispatchBriefingRoute", "lib/dispatch-briefing-route-record.mjs", ["hooks/guard-dispatch.mjs", "lib/role-dispatch-preflight.mjs"]],
-    ["buildBriefingRoute", "hooks/guard-dispatch.mjs", ["lib/dispatch-briefing-route-record.mjs"]],
+    // defined in the guard core since candidate 33; the hook only re-exports the name (no call), the producer is the one caller
+    ["buildBriefingRoute", "lib/guard-dispatch-core.mjs", ["hooks/guard-dispatch.mjs", "lib/dispatch-briefing-route-record.mjs"]],
   ];
   for (const [name, defining, callers] of expected) {
     const actual = callersOf(name, defining, pluginRoot);
@@ -461,8 +467,9 @@ describe("V-10 caller set of the route producer is pinned", () => {
     try {
       const put = (rel, text) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text); };
       const real = () => {
-        put("hooks/guard-dispatch.mjs", "import { recordDispatchBriefingRoute } from \"../lib/dispatch-briefing-route-record.mjs\"; export function buildBriefingRoute() {} recordDispatchBriefingRoute();\n");
-        put("lib/dispatch-briefing-route-record.mjs", "import { buildBriefingRoute } from \"../hooks/guard-dispatch.mjs\"; export function recordDispatchBriefingRoute() { buildBriefingRoute(); }\n");
+        put("lib/guard-dispatch-core.mjs", "export function buildBriefingRoute() {}\n");
+        put("hooks/guard-dispatch.mjs", "import { recordDispatchBriefingRoute } from \"../lib/dispatch-briefing-route-record.mjs\"; export { buildBriefingRoute } from \"../lib/guard-dispatch-core.mjs\"; recordDispatchBriefingRoute();\n");
+        put("lib/dispatch-briefing-route-record.mjs", "import { buildBriefingRoute } from \"./guard-dispatch-core.mjs\"; export function recordDispatchBriefingRoute() { buildBriefingRoute(); }\n");
         put("lib/role-dispatch-preflight.mjs", "import { recordDispatchBriefingRoute } from \"./dispatch-briefing-route-record.mjs\"; recordDispatchBriefingRoute();\n");
       };
       real();

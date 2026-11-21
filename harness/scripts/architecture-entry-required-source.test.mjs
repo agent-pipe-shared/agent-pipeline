@@ -43,7 +43,7 @@ function observe(inherited) {
       schema: "pipeline.architecture-decision.v1", id: "ADR-REPRO", title: "Reproduction",
       status: "accepted", digest: sha(body), scope: "project", date: "2026-10-09",
     }) + "\n");
-    const local = inspectArchitectureDecisionAuthoringSources({ rootDir: root, area: "pipeline-core", now });
+    const local = inspectArchitectureDecisionAuthoringSources({ rootDir: root, area: "pipeline-core-lib", now });
     assert.equal(local.status, "ready", JSON.stringify(local));
     const readerCalls = [];
     const result = inspectArchitectureEntryReadiness({
@@ -72,7 +72,8 @@ function observe(inherited) {
     assert.equal(result.artifacts.fitnessModel.status, "current", JSON.stringify(result));
     assert.equal(result.artifacts.baseline.status, "current", JSON.stringify(result));
     assert.equal(result.disposition.disposition, "approved-scoped");
-    assert.deepEqual(readerCalls, [{ area: "pipeline-core", now }]);
+    // The surface path lives under plugins/pipeline-core/lib/, which the T2 layer split made its own architecture area.
+    assert.deepEqual(readerCalls, [{ area: "pipeline-core-lib", now }]);
     console.log("OBSERVATION " + JSON.stringify({
       inheritedStatus: inherited.status, inheritedCode: inherited.code,
       inheritedFindings: inherited.findings,

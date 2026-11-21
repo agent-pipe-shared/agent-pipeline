@@ -181,7 +181,9 @@ test("AC-9: CAC-REGISTRATION-INVALID names the registration writer, and that cod
   assert.ok(script.endsWith("register-feature-package.mjs") && existsSync(script), "the named writer must be a shipped script");
   assert.match(row.reason, /commit the manifest/iu);
   assert.match(row.reason, /binding afterwards/u);
-  const reader = readFileSync(join(PLUGIN_ROOT, "scripts", "pipeline-state.mjs"), "utf8");
+  // Candidate 33 moved the accepted-contract reader out of scripts/pipeline-state.mjs into this lib core.
+  const reader = readFileSync(join(PLUGIN_ROOT, "lib", "pipeline-state-accepted-contract-core.mjs"), "utf8");
+  assert.ok(reader.includes("function readAcceptedDeliveryContract("), "the reader must live in the accepted-contract core");
   assert.ok(reader.includes('code:"CAC-REGISTRATION-INVALID"'), "the code must still be emitted by readAcceptedDeliveryContract");
 });
 
