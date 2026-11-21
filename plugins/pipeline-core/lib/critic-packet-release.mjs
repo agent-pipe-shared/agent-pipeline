@@ -83,3 +83,35 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
   renameSync(packetDir, parked);
   return Object.freeze({ schema: CRITIC_PACKET_RELEASE_RESULT_SCHEMA, status: "released", packetId, phaseBefore: state.phase, reservationsFreed: freed });
 }
+
+/**
+ * C33A PR-2 (PO demand 2026-11-21: one full Critic round per candidate, then diff checks only): the first ADMITTED packet, still open (claimed)
+ * or released without a verdict, other than `packetId`, whose review range is exactly `base`..`candidate`; null when there is none. Only a packet that holds a
+ * session admission counts: a packet released before admission never reviewed anything. Unreadable entries are skipped (this is a refusal
+ * aid, never an authority), and the scan reads only 32-hex directory names, as the held-packet scan does.
+ */
+export function admittedPacketForRange({ controlRoot, base, candidate, packetId, courseSourceSha256 = null }) {
+  const root = resolve(controlRoot);
+  const homes = [root, join(root, "released")].filter((dir) => existsSync(dir) && !lstatSync(dir).isSymbolicLink() && lstatSync(dir).isDirectory());
+  for (const home of homes) {
+    for (const id of readdirSync(home).filter((name) => PACKET_ID.test(name) && name !== packetId).sort()) {
+      const dir = join(home, id);
+      if (lstatSync(dir).isSymbolicLink() || !lstatSync(dir).isDirectory() || !existsSync(join(dir, "session-admission.json"))) continue;
+      let packet; try { packet = JSON.parse(readFileSync(join(dir, "packet.json"), "utf8")); } catch { continue; }
+      if (packet?.candidate?.base !== base || packet?.candidate?.commit !== candidate) continue;
+      // A finished round (a consumed packet) is followed by a correction-diff round the course admission already enforces, or by a sanctioned
+      // takeover that reviews the range again under another feature: only a round still open, or released without a verdict, counts here.
+      if (home === root) {
+        let state; try { state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8")); } catch { continue; }
+        if (state?.phase !== "claimed") continue;
+      }
+      // A course taken over by another feature (supersede-course-takeover) reviews the same range under a new course: only the same course counts.
+      if (courseSourceSha256 !== null) {
+        let admission; try { admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8")); } catch { continue; }
+        if (admission?.courseSourceSha256 !== courseSourceSha256) continue;
+      }
+      return Object.freeze({ packetId: id, released: home !== root });
+    }
+  }
+  return null;
+}

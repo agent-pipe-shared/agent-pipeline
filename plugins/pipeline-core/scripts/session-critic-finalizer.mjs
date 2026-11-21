@@ -14,7 +14,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { isSafeTaskId } from "../lib/dispatch-record.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { reserveFeatureCriticReviewUnitOwnership, republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
-import { releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+import { admittedPacketForRange, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
 import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
 import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
@@ -531,6 +531,10 @@ export function admitSessionCriticReview(options, deps = {}) {
     return Object.freeze({ schema: SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, status: "already-admitted", packetId,
       packetDigest: current.admission.packetDigest, admissionSha256: sha256(canonicalJson(current.admission)), replay: true });
   }
+  // C33A PR-2: one full round per range. A second packet over a range an admitted packet already holds is refused before anything is written.
+  const prior = admittedPacketForRange({ controlRoot, base: candidateFor(preflight).base, candidate: preflight.candidate.commit, packetId,
+    courseSourceSha256: genericBatch === null ? courseDigestsFor(preflight).courseSourceSha256 ?? null : null });
+  if (prior !== null) fail("SCF-RANGE-ALREADY-ADMITTED", `packet ${prior.packetId}${prior.released ? " (released)" : ""} already reviewed this exact range; one full round per range: ${prior.released ? "request the next round as a correction-diff review (register-feature-package.mjs --add-delta-request) from the last reviewed candidate" : "continue that packet: dispatch a fresh Critic only for each entry without a usable return, then merge and finalize it with its own packet id"}`);
   const prepared = (deps.prepareCandidatePacketFn ?? prepareCandidatePacket)({
     repoRoot: root,
     controlRoot,

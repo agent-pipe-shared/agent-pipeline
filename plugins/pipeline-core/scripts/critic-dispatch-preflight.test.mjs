@@ -1238,7 +1238,9 @@ test("a new feature ID cannot reset logical work after an actual feature packet 
     const admitted=admitSessionCriticReview(firstRequest);
     assert.equal(admitted.status,"admitted");
     assert.equal(admitSessionCriticReview(firstRequest).status,"already-admitted");
-    assert.throws(() => admitSessionCriticReview({...firstRequest,sessionId:"new-feature-review-session",packetId:"8".repeat(32)}),error=>error.code==="CGB-BUDGET");
+    // C33A PR-2: a second packet over the range of an open admitted packet is refused before anything is written (it used to reach the
+    // course reservation and be refused there as CGB-BUDGET).
+    assert.throws(() => admitSessionCriticReview({...firstRequest,sessionId:"new-feature-review-session",packetId:"8".repeat(32)}),error=>error.code==="SCF-RANGE-ALREADY-ADMITTED");
     const renamed=prepareIndexedFeature(fx.root,"renamed-without-supersedes",["scope-one","scope-two"],"feature-renamed-task");
     const denied=preflightCriticDispatch(renamed);
     assert.equal(denied.status,"refused",JSON.stringify(denied));

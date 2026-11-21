@@ -1762,6 +1762,21 @@ test("PF94 TAKEOVER (6) the same task is admitted again on the course path after
   } finally { cleanup(fx); }
 });
 
+test("C33A PR-2 a second packet over a range an open or released admitted packet of the same course holds is refused, and nothing is written", async () => {
+  const { releaseCriticPacket } = await import("../lib/critic-packet-release.mjs");
+  const fx = featureCourseFixture();
+  try {
+    assert.equal(admitSessionCriticReview(fx.request).status, "admitted");
+    const controlRoot = join(realpathSync(fx.root), ".git", "agent-pipeline", "critic-packets");
+    const second = "9c".repeat(16);
+    const refusedCode = () => { try { admitSessionCriticReview({ ...fx.request, packetId: second }); return null; } catch (error) { return error.code; } };
+    assert.equal(refusedCode(), "SCF-RANGE-ALREADY-ADMITTED", "an open round over the same range is continued, never doubled");
+    assert.equal(existsSync(join(controlRoot, second)), false, "the refusal writes no packet");
+    assert.equal(releaseCriticPacket({ controlRoot, packetId: fx.request.packetId, reason: "test release without verdict" }).status, "released");
+    assert.equal(refusedCode(), "SCF-RANGE-ALREADY-ADMITTED", "a round released without a verdict is not replaced by a second full round");
+  } finally { cleanup(fx); }
+});
+
 test("PF95 REPLAY (a) replaying a takeover audited before the origins fix moves the leftover origins entry of the old batch and the next admit succeeds", () => {
   const fx = featureCourseFixture();
   try {
