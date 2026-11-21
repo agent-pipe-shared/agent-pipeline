@@ -210,6 +210,12 @@ export function fillCriticBriefing({ text, values }) {
     if (!values.has(name)) refuse("CBB-FILL-OPEN-SLOT", `slot ${name} has no value; pass --fill ${name}=<value> for every slot (${slots.join(", ")})`);
     if (!CRITIC_FILL_VOCABULARY[name](values.get(name))) refuse("CBB-FILL-VALUE", `the value for ${name} is outside its fixed vocabulary (${name === "EFFORT" ? FILL_EFFORTS.join(", ") : "one token of letters, digits, dot, underscore and hyphen, never the word inherit"})`);
   }
+  // C34 (peer report 2026-11-21): the MP-07 rationale names the effort of the registered Critic route; an EFFORT slot filled with another
+  // value makes the briefing contradict itself, every Critic reports it as a briefing violation, and the merge refuses its pass. Refused here.
+  const routeEffort = /^- Rationale \(MP-07\): .* at effort ([a-z]+);/mu.exec(text)?.[1] ?? null;
+  if (routeEffort !== null && values.has("EFFORT") && values.get("EFFORT") !== routeEffort) {
+    refuse("CBB-FILL-EFFORT-MISMATCH", `EFFORT ${values.get("EFFORT")} contradicts the Rationale (MP-07) line of this draft, which names the registered route's effort ${routeEffort}; pass --fill EFFORT=${routeEffort} and dispatch at that effort, or change the route's effort (routing.duties in pipeline.user.yaml) and prepare the draft again`);
+  }
   const body = text.replace(FILL_SLOT, (whole, name) => values.get(name));
   const final = stampCriticBriefing(body);
   return { text: final, body: verifyCriticBriefing(final).body, slots };

@@ -515,6 +515,22 @@ test("C30D-G3 the fill step refuses a value that belongs to no slot, a slot left
   }
 });
 
+test("C34 the fill step refuses an EFFORT that contradicts the effort the draft's Rationale (MP-07) line names, and accepts the matching one", () => {
+  const plain = draftFor();
+  assert.match(plain, /^- Batch scope \(MP-07\): .*$/mu, "the draft carries the batch scope line the rationale follows");
+  const draft = plain.replace(/^(- Batch scope \(MP-07\): .*)$/mu, "$1\n- Rationale (MP-07): the registered Critic route duty.critic_high_risk requests claude-opus-4-1 at effort max; it is used for critical architecture or security checks of this one batch only.");
+  const mismatch = fillRun(draft, ["MODEL_ID=claude-opus-4-1", "EFFORT=high"]);
+  assert.equal(mismatch.result.status, "stopped");
+  assert.equal(mismatch.result.stop.code, "CBB-FILL-EFFORT-MISMATCH");
+  assert.match(JSON.stringify(mismatch.result.stop), /EFFORT=max/u, "the refusal names the effort to pass");
+  assert.deepEqual(mismatch.written, []);
+  assert.equal(fillRun(draft, FILL_VALUES).result.status, "ready", "the effort the rationale names is accepted");
+  const bare = plain.replace(/^- Rationale \(MP-07\): .*\n/mu, "");
+  assert.doesNotMatch(bare, /Rationale \(MP-07\)/u);
+  const free = fillRun(bare, ["MODEL_ID=claude-opus-4-1", "EFFORT=high"]);
+  assert.equal(free.result.status, "ready", `a draft without a rationale line takes any effort of the vocabulary: ${JSON.stringify(free.result.stop ?? null)}`);
+});
+
 test("C30D-G3 the fill step takes only a Claude-carrier draft: a Codex slot, the Antigravity envelope, a marked, hand-edited or not template-shaped draft are refused", () => {
   const codex = fillRun(draftFor("codex"), [...FILL_VALUES, "T1_ASSURANCE=runner-native"]);
   assert.equal(codex.result.stop.code, "CBB-FILL-UNSUPPORTED-SLOT", "Codex carries the full text");
