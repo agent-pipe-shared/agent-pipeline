@@ -9,9 +9,9 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync
 import { tmpdir } from "node:os";
 import { firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, repeatedFlagHint } from "./read-command-diagnosis.mjs";
 import * as diagnosis from "./read-command-diagnosis.mjs";
-import { isReadOnlyDiagnosticCommand } from "./guard/shell-grammar.mjs";
+import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 
 test("RCD1: an rg flag the grammar does not know is named", () => {
   assert.equal(isReadOnlyDiagnosticCommand("rg --hidden needle README.md", root), false, "fixture must be refused");
@@ -49,7 +49,7 @@ test("RCD6: a pattern with an apostrophe survives the re-ask", () => {
 });
 
 async function refusal(command) {
-  const guard = await import("../hooks/guard-lifecycle-ready.mjs");
+  const guard = await import("../../hooks/guard-lifecycle-ready.mjs");
   return guard.evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, {
     projectDir: root, runner: "claude",
     inspectProjectOnboardingV3Fn() { throw new Error("fixture: no onboarding observation"); },
@@ -163,7 +163,7 @@ test("RCD16: the unsupported-read refusal prints the ls listing hint after the f
   assert.match(source, /lsListingHint\(readCommand, flag, root\)/u);
   assert.match(source, /clusterSpellingHint\(readCommand, flag, root\) \?\? lsListingHint\(readCommand, flag, root\)/u);
   assert.match(source, /flagSpellingHint\(flag\) \?\? listing/u);
-  assert.match(source, /import \{[^}]*lsListingHint[^}]*\} from "\.\.\/read-command-diagnosis\.mjs"/u);
+  assert.match(source, /import \{[^}]*lsListingHint[^}]*\} from "\.\/read-command-diagnosis\.mjs"/u);
 });
 
 // QG-04 restatement (C22B, PO decision 2026-11-09, AC-108): this case used to pin `rg -ln` as REFUSED. A cluster of boolean flags is now admitted
@@ -279,7 +279,7 @@ test("RCD20: C22B - a refused cluster that holds a value-taking flag still print
 });
 
 test("RCD21: C22B - every runner route reaches the same cluster grammar: Claude, Codex and Antigravity guard runs and the PowerShell tool agree with the Bash verdict", async () => {
-  const guard = await import("../hooks/guard-lifecycle-ready.mjs");
+  const guard = await import("../../hooks/guard-lifecycle-ready.mjs");
   for (const runner of ["claude", "codex", "antigravity"]) {
     // QG-04, restated in place (PO decision of 2026-11-09, recursive grep behind its own screen): this row pinned `grep -rn` as refused. It now uses -R,
     // which stays refused (it follows links), so the claim of this case - every runner reaches the one grammar and agrees on a refusal - is unchanged.
@@ -300,7 +300,7 @@ test("RCD21: C22B - every runner route reaches the same cluster grammar: Claude,
 });
 
 async function powershellVerdict(command) {
-  const guard = await import("../hooks/guard-lifecycle-ready.mjs");
+  const guard = await import("../../hooks/guard-lifecycle-ready.mjs");
   return guard.evaluateLifecycleReadyGuard({ tool_name: "PowerShell", tool_input: { command } }, {
     projectDir: root, runner: "claude",
     inspectProjectOnboardingV3Fn() { throw new Error("fixture: no onboarding observation"); },
@@ -437,7 +437,7 @@ test("RCD23: C22B - the refusal of a recursive grep over a tree the screen rejec
 });
 
 test("RCD24: C22B - Claude, Codex and Antigravity run the same recursive-grep rule, the refusal prints the admitted spelling, and the PowerShell tool is not widened", async (t) => {
-  const guard = await import("../hooks/guard-lifecycle-ready.mjs");
+  const guard = await import("../../hooks/guard-lifecycle-ready.mjs");
   // A governed, READY fixture: the guard enforces the closed grammar there (an ungoverned directory is not enforced at all).
   const project = repoFixture(t, {
     ...PLAIN_FILES, ".git/config": "x\n", "pipeline.user.yaml": "schema: pipeline.user.v3\n",
@@ -458,7 +458,7 @@ test("RCD24: C22B - Claude, Codex and Antigravity run the same recursive-grep ru
   assert.match(String(refused.stderr), /Rejected element: .*grep -rn needle \. --exclude-dir=\.git/u);
   assert.equal((await run("PowerShell", "grep -rn needle src")).exitCode, 2, "the PowerShell tool has no grep route; the rule widens nothing there");
   assert.equal((await run("PowerShell", "rg -n needle src")).exitCode, 0);
-  const grammar = (await import("./guard/grammar-denials.mjs")).ADMITTED_GRAMMAR_SHAPES.map((shape) => shape.spelling).join("\n");
+  const grammar = (await import("./grammar-denials.mjs")).ADMITTED_GRAMMAR_SHAPES.map((shape) => shape.spelling).join("\n");
   assert.match(grammar, /grep -r/u, "the printed grammar list names recursive grep");
   assert.match(grammar, /--exclude-dir/u);
 });

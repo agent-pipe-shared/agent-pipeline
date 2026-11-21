@@ -946,7 +946,8 @@ test("C30J-J18 two builds are byte-identical, the block is covered by the digest
 test("C30J-J18 pin: the builder reads the grammar from the guard module and types none of it", async () => {
   const g = await guardGrammar();
   const source = readFileSync(join(HERE, "..", "lib", "dispatch-briefing-build.mjs"), "utf8");
-  assert.match(source, /from "\.\/guard\/grammar-denials\.mjs"/u);
+  assert.match(source, /from "\.\/grammar-denials-core\.mjs"/u);
+  assert.doesNotMatch(source, /from "\.\/guard\//u, "layering: a lib file does not import lib/guard");
   for (const shape of g.ADMITTED_GRAMMAR_SHAPES) {
     assert.ok(!source.includes(shape.spelling.slice(0, 40)), `no typed copy of: ${shape.spelling.slice(0, 40)}`);
     assert.ok(!source.includes(shape.example), `no typed copy of: ${shape.example}`);

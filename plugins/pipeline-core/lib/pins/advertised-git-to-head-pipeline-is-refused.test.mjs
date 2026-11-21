@@ -81,7 +81,8 @@ test("P2 a real refusal renders every advertised shape and example", async () =>
   const denials = await import("../guard/grammar-denials.mjs");
   const rendered = [...GRAMMAR_DENIAL_REMEDY, ...(denials.GRAMMAR_DENIAL_REMEDY_SHORT ?? [])].join("\n");
   assert.ok(rendered.length > 0);
-  const source = readFileSync(join(guardDir, "grammar-denials.mjs"), "utf8");
+  // The declarations live in lib/grammar-denials-core.mjs; the guard file is a re-export facade, so read both.
+  const source = readFileSync(join(guardDir, "grammar-denials.mjs"), "utf8") + readFileSync(join(guardDir, "..", "grammar-denials-core.mjs"), "utf8");
   assert.match(source, /grammarShapeLines\(\)/u, "refusal text must be rendered from the shape table");
   assert.equal(guard("git log ; git status"), false, "control: a composed command is still refused");
 });

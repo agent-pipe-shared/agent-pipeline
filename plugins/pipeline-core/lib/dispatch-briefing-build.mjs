@@ -21,7 +21,7 @@ import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
 import {
   GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
   READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY, READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE,
-} from "./guard/grammar-denials.mjs";
+} from "./grammar-denials-core.mjs";
 
 export const BRIEFING_PACKAGE_SCHEMA = "pipeline.dispatch-briefing-package.v1";
 export const BRIEFING_BUILD_SCHEMA = "pipeline.dispatch-briefing.build.v1";

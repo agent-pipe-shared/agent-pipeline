@@ -976,7 +976,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   // budget-notice <- hooks/guard-dispatch-budget; answered-receipt <- scripts/advisory-host-bridge; sandbox-probe <- scripts/pipeline-start-preflight; admitted-consult (ALF-K32) <- scripts/advisory-host-bridge.
   "plugins/pipeline-core/lib/advisory-answered-receipt.mjs",
   "plugins/pipeline-core/scripts/advisory-admitted-consult.mjs",
-  "plugins/pipeline-core/lib/read-command-diagnosis.mjs",
+  "plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs",
+  // C33-LAY-GUARD2 (layering): the grammar-denials data module moved to lib (the guard file re-exports it); imported by guard/grammar-denials.mjs.
+  "plugins/pipeline-core/lib/grammar-denials-core.mjs",
   "plugins/pipeline-core/lib/dispatch-model-enforcement.mjs",
   "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
   "plugins/pipeline-core/lib/dispatch-budget-notice.mjs",

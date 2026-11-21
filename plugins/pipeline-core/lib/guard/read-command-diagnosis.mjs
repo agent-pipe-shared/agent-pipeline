@@ -11,8 +11,8 @@
  * Pure and read-only: it parses and re-asks `isReadOnlyDiagnosticCommand`, it grants nothing.
  */
 import { basename } from "node:path";
-import { parseGuardCommand } from "./guard-command-grammar-core.mjs";
-import { isReadOnlyDiagnosticCommand } from "./guard/shell-grammar.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 
 const quote = (word) => `'${String(word).replaceAll("'", "'\\''")}'`;
 

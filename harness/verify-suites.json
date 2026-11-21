@@ -357,7 +357,7 @@
     },
     {
       "name": "read-command-diagnosis-tests",
-      "file": "plugins/pipeline-core/lib/read-command-diagnosis.test.mjs",
+      "file": "plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs",
       "invariantPinned": "The unsupported-read refusal can name the single flag the closed shell grammar objects to, and never grants or blames an operand",
       "nonOverlapNote": "Distinct from the grammar admission suites: this one pins only the diagnosis helper and the refusal's Rejected element line"
     },

@@ -782,13 +782,17 @@ tool-layer `model` of a subagent dispatch is one the configured routing selects,
 so it decides whether `hooks/guard-dispatch.mjs` lets a dispatch inherit the
 session model); the module imports only kernel paths and is itself one.
 
-`plugins/pipeline-core/lib/read-command-diagnosis.mjs` becomes a kernel path once
+`plugins/pipeline-core/lib/guard/read-command-diagnosis.mjs` (relocated from `lib/` by the C33
+layering work) becomes a kernel path once
 `lib/guard/evaluate.mjs` imports it (it re-asks the closed shell grammar and names the one flag
 whose removal makes a refused read admitted, so it shapes the text of a guard refusal); it
 imports only modules that are already kernel paths. `plugins/pipeline-core/lib/plan-handoff-readiness.mjs`
 (decides whether a plan's delivery hand-off is ready, and words the refusal) is a kernel path
 because `scripts/pipeline-state.mjs` calls it at `submit-plan` and `present-plan` (PO decision
 D85, pulled into 0.7.0 on 2026-10-22); it imports only modules that are already kernel paths.
+`plugins/pipeline-core/lib/grammar-denials-core.mjs` (the closed-grammar denial texts and admitted shapes,
+moved from `lib/guard/grammar-denials.mjs` by the C33 layering work; the guard file is now a re-export
+facade) is a kernel path because that facade imports it; it imports nothing.
 
 Closure repair GMWKC01/GMWKC03 (2026-10-21) adds eight first-party modules that kernel
 files import and that were never listed; each executes with kernel authority:
