@@ -25,9 +25,8 @@ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs"
 import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./check-critic-skip-coverage.mjs";
 import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
 import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, validateSessionCriticReceipt, independenceFlagsConsistent, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "../lib/session-critic-finalizer-read.mjs";
-import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
-import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
-import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
+import { criticPoExceptionHostPorts } from "../lib/critic-po-exception-host.mjs";
 export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
 import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
 export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
@@ -1031,7 +1030,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
       if (!exact(rawRelease, ["schema", "packetId", "reason"]) || rawRelease.schema !== SESSION_CRITIC_RELEASE_REQUEST_SCHEMA) fail("SCF-RELEASE-REQUEST");
       return Object.freeze({ exitCode: 0, output: releaseCriticPacket({ controlRoot: controlRootFor(releaseRoot), packetId: rawRelease.packetId, reason: rawRelease.reason }) });
     }
-    if (!Array.isArray(argv) || (argv.length !== 5 && !optIn) || !["admit", "finalize", "register-batch", "append-correction", "po-exception-request", "po-exception-finalize"].includes(argv[0]) || argv[1] !== "--root" || argv[3] !== "--request") fail("SCF-USAGE", "usage: session-critic-finalizer.mjs <admit|finalize|register-batch|append-correction> --root <repo> --request <request file under scratch> (the export verb has its own usage)");
+    if (!Array.isArray(argv) || (argv.length !== 5 && !optIn) || !["admit", "finalize", "register-batch", "append-correction", "po-exception-request", "po-exception-finalize"].includes(argv[0]) || argv[1] !== "--root" || argv[3] !== "--request") fail("SCF-USAGE", "usage: session-critic-finalizer.mjs <admit|finalize|register-batch|append-correction|po-exception-request|po-exception-finalize> --root <repo> --request <scratch file> (export: own usage)");
     const root = realpathSync(resolve(argv[2]));
     const raw = readPhysicalRequest(root, argv[4]);
     if (argv[0] === "register-batch") {
@@ -1075,18 +1074,8 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
     }
     if (poSpec !== null) {
       const admitted = inspectClaimedSessionAdmission({ controlRoot: controlRootFor(root), packetId: request.packetId }, deps.packetDependencies);
-      const gitCommonDirectory = resolveCriticalApprovalCommonDir(root);
       const outcome = runCriticPoExceptionVerb({ verb: argv[0], spec: poSpec, packet: admitted.packet, admission: admitted.admission,
-        mode: (deps.readApprovalModeFn ?? readHumanApprovalMode)(root, { legacyKind: "push" }).mode,
-        trustAnchors: (() => { const policy = readCriticalHumanProofPolicy(root); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; })(),
-        readProof: (path) => { try { return readBoundedJson(root, path, "SCF-PO-EXCEPTION-PROOF"); } catch { return undefined; } },
-        writeRequestFile: (path, value) => { // exclusive under scratch/; the same bytes already there (a rerun) stay, other bytes refuse
-          const target = join(root, ...path.split("/")), bytes = `${JSON.stringify(value, null, 2)}\n`;
-          mkdirSync(dirname(target), { recursive: true });
-          try { writeFileSync(target, bytes, { flag: "wx", mode: 0o600 }); } catch (error) { if (error?.code !== "EEXIST" || readFileSync(target, "utf8") !== bytes) throw error; }
-        },
-        writeApproval: (approval) => writeCriticalApproval({ gitCommonDir: gitCommonDirectory, kind: CRITIC_PO_EXCEPTION_KIND, approval }),
-        readEnvelopes: () => readPrivateApprovals(gitCommonDirectory, CRITIC_PO_EXCEPTION_KIND),
+        ...criticPoExceptionHostPorts({ root, readJson: (path) => readBoundedJson(root, path, "SCF-PO-EXCEPTION-PROOF"), ...(deps.readApprovalModeFn ? { readMode: deps.readApprovalModeFn } : {}) }),
         finalize: (exception) => finalizeSessionCriticReview({ ...common, ...(exception.request.scope.kind === "round" ? {} : { verdict: (() => { try { return readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE"); } catch { fail("SCF-PO-EXCEPTION-MERGE-FIRST", "the exception is cleared and recorded; merge with critic-split-merge.mjs --packet <id> --po-exception <request file> --out <verdict file>, then run this verb again"); } })() }), poException: exception }, deps) });
       return Object.freeze({ exitCode: outcome.ok === true && (outcome.finalization === undefined || outcome.finalization.status === "completed") ? 0 : 2,
         output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });

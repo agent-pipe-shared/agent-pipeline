@@ -2413,7 +2413,9 @@ test("D173 a typed error keeps its code and gains a detail only when its message
   assert.equal(usage.output.code, "SCF-USAGE");
   assert.equal(usage.output.schema, SESSION_CRITIC_CLI_ERROR_SCHEMA);
   // 17: the usage refusal names the verbs and the argument shape (the detail is one line of at most 200 characters).
-  assert.equal(usage.output.detail, "SCF-USAGE: usage: session-critic-finalizer.mjs <admit|finalize|register-batch|append-correction> --root <repo> --request <request file under scratch> (the export verb has its own usage)");
+  // QG-04 restated (C33A): the two PO exception verbs are named too; the text is shortened to stay inside the 200 characters.
+  assert.equal(usage.output.detail, "SCF-USAGE: usage: session-critic-finalizer.mjs <admit|finalize|register-batch|append-correction|po-exception-request|po-exception-finalize> --root <repo> --request <scratch file> (export: own usage)");
+  assert.ok(usage.output.detail.length <= 200);
 });
 
 test("D173 an output without a detail is byte-identical to the old shape", () => {
@@ -2790,7 +2792,7 @@ test("17 the finalizer --help lists the closed finalization request keys and the
   assert.match(help.stdout, /pipeline\.session-critic-finalization-request\.v1 \(v2 adds review\.courseContext, v3 adds review\.genericBatchRef\)/u);
   const usage = runSessionCriticFinalizerCli(["bogus-verb"]);
   assert.equal(usage.output.code, "SCF-USAGE");
-  assert.match(usage.output.detail, /usage: session-critic-finalizer\.mjs <admit\|finalize\|register-batch\|append-correction> --root/u);
+  assert.match(usage.output.detail, /usage: session-critic-finalizer\.mjs <admit\|finalize\|register-batch\|append-correction\|po-exception-request\|po-exception-finalize> --root/u);
   assert.ok(usage.output.detail.length <= 200, "the detail is not cut inside the sentence");
 });
 
