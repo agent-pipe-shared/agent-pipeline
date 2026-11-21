@@ -21,7 +21,8 @@ The Claude Elephant session ends here because its token budget is spent. The nex
 - Critic suspended for this repository only; consumer projects run their own Critics. Full Verify only after asking the PO.
 - Token economy: no extra scouts, no repeated suites; small fixes directly in the Elephant (stage-0), larger disjoint slices as parallel Goldfish.
 - Never write private project names, people's names or machine paths into artefacts, commits or notes. The greenfield and the consumer project are referred to as "the greenfield" and "the consumer".
-- No stamp, install or push without the PO's word. The Elephant stamps (`scripts/stamp-candidate.mjs`, see `docs/operating-tools.md`, "Candidate stamp"); the PO installs.
+- **Stamp after every apply without asking** (PO 2026-11-21, superseding the earlier "no stamp without the PO's word"): once the PO has run an apply script, the Elephant stamps on its own (`scripts/stamp-candidate.mjs`, see `docs/operating-tools.md`, "Candidate stamp"). Install and push stay the PO's: the PO installs when they see fit, and every push needs the PO's signed approval.
+- **Build route on Antigravity:** plugin files are changed only in a build clone (`scratch/agent-out/c34/clone`, clone-slice route in `docs/operating-tools.md`); the main checkout's `plugins/pipeline-core` is refused by GS-6 in this runner. Export with `scripts/export-held-chain.mjs`, rehearse with `rehearse.mjs`, hand the PO the one apply command.
 - Time comparisons are net of PO waiting time and always shown as a table.
 
 ## 3. Working rules the Claude session learned the hard way
