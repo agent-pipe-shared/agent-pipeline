@@ -463,6 +463,7 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/portable-critic-export.mjs",
   "plugins/pipeline-core/lib/role-dispatch-preflight.mjs",
   "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
+  "plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs",
   "plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs",
   "plugins/pipeline-core/scripts/pipeline-update-channel.mjs",
   "plugins/pipeline-core/scripts/po-approval-request.mjs",

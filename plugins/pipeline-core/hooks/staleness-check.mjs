@@ -21,7 +21,7 @@ import { inspectPipelineUpdateAvailability } from "../scripts/ruleset-freshness.
 // identity -- see runScratchLifecycleForSessionStart below for the full wiring rationale.
 // Static import, matching NVA-STALENESSTLA-1's discipline above: this call is synchronous
 // end to end (spawnSync throughout), so no dynamic import is needed here either.
-import { runBootstrapScratchLifecycle } from "../scripts/pipeline-start-preflight.mjs";
+import { runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
 import { resolveRunnerHostPid } from "../lib/session-cleanup-recovery.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";

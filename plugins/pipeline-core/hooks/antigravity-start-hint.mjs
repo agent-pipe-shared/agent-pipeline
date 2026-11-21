@@ -6,7 +6,7 @@ import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
 import { fileURLToPath } from 'node:url';
 import { intakeVerbatimContextLines, sessionStartDecision } from './codex-session-start-hint.mjs';
 import { armAntigravityBootstrapSession } from './antigravity-bootstrap-lock.mjs';
-import { resolvePluginManifestVersion } from '../scripts/pipeline-start-preflight.mjs';
+import { resolvePluginManifestVersion } from '../lib/pipeline-start-preflight-core.mjs';
 import { nativeHookSessionId } from '../lib/native-hook-failure-memory.mjs';
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";

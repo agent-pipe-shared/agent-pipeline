@@ -100,7 +100,7 @@ import {
 import {
   coordinatorNextPhases,
   readCloseCoordinator,
-} from "../scripts/publication-close-journal.mjs";
+} from "../lib/publication-close-journal-core.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
