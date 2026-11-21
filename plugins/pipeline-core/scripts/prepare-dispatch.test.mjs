@@ -417,7 +417,7 @@ test("C28 the briefed tool budget of a part scales with its path count and never
   const large = budgetOf(render({ ...deltaSplitPreflight(), split: { entries: [entryOf("group-1", paths(14))] } })[0].text);
   assert.equal(small, criticToolBudget(2));
   assert.equal(large, criticToolBudget(14));
-  assert.ok(small < large && large <= 50, `${small} < ${large} <= 50`);
+  assert.ok(small < large && large <= 85, `${small} < ${large} <= 85 (the working cap)`);
   const unsplit = budgetOf(render({ ...deltaSplitPreflight(), split: undefined }, { reviewPaths: paths(5) })[0].text);
   assert.equal(unsplit, criticToolBudget(5), "an unsplit range is sized by the paths the preflight printed");
   assert.equal(budgetOf(render({ ...deltaSplitPreflight(), split: undefined })[0].text), 30, "without a path count the template default stays");

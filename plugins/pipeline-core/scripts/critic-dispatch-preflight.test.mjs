@@ -852,7 +852,7 @@ test("source callback emits exactly one closed detached packet-ready observation
   assert.equal(fs.existsSync(join(fx.root, "evidence", "interruption-collection")), false);
 });
 
-test("actual direct CLI preserves complete packet-ready and representative rejection protocols", (t) => {
+test("actual direct CLI preserves complete packet-ready and representative rejection protocols", async (t) => {
   const fx = captureFixture(t), value = input(fx);
   const before = git(fx.root, ["status", "--porcelain", "--untracked-files=all"]);
   const expected = preflightCriticDispatch(value);
@@ -867,7 +867,8 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
   // C22 (CGF-03, QG-04 restated in place): the printed-only `routeAssurance` is one more additive field next to the admit fields; every other key still equals the library result.
   // C28-CRITIC-TOIL (QG-04 restated in place): the printed-only `criticSizing` and `criticReviewPaths` are two more additive fields; every other key still equals the library result.
   const { admitRequest: printedAdmitRequest, admitCommand: printedAdmitCommand, nextStep: printedNextStep, criticDispatchPromptLines: _printedLines, taskIdResolution: _printedResolution, split: _printedSplit, routeAssurance: _printedAssurance, criticSizing: _printedSizing, criticReviewPaths: _printedPaths, ...printedRest } = JSON.parse(printedRun.stdout);
-  assert.deepEqual(_printedSizing.parts, [{ id: null, files: 1, toolBudget: 17, workingCap: 85, aboveBound: false }], "the one-file range prints the sizing of its one part");
+  const { criticToolBudget: budgetForFiles } = await import("../lib/critic-split.mjs");
+  assert.deepEqual(_printedSizing.parts, [{ id: null, files: 1, toolBudget: budgetForFiles(1), workingCap: 85, aboveBound: false }], "the one-file range prints the sizing of its one part");
   assert.deepEqual(_printedPaths, ["specs/spec.md"]);
   assert.equal(_printedSplit, undefined, "a one-file range carries no split");
   assert.equal(JSON.stringify(printedRest) + "\n", JSON.stringify(expected) + "\n");

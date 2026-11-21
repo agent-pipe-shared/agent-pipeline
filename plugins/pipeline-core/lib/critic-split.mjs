@@ -30,10 +30,16 @@ export const CRITIC_SPLIT_SCHEMA = "pipeline.critic-review-split.v1";
  * MEASURED: the greenfield Critic parts of 17 to 25 changed files reached the checkpoint at call 40 of 50 while still reading. With about 8 fixed calls (spec criterion,
  * guardrails, evidence, bindings, notes) that is (40 - 8) / 17 = 1.9 reads per file, so 2 (the file's diff and the source or test beside it). The verdict needs about 4 more.
  * Still a small sample, not a distribution of reviews: change the figures here and nowhere else.
+ * C33A PR-3 (a consumer round of 32 parts, 2026-11-21, calls taken from the Critics' hand-backs): parts of 27 and 28 files that returned a
+ * verdict used 68 to 71 calls, about 2.2 reads per file after the 12 fixed and verdict calls; the four parts that ended without a usable
+ * verdict used 79 to 81 calls, 2.4 to 2.8 reads per file at 25 and 28 files and 3.6 at 19 files (documentation and plan heavy). With 2
+ * reads per file a full part was briefed at 84 of the 94 calls any grant can reach, so a part that read more had no headroom left for a
+ * grant or the repair resume. The figure is therefore 3: the bound falls to 18 files, a full part is briefed below the ceiling, and the
+ * remaining headroom takes the repair resume or a grant. One round of one consumer, not a distribution.
  */
 export const CRITIC_MAX_TURNS = 100;
 export const CRITIC_FIXED_CALLS = 8;
-export const CRITIC_READS_PER_FILE = 2;
+export const CRITIC_READS_PER_FILE = 3;
 export const CRITIC_VERDICT_RESERVE = 4;
 const CRITIC_WORKING_CAP = dispatchWorkingCap(CRITIC_MAX_TURNS);
 const criticReviewNeed = (files) => CRITIC_FIXED_CALLS + CRITIC_READS_PER_FILE * files + CRITIC_VERDICT_RESERVE;
@@ -51,8 +57,12 @@ export const SPLIT_MAX_CHANGED_FILES = Math.floor((dispatchCheckpointThreshold(C
  * SPLIT_HEAVY_PART_FILES files AND more than SPLIT_MAX_PART_LINES lines. A part of fewer files stays whole whatever it weighs.
  */
 export const SPLIT_MAX_PART_LINES = 3000;
-/** The file count from which the weight bound applies (the failing part had 28 files and more than 6,000 lines). */
-export const SPLIT_HEAVY_PART_FILES = 20;
+/**
+ * The file count from which the weight bound applies (the failing part had 28 files and more than 6,000 lines). C33A PR-3: with the file
+ * bound at 18 a figure of 20 could never apply, so it is 12, below the new bound. NOT measured: the two heavy 19-file parts of the same
+ * round (3,588 and more diff lines) are the only observation, and one 19-file part of 4,761 diff lines passed within budget.
+ */
+export const SPLIT_HEAVY_PART_FILES = 12;
 /** The one overload rule every cut and every packing step uses. */
 export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
   return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);

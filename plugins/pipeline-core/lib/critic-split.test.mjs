@@ -83,13 +83,16 @@ test("C33-FR3 one file above the weight bound is never cut and nothing is droppe
 });
 
 test("C33-FR3b (PO decision 2026-11-21) a part of few files stays whole however heavy it is: weight alone never cuts a healthy part", () => {
-  const fx = rangeFixture({ ...many(splitLib.SPLIT_HEAVY_PART_FILES - 5, 400, "src/a"), ...many(20, 5, "src/b") });
+  // C33A PR-3: one file fewer than the heavy-part count, each far heavier than the weight bound allows in all, stays one entry.
+  const few = splitLib.SPLIT_HEAVY_PART_FILES - 1;
+  const fx = rangeFixture({ ...many(few, 400, "src/a"), ...many(20, 5, "src/b") });
   try {
+    assert.ok(few * 400 > splitLib.SPLIT_MAX_PART_LINES, "the few files weigh more than the weight bound");
     const split = buildCriticSplit({ root: fx.root, result: fx.result });
-    assert.ok(split !== null, "35 files are above the file bound, so the range is split");
+    assert.ok(split !== null, "the range is above the file bound, so it is split");
     const holders = split.entries.filter((entry) => entry.paths.some((path) => path.startsWith("src/a/")));
-    assert.equal(holders.length, 1, "the 15 files of 6,000 lines in all stay in one entry");
-    assert.equal(holders[0].paths.filter((path) => path.startsWith("src/a/")).length, 15);
+    assert.equal(holders.length, 1, `the ${few} heavy files stay in one entry`);
+    assert.equal(holders[0].paths.filter((path) => path.startsWith("src/a/")).length, few);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
