@@ -7,7 +7,7 @@ The Claude Elephant session ends here because its token budget is spent. The nex
 | Item | State |
 |---|---|
 | Candidate 33 | applied, stamped (`e04a56e7c`, version ending `700f405`), installed |
-| Candidate 33a | stamped (`81460f2e9`, version ending `f6aaf0e`) and installed on this machine for Claude (`pipeline-start` ready, hooks refreshed). **Antigravity has not been refreshed to 33a yet**: the start preflight reported the Antigravity loaded topology as `refresh-required`. Run the Antigravity install step (`install-agy.mjs` of the marketplace copy, plugin directory and global topology refresh, then a fresh session) and read the installed version back: it must end in `f6aaf0e`. |
+| Candidate 33a | stamped (`81460f2e9`, version ending `f6aaf0e`) and installed on this machine for Claude (`pipeline-start` ready, hooks refreshed) and for Antigravity (the Antigravity runner view's `plugin.json` reads `0.7.0+antigravity.20261121153337.f6aaf0e`). A Claude-side preflight shows the Antigravity topology as `refresh-required` only because it compares that view with the marketplace copy Claude loads; it is not evidence of a stale Antigravity install. The Antigravity session confirms its own version with its `pipeline-start` preflight. |
 | After the stamp | backlog intake only (no code): commits `de30a052b` to `bdf1cbf62` |
 | Push | nothing of 33a or later is pushed. The branch is `feat/sprint-alfred`, the push remote is `upstream` (fetching `origin` is broken on this machine). Every push needs the PO's signed approval on the exact commit; the operator label for `--by` is `APS`, given by the PO. |
 
