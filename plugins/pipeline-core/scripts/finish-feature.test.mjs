@@ -15,7 +15,7 @@ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.m
 import { humanCommandLine } from "../lib/human-command-render.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
 import { closeSbom } from "../lib/sbom-close.mjs";
-import { applyAcceptanceSection, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
+import { applyAcceptanceSection, describeFeatureAcceptanceRequest, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
 import { syncPublicCurrentState } from "./pipeline-state.mjs";
 import { buildAuditBundle, planAuditBundle, verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
 import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
@@ -1421,6 +1421,314 @@ test("C33-ACC-S1: --human-decline is unchanged: the decline record is stored byt
     assert.equal(result.message, "The acceptance was declined: the human's words are recorded (not as an acceptance), the bound Result is retired and the feature returns to a correction round without reopening the design. Nothing was closed, signed or pushed, and this call ran no Verify; any uncommitted outputs of an earlier call's Verify were discarded, and the next close verifies the new candidate again. Follow `next` in order.");
     assert.equal(readAcceptanceRecord(f.root, "feature-abc"), null); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false);
     assert.deepEqual(f.calls, [], "no State transition and no Verify"); assert.deepEqual(forbidden(f.calls), []);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// ---- C33-ACC-S3 (ADR-0106 stage 1, slice S3; AC-108 is the closest existing accepted criterion): in signature mode the close asks for the PO's signature and records the signed acceptance ----
+// Signature mode is the reader's fail-closed answer for everything it cannot prove (no committed file, an invalid value, an uncommitted file); only a committed, valid `chat` takes the chat path.
+// Every case asserts stored state (the request file, the record, the evidence files, the tree) or the exact printed repair, never only that some text changed.
+const PO_SCRIPT = fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url));
+const SIG_REQUEST_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-request.json";
+const SIG_PROOF_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-proof.json";
+const STANDING_CHECK = "any manual or real-device check of the product, which this close does not run";
+const treeOf = (f) => f.git("status", "--porcelain", "--untracked-files=all").trim();
+// A repository on the signature path: `acceptanceMode` null commits no pipeline.user.yaml (the default), a value commits that value; the project's trust anchor names a fixture key; scratch/ is ignored as onboarding seeds it.
+function signatureFixture({ anchor = true, mode = null, ...rest } = {}) {
+  const f = oneShotFixture({ acceptance: false, acceptanceMode: mode, ...rest });
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  f.pem = publicKey.export({ type: "spki", format: "pem" }); f.privateKey = privateKey;
+  writeFileSync(join(f.root, ".gitignore"), "/scratch/\n"); const paths = [".gitignore"];
+  if (anchor) {
+    mkdirSync(join(f.root, "project"), { recursive: true });
+    writeFileSync(join(f.root, "project/critical-human-proof.json"), JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [{ keyReference: "po-key", publicKeySha256: createHash("sha256").update(f.pem).digest("hex") }] }));
+    paths.push("project/critical-human-proof.json");
+  }
+  f.git("add", "--", ...paths); f.git("commit", "-q", "-m", "signature mode fixture");
+  return f;
+}
+const requestPathOf = (stop) => /--request (scratch\/acceptance-request-[a-f0-9]{16}\.json)/u.exec(stop.repair)?.[1];
+// What the signing command writes: the proof mirrored next to the request, signed over the intent digest (the SBOM override cases sign the same way).
+function signAcceptance(f, requestPath, { key = f.privateKey, reference = "po-key", pem = f.pem, message = null } = {}) {
+  const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
+  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: reference, publicKey: pem, signatureBase64: nodeSign(null, Buffer.from(message ?? request.approvalIntent.sha256, "utf8"), key).toString("base64") };
+  const proofPath = requestPath.replace("request", "proof"); writeFileSync(join(f.root, proofPath), JSON.stringify(proof));
+  return { request, proof, proofPath };
+}
+function signedClose(f, extra = {}) {
+  const asked = oneShotClose({ ...f.input, ...extra }, { runCommand: f.runner });
+  const requestPath = requestPathOf(asked.stop);
+  const signed = signAcceptance(f, requestPath);
+  const passed = oneShotClose({ ...f.input, ...extra, acceptanceProof: signed.proofPath }, { runCommand: f.runner });
+  return { asked, passed, requestPath, ...signed };
+}
+const nothingRecorded = (f) => { assert.equal(readAcceptanceRecord(f.root, "feature-abc"), null, "no acceptance is recorded"); for (const path of [ACCEPTANCE_FILE, SIG_REQUEST_EVIDENCE, SIG_PROOF_EVIDENCE]) assert.equal(existsSync(join(f.root, path)), false, `${path} does not exist`); };
+const fileHash = (f, path) => sha256Of(readFileSync(join(f.root, path)));
+// The stand-in State writer closes the feature when the close runs to its end; a late stage that failed leaves State active. `onlyOwn` also removes the outputs of the later stages, so every dirty path is an own output and the leftover rollback applies.
+function rewindClose(f, { onlyOwn = false } = {}) {
+  f.git("checkout", "--", STATE_PATH); f.setPhase("none");
+  if (onlyOwn) for (const name of ["gate-changes.json", "tracked-close.json"]) rmSync(join(f.root, "specs/feature-abc/evidence", name), { force: true });
+}
+
+test("C33-ACC-S3: signature mode, first call: the close stops after the Verify with the signature request under scratch/, one ready sign-intent command and the rerun with --acceptance-proof, and records nothing", () => {
+  const f = signatureFixture();
+  try {
+    const read = readHumanApprovalMode(f.root, { legacyKind: "push" }); assert.deepEqual({ mode: read.mode, source: read.source }, { mode: "signature", source: "default" });
+    const head = headOf(f); const tree = f.git("rev-parse", "HEAD^{tree}").trim();
+    const asked = oneShotClose(f.input, { runCommand: f.runner });
+    assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED" }, JSON.stringify(asked).slice(0, 500));
+    const requestPath = requestPathOf(asked.stop); assert.ok(requestPath, asked.stop.repair);
+    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
+    assert.equal(request.schema, "pipeline.feature-acceptance-request.v1"); assert.equal(request.featureId, "feature-abc");
+    assert.deepEqual(request.candidate, { commit: head, tree }, "the request binds HEAD commit and tree");
+    assert.deepEqual(request.openChecks, [STANDING_CHECK]); assert.equal(request.startedNote, null); assert.equal(request.criticCourseKey, null, "the close holds no registration commit and no accepted reference, so the Critic course key is not bound");
+    assert.equal(requestPath, `scratch/acceptance-request-${request.intentSha256.slice(0, 16)}.json`);
+    assert.notEqual(describeFeatureAcceptanceRequest(request, request.intentSha256), null, "the signing script can describe exactly this request");
+    const proofPath = requestPath.replace("request", "proof");
+    assert.ok(asked.stop.repair.includes(humanCommandLine({ argv: [PO_SCRIPT, "sign-intent", "--repo-root", f.root, "--request", requestPath] })), "the one ready command, built with the shared renderer");
+    assert.ok(asked.stop.repair.includes(`${chatRerun(f)} --acceptance-proof ${proofPath}`), "the rerun names the proof the signing command writes");
+    assert.ok(asked.stop.reason.includes(`candidate ${head}`) && asked.stop.reason.includes(STANDING_CHECK), asked.stop.reason);
+    assert.deepEqual(f.calls, BEFORE_THE_QUESTION, "the candidate Verify ran before the signature was asked for");
+    nothingRecorded(f); assert.equal(treeOf(f), `?? ${VERIFY_PATH}`, "only the Verify output is left; the request is under the ignored scratch/");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: a --human-acceptance answer records nothing, whatever it says, and ends in the same signature stop", () => {
+  const f = signatureFixture();
+  try {
+    for (const answer of ["yes, I accept", "no, it crashes"]) {
+      const stopped = oneShotClose({ ...f.input, humanAcceptance: answer }, { runCommand: f.runner });
+      assert.deepEqual({ status: stopped.status, stage: stopped.stage, code: stopped.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED" }, `${answer}: ${JSON.stringify(stopped).slice(0, 300)}`);
+      assert.match(stopped.stop.reason, /--human-acceptance/u); assert.ok(requestPathOf(stopped.stop), "the request to sign is printed anyway");
+      nothingRecorded(f);
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: a valid proof of a trusted key closes and stores the record with basis signature plus the request and the proof next to it; the rerun without the proof finds the acceptance again", () => {
+  const f = signatureFixture();
+  try {
+    const head = headOf(f);
+    const { asked, passed, request, proof, proofPath } = signedClose(f);
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
+    const intent16 = request.intentSha256.slice(0, 16);
+    const record = readAcceptanceRecord(f.root, "feature-abc");
+    assert.deepEqual({ candidate: record.candidate, answer: record.answer, basis: record.basis, key: record.signature.keyReference, intent: record.signature.intent, openChecks: record.openChecks }, { candidate: head, answer: `accepted by signature (intent ${intent16})`, basis: "signature", key: "po-key", intent: intent16, openChecks: [STANDING_CHECK] });
+    assert.match(record.signature.proof, /^[a-f0-9]{16}$/u);
+    assert.match(readFileSync(join(f.root, ACCEPTANCE_FILE), "utf8"), /^- Record type: a signed acceptance by the PO's key; /mu);
+    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")), request, "the tracked copy of the request"); assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_PROOF_EVIDENCE), "utf8")), proof, "the tracked copy of the proof");
+    for (const path of [ACCEPTANCE_FILE, SIG_REQUEST_EVIDENCE, SIG_PROOF_EVIDENCE]) assert.ok(passed.commit.paths.includes(path), `${path} travels in the one close commit`);
+    assert.equal(existsSync(join(f.root, proofPath)), true, "the scratch proof is left alone");
+    assert.deepEqual(forbidden(f.calls), []);
+    // The rerun without the proof (a late stage failed, or the call is simply repeated): the evidence files are read where the record is read, before the leftovers are discarded, and written again with the record.
+    const stored = () => ({ record: fileHash(f, ACCEPTANCE_FILE), request: fileHash(f, SIG_REQUEST_EVIDENCE), proof: fileHash(f, SIG_PROOF_EVIDENCE) });
+    const before = stored();
+    // (1) a late stage failed: State is active again, the close's later outputs are still in the tree, so nothing is discarded and the record and its files are found where they are.
+    rewindClose(f);
+    const again = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(again.status, "commit-required", JSON.stringify(again).slice(0, 500)); assert.deepEqual(stored(), before, "the stored record and both evidence files are byte-identical after the rerun");
+    assert.ok(!again.stages.includes("discard-own-leftovers") && again.stages.includes("acceptance-record"), JSON.stringify(again.stages));
+    // (2) only the close's own outputs are left: the rollback deletes the uncommitted record and both evidence files BEFORE the reuse is decided, so they were read first and are written again byte for byte.
+    rewindClose(f, { onlyOwn: true });
+    const third = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(third.status, "commit-required", JSON.stringify(third).slice(0, 500)); assert.deepEqual(stored(), before, "byte-identical after the rollback and the rewrite");
+    assert.ok(third.stages.includes("discard-own-leftovers") && third.stages.includes("acceptance-record"), JSON.stringify(third.stages));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: a proof for another candidate, other open checks or another note is ACCEPTANCE-PROOF-STALE with a fresh request; the fresh request can then be signed (second action after a refusal)", () => {
+  const f = signatureFixture();
+  try {
+    const asked = oneShotClose(f.input, { runCommand: f.runner }); const oldPath = requestPathOf(asked.stop); const old = signAcceptance(f, oldPath);
+    const otherChecks = oneShotClose({ ...f.input, openChecks: ["real device check"], acceptanceProof: old.proofPath }, { runCommand: f.runner });
+    assert.equal(otherChecks.stop.code, "ACCEPTANCE-PROOF-STALE"); assert.notEqual(requestPathOf(otherChecks.stop), oldPath, "the fresh request is another file"); nothingRecorded(f);
+    assert.ok(otherChecks.stop.repair.includes("--open-checks \"real device check\"") && otherChecks.stop.repair.includes(`--acceptance-proof ${requestPathOf(otherChecks.stop).replace("request", "proof")}`));
+    writeFileSync(join(f.root, "note.txt"), "a later commit\n"); f.git("add", "--", "note.txt"); f.git("commit", "-q", "-m", "later");
+    const moved = oneShotClose({ ...f.input, acceptanceProof: old.proofPath }, { runCommand: f.runner });
+    assert.equal(moved.stop.code, "ACCEPTANCE-PROOF-STALE"); const freshPath = requestPathOf(moved.stop); assert.notEqual(freshPath, oldPath);
+    assert.equal(JSON.parse(readFileSync(join(f.root, freshPath), "utf8")).candidate.commit, headOf(f), "the fresh request names the moved HEAD"); nothingRecorded(f);
+    const fresh = signAcceptance(f, freshPath);
+    const passed = oneShotClose({ ...f.input, acceptanceProof: fresh.proofPath }, { runCommand: f.runner });
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 400)); assert.equal(readAcceptanceRecord(f.root, "feature-abc").candidate, headOf(f));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: an untrusted key, a wrong signature and an unreadable proof are refused with their own code and a runnable repair; nothing is recorded", () => {
+  const f = signatureFixture();
+  try {
+    const asked = oneShotClose(f.input, { runCommand: f.runner }); const requestPath = requestPathOf(asked.stop); const proofPath = requestPath.replace("request", "proof");
+    const run = () => oneShotClose({ ...f.input, acceptanceProof: proofPath }, { runCommand: f.runner });
+    const stranger = generateKeyPairSync("ed25519");
+    signAcceptance(f, requestPath, { key: stranger.privateKey, reference: "other-key", pem: stranger.publicKey.export({ type: "spki", format: "pem" }) });
+    const untrusted = run(); assert.equal(untrusted.stop.code, "ACCEPTANCE-PROOF-KEY-UNTRUSTED"); assert.match(untrusted.stop.repair, /project\/critical-human-proof\.json/u);
+    signAcceptance(f, requestPath, { message: "something else" });
+    const invalid = run(); assert.equal(invalid.stop.code, "ACCEPTANCE-PROOF-INVALID");
+    writeFileSync(join(f.root, proofPath), "{ not json");
+    const unreadable = run(); assert.equal(unreadable.stop.code, "ACCEPTANCE-PROOF-UNREADABLE");
+    rmSync(join(f.root, proofPath)); assert.equal(run().stop.code, "ACCEPTANCE-PROOF-UNREADABLE", "a missing file is unreadable too");
+    for (const stopped of [untrusted, invalid, unreadable]) { assert.ok(stopped.stop.repair.includes(humanCommandLine({ argv: [PO_SCRIPT, "sign-intent", "--repo-root", f.root, "--request", requestPath] })), "each refusal names the signing command again"); assert.ok(stopped.stop.repair.includes(`--acceptance-proof ${proofPath}`)); }
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode without a trust anchor in the project: the signed proof cannot pass (ACCEPTANCE-NO-TRUST-ANCHOR) and the repair names the one-time key setup", () => {
+  const f = signatureFixture({ anchor: false });
+  try {
+    const asked = oneShotClose(f.input, { runCommand: f.runner }); assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED");
+    const signed = signAcceptance(f, requestPathOf(asked.stop));
+    const refused = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: f.runner });
+    assert.equal(refused.stop.code, "ACCEPTANCE-NO-TRUST-ANCHOR"); assert.match(refused.stop.repair, /po-human-approval\.mjs setup --repo-root /u); assert.ok(refused.stop.repair.includes(`--acceptance-proof ${signed.proofPath}`));
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: an attribution record for this very candidate does not count; the close asks again, and the signed record then replaces it", () => {
+  const f = signatureFixture();
+  try {
+    const head = headOf(f);
+    writeFileSync(join(f.root, ACCEPTANCE_FILE), applyAcceptanceSection(null, renderAcceptanceSection({ candidate: head, answer: "yes, I accept", openChecks: [STANDING_CHECK] })));
+    assert.equal(readAcceptanceRecord(f.root, "feature-abc").candidate, head, "the chat record names this candidate");
+    const asked = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300)); assert.deepEqual(f.calls, BEFORE_THE_QUESTION);
+    assert.equal(existsSync(join(f.root, SIG_REQUEST_EVIDENCE)), false);
+    const signed = signAcceptance(f, requestPathOf(asked.stop));
+    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: f.runner });
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 300)); assert.equal(readAcceptanceRecord(f.root, "feature-abc").basis, "signature");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: a signed record whose evidence file is missing or altered, or whose text was edited, does not count; the close asks again and the rollback leaves no record behind", () => {
+  const tamper = {
+    "the request evidence file is missing": (f) => rmSync(join(f.root, SIG_REQUEST_EVIDENCE)),
+    "the proof evidence file is missing": (f) => rmSync(join(f.root, SIG_PROOF_EVIDENCE)),
+    "the proof evidence file is altered": (f) => { const proof = JSON.parse(readFileSync(join(f.root, SIG_PROOF_EVIDENCE), "utf8")); proof.signatureBase64 = Buffer.from("not the signature").toString("base64"); writeFileSync(join(f.root, SIG_PROOF_EVIDENCE), `${JSON.stringify(proof, null, 2)}\n`); },
+    "the request evidence file names other open checks": (f) => { const request = JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")); request.openChecks = ["a different check"]; writeFileSync(join(f.root, SIG_REQUEST_EVIDENCE), `${JSON.stringify(request, null, 2)}\n`); },
+    "the record text names another intent": (f) => { const text = readFileSync(join(f.root, ACCEPTANCE_FILE), "utf8"); writeFileSync(join(f.root, ACCEPTANCE_FILE), text.replace(/intent [0-9a-f]{16}, proof/u, "intent 0000000000000000, proof")); },
+  };
+  for (const [name, change] of Object.entries(tamper)) {
+    const f = signatureFixture();
+    try {
+      const done = signedClose(f); assert.equal(done.passed.status, "commit-required", `${name}: ${JSON.stringify(done.passed).slice(0, 300)}`);
+      rewindClose(f, { onlyOwn: true }); change(f);
+      const callsBefore = f.calls.length;
+      const asked = oneShotClose(f.input, { runCommand: f.runner });
+      assert.equal(asked.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", `${name}: ${JSON.stringify(asked).slice(0, 300)}`);
+      assert.ok(f.calls.length > callsBefore, "the Verify ran again before the question");
+      nothingRecorded(f); assert.equal(treeOf(f), `?? ${VERIFY_PATH}`, `${name}: the discard removed every own output`);
+    } finally { rmSync(f.root, { recursive: true, force: true }); }
+  }
+});
+
+test("C33-ACC-S3: signature mode: --human-decline is unchanged (record bytes, result, no Verify) and discards the signed evidence a rerun would otherwise find", () => {
+  const f = signatureFixture();
+  try {
+    const head = headOf(f); const answer = "no, the start button does nothing";
+    const result = oneShotClose({ ...f.input, humanDecline: answer, openChecks: ["real device check"] }, { runCommand: f.runner, nowFn: () => "2026-11-20T09:00:00.000Z" });
+    assert.equal(result.status, "declined", JSON.stringify(result).slice(0, 400));
+    const expected = ["<!-- close-decline:begin -->", "## Human decline of this feature package", "", `- Candidate: \`${head}\``, "- Declined at: 2026-11-20T09:00:00.000Z", `- Answer (literal): ${JSON.stringify(answer)}`,
+      "- Open checks:", "  - real device check", `  - ${STANDING_CHECK}`,
+      "- Record type: an attribution record of the human's answer in the chat. It is not an acceptance and not a signature; the feature returns to a correction round (correction dispatch, Critic delta round, then the close again) without reopening the design.",
+      "<!-- close-decline:end -->", ""].join("\n");
+    assert.equal(readFileSync(join(f.root, result.decline.path), "utf8"), expected, "the same bytes as in chat mode"); assert.deepEqual(f.calls, [], "no Verify");
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = signatureFixture();
+  try {
+    assert.equal(signedClose(g).passed.status, "commit-required"); rewindClose(g);
+    const declined = oneShotClose({ ...g.input, humanDecline: "no, it crashes" }, { runCommand: g.runner });
+    assert.equal(declined.status, "declined", JSON.stringify(declined).slice(0, 300)); assert.ok(declined.stages.includes("discard-own-leftovers"));
+    nothingRecorded(g);
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: the mode decides: a missing, invalid or uncommitted value takes the signature path, a committed chat value (either key) and only that takes the chat path; the reader is injectable", () => {
+  const signatureStop = (f, extra = {}, deps = {}) => { const stopped = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept", ...extra }, { runCommand: f.runner, ...deps }); assert.equal(stopped.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(stopped).slice(0, 300)); nothingRecorded(f); };
+  const invalid = signatureFixture({ mode: "banana" });
+  try { assert.equal(readHumanApprovalMode(invalid.root, { legacyKind: "push" }).source, "invalid"); signatureStop(invalid); } finally { rmSync(invalid.root, { recursive: true, force: true }); }
+  const uncommitted = signatureFixture();
+  try { writeFileSync(join(uncommitted.root, "pipeline.user.yaml"), "gates:\n  human_approval: chat\n"); assert.equal(readHumanApprovalMode(uncommitted.root, { legacyKind: "push" }).source, "uncommitted"); signatureStop(uncommitted); } finally { rmSync(uncommitted.root, { recursive: true, force: true }); }
+  const legacy = signatureFixture();
+  try {
+    writeFileSync(join(legacy.root, "pipeline.user.yaml"), "gates:\n  push_approval: chat\n"); legacy.git("add", "--", "pipeline.user.yaml"); legacy.git("commit", "-q", "-m", "legacy chat");
+    const chat = oneShotClose({ ...legacy.input, humanAcceptance: "yes, I accept" }, { runCommand: legacy.runner });
+    assert.equal(chat.status, "commit-required", JSON.stringify(chat).slice(0, 300)); assert.equal(readAcceptanceRecord(legacy.root, "feature-abc").basis, "attribution"); assert.equal(existsSync(join(legacy.root, SIG_REQUEST_EVIDENCE)), false);
+  } finally { rmSync(legacy.root, { recursive: true, force: true }); }
+  const injected = signatureFixture();
+  try {
+    signatureStop(injected, {}, { readApprovalMode: () => { throw new Error("unreadable"); } });
+    signatureStop(injected, {}, { readApprovalMode: () => ({ mode: "anything else" }) });
+    signatureStop(injected, {}, { readApprovalMode: () => null });
+    const chat = oneShotClose({ ...injected.input, humanAcceptance: "yes, I accept" }, { runCommand: injected.runner, readApprovalMode: () => ({ mode: "chat" }) });
+    assert.equal(chat.status, "commit-required", JSON.stringify(chat).slice(0, 300)); assert.equal(readAcceptanceRecord(injected.root, "feature-abc").basis, "attribution");
+  } finally { rmSync(injected.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: chat mode ignores the new flags: no request, no evidence file, the attribution record as today", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    onTheChatPath(f);
+    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept", acceptanceProof: "scratch/acceptance-proof-0123456789abcdef.json", startedNote: "opened it in a browser" }, { runCommand: f.runner });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 300));
+    assert.equal(readAcceptanceRecord(f.root, "feature-abc").basis, "attribution"); assert.equal(existsSync(join(f.root, SIG_REQUEST_EVIDENCE)), false); assert.equal(existsSync(join(f.root, "scratch")), false, "no request file");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: signature mode: a resumed close never asks, and a Result bootstrap re-entry does not carry the proof (it names a commit the bootstrap moved)", () => {
+  const resumed = signatureFixture({ startPhase: "checkpointed" });
+  try {
+    const result = oneShotClose({ ...resumed.input, criticPacketId: null, resumeLifecycleId: "lc-1" }, { runCommand: resumed.runner });
+    assert.notEqual(result.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(result).slice(0, 300)); assert.notEqual(result.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED"); assert.equal(existsSync(join(resumed.root, "scratch")), false, "no request was written");
+  } finally { rmSync(resumed.root, { recursive: true, force: true }); }
+  const f = signatureFixture({ continuity: true, resultBound: false, bootstrap: "agent" });
+  try {
+    const before = headOf(f);
+    const stopped = oneShotClose({ ...f.input, acceptanceProof: "scratch/acceptance-proof-0123456789abcdef.json" }, { runCommand: f.runner });
+    assert.notEqual(headOf(f), before, "the bootstrap commit moved HEAD");
+    assert.equal(stopped.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(stopped).slice(0, 400)); assert.match(stopped.stop.repair, /The proof given with --acceptance-proof was not carried over/u);
+    assert.equal(JSON.parse(readFileSync(join(f.root, requestPathOf(stopped.stop)), "utf8")).candidate.commit, headOf(f), "the request names the post-bootstrap HEAD");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: --started-note is bound into the request, repeated in every printed rerun and shown to the signer; a proof for another note is stale; an unsafe note is refused", () => {
+  const f = signatureFixture();
+  try {
+    const note = "opened it in a browser and pressed start; the board showed one card";
+    const { asked, passed, request } = signedClose(f, { startedNote: note });
+    assert.equal(request.startedNote, note); assert.ok(asked.stop.repair.includes(`--started-note ${JSON.stringify(note)}`), asked.stop.repair);
+    assert.ok(describeFeatureAcceptanceRequest(request, request.intentSha256).lines.some((line) => line.includes(note)), "the signer sees the note");
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 300));
+    assert.equal(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")).startedNote, note);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  const g = signatureFixture();
+  try {
+    const asked = oneShotClose({ ...g.input, startedNote: "one note" }, { runCommand: g.runner }); const signed = signAcceptance(g, requestPathOf(asked.stop));
+    const stale = oneShotClose({ ...g.input, startedNote: "another note", acceptanceProof: signed.proofPath }, { runCommand: g.runner });
+    assert.equal(stale.stop.code, "ACCEPTANCE-PROOF-STALE"); nothingRecorded(g);
+    for (const bad of ["", " ", "a\nb", "x".repeat(501), "I opened /home/someone/app in a browser", "padded "]) assert.throws(() => oneShotClose({ ...g.input, startedNote: bad }, { runCommand: g.runner }), (error) => error.code === "FINISH-STARTED-NOTE", JSON.stringify(bad));
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: the flags: a proof path of another shape is refused, both flags are in the one-shot usage, and the command line accepts them", () => {
+  const f = signatureFixture();
+  try {
+    for (const bad of ["../outside.json", "scratch/acceptance-proof-XYZ.json", "scratch/sbom-override-proof-0123456789abcdef.json", "scratch/acceptance-proof-0123456789abcdef.json.x", ""]) assert.throws(() => oneShotClose({ ...f.input, acceptanceProof: bad }, { runCommand: f.runner }), (error) => error.code === "FINISH-ACCEPTANCE-PROOF", JSON.stringify(bad));
+    const run = (...args) => spawnSync(process.execPath, [FINISH_SCRIPT, "--one-shot", "--by", "PO", "--architecture-impact", "no-architecture-impact", ...args], { encoding: "utf8" });
+    const refused = run("--acceptance-proof", "../outside.json"); assert.equal(refused.status, 2); assert.match(refused.stderr, /FINISH-ACCEPTANCE-PROOF/u);
+    const accepted = run("--root", f.root, "--acceptance-proof", "scratch/acceptance-proof-0123456789abcdef.json", "--started-note", "opened it"); assert.doesNotMatch(accepted.stderr, /FINISH-USAGE/u, "both flags are in the flag table");
+    const usage = run("--bogus-flag", "x"); assert.match(usage.stderr, /--acceptance-proof scratch\/acceptance-proof-<16 hex>\.json/u); assert.match(usage.stderr, /--started-note/u);
+    const help = spawnSync(process.execPath, [FINISH_SCRIPT, "--help"], { encoding: "utf8" }); assert.match(help.stdout, /--acceptance-proof scratch\/acceptance-proof-<16 hex>\.json/u); assert.match(help.stdout, /--started-note/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACC-S3: the closed-local status names the basis of the recorded acceptance (signature or attribution)", () => {
+  const f = closedLocalFixture({ acceptanceMode: null });
+  try {
+    const head = headOf(f);
+    writeFileSync(join(f.root, ACCEPTANCE_FILE), applyAcceptanceSection(null, renderAcceptanceSection({ candidate: head, answer: "accepted", openChecks: ["device check"] })));
+    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).closeStatus.productAcceptance.basis, "attribution");
+    const intentSha256 = "a".repeat(64);
+    writeFileSync(join(f.root, ACCEPTANCE_FILE), applyAcceptanceSection(null, renderAcceptanceSection({ candidate: head, answer: "accepted by signature (intent aaaaaaaaaaaaaaaa)", openChecks: ["device check"], basis: "signature", authority: { keyReference: "po-key", intentSha256, proofSha256: "b".repeat(64) } })));
+    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).closeStatus.productAcceptance.basis, "signature");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
