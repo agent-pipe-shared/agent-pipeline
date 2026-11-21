@@ -130,8 +130,8 @@ import { isOwnedStateAuthorityWriteHandle, observeStateAuthorityWrite,
   observeStateAuthorityCompanionWrite, observeStateAuthorityCompanionWriteTerminal,
   getOwnedStateAuthorityCompanionContextHandle, readState as readSanctionedPlanState,
   readAcceptedDeliveryContract as readSanctionedAcceptedContract,
-  statePath as statePathForMethod, run as runSanctionedCompanionState,
-  inspectOwnedContinuityStateWriterLock } from "../scripts/pipeline-state.mjs";
+  statePath as statePathForMethod, inspectOwnedContinuityStateWriterLock } from "../scripts/pipeline-state.mjs";
+import { runSanctionedPipelineState } from "./pipeline-state-authority-owner-slot.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {inspectSourceOwnedSessionAuthorityMember} from "./session-authority-registry.mjs";
 import {sameProcess as sameOwnedVerificationProcess} from "./codex-host-process-journal.mjs";
@@ -8166,7 +8166,7 @@ function runOwnedContinuityCompanionState(operation,executionHandle,entry,argv,e
     continuityCompanionCurrent(value,{repository:operation.data.repository,entry});
     const exercise=controlledAfkExerciseCompanion(operation,executionHandle,entry,argv);
     if(exercise)return exercise.result;
-    return runSanctionedCompanionState(argv,{dir:operation.data.repository.primaryRoot});
+    return runSanctionedPipelineState(argv,{dir:operation.data.repository.primaryRoot});
   });
   return entry==='close-feature'
     ? runOwnedContinuityRetiredTerminal(operation,entry,execute) : execute();
@@ -8543,7 +8543,7 @@ function continuityMethodInvoke(record,argv) {
   const logs=[],prior={log:console.log,error:console.error,warn:console.warn};
   for (const channel of Object.keys(prior)) console[channel]=(...args)=>logs.push({channel,text:args.map(String).join(' ')});
   let result;
-  try {result=runSanctionedCompanionState(argv,{dir:record.repository.primaryRoot});}
+  try {result=runSanctionedPipelineState(argv,{dir:record.repository.primaryRoot});}
   finally {Object.assign(console,prior);}
   record.calls.push({argv:[...argv],result,logs});
   if (result!==0) fail('SDC-AUTHORITY-UNAVAILABLE',`controlled continuity genuine ${argv[0]} prerequisite unavailable`);
@@ -8961,7 +8961,7 @@ function controlledAfkExerciseRefuse(error) {
 }
 function controlledAfkExerciseSourceContext() {
   return ['onboarding-continuity.mjs','afk-transaction-host.mjs','afk-ledger.mjs',
-    'session-requester-bridge.mjs','../scripts/pipeline-state.mjs'].map(name=>{
+    'session-requester-bridge.mjs','../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs'].map(name=>{
       const path=fileURLToPath(new URL(name,import.meta.url));
       return continuityAuthorityFact(path,'controlled-afk-exercise-source',{pathSha256:canonicalSha256(path)});
     });
@@ -9387,7 +9387,7 @@ function controlledAfkExerciseCompanion(operation,executionHandle,entry,argv) {
       ||context.entry!==entry||value.reachedStage!==null)
     fail('SDC-AUTHORITY-CAS','controlled AFK companion ownership changed');
   value.reachedStage='inside-fixed-companion-without-context';
-  return {result:continuityCompanionContextScope.exit(()=>runSanctionedCompanionState(argv,{dir:operation.data.repository.primaryRoot}))};
+  return {result:continuityCompanionContextScope.exit(()=>runSanctionedPipelineState(argv,{dir:operation.data.repository.primaryRoot}))};
 }
 export function observeSourceOwnedControlledMethodAfkHostCheckpoint(input) {
   const value=controlledAfkExerciseCurrent();
@@ -9488,7 +9488,7 @@ const controlledContinuityTicketCases=new Set(['AFTICKET001','AFTICKET002','AFTI
 const controlledContinuityRequestKeys=new Set(['operationHandle','executionHandle','expectedMemberRef','expectedStateSha256','entry','argv']);
 function controlledContinuityModules() {
   return ['onboarding-continuity.mjs','session-authority-registry.mjs','session-requester-bridge.mjs',
-    '../scripts/pipeline-state.mjs','afk-isolated-repository-custody.mjs'].map(name=>{
+    '../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','afk-isolated-repository-custody.mjs'].map(name=>{
       const path=fileURLToPath(new URL(name,import.meta.url));
       return continuityAuthorityFact(path,'controlled-continuity-exercise-source',{pathSha256:canonicalSha256(path)});
     });

@@ -987,3 +987,384 @@ test("EDG05 the number of open edges is exact and the JSON lists only the first 
   assert.deepEqual([edges.open, edges.edges, edges.entries.length], [25, 25, 20]);
   assert.deepEqual([edges.entries[0].to, edges.entries[19].to], ["m00", "m19"]);
 });
+
+// ADR-0108 (candidate 33, trust-anchor slice 1): the mandatory negative cases N1 to N6 of the state-authority write seam
+// (specs/sprint-alfred-epic/plans/c33/trust-anchor-seam-design.md, section 3.5) and the source case on the single claim site.
+// Slice 1 form: the only seam module is the leaf owner slot. The steps that name the owner port, the owner core, the lock core and
+// the registry form of N1 join their case in the slice that creates the module. A case that needs a fresh module graph runs in a
+// child process. The parts about handles, maps and ports assert what the facade does today, through its exports, and keep asserting
+// it while the code moves.
+const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
+const SEAM_FILES = Object.freeze({
+  slot: "lib/pipeline-state-authority-owner-slot.mjs", facade: "scripts/pipeline-state.mjs", registry: "lib/session-authority-registry.mjs",
+  observers: "lib/session-authority-observers.mjs", calibration: "lib/calibration-verify-commit-transition.mjs", worktree: "lib/worktree-lifecycle.mjs",
+  governance: "lib/governance-scope.mjs", courseFixture: "lib/test-item-approved-course-fixture.mjs",
+});
+const seamPath = (name) => path.join(PLUGIN_DIR, ...SEAM_FILES[name].split("/"));
+const OWNER_REFUSAL = Object.freeze({ invalid: "PS-AUTHORITY-OWNER-INVALID", foreign: "PS-AUTHORITY-OWNER-FOREIGN", conflict: "PS-AUTHORITY-OWNER-CONFLICT", unregistered: "PS-AUTHORITY-OWNER-UNREGISTERED" });
+// What every child script starts with: `url` (the module addresses) is prepended by seamChild.
+const SEAM_CHILD_PRELUDE = `
+const quiet = (fn) => { const saved = { log: console.log, error: console.error, warn: console.warn }; console.log = console.error = console.warn = () => {}; try { return fn(); } finally { Object.assign(console, saved); } };
+const refusal = (fn) => { try { return { returned: fn() }; } catch (error) { return { name: error?.name ?? null, code: error?.code ?? null, reason: error?.reason ?? null, message: String(error?.message ?? error).slice(0, 200) }; } };
+const report = (value) => process.stdout.write("\\nSEAM-RESULT " + JSON.stringify(value) + "\\n");
+const gitFixture = async (label) => {
+  const { mkdirSync, mkdtempSync, writeFileSync } = await import("node:fs");
+  const { spawnSync } = await import("node:child_process");
+  const { join } = await import("node:path");
+  const { devNull } = await import("node:os");
+  const { nativeContractFixtureParent } = await import(url.courseFixture);
+  const parent = nativeContractFixtureParent();
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const root = mkdtempSync(join(parent, label));
+  const git = (...args) => { const run = spawnSync("git", args, { encoding: "utf8" }); if (run.status !== 0) throw new Error("git " + args.join(" ") + ": " + run.stderr); };
+  git("init", "-q", "-b", "main", root);
+  for (const [name, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"], ["core.hooksPath", devNull]]) git("-C", root, "config", name, value);
+  writeFileSync(join(root, "README.md"), "fixture\\n");
+  writeFileSync(join(root, "pipeline.user.yaml"), 'schema: "pipeline.user.v3"\\ngates:\\n  push_approval: "signature"\\n');
+  git("-C", root, "add", "README.md", "pipeline.user.yaml");
+  git("-C", root, "commit", "-q", "-m", "fixture");
+  return root;
+};
+`;
+
+/** Runs one module script in a fresh process, so in a fresh module graph, and returns the JSON it reports on its marked line. */
+function seamChild(body, urls = Object.fromEntries(Object.keys(SEAM_FILES).map((name) => [name, pathToFileURL(seamPath(name)).href]))) {
+  const run = spawnSync(process.execPath, ["--input-type=module", "-e", `const url = ${JSON.stringify(urls)};${SEAM_CHILD_PRELUDE}${body}`], { cwd: PLUGIN_DIR, encoding: "utf8", maxBuffer: 1 << 26, timeout: 180_000 });
+  assert.equal(run.status, 0, `the child process failed (exit ${run.status}, signal ${run.signal}): ${String(run.stderr).slice(-1500)}`);
+  const line = run.stdout.split("\n").reverse().find((entry) => entry.startsWith("SEAM-RESULT "));
+  assert.ok(line, `the child process reported nothing: ${run.stdout.slice(-400)}`);
+  return { result: JSON.parse(line.slice("SEAM-RESULT ".length)), stderr: run.stderr };
+}
+
+function assertOwnerRefusal(actual, code, label) {
+  assert.deepEqual([actual.code, actual.name, typeof actual.reason], [code, "StateAuthorityOwnerError", "string"], `${label}: ${JSON.stringify(actual)}`);
+  assert.ok(actual.reason.length > 0, `${label}: the reason is a fixed, non-empty string`);
+}
+
+let pluginSourceCache = null;
+/** Every non-test .mjs file of the plugin as [path relative to the plugin, text]. */
+function pluginSources() {
+  pluginSourceCache ??= readdirSync(PLUGIN_DIR, { recursive: true })
+    .map((entry) => String(entry).split(path.sep).join("/"))
+    .filter((file) => file.endsWith(".mjs") && !file.includes(".test.") && !file.split("/").includes("node_modules"))
+    .sort()
+    .map((file) => [file, readFileSync(path.join(PLUGIN_DIR, ...file.split("/")), "utf8")]);
+  return pluginSourceCache;
+}
+
+test("N1 a process without the facade can neither run nor claim, and a late facade import still registers", () => {
+  const { result } = seamChild(`
+const slot = await import(url.slot);
+const names = Object.keys(slot).sort();
+const out = { exports: names, kinds: names.map((name) => typeof slot[name]) };
+out.before = refusal(() => slot.runSanctionedPipelineState(["inspect"], {}));
+out.claim = refusal(() => slot.claimStateAuthorityOwner({ run() { return 0; } }));
+out.keys = [undefined, null, {}, Object.freeze({}), slot].map((value) => slot.isStateAuthorityOwnerKey(value));
+out.stillBefore = refusal(() => slot.runSanctionedPipelineState(["--help"]));
+const facade = await import(url.facade);
+out.sanctioned = quiet(() => slot.runSanctionedPipelineState(["--help"]));
+out.own = quiet(() => facade.run(["--help"]));
+out.forgedWrite = refusal(() => facade.executeStateAuthorityWrite(Object.freeze({})));
+out.claimAfter = refusal(() => slot.claimStateAuthorityOwner({ run: facade.run }));
+report(out);`);
+  assert.deepEqual(result.exports, ["claimStateAuthorityOwner", "isStateAuthorityOwnerKey", "runSanctionedPipelineState"], "the closed export list of the slot");
+  assert.deepEqual(result.kinds, ["function", "function", "function"], "no export is a map, the cell, the key, a mint or an installer");
+  assertOwnerRefusal(result.before, OWNER_REFUSAL.unregistered, "the sanctioned run in a process that never loaded the facade (its load-time claim would have registered)");
+  assertOwnerRefusal(result.claim, OWNER_REFUSAL.foreign, "a claim from a module that is not the facade");
+  assert.deepEqual(result.keys, [false, false, false, false, false], "nothing is the owner key before a claim");
+  assertOwnerRefusal(result.stillBefore, OWNER_REFUSAL.unregistered, "the refused claim registered nothing");
+  assert.equal(typeof result.own, "number");
+  assert.equal(result.sanctioned, result.own, "after the late facade import the sanctioned run returns what the facade's own run returns: the refused attempts consumed nothing, and the facade claimed at load, before any of its functions was called");
+  assert.deepEqual([result.forgedWrite.code, result.forgedWrite.reason], ["SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable"], JSON.stringify(result.forgedWrite));
+  assertOwnerRefusal(result.claimAfter, OWNER_REFUSAL.foreign, "a foreign claim with the facade's public run, once the facade is loaded, obtains no key");
+});
+
+const SEAM_IMPORT_ORDER = Object.freeze(["facade", "registry", "slot", "observers", "calibration"]);
+
+test("N2 every import order evaluates, and the facade's run and the sanctioned run agree in each", () => {
+  const values = [];
+  for (const first of SEAM_IMPORT_ORDER) {
+    const order = [first, ...SEAM_IMPORT_ORDER.filter((name) => name !== first)];
+    const { result, stderr } = seamChild(`
+const loaded = {};
+for (const name of ${JSON.stringify(order)}) loaded[name] = await import(url[name]);
+report({ own: quiet(() => loaded.facade.run(["--help"])), sanctioned: quiet(() => loaded.slot.runSanctionedPipelineState(["--help"])) });`);
+    assert.doesNotMatch(stderr, /ReferenceError/u, `${first} first`);
+    assert.equal(typeof result.own, "number", `${first} first`);
+    assert.equal(result.sanctioned, result.own, `${first} first: the sanctioned run returns what the facade's run returns`);
+    values.push(result.own);
+  }
+  assert.deepEqual(values, values.map(() => values[0]), "the same value in every import order");
+});
+
+/**
+ * The N2 source rule as one pure function over source text; an empty list is a pass. The text is read as text, so a comment counts.
+ * `allowed` is the closed list of names the facade binds from a seam module (lib/pipeline-state-authority-*.mjs). At slice 1 it is the
+ * claim alone, used exactly once, and N1 shows that this one use runs at load. A slice that lets the facade bind another seam name
+ * extends the list and has to decide here where that name may be used (never in a top-level statement, which can run before the seam
+ * module's own body in a core-first import order).
+ */
+function seamSourceFindings({ slot, facade, allowed = ["claimStateAuthorityOwner"] }) {
+  const findings = [];
+  if (extractJsImports(slot).length > 0 || /\bimport\b(?!\s*\.\s*meta\b)/u.test(slot) || /\brequire\s*\(|createRequire|getBuiltinModule|process\s*\.\s*binding/u.test(slot)) findings.push("the slot loads another module");
+  for (const [line] of slot.matchAll(/\bexport\b[^\n]*/gu)) if (!/^export function [A-Za-z]+\(/u.test(line)) findings.push(`the slot exports something other than a function declaration: ${line.trim().slice(0, 80)}`);
+  const bound = [];
+  for (const match of facade.matchAll(/["']([^"'\n]*pipeline-state-authority-[^"'\n]*)["']/gu)) {
+    const start = Math.max(facade.lastIndexOf("\nimport ", match.index), facade.lastIndexOf("\nexport ", match.index)) + 1;
+    const end = match.index + match[0].length;
+    const named = /^import\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-[a-z0-9-]+\.mjs["']$/u.exec(facade.slice(start, end));
+    if (!named) { findings.push(`the facade names a seam module outside a named import: ${facade.slice(Math.max(start, end - 160), end).trim()}`); continue; }
+    bound.push({ start, end, names: named[1].split(",").map((entry) => entry.trim().split(/\s+as\s+/u).pop()).filter(Boolean) });
+  }
+  const names = bound.flatMap((entry) => entry.names).sort();
+  if (JSON.stringify(names) !== JSON.stringify([...allowed].sort())) findings.push(`the facade binds ${JSON.stringify(names)} from seam modules; the closed list is ${JSON.stringify([...allowed].sort())}`);
+  let rest = facade;
+  for (const entry of [...bound].sort((a, b) => b.start - a.start)) rest = rest.slice(0, entry.start) + rest.slice(entry.end);
+  for (const name of allowed) {
+    const uses = [...rest.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "gu"))].length;
+    if (uses !== 1) findings.push(`${name} occurs ${uses} times in the facade outside its import; the one admitted use is the load-time claim`);
+  }
+  const claim = /(?<![\w$])claimStateAuthorityOwner\(\{\s*run\s*\}\)/u.exec(rest);
+  if (!claim) findings.push("the facade does not claim with exactly { run }");
+  else {
+    const opener = [...rest.slice(0, claim.index).matchAll(/^[A-Za-z][^\n]*$/gmu)].pop()?.[0] ?? "";
+    if (!/^const [A-Za-z]+ = /u.test(opener)) findings.push(`the claim does not stand in a top-level const statement: ${opener.slice(0, 80)}`);
+    if (/^import\b/mu.test(rest.slice(claim.index))) findings.push("an import statement follows the claim; the claim stands directly after the imports");
+    const directRun = rest.indexOf("if (isDirectRun)");
+    if (directRun < claim.index) findings.push("the claim does not stand before the direct-run call");
+  }
+  return findings;
+}
+
+test("N2 (source) the slot is a leaf, and the facade's only use of a seam module is the one load-time claim", () => {
+  const slot = readFileSync(seamPath("slot"), "utf8");
+  const facade = readFileSync(seamPath("facade"), "utf8");
+  assert.deepEqual(seamSourceFindings({ slot, facade }), []);
+  const fails = (mutated, pattern, label) => assert.ok(seamSourceFindings({ slot, facade, ...mutated }).some((finding) => pattern.test(finding)), label);
+  fails({ slot: `${slot}\nimport "node:fs";\n` }, /the slot loads another module/u, "the slot gains an import");
+  fails({ slot: `${slot}\nconst late = await import("node:fs");\n` }, /the slot loads another module/u, "the slot gains a dynamic import");
+  fails({ slot: `${slot}\nexport const movedCell = new WeakMap();\n` }, /other than a function declaration/u, "the slot exports a binding that has a dead zone");
+  fails({ facade: `${facade}\nclaimStateAuthorityOwner({ run });\n` }, /occurs 2 times/u, "the facade gains a second seam call");
+  fails({ facade: `${facade}\nimport { movedCell } from "../lib/pipeline-state-authority-core.mjs";\nconst copy = movedCell;\n` }, /the facade binds/u, "a top-level statement of the facade reads a moved binding");
+  fails({ facade: `${facade}\nexport * from "../lib/pipeline-state-authority-core.mjs";\n` }, /outside a named import/u, "the facade re-exports a seam module wholesale");
+});
+
+// The thirteen cells of the design's section 1.2 and the slot's two variables, each with the one file that declares it today.
+const OWNER_STATE_CELLS = Object.freeze({
+  stateAuthorityInvocation: "scripts/pipeline-state.mjs", stateAuthorityWriteBrands: "scripts/pipeline-state.mjs", validatedCalibrationSourceWitnesses: "scripts/pipeline-state.mjs",
+  stateOwnedCompanionFailureFrames: "scripts/pipeline-state.mjs", statePushPorts: "scripts/pipeline-state.mjs", statePushPortBrands: "scripts/pipeline-state.mjs",
+  statePushOperations: "scripts/pipeline-state.mjs", statePushExecutions: "scripts/pipeline-state.mjs", statePushTerminals: "scripts/pipeline-state.mjs",
+  statePushWitnesses: "scripts/pipeline-state.mjs", stateCompanionBrands: "scripts/pipeline-state.mjs", acquiredContinuityLockObjects: "scripts/pipeline-state.mjs",
+  stateBoundContinuityReleaseWitnesses: "scripts/pipeline-state.mjs", stateAuthorityOwnerRun: "lib/pipeline-state-authority-owner-slot.mjs", stateAuthorityOwnerKey: "lib/pipeline-state-authority-owner-slot.mjs",
+});
+
+test("N3 every piece of owner state exists once: one instance per module address, one declaration per cell, no export", () => {
+  const { result } = seamChild(`
+const { rmSync } = await import("node:fs");
+const one = await import(url.slot);
+const two = await import(url.slot.replace("/lib/", "/lib/../lib/"));
+const facade = await import(url.facade);
+const strange = await import(url.slot + "?instance=second");
+const twin = await import(url.facade + "?instance=second");
+const { inspectSignedDescriptorCustodyRepository } = await import(url.worktree);
+const out = { oneNamespace: one === two, anotherSlot: strange !== one, anotherFacade: twin !== facade && twin.run !== facade.run };
+out.own = quiet(() => facade.run(["--help"]));
+out.canonical = quiet(() => one.runSanctionedPipelineState(["--help"]));
+out.strange = refusal(() => strange.runSanctionedPipelineState(["--help"]));
+const root = await gitFixture("seam-n3-");
+try {
+  const repository = inspectSignedDescriptorCustodyRepository(root);
+  const port = facade.createStatePushChallengeAuthorityProducerPort({ repository });
+  out.port = { own: facade.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }), twin: twin.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }),
+    once: facade.createStatePushChallengeAuthorityProducerPort({ repository }) === port };
+} finally { rmSync(root, { recursive: true, force: true }); }
+report(out);`);
+  assert.equal(result.oneNamespace, true, "two specifier spellings of the same file are one namespace object");
+  assert.deepEqual([result.anotherSlot, result.anotherFacade], [true, true], "a query spelling is another module instance");
+  assert.equal(typeof result.own, "number");
+  assert.equal(result.canonical, result.own, "the second facade instance loads (its claim is refused and remembered, never thrown) and the canonical registration is untouched");
+  assertOwnerRefusal(result.strange, OWNER_REFUSAL.unregistered, "the query-spelled slot instance holds no registration: the registered run exists once");
+  assert.deepEqual(result.port, { own: true, twin: false, once: true }, "the push port created through the facade is owned by that facade instance only");
+  for (const [cell, home] of Object.entries(OWNER_STATE_CELLS)) {
+    const naming = pluginSources().filter(([, text]) => text.includes(cell));
+    const declared = naming.flatMap(([file, text]) => [...text.matchAll(new RegExp(`\\b(?:const|let|var)\\s+${cell}\\b`, "gu"))].map(() => file));
+    assert.deepEqual(declared, [home], `${cell} is declared exactly once, in ${home}`);
+    const exported = naming.filter(([, text]) => new RegExp(`\\bexport\\s+(?:const|let|var)\\s+${cell}\\b|\\bexport\\s*\\{[^}]*\\b${cell}\\b[^}]*\\}`, "u").test(text)).map(([file]) => file);
+    assert.deepEqual(exported, [], `${cell} appears in no export`);
+  }
+});
+
+/** N4 as one pure function: the owner files the row does not name, and the owner entries of the row that have no file. */
+function ownerSourceBinding(ownerFiles, rowSources) {
+  const entries = rowSources.filter((entry) => /^lib\/pipeline-state-authority-[a-z0-9-]+\.mjs$/u.test(entry));
+  return { missing: ownerFiles.filter((file) => !rowSources.includes(file)), stale: entries.filter((entry) => !ownerFiles.includes(entry)) };
+}
+
+test("N4 the participant source hash of the state-push producer covers every owner file", () => {
+  const ownerFiles = readdirSync(path.join(PLUGIN_DIR, "lib")).filter((name) => /^pipeline-state-authority-[a-z0-9-]+\.mjs$/u.test(name) && !name.includes(".test.")).map((name) => `lib/${name}`).sort();
+  const row = /^\s*\['state-push-challenge',[^\n]*\[([^\]\n]*)\]\],?\s*$/mu.exec(readFileSync(seamPath("registry"), "utf8"));
+  assert.ok(row, "the state-push-challenge row is one line of the definitions array and ends in its source list");
+  const rowSources = [...row[1].matchAll(/'([^']+)'/gu)].map((match) => match[1]);
+  assert.deepEqual(ownerSourceBinding(ownerFiles, rowSources), { missing: [], stale: [] });
+  assert.deepEqual(ownerSourceBinding([...ownerFiles, "lib/pipeline-state-authority-invented-core.mjs"], rowSources), { missing: ["lib/pipeline-state-authority-invented-core.mjs"], stale: [] },
+    "an owner file that is added without a row entry is reported by name");
+  assert.ok(ownerFiles.includes("lib/pipeline-state-authority-owner-slot.mjs"), "the owner slot exists");
+  // The facade stays in the row, and the three cores cut earlier in candidate 33 join it: stateAuthorityImage runs statePath and calibrationApprovalFile from them.
+  for (const source of ["scripts/pipeline-state.mjs", "lib/pipeline-state-core.mjs", "lib/pipeline-state-accepted-contract-core.mjs", "lib/pipeline-state-plan-approval-core.mjs"]) assert.ok(rowSources.includes(source), `the row names ${source}`);
+  for (const source of rowSources) assert.ok(existsSync(path.join(PLUGIN_DIR, ...source.split("/"))), `${source} of the row exists`);
+});
+
+test("N5 a lib importer cannot forge a handle, a port or a claim", () => {
+  const { result } = seamChild(`
+const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { dirname, join } = await import("node:path");
+const facade = await import(url.facade);
+const slot = await import(url.slot);
+const registry = await import(url.registry);
+const observers = await import(url.observers);
+const { inspectSignedDescriptorCustodyRepository } = await import(url.worktree);
+const linux = process.platform === "linux";
+const out = { linux };
+const root = await gitFixture("seam-n5-");
+try {
+  if (linux) {
+    const { createGovernanceScopeController } = await import(url.governance);
+    const { prepareApprovedItemCourseFixture } = await import(url.courseFixture);
+    const controller = createGovernanceScopeController({ hostStateRoot: join(root, "fixture-host") });
+    const plan = controller.planDecision({ rootDir: root, decision: "enroll", by: "fixture explicit course" });
+    controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+    prepareApprovedItemCourseFixture({ root });
+  }
+  const repository = inspectSignedDescriptorCustodyRepository(root);
+  const stateFile = facade.statePath(root);
+  if (!existsSync(stateFile)) { mkdirSync(dirname(stateFile), { recursive: true }); writeFileSync(stateFile, JSON.stringify({ schema: facade.SCHEMA_ID }) + "\\n"); }
+  const before = readFileSync(stateFile);
+  const frozen = Object.freeze({});
+  const handles = { frozen, clone: structuredClone(frozen), spread: { ...frozen } };
+  out.handles = Object.fromEntries(Object.entries(handles).map(([label, handle]) => [label, {
+    ownedWrite: facade.isOwnedStateAuthorityWriteHandle(handle, { repository }),
+    write: [facade.observeStateAuthorityWrite, facade.executeStateAuthorityWrite, facade.observeStateAuthorityWriteTerminal].map((fn) => refusal(() => fn(handle))),
+    ownedCompanion: facade.isOwnedStateAuthorityCompanionWriteHandle(handle, { repository }),
+    companion: [facade.getOwnedStateAuthorityCompanionContextHandle, facade.observeStateAuthorityCompanionWrite, facade.executeStateAuthorityCompanionWrite, facade.observeStateAuthorityCompanionWriteTerminal].map((fn) => refusal(() => fn(handle))),
+  }]));
+  const forgedPort = { readBaseline() {}, observeOperation() {}, observeTerminal() {}, reconcile() {}, readAssurance() {} };
+  out.port = facade.isOwnedStatePushChallengeAuthorityProducerPort(forgedPort, { repository });
+  if (linux) {
+    const genuine = observers.createSessionAuthorityParticipantPorts({ repository });
+    const ports = [...genuine];
+    out.fourth = ports[3].producerId;
+    ports[3] = Object.freeze({ producerId: ports[3].producerId, port: forgedPort });
+    out.snapshot = refusal(() => registry.readSessionAuthoritySnapshot({ repository, target: { sessionId: "a".repeat(32), descriptorSha256: "b".repeat(64), ownerNonceSha256: "c".repeat(64) } }, ports));
+    out.forgedInitialize = refusal(() => registry.initializeSessionAuthorityRegistry({ repository }, ports));
+    out.initialized = registry.initializeSessionAuthorityRegistry({ repository }, genuine).status;
+  }
+  out.claims = [{ run() { return 0; } }, { run: facade.run }].map((candidate) => refusal(() => slot.claimStateAuthorityOwner(candidate)));
+  out.keys = [frozen, handles.clone, forgedPort, facade.run].map((value) => slot.isStateAuthorityOwnerKey(value));
+  out.sanctioned = quiet(() => slot.runSanctionedPipelineState(["--help"])) === quiet(() => facade.run(["--help"]));
+  out.stateUnchanged = readFileSync(stateFile).equals(before);
+} finally { rmSync(root, { recursive: true, force: true }); }
+report(out);`);
+  assert.deepEqual(Object.keys(result.handles), ["frozen", "clone", "spread"]);
+  for (const [label, entry] of Object.entries(result.handles)) {
+    assert.deepEqual([entry.ownedWrite, entry.ownedCompanion], [false, false], `${label}: both isOwned predicates`);
+    assert.equal(entry.write.length, 3);
+    for (const refused of entry.write) assert.deepEqual([refused.code, refused.reason], ["SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable"], `${label}: ${JSON.stringify(refused)}`);
+    assert.equal(entry.companion.length, 4);
+    for (const refused of entry.companion) assert.deepEqual([refused.code, refused.reason], ["SDC-AUTHORITY-UNAVAILABLE", "companion-source-context-unavailable"], `${label}: ${JSON.stringify(refused)}`);
+  }
+  assert.equal(result.port, false, "an object with the five observer methods is not an owned push port");
+  // The recipe for twelve real ports is the one of the registry suites, which run it on Linux only.
+  if (result.linux) {
+    assert.equal(result.fourth, "state-push-challenge");
+    assert.equal(result.snapshot.returned?.status, "unavailable", `the snapshot answers unavailable for a forged fourth port: ${JSON.stringify(result.snapshot)}`);
+    // The snapshot answer names no cause (measured: it is the same for every failure), so the registry's initialisation is the control:
+    // with the forged fourth port it is refused for exactly that port, and the same call with the twelve genuine ports then initialises.
+    assert.notEqual(result.forgedInitialize.returned?.status, "initialized", JSON.stringify(result.forgedInitialize));
+    assert.match(JSON.stringify(result.forgedInitialize), /state-push-challenge:unowned-port/u);
+    assert.equal(result.initialized, "initialized", "the refused attempts consumed nothing: the genuine ports initialise the same fixture");
+  }
+  assert.equal(result.claims.length, 2);
+  for (const refused of result.claims) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "a claim from a module that is not the facade, while the facade is loaded");
+  assert.deepEqual(result.keys, [false, false, false, false], "no forged value is the owner key");
+  assert.equal(result.sanctioned, true, "the refused attempts left the registration as it was");
+  assert.equal(result.stateUnchanged, true, "the State file of the fixture is byte-identical afterwards");
+});
+
+test("N6 the set-once claim refuses with typed codes and leaves the two Error properties as they were", () => {
+  // CONFLICT is reachable only from the facade's own address, so the slot is copied byte for byte beside a fixture facade.
+  const dir = mkdtempSync(path.join(os.tmpdir(), "seam-n6-"));
+  roots.push(dir);
+  for (const folder of ["lib", "scripts"]) mkdirSync(path.join(dir, folder));
+  writeFileSync(path.join(dir, "lib", path.basename(seamPath("slot"))), readFileSync(seamPath("slot")));
+  writeFileSync(path.join(dir, "scripts", "pipeline-state.mjs"), [
+    'import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";',
+    'export function run(argv) { return ["first", ...argv]; }',
+    'export function other() { return "other"; }',
+    "export const claim = (candidate) => claimStateAuthorityOwner(candidate);",
+    "export const invoke = (callback) => callback();",
+    "",
+  ].join("\n"));
+  const urls = { slot: pathToFileURL(path.join(dir, "lib", path.basename(seamPath("slot")))).href, facade: pathToFileURL(path.join(dir, "scripts", "pipeline-state.mjs")).href };
+  const { result } = seamChild(`
+const errorState = () => JSON.stringify([Object.hasOwn(Error, "prepareStackTrace"), typeof Error.prepareStackTrace, Object.getOwnPropertyDescriptor(Error, "stackTraceLimit")]);
+const slot = await import(url.slot);
+const out = { state: [errorState()] };
+out.invalid = [null, {}, { run: 1 }, [], { run() {}, extra: 1 }, Object.create({ run() {} })].map((value) => refusal(() => slot.claimStateAuthorityOwner(value)));
+out.before = refusal(() => slot.runSanctionedPipelineState(["x"]));
+out.state.push(errorState());
+const twin = await import(url.facade + "?instance=second");
+out.twin = refusal(() => twin.claim({ run: twin.run }));
+const fixture = await import(url.facade);
+out.foreign = refusal(() => slot.claimStateAuthorityOwner({ run: fixture.run }));
+out.state.push(errorState());
+const asFound = [Object.hasOwn(Error, "prepareStackTrace"), Error.prepareStackTrace, Error.stackTraceLimit];
+const custom = () => "custom";
+Error.prepareStackTrace = custom;
+Error.stackTraceLimit = 0;
+out.foreignWithoutFrames = refusal(() => slot.claimStateAuthorityOwner({ run: fixture.run }));
+const first = fixture.claim({ run: fixture.run });
+out.customKept = Error.prepareStackTrace === custom && Error.stackTraceLimit === 0;
+delete Error.prepareStackTrace;
+Error.stackTraceLimit = 3;
+out.foreignWithoutFormatter = refusal(() => slot.claimStateAuthorityOwner({ run: fixture.run }));
+const second = fixture.claim({ run: fixture.run });
+out.absentKept = !Object.hasOwn(Error, "prepareStackTrace") && Error.stackTraceLimit === 3;
+if (asFound[0]) Error.prepareStackTrace = asFound[1];
+Error.stackTraceLimit = asFound[2];
+out.asFoundKept = Object.hasOwn(Error, "prepareStackTrace") === asFound[0] && Error.prepareStackTrace === asFound[1];
+out.state.push(errorState());
+out.sameKey = first === second && typeof first === "object" && first !== null && Object.isFrozen(first);
+out.keys = [first, {}, Object.freeze({}), fixture.run].map((value) => slot.isStateAuthorityOwnerKey(value));
+out.conflict = refusal(() => fixture.claim({ run: fixture.other }));
+out.bound = refusal(() => fixture.invoke(slot.claimStateAuthorityOwner.bind(null, { run: fixture.other })));
+out.registered = slot.runSanctionedPipelineState(["x"]);
+const capture = Error.captureStackTrace;
+Error.captureStackTrace = () => {};
+try { out.blind = refusal(() => fixture.claim({ run: fixture.run })); } finally { Error.captureStackTrace = capture; }
+out.state.push(errorState());
+report(out);`, urls);
+  assert.equal(result.invalid.length, 6);
+  for (const refused of result.invalid) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "a claim of the wrong shape (the shape is checked before the caller)");
+  assert.equal(new Set(result.invalid.map((refused) => refused.reason)).size, 1, "one fixed reason per code");
+  assertOwnerRefusal(result.before, OWNER_REFUSAL.unregistered, "the sanctioned run before any claim");
+  assertOwnerRefusal(result.twin, OWNER_REFUSAL.foreign, "a second facade instance under a query spelling");
+  assertOwnerRefusal(result.foreign, OWNER_REFUSAL.foreign, "a claim from the test module");
+  assertOwnerRefusal(result.foreignWithoutFrames, OWNER_REFUSAL.foreign, "a claim from the test module after it set Error.stackTraceLimit to 0");
+  assert.equal(result.customKept, true, "a caller's own Error.prepareStackTrace and Error.stackTraceLimit are restored after a refused and after a successful claim");
+  assertOwnerRefusal(result.foreignWithoutFormatter, OWNER_REFUSAL.foreign, "a claim from the test module while Error.prepareStackTrace is absent");
+  assert.equal(result.absentKept, true, "an absent Error.prepareStackTrace is absent again, and the limit is the caller's, after a refused and after a successful claim");
+  assert.equal(result.asFoundKept, true, "the case put the runtime's own formatter back before it compares the states below");
+  assert.equal(result.sameKey, true, "the same claim twice returns the same key object");
+  assert.deepEqual(result.keys, [true, false, false, false], "only the returned object is the owner key");
+  assertOwnerRefusal(result.conflict, OWNER_REFUSAL.conflict, "a claim with another function from the facade's own address");
+  assertOwnerRefusal(result.bound, OWNER_REFUSAL.conflict, "a bound claim that facade code is made to call passes the call-site check and is refused as a conflict");
+  assert.deepEqual(result.registered, ["first", "x"], "the first function stays registered");
+  assertOwnerRefusal(result.blind, OWNER_REFUSAL.foreign, "with Error.captureStackTrace replaced by a function that records nothing, even the facade's claim is refused");
+  assert.deepEqual(result.state, result.state.map(() => result.state[0]), "the two Error properties are as they were after the invalid, the foreign and the successful path");
+});
+
+test("the state-authority owner claim has exactly one non-test call site, in the facade", () => {
+  const naming = pluginSources().filter(([, text]) => text.includes("claimStateAuthorityOwner")).map(([file, text]) => [file, text.split("claimStateAuthorityOwner(").length - 1]);
+  assert.deepEqual(naming, [["lib/pipeline-state-authority-owner-slot.mjs", 1], ["scripts/pipeline-state.mjs", 1]],
+    "the slot declares the claim (its one `name(`), the facade calls it once, and no other non-test file of the plugin names it");
+});

@@ -34,7 +34,7 @@ const definitions = [
   ['onboarding-continuity',onboarding,'OnboardingContinuity',['continuity'],['selected-state','cleanup-binding','cleanup-release'],['lib/onboarding-continuity.mjs']],
   ['human-guard-override',hgo,'HumanGuardOverride',['override','armed-capability'],['requests','plans','capabilities','briefed-authorizations','locks','audit','command-offers'],['lib/human-guard-override.mjs']],
   ['chat-gate',chat,'ChatGate',['ceremony'],['registered-ceremony-lifetimes'],['lib/chat-gate-ceremony.mjs','scripts/po-human-approval.mjs']],
-  ['state-push-challenge',state,'StatePushChallenge',['ceremony'],['selected-state-push-challenge'],['scripts/pipeline-state.mjs']],
+  ['state-push-challenge',state,'StatePushChallenge',['ceremony'],['selected-state-push-challenge'],['scripts/pipeline-state.mjs','lib/pipeline-state-authority-owner-slot.mjs','lib/pipeline-state-core.mjs','lib/pipeline-state-accepted-contract-core.mjs','lib/pipeline-state-plan-approval-core.mjs']],
   ['native-goldfish',native,'NativeGoldfish',['dispatch'],['native-goldfish-host-commit'],['lib/native-goldfish-host-state.mjs','lib/native-goldfish-host-finalizer.mjs','lib/codex-onboarding-runtime.mjs','lib/native-managed-authority-support.mjs','lib/session-authority-domain-owner.mjs']],
   ['managed-codex',codex,'ManagedCodex',['dispatch'],['design-readiness-processes','advisor-processes'],['lib/codex-host-process-journal.mjs','lib/codex-host-process-supervisor.mjs','lib/native-managed-authority-support.mjs','lib/session-authority-domain-owner.mjs']],
   ['agy-session-consent',consent,'AgySessionConsent',['armed-capability'],['agy-session-consent','agy-session-consent-revocations'],['lib/agy-session-authority.mjs']],

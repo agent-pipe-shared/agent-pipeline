@@ -1046,6 +1046,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/critic-accepted-contract-core.mjs",
   "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs",
   "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
+  // Candidate 33 (trust-anchor slice 1, ADR-0108): the leaf owner slot of the state-authority write seam; the kernel-listed facade scripts/pipeline-state.mjs claims it at load and lib/onboarding-continuity.mjs starts the sanctioned State run through it.
+  "plugins/pipeline-core/lib/pipeline-state-authority-owner-slot.mjs",
   // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
   // Candidate 33 (layering guard imports): the attended-human signing command list the guard reads lives in lib/ and the kernel-listed script re-exports it.

@@ -629,6 +629,14 @@ import { acceptedCandidateAt, acceptedCandidateFile, acceptedContractBlob, accep
 export { checkPoGateAuthority, readAcceptedDeliveryContract } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, PLAN_PRESENTATION_SCHEMA, SHA256_RE, calibrationApprovalFile, defaultGitCandidate, defaultGitHead, designWorkflowGitCandidate, hasExactBriefingKeys, isLateVerifyRecoveryLifecycle, observeDesignApprovalRequest, readDesignApprovalInputs, readPhysicalScratchJson, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 export { isLateVerifyRecoveryLifecycle, observeCurrentPlanApprovalForCalibration } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";
+// ADR-0108 (candidate 33, trust-anchor slice 1): the one load-time claim of the state-authority owner slot. The slot admits this file
+// alone (it checks the calling frame), keeps `run` for the callers in lib/ and hands the owner key to this constant. A refusal is
+// remembered here and never thrown at load; no other statement of this file may name the slot (architecture-boundary-check.test.mjs, N2).
+const stateAuthorityOwnerClaim = (() => {
+  try { return Object.freeze({ key: claimStateAuthorityOwner({ run }), refusal: null }); }
+  catch (error) { return Object.freeze({ key: null, refusal: error }); }
+})();
 /** C30J-J1: the one list of the two phases an active feature can be in. */
 const ACTIVE_FEATURE_PHASES = new Set(["design", "implementation"]);
 export const CONTINUITY_LOCK_SCHEMA_ID = "pipeline.continuity-lock.v0";
