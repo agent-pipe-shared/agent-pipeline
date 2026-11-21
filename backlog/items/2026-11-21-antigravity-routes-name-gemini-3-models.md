@@ -46,6 +46,10 @@ Decisions recorded with the scope:
 - **Orchestrator:** not used for any Pipeline role, because two mixed models break the role/model attribution. Revisit as a check point.
 - **Model ids:** take them only from a fresh `agy models` readback, never from this item.
 
+## Observed in a greenfield run (2026-11-21)
+
+An Antigravity greenfield on candidate 33 reported `agy-native-child-model-mismatch` for `goldfish-implementor` resolved to `gemini-4-hydrogen-tiered-high` on four Goldfish (finding F4a of `2026-11-21-antigravity-greenfield-findings-for-candidate-34`). This is the `tierOf` gap above: the host already runs Gemini 4 children, so the build must teach the child check the Gemini 4 families.
+
 ## Done when
 
 Every Antigravity cell names a model that `agy models` lists. A pinned project migrates without a manual edit, including one with an open Critic split packet. A Gemini 4 child is recorded as a match or tier match, not as a mismatch. The PO accepts the behaviour.

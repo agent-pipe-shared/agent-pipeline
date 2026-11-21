@@ -1,0 +1,46 @@
+---
+schema: pipeline.backlog-item.v1
+id: pipeline.antigravity-greenfield-findings-for-candidate-34
+type: workflow-improvement
+owner: pipeline
+status: open
+created: 2026-11-21
+source: "Forensic report of an Antigravity greenfield run on the stamp ending 700f405 (candidate 33, feature profile, signature mode), handed in by the PO on 2026-11-21 for candidate 34: fix every finding or present it for a decision"
+sprint: alfred
+done_when: manual
+---
+
+# Findings of the Antigravity greenfield run for candidate 34
+
+## Description
+
+An Antigravity greenfield run on candidate 33 delivered a feature end to end in one session: onboarding, sealed design, architecture map, three parallel Goldfish waves in worktrees, two Critic rounds, one-shot close with an audit bundle and a signed push. The Critic's first round found two real browser defects that 32 green tests had missed. The run also logged the friction below. Each row was checked against the code on 2026-11-21 (candidate 33a) before it was recorded here.
+
+## Findings and triage
+
+| # | Finding | Checked | Triage |
+|---|---|---|---|
+| F1 | `finish-feature.mjs` hands the PO the acceptance signing command (`ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED`, line ~801) and the SBOM override command (line ~485) as one raw line built by `humanCommandLine`. The PO's terminal wrapped it and the command failed; the design and push gates already print a copy-safe block (`lib/copy-safe-command.mjs`). The closed item `2026-08-28-po-facing-commands-are-not-uniformly-rendered-break-safe` did not reach these two emitters. | confirmed in code | fix in 34 |
+| F2 | After `close-feature` (no `activeFeature`), `guard-devplan` lets the main agent edit product code and the sealed `spec.md` of the closed feature. This is the documented fail-open ("no state has no activeFeature", hook header), not an accident, so closing it changes a rule. | confirmed in code, documented behaviour | PO decision |
+| F3 | Goldfish briefings carry no line-bound check: `dispatch-briefing.mjs` and `prepare-dispatch.mjs` never read `architecture/boundary-policy.json`. Four of five modules came back over 1,000 lines and a whole compaction wave of four Goldfish followed (about 880k tokens). | confirmed in code | fix in 34: add the bound of the owned files to the DoD checks when a boundary policy exists |
+| F4a | On Antigravity the child check reports `agy-native-child-model-mismatch` for `goldfish-implementor` resolved to `gemini-4-hydrogen-tiered-high`: `tierOf` knows only the flash and pro families. | confirmed | folded into `2026-11-21-antigravity-routes-name-gemini-3-models` (34) |
+| F4b | Three Antigravity Goldfish failed their first `read_file` because the bootstrap names repo-relative paths and Antigravity's `read_file` takes only absolute paths. | report evidence | fix in 34: the Antigravity Goldfish briefing names the worktree root before relative paths |
+| F5a | Parallel worktree branches of one wave: only the first lands by fast-forward with its own authorship; the others land as `Commit-Act: orchestrator` (`orchestrator-attested`, `hostObserved: false`). | report evidence | see `2026-11-21-audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations` |
+| F5b | `docs/operating-model.md` §307-312 asks for one Correction Goldfish per batch; the run used three in parallel along disjoint modules, faster and accepted by the Critic. | confirmed | PO decision (rule change) |
+| F6 | `push-init.mjs` reports its checks green, then `guard-push` refuses the push because `evidence/security-latest.json` was not produced for the push remote (`security-scan.mjs --remote`). `push-init` also accepts an `--transport-reference` key path that does not exist. | confirmed in code (no existence check) | fix in 34: push-init names or runs the remote scan; a missing key path is refused by `existsSync` (never read) |
+| S1 | `resume-hint.mjs consume` needs `--session-id`, its help does not lead with it. | report | fix in 34 (text) |
+| S2 | `design-review-receipt.mjs create`: the PRD given in `--prd` and `--companion` fails with a generic `DRR-SOURCES`. | report | fix in 34: name the duplicate path |
+| S3 | `dispatch-briefing.mjs`: a new file must be listed in `paths` and `newFiles`; `DBG-PACKAGE-PATH-MISSING` does not say so. | report | fix in 34: say it in the refusal, or add `newFiles` to `paths` |
+| S4 | `prepare-dispatch.mjs critic` writes the briefing but not the Antigravity native-dispatch request (`RDP-PACKET-SHAPE`, `RDP-REQUIRED-PATHS`). | report | fix in 34 |
+| S5 | Readiness reviewer on Antigravity needs `Model: "pro"`, the Critic forbids a model (`DISPATCH-MODEL-MISSING`). | report | fix in 34: one rule in `antigravity-native-dispatch.md`, or the same rule |
+| S6 | `register-feature-package.mjs`: evidence under `specs/*/evidence/` is refused by `commit-pipeline-owned.mjs` (`CPO-ARGS`), then the commit lacked the `Dispatch:` trailer. | report | fix in 34: the help names `git commit -F` with both trailers |
+| S7 | `--add-delta-request` first refuses (exit 2) to write a skeleton by design. | report | fix in 34: a skeleton step with exit 0 |
+| S8 | `ls -la scratch/acceptance-*` refused as `GUARD-READ-COMMAND-UNSUPPORTED`. | report | fix in 34: admit a simple glob under `scratch/` in a read-only `ls` |
+| S9 | `GUARD-LIFECYCLE-NOT-READY` before `bootstrap-bind` does not name the step that comes first. | report | fix in 34 (text) |
+| S10 | `gh auth switch` is refused (`DELIVERY-GH-UNCLASSIFIED`). | report | check in 34 whether an account switch should be classified |
+
+The agent's own errors in the report (guessed template paths, a wrong function name in a smoke test) need no Pipeline change.
+
+## Done when
+
+Every "fix in 34" row is fixed with a test, every "PO decision" row has a recorded decision, and the remaining rows are closed or moved to their own item.
