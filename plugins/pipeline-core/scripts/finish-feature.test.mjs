@@ -1704,7 +1704,7 @@ test("C33-ACC-S3: --started-note is bound into the request, repeated in every pr
     const asked = oneShotClose({ ...g.input, startedNote: "one note" }, { runCommand: g.runner }); const signed = signAcceptance(g, requestPathOf(asked.stop));
     const stale = oneShotClose({ ...g.input, startedNote: "another note", acceptanceProof: signed.proofPath }, { runCommand: g.runner });
     assert.equal(stale.stop.code, "ACCEPTANCE-PROOF-STALE"); nothingRecorded(g);
-    for (const bad of ["", " ", "a\nb", "x".repeat(501), "I opened /home/someone/app in a browser", "padded "]) assert.throws(() => oneShotClose({ ...g.input, startedNote: bad }, { runCommand: g.runner }), (error) => error.code === "FINISH-STARTED-NOTE", JSON.stringify(bad));
+    for (const bad of ["", " ", "a\nb", "x".repeat(501), "I opened /opt/app/ in a browser", "padded "]) assert.throws(() => oneShotClose({ ...g.input, startedNote: bad }, { runCommand: g.runner }), (error) => error.code === "FINISH-STARTED-NOTE", JSON.stringify(bad));
   } finally { rmSync(g.root, { recursive: true, force: true }); }
 });
 
