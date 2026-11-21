@@ -1084,5 +1084,36 @@ console.log(`${n20Passed}/5 N20 checks passed.`);
   assert.equal(read.status, "open"); assert.deepEqual(read.open.map((f) => f.findingId), [id(2)]); assert.deepEqual(read.settled.map((f) => f.findingId), [id(1)]);
   const unreadable = readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("2"), gitCommonDir: "/x", resolveFn: () => { throw new Error("CCA-HISTORY"); } });
   assert.equal(unreadable.status, "unavailable"); assert.deepEqual(unreadable.open, []);
+  // ADR-0111 (C34-G3, Codex greenfield): when the latest reviewed round's own open findings are completely covered by a verified PO
+  // residual acceptance, carried earlier findings resolve once a reviewed round after their origin round changed a product correction
+  // path -- and stay still-open when no reviewed code round ran after their origin round or when the latest round is not accepted.
+  const minorOnlyR2 = round("r2", "findings", ["src/app.js"], [
+    { ...r1.findings[0], priorFindingId: r1.findings[0].id, status: "open" },
+    { id: `CRF-${"b".repeat(32)}-1`, priorFindingId: null, severity: "medium", status: "open", evidenceSha256: H("4") },
+  ]);
+  assert.deepEqual(lapsedCriticFindings({ history: [r1, minorOnlyR2], featureId: feature, latestAccepted: false }).map((f) => [f.findingId, f.state]),
+    [[id(1), "still-open"]], "without a verified residual acceptance of round 2, round 1's major stays still-open");
+  assert.deepEqual(lapsedCriticFindings({ history: [r1, minorOnlyR2], featureId: feature, latestAccepted: true }), [],
+    "ADR-0111: code fix reviewed in round 2 + verified PO residual acceptance of round 2's minor resolves round 1's carried major");
+  const specOnlyR2Open = round("r2", "findings", [`specs/${feature}/spec.md`], minorOnlyR2.findings);
+  assert.deepEqual(lapsedCriticFindings({ history: [r1, specOnlyR2Open], featureId: feature, latestAccepted: true }).map((f) => [f.findingId, f.state]),
+    [[id(1), "still-open"]], "ADR-0111 negative: without a reviewed product correction path, accepting round 2's minor never resolves round 1's major");
+  // Multi-round course (4 rounds, as in the Codex greenfield): rounds 1-3 each raise a major, later rounds review product corrections, round 4 fails only on a minor accepted by the PO.
+  const p2 = "c".repeat(32), p3 = "d".repeat(32), p4 = "e".repeat(32);
+  const m1 = { id: `CRF-${origin}-1`, priorFindingId: null, severity: "high", status: "open", evidenceSha256: e1 };
+  const m2 = { id: `CRF-${p2}-1`, priorFindingId: null, severity: "high", status: "open", evidenceSha256: H("5") };
+  const m3 = { id: `CRF-${p3}-1`, priorFindingId: null, severity: "high", status: "open", evidenceSha256: H("6") };
+  const carry = (f) => ({ ...f, priorFindingId: f.id, status: "open" });
+  const fourRoundHistory = [
+    { ...round("r1", "findings", ["src/a.js"], [m1]), request: { packetId: origin }, candidate: { commit: O("1") } },
+    { ...round("r2", "findings", ["src/a.js"], [carry(m1), m2]), request: { packetId: p2 }, candidate: { commit: O("2") } },
+    { ...round("r3", "findings", ["src/b.js"], [carry(m1), carry(m2), m3]), request: { packetId: p3 }, candidate: { commit: O("3") } },
+    { ...round("r4", "findings", ["src/c.js"], [carry(m1), carry(m2), carry(m3), { id: `CRF-${p4}-1`, priorFindingId: null, severity: "medium", status: "open", evidenceSha256: H("7") }]), request: { packetId: p4 }, candidate: { commit: O("4") } },
+  ];
+  assert.equal(readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
+    resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: () => false }).open.length, 3);
+  const clearedFour = readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
+    resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: (last) => last.request.packetId === p4 });
+  assert.equal(clearedFour.status, "clear"); assert.deepEqual(clearedFour.open, []);
   console.log("PASS C29 L1 lapsed findings");
 }

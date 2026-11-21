@@ -40,7 +40,9 @@ export function loadResidualAcceptanceDeps({ gitCommonDir, projectDir = null, cr
       || !Array.isArray(record.findings)) return null;
     let projectState = {};
     if (typeof projectDir === "string" && projectDir.length > 0) {
-      try { projectState = JSON.parse(readFileSync(join(projectDir, "project", "pipeline-state.json"), "utf8")); } catch { projectState = {}; }
+      for (const rel of [join("project", "pipeline-state.json"), join(".claude", "pipeline-state.json")]) {
+        try { projectState = JSON.parse(readFileSync(join(projectDir, rel), "utf8")); break; } catch { /* try next tier */ }
+      }
     }
     const state = { ...projectState, residualAcceptance: { lastAccepted: record },
       criticalProofConsumption: stored.consumption === null || stored.consumption === undefined ? [] : [stored.consumption] };

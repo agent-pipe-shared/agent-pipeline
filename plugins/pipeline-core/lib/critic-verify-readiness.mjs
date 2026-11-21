@@ -16,6 +16,7 @@ export function residualAcceptanceVerifiedForPacket({ gitCommonDir, projectDir =
   try {
     const consumed = (deps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({ controlRoot: join(gitCommonDir, "agent-pipeline", "critic-packets"), packetId: criticPacketId });
     const reviewed = consumed?.packet?.candidate;
+    if (deps.expectedCandidateCommit && reviewed?.commit !== deps.expectedCandidateCommit) return false;
     const residualDeps = (deps.loadFn ?? loadResidualAcceptanceDepsForPacket)({ gitCommonDir, projectDir, criticPacketId });
     if (!reviewed || !residualDeps) return false;
     const bound = (deps.readBoundFn ?? readBoundConsumedCriticReceipt)({ gitCommonDir, criticPacketId, candidate: { commit: reviewed.commit, tree: reviewed.tree } },

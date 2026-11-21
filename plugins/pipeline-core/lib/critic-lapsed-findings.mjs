@@ -24,7 +24,7 @@ import { isCorrectionPath } from "./close-commit-split.mjs";
 import { canonicalJson, readConsumedCandidateResult, sha256 } from "./critic-packet-preflight-read.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
-import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
+import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "./critic-verify-readiness.mjs";
 import { RESIDUAL_REASON_CLASS } from "./critic-verify-lifecycle.mjs";
 import { readSpecAddenda } from "./spec-addendum.mjs";
 
@@ -45,13 +45,20 @@ const entry = (finding, prior, reviewId, state) => Object.freeze({
 
 /**
  * Pure: the unresolved blocker/major findings of an ordered (oldest first) retained course. `dispositioned` holds finding ids an applied
- * Spec addendum names.
+ * Spec addendum names; `latestAccepted` is true when the latest reviewed round's own open findings are completely covered by a verified PO
+ * residual acceptance (ADR-0111: an accepted round stands on the same footing as a passing round once a reviewed round after the finding's
+ * origin round changed a product correction path).
  */
-export function lapsedCriticFindings({ history, featureId, dispositioned = [] }) {
+export function lapsedCriticFindings({ history, featureId, dispositioned = [], latestAccepted = false }) {
   if (!Array.isArray(history) || history.length === 0) return [];
   const settledByAddendum = new Set(dispositioned);
   const codeRound = (record) => REVIEWED.has(record?.verdict?.status)
     && (record?.diff?.changedPaths ?? []).some((path) => isCorrectionPath(path, featureId));
+  const originIndexOf = (findingId) => history.findIndex((record) => (record?.findings ?? []).some((item) => item?.id === findingId));
+  const hasCodeRoundAfterOrigin = (findingId, fallbackIndex) => {
+    const originIndex = originIndexOf(findingId);
+    return history.slice(originIndex >= 0 ? originIndex + 1 : fallbackIndex).some(codeRound);
+  };
   const lapsed = [];
   for (let index = 1; index < history.length; index += 1) {
     const parent = new Map((history[index - 1]?.findings ?? []).map((finding) => [finding.id, finding]));
@@ -64,9 +71,11 @@ export function lapsedCriticFindings({ history, featureId, dispositioned = [] })
   }
   const latest = history.at(-1);
   if (history.length > 1) {
+    const acceptedTerminal = latestAccepted === true && REVIEWED.has(latest?.verdict?.status);
     for (const finding of latest?.findings ?? []) {
       if (finding?.status !== "open" || finding.priorFindingId === null || finding.priorFindingId === undefined
         || !Object.hasOwn(SEVERITY, finding.severity) || settledByAddendum.has(finding.id)) continue;
+      if (acceptedTerminal && hasCodeRoundAfterOrigin(finding.id, history.length - 1)) continue;
       lapsed.push(entry(finding, finding, latest.reviewId, "still-open"));
     }
   }
@@ -118,7 +127,8 @@ export function addendumDispositionedFindingIds({ repoRoot, featureId, commit })
  * A course that cannot be read is `unavailable` (the close keeps its own course-evidence checks); never throws.
  */
 export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit, gitCommonDir, projectDir = null, boundPacketId = null,
-  resolveFn = resolveRetainedCriticCourseRecords, loadFn = loadResidualAcceptanceDepsForPacket, dispositionedFn = addendumDispositionedFindingIds, readRawFindingsFn = readOriginRawFindings } = {}) {
+  resolveFn = resolveRetainedCriticCourseRecords, loadFn = loadResidualAcceptanceDepsForPacket, dispositionedFn = addendumDispositionedFindingIds, readRawFindingsFn = readOriginRawFindings,
+  latestAcceptedFn = null } = {}) {
   const unavailable = (reason) => Object.freeze({ schema: CRITIC_LAPSED_FINDINGS_SCHEMA, status: "unavailable", reason: String(reason).slice(0, 200), open: [], settled: [] });
   let history;
   try { history = resolveFn({ repoRoot, featureId, candidateCommit }).history; } catch (error) { return unavailable(error?.message ?? error); }
@@ -126,9 +136,20 @@ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit,
   if (boundPacketId !== null && history.length > 0 && history.at(-1)?.request?.packetId !== boundPacketId) return unavailable("the bound Critic round is not the last registered round yet");
   let dispositioned = [];
   try { dispositioned = dispositionedFn({ repoRoot, featureId, commit: candidateCommit }); } catch { dispositioned = []; }
+  const latest = history.at(-1);
+  let latestAccepted = false;
+  if (history.length > 1 && REVIEWED.has(latest?.verdict?.status)) {
+    try {
+      latestAccepted = typeof latestAcceptedFn === "function"
+        ? latestAcceptedFn(latest) === true
+        : typeof latest?.request?.packetId === "string" && residualAcceptanceVerifiedForPacket(
+          { gitCommonDir, projectDir, criticPacketId: latest.request.packetId },
+          { loadFn, expectedCandidateCommit: latest?.candidate?.commit ?? null });
+    } catch { latestAccepted = false; }
+  }
   const open = [];
   const settled = [];
-  for (const finding of lapsedCriticFindings({ history, featureId, dispositioned })) {
+  for (const finding of lapsedCriticFindings({ history, featureId, dispositioned, latestAccepted })) {
     let ok = false;
     try { ok = lapsedFindingSettled(finding, { gitCommonDir, projectDir, loadFn, readRawFindingsFn }); } catch { ok = false; }
     (ok ? settled : open).push(finding);
