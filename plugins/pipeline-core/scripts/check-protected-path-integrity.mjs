@@ -22,7 +22,7 @@
  * PROTECTED-PATH SOURCE OF TRUTH (never a second hand-maintained list, per the item's own
  * acceptance bar)
  *   - Gate-strength paths: `GATE_STRENGTH_PATHS`, imported directly from
- *     `../hooks/guard-gate-strength.mjs` -- the same array that guard already enforces against.
+ *     `../lib/guard-gate-strength-core.mjs` -- the same array that guard already enforces against.
  *   - Test-path patterns: `loadProtectedTestPathRules()`, imported from
  *     `../lib/protected-test-paths.mjs` -- the same parser `guard-testpath.mjs` and the shell
  *     lane in `guard-lifecycle-ready.mjs` both already share.
@@ -87,7 +87,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { GATE_STRENGTH_PATHS } from "../hooks/guard-gate-strength.mjs";
+import { GATE_STRENGTH_PATHS } from "../lib/guard-gate-strength-core.mjs";
 import { loadProtectedTestPathRules, protectedTestPathRuleFor } from "../lib/protected-test-paths.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 

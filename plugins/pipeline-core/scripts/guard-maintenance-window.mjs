@@ -83,7 +83,7 @@ import { join, resolve } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readPublicRepositoryFile } from "../lib/threat-model-approval-request.mjs";
 import { USER_SOURCE_PATH, readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
-import { livePluginRoots } from "../hooks/guard-gate-strength.mjs";
+import { livePluginRoots } from "../lib/guard-gate-strength-core.mjs";
 import {
   closeGuardMaintenanceWindow,
   currentGuardMaintenanceWindow,

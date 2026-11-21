@@ -28,8 +28,7 @@ import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFile
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { readNativeGoldfishStopFailure } from "../hooks/native-goldfish-host.mjs";
-import { clearNativeGoldfishStopFailures } from "../lib/native-goldfish-host-finalizer.mjs";
+import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
 import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
 import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";

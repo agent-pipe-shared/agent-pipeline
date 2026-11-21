@@ -21,6 +21,7 @@ import { bindNativeCodexStart, readNativeCodexPending, readNativeGoldfishPending
 import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
 import { observeClaudeGoldfishReturn, observeCodexGoldfishReturn } from "./native-goldfish-host-return.mjs";
+import { readNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
 import { inspectNativeGoldfishDispatchAttempt, bindNativeGoldfishDispatchAttempt, writeNativeGoldfishAttemptTerminalAssociation, writeHostObservedNativeGoldfishDispatchRecord } from "./dispatch-record-write-core.mjs";
 
@@ -317,6 +318,47 @@ export function sanitizeStopFailureLock(lock) {
   if (typeof lock.acquiredAt === "string" && lock.acquiredAt.length <= 40 && Number.isFinite(Date.parse(lock.acquiredAt))) out.acquiredAt = lock.acquiredAt;
   if (["live", "dead", "unknown"].includes(lock.owner)) out.owner = lock.owner;
   return Object.keys(out).length > 0 ? out : null;
+}
+
+/**
+ * The stop-failure diagnostic to show (PF-61), or null. Diagnostic only: any fault reads as none. With a dispatchId the record of THAT
+ * dispatch (its newest) wins over a newer record of another dispatch; without one, or without a match, the newest record wins. `others`
+ * lists up to 3 further records, newest first (dispatch id, code, stage), so a second unresolved failure is never invisible.
+ */
+export function readNativeGoldfishStopFailure({ commonDir, dispatchId = null, strict = false } = {}) {
+  try {
+    if (typeof commonDir !== "string" || commonDir.length === 0) return null;
+    // C28 (PO decision 2026-11-10): a hint attached to a PostToolUse is bound to its own dispatch. `strict` never falls back to the newest record of another
+    // dispatch (a stale hint of one dispatch reached three unrelated read-only dispatches 1.5 hours later) and lists no other dispatch's failure.
+    if (strict && (typeof dispatchId !== "string" || dispatchId === "")) return null;
+    const directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+    const records = [];
+    for (const name of readdirSync(directory)) {
+      if (!/^stop-failure-[0-9a-f]+\.json$/u.test(name) && !/^stop-failure-[A-Za-z0-9_-]+\.json$/u.test(name)) continue;
+      let entry;
+      try { entry = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { continue; }
+      if (entry?.schema !== SUBAGENT_STOP_FAILURE_SCHEMA || typeof entry.code !== "string") continue;
+      const observedAt = typeof entry.observedAt === "string" ? entry.observedAt : "";
+      {
+        records.push({ code: entry.code, dispatchId: typeof entry.dispatchId === "string" ? entry.dispatchId : null, observedAt,
+          commit: typeof entry.commit === "string" ? entry.commit : null,
+          stage: typeof entry.stage === "string" ? entry.stage : null, reason: typeof entry.reason === "string" ? entry.reason : null,
+          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock) });
+      }
+    }
+    records.sort((a, b) => (a.observedAt < b.observedAt ? 1 : a.observedAt > b.observedAt ? -1 : 0));
+    if (strict) {
+      const own = records.find((r) => r.dispatchId === dispatchId) ?? null;
+      if (!own) return null;
+      // Bound to its status as well: once the dispatch's stop later ended with a recorded host commit, the failure is history, not a hint.
+      const later = readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: own.observedAt });
+      return later?.status === "authored-commit-recorded" ? null : own;
+    }
+    const chosen = (typeof dispatchId === "string" && dispatchId !== "" ? records.find((r) => r.dispatchId === dispatchId) : null) ?? records[0] ?? null;
+    if (!chosen) return null;
+    const others = records.filter((r) => r !== chosen).slice(0, 3).map((r) => ({ dispatchId: r.dispatchId, code: r.code, stage: r.stage }));
+    return others.length > 0 ? { ...chosen, others } : chosen;
+  } catch { return null; }
 }
 const withDetail = (result, detail) => { const clean = sanitizeStopFailureDetail(detail); return clean ? { ...result, detail: clean } : result; };
 

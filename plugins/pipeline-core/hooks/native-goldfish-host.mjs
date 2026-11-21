@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 /** Claude/Codex native hook bridge for the explicitly marked Goldfish host-commit route. */
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describeGrantRecord, isValidGrantAgentId } from "../lib/dispatch-budget-core.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { integrateNativeGoldfishItemDelivery, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
-import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
+import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
+export { readNativeGoldfishStopFailure };
 import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
 import { designReviewObservationNotice, recordDesignReviewObservation } from "../lib/design-review-observation.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
@@ -15,7 +16,7 @@ import { enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { admissionProgress } from "../lib/admission-progress.mjs";
 import { observeEffectiveEffort } from "../lib/dispatch-model-enforcement.mjs";
-import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { hostCommitWaitCommand, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { fileURLToPath } from "node:url";
 
 /**
@@ -98,49 +99,6 @@ export function codexUnpreparedStartNotice({ root, input } = {}) {
       + "The Elephant must prepare a governed dispatch before spawn_agent: build the briefing with dispatch-briefing.mjs build --out scratch/<briefing>.md, run "
       + "node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md, then call spawn_agent with the arguments it prints. "
       + "If you are such a Goldfish, finish the briefed work, leave your changes uncommitted and return the JSON contract; the Elephant has to prepare and re-dispatch before it counts.";
-  } catch { return null; }
-}
-
-const STOP_FAILURE_SCHEMA ="pipeline.native-goldfish-host-stop-failure.v1";
-
-/**
- * The stop-failure diagnostic to show (PF-61), or null. Diagnostic only: any fault reads as none. With a dispatchId the record of THAT
- * dispatch (its newest) wins over a newer record of another dispatch; without one, or without a match, the newest record wins. `others`
- * lists up to 3 further records, newest first (dispatch id, code, stage), so a second unresolved failure is never invisible.
- */
-export function readNativeGoldfishStopFailure({ commonDir, dispatchId = null, strict = false } = {}) {
-  try {
-    if (typeof commonDir !== "string" || commonDir.length === 0) return null;
-    // C28 (PO decision 2026-11-10): a hint attached to a PostToolUse is bound to its own dispatch. `strict` never falls back to the newest record of another
-    // dispatch (a stale hint of one dispatch reached three unrelated read-only dispatches 1.5 hours later) and lists no other dispatch's failure.
-    if (strict && (typeof dispatchId !== "string" || dispatchId === "")) return null;
-    const directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
-    const records = [];
-    for (const name of readdirSync(directory)) {
-      if (!/^stop-failure-[0-9a-f]+\.json$/u.test(name) && !/^stop-failure-[A-Za-z0-9_-]+\.json$/u.test(name)) continue;
-      let entry;
-      try { entry = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { continue; }
-      if (entry?.schema !== STOP_FAILURE_SCHEMA || typeof entry.code !== "string") continue;
-      const observedAt = typeof entry.observedAt === "string" ? entry.observedAt : "";
-      {
-        records.push({ code: entry.code, dispatchId: typeof entry.dispatchId === "string" ? entry.dispatchId : null, observedAt,
-          commit: typeof entry.commit === "string" ? entry.commit : null,
-          stage: typeof entry.stage === "string" ? entry.stage : null, reason: typeof entry.reason === "string" ? entry.reason : null,
-          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock) });
-      }
-    }
-    records.sort((a, b) => (a.observedAt < b.observedAt ? 1 : a.observedAt > b.observedAt ? -1 : 0));
-    if (strict) {
-      const own = records.find((r) => r.dispatchId === dispatchId) ?? null;
-      if (!own) return null;
-      // Bound to its status as well: once the dispatch's stop later ended with a recorded host commit, the failure is history, not a hint.
-      const later = readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: own.observedAt });
-      return later?.status === "authored-commit-recorded" ? null : own;
-    }
-    const chosen = (typeof dispatchId === "string" && dispatchId !== "" ? records.find((r) => r.dispatchId === dispatchId) : null) ?? records[0] ?? null;
-    if (!chosen) return null;
-    const others = records.filter((r) => r !== chosen).slice(0, 3).map((r) => ({ dispatchId: r.dispatchId, code: r.code, stage: r.stage }));
-    return others.length > 0 ? { ...chosen, others } : chosen;
   } catch { return null; }
 }
 
