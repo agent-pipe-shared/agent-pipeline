@@ -58,17 +58,14 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 const LIB_INVERSION_OFFENDERS = Object.freeze([
   "analysis-run.mjs",
   "calibration-verify-commit-transition.mjs",
-  "chat-gate-ceremony.mjs", "codex-native-critic-tools.mjs",
+  "chat-gate-ceremony.mjs",
   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
-  "current-session-artifact-export.mjs",
-  "dispatch-briefing-route-record.mjs", "dispatch-budget-launch-observation.mjs", "doc-reader-plan-scope.mjs",
-  "gate-definition-changes.mjs",
-  "human-guard-override.mjs", "maintenance-delivery.mjs",
+  "doc-reader-plan-scope.mjs",
   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
-  "project-onboarding-v3.mjs", "protected-test-paths.mjs",
-  "publication-readback-stop.mjs", "read-command-diagnosis.mjs", "rebase-authority.mjs", "rebind-approval.mjs",
+  "project-onboarding-v3.mjs",
+  "publication-readback-stop.mjs", "rebind-approval.mjs",
   "session-authority-observers.mjs", "session-authority-registry.mjs",
-  "session-requester-bridge-owner-route.mjs", "writer-commit-capability.mjs",
+  "session-requester-bridge-owner-route.mjs",
 ]);
 
 test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {

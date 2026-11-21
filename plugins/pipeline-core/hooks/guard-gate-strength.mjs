@@ -64,7 +64,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { GATE_STRENGTH_PATHS, GATE_STRENGTH_FIELD_EXEMPTIONS, changedGateStrengthDottedPaths } from "../lib/guard-gate-strength-core.mjs";
+import { GATE_STRENGTH_PATHS, GATE_STRENGTH_FIELD_EXEMPTIONS, LIVE_PLUGIN_RULE, changedGateStrengthDottedPaths, gateStrengthRuleFor, insideLivePlugin, livePluginRoots } from "../lib/guard-gate-strength-core.mjs";
 import { writeTargetPath } from "../lib/tool-write-target.mjs";
 import { designReviewReceiptWriteRefusal } from "../lib/design-review-receipt-write-guard.mjs";
 import { privateStateWriteRefusal } from "../lib/private-state-write-guard.mjs";
@@ -187,66 +187,8 @@ export function evaluateGateStrengthFieldExemption({ toolName, toolInput, curren
   return { exempt: changedPaths.every((path) => exemptSet.has(path)), changedPaths };
 }
 
-export const LIVE_PLUGIN_RULE = Object.freeze({
-  id: "GS-6",
-  reason: "this file is inside the installed plugin that is enforcing the guards right now, and a guard script is re-read on every invocation — editing it disarms the gate inside this same session.",
-});
-
-/**
- * GS-6, the same hole one level down: the config above decides a gate's strength, but the
- * INSTALLED guard code decides whether the config is read at all. `hooks.json` is loaded once
- * at session start, so rewiring it does not take effect until the next session — but a guard
- * *script* is re-read on every invocation, so writing `process.exit(0)` into the installed
- * `guard-push.mjs` disarms the push gate immediately, inside the same session. Measured: with a
- * ready lifecycle, no guard in the family claimed a write into the installed plugin root.
- *
- * Refused here is the copy that is CURRENTLY ENFORCING — the plugin root this guard is itself
- * running from. That deliberately leaves a source checkout's own `plugins/pipeline-core/`
- * writable, because in a development session the enforcing copy is the installed one and the
- * repository copy is ordinary product source under Verify, Critic and the PO gate.
- */
-export function livePluginRoots() {
-  const roots = new Set();
-  const own = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-  roots.add(own);
-  const declared = process.env.CLAUDE_PLUGIN_ROOT;
-  if (typeof declared === "string" && declared !== "") {
-    const candidate = resolve(declared);
-    // A declared root is only honoured when it actually looks like this plugin; an empty or
-    // over-broad value (`/`, a home directory) must not turn this guard into a blanket refusal.
-    if (existsSync(join(candidate, "hooks")) && existsSync(join(candidate, ".claude-plugin", "plugin.json"))) {
-      roots.add(candidate);
-    }
-  }
-  return [...roots];
-}
-
-/** True when `absolute` lies inside one of the currently-enforcing plugin roots. */
-export function insideLivePlugin(absolute, roots = livePluginRoots()) {
-  return roots.some((root) => {
-    const rel = relative(root, absolute);
-    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
-  });
-}
-
-/** Repository-relative, forward-slashed, case-insensitive — matching the sibling guards. */
-export function gateStrengthRuleFor(filePath, projectDir) {
-  if (isPhysicalScratchTarget(filePath, { rootDir: projectDir, liveRoots: livePluginRoots() })) return null;
-  if (typeof filePath !== "string" || filePath.length === 0) return null;
-  const root = resolve(projectDir);
-  const absolute = isAbsolute(filePath) ? resolve(filePath) : resolve(root, filePath);
-  const rel = relative(root, absolute);
-  if (rel.startsWith(`..${sep}`) || rel === "") return null;
-  const normalized = rel.split(sep).join("/").toLowerCase();
-  return GATE_STRENGTH_PATHS.find((rule) => {
-    const rPath = rule.path.toLowerCase();
-    if (rPath.endsWith("/*")) {
-      const prefix = rPath.slice(0, -2);
-      return normalized === prefix || normalized.startsWith(`${prefix}/`);
-    }
-    return rPath === normalized;
-  }) ?? null;
-}
+// Moved to lib/guard-gate-strength-core.mjs (C33-L2GS1, part 2): the live-plugin-root rule and the path matcher; imported here and re-exported so every importer of this hook is unchanged.
+export { LIVE_PLUGIN_RULE, gateStrengthRuleFor, insideLivePlugin, livePluginRoots };
 
 // ---------------------------------------------------------------------------------
 // PHX-WP-HGO-LEDGER-EMISSION-V2 (design specs/sprint-phoenix-epic/design/

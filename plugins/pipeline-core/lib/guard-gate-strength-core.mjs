@@ -8,7 +8,11 @@
  * table without importing a hook. The hook stays the PreToolUse entry: it imports these names from here and re-exports them, so
  * every existing importer of the hook keeps working. Nothing here reads the live plugin root: that logic stays in the hook.
  */
+import { existsSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
+import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
 
 const [NEUTRAL_CALIBRATION_FILE, LEGACY_CALIBRATION_FILE] = CALIBRATION_PATHS;
 const CALIBRATION_VERIFY_ROUTE = "To set the project verify command use the sanctioned route node <plugin-root>/scripts/pipeline-state.mjs configure-verify --verify-command <project verify command>; to replace a configured one during implementation add --replace (it runs the new command once, then one PO signature covers both mirrors and the Pipeline writes them, ADR-0100) -- never two overrides for a verify-command change. ";
@@ -170,4 +174,66 @@ export function changedGateStrengthDottedPaths(before, after) {
     }
   }
   return changed;
+}
+
+// Candidate 33 (L2-gate, part 2): the live-plugin-root rule (GS-6) and the path matcher moved byte for byte out of hooks/guard-gate-strength.mjs; lib/ and hooks/ sit at the same depth, so the plugin root computed from import.meta.url is unchanged.
+export const LIVE_PLUGIN_RULE = Object.freeze({
+  id: "GS-6",
+  reason: "this file is inside the installed plugin that is enforcing the guards right now, and a guard script is re-read on every invocation — editing it disarms the gate inside this same session.",
+});
+
+/**
+ * GS-6, the same hole one level down: the config above decides a gate's strength, but the
+ * INSTALLED guard code decides whether the config is read at all. `hooks.json` is loaded once
+ * at session start, so rewiring it does not take effect until the next session — but a guard
+ * *script* is re-read on every invocation, so writing `process.exit(0)` into the installed
+ * `guard-push.mjs` disarms the push gate immediately, inside the same session. Measured: with a
+ * ready lifecycle, no guard in the family claimed a write into the installed plugin root.
+ *
+ * Refused here is the copy that is CURRENTLY ENFORCING — the plugin root this guard is itself
+ * running from. That deliberately leaves a source checkout's own `plugins/pipeline-core/`
+ * writable, because in a development session the enforcing copy is the installed one and the
+ * repository copy is ordinary product source under Verify, Critic and the PO gate.
+ */
+export function livePluginRoots() {
+  const roots = new Set();
+  const own = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+  roots.add(own);
+  const declared = process.env.CLAUDE_PLUGIN_ROOT;
+  if (typeof declared === "string" && declared !== "") {
+    const candidate = resolve(declared);
+    // A declared root is only honoured when it actually looks like this plugin; an empty or
+    // over-broad value (`/`, a home directory) must not turn this guard into a blanket refusal.
+    if (existsSync(join(candidate, "hooks")) && existsSync(join(candidate, ".claude-plugin", "plugin.json"))) {
+      roots.add(candidate);
+    }
+  }
+  return [...roots];
+}
+
+/** True when `absolute` lies inside one of the currently-enforcing plugin roots. */
+export function insideLivePlugin(absolute, roots = livePluginRoots()) {
+  return roots.some((root) => {
+    const rel = relative(root, absolute);
+    return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  });
+}
+
+/** Repository-relative, forward-slashed, case-insensitive — matching the sibling guards. */
+export function gateStrengthRuleFor(filePath, projectDir) {
+  if (isPhysicalScratchTarget(filePath, { rootDir: projectDir, liveRoots: livePluginRoots() })) return null;
+  if (typeof filePath !== "string" || filePath.length === 0) return null;
+  const root = resolve(projectDir);
+  const absolute = isAbsolute(filePath) ? resolve(filePath) : resolve(root, filePath);
+  const rel = relative(root, absolute);
+  if (rel.startsWith(`..${sep}`) || rel === "") return null;
+  const normalized = rel.split(sep).join("/").toLowerCase();
+  return GATE_STRENGTH_PATHS.find((rule) => {
+    const rPath = rule.path.toLowerCase();
+    if (rPath.endsWith("/*")) {
+      const prefix = rPath.slice(0, -2);
+      return normalized === prefix || normalized.startsWith(`${prefix}/`);
+    }
+    return rPath === normalized;
+  }) ?? null;
 }
