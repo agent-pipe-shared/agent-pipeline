@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "3635ded1963567af6d9d4511715da39413f4c2f749a0b43c0e38bfe3c05625c6"
+    "transitionHead": "deaa3f62ab1029a5262ac5a466251e4fcf8ba616a2bc3b0bcc174ff138f0483a"
   },
   "counts": {
-    "open": 406,
+    "open": 407,
     "in_progress": 0,
     "closed": 674,
     "rejected": 3,
@@ -4640,6 +4640,16 @@
       "closureRepository": "self",
       "closureCommit": "5c826023a728070b12a3af356e2733f1e382a29e",
       "closureEvidence": "backlog/evidence/2026-09-11-boundary-aware-verify-closure.md"
+    },
+    {
+      "id": "pipeline.every-runnable-entry-answers-help",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "PO tile of 2026-11-21 during candidate 33: heal text and the help of the heal routes go into 33; help for every entry goes to 0.7.1",
+      "deferred": false,
+      "sprint": "alfred"
     },
     {
       "id": "pipeline.every-small-correction-costs-a-new-human-interaction",

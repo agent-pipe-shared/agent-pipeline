@@ -383,6 +383,7 @@
 | pipeline.epic-file-contract-has-no-drift-check | closed | defect | pipeline | — | 2026-08-09 | 2026-09-08 | — |
 | pipeline.every-dispatch-pays-a-bootstrap-receipt-detour | open | defect | pipeline | alfred | 2026-10-05 | — | — |
 | pipeline.every-gate-binds-the-whole-tree-so-any-later-commit-voids-it | closed | workflow-improvement | pipeline | nova-b | 2026-08-16 | — | — |
+| pipeline.every-runnable-entry-answers-help | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.every-small-correction-costs-a-new-human-interaction | open | idea | pipeline | batman | 2026-08-28 | — | — |
 | pipeline.every-stage-0-commit-loses-its-assistance-marker-to-a-blank-line | closed | defect | pipeline | nova-b | 2026-09-01 | — | — |
 | pipeline.evidence-artifacts-carry-no-commit-identity | open | workflow-improvement | pipeline | alfred | 2026-10-08 | — | — |
@@ -1103,7 +1104,7 @@
 
 ## Counts
 
-- open: 406
+- open: 407
 - in_progress: 0
 - closed: 674
 - rejected: 3
