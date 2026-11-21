@@ -1,0 +1,695 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 5226ca13a1..7ff7991577 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -165,6 +165,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/critic-accepted-contract-core.mjs`, `lib/pipeline-state-accepted-contract-core.mjs`, `lib/pipeline-state-plan-approval-core.mjs` (candidate 33, PS second cut: the accepted-delivery-contract reader, the plan-approval observer for calibration and the critic accepted-contract implementation, moved out of `scripts/pipeline-state.mjs` and `lib/critic-accepted-contract.mjs`, which import and re-export them; they hold no state write),
+   `lib/pipeline-state-authority-owner-slot.mjs` (candidate 33, trust-anchor slice 1, ADR-0108: the leaf owner slot of the state-authority write seam; it holds the `run` of `scripts/pipeline-state.mjs` and the owner key, admits one claim, set once, from that script's own module file, and imports nothing; the script claims it at load and `lib/onboarding-continuity.mjs` starts the sanctioned State run through it, so a window must not cover it),
+   `lib/pipeline-state-authority-core.mjs` (candidate 33, trust-anchor slice 2, ADR-0108: the owner core of the state-authority write seam; it holds the invocation cell that decides which State-write and companion-write handle is honoured, the calibration witness with its inspector and the owner port, which opens only for the owner key of the slot and has a closed method list; `scripts/pipeline-state.mjs` reads and assigns the cell through that port and `lib/calibration-verify-commit-transition.mjs` imports the inspector, so a window must not cover it),
++  `lib/pipeline-state-authority-lock-core.mjs` (candidate 33, trust-anchor slice 3, ADR-0108: the writer-lock cluster of the state authority, moved out of `scripts/pipeline-state.mjs`, which imports it and passes on its lock names; it holds the continuity lock path and record parser, the exclusive publication and the acquisition of the writer lock, and the set of lock objects it handed out together with the one inspector that reads it, so a lock object that this file did not acquire is unknown to every State write and release; the facade keeps the release, the ownership assertion and the atomic State write, so a window must not cover it),
+   `lib/pipeline-start-preflight-core.mjs` (candidate 33, layering hooks: the plugin-manifest version resolver and the bootstrap scratch lifecycle moved out of `scripts/pipeline-start-preflight.mjs`, which imports and re-exports them; the kernel hook `hooks/staleness-check.mjs` imports it, so a window must not cover it),
+   `lib/ruleset-update-policy-core.mjs`, `lib/pipeline-update-channel-core.mjs`, `lib/ruleset-freshness-core.mjs` (candidate 33, layering hooks rest: the update-policy code, the update-channel selection and writer and the update-availability observation moved out of `scripts/ruleset-update-policy.mjs`, `scripts/pipeline-update-channel.mjs` and `scripts/ruleset-freshness.mjs`, which import and re-export them; the kernel hook `hooks/staleness-check.mjs` imports the availability core, so a window must not cover any of the three),
+   `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 940f7dc183..4f27e642a0 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1050,6 +1050,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/pipeline-state-authority-owner-slot.mjs",
+   // Candidate 33 (trust-anchor slice 2, ADR-0108): the owner core of the state-authority write seam holds the invocation cell, the calibration witness and the owner port; the kernel-listed facade scripts/pipeline-state.mjs reaches the cell through that port and the kernel-listed lib/calibration-verify-commit-transition.mjs reads the witness inspector from it.
+   "plugins/pipeline-core/lib/pipeline-state-authority-core.mjs",
++  // Candidate 33 (trust-anchor slice 3, ADR-0108): the writer-lock cluster (the continuity lock path, the lock record parser, the acquisition of the lock and the set of lock objects with its one reader) lives in lib/; the kernel-listed facade scripts/pipeline-state.mjs imports it and passes on its lock names, and lib/onboarding-continuity.mjs reaches the inspector through that facade.
++  "plugins/pipeline-core/lib/pipeline-state-authority-lock-core.mjs",
+   // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
+   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
+   // Candidate 33 (layering guard imports): the attended-human signing command list the guard reads lives in lib/ and the kernel-listed script re-exports it.
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity.mjs b/plugins/pipeline-core/lib/onboarding-continuity.mjs
+index a6c0c1c8c5..1d9550190c 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity.mjs
+@@ -9488,7 +9488,7 @@ const controlledContinuityTicketCases=new Set(['AFTICKET001','AFTICKET002','AFTI
+ const controlledContinuityRequestKeys=new Set(['operationHandle','executionHandle','expectedMemberRef','expectedStateSha256','entry','argv']);
+ function controlledContinuityModules() {
+   return ['onboarding-continuity.mjs','session-authority-registry.mjs','session-requester-bridge.mjs',
+-    '../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','pipeline-state-authority-core.mjs','afk-isolated-repository-custody.mjs'].map(name=>{
++    '../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','pipeline-state-authority-core.mjs','pipeline-state-authority-lock-core.mjs','afk-isolated-repository-custody.mjs'].map(name=>{
+       const path=fileURLToPath(new URL(name,import.meta.url));
+       return continuityAuthorityFact(path,'controlled-continuity-exercise-source',{pathSha256:canonicalSha256(path)});
+     });
+diff --git a/plugins/pipeline-core/lib/pipeline-state-authority-lock-core.mjs b/plugins/pipeline-core/lib/pipeline-state-authority-lock-core.mjs
+new file mode 100644
+index 0000000000..d5d75d0362
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-state-authority-lock-core.mjs
+@@ -0,0 +1,235 @@
++// SPDX-License-Identifier: SUL-1.0
++// ADR-0108 (candidate 33, trust-anchor slice 3): the writer-lock cluster of the state authority, moved byte for byte from
++// scripts/pipeline-state.mjs (the facade).
++//
++// What it holds: the continuity lock path, the lock record parser, the exclusive publication of a lock record with its recovery guard,
++// the acquisition of the lock, and the set of the lock objects this module handed out together with the one function that reads it.
++// The set, its one writer and its one reader (the inspector) stand in this file and nowhere else: the writer is not exported, so a lock
++// object that this module did not acquire is unknown to the inspector. The facade keeps the release, the assertion of ownership and the atomic State
++// write, which import the parser and the inspector back, and it passes on every lock name it published before the move.
++//
++// This module imports existing lib cores and node: modules only. scripts/architecture-boundary-check.test.mjs reads it as text.
++import { closeSync, existsSync, fsyncSync, ftruncateSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, unlinkSync, writeSync } from "node:fs";
++import { randomUUID } from "node:crypto";
++import { dirname, relative, resolve, sep } from "node:path";
++import { projectDir, statePath } from "./pipeline-state-core.mjs";
++import { calibrationApprovalFile } from "./pipeline-state-plan-approval-core.mjs";
++import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
++
++export const CONTINUITY_LOCK_SCHEMA_ID = "pipeline.continuity-lock.v0";
++export const CONTINUITY_LOCK_STALE_MS = 30_000;
++export const LOCK_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
++export const LEGACY_WRITER_LOCK_TOKEN = "pipeline-legacy-writer-v0";
++
++export function stateDirectory(dir) {
++  return dirname(statePath(dir));
++}
++
++/** Adjacent continuity lock path. It is transient and must never be committed. */
++export function continuityLockPath(dir = projectDir()) {
++  return `${statePath(dir)}.lock`;
++}
++
++function lockRecoveryPath(dir = projectDir()) {
++  return `${continuityLockPath(dir)}.recover`;
++}
++
++function canonicalLockRecord(record) {
++  return JSON.stringify(record) + "\n";
++}
++
++export function parseLockRecord(raw) {
++  let value;
++  try {
++    value = JSON.parse(raw);
++  } catch {
++    return null;
++  }
++  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
++  const keys = Object.keys(value);
++  if (![4,5].includes(keys.length) || !keys.every((key) => ["schema", "token", "ownerNonce", "acquiredAtMs", "ownerPid"].includes(key))) return null;
++  if (value.schema !== CONTINUITY_LOCK_SCHEMA_ID
++    || !LOCK_TOKEN_RE.test(value.token)
++    || !LOCK_TOKEN_RE.test(value.ownerNonce)
++    || !Number.isSafeInteger(value.acquiredAtMs)
++    || value.acquiredAtMs < 0 || (keys.length === 5 && (!Number.isSafeInteger(value.ownerPid) || value.ownerPid < 1))) return null;
++  return value;
++}
++
++export function replaceFdContents(fd, text) {
++  const bytes = Buffer.from(text, "utf8");
++  ftruncateSync(fd, 0);
++  let offset = 0;
++  while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
++  fsyncSync(fd);
++}
++
++export function safeUnlink(path) {
++  try {
++    unlinkSync(path);
++  } catch (error) {
++    if (error?.code !== "ENOENT") throw error;
++  }
++}
++
++export function syncDirectory(path) {
++  let fd;
++  try {
++    fd = openSync(path, "r");
++    fsyncSync(fd);
++    return { ok: true, supported: true };
++  } catch (error) {
++    if (["EINVAL", "ENOTSUP", "EBADF", "EPERM", "EISDIR"].includes(error?.code)) {
++      return { ok: true, supported: false };
++    }
++    return { ok: false, supported: true };
++  } finally {
++    if (fd !== undefined) closeSync(fd);
++  }
++}
++
++function publishExclusiveRecord(path, record, directory) {
++  const candidate = `${path}.candidate.${record.ownerNonce}`;
++  let fd;
++  let linked = false;
++  try {
++    fd = openSync(candidate, "wx", 0o600);
++    replaceFdContents(fd, canonicalLockRecord(record));
++    closeSync(fd);
++    fd = undefined;
++    linkSync(candidate, path);
++    linked = true;
++    const synced = syncDirectory(directory);
++    return synced.ok
++      ? { ok: true, code: "PS-CONTINUITY-LOCK-PUBLISHED" }
++      : { ok: false, code: "PS-CONTINUITY-LOCK-PUBLISHED-DURABILITY-UNKNOWN", committed: true };
++  } catch (error) {
++    return { ok: false, code: error?.code === "EEXIST" ? "PS-CONTINUITY-LOCKED" : "PS-CONTINUITY-LOCK-IO", committed: linked };
++  } finally {
++    if (fd !== undefined) closeSync(fd);
++    safeUnlink(candidate);
++  }
++}
++
++function acquireRecoveryGuard(dir, record) {
++  const path = lockRecoveryPath(dir);
++  const published = publishExclusiveRecord(path, record, stateDirectory(dir));
++  return published.ok ? { ok: true, path, ...record } : published;
++}
++
++function releaseRecoveryGuard(guard) {
++  if (!guard?.ok) return false;
++  let current;
++  try {
++    current = parseLockRecord(readFileSync(guard.path, "utf8"));
++  } catch {
++    return false;
++  }
++  if (!current || current.token !== guard.token || current.ownerNonce !== guard.ownerNonce) return false;
++  try {
++    unlinkSync(guard.path);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++/**
++ * Acquire an exclusive continuity writer lock. A stale lock may be recovered
++ * only by the same caller-supplied token. A new internal nonce prevents the old
++ * owner from releasing the recovered lock.
++ */
++const acquiredContinuityLockObjects = new WeakSet();
++function rememberAcquiredContinuityLock(lock) {
++  if (lock?.ok) acquiredContinuityLockObjects.add(lock);
++  return lock;
++}
++
++export function acquireContinuityLock(dir, token, deps = {}) {
++  if (!LOCK_TOKEN_RE.test(token ?? "")) return { ok: false, code: "PS-CONTINUITY-LOCK-TOKEN" };
++  const authorityDir = stateDirectory(dir);
++  if (!existsSync(authorityDir)) mkdirSync(authorityDir, { recursive: true });
++  const path = continuityLockPath(dir);
++  const nowMs = deps.nowMs ?? Date.now;
++  const staleMs = deps.lockStaleMs ?? CONTINUITY_LOCK_STALE_MS;
++  const ownerNonce = deps.ownerNonce?.() ?? randomUUID();
++  if (!LOCK_TOKEN_RE.test(ownerNonce)) return { ok: false, code: "PS-CONTINUITY-LOCK-NONCE" };
++  const acquiredAtMs = nowMs();
++  const record = { schema: CONTINUITY_LOCK_SCHEMA_ID, token, ownerNonce, acquiredAtMs,
++    ...(deps.ownerPid === undefined ? {} : {ownerPid:deps.ownerPid}) };
++
++  if (existsSync(lockRecoveryPath(dir))) return { ok: false, code: "PS-CONTINUITY-RECOVERY-IN-PROGRESS" };
++  const published = publishExclusiveRecord(path, record, authorityDir);
++  if (published.ok) {
++    return rememberAcquiredContinuityLock({ ok: true, code: "PS-CONTINUITY-LOCKED", path, token, ownerNonce, recovered: false });
++  }
++  if (published.code !== "PS-CONTINUITY-LOCKED") return published;
++
++  let observed;
++  try {
++    observed = parseLockRecord(readFileSync(path, "utf8"));
++  } catch {
++    return { ok: false, code: "PS-CONTINUITY-LOCKED" };
++  }
++  const ageMs = observed ? acquiredAtMs - observed.acquiredAtMs : -1;
++  if (!observed || observed.token !== token
++    || (deps.ownerPid === undefined && ageMs < staleMs)
++    || (deps.ownerPid !== undefined && (!Number.isSafeInteger(observed.ownerPid) || observed.ownerPid < 1))) {
++    return { ok: false, code: "PS-CONTINUITY-LOCKED" };
++  }
++  if (deps.ownerPid !== undefined) {
++    try { process.kill(observed.ownerPid,0); return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
++    catch(error) { if(error?.code!=="ESRCH") return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
++  }
++
++  const recoveryGuard = acquireRecoveryGuard(dir, record);
++  if (!recoveryGuard.ok) return recoveryGuard;
++  let recoveryComplete = false;
++
++  try {
++    const current = parseLockRecord(readFileSync(path, "utf8"));
++    const currentAgeMs = current ? acquiredAtMs - current.acquiredAtMs : -1;
++    if (!current
++      || current.token !== token
++      || current.ownerNonce !== observed.ownerNonce
++      || (deps.ownerPid === undefined && currentAgeMs < staleMs)
++      || (deps.ownerPid !== undefined && current.ownerPid !== observed.ownerPid)) return { ok: false, code: "PS-CONTINUITY-LOCKED" };
++    if (deps.ownerPid !== undefined) {
++      try { process.kill(current.ownerPid,0); return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
++      catch(error) { if(error?.code!=="ESRCH") return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
++    }
++    unlinkSync(path);
++    const recovered = publishExclusiveRecord(path, record, authorityDir);
++    if (!recovered.ok) return recovered;
++    safeUnlink(`${statePath(dir)}.tmp.${observed.ownerNonce}`);
++    recoveryComplete = true;
++  } catch {
++    return { ok: false, code: "PS-CONTINUITY-LOCK-IO" };
++  } finally {
++    if (recoveryComplete) releaseRecoveryGuard(recoveryGuard);
++  }
++  return rememberAcquiredContinuityLock({ ok: true, code: "PS-CONTINUITY-LOCK-RECOVERED", path, token, ownerNonce, recovered: true });
++}
++
++/** Release only a lock whose caller token and internal nonce both still match. */
++export function inspectOwnedContinuityStateWriterLock({ dir, lock } = {}) {
++  try {
++    if (!lock?.ok || !acquiredContinuityLockObjects.has(lock) || typeof dir !== "string" || realpathSync(dir) !== resolve(dir)) return null;
++    const expectedPath = continuityLockPath(dir);
++    if (lock.path !== expectedPath || resolve(expectedPath) !== expectedPath || realpathSync(expectedPath) !== expectedPath) return null;
++    const before = lstatSync(expectedPath);
++    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size < 1 || before.size > 4096) return null;
++    const rel = relative(resolve(dir), expectedPath).split(sep).join("/");
++    const read = calibrationApprovalFile(dir, rel, { privateState: true });
++    const after = lstatSync(expectedPath);
++    if (!read?.bytes || !after.isFile() || after.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino
++      || after.mode !== before.mode || after.nlink !== before.nlink || after.size !== before.size
++      || after.uid !== before.uid || after.gid !== before.gid || realpathSync(expectedPath) !== expectedPath || read.bytes.length !== before.size) return null;
++    const record = parseLockRecord(read.bytes.toString("utf8"));
++    if (!record || record.token !== lock.token || record.ownerNonce !== lock.ownerNonce
++      || !Number.isSafeInteger(record.acquiredAtMs)) return null;
++    return Object.freeze({ path: expectedPath, bytesSha256: read.ref.sha256, size: read.bytes.length,
++      identity: Object.freeze({ dev: String(before.dev), ino: String(before.ino), mode: before.mode,
++        nlink: before.nlink, uid: before.uid, gid: before.gid }), recordSha256: sha256CanonicalJson(record) });
++  } catch { return null; }
++}
+diff --git a/plugins/pipeline-core/lib/session-authority-registry.mjs b/plugins/pipeline-core/lib/session-authority-registry.mjs
+index 3dd77c9e1d..50ab64f914 100644
+--- a/plugins/pipeline-core/lib/session-authority-registry.mjs
++++ b/plugins/pipeline-core/lib/session-authority-registry.mjs
+@@ -34,7 +34,7 @@ const definitions = [
+   ['onboarding-continuity',onboarding,'OnboardingContinuity',['continuity'],['selected-state','cleanup-binding','cleanup-release'],['lib/onboarding-continuity.mjs']],
+   ['human-guard-override',hgo,'HumanGuardOverride',['override','armed-capability'],['requests','plans','capabilities','briefed-authorizations','locks','audit','command-offers'],['lib/human-guard-override.mjs']],
+   ['chat-gate',chat,'ChatGate',['ceremony'],['registered-ceremony-lifetimes'],['lib/chat-gate-ceremony.mjs','scripts/po-human-approval.mjs']],
+-  ['state-push-challenge',state,'StatePushChallenge',['ceremony'],['selected-state-push-challenge'],['scripts/pipeline-state.mjs','lib/pipeline-state-authority-owner-slot.mjs','lib/pipeline-state-authority-core.mjs','lib/pipeline-state-core.mjs','lib/pipeline-state-accepted-contract-core.mjs','lib/pipeline-state-plan-approval-core.mjs']],
++  ['state-push-challenge',state,'StatePushChallenge',['ceremony'],['selected-state-push-challenge'],['scripts/pipeline-state.mjs','lib/pipeline-state-authority-owner-slot.mjs','lib/pipeline-state-authority-core.mjs','lib/pipeline-state-authority-lock-core.mjs','lib/pipeline-state-core.mjs','lib/pipeline-state-accepted-contract-core.mjs','lib/pipeline-state-plan-approval-core.mjs']],
+   ['native-goldfish',native,'NativeGoldfish',['dispatch'],['native-goldfish-host-commit'],['lib/native-goldfish-host-state.mjs','lib/native-goldfish-host-finalizer.mjs','lib/codex-onboarding-runtime.mjs','lib/native-managed-authority-support.mjs','lib/session-authority-domain-owner.mjs']],
+   ['managed-codex',codex,'ManagedCodex',['dispatch'],['design-readiness-processes','advisor-processes'],['lib/codex-host-process-journal.mjs','lib/codex-host-process-supervisor.mjs','lib/native-managed-authority-support.mjs','lib/session-authority-domain-owner.mjs']],
+   ['agy-session-consent',consent,'AgySessionConsent',['armed-capability'],['agy-session-consent','agy-session-consent-revocations'],['lib/agy-session-authority.mjs']],
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index 54c1c95b7d..e873cdc8f5 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -996,7 +996,7 @@ test("EDG05 the number of open edges is exact and the JSON lists only the first
+ // what the facade does today, through its exports, and keep asserting it while the code moves.
+ const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
+ const SEAM_FILES = Object.freeze({
+-  slot: "lib/pipeline-state-authority-owner-slot.mjs", core: "lib/pipeline-state-authority-core.mjs", facade: "scripts/pipeline-state.mjs", registry: "lib/session-authority-registry.mjs",
++  slot: "lib/pipeline-state-authority-owner-slot.mjs", core: "lib/pipeline-state-authority-core.mjs", lock: "lib/pipeline-state-authority-lock-core.mjs", facade: "scripts/pipeline-state.mjs", registry: "lib/session-authority-registry.mjs",
+   observers: "lib/session-authority-observers.mjs", calibration: "lib/calibration-verify-commit-transition.mjs", worktree: "lib/worktree-lifecycle.mjs",
+   governance: "lib/governance-scope.mjs", courseFixture: "lib/test-item-approved-course-fixture.mjs",
+ });
+@@ -1091,7 +1091,7 @@ report(out);`);
+   assertOwnerRefusal(result.claimAfter, OWNER_REFUSAL.foreign, "a foreign claim with the facade's public run, once the facade is loaded, obtains no key");
+ });
+ 
+-const SEAM_IMPORT_ORDER = Object.freeze(["facade", "registry", "core", "slot", "observers", "calibration"]);
++const SEAM_IMPORT_ORDER = Object.freeze(["facade", "registry", "core", "lock", "slot", "observers", "calibration"]);
+ 
+ test("N2 every import order evaluates, and the facade's run and the sanctioned run agree in each", () => {
+   const values = [];
+@@ -1130,6 +1130,7 @@ function seamSourceFindings({ slot, core, facade, allowed = ["claimStateAuthorit
+   const bound = [];
+   const passed = [];
+   for (const match of facade.matchAll(/["']([^"'\n]*pipeline-state-authority-[^"'\n]*)["']/gu)) {
++    if (/pipeline-state-authority-lock-core\.mjs$/u.test(match[1])) continue; // the writer-lock cluster has its own rule: lockCoreFindings
+     const start = Math.max(facade.lastIndexOf("\nimport ", match.index), facade.lastIndexOf("\nexport ", match.index)) + 1;
+     const end = match.index + match[0].length;
+     const named = /^(import|export)\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-[a-z0-9-]+\.mjs["']$/u.exec(facade.slice(start, end));
+@@ -1193,7 +1194,7 @@ const OWNER_STATE_CELLS = Object.freeze({
+   stateAuthorityInvocation: "lib/pipeline-state-authority-core.mjs", stateAuthorityWriteBrands: "scripts/pipeline-state.mjs", validatedCalibrationSourceWitnesses: "lib/pipeline-state-authority-core.mjs",
+   stateOwnedCompanionFailureFrames: "scripts/pipeline-state.mjs", statePushPorts: "scripts/pipeline-state.mjs", statePushPortBrands: "scripts/pipeline-state.mjs",
+   statePushOperations: "scripts/pipeline-state.mjs", statePushExecutions: "scripts/pipeline-state.mjs", statePushTerminals: "scripts/pipeline-state.mjs",
+-  statePushWitnesses: "scripts/pipeline-state.mjs", stateCompanionBrands: "scripts/pipeline-state.mjs", acquiredContinuityLockObjects: "scripts/pipeline-state.mjs",
++  statePushWitnesses: "scripts/pipeline-state.mjs", stateCompanionBrands: "scripts/pipeline-state.mjs", acquiredContinuityLockObjects: "lib/pipeline-state-authority-lock-core.mjs",
+   stateBoundContinuityReleaseWitnesses: "scripts/pipeline-state.mjs", stateAuthorityOwnerRun: "lib/pipeline-state-authority-owner-slot.mjs", stateAuthorityOwnerKey: "lib/pipeline-state-authority-owner-slot.mjs",
+   stateAuthorityOwnerPort: "lib/pipeline-state-authority-core.mjs",
+ });
+@@ -1504,3 +1505,91 @@ test("the facade reaches the invocation cell and the calibration witness through
+   assert.equal(core.split("return stateAuthorityInvocation").length - 1, 1, "the cell is returned by current() alone");
+   assert.match(core, /current\(\) \{ return stateAuthorityInvocation; \}/u);
+ });
++
++// ADR-0108 (candidate 33, trust-anchor slice 3): the writer-lock cluster lives in lib/pipeline-state-authority-lock-core.mjs. Control
++// slice C3 (design section 5) as source cases: the lock set, its one writer and its one reader stand in one file, no other file can
++// mint a lock object, and the facade passes on every lock name it published before the move.
++const LOCK_CORE_MOVED = Object.freeze(["stateDirectory", "continuityLockPath", "lockRecoveryPath", "canonicalLockRecord", "parseLockRecord", "replaceFdContents", "safeUnlink", "syncDirectory",
++  "publishExclusiveRecord", "acquireRecoveryGuard", "releaseRecoveryGuard", "acquiredContinuityLockObjects", "rememberAcquiredContinuityLock", "acquireContinuityLock",
++  "inspectOwnedContinuityStateWriterLock", "CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS", "LOCK_TOKEN_RE", "LEGACY_WRITER_LOCK_TOKEN"]);
++const LOCK_CORE_EXPORTS = Object.freeze(["CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS", "LEGACY_WRITER_LOCK_TOKEN", "LOCK_TOKEN_RE", "acquireContinuityLock", "continuityLockPath",
++  "inspectOwnedContinuityStateWriterLock", "parseLockRecord", "replaceFdContents", "safeUnlink", "stateDirectory", "syncDirectory"]);
++// What the facade binds from the lock core for its own calls (a re-export creates no local binding), closed like the lists of the owner slot and the owner core.
++const LOCK_CORE_FACADE_BINDINGS = Object.freeze(["LEGACY_WRITER_LOCK_TOKEN", "LOCK_TOKEN_RE", "acquireContinuityLock", "continuityLockPath", "inspectOwnedContinuityStateWriterLock", "parseLockRecord", "replaceFdContents", "safeUnlink", "stateDirectory", "syncDirectory"]);
++const LOCK_CORE_FACADE_REEXPORTS = Object.freeze(["CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS", "acquireContinuityLock", "continuityLockPath", "inspectOwnedContinuityStateWriterLock"]);
++
++/** The lock core source rule as one pure function over source text; an empty list is a pass. `others` is every other non-test plugin source. */
++function lockCoreFindings({ lock, facade, others }) {
++  const findings = [];
++  const uses = (text, name) => [...text.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "gu"))].length;
++  const enclosing = (text, index) => /^(?:export )?function ([A-Za-z]+)\(/u.exec([...text.slice(0, index).matchAll(/^(?:export )?function [A-Za-z]+\(/gmu)].pop()?.[0] ?? "")?.[1] ?? null;
++  for (const spec of extractJsImports(lock)) if (!/^(?:\.\/[A-Za-z0-9.-]+\.mjs|node:[a-z_/]+)$/u.test(spec)) findings.push(`the lock core imports from outside lib/: ${spec}`);
++  if (/\bimport\s*\(|\brequire\s*\(|createRequire|getBuiltinModule|process\s*\.\s*binding/u.test(lock)) findings.push("the lock core loads a module outside its static imports");
++  const exported = [...lock.matchAll(/^export (?:const|function) ([A-Za-z_]+)/gmu)].map((match) => match[1]).sort();
++  if (/^export (?!const |function )/mu.test(lock)) findings.push("the lock core has an export that is neither a const nor a function declaration");
++  if (JSON.stringify(exported) !== JSON.stringify([...LOCK_CORE_EXPORTS].sort())) findings.push(`the lock core exports ${JSON.stringify(exported)}; the closed list is ${JSON.stringify([...LOCK_CORE_EXPORTS].sort())}`);
++  const set = "acquiredContinuityLockObjects";
++  if (lock.split(`\nconst ${set} = new WeakSet();\n`).length - 1 !== 1) findings.push("the lock core does not declare the lock set once");
++  const add = lock.indexOf(`${set}.add(`);
++  const has = lock.indexOf(`${set}.has(`);
++  if (uses(lock, set) !== 3 || add < 0 || has < 0 || lock.lastIndexOf(`${set}.add(`) !== add || lock.lastIndexOf(`${set}.has(`) !== has) findings.push("the lock set is not named by exactly its declaration, one add and one has");
++  else if (enclosing(lock, add) !== "rememberAcquiredContinuityLock" || enclosing(lock, has) !== "inspectOwnedContinuityStateWriterLock") findings.push("the lock set is not written by rememberAcquiredContinuityLock alone and read by the inspector alone");
++  if (/return[^\n;]*acquiredContinuityLockObjects/u.test(lock)) findings.push("a function of the lock core returns the lock set");
++  if (!/\nfunction rememberAcquiredContinuityLock\(/u.test(lock) || /export[^\n]*rememberAcquiredContinuityLock/u.test(lock)) findings.push("rememberAcquiredContinuityLock is not an unexported function declaration of the lock core");
++  if (uses(lock, "rememberAcquiredContinuityLock") !== 3) findings.push("rememberAcquiredContinuityLock is not named by exactly its declaration and the two returns of acquireContinuityLock");
++  for (const name of LOCK_CORE_MOVED) if (new RegExp(`(?:function|const|let|var)\\s+${name}\\b`, "u").test(facade)) findings.push(`the facade still declares ${name}`);
++  for (const name of ["acquiredContinuityLockObjects", "rememberAcquiredContinuityLock", "lockRecoveryPath", "publishExclusiveRecord", "acquireRecoveryGuard", "releaseRecoveryGuard", "canonicalLockRecord"]) if (uses(facade, name) > 0) findings.push(`the facade names ${name}`);
++  for (const match of facade.matchAll(/["']([^"'\n]*pipeline-state-authority-lock-core[^"'\n]*)["']/gu)) {
++    const start = Math.max(facade.lastIndexOf("\nimport ", match.index), facade.lastIndexOf("\nexport ", match.index)) + 1;
++    if (!/^(?:import|export)\s*\{[^}]*\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-lock-core\.mjs["']$/u.test(facade.slice(start, match.index + match[0].length))) findings.push(`the facade names the lock core outside a named import or a named re-export: ${match[1]}`);
++  }
++  const bound = [...facade.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-lock-core\.mjs["'];?$/gmu)].flatMap((match) => match[1].split(",").map((entry) => entry.trim()).filter(Boolean)).sort();
++  if (JSON.stringify(bound) !== JSON.stringify([...LOCK_CORE_FACADE_BINDINGS].sort())) findings.push(`the facade binds ${JSON.stringify(bound)} from the lock core; the closed list is ${JSON.stringify([...LOCK_CORE_FACADE_BINDINGS].sort())}`);
++  const passed = [...facade.matchAll(/^export\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-lock-core\.mjs["'];?$/gmu)].flatMap((match) => match[1].split(",").map((entry) => entry.trim()).filter(Boolean)).sort();
++  if (JSON.stringify(passed) !== JSON.stringify([...LOCK_CORE_FACADE_REEXPORTS].sort())) findings.push(`the facade re-exports ${JSON.stringify(passed)} from the lock core; the closed list is ${JSON.stringify([...LOCK_CORE_FACADE_REEXPORTS].sort())}`);
++  for (const [file, text] of others) if (uses(text, "rememberAcquiredContinuityLock") > 0) findings.push(`${file} names rememberAcquiredContinuityLock`);
++  return findings;
++}
++
++test("the writer-lock cluster stands in the lock core: its set, its one writer and its one reader in one file, no other file mints a lock object, and the facade passes on every lock name", () => {
++  const lock = readFileSync(seamPath("lock"), "utf8");
++  const facade = readFileSync(seamPath("facade"), "utf8");
++  const others = pluginSources().filter(([file]) => file !== SEAM_FILES.lock && file !== SEAM_FILES.facade);
++  assert.deepEqual(lockCoreFindings({ lock, facade, others }), []);
++  const fails = (mutated, pattern, label) => assert.ok(lockCoreFindings({ lock, facade, others, ...mutated }).some((finding) => pattern.test(finding)), label);
++  fails({ lock: `${lock}\nimport { run } from "../scripts/pipeline-state.mjs";\n` }, /imports from outside lib/u, "the lock core imports the facade");
++  fails({ lock: `${lock}\nconst late = await import("./session-authority-registry.mjs");\n` }, /outside its static imports/u, "the lock core gains a dynamic import");
++  fails({ lock: lock.replace("function rememberAcquiredContinuityLock(", "export function rememberAcquiredContinuityLock(") }, /closed list|unexported function declaration/u, "the lock core publishes the one writer of the set");
++  fails({ lock: `${lock}\nexport function lockSet() { return acquiredContinuityLockObjects; }\n` }, /returns the lock set|exactly its declaration/u, "the lock core hands the set out");
++  fails({ lock: `${lock}\nexport function addToLockSet(lock) { acquiredContinuityLockObjects.add(lock); }\n` }, /exactly its declaration|closed list/u, "a second writer of the lock set appears");
++  fails({ facade: `${facade}\nconst acquiredContinuityLockObjects = new WeakSet();\n` }, /the facade still declares acquiredContinuityLockObjects/u, "the facade declares a second lock set");
++  fails({ facade: `${facade}\nfunction parseLockRecord(raw) { return null; }\n` }, /the facade still declares parseLockRecord/u, "the facade keeps a second copy of a moved function");
++  fails({ facade: facade.replace(/^export\s*\{[^}]*\}\s*from\s*"\.\.\/lib\/pipeline-state-authority-lock-core\.mjs";?$/mu, "") }, /the facade re-exports/u, "the facade stops passing on the lock names");
++  fails({ facade: facade.replace("import { LEGACY_WRITER_LOCK_TOKEN, ", "import { LEGACY_WRITER_LOCK_TOKEN, rememberAcquiredContinuityLock, ") }, /the facade binds/u, "the facade binds one more name from the lock core");
++  fails({ facade: `${facade}\nexport * from "../lib/pipeline-state-authority-lock-core.mjs";\n` }, /outside a named import/u, "the facade re-exports the lock core wholesale");
++  fails({ others: [...others, ["lib/forged.mjs", "import { rememberAcquiredContinuityLock } from './pipeline-state-authority-lock-core.mjs';"]] }, /names rememberAcquiredContinuityLock/u, "another file imports the one writer of the lock set");
++});
++
++test("the lock core is the one home of the lock set at run time: a lock either facade instance acquires is known to the core's inspector, a forged one is not, and the facade passes on the core's own functions", () => {
++  const { result } = seamChild(`
++const { realpathSync, rmSync } = await import("node:fs");
++const lockCore = await import(url.lock);
++const facade = await import(url.facade);
++const twin = await import(url.facade + "?instance=lock");
++const passedOn = ["acquireContinuityLock", "continuityLockPath", "inspectOwnedContinuityStateWriterLock", "CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS"];
++const out = { exports: Object.keys(lockCore).sort(), same: passedOn.map((name) => facade[name] === lockCore[name] && twin[name] === lockCore[name]), schema: lockCore.CONTINUITY_LOCK_SCHEMA_ID };
++const root = realpathSync(await gitFixture("lock-core-"));
++try {
++  const known = (lock) => { const fact = lockCore.inspectOwnedContinuityStateWriterLock({ dir: root, lock }); return fact === null ? null : { path: fact.path === lockCore.continuityLockPath(root), frozen: Object.isFrozen(fact) }; };
++  const first = facade.acquireContinuityLock(root, "lock-core-token-one");
++  out.first = { ok: first.ok, known: known(first), forged: known({ ...first }), released: facade.releaseContinuityLock(first).ok };
++  const second = twin.acquireContinuityLock(root, "lock-core-token-two");
++  out.second = { ok: second.ok, known: known(second), released: twin.releaseContinuityLock(second).ok };
++} finally { rmSync(root, { recursive: true, force: true }); }
++report(out);`);
++  assert.deepEqual(result.exports, [...LOCK_CORE_EXPORTS].sort(), "the closed export list of the lock core: no set, no writer of the set, no recovery guard");
++  assert.deepEqual(result.same, [true, true, true, true, true], "both facade instances pass on the lock core's own functions and constants");
++  assert.equal(result.schema, "pipeline.continuity-lock.v0");
++  assert.deepEqual(result.first, { ok: true, known: { path: true, frozen: true }, forged: null, released: true }, "a lock the facade acquired is known to the core's inspector, a copy of it is not, and the facade's release still works");
++  assert.deepEqual(result.second, { ok: true, known: { path: true, frozen: true }, released: true }, "a lock the second facade instance acquired is known to the same set: the set exists once");
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index c29ca31fae..14de51817b 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -383,7 +383,7 @@ import {
+   writeFileSync,
+   writeSync,
+ } from "node:fs";
+-import { createHash, createHmac, randomBytes, randomUUID } from "node:crypto";
++import { createHash, createHmac, randomBytes } from "node:crypto";
+ import { createAcceptedDeliveryContractEnvelope, verifyAcceptedDeliveryContract, prepareAcceptedContractCapture, inspectSpecCriterionRows } from "../lib/critic-accepted-contract.mjs";
+ import { attachRunbookLink, runbookLine } from "../lib/runbook-link.mjs";
+ import { featureIdProblem } from "../lib/feature-id.mjs";
+@@ -632,6 +632,8 @@ export { isLateVerifyRecoveryLifecycle, observeCurrentPlanApprovalForCalibration
+ import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";
+ import { openStateAuthorityOwnerPort } from "../lib/pipeline-state-authority-core.mjs";
+ export { inspectValidatedCalibrationSourceWitness } from "../lib/pipeline-state-authority-core.mjs";
++import { LEGACY_WRITER_LOCK_TOKEN, LOCK_TOKEN_RE, acquireContinuityLock, continuityLockPath, inspectOwnedContinuityStateWriterLock, parseLockRecord, replaceFdContents, safeUnlink, stateDirectory, syncDirectory } from "../lib/pipeline-state-authority-lock-core.mjs";
++export { CONTINUITY_LOCK_SCHEMA_ID, CONTINUITY_LOCK_STALE_MS, acquireContinuityLock, continuityLockPath, inspectOwnedContinuityStateWriterLock } from "../lib/pipeline-state-authority-lock-core.mjs";
+ // ADR-0108 (candidate 33, trust-anchor slice 1): the one load-time claim of the state-authority owner slot. The slot admits this file
+ // alone (it checks the calling frame), keeps `run` for the callers in lib/ and hands the owner key to this constant. A refusal is
+ // remembered here and never thrown at load; no other statement of this file may name the slot (architecture-boundary-check.test.mjs, N2).
+@@ -650,8 +652,6 @@ function stateAuthorityPort() {
+ }
+ /** C30J-J1: the one list of the two phases an active feature can be in. */
+ const ACTIVE_FEATURE_PHASES = new Set(["design", "implementation"]);
+-export const CONTINUITY_LOCK_SCHEMA_ID = "pipeline.continuity-lock.v0";
+-export const CONTINUITY_LOCK_STALE_MS = 30_000;
+ export const ARCHITECTURE_IMPACT_VALUES = Object.freeze([
+   "architecture-conforms",
+   "architecture-decision-added",
+@@ -917,8 +917,6 @@ const PUBLICATION_SUBCOMMANDS = new Set([
+ const PUBLICATION_COMMAND_SCHEMA = "pipeline.publication-command.v1";
+ const PUBLICATION_PROJECTION_SCHEMA = "pipeline.publication-projection.v1";
+ const PUBLICATION_AUTHORIZATION_SCHEMA = "pipeline.publication-authorization.v1";
+-const LOCK_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{7,127}$/;
+-const LEGACY_WRITER_LOCK_TOKEN = "pipeline-legacy-writer-v0";
+ export { CLOSED_EVIDENCE_REPAIR_SCHEMA } from "../lib/closed-evidence-repair.mjs";
+ const RESULT_CLOSE_PLAN_SCHEMA = "pipeline.continuity-result-close-plan.v1";
+ const RESULT_CLOSE_APPLY_SCHEMA = "pipeline.continuity-result-close-apply.v1";
+@@ -994,10 +992,6 @@ function advanceRegisteredPackageToImplementing(dir, planPath, deps = {}) {
+     : { status: "refused", manifest, code: "feature-package-apply", detail: printed.join(" ").slice(0, 400), repair: manual };
+ }
+ 
+-function stateDirectory(dir) {
+-  return dirname(statePath(dir));
+-}
+-
+ function writeState(dir, state, expectedState, options = {}) {
+   const frame = stateAuthorityPort().current();
+   if(frame?.deferredCompanion && !frame.validatingCompanion) {
+@@ -1325,220 +1319,11 @@ function syncNextActionDocs(dir, state) {
+   try { syncStatePhaseMarker(dir, state); } catch {}
+ }
+ 
+-/** Adjacent continuity lock path. It is transient and must never be committed. */
+-export function continuityLockPath(dir = projectDir()) {
+-  return `${statePath(dir)}.lock`;
+-}
+-
+-function lockRecoveryPath(dir = projectDir()) {
+-  return `${continuityLockPath(dir)}.recover`;
+-}
+-
+-function canonicalLockRecord(record) {
+-  return JSON.stringify(record) + "\n";
+-}
+-
+-function parseLockRecord(raw) {
+-  let value;
+-  try {
+-    value = JSON.parse(raw);
+-  } catch {
+-    return null;
+-  }
+-  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+-  const keys = Object.keys(value);
+-  if (![4,5].includes(keys.length) || !keys.every((key) => ["schema", "token", "ownerNonce", "acquiredAtMs", "ownerPid"].includes(key))) return null;
+-  if (value.schema !== CONTINUITY_LOCK_SCHEMA_ID
+-    || !LOCK_TOKEN_RE.test(value.token)
+-    || !LOCK_TOKEN_RE.test(value.ownerNonce)
+-    || !Number.isSafeInteger(value.acquiredAtMs)
+-    || value.acquiredAtMs < 0 || (keys.length === 5 && (!Number.isSafeInteger(value.ownerPid) || value.ownerPid < 1))) return null;
+-  return value;
+-}
+-
+-function replaceFdContents(fd, text) {
+-  const bytes = Buffer.from(text, "utf8");
+-  ftruncateSync(fd, 0);
+-  let offset = 0;
+-  while (offset < bytes.length) offset += writeSync(fd, bytes, offset, bytes.length - offset, offset);
+-  fsyncSync(fd);
+-}
+-
+-function safeUnlink(path) {
+-  try {
+-    unlinkSync(path);
+-  } catch (error) {
+-    if (error?.code !== "ENOENT") throw error;
+-  }
+-}
+-
+-function syncDirectory(path) {
+-  let fd;
+-  try {
+-    fd = openSync(path, "r");
+-    fsyncSync(fd);
+-    return { ok: true, supported: true };
+-  } catch (error) {
+-    if (["EINVAL", "ENOTSUP", "EBADF", "EPERM", "EISDIR"].includes(error?.code)) {
+-      return { ok: true, supported: false };
+-    }
+-    return { ok: false, supported: true };
+-  } finally {
+-    if (fd !== undefined) closeSync(fd);
+-  }
+-}
+-
+-function publishExclusiveRecord(path, record, directory) {
+-  const candidate = `${path}.candidate.${record.ownerNonce}`;
+-  let fd;
+-  let linked = false;
+-  try {
+-    fd = openSync(candidate, "wx", 0o600);
+-    replaceFdContents(fd, canonicalLockRecord(record));
+-    closeSync(fd);
+-    fd = undefined;
+-    linkSync(candidate, path);
+-    linked = true;
+-    const synced = syncDirectory(directory);
+-    return synced.ok
+-      ? { ok: true, code: "PS-CONTINUITY-LOCK-PUBLISHED" }
+-      : { ok: false, code: "PS-CONTINUITY-LOCK-PUBLISHED-DURABILITY-UNKNOWN", committed: true };
+-  } catch (error) {
+-    return { ok: false, code: error?.code === "EEXIST" ? "PS-CONTINUITY-LOCKED" : "PS-CONTINUITY-LOCK-IO", committed: linked };
+-  } finally {
+-    if (fd !== undefined) closeSync(fd);
+-    safeUnlink(candidate);
+-  }
+-}
+-
+-function acquireRecoveryGuard(dir, record) {
+-  const path = lockRecoveryPath(dir);
+-  const published = publishExclusiveRecord(path, record, stateDirectory(dir));
+-  return published.ok ? { ok: true, path, ...record } : published;
+-}
+-
+-function releaseRecoveryGuard(guard) {
+-  if (!guard?.ok) return false;
+-  let current;
+-  try {
+-    current = parseLockRecord(readFileSync(guard.path, "utf8"));
+-  } catch {
+-    return false;
+-  }
+-  if (!current || current.token !== guard.token || current.ownerNonce !== guard.ownerNonce) return false;
+-  try {
+-    unlinkSync(guard.path);
+-    return true;
+-  } catch {
+-    return false;
+-  }
+-}
+-
+-/**
+- * Acquire an exclusive continuity writer lock. A stale lock may be recovered
+- * only by the same caller-supplied token. A new internal nonce prevents the old
+- * owner from releasing the recovered lock.
+- */
+-const acquiredContinuityLockObjects = new WeakSet();
+ const stateBoundContinuityReleaseWitnesses = new WeakMap();
+ function continuityLockReleaseWitnessMatches(lock,witness) {
+   const current=inspectOwnedContinuityStateWriterLock({dir:witness.dir,lock});
+   return current!==null&&sha256CanonicalJson(current)===sha256CanonicalJson(witness.fact);
+ }
+-function rememberAcquiredContinuityLock(lock) {
+-  if (lock?.ok) acquiredContinuityLockObjects.add(lock);
+-  return lock;
+-}
+-
+-export function acquireContinuityLock(dir, token, deps = {}) {
+-  if (!LOCK_TOKEN_RE.test(token ?? "")) return { ok: false, code: "PS-CONTINUITY-LOCK-TOKEN" };
+-  const authorityDir = stateDirectory(dir);
+-  if (!existsSync(authorityDir)) mkdirSync(authorityDir, { recursive: true });
+-  const path = continuityLockPath(dir);
+-  const nowMs = deps.nowMs ?? Date.now;
+-  const staleMs = deps.lockStaleMs ?? CONTINUITY_LOCK_STALE_MS;
+-  const ownerNonce = deps.ownerNonce?.() ?? randomUUID();
+-  if (!LOCK_TOKEN_RE.test(ownerNonce)) return { ok: false, code: "PS-CONTINUITY-LOCK-NONCE" };
+-  const acquiredAtMs = nowMs();
+-  const record = { schema: CONTINUITY_LOCK_SCHEMA_ID, token, ownerNonce, acquiredAtMs,
+-    ...(deps.ownerPid === undefined ? {} : {ownerPid:deps.ownerPid}) };
+-
+-  if (existsSync(lockRecoveryPath(dir))) return { ok: false, code: "PS-CONTINUITY-RECOVERY-IN-PROGRESS" };
+-  const published = publishExclusiveRecord(path, record, authorityDir);
+-  if (published.ok) {
+-    return rememberAcquiredContinuityLock({ ok: true, code: "PS-CONTINUITY-LOCKED", path, token, ownerNonce, recovered: false });
+-  }
+-  if (published.code !== "PS-CONTINUITY-LOCKED") return published;
+-
+-  let observed;
+-  try {
+-    observed = parseLockRecord(readFileSync(path, "utf8"));
+-  } catch {
+-    return { ok: false, code: "PS-CONTINUITY-LOCKED" };
+-  }
+-  const ageMs = observed ? acquiredAtMs - observed.acquiredAtMs : -1;
+-  if (!observed || observed.token !== token
+-    || (deps.ownerPid === undefined && ageMs < staleMs)
+-    || (deps.ownerPid !== undefined && (!Number.isSafeInteger(observed.ownerPid) || observed.ownerPid < 1))) {
+-    return { ok: false, code: "PS-CONTINUITY-LOCKED" };
+-  }
+-  if (deps.ownerPid !== undefined) {
+-    try { process.kill(observed.ownerPid,0); return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
+-    catch(error) { if(error?.code!=="ESRCH") return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
+-  }
+-
+-  const recoveryGuard = acquireRecoveryGuard(dir, record);
+-  if (!recoveryGuard.ok) return recoveryGuard;
+-  let recoveryComplete = false;
+-
+-  try {
+-    const current = parseLockRecord(readFileSync(path, "utf8"));
+-    const currentAgeMs = current ? acquiredAtMs - current.acquiredAtMs : -1;
+-    if (!current
+-      || current.token !== token
+-      || current.ownerNonce !== observed.ownerNonce
+-      || (deps.ownerPid === undefined && currentAgeMs < staleMs)
+-      || (deps.ownerPid !== undefined && current.ownerPid !== observed.ownerPid)) return { ok: false, code: "PS-CONTINUITY-LOCKED" };
+-    if (deps.ownerPid !== undefined) {
+-      try { process.kill(current.ownerPid,0); return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
+-      catch(error) { if(error?.code!=="ESRCH") return {ok:false,code:"PS-CONTINUITY-LOCKED"}; }
+-    }
+-    unlinkSync(path);
+-    const recovered = publishExclusiveRecord(path, record, authorityDir);
+-    if (!recovered.ok) return recovered;
+-    safeUnlink(`${statePath(dir)}.tmp.${observed.ownerNonce}`);
+-    recoveryComplete = true;
+-  } catch {
+-    return { ok: false, code: "PS-CONTINUITY-LOCK-IO" };
+-  } finally {
+-    if (recoveryComplete) releaseRecoveryGuard(recoveryGuard);
+-  }
+-  return rememberAcquiredContinuityLock({ ok: true, code: "PS-CONTINUITY-LOCK-RECOVERED", path, token, ownerNonce, recovered: true });
+-}
+-
+-/** Release only a lock whose caller token and internal nonce both still match. */
+-export function inspectOwnedContinuityStateWriterLock({ dir, lock } = {}) {
+-  try {
+-    if (!lock?.ok || !acquiredContinuityLockObjects.has(lock) || typeof dir !== "string" || realpathSync(dir) !== resolve(dir)) return null;
+-    const expectedPath = continuityLockPath(dir);
+-    if (lock.path !== expectedPath || resolve(expectedPath) !== expectedPath || realpathSync(expectedPath) !== expectedPath) return null;
+-    const before = lstatSync(expectedPath);
+-    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size < 1 || before.size > 4096) return null;
+-    const rel = relative(resolve(dir), expectedPath).split(sep).join("/");
+-    const read = calibrationApprovalFile(dir, rel, { privateState: true });
+-    const after = lstatSync(expectedPath);
+-    if (!read?.bytes || !after.isFile() || after.isSymbolicLink() || after.dev !== before.dev || after.ino !== before.ino
+-      || after.mode !== before.mode || after.nlink !== before.nlink || after.size !== before.size
+-      || after.uid !== before.uid || after.gid !== before.gid || realpathSync(expectedPath) !== expectedPath || read.bytes.length !== before.size) return null;
+-    const record = parseLockRecord(read.bytes.toString("utf8"));
+-    if (!record || record.token !== lock.token || record.ownerNonce !== lock.ownerNonce
+-      || !Number.isSafeInteger(record.acquiredAtMs)) return null;
+-    return Object.freeze({ path: expectedPath, bytesSha256: read.ref.sha256, size: read.bytes.length,
+-      identity: Object.freeze({ dev: String(before.dev), ino: String(before.ino), mode: before.mode,
+-        nlink: before.nlink, uid: before.uid, gid: before.gid }), recordSha256: sha256CanonicalJson(record) });
+-  } catch { return null; }
+-}
+-
+ export function releaseContinuityLock(lock) {
+   if (!lock?.ok) return { ok: false, code: "PS-CONTINUITY-LOCK-OWNERSHIP" };
+   const releaseWitness=stateBoundContinuityReleaseWitnesses.get(lock);
