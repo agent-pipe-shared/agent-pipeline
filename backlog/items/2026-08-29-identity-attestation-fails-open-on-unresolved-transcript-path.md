@@ -10,7 +10,7 @@ closure_repository: self
 closure_commit: 683b8fcc51ec0c32aff82e830717627f520ff401
 closure_evidence: plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
 sprint: nova
-done_when: contains plugins/pipeline-core/hooks/guard-dispatch-budget.mjs pipeline.identity-attestation-fail-closed-fallback
+done_when: contains plugins/pipeline-core/lib/subagent-identity-core.mjs pipeline.identity-attestation-fail-closed-fallback
 source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md, section 3.1), observed during the 2026-08-29 three-runner greenfield test; this is the only one of the three runs that actually shipped code."
 ---
 

@@ -10,7 +10,7 @@ closure_commit: 01062acb163f01c592922009a4af8e1b5d5c951e
 closure_evidence: plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs
 created: 2026-08-29
 sprint: nova
-done_when: contains plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs pipeline.dispatch-record-briefing-fields-enforced
+done_when: contains plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs pipeline.dispatch-record-briefing-fields-enforced
 source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md §3.1), cited by scratch/greenfield-triage-2026-08-29.md finding F18, observed during the 2026-08-29 three-runner greenfield test."
 ---
 

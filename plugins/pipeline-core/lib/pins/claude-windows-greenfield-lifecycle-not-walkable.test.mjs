@@ -28,7 +28,7 @@
 //         without origin is a producer record (role-dispatch-preflight) and stays authoritative: a tampered briefing after
 //         it is refused DISPATCH-BRIEFING-DIGEST-MISMATCH, as are two different briefings of one slice in one call.
 //         Only a dispatch that is itself recorded (a Goldfish briefing) can supersede an admission record.
-//         Candidate 33 (L2-dispatch, commit a76ea6462f): the route binding (buildBriefingRoute, evaluateBriefingRoute, briefingSha256) is DEFINED in
+//         Candidate 33 (L2-dispatch, guard half): the route binding (buildBriefingRoute, evaluateBriefingRoute, briefingSha256) is DEFINED in
 //         lib/guard-dispatch-core.mjs; hooks/guard-dispatch.mjs imports and re-exports it and still holds the admission step
 //         (recordAdmittedBriefingRoutes). The caller set below is therefore stated against the new defining file: buildBriefingRoute is
 //         CALLED only by the producer lib/dispatch-briefing-route-record.mjs (which now imports it from the core); the hook's mention is the
