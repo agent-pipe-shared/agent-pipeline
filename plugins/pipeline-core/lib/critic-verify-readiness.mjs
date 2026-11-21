@@ -2,10 +2,27 @@
 /** Read-only final-candidate check: diagnostic Verify never asserts a Critic. */
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
-import { canonicalJson } from "./critic-packet-preflight-read.mjs";
-import { OID, RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps } from "./critic-verify-readiness-read.mjs";
+import { readBoundConsumedCriticReceipt, readCriticVerifyLifecycle } from "./critic-verify-lifecycle.mjs";
+import { canonicalJson, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
+import { OID, RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps, loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
 export { RESIDUAL_ACCEPTANCE_PRIVATE_SCHEMA, residualAcceptanceRecordPath, loadResidualAcceptanceDeps, loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
+
+/**
+ * C34-G1 (Codex greenfield): true only when the PO residual acceptance of a failed, consumed Critic round is on record in the private
+ * approval store and verifies against that round's packet, receipt digest, reviewed candidate and exact open findings, through the same
+ * bound reader Verify and the close admission use. The close's pre-check read a project-state field the writer no longer fills.
+ */
+export function residualAcceptanceVerifiedForPacket({ gitCommonDir, projectDir = null, criticPacketId }, deps = {}) {
+  try {
+    const consumed = (deps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({ controlRoot: join(gitCommonDir, "agent-pipeline", "critic-packets"), packetId: criticPacketId });
+    const reviewed = consumed?.packet?.candidate;
+    const residualDeps = (deps.loadFn ?? loadResidualAcceptanceDepsForPacket)({ gitCommonDir, projectDir, criticPacketId });
+    if (!reviewed || !residualDeps) return false;
+    const bound = (deps.readBoundFn ?? readBoundConsumedCriticReceipt)({ gitCommonDir, criticPacketId, candidate: { commit: reviewed.commit, tree: reviewed.tree } },
+      { ...residualDeps, readConsumedCandidateReceiptFn: () => consumed });
+    return bound?.critic?.reviewPass !== true && bound?.residual !== null && bound?.residual !== undefined;
+  } catch { return false; }
+}
 
 const RECEIPT = /^[a-f0-9]{64}\.json$/u;
 /**

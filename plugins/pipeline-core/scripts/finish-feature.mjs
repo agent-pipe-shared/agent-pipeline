@@ -21,6 +21,7 @@ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-b
 import { FEATURE_ACCEPTANCE_CODES, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, featureStatusVocabulary, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
 import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
 import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors } from "../lib/open-minors.mjs";
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
@@ -505,7 +506,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       // C24 (Claude greenfield): a round that did not pass used to surface only inside Verify, after the Result bootstrap, with no way out named, and a run took a PO's word in chat for an acceptance.
       let standing = null;
       try { standing = command(runner, process.execPath, [COORDINATOR, "critic-standing", "--root", root, "--packet", packet], "ONESHOT-CRITIC-STANDING"); } catch { standing = null; /* the close keeps its own check */ }
-      if (standing?.status === "failed" && !state.residualAcceptance?.lastAccepted) {
+      // C34-G1 (Codex greenfield): the acceptance lives in the private approval store (pipeline-state.mjs approve-residual-acceptance), verified like Verify reads it, never a state field.
+      if (standing?.status === "failed" && !(deps.residualAcceptedFn ?? residualAcceptanceVerifiedForPacket)({ gitCommonDir: common(), projectDir: root, criticPacketId: packet })) {
         const signed = ` Under a signature gate that step also needs --proof-request, --proof-authority and --proof, which the PO's terminal prepares with node ${join(dirname(STATE_WRITER), "po-human-approval.mjs")} authorize-critical --kind accept-residual-critic-findings --critic-packet ${packet} and that command's usual flags.`;
         const acceptance = standing.blockers > 0 ? "A blocker can never be accepted."
           : standing.majors > 0 ? `A major can be accepted only when no commit can correct it (the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet} --reason-class uncorrectable-past-authorship); a major that a commit can correct has to be corrected.${signed}`

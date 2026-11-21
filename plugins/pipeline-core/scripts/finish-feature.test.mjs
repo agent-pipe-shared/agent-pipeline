@@ -725,7 +725,7 @@ test("C24: a Critic round that did not pass stops before the Result bootstrap an
   const stoppedFor = (criticStanding, options = {}) => {
     const f = oneShotFixture({ continuity: true, resultBound: false, criticStanding, ...options });
     try {
-      const result = oneShotClose(f.input, { runCommand: f.runner });
+      const result = oneShotClose(f.input, { runCommand: f.runner, residualAcceptedFn: () => options.residualOnRecord === true });
       return { result, calls: [...f.calls], evidence: existsSync(join(f.root, "specs/feature-abc/evidence/audit-request.json")) };
     } finally { rmSync(f.root, { recursive: true, force: true }); }
   };
@@ -740,6 +740,33 @@ test("C24: a Critic round that did not pass stops before the Result bootstrap an
   assert.match(minor, /approve-residual-acceptance --by <name> --critic-packet/u); assert.doesNotMatch(minor, /uncorrectable/u);
   assert.equal(stoppedFor({ status: "failed", blockers: 0, majors: 0, minors: 2 }, { residualOnRecord: true }).result.stop.code, "ONESHOT-RESULT-NOT-BOUND", "a recorded acceptance goes on to the close's own check");
   assert.equal(stoppedFor({ status: "unknown" }).result.stop.code, "ONESHOT-RESULT-NOT-BOUND", "an unreadable standing leaves the close's own check in charge");
+});
+
+// C34-G1 (Codex greenfield): approve-residual-acceptance records the acceptance in the private approval store and leaves State alone; the pre-check read only a State field and stopped right after a verified acceptance.
+test("C34-G1: the residual acceptance pre-check reads the private approval store through the verified reader, never the old State field", () => {
+  const f = oneShotFixture({ continuity: true, resultBound: false, residualOnRecord: true, criticStanding: { status: "failed", blockers: 0, majors: 0, minors: 1 } });
+  try {
+    const asked = [];
+    const verified = oneShotClose(f.input, { runCommand: f.runner, residualAcceptedFn: (input) => { asked.push(input); return true; } });
+    assert.equal(verified.stop?.code, "ONESHOT-RESULT-NOT-BOUND", "a verified private acceptance goes on to the close's own check");
+    assert.equal(asked.length, 1); assert.match(asked[0].criticPacketId, /^[a-f0-9]{32}$/u, "bound to the packet of the round");
+    assert.equal(asked[0].projectDir, f.root); assert.equal(typeof asked[0].gitCommonDir, "string");
+    const stateOnly = oneShotClose(f.input, { runCommand: f.runner });
+    assert.equal(stateOnly.stop?.code, "ONESHOT-CRITIC-NOT-PASSED", "a State field with no verified private record is no acceptance");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C34-G1: residualAcceptanceVerifiedForPacket admits only a failed receipt the bound reader accepts with a residual", async () => {
+  const { residualAcceptanceVerifiedForPacket } = await import("../lib/critic-verify-readiness.mjs");
+  const consumed = { packet: { candidate: { commit: "a".repeat(40), tree: "b".repeat(40) } } };
+  const base = { readConsumedCandidateReceiptFn: () => consumed, loadFn: () => ({ residualAcceptance: {}, verifyResidualAcceptanceFn: () => ({ authorized: true }) }) };
+  const seen = [];
+  const input = { gitCommonDir: "/tmp/common", projectDir: "/tmp/project", criticPacketId: "c".repeat(32) };
+  assert.equal(residualAcceptanceVerifiedForPacket(input, { ...base, readBoundFn: (args, deps) => { seen.push([args.candidate, deps.readConsumedCandidateReceiptFn()]); return { critic: { reviewPass: false }, residual: { basis: "x" } }; } }), true);
+  assert.deepEqual(seen, [[consumed.packet.candidate, consumed]], "bound to the reviewed candidate of the consumed packet");
+  assert.equal(residualAcceptanceVerifiedForPacket(input, { ...base, readBoundFn: () => ({ critic: { reviewPass: false }, residual: null }) }), false, "no verified residual");
+  assert.equal(residualAcceptanceVerifiedForPacket(input, { ...base, readBoundFn: () => { throw Object.assign(new Error("x"), { code: "CVL-CRITIC-FAILED" }); } }), false, "a refusal of the bound reader");
+  assert.equal(residualAcceptanceVerifiedForPacket(input, { ...base, loadFn: () => null, readBoundFn: () => ({ critic: { reviewPass: false }, residual: {} }) }), false, "no private record");
 });
 
 test("C29 L1: a passing round with an earlier blocker/major marked fixed without a reviewed code change stops before anything runs and names the finding, its round and the routes", () => {
@@ -764,7 +791,7 @@ test("C29 L1: a failed round the PO accepted for its own minors does not carry a
   const earlierOpen = [{ findingId: `CRF-${origin}-1`, severity: "major", originPacketId: origin, evidenceSha256: "d".repeat(64), state: "still-open", reviewId: "r2" }];
   const f = oneShotFixture({ continuity: true, resultBound: false, residualOnRecord: true, criticStanding: { status: "failed", blockers: 0, majors: 0, minors: 1, earlierOpen, earlierRepair: "correct the named findings ... A blocker can never be accepted." } });
   try {
-    const stopped = oneShotClose(f.input, { runCommand: f.runner });
+    const stopped = oneShotClose(f.input, { runCommand: f.runner, residualAcceptedFn: () => true });
     assert.equal(stopped.stop.code, "ONESHOT-CRITIC-EARLIER-FINDINGS-OPEN", JSON.stringify(stopped).slice(0, 400));
     assert.match(stopped.stop.reason, new RegExp(`major CRF-${origin}-1 \\(raised in Critic round ${origin}\\), still open`, "u"));
     assert.match(stopped.stop.repair, /A blocker can never be accepted/u);
