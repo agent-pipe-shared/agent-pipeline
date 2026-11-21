@@ -33,8 +33,15 @@ Update 2026-11-21: chains L to O are in the repository as held chains, and chain
 - run `node scripts/record-test-file-move.mjs . --write`, commit `harness/verify-suite-history-recovery.json`, then run `check-verify-suite-append.mjs`. Rehearsed: `VSA-HISTORY-APPEND-ONLY-RECORDED-RESTORATION`, 109 checked. Without this entry the append check is red after the apply. In the same post-apply commit, list the script in `docs/operating-tools.md`. A row added before the apply broke a chain N patch context in the rehearsal, so it waits for the apply.
 - The GS-16/GS-17 changes (map commit) need ONE PO acknowledgement at the feature close (`approve-gate-change-acknowledgement`, ADR-0096 Decision 4). The apply itself needs no signature.
 
+**Chain Q** (`c33-chain-q/po-apply-0.7-candidate33-q.sh`, one patch) fixes the `security-scan` exit 2.
+- **Cause:** two line-bound `.gitleaksignore` entries had gone stale. Both are synthetic false positives:
+  - the generic-api-key hit is a runtime-generated test key in `architecture-prospective-materialization.fixture.mjs`, stale since before 33 (line 124 to 135);
+  - the private-key hit is the PEM armor literal in `po-human-approval.test.mjs`, shifted by 33 (line 161 to 162).
+- **Fix:** the entries are replaced by the scanner's own recomputed content-v1 lines.
+- **Why not the repair route:** `gitleaks-repair-ignore.mjs` admits only a domain, a public identifier or a published public key as the reviewed value. These two values are none of those, so the PO's apply is the human review.
+- **Proof:** a clean rehearsed final tree, scanned with `--remote upstream`: gitleaks 0 findings, verdict CLEAN, exit 0.
+
 **Open (not fixed or not proven):**
-- `security-scan`: the exit 2 of the Full Verify has no cause yet; all four scanners are installed, and B2's run stopped on a dirty tree.
 - Not run by their own check because of GUARD-CONTROLPLANE-SCRIPT: `license-contract` (proven by its exact pattern) and `check-dispatch-provenance` (augmentation row).
 - `design-approval-route-e2e` and `native-goldfish-host-finalizer`: red in the Full Verify, green alone, not reproduced.
 - Critic, T7, native Windows, PO acceptance.
