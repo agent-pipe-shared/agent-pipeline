@@ -630,8 +630,8 @@ export { checkPoGateAuthority, readAcceptedDeliveryContract } from "../lib/pipel
 import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, PLAN_PRESENTATION_SCHEMA, SHA256_RE, calibrationApprovalFile, defaultGitCandidate, defaultGitHead, designWorkflowGitCandidate, hasExactBriefingKeys, isLateVerifyRecoveryLifecycle, observeDesignApprovalRequest, readDesignApprovalInputs, readPhysicalScratchJson, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 export { isLateVerifyRecoveryLifecycle, observeCurrentPlanApprovalForCalibration } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";
-import { openStateAuthorityOwnerPort } from "../lib/pipeline-state-authority-core.mjs";
-export { inspectValidatedCalibrationSourceWitness } from "../lib/pipeline-state-authority-core.mjs";
+import { getOwnedStateAuthorityCompanionContextHandle, isOwnedStateAuthorityCompanionWriteHandle, isStateCompanionEntry, isStateCompanionResultSelectedOnlyEntry, isStateDirectWithoutOwningContextEntry, observeStateAuthorityCompanionWrite, observeStateAuthorityCompanionWriteTerminal, openStateAuthorityOwnerPort, refuseWhileStateOperationInFlight, stateAuthorityFailure, stateCataloguePresent, stateCompanionImage, statePushEqual, stateRepositoryDigest } from "../lib/pipeline-state-authority-core.mjs";
+export { executeStateAuthorityCompanionWrite, getOwnedStateAuthorityCompanionContextHandle, inspectValidatedCalibrationSourceWitness, isOwnedStateAuthorityCompanionWriteHandle, observeStateAuthorityCompanionWrite, observeStateAuthorityCompanionWriteTerminal } from "../lib/pipeline-state-authority-core.mjs";
 import { LEGACY_WRITER_LOCK_TOKEN, LOCK_TOKEN_RE, acquireContinuityLock, continuityLockPath, inspectOwnedContinuityStateWriterLock, parseLockRecord, replaceFdContents, safeUnlink, stateDirectory, syncDirectory } from "../lib/pipeline-state-authority-lock-core.mjs";
 export { CONTINUITY_LOCK_SCHEMA_ID, CONTINUITY_LOCK_STALE_MS, acquireContinuityLock, continuityLockPath, inspectOwnedContinuityStateWriterLock } from "../lib/pipeline-state-authority-lock-core.mjs";
 // ADR-0108 (candidate 33, trust-anchor slice 1): the one load-time claim of the state-authority owner slot. The slot admits this file
@@ -641,12 +641,13 @@ const stateAuthorityOwnerClaim = (() => {
   try { return Object.freeze({ key: claimStateAuthorityOwner({ run }), refusal: null }); }
   catch (error) { return Object.freeze({ key: null, refusal: error }); }
 })();
-// ADR-0108 (candidate 33, trust-anchor slice 2): the invocation cell and the calibration witness live in
-// lib/pipeline-state-authority-core.mjs, and this file reaches both through that module's owner port alone. The port is opened with the
+// ADR-0108 (candidate 33, trust-anchor slices 2 and 4): the invocation cell, the calibration witness and the companion write live in
+// lib/pipeline-state-authority-core.mjs, and this file reaches them through that module's owner port alone. The port is opened with the
 // claimed key at each use, never at load, and is neither kept nor passed on here: every call of this function is followed at once by one
-// of the four port methods. After a refused claim this file reaches no owner state: the call refuses with that refusal as its cause.
+// of the seven port methods. The open hands over the two functions of this file that a companion write runs: the command source and the
+// advisory projection. After a refused claim this file reaches no owner state: the call refuses with that refusal as its cause.
 function stateAuthorityPort() {
-  if (stateAuthorityOwnerClaim.key !== null) return openStateAuthorityOwnerPort(stateAuthorityOwnerClaim.key);
+  if (stateAuthorityOwnerClaim.key !== null) return openStateAuthorityOwnerPort(stateAuthorityOwnerClaim.key, { runStateSource, syncNextActionDocs });
   throw Object.assign(new Error("state-authority-owner-unregistered", { cause: stateAuthorityOwnerClaim.refusal }),
     { name: "StateAuthorityOwnerError", code: "PS-AUTHORITY-OWNER-UNREGISTERED", reason: "state-authority-owner-unregistered" });
 }
@@ -1389,7 +1390,7 @@ export function atomicWriteContinuityState(dir, state, lock, deps = {}) {
   // CAS producer has explicitly prepared the exact replacement below.
   const stateToWrite = deps.preserveGateEstimate === true ? state : clearGateEstimateForMutation(state);
   const text = JSON.stringify(stateToWrite, null, 2) + "\n";
-  sealStateCompanion("repository",relative(realpathSync(dir),target).split(sep).join("/"),Buffer.from(text));
+  stateAuthorityPort().sealCompanion("repository",relative(realpathSync(dir),target).split(sep).join("/"),Buffer.from(text));
   let fd;
   let renamed = false;
   try {
@@ -6008,7 +6009,7 @@ function atomicAppendResultBootstrap(result, bytes, lock, deps = {}) {
     closeSync(fd); fd = undefined;
     const rechecked = observeCanonicalResultBootstrap(result.root, result.path);
     if (!sameBootstrapResultPreimage(rechecked, result)) return { ok: false, code: "PS-RESULT-BOOTSTRAP-RESULT-RACE" };
-    sealStateCompanion("repository",result.path,bytes);
+    stateAuthorityPort().sealCompanion("repository",result.path,bytes);
     (deps.renameResultSync ?? renameSync)(tmp, result.absolute);
     const synced = deps.syncResultDirectory?.(result.parent) ?? syncDirectory(result.parent);
     const observed = physicalRebindFile(result.root, result.path);
@@ -6032,7 +6033,7 @@ function atomicRepairLegacyResult(result, oldBytes, newBytes, lock, deps = {}) {
     const rechecked = physicalRebindFile(result.root, result.path);
     if (rechecked === null || !rechecked.bytes.equals(oldBytes) || !sameJson(rechecked.identity, result.identity))
       return { ok: false, code: "PS-RESULT-LEGACY-REPAIR-RACE" };
-    sealStateCompanion("repository", result.path, newBytes);
+    stateAuthorityPort().sealCompanion("repository", result.path, newBytes);
     (deps.renameResultSync ?? renameSync)(tmp, result.absolute);
     const synced = deps.syncResultDirectory?.(result.parent) ?? syncDirectory(result.parent);
     const observed = physicalRebindFile(result.root, result.path);
@@ -10435,7 +10436,7 @@ function persistAcceptedContractEnvelope({dir,path,sha256,envelope}) {
       if (!stat.isDirectory() || stat.isSymbolicLink() || realpathSync(cursor) !== cursor) throw Error("unsafe capture parent");
     }
     const target = join(root,path), bytes = Buffer.from(canonicalDesignApproval(envelope));
-    sealStateCompanion("repository",path,bytes);
+    stateAuthorityPort().sealCompanion("repository",path,bytes);
     if (!existsSync(target)) {
       fd = openSync(target,"wx",0o444); created = true;
       writeFileSync(fd,bytes); fsyncSync(fd); closeSync(fd); fd = undefined;
@@ -10520,7 +10521,7 @@ function writeDesignWorkflowApprovalRequest(dir, request) {
       : `design-workflow-approval-request-${request.packageSha256}.json`;
     const target = join(scratch, name);
     const bytes = Buffer.from(`${JSON.stringify(request, null, 2)}\n`, "utf8");
-    sealStateCompanion("repository",relative(root,target).split(sep).join("/"),bytes);
+    stateAuthorityPort().sealCompanion("repository",relative(root,target).split(sep).join("/"),bytes);
     if (existsSync(target)) {
       const stat = lstatSync(target);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || realpathSync(target) !== target
@@ -12418,7 +12419,7 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
               const retainedFile=physicalRebindFile(dir,path);
               if(!retainedFile || retainedFile.sha256!==expectedSha) { sealed=false; return; }
               if(sealedPaths.has(path)) { if(sealedPaths.get(path)!==expectedSha) sealed=false; return; }
-              sealStateCompanion("repository",path,retainedFile.bytes);
+              stateAuthorityPort().sealCompanion("repository",path,retainedFile.bytes);
               sealedPaths.set(path,expectedSha);
             };
             if(sealed) {
@@ -13982,54 +13983,6 @@ const STATE_AUTHORITY_ENTRIES = new Map([
 ]);
 const stateAuthorityWriteBrands = new WeakMap();
 const stateOwnedCompanionFailureFrames = new WeakSet();
-function stateAuthorityFailure(code, reason) {
-  const error = new Error(reason);
-  error.name = "SessionAuthorityError";
-  error.code = code;
-  error.reason = reason;
-  throw error;
-}
-function stateRepositoryDigest(repository) {
-  return sha256CanonicalJson({primaryRoot:repository.primaryRoot,commonDir:repository.commonDir});
-}
-function refuseWhileStateOperationInFlight(repository) {
-  withSessionAuthorityBoundary({repository}, () => {
-    if (!stateCataloguePresent(repository)) return;
-    let inFlight;
-    try {
-      const record = path => JSON.parse(readFileSync(join(repository.commonDir, path), "utf8"));
-      inFlight = ["onboarding-continuity", "state-push-challenge"].some(id => {
-        const path = join("agent-pipeline", "session-authority", "producers", `${id}.json`);
-        if (!existsSync(join(repository.commonDir, path))) throw new Error(`${id} producer record missing`);
-        return record(path).members.some(entry => {
-          const member = record(String(entry.memberRef.path).replace(/^\.git\//u, ""));
-          return member.association?.state === "bound" && ["armed", "running"].includes(member.phase);
-        });
-      });
-    } catch { stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "state-producer-unreadable"); }
-    if (inFlight) stateAuthorityFailure("SDC-AUTHORITY-HELD", "state-operation-in-flight");
-  });
-}
-function stateCataloguePresent(repository) {
-  let cursor = repository.commonDir;
-  const parts = ["agent-pipeline", "session-authority", "catalogue.json"];
-  for (let index = 0; index < parts.length; index++) {
-    cursor = join(cursor, parts[index]);
-    let stat;
-    try { stat = lstatSync(cursor); }
-    catch (error) {
-      if (error?.code === "ENOENT") return false;
-      stateAuthorityFailure("SDC-PRIVATE-PATH", "state-catalogue-unreadable");
-    }
-    if (stat.isSymbolicLink() || realpathSync(cursor) !== cursor
-      || (index === parts.length - 1 ? !stat.isFile() || stat.nlink !== 1 : !stat.isDirectory())
-      || (typeof process.getuid === "function" && stat.uid !== process.getuid())
-      || (process.platform !== "win32" && (stat.mode & 0o077) !== 0)) {
-      stateAuthorityFailure("SDC-PRIVATE-PATH", "state-catalogue-unsafe");
-    }
-  }
-  return true;
-}
 function stateAuthorityImage(repository) {
   const selected = statePath(repository.primaryRoot);
   const path = relative(repository.primaryRoot, selected).split(sep).join("/");
@@ -14171,7 +14124,7 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
     return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported, nothing was written. Cause: this project has a session-authority catalogue, so ${sub} runs only on the owner route, under a Close lifecycle at checkpointed. Repair: when closing a feature, run finish-feature.mjs: it opens that lifecycle and names each command. By hand: node ${fileURLToPath(new URL("./continuity-owner-route.mjs", import.meta.url))} run --root ${dir} --lifecycle <id> -- ${sub} <the same flags>.${elapsedText}`;
   }
   // Live on native Windows, 2026-11-10: inspect reported a healthy registry for this cause and the agent read plugin code for about 25 tool calls looking for the route.
-  if (error?.reason === "companion-owning-lifecycle-context-required" && STATE_COMPANION_ENTRIES.has(String(sub))) {
+  if (error?.reason === "companion-owning-lifecycle-context-required" && isStateCompanionEntry(String(sub))) {
     return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported, nothing was written. Cause: this project has a session-authority catalogue, so ${sub} needs an owning lifecycle context, and a plain shell call has none. The registry is healthy: inspect names nothing here, and reading plugin sources will not find a route. Stop and report this code to the human.${elapsedText}`;
   }
   // A short file-access conflict on Windows leaves nothing for inspect to name (claude greenfield 2026-11-08: inspect answered next: []).
@@ -14221,9 +14174,12 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
   // Read-only and the State-read-only P16 twin writer retain their exact routes.
   if (["inspect","help","-h","--help"].includes(sub)) return runStateSource(argv,deps);
   const dir = deps.dir ?? projectDir();
-  const previous = stateAuthorityPort().current();
+  // After a refused claim the owner port refuses the read below. It stands inside the try, so that refusal is printed like every other
+  // State refusal (exit 2); `previous` is then still undefined, and there is no frame to put back.
+  let previous;
   let owningFailureFrame = null;
   try {
+    previous = stateAuthorityPort().current();
     const repository = inspectSignedDescriptorCustodyRepository(dir);
     if (sub === "configure-verify") return withSessionAuthorityBoundary({repository}, boundary =>
       runStateSource(argv,{...deps,sourceBoundary:boundary}));
@@ -14236,7 +14192,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
     // C33-GFS2: the read-only reconciliation-pending answer needs no registry owner, so it takes the direct lane like the read verbs above and
     // prints its planSha256 although the owner route is down. The plan of an unbound Result and every apply stay on the owner route below.
     if (sub === "continuity-result-bootstrap-plan" && resultBootstrapPlanIsReadOnlyPending(dir, argv, deps)) return runStateSource(argv,deps);
-    if (STATE_COMPANION_ENTRIES.has(sub)) {
+    if (isStateCompanionEntry(sub)) {
       const cataloguePresent=withSessionAuthorityBoundary({repository},()=>stateCataloguePresent(repository));
       if(!cataloguePresent) return runStateSource(argv,deps);
       // No production route supplies an owning context for close-feature (the owner route refuses it, COR-CLOSE-FEATURE-UNAVAILABLE), and the
@@ -14249,7 +14205,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
       }
       // The same dead end for the design verbs: once a native Goldfish created the catalogue, a reopened design could never be submitted again and no later feature could
       // start (live on native Windows, 2026-11-10). No production route supplies an owning context for them there, so they take the PF-54 route too; each writer re-proves its own gate.
-      if(STATE_DIRECT_WITHOUT_OWNING_CONTEXT.has(sub) && readSourceOwnedOnboardingContinuityCompanionContext({repository,entry:sub}) === null) {
+      if(isStateDirectWithoutOwningContextEntry(sub) && readSourceOwnedOnboardingContinuityCompanionContext({repository,entry:sub}) === null) {
         refuseWhileStateOperationInFlight(repository);
         return runStateSource(argv,deps);
       }
@@ -14280,7 +14236,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
           // Registry has validated the original writer JSON, complete effects,
           // owner refresh and final physical inventory before this adapter runs.
           const terminal=observeStateAuthorityCompanionWriteTerminal(handle);
-          const data=ownedStateCompanion(handle),effect=terminal.effects[0];
+          const data=stateAuthorityPort().ownedCompanion(handle),effect=terminal.effects[0];
           const selectedPath=relative(repository.primaryRoot,statePath(repository.primaryRoot)).split(sep).join("/");
           if(result?.ok!==true || result.committed!==true || result.code!=="PS-CONTINUITY-WRITTEN"
               || terminal.result!==result || terminal.entry!==sub || terminal.effects.length!==1
@@ -14327,7 +14283,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
     return 2;
   } finally {
     if(owningFailureFrame!==null)stateOwnedCompanionFailureFrames.delete(owningFailureFrame);
-    stateAuthorityPort().install(previous);
+    if (previous !== undefined) stateAuthorityPort().install(previous);
     if (process.env.PIPELINE_AUTHORITY_TRACE === "1") writeAuthorityTrace(Date.now() - runStartedAt, traceOutcome);
   }
 }
@@ -14372,7 +14328,6 @@ const statePushExecutions = new WeakMap();
 const statePushTerminals = new WeakMap();
 const statePushWitnesses = new WeakMap();
 const STATE_PUSH_NAMESPACE = "selected-state-push-challenge";
-function statePushEqual(a,b) { return sha256CanonicalJson(a) === sha256CanonicalJson(b); }
 function statePushOpaque(map,data) { const handle=Object.freeze({}); map.set(handle,data); return handle; }
 function statePushOwnedPort(port) {
   const data=statePushPortBrands.get(port);
@@ -14740,74 +14695,6 @@ function runStatePushSource(argv,repository) {
 }
 
 
-// Private source invocation custody; public observations cannot mint this handle.
-const stateCompanionBrands = new WeakMap();
-// "discard-feature" (C30c, Codex greenfield 2026-11-16): the PO's own-terminal recovery that the Critic course admission and the discard
-// writer both name. A plain shell never has an owning lifecycle context, so without this entry a catalogue project refused the one route
-// it prescribed (SDC-AUTHORITY-UNAVAILABLE: companion-owning-lifecycle-context-required) and a damaged course could not be ended. It
-// takes the same PF-54 route (refused while a State operation is in flight); the writer re-proves --by, --reason, the active feature,
-// the structurally-unsatisfiable-close condition and the cleanup-binding release, and the po-only-discard-boundary hook still keeps
-// the agent from running it.
-const STATE_DIRECT_WITHOUT_OWNING_CONTEXT = new Set([
-  "set-feature", "continuity-init", "submit-plan", "present-plan", "approve-plan", "materialize-architecture", "discard-feature",
-]);
-const STATE_COMPANION_ENTRIES = new Set([
-  "discard-feature", "set-feature", "continuity-init", "submit-plan", "present-plan", "afk-project",
-  "approve-plan", "materialize-architecture", "continuity-result-bootstrap-plan",
-  "continuity-result-bootstrap-apply", "continuity-result-rebind-plan",
-  "continuity-result-rebind-apply", "continuity-result-retire-plan", "continuity-result-retire-apply",
-  "continuity-result-close-plan", "continuity-result-close-apply", "close-feature",
-]);
-const STATE_COMPANION_RESULT_SELECTED_ONLY = new Set([
-  "continuity-result-bootstrap-plan", "continuity-result-rebind-plan",
-  "continuity-result-rebind-apply", "continuity-result-retire-plan", "continuity-result-retire-apply",
-  "continuity-result-close-plan", "continuity-result-close-apply",
-]);
-const STATE_COMPANION_SUPPORTED = new Set(["set-feature","submit-plan","present-plan","materialize-architecture","continuity-init","close-feature","discard-feature","afk-project","continuity-result-bootstrap-apply",...STATE_COMPANION_RESULT_SELECTED_ONLY]);
-function stateCompanionImage(repository, effect) {
-  const root = effect.scope === "repository" ? repository.primaryRoot : repository.commonDir;
-  const parts = effect.path.split("/");
-  if (!parts.length || parts.some(p => !p || p === "." || p === ".." || p.includes("\\") || p.includes("\0"))) {
-    stateAuthorityFailure("SDC-PRIVATE-PATH", "companion-effect-path");
-  }
-  let path = root;
-  for (let index = 0; index < parts.length; index++) {
-    path = join(path, parts[index]);
-    let stat;
-    try { stat = lstatSync(path); }
-    catch (error) {
-      if (error?.code === "ENOENT") return {image:null,bytes:null};
-      stateAuthorityFailure("SDC-PRIVATE-PATH", "companion-effect-unreadable");
-    }
-    if (stat.isSymbolicLink() || realpathSync(path) !== path
-      || (index < parts.length - 1 ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
-      || (typeof process.getuid === "function" && stat.uid !== process.getuid())) {
-      stateAuthorityFailure("SDC-PRIVATE-PATH", "companion-effect-unsafe");
-    }
-  }
-  const before = lstatSync(path);
-  if (before.size > 4 * 1024 * 1024) stateAuthorityFailure("SDC-PRIVATE-PATH", "companion-effect-size");
-  const bytes = readFileSync(path), after = lstatSync(path);
-  if (before.dev !== after.dev || before.ino !== after.ino || before.mode !== after.mode
-    || before.nlink !== after.nlink || before.size !== after.size || before.uid !== after.uid
-    || bytes.length !== after.size) stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-effect-read-race");
-  const sha256 = sha256Bytes(bytes);
-  let semanticSha256 = sha256;
-  const text = bytes.toString("utf8");
-  if (Buffer.from(text).equals(bytes)) {
-    try { semanticSha256 = sha256CanonicalJson(JSON.parse(text)); } catch { /* non-JSON binds raw bytes */ }
-  }
-  return {bytes,image:Object.freeze({sha256,size:bytes.length,
-    identity:Object.freeze({dev:String(after.dev),ino:String(after.ino),mode:after.mode,nlink:after.nlink}),semanticSha256})};
-}
-function ownedStateCompanion(handle) {
-  const data = stateCompanionBrands.get(handle);
-  if (!data || data.frame !== stateAuthorityPort().current() || !data.frame.boundary
-    || !isOwnedOnboardingContinuityCompanionContextHandle(data.contextHandle,{repository:data.repository,entry:data.entry})) {
-    stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "companion-source-context-unavailable");
-  }
-  return data;
-}
 function retainOwnedLiveDiscardBinding(dir, base) {
   const frame = stateAuthorityPort().current();
   if (!frame?.executingCompanion || frame.sub !== "discard-feature") return false;
@@ -14828,14 +14715,13 @@ function retainOwnedLiveDiscardBinding(dir, base) {
   }
   return true;
 }
+// ADR-0108 (candidate 33, trust-anchor slice 4): the companion mint lives in lib/pipeline-state-authority-core.mjs with the guards of both writes.
+// What stays here plans the effects. The mint runs its guards first and the planner after them, the order they had as one function, and
+// it reads every preimage itself: a planner hands over an effect list (and the materialization inventory this file seals from), no image.
 function prepareStateCompanion(frame, argv) {
-  if (!STATE_COMPANION_SUPPORTED.has(frame.sub) || !frame.sourceDefaults) {
-    stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "companion-entry-effect-closure-not-adopted");
-  }
-  const contextHandle = readSourceOwnedOnboardingContinuityCompanionContext({repository:frame.repository,entry:frame.sub});
-  if (!contextHandle || !isOwnedOnboardingContinuityCompanionContextHandle(contextHandle,{repository:frame.repository,entry:frame.sub})) {
-    stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "companion-owning-lifecycle-context-required");
-  }
+  return stateAuthorityPort().mintCompanion(frame,{argv,effects:()=>planStateCompanionEffects(frame,argv)});
+}
+function planStateCompanionEffects(frame, argv) {
   const projectionRootSha256 = sha256Bytes(Buffer.from(frame.repository.primaryRoot));
   let materialization = null;
   let sourceEffects;
@@ -14853,7 +14739,7 @@ function prepareStateCompanion(frame, argv) {
       {scope:"common",path:`agent-pipeline/handover-projections/${projectionRootSha256}.json`},
     ];
   }
-  if(STATE_COMPANION_RESULT_SELECTED_ONLY.has(frame.sub) || frame.sub === "continuity-init" || frame.sub === "afk-project") {
+  if(isStateCompanionResultSelectedOnlyEntry(frame.sub) || frame.sub === "continuity-init" || frame.sub === "afk-project") {
     // The three actual plan routes are read-only. Rebind/close apply and init
     // write only selected State through the original sealed atomic writer.
     // Original Result/request bytes and all lifecycle gates remain unchanged.
@@ -14911,38 +14797,7 @@ function prepareStateCompanion(frame, argv) {
       sourceEffects.push({scope:"repository",path:`scratch/design-approval-request-${request.request.bindingSha256}.json`});
     } else if(reviewPaths.length) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-mini-review-receipt-refused");
   }
-  if(new Set(sourceEffects.map(effect=>effect.scope+"/"+effect.path)).size !== sourceEffects.length) stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-duplicate-source-effects");
-  const effects=sourceEffects.map(effect=>({...effect,preimage:stateCompanionImage(frame.repository,effect).image,postimage:null}));
-  const handle = Object.freeze({});
-  const data = {frame,repository:frame.repository,entry:frame.sub,argv:Object.freeze([...argv]),contextHandle,
-    effects,projectionRootSha256,materialization,seals:new Map(),attempted:false,terminal:null};
-  stateCompanionBrands.set(handle,data);
-  frame.companion = data;
-  return handle;
-}
-export function isOwnedStateAuthorityCompanionWriteHandle(handle,{repository}) {
-  const data = stateCompanionBrands.get(handle);
-  return !!data && data.frame === stateAuthorityPort().current() && !!data.frame.boundary
-    && statePushEqual(data.repository,repository)
-    && statePushEqual(repository,inspectSignedDescriptorCustodyRepository(repository.primaryRoot))
-    && isOwnedOnboardingContinuityCompanionContextHandle(data.contextHandle,{repository,entry:data.entry}) === true;
-}
-export function getOwnedStateAuthorityCompanionContextHandle(handle) { return ownedStateCompanion(handle).contextHandle; }
-export function observeStateAuthorityCompanionWrite(handle) {
-  const data = ownedStateCompanion(handle);
-  for (const effect of data.effects) if (!statePushEqual(stateCompanionImage(data.repository,effect).image,effect.preimage)) {
-    stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-preimage-changed");
-  }
-  return Object.freeze({entry:data.entry,repositorySha256:stateRepositoryDigest(data.repository),
-    effects:Object.freeze(data.effects.map(e => Object.freeze({...e}))),
-    affectedProducerIds:Object.freeze(data.materialization ? [] : ["onboarding-continuity","state-push-challenge"])});
-}
-function sealStateCompanion(scope,path,bytes) {
-  const data = stateAuthorityPort().current()?.executingCompanion;
-  if (!data) return;
-  const effect = data.effects.find(e => e.scope === scope && e.path === path);
-  if (!effect || data.seals.has(scope+"/"+path)) stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-unscoped-or-repeated-publication");
-  data.seals.set(scope+"/"+path,Buffer.from(bytes));
+  return {sourceEffects,materialization};
 }
 function sealSourceBootstrapPrivatePublication(path,bytes,replace) {
   const data=stateAuthorityPort().current()?.executingCompanion;
@@ -14953,7 +14808,7 @@ function sealSourceBootstrapPrivatePublication(path,bytes,replace) {
   if(!["agent-pipeline/result-bootstrap/key","agent-pipeline/result-bootstrap/journal","agent-pipeline/result-bootstrap/legacy-repair-journal"].includes(relativePath)
     || resolve(data.repository.commonDir,relativePath)!==path)
     stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-bootstrap-private-source-path");
-  sealStateCompanion("common",relativePath,bytes);
+  stateAuthorityPort().sealCompanion("common",relativePath,bytes);
 }
 function sealSourceBootstrapJournalRetirement(paths,deps) {
   const data=stateAuthorityPort().current()?.executingCompanion;
@@ -15000,48 +14855,6 @@ function sealSourceBootstrapRepairJournalRetirement(paths) {
     stateAuthorityFailure("SDC-AUTHORITY-HELD","companion-bootstrap-repair-retirement-proof");
   data.bootstrapRepairJournalRetired=true;
 }
-export function executeStateAuthorityCompanionWrite(handle) {
-  const data = ownedStateCompanion(handle);
-  if (data.attempted || data.frame.executingCompanion) stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-already-attempted");
-  observeStateAuthorityCompanionWrite(handle);
-  data.attempted = true;
-  data.frame.executingCompanion = data;
-  let result;
-  try {
-    result=data.publishValidated ? data.publishValidated() : runStateSource(data.argv,{...data.frame.deps,dir:data.repository.primaryRoot});
-    if(data.publishValidated && result?.ok === true) {
-      syncNextActionDocs(data.repository.primaryRoot,data.validatedState);
-      data.frame.completedCompanionProjection=sha256CanonicalJson(data.validatedState);
-    }
-  }
-  finally { data.frame.executingCompanion = null; }
-  const readbacks=data.effects.map(effect=>stateCompanionImage(data.repository,effect));
-  const unchanged=readbacks.every((actual,index)=>statePushEqual(actual.image,data.effects[index].preimage));
-  const succeeded=typeof result === "number" ? result === 0 : result?.ok === true;
-  if(!succeeded && !unchanged) stateAuthorityFailure("SDC-AUTHORITY-HELD","companion-original-refusal-with-retained-effects");
-  const effects = data.effects.map((effect,index) => {
-    const actual=readbacks[index], seal=data.seals.get(effect.scope+"/"+effect.path);
-    const authenticatedRetirement=data.entry === "continuity-result-bootstrap-apply"
-      && effect.scope === "common" && (
-        data.bootstrapJournalRetired === true && effect.path === "agent-pipeline/result-bootstrap/journal"
-        || data.bootstrapRepairJournalRetired === true && effect.path === "agent-pipeline/result-bootstrap/legacy-repair-journal");
-    if (!unchanged && (authenticatedRetirement ? actual.image !== null
-      : seal ? !actual.bytes?.equals(seal) : !statePushEqual(actual.image,effect.preimage))) {
-      stateAuthorityFailure("SDC-AUTHORITY-HELD", "companion-partial-or-unsealed-postimage");
-    }
-    return Object.freeze({...effect,postimage:actual.image});
-  });
-  data.terminal = Object.freeze({entry:data.entry,effects:Object.freeze(effects),result});
-  return result;
-}
-export function observeStateAuthorityCompanionWriteTerminal(handle) {
-  const data = ownedStateCompanion(handle);
-  if (!data.terminal) stateAuthorityFailure("SDC-AUTHORITY-HELD", "companion-terminal-unavailable");
-  for (const effect of data.terminal.effects) if (!statePushEqual(stateCompanionImage(data.repository,effect).image,effect.postimage)) {
-    stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-terminal-changed");
-  }
-  return data.terminal;
-}
 function confirmStateCompanionApproval(input) {
   const frame=stateAuthorityPort().current();
   if(frame?.deferredCompanion) {
@@ -15051,9 +14864,10 @@ function confirmStateCompanionApproval(input) {
   return requireAttendedChatGateConfirmation(input);
 }
 function executeValidatedStateCompanion(frame,dir,nextState,options,publishValidated) {
-  if(frame !== stateAuthorityPort().current() || frame.sub !== "approve-plan" || !frame.validatingCompanion || !frame.boundary
-    || !frame.sourceDefaults || realpathSync(dir)!==frame.repository.primaryRoot
-    || !isOwnedOnboardingContinuityCompanionContextHandle(frame.approvalContextHandle,{repository:frame.repository,entry:frame.sub})) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-validated-approval-context");
+  const handle=stateAuthorityPort().mintCompanion(frame,{dir,publishValidated,validatedState:nextState,effects:()=>planValidatedStateCompanionEffects(frame,dir,nextState,options)});
+  return executeSourceOwnedSessionAuthorityCompanionWrite({boundary:frame.boundary,companionWriteHandle:handle});
+}
+function planValidatedStateCompanionEffects(frame,dir,nextState,options) {
   const projectionRootSha256=sha256Bytes(Buffer.from(frame.repository.primaryRoot));
   const paths=[{scope:"repository",path:relative(frame.repository.primaryRoot,statePath(dir)).split(sep).join("/")},
     {scope:"common",path:`agent-pipeline/handover-projections/${projectionRootSha256}.json`}];
@@ -15083,13 +14897,7 @@ function executeValidatedStateCompanion(frame,dir,nextState,options,publishValid
       paths.push({scope:"repository",path:"project/aggregate-design-model-policy-reference.json"});
     }
   }
-  const uniquePaths=[...new Map(paths.map(effect=>[effect.scope+"/"+effect.path,effect])).values()];
-  const effects=uniquePaths.map(effect=>({...effect,preimage:stateCompanionImage(frame.repository,effect).image,postimage:null}));
-  const handle=Object.freeze({});
-  const data={frame,repository:frame.repository,entry:frame.sub,contextHandle:frame.approvalContextHandle,effects,
-    projectionRootSha256,materialization:null,seals:new Map(),attempted:false,terminal:null,publishValidated,validatedState:nextState};
-  stateCompanionBrands.set(handle,data);frame.companion=data;
-  return executeSourceOwnedSessionAuthorityCompanionWrite({boundary:frame.boundary,companionWriteHandle:handle});
+  return {sourceEffects:[...new Map(paths.map(effect=>[effect.scope+"/"+effect.path,effect])).values()]};
 }
 function materializeArchitectureDesign(rootDir,options) {
   const aggregate=inspectApprovedDesignDecisionBindings({rootDir,area:'architecture'});
@@ -15102,7 +14910,7 @@ function materializeArchitectureDesign(rootDir,options) {
   if(data) {
     if(data.entry !== "materialize-architecture" || realpathSync(rootDir)!==data.repository.primaryRoot
       || !data.materialization) stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-materializer-source-entry");
-    for(const target of data.materialization.targets) sealStateCompanion("repository",target.path,target.bytes);
+    for(const target of data.materialization.targets) stateAuthorityPort().sealCompanion("repository",target.path,target.bytes);
   }
   return materializeArchitectureDesignSource(rootDir,options);
 }
@@ -15112,7 +14920,7 @@ function publishRuntimeNextAction(input) {
     if (realpathSync(input.rootDir) !== data.repository.primaryRoot) stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-projection-root");
     const record = {schema:"pipeline.runtime-next-action-projection.v1",rootSha256:data.projectionRootSha256,
       stateSha256:sha256Bytes(Buffer.from(JSON.stringify(input.state))),sectionText:input.sectionText,authority:"advisory-only"};
-    sealStateCompanion("common",`agent-pipeline/handover-projections/${data.projectionRootSha256}.json`,Buffer.from(JSON.stringify(record,null,2)+"\n"));
+    stateAuthorityPort().sealCompanion("common",`agent-pipeline/handover-projections/${data.projectionRootSha256}.json`,Buffer.from(JSON.stringify(record,null,2)+"\n"));
   }
   return publishRuntimeNextActionSource(input);
 }

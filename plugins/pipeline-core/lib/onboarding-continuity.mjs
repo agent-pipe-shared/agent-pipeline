@@ -8961,7 +8961,7 @@ function controlledAfkExerciseRefuse(error) {
 }
 function controlledAfkExerciseSourceContext() {
   return ['onboarding-continuity.mjs','afk-transaction-host.mjs','afk-ledger.mjs',
-    'session-requester-bridge.mjs','../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','pipeline-state-authority-core.mjs'].map(name=>{
+    'session-requester-bridge.mjs','../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','pipeline-state-authority-core.mjs','pipeline-state-authority-lock-core.mjs'].map(name=>{
       const path=fileURLToPath(new URL(name,import.meta.url));
       return continuityAuthorityFact(path,'controlled-afk-exercise-source',{pathSha256:canonicalSha256(path)});
     });
