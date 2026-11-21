@@ -350,6 +350,11 @@ test("the audit pack summarises a po-exception receipt as a Critic skip with its
   assert.equal(skipped.poException.mode, fragment.mode);
   assert.deepEqual(skipped.poException.report, state.po.criticPoExceptionReportLines(fragment));
   for (const finding of FINDINGS) assert.ok(skipped.poException.report.some((line) => line.includes(finding.title)), finding.title);
+  const { projectPublicAuditPack } = await import("../scripts/audit-pack.mjs");
+  const published = projectPublicAuditPack({ criticReports: [skipped, plain] }).criticReports;
+  assert.deepEqual(published[0].poException, { mode: fragment.mode, report: [skipped.poException.report[0]] }, "public: mode and count line only");
+  for (const finding of FINDINGS) assert.equal(JSON.stringify(published).includes(finding.title), false, finding.title);
+  assert.equal(Object.hasOwn(published[1], "poException"), false);
 });
 
 function boundRead(common, receipt, now = NOW, extraDeps = {}) {
@@ -375,6 +380,20 @@ test("the bound reader accepts a po-exception receipt only when its bound approv
     assert.equal(bound.poException.openFindings.length, 2);
     assert.equal(bound.residual, null);
     assert.throws(() => boundRead(common, receipt, new Date("2026-11-23T00:00:00.000Z")).read(), codeOf("CVL-CPE-APPROVAL-EXPIRED"));
+  } finally { rmSync(common, { recursive: true, force: true }); }
+});
+
+test("the portable Critic export refuses a po-exception receipt: a skipped round is never published as a consumed Critic pass", async () => {
+  const state = await clearedChat();
+  const common = mkdtempSync(join(tmpdir(), "cpe-export-"));
+  try {
+    const { preparePortableCriticExport } = await import("./portable-critic-export.mjs");
+    assert.deepEqual(writeCriticalApproval({ gitCommonDir: common, kind: "critic-po-exception", approval: state.approval }), { ok: true });
+    const receipt = poReceiptFor(state);
+    const { sealed } = boundRead(common, receipt);
+    const stubPacket = { packetId: PACKET, candidate: { base: BASE, commit: receipt.candidate.commit, tree: receipt.candidate.tree }, diff: { base: BASE, commit: receipt.candidate.commit, sha256: receipt.reviewRange.diffSha256 } };
+    const input = { gitCommonDir: common, criticPacketId: PACKET, candidate: { commit: receipt.candidate.commit, tree: receipt.candidate.tree }, planSha256: "a".repeat(64), specSha256: "b".repeat(64) };
+    assert.throws(() => preparePortableCriticExport(input, { now: NOW, readConsumedCandidateReceiptFn: () => ({ packet: stubPacket, receipt: sealed }) }), codeOf("PCE-PO-EXCEPTION"));
   } finally { rmSync(common, { recursive: true, force: true }); }
 });
 

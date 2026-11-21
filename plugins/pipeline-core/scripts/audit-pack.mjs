@@ -285,7 +285,9 @@ function README(pack) {
 }
 /** Remove local packet correlation only after the ordinary builder has reverified it. */
 export function projectPublicAuditPack(pack) {
-  return { ...pack, criticReports: pack.criticReports.map(({ packetId: _localPacketId, ...summary }) => summary) };
+  // C33A: a PO exception entry keeps its mode and its count line in public; the finding titles stay local, like a Critic entry's findings (only findingCount is public).
+  return { ...pack, criticReports: pack.criticReports.map(({ packetId: _localPacketId, ...summary }) => (summary.poException === undefined ? summary
+    : { ...summary, poException: { mode: summary.poException.mode, report: summary.poException.report.slice(0, 1) } })) };
 }
 
 export function buildAuditPack({ repositoryRoot, plan, outputPath = null } = {}) {

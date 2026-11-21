@@ -43,14 +43,20 @@ function validSubject(subject) {
 
 /** Only this production preparation path may derive a positive subject. */
 export function preparePortableCriticExport({ gitCommonDir, criticPacketId, candidate,
-  planSha256, specSha256 } = {}) {
+  planSha256, specSha256 } = {}, deps = {}) {
   if (!validCandidate(candidate) || !PACKET.test(criticPacketId ?? "")
     || !SHA.test(planSha256 ?? "") || !SHA.test(specSha256 ?? "")) {
     throw new TypeError("portable Critic export input is invalid");
   }
   // This reader verifies consumed state, packet digest, fresh Critic receipt,
   // review range and reviewPass. A caller-authored receipt is insufficient.
-  const bound = readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, candidate });
+  const bound = readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, candidate }, deps);
+  // C33A (ADR-0110): a round skipped by a PO exception has no Critic review to export; its receipt is never published as a consumed Critic pass.
+  if (bound.poException !== null && bound.poException !== undefined) {
+    const error = new TypeError("a receipt cleared by a PO exception is not a Critic review and has no portable Critic export; the receipt and its approval are the record");
+    error.code = "PCE-PO-EXCEPTION";
+    throw error;
+  }
   const subject = {
     schema: PORTABLE_CRITIC_EXPORT_SUBJECT_SCHEMA,
     purpose: PURPOSE,
