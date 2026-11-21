@@ -655,6 +655,7 @@
 | pipeline.nine-test-suites-run-in-no-verify-invocation | closed | defect | pipeline | — | 2026-08-27 | — | — |
 | pipeline.no-check-holds-the-shipped-copies-of-push-release-flow-in-agreement | closed | defect | pipeline | nova-b | 2026-09-01 | — | — |
 | pipeline.no-check-validates-prose-section-citations | closed | workflow-improvement | pipeline | — | 2026-08-07 | 2026-09-06 | — |
+| pipeline.no-command-rotates-the-po-trust-anchor | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.no-design-to-implementation-handover-exists | closed | defect | pipeline | — | 2026-08-08 | 2026-08-22 | — |
 | pipeline.no-durable-practice-for-mining-session-transcripts-for-happy-path-defects | closed | workflow-improvement | pipeline | — | 2026-08-09 | 2026-08-23 | — |
 | pipeline.no-gate-catches-a-named-design-requirement-silently-absent-from-shipped-code | closed | workflow-improvement | pipeline | nova-b | 2026-08-29 | — | — |
@@ -1104,7 +1105,7 @@
 
 ## Counts
 
-- open: 407
+- open: 408
 - in_progress: 0
 - closed: 674
 - rejected: 3

@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "deaa3f62ab1029a5262ac5a466251e4fcf8ba616a2bc3b0bcc174ff138f0483a"
+    "transitionHead": "62aab2a1f73c0da83b5c2b9d6d6fc44c1c3e5eda128fd1de00ef8e8815f2af90"
   },
   "counts": {
-    "open": 407,
+    "open": 408,
     "in_progress": 0,
     "closed": 674,
     "rejected": 3,
@@ -8005,6 +8005,16 @@
       "closureRepository": "self",
       "closureCommit": "f028fd531f2d73244a8986327b1ad440ba0a76c5",
       "closureEvidence": "backlog/items/2026-08-07-no-check-validates-prose-section-citations.md"
+    },
+    {
+      "id": "pipeline.no-command-rotates-the-po-trust-anchor",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "Candidate 33 heal audit and PO tile of 2026-11-21: ACCEPTANCE-PROOF-KEY-UNTRUSTED names the existing key-directory route and a manual rotation; a rotation command goes to 0.7.1",
+      "deferred": false,
+      "sprint": "alfred"
     },
     {
       "id": "pipeline.no-design-to-implementation-handover-exists",
