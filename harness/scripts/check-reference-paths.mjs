@@ -170,6 +170,24 @@ export const ALLOWLIST = Object.freeze([
       "explain a directory-depth arithmetic correction caused by the " +
       "Nova/Phoenix merge relocating it one directory deeper.",
   },
+  {
+    file: "harness/verify-suite-history-recovery.json",
+    match: "plugins/pipeline-core/lib/read-command-diagnosis" +
+      ".test.mjs",
+    reason:
+      "C33 (2026-11-21): the append-only testFileMoves entry records the " +
+      "OLD path of the one test file that moved into lib/guard; naming the " +
+      "path that no longer exists is the point of the record.",
+  },
+  {
+    file: "scripts/record-test-file-move.mjs",
+    match: "plugins/pipeline-core/lib/read-command-diagnosis" +
+      ".test.mjs",
+    reason:
+      "C33 (2026-11-21): the one-move recorder writes that same oldFile " +
+      "value into the history recovery file; it is the record's source, " +
+      "not a script reference.",
+  },
   // C14-GITLEAKS-FP (2026-10-31): each content-v1 fingerprint in .gitleaksignore names the TRACKED evidence copy
   // "<script>.mjs.txt"; the detection rule reads the "<script>.mjs" prefix of that file name as a script reference.
   // The tracked file is the .txt copy, so the fingerprint is right as written and cannot name anything else.
