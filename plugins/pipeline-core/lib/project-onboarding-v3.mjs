@@ -135,6 +135,10 @@ import { recordGovernanceEnrollmentAfterOnboarding, readGovernanceEnrollmentReti
 import { observeOnboardingEnrollmentHistory } from "./onboarding-continuity.mjs";
 import { readAnsweredIntakeValues, reaskViolations } from "./answered-intake-values.mjs";
 import { awaitSignatureFields } from "./signed-proof-wait.mjs";
+import { AUTHENTICATED_MANIFEST_REPAIRS, MANIFEST_REPAIR_PLAN_SCHEMA, MANIFEST_REPAIR_SCHEMA, MIGRATION_SCRIPT, ONBOARDING_SCRIPT, REINSTALL_PLAN_SCHEMA, RESTART_EXPECTED_STATUSES, SCHEMA, SOURCE, SOURCE_RECOVERY_SCHEMA, commandAction, decodeUtf8Strict, deps, describe, diagnostic, directoryIdentity, fileIdentity, freshBaselines, freshCalibrationValue, lifecycleArgv, lifecycleDiagnostic, observeLocalTrustAnchorPointer, observeUninstalledState, readBoundPhysicalFile, runtimePaths, safePath, safeRoot, sameIdentity, sha256, stable } from "./project-onboarding-v3-core.mjs";
+import { currentRuntimeBaselines, manifestParentIdentity, manifestRepairBinding, planProjectOnboardingManifestRepair, planProjectOnboardingManifestRepairV4, sourceEnablesRunner } from "./project-onboarding-v3-recovery-core.mjs";
+export { freshCriticalHumanProofPolicyBytes, freshGateChapter, freshManifestBytes, freshSettingsJsonBytes, observeLocalTrustAnchorPointer } from "./project-onboarding-v3-core.mjs";
+export { planProjectOnboardingManifestRepair, planProjectOnboardingManifestRepairV4, planProjectOnboardingSourceRecoveryV4 } from "./project-onboarding-v3-recovery-core.mjs";
 
 // Wave 4 onboarding coordinator, step 6 (design SSa.4/SSe; NVA-W5-COORD-STEP6-1).
 // The three new v4Inspection statuses a genuinely fresh repo now settles into
@@ -144,8 +148,8 @@ import { awaitSignatureFields } from "./signed-proof-wait.mjs";
 // the original.
 const INTAKE_COORDINATOR_STATUSES = ["intake-required", "intake-design-questions-required", "bootstrap-binding-required"];
 
-const SOURCE = "pipeline.user.yaml";
-const SCHEMA = "pipeline.project-onboarding.v4";
+
+
 // Closed placeholder token used only in the structured handover action below.
 // A driver replaces this ONE argv element with the PO's verbatim verifyCommand
 // answer before executing the nested applyAction. It is data, never a shell
@@ -155,14 +159,14 @@ export const PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_PATH = ".git/agent-pipel
 const LEGACY_SCHEMA = "pipeline.project-onboarding.v3";
 const PLAN_SCHEMA = "pipeline.project-onboarding-plan.v3";
 const REMOTE_ADOPTION_PLAN_SCHEMA = "pipeline.project-onboarding-remote-adoption-plan.v1";
-const SOURCE_RECOVERY_SCHEMA = "pipeline.project-onboarding-source-recovery.v1";
-const MANIFEST_REPAIR_PLAN_SCHEMA = "pipeline.project-onboarding-manifest-repair-plan.v1";
+
+
 const PARTIAL_AUTHORITY_PLAN_SCHEMA = "pipeline.project-onboarding-partial-authority-plan.v1";
 const PARTIAL_AUTHORITY_SOURCE = "canonical-fresh-v3";
-const REINSTALL_PLAN_SCHEMA = "pipeline.project-onboarding-reinstall-plan.v1";
-const SAFE_RELATIVE = /^(?!\/)(?!.*(?:^|\/)\.\.?($|\/))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
+
+
 const AUTHENTICATED = new WeakMap();
-const AUTHENTICATED_MANIFEST_REPAIRS = new WeakMap();
+
 const USER_RESERVED_PATHS = new Set([".agents", ".claude", ".codex", "project"]);
 /**
  * The paths the Pipeline itself tells a project to write into, ignored so the
@@ -267,10 +271,10 @@ const PROJECT_ATTRIBUTES_SEED = [
   "",
 ].join("\n");
 const REQUIRED_PROJECT_ATTRIBUTE_LINES = PROJECT_ATTRIBUTES_SEED.split("\n").filter((line) => line.length > 0);
-const ONBOARDING_SCRIPT = fileURLToPath(new URL("../scripts/project-onboarding-v3.mjs", import.meta.url));
+
 const SETTINGS_ALLOWLIST_MERGE_SCRIPT = fileURLToPath(new URL("../scripts/settings-allowlist-merge.mjs", import.meta.url));
 const ONBOARDING_INIT_DRIVER = fileURLToPath(new URL("../scripts/onboarding-init.mjs", import.meta.url));
-const MIGRATION_SCRIPT = fileURLToPath(new URL("../scripts/runner-profile-migration-v3.mjs", import.meta.url));
+
 const HOST_REPOSITORY_INIT_SCRIPT = fileURLToPath(new URL("../scripts/codex-host-repository-init.mjs", import.meta.url));
 const SESSION_CLEANUP_SCRIPT = fileURLToPath(new URL("../scripts/session-cleanup.mjs", import.meta.url));
 const SESSION_CAPABILITY_DIAGNOSE_SCRIPT = fileURLToPath(new URL("../scripts/session-capability-diagnose.mjs", import.meta.url));
@@ -290,11 +294,11 @@ const PROJECT_AUTHORITY_MIGRATION_WRITER = fileURLToPath(new URL("../scripts/pro
 const SCRIPTS_DIR = fileURLToPath(new URL("../scripts/", import.meta.url));
 const SHA256_RE = /^[a-f0-9]{64}$/u;
 const REMOTE_REF_RE = /^refs\/heads\/[A-Za-z0-9][A-Za-z0-9._/-]*$/u;
-const MANIFEST_REPAIR_SCHEMA = "pipeline.project-onboarding-manifest-repair-plan.v1";
 
-function sha256(value) { return createHash("sha256").update(value).digest("hex"); }
+
+
 function clone(value) { return JSON.parse(JSON.stringify(value)); }
-function diagnostic(path, code, message, repair) { return { path, code, message, repair }; }
+
 
 // Fail-closed runner identity (ADR-0051/ADR-0057 R1; backlog:
 // absent-runner-flag-silently-defaults-to-codex, decision: candidate 1). No
@@ -328,28 +332,10 @@ function requireRunner(runner, caller) {
   if (typeof runner !== "string" || runner.length === 0) throw new OnboardingRunnerRequiredError(caller);
   return runner;
 }
-function bytesOf(value) { return Buffer.isBuffer(value) ? value : Buffer.from(value, "utf8"); }
-function describe(bytes) {
-  if (bytes === null) return { status: "absent", sha256: null, byteLength: 0 };
-  const raw = bytesOf(bytes);
-  return { status: "present", sha256: sha256(raw), byteLength: raw.byteLength };
-}
-function decodeUtf8Strict(bytes, label) {
-  const raw = bytesOf(bytes);
-  let decoded;
-  try {
-    decoded = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(raw);
-  } catch {
-    throw new Error(`${label} is not valid UTF-8`);
-  }
-  if (Buffer.from(decoded, "utf8").compare(raw) !== 0) throw new Error(`${label} is not canonical UTF-8`);
-  return decoded;
-}
-function stable(value) {
-  if (Array.isArray(value)) return value.map(stable);
-  if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map((key) => [key, stable(value[key])]));
-  return value;
-}
+
+
+
+
 function renderScalar(value) {
   if (typeof value === "string") return JSON.stringify(value).replace(/</gu, "\\u003c").replace(/>/gu, "\\u003e");
   if (typeof value === "boolean" || Number.isInteger(value)) return String(value);
@@ -363,40 +349,9 @@ function renderYaml(value, indent = "") {
     return child && typeof child === "object" ? `${indent}${key}:\n${renderYaml(child, `${indent}  `)}` : `${indent}${key}: ${renderScalar(child)}\n`;
   }).join("");
 }
-function deps(overrides = {}) {
-  return {
-    accessSync, closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync,
-    linkSync, readdirSync, realpathSync, readFileSync, renameSync, rmSync, rmdirSync, unlinkSync, writeFileSync,
-    spawnSync, observeCodexOnboardingCapabilities, observeOnboardingAppServer,
-    initializePoGateProfileReceipt, publishPoGateProfileReceipt,
-    homedir, tmpdir, readMachinePlane: () => readMachinePlane({ homedirFn: overrides.homedir ?? homedir }), environment: process.env,
-    ...overrides,
-  };
-}
-function safeRoot(rootDir, fs) {
-  if (typeof rootDir !== "string" || rootDir.length === 0) throw new Error("root must be a non-empty path");
-  const requested = resolve(rootDir);
-  const info = fs.lstatSync(requested);
-  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("root must be a real directory, not a symbolic link");
-  const root = fs.realpathSync(requested);
-  const osTempRoot = fs.realpathSync(resolve(fs.tmpdir()));
-  if (root === osTempRoot) throw new Error("root must not be the operating system temporary directory");
-  return root;
-}
-function safePath(root, relative, fs) {
-  if (!SAFE_RELATIVE.test(relative)) throw new Error(`unsafe project-relative path: ${relative}`);
-  const target = resolve(root, relative);
-  if (!target.startsWith(`${root}${sep}`)) throw new Error(`path escapes project root: ${relative}`);
-  let cursor = root;
-  for (const part of relative.split("/")) {
-    cursor = join(cursor, part);
-    if (!fs.existsSync(cursor)) break;
-    const info = fs.lstatSync(cursor);
-    if (info.isSymbolicLink()) throw new Error(`project path contains a symbolic link: ${relative}`);
-    if (cursor !== target && !info.isDirectory()) throw new Error(`project path has a non-directory parent: ${relative}`);
-  }
-  return target;
-}
+
+
+
 
 function projectAuthorityPaths(root, fs) {
   if (typeof fs.resolveProjectAuthorityPaths === "function") {
@@ -563,24 +518,7 @@ export function applyProjectPartialAuthorityAdoption({ rootDir = process.cwd(), 
 const REINSTALL_AFTER_UNINSTALL = "after-uninstall";
 const UNINSTALL_RESTORABLE_STATE = /(?:^|\/)pipeline-state\.json$/u;
 
-/** The completed uninstall journal of this root whose owned-key postimages still describe the files on disk, or null. */
-function observeUninstalledState(root, fs) {
-  let repository; let journals;
-  try {
-    repository = discoverRepository(root, { spawn: fs.spawnSync });
-    journals = observeCompletedUninstallJournals({ rootDir: root, commonDir: repository.commonDir });
-  } catch { return null; }
-  for (const entry of journals) {
-    const states = entry.journal.actions.filter((action) => action.kind === "owned-keys" && !uninstallWorkspacePath(action)).map((action) => {
-      let current = null;
-      try { const path = safePath(root, action.path, fs); if (fs.existsSync(path)) current = readBoundPhysicalFile(path, fs); } catch { current = null; }
-      const actualSha256 = current === null ? null : sha256(current);
-      return { action, path: action.path, current, expectedSha256: action.afterSha256, actualSha256, state: actualSha256 === null ? "missing" : actualSha256 === action.afterSha256 ? "match" : "edited" };
-    });
-    if (states.some((entryState) => entryState.state === "match")) return { repository, entry, states };
-  }
-  return null;
-}
+
 
 function reinstallProjectionBaselines(root, intent, fs) {
   const baselines = currentRuntimeBaselines(root, intent, fs);
@@ -814,7 +752,7 @@ export function applyProjectOnboardingReinstall({ rootDir = process.cwd(), planS
     return { schema: REINSTALL_PLAN_SCHEMA, status: failures.length ? "rollback-failed" : "rolled-back", root: plan.root, diagnostics: [diagnostic("$.transaction", failures.length ? "reinstall_rollback_failed" : "reinstall_apply_failed", error.message, "inspect the private quarantine before retrying")] };
   }
 }
-function runtimePaths() { return loadRuntimeProjectionV3OwnedKeys().targets.map((target) => target.path).sort(); }
+
 function hasOwnRuntime(root, fs) { return runtimePaths().some((relative) => fs.existsSync(safePath(root, relative, fs))); }
 
 function fsyncDirectory(path, fs) {
@@ -830,18 +768,7 @@ function fsyncDirectory(path, fs) {
   }
 }
 
-function sameIdentity(expected, path, fs) {
-  try {
-    const actual = fs.lstatSync(path);
-    return !actual.isSymbolicLink()
-      && actual.isFile()
-      && actual.nlink === 1
-      && String(actual.dev) === expected.dev
-      && String(actual.ino) === expected.ino;
-  } catch {
-    return false;
-  }
-}
+
 
 function sameFileObject(expected, path, fs) {
   try {
@@ -856,11 +783,7 @@ function sameFileObject(expected, path, fs) {
   }
 }
 
-function fileIdentity(info) {
-  return info && !info.isSymbolicLink() && info.isFile() && info.nlink === 1
-    ? { dev: String(info.dev), ino: String(info.ino) }
-    : null;
-}
+
 
 /**
  * Ownership predicate for a rollback that DELETES a file it believes it
@@ -886,11 +809,7 @@ function ownsPublishedOutput(expectedIdentity, expectedSha256, path, fs) {
   }
 }
 
-function directoryIdentity(info) {
-  return info && !info.isSymbolicLink() && info.isDirectory()
-    ? { dev: String(info.dev), ino: String(info.ino) }
-    : null;
-}
+
 
 function sameDirectoryIdentity(expected, path, fs) {
   try {
@@ -901,30 +820,7 @@ function sameDirectoryIdentity(expected, path, fs) {
   }
 }
 
-function readBoundPhysicalFile(path, fs, { optional = false } = {}) {
-  let fd;
-  try {
-    let before;
-    try { before = fileIdentity(fs.lstatSync(path)); } catch (error) {
-      if (optional && error?.code === "ENOENT") return null;
-      throw error;
-    }
-    if (!before) throw new Error("project file is not a single-link physical file");
-    fd = fs.openSync(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
-    const opened = fileIdentity(fs.fstatSync(fd));
-    if (!opened || opened.dev !== before.dev || opened.ino !== before.ino) {
-      throw new Error("project file identity changed before read");
-    }
-    const bytes = fs.readFileSync(fd);
-    const after = fileIdentity(fs.fstatSync(fd));
-    if (!after || after.dev !== opened.dev || after.ino !== opened.ino || !sameIdentity(opened, path, fs)) {
-      throw new Error("project file identity changed during read");
-    }
-    return bytesOf(bytes);
-  } finally {
-    if (fd !== undefined) fs.closeSync(fd);
-  }
-}
+
 
 function openBoundDirectory(path, fs) {
   const before = directoryIdentity(fs.lstatSync(path));
@@ -1367,227 +1263,17 @@ function freshIntent(runner, fs) {
 // to replace and where. See the comment on the calibration baseline below.
 const UNCONFIGURED_VERIFY = "node -e \"console.error('pipeline: the verify contract of this project is not configured. Replace the verify command in project/pipeline.json with the real verification command for this project (for example its test suite), then run verify again.'); process.exit(1)\"";
 
-// The three PO gate profiles the kickoff flow collects, verbatim and complete.
-const KICKOFF_PROFILES = Object.freeze(["epic", "feature", "mini"]);
 
-// The seeded gate chapter. A manifest WITHOUT a `gates` section leaves every
-// gate reading it inert: `gateConfig()` returns null for an absent section
-// (lib/manifest.mjs), and guard-devplan.mjs exits 0 on a falsy gate -- so a
-// freshly onboarded project used to run with no plan gate at all while its
-// `pipeline.user.yaml` said `dev_plan: blocking`. The chapter below is what
-// makes a new project state which gates are actually live.
-//
-// `dev-plan` is seeded in `blocking`, and that is what makes a new project ASK
-// its human before implementation starts: guard-devplan.mjs exits 1 (a report
-// the tool call survives) in `warn` and 2 (a refusal) in `blocking`, so a `warn`
-// seed cannot keep implementation from beginning -- the reported defect was
-// exactly that a fresh project wrote its first implementation file without the
-// PO ever being asked
-// (backlog/items/2026-08-07-a-promoted-feature-can-never-pass-the-plan-gate.md).
-//
-// `blocking` is only defensible because the satisfying path was MEASURED end to
-// end in a real temporary root before this seed was changed, not read off the
-// code: onboarding -> runtime -> kickoff -> kickoff promotion -> `submit-plan
-// --by <name> --profile <epic|feature|mini>` (exit 0) -> `approve-plan --by
-// <name>` (exit 0) -> `set-phase --phase implementation` (exit 0), after which
-// the same non-exempt implementation write the gate refused is admitted (guard
-// exit 0). That measurement predates the design-package-first lifecycle: for
-// epic and feature, `submit-plan` now refuses with
-// ARCHITECTURE-DESIGN-PACKAGE-REQUIRED until the draft PRD carries the
-// architecture design package, and the sequence is submit-plan, present-plan,
-// approve-plan, set-phase implementation. The two conditions the path does depend on are already
-// satisfied by the seeded artifacts: the active PRD declares the repository PO
-// language once (`<!-- po-language: en -->`) and binds the neighbouring spec.md
-// digest once (`<!-- technical-spec-sha256: ... -->`), which is what the kickoff
-// seed writes and what a hand-authored replacement PRD must preserve.
-//
-// `push` is seeded `blocking` for the same reason and to the same standard, and
-// not before (2026-08-09). The defect it closes is the one the PO found in BOTH
-// greenfield runs: `pipeline.user.yaml` seeds `gates.push: blocking`, so the
-// consumer is told the gate is live, while guard-push.mjs reads the MANIFEST and
-// exits 0 on an absent gate -- a push then succeeded in a project whose own
-// calibration promised it could not. One of those runs even attempted
-// `approve-push`, was correctly refused for missing proof, and pushed anyway.
-// A gate a project declares and does not enforce is worse than no gate.
-//
-// The satisfying path was MEASURED end to end in a real temporary root, not read
-// off the code, and every step of it is reachable with SHIPPED commands:
-//   1. the human configures a real verify command (the seeded placeholder exits 1
-//      by design and says so -- this step is required of them anyway);
-//   2. `node <plugin>/scripts/verify-evidence-producer.mjs --out
-//      evidence/verify-latest.json` writes the candidate-bound evidence the gate
-//      demands (agent-executable; it refuses rather than writing when the verify
-//      command fails, so the artifact can never claim a pass that did not happen);
-//   3. the human chooses how a push is cleared -- `gates.push_approval` in
-//      `pipeline.user.yaml`, ADR-0056, defaulting to `signature`;
-//   4. `materialize-push-threat-model` creates the artifact the approval binds
-//      (agent-executable, then human-reviewed);
-//   5. `approve-push --by <name> --remote <remote> --destination <full-ref>`,
-//      plus the three proof flags in `signature` mode.
-// After (5) the same push the guard refused is admitted (guard exit 0).
-//
-// The measurement is also what found the reason this could not have been seeded
-// earlier even if someone had tried: in `chat` mode -- the mode ADR-0056 exists
-// to give a human WITHOUT key management -- `approve-push` refused every fresh
-// consumer with CRITICAL-PROOF-POLICY-KIND-REQUIRED, because it consulted the
-// policy file's `requiredKinds` before the operator's stand-down. Fixed in
-// scripts/pipeline-state.mjs (`verifyCriticalHumanProof`); without that fix this
-// seed WOULD be the unsatisfiable gate this chapter must not create.
-//
-// `security` is seeded `blocking` too (NVA-R33-SECGATEON, 2026-08-29), now that
-// its satisfying path in a brand-new project has actually been established --
-// see the seeding comment on `freshIntent()`'s `gates` literal above for the
-// full chain of prerequisites this depends on. It is `automated`, never
-// `human`: the same command that satisfies it also produces the evidence
-// guard-push.mjs reads, with no separate approval step.
-const DEV_PLAN_BLOCKING_GATE = "gates:\n"
-  // The refusal itself reports the lifecycle state but not the whole command
-  // sequence out of it, so the enforcing artifact carries it.
-  + "  # Human plan approval. Implementation writes are REFUSED until the PO has\n"
-  + "  # approved this feature's plan and the phase has been switched:\n"
-  + "  # For epic/feature, first author the architecture design package in the draft\n"
-  + "  # PRD, then the agent runs:\n"
-  + "  #   pipeline-state submit-plan --by <name> --profile <epic|feature|mini>\n"
-  + "  #   pipeline-state prepare-seal\n"
-  + "  #   pipeline-state present-plan --by <name> --review-receipt <path>\n"
-  + "  # The PO signs with the one command present-plan returns; then the agent runs\n"
-  + "  # what pipeline-state inspect names:\n"
-  + "  #   pipeline-state approve-plan\n"
-  + "  #   pipeline-state materialize-architecture\n"
-  + "  #   pipeline-state set-phase --phase implementation\n"
-  + "  dev-plan:\n    mode: blocking\n    type: human\n"
-  // Same shape, same reason: the refusal reports what is missing but not the whole
-  // sequence out of it, so the enforcing artifact carries it.
-  + "  # Human push approval. `git push` is REFUSED until this commit carries passing,\n"
-  + "  # candidate-bound verify evidence AND the PO has approved this exact commit:\n"
-  + "  #   verify-evidence-producer --out evidence/verify-latest.json\n"
-  + "  #   pipeline-state materialize-push-threat-model\n"
-  + "  #   pipeline-state approve-push --by <name> --remote <remote> --destination <full-ref>\n"
-  + "  # How a human clears it is one setting, gates.push_approval in pipeline.user.yaml:\n"
-  + "  # \"signature\" (default) also demands --proof-request/--proof-authority/--proof;\n"
-  + "  # \"chat\" lets them clear it in-session. Set it to \"off\" here to disable the gate.\n"
-  + "  push:\n    mode: blocking\n    type: human\n"
-  // Same shape again: the refusal reports which finding is missing or stale but
-  // not the command that regenerates it, so the enforcing artifact carries it.
-  // This gate is AUTOMATED, not human: there is no separate approval step, only
-  // the scan itself.
-  + "  # Automated security scan. `git push` is REFUSED (same guard-push.mjs check as\n"
-  + "  # the push gate above) until this commit carries fresh, candidate-bound security\n"
-  + "  # evidence -- run this from a clean, committed working tree:\n"
-  + "  #   security-scan --root .\n"
-  + "  # A machine missing the external scanners (gitleaks/semgrep/osv-scanner/license-\n"
-  + "  # check) still reaches a CLEAN, non-blocking verdict: each scanner reports SKIPPED\n"
-  + "  # rather than failing the gate (deriveReportStatus(), security-scan.mjs).\n"
-  + "  security:\n    mode: blocking\n    type: automated\n";
-// Per PO profile. All three resolve to the same live chapter -- the
-// differentiation surface exists (the profile is a real input on the
-// partial-authority path), and the satisfying path above was measured
-// separately for epic, feature and mini with the same outcome, so there is no
-// measured reason to give them different modes.
-const FRESH_GATE_CHAPTERS = Object.freeze({
-  epic: DEV_PLAN_BLOCKING_GATE,
-  feature: DEV_PLAN_BLOCKING_GATE,
-  mini: DEV_PLAN_BLOCKING_GATE,
-});
-export function freshGateChapter(profile = null) {
-  return KICKOFF_PROFILES.includes(profile) ? FRESH_GATE_CHAPTERS[profile] : DEV_PLAN_BLOCKING_GATE;
-}
-// Greenfield onboarding has no profile yet: the kickoff collects the goal, and
-// the profile is only bound later, at kickoff promotion. The profile-neutral
-// chapter is therefore the seeded default, and a caller that DOES hold an
-// explicit PO profile (the partial-authority reconstruction) passes it.
-export function freshManifestBytes(profile = null) {
-  return "schema: pipeline.manifest.v0\n"
-    + "language:\n  human_facing: en\n"
-    + freshGateChapter(profile)
-    + "modelRouting:\n  legacy:\n    model: legacy\n    effort: low\n";
-}
-// The honest consumer-project calibration for `.claude/pipeline.json`, byte-
-// identical to what freshBaselines() below seeds for a non-host-managed fresh
-// project. This is exported so runner-profile-migration-v3.mjs's slim V3
-// runtime initialization can seed the SAME factual root identity for an ORDINARY
-// consumer project's runtime targets -- as opposed to
-// SLIM_V3_RUNTIME_SEEDS[".claude/pipeline.json"] there, which is the private
-// overlay's own calibration and is correct only for a private overlay
-// activating itself. Without this, a consumer project whose portable-seed step
-// ran before its runtime-initialization step (the ordinary greenfield order)
-// would have its `.claude/pipeline.json` seeded from the overlay literal the
-// moment runtime initialization finds it still absent.
-function freshCalibrationValue(rootDir, fs, hostManaged = false) {
-  const identity = buildRootProjectCalibrationIdentity({ rootDir, deps: fs ?? {} });
-  return {
-    project: identity.project,
-    projectIdentity: { schema: identity.schema, kind: identity.status === "resolved" ? identity.kind : "unavailable", rootSha256: identity.rootSha256 },
-    verify: null, handover: "docs/state.md", autonomy: "gated", branchModel: "feature-branch",
-    repositoryMode: hostManaged ? "host-managed" : "local-only", worktree: "optional", stakes: "standard",
-    constraints: [hostManaged ? "Codex owns .git and .codex; configure project verification before release." : "Configure project-specific verification before release."],
-  };
-}
+
+
+
+
+
+
 export function freshCalibrationBytes({ rootDir, deps: overrides = {} } = {}) {
   return `${JSON.stringify(freshCalibrationValue(rootDir, overrides), null, 2)}\n`;
 }
-// Materializes `project/critical-human-proof.json` at onboarding time,
-// unconditionally of `gates.push_approval` (ADR-0056) -- that setting is
-// read from `pipeline.user.yaml`, which a human may edit at any point after
-// onboarding, so the policy file cannot be seeded conditionally on a mode
-// that has not been chosen yet.
-//
-// Backlog: 2026-08-09-critical-human-proof-not-materialized-for-signature-mode.
-// A fresh project had NO `project/critical-human-proof.json` at all, so
-// `readCriticalHumanProofPolicy` saw an empty `requiredKinds`, and
-// `verifyCriticalHumanProof` refused the very first `approve-push` with
-// `CRITICAL-PROOF-POLICY-KIND-REQUIRED` -- demanding the project declare
-// `push` as proof-requiring in exactly the configuration (a freshly onboarded
-// project) where nobody had yet had the chance to. The seeded manifest gate
-// chapter (`freshGateChapter` above) already tells the operator `push` is
-// blocking; this is the matching declaration the proof-policy reader needs to
-// reach its own next real gate instead of refusing outright.
-//
-// `.v1`, `requiredKinds: ["push"]` only, no trust anchor -- UNLESS `fs` is
-// supplied and THIS MACHINE already has a signing key
-// (`detectExistingLocalTrustAnchor()` below, read-only: the machine plane's
-// `poKeyDirectory` and its `trust-policy.json`). When one is found, the
-// anchor is seeded into the SAME transaction as the rest of this file's
-// bytes -- `.v3`'s `trustAnchors`, carrying only the key's public digest and
-// its own `keyReference`, never a filesystem path -- so the first human
-// override this project ever needs does not discover the anchor's absence as
-// an unexplained circularity (backlog: 2026-08-28-onboarding-must-bootstrap-
-// the-trust-anchor-once.md). This REUSES an already-existing key; it never
-// creates one (only the PO ever runs `po-human-approval.mjs setup`,
-// `collectPushApprovalPreferenceAction()`'s guidance above) and every write
-// site for this file's bytes uses `flag: "wx"` (create-only), so an existing
-// `project/critical-human-proof.json` is never silently replaced either way.
-// No `fs` (a caller that predates this parameter, or a context with no
-// filesystem access) falls back to exactly the original no-anchor seed.
-//
-// When no anchor is found -- no machine key yet, or `fs` withheld -- the
-// seed stays `.v1`, `requiredKinds: ["push"]` only: no waiver, no trust
-// anchor, no kind beyond the one gate this seed already turns on. A project
-// that wants more (a waiver, a kind beyond `push`) edits this file itself --
-// gate-strength protected (GS-2), by design, same as every other change to
-// its own strength.
-export function freshCriticalHumanProofPolicyBytes(fs = null) {
-  const anchor = fs ? detectExistingLocalTrustAnchor(fs) : null;
-  if (anchor) {
-    // `waivedKinds` is REQUIRED on every v2/v3 document by
-    // readCriticalHumanProofPolicy()'s own exactKeys() shape check
-    // (critical-human-proof-policy.mjs) -- an absent field there is not "no
-    // waivers", it is `!Array.isArray(value.waivedKinds)`, which fails the
-    // whole document as CRITICAL-PROOF-POLICY-INVALID. Omitting it here once
-    // seeded a v3 anchor that this repository's OWN consumer refused to read
-    // -- authorizeHumanGuardOverrideBySignature() then still fell through to
-    // HGO-TRUST-ANCHOR-MISSING, reproducing the exact deadlock this function
-    // exists to prevent (measured live: scratch/probe-trust-anchor-shape.mjs,
-    // backlog 2026-08-28-onboarding-must-bootstrap-the-trust-anchor-once.md).
-    return `${JSON.stringify({
-      schema: CRITICAL_HUMAN_PROOF_POLICY_V3,
-      requiredKinds: ["push"],
-      waivedKinds: [],
-      trustAnchors: [{ keyReference: anchor.keyReference, publicKeySha256: anchor.publicKeySha256 }],
-    }, null, 2)}\n`;
-  }
-  return `${JSON.stringify({ schema: CRITICAL_HUMAN_PROOF_POLICY_V1, requiredKinds: ["push"] }, null, 2)}\n`;
-}
+
 // Computes the `permissions.allow` entries a freshly onboarded consumer needs
 // to invoke the pipeline scripts onboarding itself hands the project, on
 // every runner lane (Bash, PowerShell) and every path spelling the same
@@ -1617,12 +1303,7 @@ export function pipelineScriptsRunnerAllowlistEntries(scriptsDirAbsolute) {
 export function expectedPipelineScriptsRunnerAllowlistEntries() {
   return pipelineScriptsRunnerAllowlistEntries(SCRIPTS_DIR);
 }
-// Materializes the committed project settings seed. Runner cache paths are
-// intentionally excluded: they are machine-local permissions materialized via
-// the digest-bound merge into ignored settings.local.json.
-export function freshSettingsJsonBytes() {
-  return "{}\n";
-}
+
 
 export const RUNNER_PERMISSIONS_TARGET = RUNNER_PERMISSIONS_TARGET_RELATIVE;
 const LEGACY_RUNNER_PERMISSIONS_TARGET = ".claude/settings.json";
@@ -1805,49 +1486,7 @@ export function runnerPermissionCarryforwardAction(plan, root) {
     ["ready", "no-op"],
   );
 }
-function freshBaselines(intent, { rootDir, hostManaged = false, profile = null, fs = null } = {}) {
-  const baselines = {
-    ".claude/settings.json": { status: "present", bytes: freshSettingsJsonBytes() },
-    // The seeded verify command FAILS until a human configures it. The previous
-    // seed (`git diff --check`) was chosen to be HEAD-independent so it could
-    // never fail before the user's first commit -- which made a brand-new
-    // project report a green verification contract while owning no tests at
-    // all, indistinguishable from a satisfied one everywhere downstream (stop
-    // hook, Goldfish submission, candidate binding). An unconfigured contract
-    // must be visibly unconfigured, so the placeholder exits non-zero and names
-    // exactly what to replace and where. `node` is used rather than a shell
-    // builtin because the runtime executing this command is guaranteed present
-    // on every host the Pipeline runs on, on Windows as well.
-    ".claude/pipeline.json": { status: "present", bytes: `${JSON.stringify(freshCalibrationValue(rootDir, fs, hostManaged), null, 2)}\n` },
-    ".claude/pipeline.yaml": { status: "present", bytes: freshManifestBytes(profile) },
-    ".codex/config.toml": { status: "present", bytes: "" },
-    ".codex/agents/implementor.toml": { status: "present", bytes: codexCustomAgentSeed("implementor") },
-    ".codex/agents/critic.toml": { status: "present", bytes: codexCustomAgentSeed("critic") },
-    ".codex/agents/critic-high-risk.toml": { status: "present", bytes: codexCustomAgentSeed("critic-high-risk") },
-    ".codex/agents/consult-advisor.toml": { status: "present", bytes: "" },
-  };
-  const projection = planRuntimeProjectionV3(intent, { baselines });
-  if (projection.status !== "ready") throw new Error("fresh V3 runtime projection is invalid");
-  for (const target of projection.targets.filter((entry) => entry.path.startsWith(".claude/"))) {
-    if (target.after?.status !== "present" || typeof target.after.bytes !== "string") {
-      throw new Error(`fresh V3 runtime target is invalid: ${target.path}`);
-    }
-    baselines[target.path] = { status: "present", bytes: target.after.bytes };
-  }
-  baselines[NEUTRAL_CALIBRATION] = {
-    status: "present",
-    bytes: baselines[".claude/pipeline.json"].bytes,
-  };
-  baselines[NEUTRAL_MANIFEST] = {
-    status: "present",
-    bytes: baselines[".claude/pipeline.yaml"].bytes,
-  };
-  baselines[CRITICAL_HUMAN_PROOF_POLICY_PATH] = {
-    status: "present",
-    bytes: freshCriticalHumanProofPolicyBytes(fs),
-  };
-  return baselines;
-}
+
 function gitCapability(fs, root) {
   const observation = fs.spawnSync("git", ["--version"], { cwd: root, encoding: "utf8" });
   if (!isSuccessfulSpawn(observation)) return { ok: false, reason: "git --version failed" };
@@ -1919,9 +1558,7 @@ function legacyInspection(rootDir, fs) {
   return { schema: LEGACY_SCHEMA, status: "partial", root, diagnostics: [diagnostic("$.root", code, "the root is not a brand-new empty project directory", "do not overwrite it; inspect or repair its existing authority explicitly")], entries: entries.map((entry) => entry.name) };
 }
 
-function lifecycleDiagnostic(path, code, message, guidance = "") {
-  return { path, code, message: String(message).replace(/[\r\n]+/gu, " "), guidance: String(guidance).replace(/[\r\n]+/gu, " ") };
-}
+
 
 // The closed set of warning codes a ready result may carry. The ready gate (project-onboarding-ready-gate.mjs) must
 // admit exactly this set; its test pins the equality. 2026-10-30, live in a consumer: the producer emitted
@@ -2755,24 +2392,9 @@ function pluginManagedAdmissionDriftResult({ root, runner, intent, repository, s
   });
 }
 
-function commandAction(argv, mutation, requiresConfirmation, schema, statuses) {
-  return { kind: "command", executable: "node", argv, mutation, requiresConfirmation, expected: { schema, statuses } };
-}
 
-/**
- * Append the identity this observation ran under to a self-referencing
- * onboarding-script argv, so executing the returned action verbatim can never
- * silently substitute a different runner (ADR-0051, ADR-0057 R1). `--intent` is
- * appended only when it differs from the "onboarding" default the receiving
- * command would apply anyway; carrying the default forward changes nothing.
- *
- * A caller with no runner in scope must not call this — that is the stop
- * condition, not a case to paper over with a literal.
- */
-function lifecycleArgv(argv, runner, intent = "onboarding") {
-  if (typeof runner !== "string" || runner.length === 0) return argv;
-  return intent === "onboarding" ? [...argv, "--runner", runner] : [...argv, "--runner", runner, "--intent", intent];
-}
+
+
 
 /**
  * NVA-W12-COPYSAFE: exported (previously module-private) so copy-safe-command.mjs
@@ -3426,13 +3048,7 @@ function collectPrdAcknowledgementAction(root, runner, intent, prd, spec, signat
   };
 }
 
-const RESTART_EXPECTED_STATUSES = [
-  "portable-seed-required", "runtime-initialization-required", "kickoff-required", "host-repository-init-required", "ready", "partial", "invalid", "unsafe",
-  "migration-required", "adoption-required", "repository-mount-read-only", "repository-control-path-invalid", "git-capability-unavailable",
-  "project-root-read-only", "repository-mode-unsupported", "repository-observation-unavailable", "session-capability-unavailable",
-  "worktree-capability-unavailable", "runtime-target-read-only", "runtime-readback-unavailable", "projection-drift", "continuity-damaged",
-  "continuity-observation-unavailable", "app-server-execution-denied", "app-server-not-running", "app-server-unavailable",
-];
+
 // Reached whenever onboarding observes a restart-required runtime state,
 // regardless of which runner is driving the session -- `runner` MUST be
 // threaded from the caller's own already-known identity (never redetected
@@ -4520,58 +4136,11 @@ export function planProjectOnboardingSourceRecovery({ rootDir = process.cwd(), r
   return plan;
 }
 
-function manifestParentIdentity(root, fs) {
-  const parent = safePath(root, ".claude", fs);
-  if (!fs.existsSync(parent)) throw new Error("manifest parent is absent");
-  const info = fs.lstatSync(parent);
-  return directoryIdentity(info);
-}
 
-function manifestPlanDigest(plan) {
-  return sha256(JSON.stringify(stable({
-    root: plan.root, source: plan.source, target: plan.target, generated: plan.generated,
-    preservation: plan.preservation, parent: plan.parent,
-  })));
-}
 
-/** Plan an absent-target-only manifest repair. This function never writes. */
-export function planProjectOnboardingManifestRepair({ rootDir = process.cwd(), deps: overrides = {} } = {}) {
-  const fs = deps(overrides); let root;
-  try { root = safeRoot(rootDir, fs); } catch (error) {
-    return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root: null, diagnostics: [diagnostic("$.root", "unsafe_root", error.message, "use the exact physical project root")] };
-  }
-  let sourcePath; let targetPath;
-  try {
-    sourcePath = safePath(root, SOURCE, fs); targetPath = safePath(root, ".claude/pipeline.yaml", fs);
-  } catch (error) {
-    return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root, diagnostics: [diagnostic("$.root", "unsafe_path", error.message, "repair symbolic links in the project path")] };
-  }
-  let sourceBytes;
-  try { sourceBytes = fs.readFileSync(sourcePath, "utf8"); } catch (error) {
-    return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root, diagnostics: [diagnostic("$.source", "source_missing", error.message, "repair through the source owner")] };
-  }
-  const migrated = inspectRunnerProfileMigrationV3({ rootDir: root, deps: fs });
-  if (migrated.status !== "ready" || migrated.sourceKind !== "v3" || !sourceEnablesCodex(root, fs)) {
-    return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root, diagnostics: [diagnostic("$.source", "source_invalid", "pipeline.user.yaml is not a current Codex V3 source", "repair the source through its owning workflow")] };
-  }
-  let targetInfo = null; try { targetInfo = fs.lstatSync(targetPath); } catch {}
-  if (targetInfo) return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root, diagnostics: [diagnostic("$.target", "target_present", "the manifest target already exists and will not be replaced", "remove it through its owning workflow")] };
-  let parent;
-  try { parent = manifestParentIdentity(root, fs); } catch (error) { return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root, diagnostics: [diagnostic("$.target.parent", "parent_invalid", error.message, "repair the physical .claude directory")] }; }
-  const canonical = renderCanonicalV3Manifest({ rootDir: root, deps: fs });
-  if (canonical.status !== "ready") return { schema: MANIFEST_REPAIR_SCHEMA, status: "unrepairable", root, diagnostics: canonical.diagnostics ?? [] };
-  const plan = {
-    schema: MANIFEST_REPAIR_SCHEMA, status: "ready", root,
-    source: { path: SOURCE, sha256: sha256(sourceBytes), byteLength: Buffer.byteLength(sourceBytes, "utf8") },
-    target: { path: ".claude/pipeline.yaml", status: "absent", sha256: null, byteLength: 0 },
-    generated: { sha256: canonical.sha256, byteLength: canonical.byteLength },
-    preservation: "absent-target-only", parent, planSha256: null, nextAction: null,
-    diagnostics: [],
-  };
-  plan.planSha256 = manifestPlanDigest(plan);
-  plan.nextAction = commandAction([ONBOARDING_SCRIPT, "apply-manifest-repair", "--root", root, "--plan-sha256", plan.planSha256, "--activate"], true, true, MANIFEST_REPAIR_SCHEMA, ["ready"]);
-  return plan;
-}
+
+
+
 
 export function applyProjectOnboardingManifestRepair({ rootDir = process.cwd(), runner, planSha256, activate = false, deps: overrides = {} } = {}) {
   requireRunner(runner, "applyProjectOnboardingManifestRepair");
@@ -4658,514 +4227,25 @@ export function applyProjectOnboardingManifestRepair({ rootDir = process.cwd(), 
   }
 }
 
-function sourceEnablesCodex(root, fs) {
-  try {
-    const parsed = parseYaml(fs.readFileSync(safePath(root, SOURCE, fs), "utf8"));
-    return Array.isArray(parsed?.runners?.enabled)
-      && parsed.runners.enabled.includes("codex");
-  } catch { return false; }
-}
 
-/**
- * General, runner-aware form of `sourceEnablesCodex`. Used only where the
- * caller's own invoking runner (not always "codex") controls admission; the
- * Codex-specific helper above stays untouched for its own existing call
- * sites. (`selectedRunnerIsCodex`, the second Codex-specific helper this
- * comment used to name, was deleted by NVA-MANIFESTRUNNER-1 -- its two call
- * sites now use this function instead.)
- */
-function sourceEnablesRunner(root, fs, runner) {
-  try {
-    const parsed = parseYaml(fs.readFileSync(safePath(root, SOURCE, fs), "utf8"));
-    return Array.isArray(parsed?.runners?.enabled)
-      && parsed.runners.enabled.includes(runner);
-  } catch { return false; }
-}
 
-function sourceRecoveryResult({
-  status,
-  root,
-  category,
-  sourceSha256 = null,
-  nextAction = null,
-  diagnostics = [],
-}) {
-  return {
-    schema: SOURCE_RECOVERY_SCHEMA,
-    status,
-    root: root ?? null,
-    category,
-    sourceSha256,
-    nextAction,
-    diagnostics,
-  };
-}
 
-// Repair-route metadata attached to every "unrepairable" diagnostic this
-// planner returns (NVA-SOURCERECOVERY-1, corrected by NVA-RECOVERYDEADEND-1).
-// `repairCommand` states explicitly, in typed form, that no automated repair
-// route applies here and what the human must decide, so a session that
-// reaches this diagnostic is never left to improvise a remedy the way the
-// originating incident documents happened once already (a session that
-// fabricated an unrelated "missing identity block" diagnosis and pointed at
-// a pre-v3 sibling file). It also never names `plan-source-recovery` itself
-// as an available next command: this planner is invoked from exactly one
-// place, the `plan-source-recovery` subcommand
-// (plugins/pipeline-core/scripts/project-onboarding-v3.mjs), so a diagnostic
-// that named it as its own repair would be pointing at its own producer --
-// the exact dead-end NVA-RECOVERYDEADEND-1 removed. The original
-// `message`/`guidance` text on each diagnostic is never replaced by this --
-// only paired with it.
-const NO_AUTOMATED_REPAIR_ROUTE_REASON = "no_automated_repair_route";
 
-function noAutomatedRepairRoute(guidance) {
-  return { available: false, reason: NO_AUTOMATED_REPAIR_ROUTE_REASON, guidance };
-}
 
-/**
- * Diagnose only the source-owning boundary. This read-only planner must end
- * either in one exact sanctioned workflow or an explicit terminal
- * disposition; it never edits or guesses source authority.
- */
-export function planProjectOnboardingSourceRecoveryV4({
-  rootDir = process.cwd(),
-  deps: overrides = {},
-  // Echoed, never inferred (ADR-0051/ADR-0057 R1): a recovery result that does not
-  // say which runner observed it cannot be consumed as identity-bound evidence, and
-  // its own emitted actions would silently fall back to the literal default.
-  runner = null,
-  intent = null,
-} = {}) {
-  const fs = deps(overrides);
-  let root;
-  try {
-    root = safeRoot(rootDir, fs);
-  } catch {
-    return sourceRecoveryResult({
-      status: "unrepairable",
-      root: null,
-      category: "unavailable-evidence",
-      diagnostics: [{
-        ...lifecycleDiagnostic(
-          "$.root",
-          "source_evidence_unavailable",
-          "the source root cannot be observed safely",
-          "restore read access to the canonical physical project root",
-        ),
-        repairCommand: noAutomatedRepairRoute(
-          "no automated repair route applies: this planner cannot resolve the project root at all, so it cannot even re-triage; a human must restore read access to the canonical physical project root before any command here can run",
-        ),
-      }],
-    });
-  }
-  const inspected = inspectRunnerProfileMigrationV3({ rootDir: root, deps: fs });
-  if (inspected.status === "recovery-required") {
-    return sourceRecoveryResult({
-      status: "recoverable",
-      root,
-      category: "unavailable-evidence",
-      nextAction: commandAction(
-        [MIGRATION_SCRIPT, "apply", "--root", root, "--activate"],
-        true,
-        true,
-        "pipeline.runner-profile-migration-plan.v3",
-        ["ready", "noop", "applied"],
-      ),
-      diagnostics: [lifecycleDiagnostic(
-        "$.source",
-        "source_transaction_recovery_required",
-        "a pending V3 transaction prevents current source evidence",
-        "deliver the migration recovery preview and explicitly activate the existing bounded recovery workflow",
-      )],
-    });
-  }
-  if (inspected.status !== "ready") {
-    return sourceRecoveryResult({
-      status: "unrepairable",
-      root,
-      category: "invalid-authority",
-      diagnostics: [{
-        ...lifecycleDiagnostic(
-          "$.source",
-          "source_authority_unrepairable",
-          "the source is not one recognized authority that Public Core can reconstruct safely",
-          "restore or correct pipeline.user.yaml through its external source-owning workflow",
-        ),
-        repairCommand: noAutomatedRepairRoute(
-          "no automated repair route applies: this diagnostic is produced by the same read-only re-triage that would otherwise be offered as its own repair command, so naming it again would only send the reader in a circle; correct pipeline.user.yaml directly, using the validation diagnostics listed alongside this one for the specific reason it failed, through its external source-owning workflow",
-        ),
-        // NVA-RECOVERYDEADEND-1: the underlying validation diagnostics/errors
-        // already present on `inspected` (from `inspectRunnerProfileMigrationV3`,
-        // status "invalid-root" or "invalid-source") -- the actual reason the
-        // source was not recognized, so a reader is not left to guess it.
-        underlyingDiagnostics: inspected.diagnostics,
-      }],
-    });
-  }
-  if (inspected.sourceKind === "v3-refresh") {
-    return sourceRecoveryResult({
-      status: "recoverable",
-      root,
-      category: "stale-generated-projection",
-      sourceSha256: inspected.sourceSha256,
-      nextAction: commandAction(
-        [MIGRATION_SCRIPT, "plan", "--root", root],
-        false,
-        false,
-        "pipeline.runner-profile-migration-plan.v3",
-        ["ready", "noop"],
-      ),
-      diagnostics: [lifecycleDiagnostic(
-        "$.source",
-        "source_projection_refresh_available",
-        "the source is a recognized older V3 generated registry projection",
-        "review the closed migration plan before explicit activation",
-      )],
-    });
-  }
-  if (["v0", "v1", "v2"].includes(inspected.sourceKind)) {
-    return sourceRecoveryResult({
-      status: "recoverable",
-      root,
-      category: "unsupported-source-transition",
-      sourceSha256: inspected.sourceSha256,
-      nextAction: commandAction(
-        [MIGRATION_SCRIPT, "inspect", "--root", root],
-        false,
-        false,
-        "pipeline.runner-profile-migration-inspect.v3",
-        ["ready"],
-      ),
-      diagnostics: [lifecycleDiagnostic(
-        "$.source",
-        "legacy_source_transition_required",
-        "the source is a recognized legacy authority",
-        "continue only through the explicit V3 migration workflow",
-      )],
-    });
-  }
-  // Admission is bound to the invoking session's own runner (ADR-0051), not
-  // always Codex: a V3 source that enables only Claude is a valid authority
-  // for a Claude Code session. `selectedRunnerIsCodex` is superseded here.
-  if (!sourceEnablesRunner(root, fs, runner)) {
-    return sourceRecoveryResult({
-      status: "unrepairable",
-      root,
-      category: "unsupported-source-transition",
-      sourceSha256: inspected.sourceSha256,
-      diagnostics: [{
-        ...lifecycleDiagnostic(
-          "$.source.runners.enabled",
-          "source_runner_transition_unsupported",
-          "this V3 source does not enable the invoking session's own runner",
-          "enable this runner in the source's authority, or switch to a runner it already enables; this recovery planner will not rewrite it",
-        ),
-        repairCommand: noAutomatedRepairRoute(
-          "no automated repair route applies: enabling a runner in the source's authority is a decision only a human makes -- this planner will not rewrite it; once the source enables the invoking runner, rerun plan-source-recovery to re-triage",
-        ),
-      }],
-    });
-  }
-  // The source is current, but a project that project-uninstall stripped is not: name the route back instead of sending the
-  // caller to the inspection that sent it here.
-  if (observeUninstalledState(root, fs) !== null) {
-    return sourceRecoveryResult({
-      status: "unrepairable",
-      root,
-      category: "current-authority",
-      sourceSha256: inspected.sourceSha256,
-      nextAction: commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-reinstall", "--root", root], runner, intent ?? "onboarding"), false, false, REINSTALL_PLAN_SCHEMA, ["ready", "conflict", "unrepairable"]),
-      diagnostics: [{
-        ...lifecycleDiagnostic(
-          "$.source",
-          "source_is_current",
-          "the V3 source is current; the project was stripped by project-uninstall",
-          "run plan-reinstall, which regenerates the stripped projections from this source",
-        ),
-        repairCommand: { available: true, reason: "project_uninstalled", guidance: "run the journal-bound reinstall plan (plan-reinstall) and apply it" },
-      }],
-    });
-  }
-  return sourceRecoveryResult({
-    status: "unrepairable",
-    root,
-    category: "current-authority",
-    sourceSha256: inspected.sourceSha256,
-    diagnostics: [{
-      ...lifecycleDiagnostic(
-        "$.source",
-        "source_is_current",
-        "the V3 source is current and is not the controlling recovery failure",
-        "rerun the V4 lifecycle inspection and follow its controlling action",
-      ),
-      repairCommand: noAutomatedRepairRoute(
-        "no automated repair route applies here: the source itself is not broken, so no source-recovery command is the fix; rerun the V4 lifecycle inspection (plan-source-recovery's own caller) and follow whatever controlling action it names instead",
-      ),
-    }],
-  });
-}
 
-function manifestRepairBinding(plan) {
-  return {
-    schema: plan.schema,
-    root: plan.root,
-    source: plan.source,
-    target: plan.target,
-  };
-}
 
-function manifestRepairResult({
-  status,
-  root,
-  source = null,
-  target = null,
-  planSha256 = null,
-  applyAction = null,
-  diagnostics = [],
-}) {
-  return {
-    schema: MANIFEST_REPAIR_PLAN_SCHEMA,
-    status,
-    root: root ?? null,
-    source,
-    target,
-    planSha256,
-    applyAction,
-    diagnostics,
-  };
-}
 
-function currentRuntimeBaselines(root, intent, fs) {
-  const baselines = freshBaselines(intent, { rootDir: root, fs });
-  for (const relative of runtimePaths()) {
-    const target = safePath(root, relative, fs);
-    if (!fs.existsSync(target)) continue;
-    const bytes = readBoundPhysicalFile(target, fs);
-    baselines[relative] = {
-      status: "present",
-      bytes: decodeUtf8Strict(bytes, `runtime target ${relative}`),
-    };
-  }
-  return baselines;
-}
 
-/**
- * Plan one generated-manifest repair. Only an absent target is reconstructable
- * by this writer. Every existing target returns a terminal disposition and
- * remains under its owning workflow.
- */
-export function planProjectOnboardingManifestRepairV4({
-  rootDir = process.cwd(),
-  deps: overrides = {},
-  // Echoed, never inferred (ADR-0051/ADR-0057 R1). Named sessionIntent because this
-  // function already binds `intent` to the PARSED pipeline.user.yaml; the two are
-  // different concepts and must not share a name.
-  runner = null,
-  sessionIntent = null,
-} = {}) {
-  const fs = deps(overrides);
-  let root;
-  try {
-    root = safeRoot(rootDir, fs);
-  } catch {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root: null,
-      diagnostics: [lifecycleDiagnostic(
-        "$.root",
-        "manifest_repair_root_unavailable",
-        "the project root cannot be observed safely",
-        "restore the canonical physical root before retrying",
-      )],
-    });
-  }
-  const inspection = inspectRunnerProfileMigrationV3({ rootDir: root, deps: fs });
-  // Admission is bound to the invoking session's own runner (ADR-0051), not
-  // always Codex: a V3 source that enables only Claude is a valid authority
-  // for a Claude Code session. `selectedRunnerIsCodex` is superseded here.
-  if (inspection.status !== "ready" || inspection.sourceKind !== "v3" || !sourceEnablesRunner(root, fs, runner)) {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      diagnostics: [lifecycleDiagnostic(
-        "$.source",
-        "manifest_repair_source_not_current",
-        "manifest repair requires one current V3 source that enables the invoking session's own runner",
-        "complete the source-owning recovery workflow first",
-      )],
-    });
-  }
-  // The portable seed establishes `project/pipeline.yaml` as the sole
-  // authority.  A missing runtime projection may be reconstructed below, but
-  // this writer must never treat that as permission to mask or replace a
-  // malformed canonical project manifest.
-  const canonicalManifest = loadManifest(root);
-  if (canonicalManifest.status !== "ok" && !canonicalManifest.repair?.available && observeUninstalledState(root, fs) !== null) {
-    // Not an owner-repair dead end: project-uninstall stripped the owned keys and its journal knows how to put them back.
-    return {
-      ...manifestRepairResult({
-        status: "unrepairable",
-        root,
-        source: { path: SOURCE, sha256: inspection.sourceSha256 },
-        diagnostics: [lifecycleDiagnostic(
-          "$.authority.manifest",
-          "canonical_manifest_stripped_by_uninstall",
-          "the canonical project manifest is invalid because project-uninstall stripped its owned keys",
-          "run plan-reinstall (node plugins/pipeline-core/scripts/project-onboarding-v3.mjs plan-reinstall --root <project-dir>); it regenerates the manifest from the current source",
-        )],
-      }),
-      nextAction: commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-reinstall", "--root", root], runner, sessionIntent ?? "onboarding"), false, false, REINSTALL_PLAN_SCHEMA, ["ready", "conflict", "unrepairable"]),
-    };
-  }
-  if (canonicalManifest.status !== "ok") {
-    // A schema-less-but-otherwise-valid canonical manifest (backlog:
-    // a-schema-less-project-pipeline-yaml-has-no-known-repair-path) is a normalizing repair,
-    // not an owner-repair dead end -- loadManifest() surfaces that via `.repair`, and this
-    // diagnostic must say so, never fall back to the generic "absent or invalid" code that
-    // gives an operator no actionable next step for this specific, safely-detectable class.
-    const manifestDiagnostic = canonicalManifest.repair?.available
-      ? lifecycleDiagnostic(
-        "$.authority.manifest",
-        "canonical_manifest_schema_missing_repairable",
-        "the canonical project manifest is missing the required top-level 'schema: pipeline.manifest.v0' field, but every other field validates",
-        "normalize project/pipeline.yaml by adding 'schema: pipeline.manifest.v0' as a top-level key (loadManifest(..., { selfHeal: true }) confirms this is sufficient); apply the normalization through project/pipeline.yaml's owning authority workflow, then repair the runtime projection again",
-      )
-      : lifecycleDiagnostic(
-        "$.authority.manifest",
-        "canonical_manifest_requires_owner_repair",
-        "the canonical project manifest is absent or invalid",
-        "no command rewrites an existing invalid project/pipeline.yaml: edit it by hand, then re-check it with: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs plan-manifest-repair --root <project-dir>; a manifest that project-uninstall stripped is regenerated by: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs plan-reinstall --root <project-dir>",
-      );
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      source: { path: SOURCE, sha256: inspection.sourceSha256 },
-      diagnostics: [manifestDiagnostic],
-    });
-  }
-  let intent;
-  let projection;
-  let sourceBytes;
-  try {
-    const sourcePath = safePath(root, SOURCE, fs);
-    sourceBytes = readBoundPhysicalFile(sourcePath, fs);
-    if (sha256(sourceBytes) !== inspection.sourceSha256) throw new Error("source changed after migration inspection");
-    intent = parseYaml(decodeUtf8Strict(sourceBytes, SOURCE));
-    const validation = validatePipelineUserV3(intent, { source: SOURCE });
-    if (!validation.ok) throw new Error("source validation changed during manifest planning");
-    projection = planRuntimeProjectionV3(intent, {
-      source: SOURCE,
-      baselines: currentRuntimeBaselines(root, intent, fs),
-    });
-    const sourceAfter = readBoundPhysicalFile(sourcePath, fs);
-    if (sourceAfter.compare(sourceBytes) !== 0 || sha256(sourceAfter) !== inspection.sourceSha256) {
-      throw new Error("source changed during manifest planning");
-    }
-  } catch {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      source: { path: SOURCE, sha256: inspection.sourceSha256 },
-      diagnostics: [lifecycleDiagnostic(
-        "$.manifest",
-        "manifest_unowned_bytes_unpreservable",
-        "the existing manifest bytes cannot be projected while preserving unowned content",
-        "repair the YAML syntax or restore the generated file from a trusted source, then plan again",
-      )],
-    });
-  }
-  if (projection.status !== "ready") {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      source: { path: SOURCE, sha256: inspection.sourceSha256 },
-      diagnostics: [lifecycleDiagnostic(
-        "$.manifest",
-        "manifest_unowned_bytes_unpreservable",
-        "the manifest projection is not safely reconstructable",
-        "repair the invalid unowned content through its owning workflow",
-      )],
-    });
-  }
-  const projected = projection.targets.find((entry) => entry.path === ".claude/pipeline.yaml");
-  if (!projected || projected.after?.status !== "present" || typeof projected.after.bytes !== "string") {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      source: { path: SOURCE, sha256: inspection.sourceSha256 },
-      diagnostics: [lifecycleDiagnostic(
-        "$.manifest",
-        "manifest_projection_unavailable",
-        "the V3 renderer produced no complete manifest target",
-        "repair the runtime ownership manifest before retrying",
-      )],
-    });
-  }
-  let projectedManifest;
-  try {
-    projectedManifest = validateManifest(parseYaml(projected.after.bytes), { rootDir: root });
-  } catch {
-    projectedManifest = { status: "invalid" };
-  }
-  if (projectedManifest.status !== "ok") {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      source: { path: SOURCE, sha256: inspection.sourceSha256 },
-      diagnostics: [lifecycleDiagnostic(
-        "$.manifest",
-        "manifest_postimage_invalid",
-        "the byte-preserving projection does not produce a valid manifest",
-        "restore the unowned manifest structure through its owning workflow",
-      )],
-    });
-  }
-  const targetPath = safePath(root, ".claude/pipeline.yaml", fs);
-  const beforeBytes = readBoundPhysicalFile(targetPath, fs, { optional: true });
-  if (beforeBytes !== null) {
-    return manifestRepairResult({
-      status: "unrepairable",
-      root,
-      source: { path: SOURCE, sha256: inspection.sourceSha256 },
-      diagnostics: [lifecycleDiagnostic(
-        "$.manifest",
-        "manifest_existing_target_requires_owner_repair",
-        "an existing manifest cannot be replaced with an atomic no-replace publication",
-        "repair or remove the generated manifest through its owning workflow, then create a new digest-bound plan",
-      )],
-    });
-  }
-  const afterBytes = Buffer.from(projected.after.bytes, "utf8");
-  const binding = {
-    schema: MANIFEST_REPAIR_PLAN_SCHEMA,
-    root,
-    source: { path: SOURCE, sha256: inspection.sourceSha256 },
-    target: {
-      path: ".claude/pipeline.yaml",
-      before: describe(beforeBytes),
-      after: describe(afterBytes),
-      preservation: "absent-target-only",
-    },
-  };
-  const planSha256 = sha256(JSON.stringify(stable(binding)));
-  const plan = manifestRepairResult({
-    ...binding,
-    status: "ready",
-    planSha256,
-    applyAction: commandAction(
-      [ONBOARDING_SCRIPT, "apply-manifest-repair", "--root", root, "--plan-sha256", planSha256, "--activate"],
-      true,
-      true,
-      SCHEMA,
-      RESTART_EXPECTED_STATUSES,
-    ),
-  });
-  AUTHENTICATED_MANIFEST_REPAIRS.set(plan, {
-    signature: JSON.stringify(plan),
-    afterBytes,
-  });
-  return plan;
-}
+
+
+
+
+
+
+
+
+
+
 
 export function applyProjectOnboardingManifestRepairV4({
   rootDir = process.cwd(),
@@ -7509,70 +6589,9 @@ function withPendingAsksSurfacedOnNextAction(observed, fs) {
   return { ...observed, nextAction: { ...nextAction, ...(pendingAsks.length ? { pendingAsks } : {}) } };
 }
 
-// PO decision 2026-08-19 (backlog: 2026-08-18-po-key-trust-anchor-onboarding.md,
-// Option A): a machine that already answered the push-approval question above
-// (a signing key already exists somewhere on this machine) still leaves EVERY
-// subsequent project on it with no propagated trust anchor -- nothing before
-// this read the machine plane's already-known authority and offered to carry
-// Observation stays read-only and never directly writes the protected policy.
-// A recorded authority lacking its first repository anchor now selects the
-// fixed Source-owned public-only planner. Its private plan/CAS writer lives
-// in onboarding-init.mjs; no generic Edit/Write exemption or human file-edit
-// ceremony is inferred. Unknown/first-key setup retains its separate route. Must not
-// be read as touching PO-KEYDIR-01(A)'s repo-scoped-by-default directory
-// decision (backlog: 2026-08-10-po-key-directory-default-should-be-repo-
-// scoped-not-machine-wide.md) -- this is about the ANCHOR artifact, not
-// where the private key lives -- and must not give po-gate-authority.mjs
-// (submit-plan/approve-plan) any new dependency on signature-key
-// infrastructure, which it has none of today and this change does not add.
-// NVA-V1-KEYDIRPTR (backlog: 2026-08-28-a-dead-key-directory-pointer-is-
-// permanent-and-silent.md): the four stops below used to all fold into an
-// indistinguishable `null` -- a genuine "no machine key yet" (stops 1-2) was
-// impossible for any caller to tell apart from "this machine HAS a key but
-// the pointer to it is broken" (stops 3-4), a repairable fault. `status` is
-// one of:
-//   "no-plane"          -- no valid machine plane at all
-//   "no-directory"       -- valid plane, but no poKeyDirectory recorded
-//   "broken-pointer"     -- a directory IS recorded, but no readable
-//                           trust-policy.json resolves there (the directory
-//                           itself may no longer exist, or it exists but the
-//                           file inside it is missing)
-//   "malformed-policy"   -- the file resolves and parses, but its shape
-//                           (keyReference/publicKeySha256) is invalid
-//   "found"              -- a usable anchor was located; `anchor` is set
-// The first two are the genuine no-key case `freshCriticalHumanProofPolicyBytes`'s
-// bare v1 fallback exists for and must keep seeding exactly as before; the
-// latter two are a dead reference, not an absence -- Direction #1 of the
-// backlog item this closes.
-export function observeLocalTrustAnchorPointer(fs) {
-  const readPlane = fs.readMachinePlane ?? readMachinePlane;
-  const plane = readPlane();
-  if (plane.status !== "valid") return { status: "no-plane", anchor: null };
-  const directory = plane.plane?.poKeyDirectory;
-  if (typeof directory !== "string" || directory.length === 0) return { status: "no-directory", anchor: null };
-  const path = join(directory, "trust-policy.json");
-  if (!fs.existsSync(path)) return { status: "broken-pointer", anchor: null, directory };
-  let parsed;
-  try { parsed = JSON.parse(fs.readFileSync(path, "utf8")); } catch { return { status: "malformed-policy", anchor: null, directory }; }
-  if (typeof parsed?.keyReference !== "string" || parsed.keyReference.length === 0) return { status: "malformed-policy", anchor: null, directory };
-  if (typeof parsed?.publicKeySha256 !== "string" || !/^[a-f0-9]{64}$/u.test(parsed.publicKeySha256)) return { status: "malformed-policy", anchor: null, directory };
-  return {
-    status: "found",
-    anchor: {
-      directory, keyReference: parsed.keyReference, publicKeySha256: parsed.publicKeySha256,
-      humanName: typeof parsed.humanName === "string" && parsed.humanName.length > 0 ? parsed.humanName : null,
-    },
-  };
-}
 
-// Thin, behavior-preserving wrapper: every pre-existing caller
-// (`freshCriticalHumanProofPolicyBytes`, `withPendingTrustAnchorGuidanceAsk`)
-// keeps reading a bare anchor-or-null exactly as before. A caller that needs
-// to tell a broken pointer apart from a genuine no-key machine calls
-// `observeLocalTrustAnchorPointer` directly instead.
-function detectExistingLocalTrustAnchor(fs) {
-  return observeLocalTrustAnchorPointer(fs).anchor;
-}
+
+
 
 // True when THIS repository's own committed trust-anchor policy already
 // carries the given digest -- read-only. Absent, unreadable or malformed

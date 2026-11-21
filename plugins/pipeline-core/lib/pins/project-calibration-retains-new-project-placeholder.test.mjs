@@ -412,7 +412,9 @@ test('S7 onboarding seeds a root-derived identity, never the new-project placeho
 });
 
 test('S7 the onboarding source calls buildRootProjectCalibrationIdentity for the seeded identity', () => {
-  const src = readFileSync(join(repository, 'plugins', 'pipeline-core', 'lib', 'project-onboarding-v3.mjs'), 'utf8');
+  // Candidate 33 (SP-PO3-1): the seeded identity is built in the lower-layer core file the facade imports.
+  const src = readFileSync(join(repository, 'plugins', 'pipeline-core', 'lib', 'project-onboarding-v3.mjs'), 'utf8')
+    + readFileSync(join(repository, 'plugins', 'pipeline-core', 'lib', 'project-onboarding-v3-core.mjs'), 'utf8');
   assert.match(src, /buildRootProjectCalibrationIdentity\(\{ rootDir,/u);
   assert.doesNotMatch(src, /project:\s*["']new-project["']/u);
 });

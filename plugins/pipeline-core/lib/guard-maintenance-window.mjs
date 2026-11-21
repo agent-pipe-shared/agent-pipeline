@@ -1032,6 +1032,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   // Candidate 33 (PS first cut, L3-publication): modules the kernel scripts push-prepare.mjs and pipeline-state.mjs import since their shared code moved into lib/.
   "plugins/pipeline-core/lib/push-prepare-core.mjs",
   "plugins/pipeline-core/lib/pipeline-state-core.mjs",
+  // Candidate 33 (SP-PO3-1, HG first cut): the onboarding recovery block and the override patch-envelope converter live in lib files their kernel-listed facades import.
+  "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs",
+  "plugins/pipeline-core/lib/project-onboarding-v3-recovery-core.mjs",
+  "plugins/pipeline-core/lib/human-guard-override-patch-core.mjs",
   "plugins/pipeline-core/lib/advisor-prohibition-binding.mjs",
   "plugins/pipeline-core/lib/dispatch-briefing-route-record.mjs",
   "plugins/pipeline-core/lib/fanout-ledger.mjs",

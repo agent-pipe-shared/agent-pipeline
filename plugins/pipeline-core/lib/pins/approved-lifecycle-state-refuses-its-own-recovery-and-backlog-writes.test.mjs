@@ -43,7 +43,8 @@ function scratchDir(prefix) {
 // ---- P1: producer -> gate conformance -------------------------------------------------------------------------
 // designToImplementationHandoverAction() is module-private, so its REAL source text is extracted and instantiated with
 // stubs only for its data inputs (authority, architecture inspection, verify configuration).
-const PRODUCER_SOURCE = readFileSync(join(LIB, "project-onboarding-v3.mjs"), "utf8");
+// Candidate 33 (SP-PO3-1): commandAction moved with its closure into the lower-layer core file the facade imports.
+const PRODUCER_SOURCE = readFileSync(join(LIB, "project-onboarding-v3.mjs"), "utf8") + readFileSync(join(LIB, "project-onboarding-v3-core.mjs"), "utf8");
 function extractFunction(name) {
   const start = PRODUCER_SOURCE.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `producer function ${name} not found`);

@@ -476,6 +476,7 @@ for (const [toolName, build] of TOOLS) {
         ".codex-plugin/plugin.json",
         "hooks/codex-pretool-guard.mjs",
         "hooks/guard-command-grammar.mjs",
+        "lib/guard-command-grammar-core.mjs",
         "hooks/guard-lifecycle-ready.mjs",
         "lib/human-guard-override.mjs",
         "lib/windows-private-state.mjs",
