@@ -32,10 +32,30 @@ and the `dispatch-briefing.mjs probe` command to run (fill in the slice's packag
 each with its reason code) and `waiting` (blocked by a dependency or a live slice). Dispatch every
 slice of `wave` in the same turn, one Agent call per message.
 
-The default route is a host-commit dispatch per slice with disjoint write scopes: no isolation is
-needed (the D76 section below, "Parallel host-commit dispatches"). Clone-slice or `isolation:
-"worktree"` is for overlapping scopes or self-committing slices only. Serializing a member of the
-wave is a recorded deviation: `slice-queue.mjs defer <id> --reason "<why>"`.
+**One writer per message.** A write dispatch is one Agent call per message. Fan-out means several
+messages in the same turn, each carrying one Agent call, never several Agent calls in one message.
+What the code does: each dispatch start takes the session registry lock and retries while a sibling
+start holds it, within the admission deadline. A start still refused after that consumes nothing
+and is sent again after the running start has settled, alone with one Agent call per message
+(`native-goldfish-host-state.mjs`). The parallel reminder (`parallel-reminder.mjs`) and the `wave`
+instruction (`slice-queue.mjs`) state the one-write-dispatch-per-message limit as text. No refusal
+keyed on the number of Agent calls in one message was found in these files or the hooks; the
+lock refusal is the observable cost. Read-only
+scouts are not write dispatches and may share a message, and independent read-only tool calls are
+sent together.
+
+**Worktree isolation is not the default.** The default route is a host-commit dispatch per slice
+with disjoint write scopes in the shared tree: no isolation is needed (the D76 section below,
+"Parallel host-commit dispatches"). A clone-slice, an isolated worktree or a clone is for
+overlapping scopes or self-committing slices only. When `isolation: "worktree"` is used, the
+briefing supplies the expected worktree path and SHA, the first step is the containment check
+before any `checkout --detach`, and the worktree starts from the LOCAL `origin/HEAD`, not from HEAD
+(the self-heal section below; `CLAUDE.md`'s Environment note states the same). Whether worktree
+isolation should become the default later is open and decided by the PO after the Claude worktree
+probe was measured.
+
+Serializing a member of the wave is a recorded deviation: `slice-queue.mjs defer <id> --reason
+"<why>"`.
 
 ## Outcome ownership, reservations and batch integration
 
@@ -99,11 +119,10 @@ dispatches never actually received a worktree (`git worktree list` showed a
 single entry) and a retry's self-heal step detached the Elephant's own live
 HEAD instead.
 
-The `git worktree list` check the Elephant runs right after launching (see
-CLAUDE.md's Environment note) has a hard failure branch, not just a sanity
-glance: a result showing only the single main worktree entry means isolation
-was NOT granted for that dispatch. That is a hard stop for launching further
-`isolation: "worktree"` dispatches in the same session until the cause is
+**Hard stop after a single-entry worktree list.** Run `git worktree list` right after launching any
+worktree-isolated dispatch (CLAUDE.md's Environment note states the same). A result showing only the
+single main worktree entry means isolation was NOT granted. That is a hard stop for launching
+further `isolation: "worktree"` dispatches in the same session until the cause is
 understood — serialize the remaining work through the shared tree instead
 (see the next section), or re-brief it explicitly as a non-isolated,
 shared-tree dispatch with no self-heal block at all.

@@ -41,3 +41,11 @@ A main session tends to fall back to serial work after a while: one read per mes
 
 **Not changed here, left to the PO** (candidate 33 topic list): the wording of the one-writer-per-message limit, worktree isolation by default (it needs the briefing generator to prepare the worktree route and the measurement of the Claude worktree probe), and the hard stop after a single-entry `git worktree list`.
 - `lib/parallel-reminder.mjs` joins the never-liftable kernel paths, since a kernel hook imports it.
+
+## Clarifications of 2026-11-20
+
+Wording only (PO, 2026-11-20): no hook, guard, generator or runtime behaviour changes and no new refusal. The three points left open above are stated once in `plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md`:
+
+- **One writer per message.** A write dispatch is one Agent call per message; fan-out is several messages in a turn, each with one Agent call. Read-only scouts may share a message, and independent read-only tool calls are sent together. The reminder states the limit as text; the effect found in the code is the session registry lock, where a start still refused after the bounded retry because a sibling start holds it consumes nothing and is sent again after the running start has settled.
+- **Worktree isolation is not the default.** Disjoint write scopes use the host-commit route in the shared tree; an isolated worktree or clone is for overlapping scopes or self-committing slices, with the expected path and SHA, the containment check before any `checkout --detach`, and the start from the LOCAL `origin/HEAD`. Whether isolation should become the default is open and decided by the PO after the Claude worktree probe was measured.
+- **Hard stop after a single-entry worktree list.** After launching a worktree-isolated dispatch, a `git worktree list` with one main entry means isolation was not granted; further worktree-isolated dispatches stop for the session and the remaining work is serialized through the shared tree or re-briefed as a non-isolated dispatch.
