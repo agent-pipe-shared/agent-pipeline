@@ -10,7 +10,7 @@ import { physicalBytes, jsonBytes, hash, requireFact } from '../doc-reader-docum
 import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
 import { DEVPLAN_SHELL_DENIAL_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
 import { extractShellWriteTargets } from "../protected-test-paths.mjs";
-import { parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";

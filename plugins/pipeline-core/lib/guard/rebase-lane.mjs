@@ -4,7 +4,7 @@
 import { basename } from "node:path";
 import { resolveActiveRebaseAuthority } from "../guard-devplan-policy.mjs";
 import { rebaseAuthorityPermitsCommand } from "../rebase-authority.mjs";
-import { parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
 import { isReadOnlyDiagnosticCommand } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";

@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } fr
 import { isAllowedPassiveReadTarget, isCredentialReadTarget, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { nativeReadCredentialTargetDenialText, READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE } from "./grammar-denials.mjs";
 import { readClaudeTaskOutputReadScope } from "../claude-task-output-read-scope.mjs";
-import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
+import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, MAX_CLAUDE_TASK_OUTPUT_READ_BYTES } from "./constants.mjs";
 import { commandPath, isPathWithinRoot, pathInside, rawReadCandidatePath } from "./path-containment.mjs";
 import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isChainSegmentAdmitted, isReadOnlyDiagnosticCommand, isReadOnlySimpleWords, isSafeExactPassiveFile, passiveCandidate, qp4ReadTargetOperands, splitTopLevelAndChain } from "./shell-grammar.mjs";

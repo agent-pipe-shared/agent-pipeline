@@ -3,7 +3,7 @@
 
 import { realpathSync } from "node:fs";
 import { basename, dirname, join, win32 } from "node:path";
-import { parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { isReadOnlyDiagnosticCommand, isSafeNamesOnlyDirectory } from "./shell-grammar.mjs";
 import { exactReadyReceipt, verdict } from "./verdict.mjs";
 import * as constants from "./constants.mjs";

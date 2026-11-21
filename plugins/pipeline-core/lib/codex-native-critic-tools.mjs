@@ -3,7 +3,7 @@
 import { nativeCriticCanonicalDigest } from "./codex-native-critic-policy.mjs";
 import { lstatSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
-import { parseGuardCommand } from "../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "./guard-command-grammar-core.mjs";
 
 export const NATIVE_CRITIC_PROHIBITED_FEATURES = Object.freeze([
   "plugins",

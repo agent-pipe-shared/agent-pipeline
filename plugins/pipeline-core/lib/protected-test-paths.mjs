@@ -63,7 +63,7 @@ import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
 import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 
-import { isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "../hooks/guard-command-grammar.mjs";
+import { isGitIndexOnlyInvocation, parseGuardCommand, sedWriteTargets } from "./guard-command-grammar-core.mjs";
 import { scanShell } from "./git-cmd.mjs";
 import {
   LEGACY_GUARD_CONFIG,

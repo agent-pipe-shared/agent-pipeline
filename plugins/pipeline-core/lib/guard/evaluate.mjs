@@ -11,7 +11,7 @@ import { DEVPLAN_SHELL_DENIAL_CODE, hooksDisableSettingsWriteFinding, rebaseAuth
 import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../rebase-authority.mjs";
 import { TESTPATH_SHELL_DENIAL_CODE } from "../protected-test-paths.mjs";
 import { writeTargetPath } from "../tool-write-target.mjs";
-import { parseGuardCommand } from "../../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { observeGovernanceScope } from "../governance-scope.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS } from "./constants.mjs";
 import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL_TARGET_CODE, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE } from "./grammar-denials.mjs";

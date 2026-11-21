@@ -75,7 +75,7 @@ import {
 } from "node:fs";
 import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
 
-import { parseGuardCommand } from "../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "./guard-command-grammar-core.mjs";
 import { derivePlanLifecycle } from "./plan-spec-state-v2.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE } from "./project-authority.mjs";
 import { extractShellWriteTargets } from "./protected-test-paths.mjs";

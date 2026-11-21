@@ -4,7 +4,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { constants, fstatSync, lstatSync, mkdirSync, readdirSync, realpathSync, openSync, readFileSync, readSync, closeSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { parseGuardCommand } from '../hooks/guard-command-grammar.mjs';
+import { parseGuardCommand } from './guard-command-grammar-core.mjs';
 
 export function antigravityArtifactHostContext(envelope) {
   if (envelope?.toolCall?.name !== 'run_command') return undefined;

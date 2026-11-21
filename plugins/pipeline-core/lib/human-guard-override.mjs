@@ -35,7 +35,7 @@ import {
   chatAttributionRecord,
   runRegisteredAttendedChatGateConfirmation,
 } from "./chat-gate-ceremony.mjs";
-import { parseGuardCommand } from "../hooks/guard-command-grammar.mjs";
+import { parseGuardCommand } from "./guard-command-grammar-core.mjs";
 import {
   confirmTrustAnchorKey,
   isRecognizedTrustAnchorKey,
