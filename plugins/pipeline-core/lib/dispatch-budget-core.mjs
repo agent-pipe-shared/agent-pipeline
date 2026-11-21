@@ -86,7 +86,9 @@ export function decideDispatchBudgetCall(input = {}) {
   if (currentCount === Number.MAX_SAFE_INTEGER) return invalidBudgetInput("current-count-cannot-be-incremented-safely");
   if (typeof isClosingAct !== "boolean") return invalidBudgetInput("is-closing-act-must-be-boolean");
   if (!Number.isSafeInteger(grantedCalls) || grantedCalls < 0) return invalidBudgetInput("granted-calls-must-be-a-nonnegative-safe-integer");
-  const workingCap = effectiveDispatchWorkingCap(baseCalls, maxTurns, grantedCalls);
+  const repairCalls = input.repairCalls === undefined ? 0 : input.repairCalls;
+  if (!Number.isSafeInteger(repairCalls) || repairCalls < 0) return invalidBudgetInput("repair-calls-must-be-a-nonnegative-safe-integer");
+  const workingCap = effectiveDispatchWorkingCap(baseCalls, maxTurns, grantedCalls, repairCalls);
   const nextCount = currentCount + 1;
   if (nextCount <= workingCap) {
     return { allowed: true, decision: "working", nextCount, workingCap };
@@ -111,15 +113,27 @@ export const GRANT_SCHEMA = "pipeline.dispatch-budget-grant.v1";
 export const GRANT_GENESIS_DIGEST = "0".repeat(64);
 
 /**
+ * C33A (PO tile 2026-11-21; consumer round 2b: a Critic's complete review was lost because its one repair resume was refused at
+ * headroom 0): a repair resume (a grant whose reason is one code of the `CSM-CHILD-` repair family) is paid from this fixed reserve
+ * ABOVE the ordinary grant ceiling, taken from the closing allowance. A repair does no new review work, it only re-issues the final
+ * message, so it needs about one call; the reserve equals the fixed repair grant size of lib/dispatch-budget-notice.mjs.
+ */
+export const REPAIR_RESERVE_CALLS = 3;
+const REPAIR_REASON = /^CSM-CHILD-[A-Z-]+$/u;
+
+/**
  * Working cap including orchestrator-granted calls. A grant only ever raises the
  * cap, and never beyond `maxTurns - CLOSING_ALLOWANCE - 1`, so working + closing
- * calls stay at least one below the harness `maxTurns` cliff.
+ * calls stay at least one below the harness `maxTurns` cliff. C33A: recorded
+ * repair calls (`repairCalls`, part of `grantedCalls`) lift that ceiling by at most
+ * REPAIR_RESERVE_CALLS.
  */
-export function effectiveDispatchWorkingCap(baseCalls, maxTurns, grantedCalls = 0) {
+export function effectiveDispatchWorkingCap(baseCalls, maxTurns, grantedCalls = 0, repairCalls = 0) {
   const base = effectiveDispatchBaseCap(baseCalls, maxTurns);
   if (base === null) return null;
   if (!Number.isSafeInteger(grantedCalls) || grantedCalls <= 0) return base;
-  const ceiling = maxTurns - CLOSING_ALLOWANCE - 1;
+  const reserve = Number.isSafeInteger(repairCalls) && repairCalls > 0 ? Math.min(repairCalls, REPAIR_RESERVE_CALLS, grantedCalls) : 0;
+  const ceiling = maxTurns - CLOSING_ALLOWANCE - 1 + reserve;
   return Math.max(base, Math.min(base + grantedCalls, ceiling));
 }
 
@@ -192,6 +206,7 @@ export function validateGrantRecord(record, expectedAgentId) {
   const seen = new Set();
   let previous = GRANT_GENESIS_DIGEST;
   let total = 0;
+  let repair = 0;
   for (let index = 0; index < record.grants.length; index += 1) {
     const entry = record.grants[index];
     if (!hasExactKeys(entry, ["seq", "extra", "reason", "grantedAt", "prevDigest", "digest"])) return { ok: false, code: "grant-entry-shape" };
@@ -206,9 +221,10 @@ export function validateGrantRecord(record, expectedAgentId) {
     seen.add(entry.digest);
     previous = entry.digest;
     total += entry.extra;
+    if (REPAIR_REASON.test(entry.reason)) repair += entry.extra;
   }
   if (record.totalExtra !== total || record.digest !== previous) return { ok: false, code: "grant-record-total-or-digest" };
-  return { ok: true, totalExtra: total };
+  return { ok: true, totalExtra: total, repairExtra: repair };
 }
 
 /**
@@ -224,6 +240,7 @@ export function describeGrantRecord(record, agentId) {
   return {
     ok: true,
     totalExtra: checked.totalExtra,
+    repairExtra: checked.repairExtra,
     digest: record.digest,
     count: record.grants.length,
     last: { seq: entry.seq, extra: entry.extra, reason: entry.reason, grantedAt: entry.grantedAt, digest: entry.digest },

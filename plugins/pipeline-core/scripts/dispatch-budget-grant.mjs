@@ -34,6 +34,7 @@ import { dirname, join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import {
   MAX_GRANT_EXTRA_PER_CALL,
+  REPAIR_RESERVE_CALLS,
   appendGrant,
   dispatchGrantHeadroom,
   dispatchWorkingCap,
@@ -136,18 +137,23 @@ export function grantDispatchBudget(argv, dependencies = {}) {
     // a verified record is extended, and the single ceiling maxTurns - 6 bounds the total granted.
     let existingRecord = null;
     let alreadyGranted = 0;
+    let alreadyRepair = 0;
     if (existsSync(grantFile)) {
       existingRecord = readJson(grantFile, "grant-record");
       const checked = validateGrantRecord(existingRecord, args.agentId);
       if (!checked.ok) throw new Refusal(checked.code, "the existing grant record does not verify; it is left untouched");
       alreadyGranted = checked.totalExtra;
+      alreadyRepair = checked.repairExtra ?? 0;
       if (repairCode !== null && Array.isArray(existingRecord.grants) && existingRecord.grants.some((entry) => criticRepairCode(entry?.reason) !== null)) {
         throw new Refusal("repair-already-granted", "this Critic already had its one repair resume; dispatch the same entry again from the Critic template as a fresh Critic");
       }
     }
     const remainingHeadroom = Math.max(0, headroom - alreadyGranted);
-    if (args.extra > remainingHeadroom) {
-      throw new Refusal("grant-exceeds-headroom", `${args.extra} more call(s) would exceed this agent's headroom (remaining headroom ${remainingHeadroom}; working cap plus closing allowance must stay below maxTurns ${counter.maxTurns})`);
+    // C33A (PO tile 2026-11-21): the one repair resume of a Critic is paid from the fixed reserve above the grant ceiling, so a Critic that
+    // spent its whole headroom can still re-issue its final message; an ordinary grant keeps the headroom bound.
+    const limit = repairCode === null || tierCap === null || counter.workingCap > tierCap ? remainingHeadroom : remainingHeadroom + REPAIR_RESERVE_CALLS;
+    if (args.extra > limit) {
+      throw new Refusal("grant-exceeds-headroom", `${args.extra} more call(s) would exceed this agent's headroom (remaining headroom ${remainingHeadroom}${repairCode === null ? "" : `, repair reserve ${REPAIR_RESERVE_CALLS}`}; working cap plus closing allowance must stay below maxTurns ${counter.maxTurns})`);
     }
     const grantedAt = (dependencies.nowFn ?? (() => new Date().toISOString()))();
     const appended = appendGrant({ record: existingRecord, agentId: args.agentId, extra: args.extra, reason: args.reason, grantedAt });
@@ -171,8 +177,8 @@ export function grantDispatchBudget(argv, dependencies = {}) {
         agentId: args.agentId,
         extra: args.extra,
         totalExtra: appended.record.totalExtra,
-        workingCapBefore: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, alreadyGranted),
-        workingCapAfter: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, appended.record.totalExtra),
+        workingCapBefore: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, alreadyGranted, alreadyRepair),
+        workingCapAfter: effectiveDispatchWorkingCap(counter.baseCalls, counter.maxTurns, appended.record.totalExtra, alreadyRepair + (repairCode === null ? 0 : args.extra)),
         digest: appended.record.digest,
         // The one text the budget hook admits to a Critic: the repair text for a repair reason, the ordinary resume text (byte-identical to before) otherwise.
         continuationMessage: repairCode !== null ? criticRepairText({ digest: appended.record.digest, code: repairCode }) : criticResumeText({ digest: appended.record.digest }),

@@ -233,21 +233,22 @@ export function readOwnedDispatchBudgetLaunchObservation(input = {}) {
     if (counter.agentId !== owner.agentId || counter.agentType !== "pipeline-core:critic" || counter.maxTurns !== maxTurns
       || counter.baseCalls !== owner.baseCalls || counter.workingCap !== Math.min(owner.baseCalls, dispatchWorkingCap(maxTurns))) return launchFailure("DBLO-COUNTER-BINDING");
     let grantedCalls = 0;
+    let repairCalls = 0;
     let grantSha256 = null;
     if (second.grant !== null) {
       try {
         const grant = JSON.parse(second.grant.bytes.toString("utf8"));
         const valid = validateGrantRecord(grant, owner.agentId);
-        if (valid.ok) { grantedCalls = grant.totalExtra; grantSha256 = launchHash(second.grant.bytes); }
+        if (valid.ok) { grantedCalls = grant.totalExtra; repairCalls = valid.repairExtra ?? 0; grantSha256 = launchHash(second.grant.bytes); }
       } catch { /* Invalid grants contribute zero; they never widen the base cap. */ }
     }
-    const decision = decideDispatchBudgetCall({ maxTurns, baseCalls: owner.baseCalls, currentCount: counter.count, grantedCalls, isClosingAct: false });
+    const decision = decideDispatchBudgetCall({ maxTurns, baseCalls: owner.baseCalls, currentCount: counter.count, grantedCalls, repairCalls, isClosingAct: false });
     if (decision.decision === "invalid-input") return launchFailure("DBLO-COUNTER-INVALID");
     const stopped = !decision.allowed;
     const evidence = { schema: "pipeline.dispatch-budget-launch-observation.v1", repositoryFingerprint: owner.repositoryFingerprint,
       dispatchBindingSha256: owner.dispatchBindingSha256, counterSha256: launchHash(second.counter.bytes), grantSha256,
       maxTurns, baseCalls: owner.baseCalls, count: counter.count,
-      effectiveWorkingCap: effectiveDispatchWorkingCap(owner.baseCalls, maxTurns, grantedCalls), decision: decision.decision };
+      effectiveWorkingCap: effectiveDispatchWorkingCap(owner.baseCalls, maxTurns, grantedCalls, repairCalls), decision: decision.decision };
     return { ok: true, value: { status: stopped ? "stopped-budget" : "working", code: stopped ? "DISPATCH-BUDGET-EXHAUSTED" : "DBLO-WORKING", evidenceSha256: launchHash(launchCanonical(evidence)) } };
   } catch (error) {
     if (error?.code === "DBLO-UNIT-LIFETIME") throw error;

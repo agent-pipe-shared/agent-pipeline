@@ -213,6 +213,7 @@ function assertDescribeGrantRecord(second) {
   assert.deepEqual(describeGrantRecord(second.record, "ag1"), {
     ok: true,
     totalExtra: 12,
+    repairExtra: 0,
     digest: second.record.digest,
     count: 2,
     last: { seq: 2, extra: 7, reason: "again", grantedAt: "2026-10-05T11:00:00.000Z", digest: last.digest },
@@ -235,7 +236,8 @@ register("GDBC07", "core: grant records reject malformed, oversized, tampered an
   assert.equal(second.ok, true);
   assert.equal(second.record.totalExtra, 12);
   assert.deepEqual(second.record.grants[0], first.record.grants[0], "append-only: the earlier entry is unchanged");
-  assert.deepEqual(validateGrantRecord(second.record, "ag1"), { ok: true, totalExtra: 12 });
+  // C33A: the result also names the repair calls of the record (none here), which the repair reserve reads.
+  assert.deepEqual(validateGrantRecord(second.record, "ag1"), { ok: true, totalExtra: 12, repairExtra: 0 });
   assertDescribeGrantRecord(second);
   const clone = () => JSON.parse(JSON.stringify(second.record));
   assert.equal(validateGrantRecord(second.record, "other").code, "grant-record-agent-mismatch");
@@ -693,6 +695,25 @@ register("GDBC21", "grant script: a repair code is accepted only for a Critic, w
   const later = repairGrant(root, "rg3", "CSM-CHILD-INVALID");
   assert.equal(later.status, "granted", "a repair after an ordinary grant is the first repair of that agent");
   assert.equal(later.result.continuationMessage, repairNotice.criticRepairText({ digest: later.result.digest, code: "CSM-CHILD-INVALID" }));
+});
+
+register("GDBC21R", "C33A: a Critic that spent its whole headroom still gets its one repair resume from the fixed reserve above the grant ceiling; an ordinary grant stays bound", () => {
+  const root = activeRoot("repair-reserve");
+  seedCritic(root, "rr1");
+  const ordinary = (extra) => grantDispatchBudget(["--agent-id", "rr1", "--extra", String(extra), "--reason", "finish the remaining files", "--root", root]);
+  assert.equal(ordinary(40).status, "granted");
+  assert.equal(ordinary(14).status, "granted", "40 + 14 spends the headroom of base 40 under maxTurns 100 (ceiling 94)");
+  assert.deepEqual([ordinary(1).status, ordinary(1).code], ["refused", "grant-exceeds-headroom"], "an ordinary grant stays bound by the headroom");
+  const repair = repairGrant(root, "rr1");
+  assert.equal(repair.status, "granted", JSON.stringify(repair));
+  assert.equal(repair.result.workingCapBefore, 94);
+  assert.equal(repair.result.workingCapAfter, 97, "the repair lifts the ceiling by the fixed reserve");
+  assert.deepEqual([repairGrant(root, "rr1", "CSM-CHILD-INVALID").code], ["repair-already-granted"]);
+  assert.deepEqual([ordinary(1).status, ordinary(1).code], ["refused", "grant-exceeds-headroom"], "the reserve is not ordinary headroom");
+  const decided = (count) => decideDispatchBudgetCall({ maxTurns: CRITIC_MAX_TURNS, baseCalls: 40, currentCount: count, isClosingAct: false, grantedCalls: 57, repairCalls: 3 });
+  assert.equal(decided(96).allowed, true, "call 97 is a working call with the repair reserve");
+  assert.equal(decided(97).allowed, false, "call 98 is past the reserve");
+  assert.equal(decideDispatchBudgetCall({ maxTurns: CRITIC_MAX_TURNS, baseCalls: 40, currentCount: 96, isClosingAct: false, grantedCalls: 57 }).allowed, false, "without a recorded repair the ceiling stays 94");
 });
 
 register("GDBC22", "hook: a Critic with a repair grant is admitted exactly the generated repair text, once; every other text, agent and state stays refused", () => {

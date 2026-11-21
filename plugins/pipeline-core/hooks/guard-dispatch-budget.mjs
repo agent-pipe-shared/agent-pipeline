@@ -633,7 +633,7 @@ const MAX_GRANT_FILE_BYTES = 32768;
  * malformed or non-verifying record grants nothing (the safe direction).
  */
 function readGrantedCalls(counterFilePath, agentId, dependencies) {
-  const none = { calls: 0, summary: null };
+  const none = { calls: 0, repairCalls: 0, summary: null };
   if (!isValidGrantAgentId(agentId)) return none;
   const existsSyncFn = dependencies.existsSyncFn ?? existsSync;
   const readFileSyncFn = dependencies.readFileSyncFn ?? readFileSync;
@@ -643,7 +643,7 @@ function readGrantedCalls(counterFilePath, agentId, dependencies) {
     const text = readFileSyncFn(path, "utf8");
     if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_GRANT_FILE_BYTES) return none;
     const described = describeGrantRecord(JSON.parse(text), agentId);
-    return described.ok ? { calls: described.totalExtra, summary: described } : none;
+    return described.ok ? { calls: described.totalExtra, repairCalls: described.repairExtra ?? 0, summary: described } : none;
   } catch {
     return none;
   }
@@ -1364,14 +1364,15 @@ function advanceCounter({ path, counter, identity, maxTurns, baseCalls, rootDir,
     return invalidBudgetInputBlocked({ agentId: identity.agentId, agentType: identity.agentType, reason: "counter-binding-mismatch" });
   }
   // The small-role lane already spends maxTurns - CLOSING_ALLOWANCE, so it has no headroom to grant.
-  const grant = policyMaxTurns === maxTurns ? readGrantedCalls(path, identity.agentId, dependencies) : { calls: 0, summary: null };
+  const grant = policyMaxTurns === maxTurns ? readGrantedCalls(path, identity.agentId, dependencies) : { calls: 0, repairCalls: 0, summary: null };
   const grantedCalls = grant.calls;
-  const preliminaryBudget = decideDispatchBudgetCall({ maxTurns: policyMaxTurns, baseCalls, currentCount: counter.count, isClosingAct: false, grantedCalls });
+  const repairCalls = grant.repairCalls; // C33A: a recorded repair resume is paid from the fixed reserve above the grant ceiling
+  const preliminaryBudget = decideDispatchBudgetCall({ maxTurns: policyMaxTurns, baseCalls, currentCount: counter.count, isClosingAct: false, grantedCalls, repairCalls });
   if (preliminaryBudget.decision === "invalid-input") {
     return invalidBudgetInputBlocked({ agentId: identity.agentId, agentType: identity.agentType, reason: preliminaryBudget.reason });
   }
   const budget = preliminaryBudget.decision === "exhausted" && isClosingAct(input, rootDir, identity, dependencies)
-    ? decideDispatchBudgetCall({ maxTurns: policyMaxTurns, baseCalls, currentCount: counter.count, isClosingAct: true, grantedCalls })
+    ? decideDispatchBudgetCall({ maxTurns: policyMaxTurns, baseCalls, currentCount: counter.count, isClosingAct: true, grantedCalls, repairCalls })
     : preliminaryBudget;
   counter.count = budget.nextCount;
   counter.updatedAt = nowFn();
