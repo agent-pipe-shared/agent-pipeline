@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "62aab2a1f73c0da83b5c2b9d6d6fc44c1c3e5eda128fd1de00ef8e8815f2af90"
+    "transitionHead": "7463f6fbd452bc7e197e9eebc73c3c71942e919349b8feda197bb30dc129e9f3"
   },
   "counts": {
-    "open": 408,
+    "open": 409,
     "in_progress": 0,
     "closed": 674,
     "rejected": 3,
@@ -1311,6 +1311,16 @@
       "source": "PO Antigravity topology refresh on CLI 1.4.2, 2026-10-18",
       "deferred": false,
       "sprint": "none"
+    },
+    {
+      "id": "pipeline.antigravity-routes-name-gemini-3-models",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "PO tiles of 2026-11-21: Gemini 4 routing for Antigravity (balanced option), done in candidate 34 with a registry-pin migration, every Antigravity cell moved",
+      "deferred": false,
+      "sprint": "alfred"
     },
     {
       "id": "pipeline.antigravity-sandbox-containment-push-escape-route-unclosed",

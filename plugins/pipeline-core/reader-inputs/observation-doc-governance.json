@@ -197,6 +197,7 @@
           "docs/state-archive/2026-11-08--committed-source-and-actual-qualification.md",
           "docs/state-archive/2026-11-15--matrix-status-history.md",
           "docs/state-archive/2026-11-17--pc-transfer-unfinished-work.md",
+          "docs/state-archive/2026-11-21--active-goal-and-matrix.md",
           "docs/state.md"
         ]
       },
@@ -314,6 +315,7 @@
           "docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md",
           "docs/adr/0108-state-authority-write-seam-between-facade-and-cores.md",
           "docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md",
+          "docs/adr/0110-a-critic-round-or-split-entry-may-be-skipped-by-a-po-exception.md",
           "docs/adr/README.md"
         ]
       },

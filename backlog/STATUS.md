@@ -111,6 +111,7 @@
 | pipeline.antigravity-hard-enforcement-layer-has-two-fail-open-paths | closed | defect | pipeline | — | 2026-08-23 | 2026-08-30 | — |
 | pipeline.antigravity-plugin-registration-points-one-level-above-the-plugin-root | closed | defect | pipeline | — | 2026-08-23 | — | — |
 | pipeline.antigravity-rejects-the-claude-model-tiers-in-shared-agent-files | open | defect | pipeline | none | 2026-10-18 | — | — |
+| pipeline.antigravity-routes-name-gemini-3-models | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.antigravity-sandbox-containment-push-escape-route-unclosed | closed | defect | pipeline | — | 2026-08-23 | — | — |
 | pipeline.approval-authority-setup-echoes-generic-values-not-supplied-ones | closed | defect | pipeline | — | 2026-08-10 | — | — |
 | pipeline.approval-bound-design-package-lives-in-an-ignored-directory | open | defect | pipeline | alfred | 2026-10-06 | — | — |
@@ -1105,7 +1106,7 @@
 
 ## Counts
 
-- open: 408
+- open: 409
 - in_progress: 0
 - closed: 674
 - rejected: 3
