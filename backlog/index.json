@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "3b790629db7636a1f0285299d29241b5f9e85c9461a21ebdff7fdfbb06fe0c12"
+    "transitionHead": "ed82fa17bc6747f2290efe87c1ba2a23d38bbadf6932cf5bfd0a6bb29ed0dfab"
   },
   "counts": {
-    "open": 413,
+    "open": 414,
     "in_progress": 0,
     "closed": 674,
     "rejected": 3,
@@ -2725,6 +2725,16 @@
       "source": "Codex greenfield report of the candidate 31 run (analysis of the delivered run), checked against plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs",
       "deferred": false,
       "sprint": "nightwing"
+    },
+    {
+      "id": "pipeline.codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root",
+      "status": "open",
+      "type": "defect",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "Forensic close report of a Codex greenfield run on candidate 33 (stamp ending 700f405) and Antigravity Elephant bootstrap observation on candidate 33a (2026-11-21)",
+      "deferred": false,
+      "sprint": "alfred"
     },
     {
       "id": "pipeline.codex-greenfield-report-findings",

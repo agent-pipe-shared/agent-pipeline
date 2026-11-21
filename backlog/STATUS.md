@@ -226,6 +226,7 @@
 | pipeline.codex-critic-isolation-fixture-rejects-merge-commit-head | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.codex-design-readiness-child-rejects-valid-review | open | defect | pipeline | alfred | 2026-09-28 | — | — |
 | pipeline.codex-dispatch-passes-no-model-or-effort-and-observes-none | open | defect | pipeline | nightwing | 2026-11-19 | — | — |
+| pipeline.codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root | open | defect | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.codex-greenfield-report-findings | open | defect | pipeline | alfred | 2026-11-09 | — | — |
 | pipeline.codex-lifecycle-guard-can-contradict-ready-bootstrap | closed | defect | pipeline | nova-b | 2026-09-20 | — | — |
 | pipeline.codex-own-session-audit-export-missing | open | workflow-improvement | pipeline | alfred | 2026-09-29 | — | — |
@@ -1110,7 +1111,7 @@
 
 ## Counts
 
-- open: 413
+- open: 414
 - in_progress: 0
 - closed: 674
 - rejected: 3
