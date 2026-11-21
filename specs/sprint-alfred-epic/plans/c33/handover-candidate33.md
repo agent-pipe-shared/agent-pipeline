@@ -10,6 +10,39 @@ Written 2026-11-20. Read `docs/state.md` first, then this page; the candidate 32
 
 Update 2026-11-20 (later): the PO APPLIED the first chain (24 patches, HEAD then `a29851ec1`). A SECOND chain, `specs/sprint-alfred-epic/evidence/held-patches/c33-chain-b/po-apply-0.7-candidate33-b.sh` (one patch: the splits of plan-spec-state-v2, worktree-lifecycle, session-requester-bridge and project-authority with kernel-list, threat-model and fixture-list entries; a protected-route change applied by the PO as the human operator), is rehearsed on the applied state (exit 0, registration 1235/0, case-completion 393). Tile T19. A THIRD chain, `specs/sprint-alfred-epic/evidence/held-patches/c33-chain-c/po-apply-0.7-candidate33-c.sh` (two patches, applied AFTER chain B: the full four-part split of session-requester-bridge with three pins that now read the facade and its parts, then the removal of the one-part support file), is rehearsed as B then C (exit 0, registration 1235/0, case-completion 393). Building it assumed the recommendation of T19 (pins may read facade plus parts); the PO has not answered it yet, so drop chain C if the pin change is refused. A FOURTH chain, `c33-chain-d/po-apply-0.7-candidate33-d.sh` (one patch, applied AFTER chain C, depends on it: the interim layering case R1 of the plan in the registered architecture-boundary-check suite; it lists 56 lib files that import scripts or hooks and fails on a new offender or a stale list entry), is rehearsed as B, C, D (exit 0, registration 1235/0, case-completion 393). The plan is corrected: the L3 groups overlap and touch protected source, so they run serially on the protected route. A FIFTH chain, `c33-chain-e/po-apply-0.7-candidate33-e.sh` (six patches, applied AFTER chain D: the ADR-0106 decision note on acceptance at merge or release, and the five fixes of the greenfield blockers: the typed reason of the continuity live-operation refusal, the read-only reconcile plan on the direct lane, the repair texts of the stale Result entry and the two stale Critic refusals, the stage lines of the one-shot close, and the case-completion row of the three new cases; four of the patches touch kernel-listed protected files, so the PO applies it as the human operator), is rehearsed as B, C, D, E (exit 0, registration 1235/0, case-completion 393). A SIXTH chain, `c33-chain-f/po-apply-0.7-candidate33-f.sh` (six patches, applied AFTER chain E: the critic layering slice L3-critic (the shared code of the critic scripts moves into lib), the T22 repair (move-aside refuses while a cleanup binding is held, new verb `retire-orphan`), the kernel-list, threat-model, R1-list, source-composition-hash and case-completion entries for that code, and the repaired drift pin that chain B missed), is rehearsed together with all earlier chains (exit 0, registration 1235/0, case-completion 393). Update 2026-11-20 (evening): chains G to J are APPLIED by the PO (G: kernel closure with zero violations, the settled-pending planner in a leaf; H: the split-map scanner fix and the layering of the architecture scripts into lib; I: the publication, push-gate, evidence, dispatch-record and approval code into lib; J: fourteen installer and helper scripts into lib; the R1 list shrank from 56 to about 25 offenders). A ELEVENTH chain `c33-chain-k/po-apply-0.7-candidate33-k.sh` (seven patches, rehearsed: exit 0, registration 1236/0, case-completion 393) carries the four dispatch-friction fixes (landing refuses while another write dispatch runs and the wait messages name the next steps; briefing generator `pinUpdateRule`, effort contradiction refused, repair text for a non-test check; Critic splitter weight bound and honest merge messages, new suite registered; no Coordinator context in a compacted Critic) and the pins that went red (tiles T27, T28). Still red, not built: the keyless-launch case (i) of the background-Goldfish pin (red at candidate 32 too). ONE COMMAND for all open chains: `bash specs/sprint-alfred-epic/evidence/held-patches/po-apply-0.7-candidate33-all.sh` (clean tree; applies the first chain and every `c33-chain-<letter>` in order, skips an applied chain as a whole, stops at the first failure, picks up later chains without an edit; no stamp, no install, no push). Candidate 33 stays open: the layering L3-arch, L3-pub, L2, SP-PO3-1, the kernel-closure slices (T25), ADR-0106 stage 1 (T24), the dispatch-friction fixes of T17, T20 and T23, the T6 rest, map transactions, exception batches, the PS and HG series and REL-1 are not built. Tiles T21 to T26. Analysis behind it: `greenfield-blockers-analysis-2026-11-20.md`. Findings of a consumer session: tiles T20 and T23. Still unbuilt from the plan: the layering slices L2 and L3, the interim pin R1, the map transactions T1 and T2, the exception batches, the protected PS and HG series, the re-cut of the onboarding-v3 split, release evidence REL-1.
 
+Update 2026-11-21: chains L to O are in the repository as held chains, and chain P (`c33-chain-p/po-apply-0.7-candidate33-p.sh`, 10 patches, export commit `82239743c`) adds the heal slices and the Full-Verify-red fixes.
+- **Heal slices:**
+  - an owner-claim refusal names its cause and a runnable repair (ADR-0108);
+  - acceptance and ceremony refusals name their heal.
+- **Fixes for reds introduced by 33:** architecture area, V-10, repair-map and backlog needles (FV-RED-A).
+- **Verify registries and allowlists follow the moved code (FV-RED-B1):** CDP, AHE and PODB case lists, VCR01 counts, and the consumer-safe and reference-path allowlists. It also adds one new append-only exception kind `testFileMoves`, bound to one commit.
+- **Older reds (FV-RED-B2):**
+  - help admission in guard-lifecycle-ready;
+  - AL-13 and the signed-quality P5 pin;
+  - the README German permission sentence on one line.
+  B2 landed as a partial at its checkpoint.
+- **Stage-0 by the Elephant:**
+  - the Desktop pin derives its cited lines from the text;
+  - the model-exception check in guard-dispatch-budget reads the notebook target through `lib/tool-write-target.mjs` (NB08). The scanned text is unchanged and C30G-M16 is green.
+
+**Rehearsal of the combined script on `82239743c`:**
+- exit 0, registration 1237/0, case-completion 393;
+- single suites green on the rehearsed tree: reference-paths, consumer-safe, VCR01, the append suite, AL-13, P5, the Desktop pin, NB08, both restated help cases, architecture-boundary 82/82, the design-trailer pin.
+
+**After the PO's apply:**
+- run `node scripts/record-test-file-move.mjs . --write`, commit `harness/verify-suite-history-recovery.json`, then run `check-verify-suite-append.mjs`. Rehearsed: `VSA-HISTORY-APPEND-ONLY-RECORDED-RESTORATION`, 109 checked. Without this entry the append check is red after the apply.
+- The GS-16/GS-17 changes (map commit) need ONE PO acknowledgement at the feature close (`approve-gate-change-acknowledgement`, ADR-0096 Decision 4). The apply itself needs no signature.
+
+**Open (not fixed or not proven):**
+- `security-scan`: the exit 2 of the Full Verify has no cause yet; all four scanners are installed, and B2's run stopped on a dirty tree.
+- Not run by their own check because of GUARD-CONTROLPLANE-SCRIPT: `license-contract` (proven by its exact pattern) and `check-dispatch-provenance` (augmentation row).
+- `design-approval-route-e2e` and `native-goldfish-host-finalizer`: red in the Full Verify, green alone, not reproduced.
+- Critic, T7, native Windows, PO acceptance.
+
+**Disclosed deviations:**
+- B1 read the provenance test's ids through one indirect child run.
+- B2 ran `security-scan` in the real checkout and rewrote the ignored `evidence/security-latest*.json`.
+
 ## 2. What the chain contains
 
 | Lane | Content |
