@@ -515,6 +515,27 @@ test("C30D-G3 the fill step refuses a value that belongs to no slot, a slot left
   }
 });
 
+test("C33A PR-4 critic-pointer re-prints exactly the pointer critic-fill printed, writes nothing, and refuses an edited file or another path", () => {
+  const draft = draftFor();
+  const { result, written } = fillRun(draft);
+  assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+  const [[finalPath, finalText]] = written;
+  assert.equal(finalPath.endsWith(result.path), true);
+  const writes = [];
+  const pointer = (briefing, text = finalText) => prepareFill.prepareCriticPointer({ root: ROOT, briefing }, { readFile: () => text, writeFile: (...args) => writes.push(args) });
+  const again = pointer(result.path);
+  assert.equal(again.status, "ready", JSON.stringify(again.stop ?? null));
+  assert.equal(again.promptPointer, result.promptPointer);
+  assert.equal(again.sha256, result.sha256);
+  assert.deepEqual(writes, []);
+  assert.equal(pointer(result.path, finalText.replace("## Phase A", "## Phase A edited")).stop.code, "DBG-CRITIC-DIGEST-MISMATCH");
+  assert.equal(pointer(DRAFT_PATH).stop.code, "PREP-POINTER-PATH", "a draft is not a filled briefing");
+  assert.equal(pointer("scratch/elsewhere/critic.final.md").stop.code, "PREP-POINTER-PATH");
+  const parsed = parsePrepareDispatchArgv(["critic-pointer", "--root", ROOT, "--briefing", result.path]);
+  assert.equal(parsed.options.verb, "critic-pointer");
+  assert.match(prepareFill.PREPARE_DISPATCH_HELP, /critic-pointer --root <root> --briefing <final path>/u);
+});
+
 test("C34 the fill step refuses an EFFORT that contradicts the effort the draft's Rationale (MP-07) line names, and accepts the matching one", () => {
   const plain = draftFor();
   assert.match(plain, /^- Batch scope \(MP-07\): .*$/mu, "the draft carries the batch scope line the rationale follows");

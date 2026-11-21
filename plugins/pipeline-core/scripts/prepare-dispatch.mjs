@@ -14,7 +14,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { createHash } from "node:crypto";
 import { fillCriticBriefing, renderCriticBriefings } from "../lib/critic-briefing-build.mjs";
-import { CRITIC_BRIEFING_ROLE, renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
+import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 
@@ -31,6 +31,7 @@ export const PREPARE_DISPATCH_HELP = `Usage:
   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
+  node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
   node <plugin-root>/scripts/prepare-dispatch.mjs --help | -h
 
 Prints one JSON object of schema ${DISPATCH_PREPARATION_SCHEMA}: status "ready" (exit 0), "commit-required" or "stopped" (exit 2).
@@ -52,6 +53,7 @@ critic-fill: the Claude route to hand a Critic its briefing as a verified pointe
   refused; nothing else in the file can change. It writes critic[-<part>].final.md beside the draft (never over it) with a Critic generator marker and prints "promptPointer": the two-line prompt
   to pass, unchanged and alone, to a direct Claude Agent call of pipeline-core:critic. The dispatch guard verifies the file and the Critic receives the filled briefing exactly.
   Antigravity and Codex carriers still carry the full text; a Workflow carrier refuses a pointer.
+critic-pointer: prints the same promptPointer again for a critic[-<part>].final.md that critic-fill already wrote, after checking its Critic marker; it writes nothing.
 `;
 
 const HELP_COMMAND = "node <plugin-root>/scripts/prepare-dispatch.mjs --help";
@@ -271,6 +273,27 @@ export function prepareCriticFill({ root, briefing, fills = [] }, deps = {}) {
       use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic: it is a pointer prompt (the generator marker line plus one pipeline-briefing-file line), nothing before, between or after. The dispatch guard checks the file against its marker and hands the Critic exactly the filled briefing; every later check judges that expanded text. A Workflow, Codex or Antigravity carrier takes the full briefing text instead and refuses a pointer." } });
 }
 
+// C33A PR-4 (peer report 2026-11-21): re-print the pointer prompt of a briefing critic-fill already wrote, without filling it again (a second fill would
+// need the draft and writes a new file). Only a final file of the critic-fill shape whose Critic marker still verifies is accepted; nothing is written.
+const CRITIC_FINAL_PATH = /^scratch\/critic-briefing\/[A-Za-z0-9][A-Za-z0-9._-]*\/critic(?:-[A-Za-z0-9][A-Za-z0-9._-]*)?\.final\.md$/u;
+
+export function prepareCriticPointer({ root, briefing }, deps = {}) {
+  const verb = "critic-pointer";
+  const refuse = (code, reason, repair = usageRepair(verb)) => stopped(verb, code.startsWith("PREP-") ? "arguments" : "pointer", { code, reason, repair }, code);
+  const path = typeof briefing === "string" ? briefing.replace(/\\/gu, "/") : "";
+  if (!CRITIC_FINAL_PATH.test(path)) return refuse("PREP-POINTER-PATH", "--briefing must be a filled briefing: scratch/critic-briefing/<folder>/critic[-<part>].final.md, the file `prepare-dispatch.mjs critic-fill` wrote", "pass the path critic-fill printed as path");
+  let text;
+  try { text = String((deps.readFile ?? readFileSync)(resolve(root, ...path.split("/")), "utf8")); } catch (error) {
+    return refuse("PREP-POINTER-PATH", `the filled briefing cannot be read (${error?.code ?? "error"})`, "run `prepare-dispatch.mjs critic-fill` on its draft again");
+  }
+  const verified = verifyCriticBriefing(text);
+  if (!verified.ok) return refuse(verified.code, "the file is not an unchanged critic-fill output: its Critic marker is missing or does not cover its bytes", "never edit a filled briefing; run `prepare-dispatch.mjs critic-fill` on its draft again");
+  const promptPointer = renderPointerPrompt({ text, path });
+  return outcome(verb, "ready", { path, sha256: createHash("sha256").update(text, "utf8").digest("hex"), promptPointer,
+    next: { tool: "Agent", subagent_type: CRITIC_BRIEFING_ROLE, prompt: promptPointer,
+      use: "Pass promptPointer unchanged as the WHOLE prompt of one direct Claude Agent call to pipeline-core:critic, exactly as critic-fill printed it." } });
+}
+
 const TEMPLATE_PATH = join(HERE, "..", "templates", "prompts", "critic-review.md");
 
 /** Correction input bindings file (derived once, never overwritten), the enumerated commits and the filled briefing text(s). */
@@ -318,11 +341,12 @@ function criticArgv(input) {
 
 const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
   "critic-fill": { "--root": "root", "--briefing": "briefing" },
+  "critic-pointer": { "--root": "root", "--briefing": "briefing" },
   critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
 
 export function parsePrepareDispatchArgv(argv) {
   const verb = argv[0];
-  if (verb !== "goldfish" && verb !== "critic" && verb !== "critic-fill") return { error: `the verbs are goldfish, critic and critic-fill; got ${JSON.stringify(verb ?? null)}` };
+  if (!["goldfish", "critic", "critic-fill", "critic-pointer"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill and critic-pointer; got ${JSON.stringify(verb ?? null)}` };
   const split = argv.indexOf("--");
   const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
   const options = { verb, guardrails: [], evidence: [], fills: [], command: split < 0 ? [] : argv.slice(split + 1) };
@@ -348,8 +372,9 @@ export function parsePrepareDispatchArgv(argv) {
 
 export function runPrepareDispatch(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
-  if (parsed.error !== undefined) return stopped(["critic", "critic-fill"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
+  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
+  if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
   return parsed.options.verb === "goldfish" ? prepareGoldfishDispatch(parsed.options, deps) : prepareCriticDispatch(parsed.options, deps);
 }
 
