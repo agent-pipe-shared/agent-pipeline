@@ -3,10 +3,10 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "7463f6fbd452bc7e197e9eebc73c3c71942e919349b8feda197bb30dc129e9f3"
+    "transitionHead": "163403d62a9ad230e244a1bca04e37584fdf99edd557c2f5b35d769644da484c"
   },
   "counts": {
-    "open": 409,
+    "open": 412,
     "in_progress": 0,
     "closed": 674,
     "rejected": 3,
@@ -490,6 +490,16 @@
       "closureRepository": "self",
       "closureCommit": "1a1de6ef4545ed8fcce812434f1edc02cfb9f26b",
       "closureEvidence": "backlog/items/2026-08-29-a-runner-proposed-abandoning-pipeline-setup-as-too-laborious.md"
+    },
+    {
+      "id": "pipeline.a-runner-switch-mid-flight-has-no-sanctioned-route",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "Requirement of a consumer project's PO, relayed by its Elephant session on 2026-11-21 for plan 34: a full runner switch in the same repository on the same machine, Antigravity taking over mid-flight",
+      "deferred": false,
+      "sprint": "alfred"
     },
     {
       "id": "pipeline.a-running-batch-has-no-admissible-critic-route",
@@ -1276,6 +1286,16 @@
       "sprint": "alfred"
     },
     {
+      "id": "pipeline.antigravity-greenfield-findings-for-candidate-34",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "Forensic report of an Antigravity greenfield run on the stamp ending 700f405 (candidate 33, feature profile, signature mode), handed in by the PO on 2026-11-21 for candidate 34: fix every finding or present it for a decision",
+      "deferred": false,
+      "sprint": "alfred"
+    },
+    {
       "id": "pipeline.antigravity-hard-enforcement-layer-has-two-fail-open-paths",
       "status": "closed",
       "type": "defect",
@@ -1560,6 +1580,16 @@
       "owner": "pipeline",
       "created": "2026-11-11",
       "source": "Candidate 28c design; ADR-0091 wires the SBOM into the feature close and its audit bundle only",
+      "deferred": false,
+      "sprint": "alfred"
+    },
+    {
+      "id": "pipeline.audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations",
+      "status": "open",
+      "type": "workflow-improvement",
+      "owner": "pipeline",
+      "created": "2026-11-21",
+      "source": "PO 2026-11-21, from §6.2 (audit trail and auditor evidence package) of the Antigravity greenfield report: record this gap and close it in candidate 34",
       "deferred": false,
       "sprint": "alfred"
     },

@@ -44,6 +44,7 @@
 | pipeline.a-restore-of-a-protected-file-to-its-committed-bytes-is-refused | open | defect | pipeline | none | 2026-10-19 | — | — |
 | pipeline.a-runner-improvised-the-po-signature-instructions | open | defect | pipeline | nightwing | 2026-08-27 | — | — |
 | pipeline.a-runner-proposed-abandoning-pipeline-setup-as-too-laborious | closed | workflow-improvement | pipeline | nova | 2026-08-29 | — | — |
+| pipeline.a-runner-switch-mid-flight-has-no-sanctioned-route | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.a-running-batch-has-no-admissible-critic-route | open | defect | pipeline | none | 2026-10-20 | — | — |
 | pipeline.a-same-candidate-critic-rerun-after-a-failed-review-can-no-longer-be-compiled | open | defect | pipeline | none | 2026-10-21 | — | — |
 | pipeline.a-schema-less-project-pipeline-yaml-has-no-known-repair-path | closed | defect | pipeline | — | 2026-08-17 | — | — |
@@ -108,6 +109,7 @@
 | pipeline.an-unparseable-done-when-is-counted-as-undeclared-not-malformed | closed | defect | pipeline | nova | 2026-08-29 | — | — |
 | pipeline.anchor-check-passes-on-wrong-language-content | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.antigravity-1-2-13-blocks-managed-refresh | open | defect | pipeline | alfred | 2026-09-29 | — | — |
+| pipeline.antigravity-greenfield-findings-for-candidate-34 | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.antigravity-hard-enforcement-layer-has-two-fail-open-paths | closed | defect | pipeline | — | 2026-08-23 | 2026-08-30 | — |
 | pipeline.antigravity-plugin-registration-points-one-level-above-the-plugin-root | closed | defect | pipeline | — | 2026-08-23 | — | — |
 | pipeline.antigravity-rejects-the-claude-model-tiers-in-shared-agent-files | open | defect | pipeline | none | 2026-10-18 | — | — |
@@ -132,6 +134,7 @@
 | pipeline.attended-po-acknowledge-gate-defaults-to-an-unsatisfiable-runner | closed | defect | pipeline | alfred | 2026-08-28 | — | — |
 | pipeline.attestation-git-presence-gate-not-gs8-protected | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.audit-pack-does-not-carry-the-sbom | open | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
+| pipeline.audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.author-repair-route-has-no-signed-event-chain | open | requirement | pipeline | nightwing | 2026-09-12 | 2026-09-30 | — |
 | pipeline.authority-decision-apply-defaults-to-codex | closed | defect | pipeline | — | 2026-08-08 | 2026-08-22 | — |
 | pipeline.authority-decision-candidate-is-a-literal | open | defect | pipeline | nightwing | 2026-08-08 | 2026-08-22 | — |
@@ -1106,7 +1109,7 @@
 
 ## Counts
 
-- open: 409
+- open: 412
 - in_progress: 0
 - closed: 674
 - rejected: 3
