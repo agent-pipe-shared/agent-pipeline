@@ -40,17 +40,20 @@ Reusable helper scripts for the Elephant and the operator live in the tracked to
 
 `node scripts/stamp-candidate.mjs --dry-run` prints the plan; without the flag it rewrites the manifests of the three runners (`plugins/pipeline-core/.codex-plugin/plugin.json`, `.claude-plugin/plugin.json` and `plugin.json`). It refuses a dirty or staged checkout, validates all three manifests before the first write, and checks the base version against the `BASE_VERSION` constant at the top of the script (change it when the candidate line moves on).
 
-The version format is `0.7.0+<runner>.<UTC yyyymmddhhmmss>.<7-char HEAD>`, for example `0.7.0+claude.20261022204428.79cda46`. The stamp is its own commit and carries the `Checkpoint-Intent` trailer. The script never installs: installation from the marketplace is the operator's step. Stamp only on the PO's call, from a frozen tree.
+The version format is `0.7.0+<runner>.<UTC yyyymmddhhmmss>.<7-char HEAD>`, for example `0.7.0+claude.20261022204428.79cda46`. The stamp is its own commit and carries the `Checkpoint-Intent` trailer. The script never installs: installation from the marketplace (or `install-agy.mjs`) is the operator's step. Since PO decision 2026-11-21, the Elephant stamps autonomously right after the PO runs an apply script (without asking first); the PO decides when to install.
 
-### Who does what in a patch-bundle cycle
+### Who does what in a patch-bundle or held-chain cycle
 
-The PO's standing call (2026-10-28) is that the Elephant stamps and the PO only installs; handing "stamp and install" back to the PO is the failure mode this split closes. The order, because the stamp refuses a dirty or staged tree:
+The PO's standing call (updated 2026-11-21) is that the Elephant builds, tests in the clone, exports and rehearses the apply script, the PO runs the one rehearsed apply command, and the Elephant stamps autonomously right after; installation and signed pushes stay with the PO:
 
-1. The PO applies the held bundle (`git apply <bundle>`) and stages it (`git add -A -- plugins/pipeline-core`, plus any path outside that folder the bundle touches, for example `harness/scripts`). Check the staged file count against the bundle's own count.
-2. The Elephant prepares the commit message in `scratch/` (trailers `AI-Assisted: true` and `Dispatch: stage-0 (elephant)` only, GIT-03). If the bundle touches a protected path (`lib/guard/*`, `scripts/pipeline-state.mjs`), the pre-commit hook refuses the Elephant's commit; the PO then commits it as the human operator, with the one command the Elephant hands over. Without protected paths the Elephant commits it.
-3. The Elephant runs `node scripts/stamp-candidate.mjs --dry-run`, then the real stamp, stages the three manifests and commits them with the `Checkpoint-Intent` trailer.
-4. The PO installs from the marketplace. Nothing else is the PO's step; the Elephant does not edit the tree while a HEAD- or tree-bound PO command is outstanding.
-5. The Elephant reads the installed manifest version back (it must end in the stamped `<7-char HEAD>`), lifts the matrix rows of the applied patches, updates `docs/state.md`, and only then runs Full Verify. Batch Critic, native Windows runs and PO acceptance remain open after that.
+1. **Build and mandatory suite runs in the clone (Elephant):** Every slice is built in a scratch clone (`mkclone.mjs`). Even when Full Verify or batch Critic is deferred for an interim candidate, **targeted and affected test suites are mandatory before export** — never ship untested changes:
+   - Run every touched and added suite via `test-in.mjs <clone> <suite>...` (plus `direct-importers.mjs` for shared library changes) until 0 failures.
+   - Run `node scripts/post-sitting-checks.mjs --root <clone>` (suite registration, case completion, capability inventory, observation governance, reader inputs, backlog state, architecture boundary, doc contracts, consumer-safe paths).
+   - Run `cc-changed.mjs <clone> <base>` (or let `refresh-derived-files.mjs` sync case-completion augmentations).
+2. **Export and rehearse (Elephant):** Export the clone chain with `node scripts/export-held-chain.mjs <clone> <base> <out-dir> <apply-script.sh> "<candidate>"`, commit `<out-dir>` on the working branch with GIT-03 trailers (`AI-Assisted: true`, `Dispatch: stage-0 (elephant)`), and rehearse in a fresh detached clone of current `HEAD` via `node scratch/agent-out/w24reh/rehearse.mjs <out-dir>/<apply-script.sh> <name>` (must exit 0 with green registration and case-completion checks). Hand the PO the single `bash <out-dir>/<apply-script.sh>` command. (For a single held patch bundle without a chain script, the PO applies `git apply <bundle>` and commits any protected paths as the human operator.)
+3. **Apply (PO):** The PO runs `bash <out-dir>/<apply-script.sh>` in their terminal (which replays each commit with its trailers and runs `refresh-derived-files.mjs` in one follow-up commit).
+4. **Autonomous stamp (Elephant):** Immediately after the PO reports the apply finished, the Elephant runs `node scripts/stamp-candidate.mjs --dry-run`, then `node scripts/stamp-candidate.mjs`, and commits the three manifests with `Checkpoint-Intent`, `AI-Assisted: true` and `Dispatch: stage-0 (elephant)` without asking first.
+5. **Install and optional Full Verify (PO / Elephant):** The PO installs when they see fit. Full Verify runs only when requested by the PO; pushes still require the PO's candidate-bound signature.
 
 ### Where the Full Verify clone lives
 
