@@ -19,10 +19,11 @@ Stateless context-budgeted agents and fresh sessions re-enter this repository by
 
 ## Governed Modules
 
-The repository is partitioned into 5 governed modules:
+The repository is partitioned into 6 governed modules:
 
 - [pipeline-core](pipeline-core.md): Core agent pipeline engine, hooks, lifecycle management, guards, and CLI scripts.
 - [harness](harness.md): Verification runner, test orchestration, suite registration validation, and CI checks.
 - [schemas](schemas.md): Canonical JSON schemas defining contracts, profiles, state, and receipts.
 - [backlog](backlog.md): Sprint backlog items, evidence records, interruption baseline, and ledger history.
 - [governance](governance.md): Canonical operating rules, agent roles, policies, and guardrails.
+- [repo-tools](repo-tools.md): The repository's own operating tools (the top-level scripts folder), built on the plugin library.

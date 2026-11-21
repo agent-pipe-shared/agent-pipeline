@@ -28,14 +28,14 @@ describe("module-inventory (WP-D2, AC-8, AC-22, AC-23)", () => {
   const schema = getModuleInventorySchema();
 
   describe("1. Map bundle loading and validation", () => {
-    it("successfully loads live map bundle with 5 governed modules", () => {
+    it("successfully loads live map bundle with 6 governed modules", () => {
       const result = loadMapBundle(REPO_ROOT, schema);
       assert.equal(result.ok, true, `loadMapBundle failed: ${result.errors.join("; ")}`);
       assert.equal(result.indexFileExists, true, "Root map index must exist");
-      assert.equal(result.modules.length, 5, "Must load exactly 5 governed modules");
+      assert.equal(result.modules.length, 6, "Must load exactly 6 governed modules");
 
       const moduleIds = result.modules.map((m) => m.id).sort();
-      assert.deepEqual(moduleIds, ["backlog", "governance", "harness", "pipeline-core", "schemas"]);
+      assert.deepEqual(moduleIds, ["backlog", "governance", "harness", "pipeline-core", "repo-tools", "schemas"]);
     });
 
     it("ensures each governed module satisfies all 6 contract-sufficiency fields", () => {

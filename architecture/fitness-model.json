@@ -70,6 +70,23 @@
       "verificationEntryPoints": [
         "plugins/pipeline-core/scripts/check-backlog-state.mjs"
       ]
+    },
+    {
+      "id": "repo-tools",
+      "ownedPaths": [
+        "scripts/**"
+      ],
+      "allowedDependencies": [
+        "pipeline-core",
+        "schemas"
+      ],
+      "authorityEffects": [
+        "read-write-workspace",
+        "execute-node-scripts"
+      ],
+      "verificationEntryPoints": [
+        "plugins/pipeline-core/scripts/module-inventory.test.mjs"
+      ]
     }
   ],
   "allowedBoundaryCrossings": [
@@ -87,6 +104,16 @@
       "from": "harness",
       "to": "schemas",
       "rationale": "Harness validates schemas and verify suite definitions."
+    },
+    {
+      "from": "pipeline-core",
+      "to": "repo-tools",
+      "rationale": "A pipeline-core change may touch the repository's own operating tools that exercise the plugin library (ADR-0107)."
+    },
+    {
+      "from": "harness",
+      "to": "repo-tools",
+      "rationale": "A harness change may touch the repository's own operating tools that run Verify and its derived-file checks (ADR-0107)."
     }
   ],
   "navigationArtifacts": {

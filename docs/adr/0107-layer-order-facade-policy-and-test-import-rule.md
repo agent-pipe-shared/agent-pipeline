@@ -1,0 +1,28 @@
+# ADR-0107: the layer order, the facade policy, no file moves, and the test-import rule (option O1)
+
+> Agent-Pipeline · Sprint Alfred · 2026-11-20
+
+**Status:** accepted (2026-11-20, PO decisions D-2 and D-4 of the architecture remediation plan). It records a structural decision. The code change that makes the boundary check implement the test-import rule (Decision 4) is **not** part of this ADR's delivery.
+
+**Context source:** [`specs/sprint-alfred-epic/plans/architecture-remediation-plan-2026-11-20.md`](../../specs/sprint-alfred-epic/plans/architecture-remediation-plan-2026-11-20.md), sections A.4 (the measured layering), B.1 to B.3 (the derivation rules, the target modules, question Q-TEST) and F.1 (decisions D-2, D-4, D-5).
+
+## Context
+
+The Pipeline's own source breaks the module and size rules it imposes on the projects it governs. The map declares one large module for the whole plugin (`pipeline-core`), and inside it the real import edges run upward: files in `lib/` import `scripts/` and `hooks/`, and `lib/` imports `lib/guard/`. Many files are over the size bound. Splitting the files and restoring the layering has to be done without breaking any artifact that is bound to the current paths and module ids (public contracts, the Verify suite registry, the protected-source tables, the capability inventory, the install closure). Two questions were open: which order the layers have, and how the boundary check treats the imports of test files, which sit beside their source and legitimately import upward (a lib test that runs the script it exercises; about 400 such edges). A third constraint comes from the ownership grammar, which has no prefix glob: a domain module inside `lib/` would need its files moved.
+
+## Decision
+
+1. **The layer order, lowest first.** `schemas` is below the plugin library (`plugins/pipeline-core/lib/*`). The plugin library is below `lib/guard`. `lib/guard` is below the plugin hooks and the plugin scripts, which are peers (neither imports the other). `harness` is above the plugin. **`repo-tools` is the top-level `scripts/` folder; it imports only the plugin library (through its allowed dependencies) and imports nothing from above, and nothing imports it** (the two root files `setup.mjs` and `install-agy.mjs`, which `harness` imports, stay outside this module). An upward import (lib to scripts or hooks, lib to `lib/guard`, plugin to harness) is a defect to remove by moving the shared piece down, never a dependency to declare.
+2. **The facade policy.** A file that is split keeps its path as a facade that imports and re-exports every name of its parts. Export names and behaviour never change. **The facade is permanent**: it is not removed once its importers could be repointed, because the path is bound by public contracts, registries and installed copies. (Removing a facade of five or fewer importers stays an optional later cleanup that needs its own decision; it is not part of this one.)
+3. **No file moves.** The paths of existing files do not change: the module cut follows folders that already exist, and big files are split in place behind a facade. No test file is moved or renamed, which keeps every entry of the protected Verify registry valid. New files are added only where they stay inside the protection and install surfaces of their folder (for example directly under `lib/guard/` for a guard split).
+4. **Q-TEST: option O1.** A test file's relative imports are **not** treated as edges against the declared dependency set of the module that owns the test. They are checked only against that module plus an explicitly declared test surface, so a test may import upward without a finding and without a declared cycle. Option **O2** (move the tests into a tests module) is rejected: 1,202 test files would move, the registry `harness/verify-suites.json` is a protected path, and 54 policy exceptions name tests. Option **O3** (declare the upward test edges as allowed dependencies) is rejected: it declares a cycle and defeats the layering the module cut exists to enforce.
+5. **What is not delivered here.** The code change that makes the boundary check implement O1 (a product change in the check, with no new policy key and no new map field; an older plugin stays stricter and is never refused for it) is a **prerequisite of the layer-module transaction T2**, which cuts `plugins/pipeline-core` into layer modules. T2 waits for the layering to reach zero non-test violations and for that check change. Until then the declared module graph is not cut and the layering is held by shrink-only cases (plan B.5).
+
+## Consequences
+
+- One decision record backs three kinds of work: layering slices (move the shared piece down), size splits (behind a permanent facade), and the map transactions that follow (T1 `repo-tools`, later T2).
+- The module id `pipeline-core` is never renamed or removed, so every record that names it stays resolvable; carved-out modules get longer `ownedPaths` and `pipeline-core` keeps the residue.
+- Permanent facades cost some indirection and a few lines per split file; they buy stable paths for contracts, registries and installed copies.
+- O1 loosens the gate for test files only. Tests stay owned and size-reported; only their upward imports stop counting as dependency violations. A future reader must not read O1 as "tests are unchecked".
+- Domain modules inside `lib/` (critic, codex, design, governance, model, dispatch, agy) are not decided here: they would need file moves, which Decision 3 excludes for this release.
+- No schema, policy key, map field or status value is added by this ADR, so projects read by an older plugin are unaffected.

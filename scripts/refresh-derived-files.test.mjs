@@ -153,7 +153,9 @@ const CC_FILES = [
 ];
 const AUG = "harness/config/verify-case-completion-augmentations.v1.json";
 const policyOf = (ids, maxBytes = 4096) => ({ schema: "pipeline.verify-case-completion-policy.v1", caseIds: ids, maxBytes });
-const suiteSource = (ids) => `import { registerTestCaseCompletion } from "../../plugins/pipeline-core/lib/test-case-completion.mjs";
+// Candidate 33: the fixture suites import the completion library by this specifier; it is interpolated so that the boundary check does not read the text of a fixture as an import of this test file.
+const COMPLETION_SPECIFIER = "../../plugins/pipeline-core/lib/test-case-completion.mjs";
+const suiteSource = (ids) => `import { registerTestCaseCompletion } from "${COMPLETION_SPECIFIER}";
 const ids = ${JSON.stringify(ids)};
 registerTestCaseCompletion({ cases: ids.map((id) => ({ id, name: "case " + id, run() {} })), fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? 3), maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? 4096) });
 `;
@@ -273,7 +275,7 @@ test("RDF14 a changed suite that cannot run is reported FAILED, never skipped si
 
 test("RDF18 a changed suite whose case fails after it declared its ids is still read: the row is extended, the failing exit is named as a note, nothing is skipped", () => {
   const root = mkCcFixture();
-  writeFileSync(join(root, "harness/scripts/alpha.test.mjs"), `import { registerTestCaseCompletion } from "../../plugins/pipeline-core/lib/test-case-completion.mjs";
+  writeFileSync(join(root, "harness/scripts/alpha.test.mjs"), `import { registerTestCaseCompletion } from "${COMPLETION_SPECIFIER}";
 const ids = ["A01", "A02"];
 registerTestCaseCompletion({ cases: ids.map((id) => ({ id, name: "case " + id, run() { if (id === "A02") throw new Error("a late case fails"); } })), fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? 3), maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? 4096) });
 `);
