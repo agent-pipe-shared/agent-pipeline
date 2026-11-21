@@ -1036,6 +1036,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs",
   "plugins/pipeline-core/lib/project-onboarding-v3-recovery-core.mjs",
   "plugins/pipeline-core/lib/human-guard-override-patch-core.mjs",
+  // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
+  // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
+  "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",
   // Candidate 33 (L3-rest edge 2): the pre-commit hook installer code lives in lib/ and the kernel-listed script re-exports it.
   "plugins/pipeline-core/lib/pre-commit-hook-install-core.mjs",
   "plugins/pipeline-core/lib/advisor-prohibition-binding.mjs",
