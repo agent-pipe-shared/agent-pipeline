@@ -1,0 +1,340 @@
+diff --git a/plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs b/plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1c54827f5e825cb37fe0698ccc6050cf03e56f2
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs
+@@ -0,0 +1,176 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C34-G2 (ADR-0112): read-only Critic carry-forward coverage for a Critic-required dispatch record whose commits after a passed (or
++ * PO-residual-accepted) Critic candidate touch only administration and documentation paths. Kept in a read-only leaf (no filesystem-write
++ * API) so the Critic dispatch preflight closure stays write-free.
++ */
++import { existsSync, readdirSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { classifyRegisteredEvidenceOnlyCommits, resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
++import { administrationDocumentationOnlyCommit, decideCriticEvidenceCarry } from "./critic-evidence-carry.mjs";
++import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
++import { DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, isNoDeliveryOutcome, isTerminalOutcome } from "./dispatch-record.mjs";
++import { parseStrictJson } from "./governance-event.mjs";
++
++const PACKET_ID = /^[a-f0-9]{32}$/u;
++const COMMIT_OID = /^[a-f0-9]{40}$/u;
++const FEATURE_LIMIT = 256;
++
++export function deliveredAuthoredDispatchRecord(record) {
++  if (!record || typeof record !== "object") return false;
++  if (record.schema === DISPATCH_RECORD_SCHEMA) {
++    return (record.outcomeClassification?.kind === "authored-commit" || record.outcomeClassification?.kind === "orchestrator-attested")
++      && Array.isArray(record.commits) && record.commits.length === 1 && record.commits[0] === record.candidateCommit;
++  }
++  return record.schema === PREVIOUS_DISPATCH_RECORD_SCHEMA
++    && isTerminalOutcome(record.outcome) && !isNoDeliveryOutcome(record.outcome)
++    && Array.isArray(record.commits) && record.commits.length > 0 && record.commits.at(-1) === record.candidateCommit;
++}
++
++function discoverCoursesAtHead(root, gitRead) {
++  const repoRoot = resolve(root);
++  let head;
++  try { head = gitRead(["rev-parse", "HEAD"]); } catch { return { head: null, byPacket: new Map() }; }
++  if (!COMMIT_OID.test(head ?? "")) return { head: null, byPacket: new Map() };
++  const byPacket = new Map();
++  let listing = "";
++  try { listing = gitRead(["ls-tree", "--name-only", "-d", head, "specs/"]); } catch { listing = ""; }
++  for (const entry of listing.split("\n").filter(Boolean).slice(0, FEATURE_LIMIT)) {
++    const featureId = entry.replace(/^specs\//u, "");
++    let resolved;
++    try { resolved = resolveRetainedCriticCourseRecords({ repoRoot, featureId, candidateCommit: head }); } catch { continue; }
++    const history = Array.isArray(resolved?.history) ? resolved.history : [];
++    for (let index = 0; index < history.length; index += 1) {
++      const packetId = history[index]?.request?.packetId;
++      if (typeof packetId === "string") {
++        byPacket.set(packetId, { featureId, history, isLast: index === history.length - 1, lastCommit: history.at(-1)?.candidate?.commit ?? null, genesisBase: history[0]?.diff?.base ?? null });
++      }
++    }
++  }
++  return { head, byPacket };
++}
++
++function rangeCarriesWithoutContent({ root, reviewedCommit, targetCommit, featureId }) {
++  if (typeof featureId === "string" && featureId.length > 0) {
++    try {
++      const range = classifyRegisteredEvidenceOnlyCommits({
++        repoRoot: root, featureId, baseCommit: reviewedCommit, candidateCommit: targetCommit, admitCriticExports: true,
++      });
++      if (Array.isArray(range?.rangeCommits) && range.rangeCommits.length > 0 && range.correctionCommits.length === 0) return true;
++    } catch { /* fall through to pure path-set carry */ }
++  }
++  const carried = decideCriticEvidenceCarry({
++    repoRoot: root, reviewedCommit, candidateCommit: targetCommit,
++    featureIds: typeof featureId === "string" && featureId.length > 0 ? [featureId] : null,
++  });
++  return carried?.carried === true;
++}
++
++function commitsCarriedFromReview({ root, record, reviewedCommit, genesisBase, featureId, gitIsAncestor, gitIsAtOrBeforeBase }) {
++  if (!deliveredAuthoredDispatchRecord(record)) return false;
++  const target = record.candidateCommit;
++  if (!COMMIT_OID.test(target ?? "") || target === reviewedCommit
++    || gitIsAncestor(target, reviewedCommit) || !gitIsAncestor(reviewedCommit, target)) return false;
++  const featureIds = typeof featureId === "string" && featureId.length > 0 ? [featureId] : null;
++  for (const commit of record.commits) {
++    if (!COMMIT_OID.test(commit ?? "")) return false;
++    if (genesisBase !== null && COMMIT_OID.test(genesisBase ?? "") && gitIsAncestor(commit, reviewedCommit) && !gitIsAtOrBeforeBase(commit, genesisBase)) continue;
++    if (gitIsAncestor(commit, reviewedCommit) || !gitIsAncestor(reviewedCommit, commit)) return false;
++    if (!administrationDocumentationOnlyCommit(root, commit, { featureIds })) return false;
++  }
++  return rangeCarriesWithoutContent({ root, reviewedCommit, targetCommit: target, featureId });
++}
++
++/**
++ * Finding (string) or null when an addendum's `candidateCommit` descends from `addendum.reviewCandidateCommit` across only
++ * administration/documentation and registered evidence commits. Throws via `gitRead` when `candidateCommit` is not a descendant
++ * either (side branch), preserving the caller's existing readback error.
++ */
++export function postReviewCarryAddendumFinding({ root, addendum, recordBytes, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase, readCourseHistory }) {
++  gitRead(["merge-base", "--is-ancestor", addendum.reviewCandidateCommit, addendum.candidateCommit]);
++  let sourceRecord;
++  try { sourceRecord = parseStrictJson(recordBytes); }
++  catch { return "Critic addendum does not bind a valid dispatch record"; }
++  const discovered = discoverCoursesAtHead(root, gitRead);
++  let courseInfo = discovered.byPacket.get(addendum.criticPacketId) ?? null;
++  if (courseInfo === null && typeof readCourseHistory === "function") {
++    try {
++      const history = readCourseHistory({ root, gitRead, criticPacketId: addendum.criticPacketId });
++      if (Array.isArray(history) && history.length > 0) {
++        const index = history.findIndex((row) => row?.request?.packetId === addendum.criticPacketId);
++        if (index >= 0) {
++          courseInfo = {
++            featureId: history[0]?.courseBinding?.originalFeatureId ?? null,
++            history, isLast: index === history.length - 1,
++            lastCommit: history.at(-1)?.candidate?.commit ?? null, genesisBase: history[0]?.diff?.base ?? null,
++          };
++        }
++      }
++    } catch { courseInfo = null; }
++  }
++  if (courseInfo !== null && (!courseInfo.isLast || courseInfo.lastCommit !== addendum.reviewCandidateCommit)) {
++    return "the addendum must name the last round of the registered Critic course (an earlier round does not carry past a later round)";
++  }
++  const ok = commitsCarriedFromReview({
++    root, record: sourceRecord, reviewedCommit: addendum.reviewCandidateCommit,
++    genesisBase: courseInfo?.genesisBase ?? null, featureId: courseInfo?.featureId ?? null,
++    gitIsAncestor: (a, b) => gitIsAncestor(gitRead, a, b),
++    gitIsAtOrBeforeBase: (a, b) => gitIsAtOrBeforeBase(gitRead, a, b),
++  });
++  return ok && (bound?.critic?.reviewPass === true || (bound?.residual !== null && bound?.residual !== undefined))
++    ? null
++    : "consumed Critic receipt is unavailable or invalid (post-review candidate touches paths outside the administration and documentation carry-forward set)";
++}
++
++/**
++ * Lazy per-scan lookup for `evaluateRepositoryCriticSkipCoverage`: covers a delivered Critic-required record without needing an
++ * addendum commit when a passed (or residual-accepted) consumed Critic receipt carries forward across every commit of the record.
++ */
++export function createPostReviewCarryLookup({ root, gitRead, gitIsAncestor, gitIsAtOrBeforeBase, readBound, loadResidualDeps }) {
++  let candidates = null;
++  let headCommit = null;
++  const init = () => {
++    if (candidates !== null) return;
++    candidates = [];
++    try {
++      const gitCommonDir = resolve(root, gitRead(["rev-parse", "--git-common-dir"]));
++      const controlRoot = join(gitCommonDir, "agent-pipeline", "critic-packets");
++      if (!existsSync(controlRoot)) return;
++      const packetIds = readdirSync(controlRoot).filter((name) => PACKET_ID.test(name)).sort();
++      if (packetIds.length === 0) return;
++      const discovered = discoverCoursesAtHead(root, gitRead);
++      headCommit = discovered.head;
++      if (headCommit === null) return;
++      for (const packetId of packetIds) {
++        try {
++          const { receipt } = readConsumedCandidateReceipt({ controlRoot, packetId });
++          const reviewedCommit = receipt?.candidate?.commit;
++          const reviewedTree = receipt?.candidate?.tree;
++          if (!COMMIT_OID.test(reviewedCommit ?? "") || !COMMIT_OID.test(reviewedTree ?? "")) continue;
++          const courseInfo = discovered.byPacket.get(packetId) ?? null;
++          if (courseInfo !== null && (!courseInfo.isLast || courseInfo.lastCommit !== reviewedCommit)) continue;
++          const residualDeps = loadResidualDeps({ gitCommonDir, projectDir: root, criticPacketId: packetId }) ?? undefined;
++          const bound = readBound({ gitCommonDir, criticPacketId: packetId, candidate: { commit: reviewedCommit, tree: reviewedTree } }, residualDeps);
++          if (bound?.critic?.reviewPass !== true && (bound?.residual === null || bound?.residual === undefined)) continue;
++          candidates.push({ packetId, reviewedCommit, featureId: courseInfo?.featureId ?? null, genesisBase: courseInfo?.genesisBase ?? null });
++        } catch { /* non-consumed or failed/unaccepted packet cannot carry */ }
++      }
++    } catch { candidates = []; }
++  };
++  return (record) => {
++    if (!deliveredAuthoredDispatchRecord(record)) return null;
++    init();
++    if (candidates.length === 0 || headCommit === null) return null;
++    if (!gitIsAncestor(gitRead, record.candidateCommit, headCommit)) return null;
++    for (const entry of candidates) {
++      if (commitsCarriedFromReview({
++        root, record, reviewedCommit: entry.reviewedCommit, genesisBase: entry.genesisBase, featureId: entry.featureId,
++        gitIsAncestor: (a, b) => gitIsAncestor(gitRead, a, b),
++        gitIsAtOrBeforeBase: (a, b) => gitIsAtOrBeforeBase(gitRead, a, b),
++      })) {
++        return { criticPacketId: entry.packetId, reviewCandidateCommit: entry.reviewedCommit };
++      }
++    }
++    return null;
++  };
++}
+diff --git a/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs b/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
+index a1655214d3b27a3988cb6ce412fd307997fb93d2..882cdf38fbd58614b934479d918e9f58461a3e4b 100644
+--- a/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
+@@ -1158,3 +1158,65 @@ test("(k) a write failure leaves the plan refusing with its typed code and no pa
+     assert.ok(lstatSync(blocked).isSymbolicLink(), "the pre-existing entry is left as it was");
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++// C34-G2 + C34-G3 (ADR-0111, ADR-0112, Codex greenfield): round 1 raises a major, code is fixed, round 2 reviews the code fix and fails only on
++// minors accepted by the PO; a subsequent T1 dispatch fixes a documentation value (docs/contracts/interface.md) after round 2's candidate.
++test("(l) ADR-0111 + ADR-0112: post-review documentation-only T1 dispatch is covered by Critic carry-forward and carried round-1 major resolves", async () => {
++  const { readLapsedCriticFindings } = await import("../critic-lapsed-findings.mjs");
++  const { evaluateRepositoryCriticSkipCoverage } = await import("../../scripts/check-critic-skip-coverage.mjs");
++  const fx = w9Course({ label: "c34-g2g3", rounds: W9_ROUNDS_LAST_ACCEPTED(), slices: ["TASK-ONE", "TASK-TWO"] });
++  try {
++    const { root } = fx;
++    // Post-review documentation-only T1 dispatch commit after round 2's candidate (mirroring a contract doc correction after the last Critic round).
++    w9Put(root, "docs/contracts/interface.md", "Decoder memory limit: 64 MB\n");
++    const docCommit = w9CommitPaths(root, ["docs/contracts/interface.md"], "docs(contracts): align decoder limit\n\nAI-Assisted: true\nDispatch: FN-DOC-CORRECTION (goldfish)");
++    w9Put(root, "scratch/briefing-FN-DOC-CORRECTION.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-DOC-CORRECTION", candidateCommit: git(root, ["rev-parse", `${docCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/contracts/interface.md"], criticDecision: w9Required() })}\n-->\n`);
++    w9Put(root, "scratch/handback-FN-DOC-CORRECTION.txt", "Updated interface contract memory limit.\n");
++    w9Put(root, "scratch/attested-FN-DOC-CORRECTION.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-DOC-CORRECTION.md", handbackPath: "scratch/handback-FN-DOC-CORRECTION.txt", commits: [docCommit] }));
++    const attested = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-DOC-CORRECTION.json"]);
++    assert.equal(attested.status, 0, `${attested.text}${attested.stderr}`);
++    w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "TASK-TWO", "FN-DOC-CORRECTION"])));
++    w9CommitPaths(root, ["evidence/dispatch-record-FN-DOC-CORRECTION.json"], "persist doc-correction dispatch record");
++    // Start the close lifecycle with all 3 slices in the delivery queue; derive and commit addenda for TASK-ONE and TASK-TWO.
++    const session = w9CloseSession(root);
++    const derived = session.planPrepared();
++    assert.equal(derived.body.code, "CLOSE-CRITIC-ADDENDA-WRITTEN", JSON.stringify(derived.body));
++    const head = w9CommitPaths(root, derived.body.criticAddenda.commitPaths, "persist derived Critic addenda");
++    // G3: carried round-1 major resolves because round 2 reviewed src/fix2.mjs and round 2's minors are residual-accepted.
++    const lapsed = readLapsedCriticFindings({ repoRoot: root, featureId: COURSE_FEATURE, candidateCommit: head, gitCommonDir: w9CommonDir(root), projectDir: root, boundPacketId: fx.lastPacketId });
++    assert.equal(lapsed.status, "clear", JSON.stringify(lapsed));
++    assert.deepEqual(lapsed.open, []);
++    // G2: coverage succeeds directly via Critic carry-forward and names the carry-forward reason and packet id.
++    const coverage = evaluateRepositoryCriticSkipCoverage({ root, taskIds: ["TASK-ONE", "TASK-TWO", "FN-DOC-CORRECTION"] });
++    assert.equal(coverage.ok, true, JSON.stringify(coverage));
++    assert.equal(coverage.carriedForwardRecordCount, 1);
++    assert.match(coverage.reason, new RegExp(`1 carried over administration/documentation paths from Critic packet ${fx.lastPacketId}`, "u"));
++    // And the real close coordinator reaches feature-close-prepared without forcing another addendum commit, recording all 3 slices.
++    const close = session.planPrepared();
++    assert.equal(close.status, 0, JSON.stringify(close.body));
++    assert.equal(close.body.phase, "feature-close-prepared");
++    assert.deepEqual(close.body.courseAuthorship.dispatchRecord, ["FN-DOC-CORRECTION", "TASK-ONE", "TASK-TWO"]);
++    assert.equal(invokeAction(close.body.nextAction).body.status, "applied");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("(l) ADR-0112 negative: a post-review T1 dispatch touching a product path (src/) is never carried forward and blocks close", () => {
++  const fx = w9Course({ label: "c34-g2-neg", rounds: W9_ROUNDS_LAST_ACCEPTED(), slices: ["TASK-ONE"] });
++  try {
++    const { root } = fx;
++    w9Put(root, "src/post-review-code.mjs", "export const limit = 64;\n");
++    const codeCommit = w9CommitPaths(root, ["src/post-review-code.mjs"], "feat(core): post-review code change\n\nAI-Assisted: true\nDispatch: FN-POST-CODE (goldfish)");
++    w9Put(root, "scratch/briefing-FN-POST-CODE.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CODE", candidateCommit: git(root, ["rev-parse", `${codeCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["src/post-review-code.mjs"], criticDecision: w9Required() })}\n-->\n`);
++    w9Put(root, "scratch/handback-FN-POST-CODE.txt", "Changed product code.\n");
++    w9Put(root, "scratch/attested-FN-POST-CODE.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CODE.md", handbackPath: "scratch/handback-FN-POST-CODE.txt", commits: [codeCommit] }));
++    assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CODE.json"]).status, 0);
++    w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CODE"])));
++    w9CommitPaths(root, ["evidence/dispatch-record-FN-POST-CODE.json"], "persist code dispatch record");
++    const session = w9CloseSession(root);
++    const derived = session.planPrepared();
++    assert.equal(derived.body.code, "CLOSE-CRITIC-ADDENDA-WRITTEN");
++    w9CommitPaths(root, derived.body.criticAddenda.commitPaths, "persist derived Critic addenda");
++    const refused = session.planPrepared();
++    assertRefusedForMissingCritic(refused, { named: ["FN-POST-CODE"], notNamed: ["TASK-ONE"] });
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index c03a839a773a34dad3eaa5a6e0773c99d53a0fa1..e54c795f51b9f0ba6e0204e98d98c47ffbfa9f07 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -29,6 +29,7 @@ import { canonicalJson, sha256, packetDigestMatches, readConsumedCandidateResult
+ import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
+ import { readCriticPoExceptionEnvelopes, requireCriticPoException } from "./critic-po-exception.mjs";
+ import { AGY_HOST_OBSERVED_TRAILER, agyAuthoredRecordBytes } from "./agy-host-observed-receipt.mjs";
++import { createPostReviewCarryLookup, postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ export const DEFAULT_ROOT = resolve(HERE, "..", "..", "..");
+@@ -458,7 +459,7 @@ function boundCriticReviewFinding(root, addendum, recordBytes, options = {}) {
+       cwd: root, maxBuffer: 1024 * 1024, env: gitEnv,
+     }));
+     const gitCommonDir = resolve(root, gitRead(["rev-parse", "--git-common-dir"]));
+-    gitRead(["merge-base", "--is-ancestor", addendum.candidateCommit, addendum.reviewCandidateCommit]);
++    const ancestorOfReviewed = gitIsAncestor(gitRead, addendum.candidateCommit, addendum.reviewCandidateCommit);
+     const tree = gitRead(["rev-parse", "--verify", `${addendum.reviewCandidateCommit}^{tree}`]);
+     // D217 (N35 A): the PO residual acceptance of this packet's receipt (the same loader Verify and the push gate use) reaches the
+     // receipt reader, which admits a failed receipt only through a candidate-, digest- and finding-set-bound, all-minor acceptance.
+@@ -477,6 +478,9 @@ function boundCriticReviewFinding(root, addendum, recordBytes, options = {}) {
+     }
+     // A failed receipt never binds without a valid PO residual acceptance (`residual` is non-null only then).
+     if (bound.critic.reviewPass !== true && (bound.residual === null || bound.residual === undefined)) return FAILED_RECEIPT_FINDING;
++    if (!ancestorOfReviewed) {
++      return postReviewCarryAddendumFinding({ root, addendum, recordBytes, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase, readCourseHistory: options.readCourseHistory ?? defaultReadCourseHistory });
++    }
+     if (bound?.packet?.request?.taskId !== addendum.taskId) {
+       // D212 (N33 B): task-id equality stays sufficient (below); a receipt of another task id is a course receipt and satisfies the
+       // record when the record's commit lies inside the receipt's reviewed range or, D217 (N35 B), inside the union of the
+@@ -1317,6 +1321,15 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
+   let skipRecordCount = 0;
+   let requiredRecordCount = 0;
+   let criticEvidenceRecordCount = 0;
++  let carriedForwardRecordCount = 0;
++  const carriedPackets = new Set();
++  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
++  const defaultGitRead = options.gitRead ?? ((args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1024 * 1024, env: gitEnv }).trim());
++  const carryLookup = createPostReviewCarryLookup({
++    root, gitRead: defaultGitRead, gitIsAncestor, gitIsAtOrBeforeBase,
++    readBound: options.readBoundCriticReceipt ?? ((input, deps) => readBoundConsumedCriticReceipt(input, deps)),
++    loadResidualDeps: options.loadResidualDeps ?? ((input) => loadResidualAcceptanceDepsForPacket(input)),
++  });
+   let reconciledLegacyRecordCount = 0;
+   let administrativelyRetiredRecordCount = 0;
+   // Optional scope: only records belonging to one of these ids (`sliceId ?? taskId`) are evaluated.
+@@ -1393,11 +1406,18 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
+         if (portable?.ok && portable.authority === "host-observed-portable") {
+           criticEvidenceRecordCount += 1;
+         } else {
+-          requiredRecordCount += 1;
+-          requiredTaskIds.add(record.taskId);
+-          findings.push(portable && portable.code !== "agy-export-missing"
+-            ? `${path}: signed portable Agy export is invalid (${portable.code})`
+-            : `${path}: Critic is required by ${record.criticRequired.appliedRow}; task/candidate/digest-bound criticEvidence is missing`);
++          const carried = portable && portable.code !== "agy-export-missing" ? null : carryLookup(record);
++          if (carried !== null) {
++            criticEvidenceRecordCount += 1;
++            carriedForwardRecordCount += 1;
++            carriedPackets.add(carried.criticPacketId);
++          } else {
++            requiredRecordCount += 1;
++            requiredTaskIds.add(record.taskId);
++            findings.push(portable && portable.code !== "agy-export-missing"
++              ? `${path}: signed portable Agy export is invalid (${portable.code})`
++              : `${path}: Critic is required by ${record.criticRequired.appliedRow}; task/candidate/digest-bound criticEvidence is missing`);
++          }
+         }
+       }
+       continue;
+@@ -1417,7 +1437,7 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
+     ok,
+     finding: !ok,
+     reason: ok
+-      ? `${skipRecordCount} skipped and ${criticEvidenceRecordCount} evidenced v3/v4 dispatch record(s); ${legacyRecordCount} pre-cutover record(s) preserved as legacy (${reconciledLegacyRecordCount} byte-bound no-commit reconciliation(s))`
++      ? `${skipRecordCount} skipped and ${criticEvidenceRecordCount} evidenced v3/v4 dispatch record(s)${carriedForwardRecordCount > 0 ? ` (${carriedForwardRecordCount} carried over administration/documentation paths from Critic packet ${[...carriedPackets].join(", ")})` : ""}; ${legacyRecordCount} pre-cutover record(s) preserved as legacy (${reconciledLegacyRecordCount} byte-bound no-commit reconciliation(s))`
+       : findings.length > 0
+         ? `${findings.length} dispatch/evidence validation finding(s); ${uncoveredRecordCount} applicable v3/v4 record(s) remain uncovered`
+         : `${uncoveredRecordCount} of ${applicableRecordCount} applicable v3/v4 dispatch record(s) lack a valid per-record Critic disposition`,
+@@ -1426,6 +1446,7 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
+     legacyRecordCount,
+     criticArtifactCount: criticEvidenceRecordCount,
+     criticEvidenceRecordCount,
++    ...(carriedForwardRecordCount > 0 ? { carriedForwardRecordCount } : {}),
+     requiredRecordCount,
+     skipRecordCount,
+     reconciledLegacyRecordCount,

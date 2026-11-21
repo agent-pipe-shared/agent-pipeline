@@ -1,0 +1,84 @@
+diff --git a/plugins/pipeline-core/lib/critic-po-exception-host.mjs b/plugins/pipeline-core/lib/critic-po-exception-host.mjs
+index c33d747b95399240036985dbfb1cbe2c5bfbbee1..a55e2be19d7811b83c7ce0a8d443e9978d59253f 100644
+--- a/plugins/pipeline-core/lib/critic-po-exception-host.mjs
++++ b/plugins/pipeline-core/lib/critic-po-exception-host.mjs
+@@ -8,10 +8,18 @@
+  */
+ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { CRITIC_PO_EXCEPTION_KIND } from "./critic-po-exception.mjs";
++import { renderPoTerminalCommand } from "./copy-safe-command.mjs";
+ import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
+ import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
+ 
++/** C34-F1b: the PO's signing step for a written request, as the shared copy-safe block for the PO's own terminal (as at the design, push and acceptance gates), never a line the agent assembles. */
++export function criticPoExceptionSignBlock({ root, requestPath }) {
++  return renderPoTerminalCommand({ label: "PO signs the Critic PO exception", executable: process.execPath,
++    argv: [fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
++}
++
+ /** The trust anchors of the PO proof policy, or none when the policy does not read. */
+ function trustAnchorsOf(root) {
+   const policy = readCriticalHumanProofPolicy(root);
+diff --git a/plugins/pipeline-core/lib/critic-po-exception.mjs b/plugins/pipeline-core/lib/critic-po-exception.mjs
+index 93c201e65aa4be9675b0051eded71879775fd768..6d8329e96c7f8c44c40d4694c54932c54d55a357 100644
+--- a/plugins/pipeline-core/lib/critic-po-exception.mjs
++++ b/plugins/pipeline-core/lib/critic-po-exception.mjs
+@@ -220,7 +220,7 @@ export function runCriticPoExceptionVerb({ verb, spec, packet, admission, mode,
+     writeRequestFile(requestPath, built.request);
+     return { ok: true, status: "request-written", mode: readMode, requestPath, proofPath, intentSha256: built.request.intentSha256,
+       next: readMode === "chat" ? "after the PO has said yes in the chat, run po-exception-finalize with the same spec file; it records the chat-attributed approval"
+-        : "hand the PO exactly this one line for their own terminal: po-human-approval.mjs sign-intent --repo-root <repo> --request <requestPath>; then run po-exception-finalize with the same spec file; do not change the tree in between" };
++        : "hand the PO exactly the sign-intent block in poCommand (printed below the JSON), never re-typed or joined into one line; then run po-exception-finalize with the same spec file; do not change the tree in between" };
+   }
+   // A request cleared by an earlier run (an entries exception is cleared first, then merged, then finalized by a second run) is reused, never cleared twice: a consumed proof is single use.
+   const existing = verifyClearedCriticPoException({ intentSha256: built.request.intentSha256, packetId: packet.packetId, envelopes: readEnvelopes(), now });
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 4f9efd0c8e3fd2e57dd3a8e06ee8d51dd07a6190..7b62289dca7e0541f982fe268ed0e40195a9c8b6 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -26,7 +26,7 @@ import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAd
+ import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
+ import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, validateSessionCriticReceipt, independenceFlagsConsistent, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "../lib/session-critic-finalizer-read.mjs";
+ import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
+-import { criticPoExceptionHostPorts } from "../lib/critic-po-exception-host.mjs";
++import { criticPoExceptionHostPorts, criticPoExceptionSignBlock } from "../lib/critic-po-exception-host.mjs";
+ export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
+ import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
+ export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
+@@ -1081,7 +1081,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
+         ...criticPoExceptionHostPorts({ root, readJson: (path) => readBoundedJson(root, path, "SCF-PO-EXCEPTION-PROOF"), ...(deps.readApprovalModeFn ? { readMode: deps.readApprovalModeFn } : {}) }),
+         finalize: (exception) => finalizeSessionCriticReview({ ...common, ...(exception.request.scope.kind === "round" ? {} : { verdict: (() => { try { return readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE"); } catch { fail("SCF-PO-EXCEPTION-MERGE-FIRST", "the exception is cleared and recorded; merge with critic-split-merge.mjs --packet <id> --po-exception <request file> --out <verdict file>, then run this verb again"); } })() }), poException: exception }, deps) });
+       return Object.freeze({ exitCode: outcome.ok === true && (outcome.finalization === undefined || outcome.finalization.status === "completed") ? 0 : 2,
+-        output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });
++        output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome, ...(outcome.status === "request-written" && outcome.mode === "signature" ? { poCommand: criticPoExceptionSignBlock({ root, requestPath: outcome.requestPath }) } : {}) } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });
+     }
+     const verdict = readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE");
+     const result = finalizeSessionCriticReview({ ...common, verdict, ...(optIn ? { allowCallerAuthoredFallback: true } : {}) }, deps);
+@@ -1138,7 +1138,7 @@ if (isDirectInvocation(import.meta.url)) {
+     process.stdout.write(`${takeoverVerbHelp(argv[0])}\n`);
+   } else {
+     const result = runSessionCriticFinalizerCli(argv);
+-    process.stdout.write(`${JSON.stringify(result.output)}\n`);
++    process.stdout.write(`${JSON.stringify(result.output)}\n`); if (typeof result.output?.poCommand === "string") process.stderr.write(`${result.output.poCommand}\n`);
+     process.exitCode = result.exitCode;
+   }
+ }
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index f7ebc036b3910626269861c308c7d25f9823f344..a80d90ddcd58f7aa934165476a7d0b6beed5aaa3 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -1030,6 +1030,12 @@ test("C33A scope round: po-exception-request writes the request, signature mode
+     assert.equal(written.output.status, "request-written");
+     assert.equal(written.output.mode, "signature", "unset mode is signature");
+     assert.match(written.output.requestPath, /^scratch\/critic-po-exception-request-[a-f0-9]{16}\.json$/u);
++    // C34-F1b: the signing step is the shared copy-safe block, never a line the agent assembles from a placeholder text.
++    const { renderPoTerminalCommand } = await import("../lib/copy-safe-command.mjs");
++    assert.equal(written.output.poCommand, renderPoTerminalCommand({ label: "PO signs the Critic PO exception", executable: process.execPath,
++      argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", fx.root, "--request", written.output.requestPath] }).text);
++    assert.ok(written.output.poCommand.split("\n").every((line) => line.length <= 72), written.output.poCommand);
++    assert.match(written.output.next, /poCommand/u); assert.doesNotMatch(written.output.next, /<requestPath>/u);
+     assert.equal(JSON.parse(readFileSync(join(fx.root, written.output.requestPath), "utf8")).scope.kind, "round");
+     // Signature mode needs the PO's proof; the agent cannot supply one, and nothing is consumed by the refusal.
+     const refused = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath]);

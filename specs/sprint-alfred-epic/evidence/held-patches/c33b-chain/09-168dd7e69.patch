@@ -1,0 +1,115 @@
+diff --git a/backlog/items/2026-11-21-antigravity-greenfield-findings-for-candidate-34.md b/backlog/items/2026-11-21-antigravity-greenfield-findings-for-candidate-34.md
+index 115fc4093d76afb5a7fdbffe92dd336f72e879f7..9f312c8521460e16566db950229803c623fbd855 100644
+--- a/backlog/items/2026-11-21-antigravity-greenfield-findings-for-candidate-34.md
++++ b/backlog/items/2026-11-21-antigravity-greenfield-findings-for-candidate-34.md
+@@ -20,24 +20,24 @@ An Antigravity greenfield run on candidate 33 delivered a feature end to end in
+ 
+ | # | Finding | Checked | Triage |
+ |---|---|---|---|
+-| F1 | `finish-feature.mjs` hands the PO the acceptance signing command (`ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED`, line ~801) and the SBOM override command (line ~485) as one raw line built by `humanCommandLine`. The PO's terminal wrapped it and the command failed; the design and push gates already print a copy-safe block (`lib/copy-safe-command.mjs`). The closed item `2026-08-28-po-facing-commands-are-not-uniformly-rendered-break-safe` did not reach these two emitters. | confirmed in code | fix in 34 |
+-| F2 | After `close-feature` (no `activeFeature`), `guard-devplan` lets the main agent edit product code and the sealed `spec.md` of the closed feature. This is the documented fail-open ("no state has no activeFeature", hook header), not an accident, so closing it changes a rule. | confirmed in code, documented behaviour | PO decision |
+-| F3 | Goldfish briefings carry no line-bound check: `dispatch-briefing.mjs` and `prepare-dispatch.mjs` never read `architecture/boundary-policy.json`. Four of five modules came back over 1,000 lines and a whole compaction wave of four Goldfish followed (about 880k tokens). | confirmed in code | fix in 34: add the bound of the owned files to the DoD checks when a boundary policy exists |
++| F1 | `finish-feature.mjs` hands the PO the acceptance signing command (`ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED`, line ~801) and the SBOM override command (line ~485) as one raw line built by `humanCommandLine`. The PO's terminal wrapped it and the command failed; the design and push gates already print a copy-safe block (`lib/copy-safe-command.mjs`). The closed item `2026-08-28-po-facing-commands-are-not-uniformly-rendered-break-safe` did not reach these two emitters. | confirmed in code | done in 33b (plus `session-critic-finalizer.mjs` `po-exception-request`, `C34-F1b`) |
++| F2 | After `close-feature` (no `activeFeature`), `guard-devplan` lets the main agent edit product code and the sealed `spec.md` of the closed feature. This is the documented fail-open ("no state has no activeFeature", hook header), not an accident, so closing it changes a rule. | confirmed in code, documented behaviour | PO decision (fix in 34) |
++| F3 | Goldfish briefings carry no line-bound check: `dispatch-briefing.mjs` and `prepare-dispatch.mjs` never read `architecture/boundary-policy.json`. Four of five modules came back over 1,000 lines and a whole compaction wave of four Goldfish followed (about 880k tokens). | confirmed in code | done in 33b: added the bound and ratchets of owned files to DoD checks when a boundary policy exists |
+ | F4a | On Antigravity the child check reports `agy-native-child-model-mismatch` for `goldfish-implementor` resolved to `gemini-4-hydrogen-tiered-high`: `tierOf` knows only the flash and pro families. | confirmed | folded into `2026-11-21-antigravity-routes-name-gemini-3-models` (34) |
+-| F4b | Three Antigravity Goldfish failed their first `read_file` because the bootstrap names repo-relative paths and Antigravity's `read_file` takes only absolute paths. | report evidence | fix in 34: the Antigravity Goldfish briefing names the worktree root before relative paths |
++| F4b | Three Antigravity Goldfish failed their first `read_file` because the bootstrap names repo-relative paths and Antigravity's `read_file` takes only absolute paths. | report evidence | done in 33b: the Antigravity Goldfish briefing leads with the worktree-root absolute-path rule before relative paths |
+ | F5a | Parallel worktree branches of one wave: only the first lands by fast-forward with its own authorship; the others land as `Commit-Act: orchestrator` (`orchestrator-attested`, `hostObserved: false`). | report evidence | see `2026-11-21-audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations` |
+-| F5b | `docs/operating-model.md` §307-312 asks for one Correction Goldfish per batch; the run used three in parallel along disjoint modules, faster and accepted by the Critic. | confirmed | PO decision (rule change) |
+-| F6 | `push-init.mjs` reports its checks green, then `guard-push` refuses the push because `evidence/security-latest.json` was not produced for the push remote (`security-scan.mjs --remote`). `push-init` also accepts an `--transport-reference` key path that does not exist. | confirmed in code (no existence check) | fix in 34: push-init names or runs the remote scan; a missing key path is refused by `existsSync` (never read) |
+-| S1 | `resume-hint.mjs consume` needs `--session-id`, its help does not lead with it. | report | fix in 34 (text) |
+-| S2 | `design-review-receipt.mjs create`: the PRD given in `--prd` and `--companion` fails with a generic `DRR-SOURCES`. | report | fix in 34: name the duplicate path |
+-| S3 | `dispatch-briefing.mjs`: a new file must be listed in `paths` and `newFiles`; `DBG-PACKAGE-PATH-MISSING` does not say so. | report | fix in 34: say it in the refusal, or add `newFiles` to `paths` |
+-| S4 | `prepare-dispatch.mjs critic` writes the briefing but not the Antigravity native-dispatch request (`RDP-PACKET-SHAPE`, `RDP-REQUIRED-PATHS`). | report | fix in 34 |
+-| S5 | Readiness reviewer on Antigravity needs `Model: "pro"`, the Critic forbids a model (`DISPATCH-MODEL-MISSING`). | report | fix in 34: one rule in `antigravity-native-dispatch.md`, or the same rule |
+-| S6 | `register-feature-package.mjs`: evidence under `specs/*/evidence/` is refused by `commit-pipeline-owned.mjs` (`CPO-ARGS`), then the commit lacked the `Dispatch:` trailer. | report | fix in 34: the help names `git commit -F` with both trailers |
+-| S7 | `--add-delta-request` first refuses (exit 2) to write a skeleton by design. | report | fix in 34: a skeleton step with exit 0 |
+-| S8 | `ls -la scratch/acceptance-*` refused as `GUARD-READ-COMMAND-UNSUPPORTED`. | report | fix in 34: admit a simple glob under `scratch/` in a read-only `ls` |
+-| S9 | `GUARD-LIFECYCLE-NOT-READY` before `bootstrap-bind` does not name the step that comes first. | report | fix in 34 (text) |
+-| S10 | `gh auth switch` is refused (`DELIVERY-GH-UNCLASSIFIED`). | report | check in 34 whether an account switch should be classified |
++| F5b | `docs/operating-model.md` §307-312 asks for one Correction Goldfish per batch; the run used three in parallel along disjoint modules, faster and accepted by the Critic. | confirmed | PO decision (fix in 34) |
++| F6 | `push-init.mjs` reports its checks green, then `guard-push` refuses the push because `evidence/security-latest.json` was not produced for the push remote (`security-scan.mjs --remote`). `push-init` also accepts an `--transport-reference` key path that does not exist. | confirmed in code (no existence check) | done in 33b: `push-init` checks v1 `security-latest.json` remote binding and refuses a missing SSH key path via `existsSync` (never read) |
++| S1 | `resume-hint.mjs consume` needs `--session-id`, its help does not lead with it. | report | done in 33b |
++| S2 | `design-review-receipt.mjs create`: the PRD given in `--prd` and `--companion` fails with a generic `DRR-SOURCES`. | report | done in 33b: names the duplicate or overlapping path |
++| S3 | `dispatch-briefing.mjs`: a new file must be listed in `paths` and `newFiles`; `DBG-PACKAGE-PATH-MISSING` does not say so. | report | done in 33b: stated explicitly in `DBG-PACKAGE-PATH-MISSING` |
++| S4 | `prepare-dispatch.mjs critic` writes the briefing but not the Antigravity native-dispatch request (`RDP-PACKET-SHAPE`, `RDP-REQUIRED-PATHS`). | report | done in 33b: returns ready `next.agyNativeRequests` skeleton(s) bound to HEAD with `requiredPaths` and `requiredPathSha256` |
++| S5 | Readiness reviewer on Antigravity needs `Model: "pro"`, the Critic forbids a model (`DISPATCH-MODEL-MISSING`). | report | done in 33b: aligned `antigravity-native-dispatch.md` with configured duty `Model` rules and bare `TypeName` |
++| S6 | `register-feature-package.mjs`: evidence under `specs/*/evidence/` is refused by `commit-pipeline-owned.mjs` (`CPO-ARGS`), then the commit lacked the `Dispatch:` trailer. | report | done in 33b: help and `CPO-ARGS` name `git commit -F` with both GIT-03 trailers |
++| S7 | `--add-delta-request` first refuses (exit 2) to write a skeleton by design. | report | done in 33b: added `--write-delta-skeleton` exiting 0 |
++| S8 | `ls -la scratch/acceptance-*` refused as `GUARD-READ-COMMAND-UNSUPPORTED`. | report | done in 33b: admits simple single-`*` `scratch/` globs in read-only `ls` |
++| S9 | `GUARD-LIFECYCLE-NOT-READY` before `bootstrap-bind` does not name the step that comes first. | report | done in 33b: names staging PRD/Spec authoring and PO acknowledgement at `bootstrap-binding-required` |
++| S10 | `gh auth switch` is refused (`DELIVERY-GH-UNCLASSIFIED`). | report | done in 33b: kept refused (host-global auth mutation) with an explicit PO-terminal reason |
+ 
+ ## PO decisions (tiles of 2026-11-21)
+ 
+diff --git a/backlog/items/2026-11-21-codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root.md b/backlog/items/2026-11-21-codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..46f88ba0e5aa5c54ff2e7a6534d1c2c58aa1406a
+--- /dev/null
++++ b/backlog/items/2026-11-21-codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root.md
+@@ -0,0 +1,31 @@
++---
++schema: pipeline.backlog-item.v1
++id: pipeline.codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root
++type: defect
++owner: pipeline
++status: open
++created: 2026-11-21
++source: "Forensic close report of a Codex greenfield run on candidate 33 (stamp ending 700f405) and Antigravity Elephant bootstrap observation on candidate 33a (2026-11-21)"
++sprint: alfred
++done_when: manual
++---
++
++# Codex greenfield close blockers and Antigravity preflight plugin-root resolution
++
++## Description
++
++A four-round Codex greenfield run on candidate 33 passed all seven product verification suites and recorded a signed PO residual acceptance of Round 4's single minor finding, then hit three code defects at feature close (resolved in candidate 33b) plus one open routing observation; separately, bootstrapping Antigravity on the pipeline repository itself surfaced a `pipeline-start-preflight.mjs` plugin-root resolution defect.
++
++## Findings and status
++
++| # | Finding | Status |
++|---|---|---|
++| G1 | `finish-feature.mjs` read `state.residualAcceptance.lastAccepted` instead of the private approval store written by `approve-residual-acceptance` (`ONESHOT-CRITIC-NOT-PASSED` immediately after a valid signature). | done in 33b (`residualAcceptanceVerifiedForPacket` against the private store) |
++| G2 | A post-review `criticRequired` Goldfish dispatch touching only administration/documentation paths (`docs/contracts/...`) could neither register a delta round (`FPR-DELTA-NO-CORRECTION`) nor bind an ancestor-only Critic addendum (`CLOSE-CRITIC-EVIDENCE-MISSING`). | done in 33b ([ADR-0112](../../docs/adr/0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md), `lib/critic-dispatch-carry-read.mjs`) |
++| G3 | `compileRegisteredCriticReviewLineage` marked carried findings `fixed` only on `reviewPass: true`, leaving corrected earlier-round majors `still-open` when the terminal round ended via PO residual acceptance of a minor finding. | done in 33b ([ADR-0111](../../docs/adr/0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md), `lib/critic-lapsed-findings.mjs`) |
++| G4 | On Codex the Critic subagent launched under `agent_type: "default"`, producing `caller-authored-fallback` instead of a native `source` return and requiring `approve-critic-acknowledgement` at rigor >= 1. | open for 34: inspect why `prepare-dispatch.mjs` / Codex Critic route selected `default` instead of `critic` / `critic-high-risk` with a native source return |
++| A1 | Running `node plugins/pipeline-core/scripts/pipeline-start-preflight.mjs` from a developer repository checkout on Antigravity resolves `loadedPluginRoot` from `import.meta.url` (the repo tree) instead of the installed runner view, falsely reporting `antigravity-topology-refresh-required` with a `nextAction` pointing into the gitless runner view (`ATR-SOURCE-CANDIDATE-UNAVAILABLE`). | open for 34: resolve the installed Antigravity runner view when invoked from a checkout, and never emit `install-agy.mjs` inside a gitless runner view as `nextAction` |
++
++## Done when
++
++G1, G2 and G3 are shipped in candidate 33b with regression tests, and G4 and A1 are fixed with tests in candidate 34.
+diff --git a/docs/operating-tools.md b/docs/operating-tools.md
+index 8856225140fe4f841ba30a99984207cff85f4df8..bc1c0ca43c471695e0533c3a779ee214adbac055 100644
+--- a/docs/operating-tools.md
++++ b/docs/operating-tools.md
+@@ -40,17 +40,20 @@ Reusable helper scripts for the Elephant and the operator live in the tracked to
+ 
+ `node scripts/stamp-candidate.mjs --dry-run` prints the plan; without the flag it rewrites the manifests of the three runners (`plugins/pipeline-core/.codex-plugin/plugin.json`, `.claude-plugin/plugin.json` and `plugin.json`). It refuses a dirty or staged checkout, validates all three manifests before the first write, and checks the base version against the `BASE_VERSION` constant at the top of the script (change it when the candidate line moves on).
+ 
+-The version format is `0.7.0+<runner>.<UTC yyyymmddhhmmss>.<7-char HEAD>`, for example `0.7.0+claude.20261022204428.79cda46`. The stamp is its own commit and carries the `Checkpoint-Intent` trailer. The script never installs: installation from the marketplace is the operator's step. Stamp only on the PO's call, from a frozen tree.
++The version format is `0.7.0+<runner>.<UTC yyyymmddhhmmss>.<7-char HEAD>`, for example `0.7.0+claude.20261022204428.79cda46`. The stamp is its own commit and carries the `Checkpoint-Intent` trailer. The script never installs: installation from the marketplace (or `install-agy.mjs`) is the operator's step. Since PO decision 2026-11-21, the Elephant stamps autonomously right after the PO runs an apply script (without asking first); the PO decides when to install.
+ 
+-### Who does what in a patch-bundle cycle
++### Who does what in a patch-bundle or held-chain cycle
+ 
+-The PO's standing call (2026-10-28) is that the Elephant stamps and the PO only installs; handing "stamp and install" back to the PO is the failure mode this split closes. The order, because the stamp refuses a dirty or staged tree:
++The PO's standing call (updated 2026-11-21) is that the Elephant builds, tests in the clone, exports and rehearses the apply script, the PO runs the one rehearsed apply command, and the Elephant stamps autonomously right after; installation and signed pushes stay with the PO:
+ 
+-1. The PO applies the held bundle (`git apply <bundle>`) and stages it (`git add -A -- plugins/pipeline-core`, plus any path outside that folder the bundle touches, for example `harness/scripts`). Check the staged file count against the bundle's own count.
+-2. The Elephant prepares the commit message in `scratch/` (trailers `AI-Assisted: true` and `Dispatch: stage-0 (elephant)` only, GIT-03). If the bundle touches a protected path (`lib/guard/*`, `scripts/pipeline-state.mjs`), the pre-commit hook refuses the Elephant's commit; the PO then commits it as the human operator, with the one command the Elephant hands over. Without protected paths the Elephant commits it.
+-3. The Elephant runs `node scripts/stamp-candidate.mjs --dry-run`, then the real stamp, stages the three manifests and commits them with the `Checkpoint-Intent` trailer.
+-4. The PO installs from the marketplace. Nothing else is the PO's step; the Elephant does not edit the tree while a HEAD- or tree-bound PO command is outstanding.
+-5. The Elephant reads the installed manifest version back (it must end in the stamped `<7-char HEAD>`), lifts the matrix rows of the applied patches, updates `docs/state.md`, and only then runs Full Verify. Batch Critic, native Windows runs and PO acceptance remain open after that.
++1. **Build and mandatory suite runs in the clone (Elephant):** Every slice is built in a scratch clone (`mkclone.mjs`). Even when Full Verify or batch Critic is deferred for an interim candidate, **targeted and affected test suites are mandatory before export** — never ship untested changes:
++   - Run every touched and added suite via `test-in.mjs <clone> <suite>...` (plus `direct-importers.mjs` for shared library changes) until 0 failures.
++   - Run `node scripts/post-sitting-checks.mjs --root <clone>` (suite registration, case completion, capability inventory, observation governance, reader inputs, backlog state, architecture boundary, doc contracts, consumer-safe paths).
++   - Run `cc-changed.mjs <clone> <base>` (or let `refresh-derived-files.mjs` sync case-completion augmentations).
++2. **Export and rehearse (Elephant):** Export the clone chain with `node scripts/export-held-chain.mjs <clone> <base> <out-dir> <apply-script.sh> "<candidate>"`, commit `<out-dir>` on the working branch with GIT-03 trailers (`AI-Assisted: true`, `Dispatch: stage-0 (elephant)`), and rehearse in a fresh detached clone of current `HEAD` via `node scratch/agent-out/w24reh/rehearse.mjs <out-dir>/<apply-script.sh> <name>` (must exit 0 with green registration and case-completion checks). Hand the PO the single `bash <out-dir>/<apply-script.sh>` command. (For a single held patch bundle without a chain script, the PO applies `git apply <bundle>` and commits any protected paths as the human operator.)
++3. **Apply (PO):** The PO runs `bash <out-dir>/<apply-script.sh>` in their terminal (which replays each commit with its trailers and runs `refresh-derived-files.mjs` in one follow-up commit).
++4. **Autonomous stamp (Elephant):** Immediately after the PO reports the apply finished, the Elephant runs `node scripts/stamp-candidate.mjs --dry-run`, then `node scripts/stamp-candidate.mjs`, and commits the three manifests with `Checkpoint-Intent`, `AI-Assisted: true` and `Dispatch: stage-0 (elephant)` without asking first.
++5. **Install and optional Full Verify (PO / Elephant):** The PO installs when they see fit. Full Verify runs only when requested by the PO; pushes still require the PO's candidate-bound signature.
+ 
+ ### Where the Full Verify clone lives
+ 

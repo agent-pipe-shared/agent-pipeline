@@ -1,0 +1,874 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index e7807c3c7a0e688171202792111b9f799dc8ed39..d1c7a82af2ef4567dc7bffdb91654c46855f8d10 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -13930,3 +13930,19 @@ test("C28-GL-4: a refusal that is about a read names the admitted read form and
+     assert.ok(spy.length >= 1, "a mutation lost its override route");
+   } finally { rmSync(path, { recursive: true, force: true }); }
+ });
++
++test("C33b S8 + S9: ls admits a simple glob under scratch/ while refusing globs outside scratch/, and bootstrap-binding-required names the preceding acknowledgement step", () => {
++  const path = c28DraftFixture();
++  try {
++    mkdirSync(join(path, "scratch"), { recursive: true });
++    writeFileSync(join(path, "scratch", "acceptance-1.txt"), "ok\n");
++    assert.equal(c28DraftRun(path, "ls -la scratch/acceptance-*", []).exitCode, 0);
++    assert.equal(c28DraftRun(path, "ls -la src/*", []).exitCode, 2);
++    const notReady = evaluateLifecycleReadyGuard(
++      { tool_name: "Write", tool_input: { file_path: join(path, "src", "app.js"), content: "x\n" } },
++      { projectDir: path, requireProjectOnboardingReadyFn() { deny("bootstrap-binding-required"); } },
++    );
++    assert.equal(notReady.exitCode, 2);
++    assert.match(notReady.stderr, /Before bootstrap-bind-plan \/ bootstrap-bind-apply can run, complete the preceding step/u);
++  } finally { rmSync(path, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/design-review-receipt.mjs b/plugins/pipeline-core/lib/design-review-receipt.mjs
+index 7532c1e935f18db80649ca6d461a029ef1bb3846..bbb0790fa8135e1839a7299f328ff2d92b6414c8 100644
+--- a/plugins/pipeline-core/lib/design-review-receipt.mjs
++++ b/plugins/pipeline-core/lib/design-review-receipt.mjs
+@@ -212,6 +212,19 @@ export function describeDesignReviewFindingIdRefusal(ids) {
+   return `${ids.length} finding ids are given: ${rule}`;
+ }
+ 
++/** C33b (AGY S2): why `sourcesAreAcceptable` refuses, naming the duplicate or overlapping path; null when acceptable. */
++export function describeDesignReviewSourcesRefusal({ prdPath, specPath, companionPaths = [] } = {}) {
++  if (prdPath === specPath) return `--prd and --spec name the same path (${prdPath}); pass two distinct files`;
++  if (!Array.isArray(companionPaths)) return null;
++  if (companionPaths.includes(prdPath)) return `--companion repeats the --prd path (${prdPath}); omit it from --companion`;
++  if (companionPaths.includes(specPath)) return `--companion repeats the --spec path (${specPath}); omit it from --companion`;
++  const seen = new Set(), duplicates = [];
++  for (const path of companionPaths) { if (seen.has(path) && !duplicates.includes(path)) duplicates.push(path); seen.add(path); }
++  if (duplicates.length > 0) return `--companion names duplicate path(s): ${duplicates.join(", ")}; pass each companion once`;
++  if (companionPaths.length > MAX_COMPANIONS) return `${companionPaths.length} companions are given (at most ${MAX_COMPANIONS})`;
++  return null;
++}
++
+ /** First failing code of a decoded receipt value, in the contract order, or null. */
+ function receiptRefusal(receipt) {
+   const hasFallback = isObject(receipt) && Object.hasOwn(receipt, "fallback");
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index f9528d577de51a74ab1de814b442ddf094216656..5453bddf67ecf8a3b3eed223c9bbc6e606b24f86 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -204,10 +204,28 @@ export function assertPackagePathsExist(root, pkg, exists = (rel) => existsSync(
+   const declaredNew = new Set(pkg.newFiles ?? []);
+   const missing = namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
+   if (missing.length > 0) {
+-    refuse("DBG-PACKAGE-PATH-MISSING", `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it under "newFiles" when the dispatch creates it`);
++    refuse("DBG-PACKAGE-PATH-MISSING", `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`);
+   }
+ }
+ 
++const BOUNDARY_POLICY_REL = "architecture/boundary-policy.json";
++const DEFAULT_BOUNDARY_LINE_BOUND = 1000;
++
++/** C33b (AGY F3): reads the project's file-length bound and any ratcheted exceptions for `allowedPaths` when `architecture/boundary-policy.json` exists; null otherwise. */
++export function resolveBriefingLineBound(root, allowedPaths = [], deps = {}) {
++  const exists = deps.exists ?? ((rel) => existsSync(join(root, rel)));
++  const readText = deps.readText ?? ((rel) => readFileSync(join(root, rel), "utf8"));
++  try {
++    if (!exists(BOUNDARY_POLICY_REL)) return null;
++    const parsed = JSON.parse(readText(BOUNDARY_POLICY_REL));
++    const lineBound = Number.isInteger(parsed?.lineBound) && parsed.lineBound > 0 ? parsed.lineBound : DEFAULT_BOUNDARY_LINE_BOUND;
++    const ratchets = (Array.isArray(parsed?.exceptions) ? parsed.exceptions : [])
++      .filter((entry) => entry?.rule === "over-line-bound" && typeof entry.path === "string" && allowedPaths.includes(entry.path) && Number.isInteger(entry.maxLines) && entry.maxLines > 0)
++      .map((entry) => ({ path: entry.path, maxLines: entry.maxLines }));
++    return Object.freeze({ lineBound, ratchets });
++  } catch { return null; }
++}
++
+ /** The calibration file, project, handover and Verify command, read from the repository's own resolved calibration. */
+ export function resolveBriefingCalibration(root, deps = {}) {
+   const resolveArtifact = deps.resolveArtifact ?? resolveAuthorityArtifactPath;
+@@ -463,7 +481,12 @@ function addedTestCasesSentence(pkg, allowedPaths) {
+   return tests.length === 0 ? "" : ` Added test cases: test files named in the write scope are allowed (${tests.join(", ")}); the check named here does not exclude them.`;
+ }
+ 
+-export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null) {
++export function antigravityPathRuleParagraph(runner) {
++  if (runner !== "antigravity") return "";
++  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths.\n\n";
++}
++
++export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null, lineBound = null) {
+   assertJustificationEffort(pkg.modelWhy, generated.binding?.effort);
+   const estimateLines = pkg.estimatedToolCalls === undefined ? "" : [
+     `- Estimated tool calls for the whole test-first cycle: ${pkg.estimatedToolCalls}${budget.raised ? ` (above the requested tier's cap, so this dispatch is bound to ${generated.binding.agentType})` : ""}.`,
+@@ -475,7 +498,9 @@ export function renderGoldfishBriefing(pkg, generated, calibration, budget = { r
+   const verify = calibration.verify === null
+     ? "- Final integrated Verify: this project calibrates no Verify command."
+     : `- Final integrated Verify — Coordinator owner, after the local candidate exists: \`${calibration.verify}\`; not yours to run.`;
+-  const body = `${obligationsReadSentence(obligationsPath)} and follow it: it carries the closed shell grammar, the protected test paths and the commit rules, generated from the guards themselves.
++  const lineBoundCheck = lineBound === null || lineBound === undefined ? ""
++    : `\n- File-length bound (\`architecture/boundary-policy.json\`): keep every owned file at or below ${lineBound.lineBound} lines${lineBound.ratchets.length === 0 ? "" : ` (ratcheted owned exception(s): ${lineBound.ratchets.map((entry) => `\`${entry.path}\` ≤ ${entry.maxLines}`).join(", ")})`}; verify line counts (\`wc -l ${b.allowedPaths.join(" ")}\`) before committing or reporting so no file exceeds the bound.`;
++  const body = `${antigravityPathRuleParagraph(pkg.runner)}${obligationsReadSentence(obligationsPath)} and follow it: it carries the closed shell grammar, the protected test paths and the commit rules, generated from the guards themselves.
+ 
+ ${admittedShellShapesBlock()}
+ 
+@@ -511,7 +536,7 @@ ${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
+   Record each printed GREEN line with its counts.
+ - Quick check: missing — unknown, no quick PASS.
+ - Required broader checks: ${pkg.broader ?? "none named by this package"}.
+-${verify}
++${verify}${lineBoundCheck}
+ - Test-first, in this order and in this one dispatch (QG-04/QG-07; PO 2026-10-21):
+   1. Write the criterion-bound cases from the acceptance criterion and the approved Spec, never from the code you are about to write; run them and record them RED against the original code, before your first production edit.
+   2. Implement.
+diff --git a/plugins/pipeline-core/lib/feature-package-registration.mjs b/plugins/pipeline-core/lib/feature-package-registration.mjs
+index 8b6a095aab57019b4d3b32e7945cc4e88cb79d41..47ed226611582dca4ce0cba12fcf2d6d05165a1d 100644
+--- a/plugins/pipeline-core/lib/feature-package-registration.mjs
++++ b/plugins/pipeline-core/lib/feature-package-registration.mjs
+@@ -1069,8 +1069,8 @@ function manifestCoreUnchanged(root, parent, commit, manifestPath) {
+ }
+ /** When `true` is factually right, and when it is not (shown with the refusal, the skeleton and the help text). */
+ const FULL_ROUND_GUIDANCE = "impactAmbiguous is true only when the changed paths' effect cannot be told even after reading them. A large or risky-looking diff is neither: the diff round exists for it.";
+-export function addCriticDeltaRequest({ root: rootInput, inputPath, readAcceptedDeliveryContract, confirmFullRound = false, featureId: selector = null, state = null } = {}) {
+-  if (typeof inputPath !== "string" || inputPath === "") return refused("FPR-ARGS", "--add-delta-request needs the repository-relative path of the input file");
++export function addCriticDeltaRequest({ root: rootInput, inputPath, readAcceptedDeliveryContract, confirmFullRound = false, featureId: selector = null, state = null, skeletonOnly = false } = {}) {
++  if (typeof inputPath !== "string" || inputPath === "") return refused("FPR-ARGS", `${skeletonOnly ? "--write-delta-skeleton" : "--add-delta-request"} needs the repository-relative path of the input file`);
+   let root;
+   try { root = realpathSync(resolve(rootInput)); } catch { return refused("FPR-ARGS", "root does not resolve to a directory"); }
+   const head = gitOut(root, ["rev-parse", "HEAD"]);
+@@ -1081,6 +1081,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+   // D223 (slice 3): an input file that does not exist yet is not a dead end. The checks below that need no input run first (feature, lineage,
+   // correction commit); then a PATH SKELETON is written at the expected path and the verb refuses. An existing file is never touched.
+   const absent = seen.kind === "absent";
++  if (skeletonOnly && seen.kind === "file") return refused("FPR-DELTA-INPUT-EXISTS", `${inputPath} already exists and is never overwritten; complete it and run --add-delta-request ${inputPath}`, { inputPath });
+   if (seen.kind !== "file" && !absent) return refused("FPR-DELTA-INPUT-PATH", `${inputPath} is not a repository-relative path to a regular file; write the input file (${DELTA_INPUT_KEYS.join(", ")}) and pass its repository-relative path`, { inputPath });
+   if (!absent) { try { if (realpathSync(join(root, inputPath)) !== join(root, inputPath)) return refused("FPR-DELTA-INPUT-PATH", `${inputPath} resolves through a link`, { inputPath }); } catch { return refused("FPR-DELTA-INPUT-PATH", `${inputPath} does not resolve`, { inputPath }); } }
+   let input = null;
+@@ -1155,7 +1156,13 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+   }
+   if (!candidate || candidate === tail.commit) return refused("FPR-DELTA-NO-CORRECTION", `no correction commit exists since the candidate of round ${tail.round} (${tail.commit}); make the correction commit first, produce and register its diagnostic evidence, then rerun this command`, { manifestPath, baseCommit: tail.commit });
+   const known = registeredCourseInvariants(root, manifest);
+-  if (absent) return writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit: tail.commit, candidate, known });
++  if (absent) {
++    const written = writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit: tail.commit, candidate, known });
++    if (skeletonOnly && written.skeletonWritten === true) {
++      return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "delta-skeleton-written", manifestPath, inputPath, skeletonWritten: true, baseCommit: tail.commit, candidateCommit: candidate, changedPaths: written.changedPaths, coordinatorJudgment: written.coordinatorJudgment, next: `complete ${inputPath} (fill invariant ids for every behaviour path and set ${DELTA_JUDGMENT_FIELDS.join(", ")}) and run register-feature-package.mjs --root <root> --add-delta-request ${inputPath}` };
++    }
++    return written;
++  }
+   // C31-M2: the effective map is the supplied entries (an empty list counts as not given) completed by the ids this course registered for the same paths. A tool never invents an id.
+   const rangeNames = gitOut(root, ["diff", "--name-only", "-z", tail.commit, candidate, "--"]);
+   if (rangeNames === null) return refused("FPR-DELTA-COMPILE", `the changed paths of ${tail.commit}..${candidate} could not be read`, { manifestPath });
+@@ -1221,6 +1228,11 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
+     nextRoundReason: input.impactAmbiguous === true ? "impact-ambiguous" : null,
+     ...(input.impactAmbiguous === true ? { nextRoundNote: "the next round is an effective FULL round (RE-DELTA-FALLBACK-FULL): it reviews the whole feature range from the course genesis base, because a diff cannot honestly cover this change; run the preflight with --delta-request as usual" } : {}),
+     preflight,
+-    next: "commit commitPaths in one evidence-only commit (never the input file), then run critic-dispatch-preflight.mjs with the preflight arguments, replacing the registration commit by that commit",
++    next: "commit commitPaths in one evidence-only commit via git commit -F scratch/<msg>.txt with trailers AI-Assisted: true and Dispatch: stage-0 (elephant) (never the input file), then run critic-dispatch-preflight.mjs with the preflight arguments, replacing the registration commit by that commit",
+   };
+ }
++
++/** C33b (AGY S7): writes the delta input path skeleton and returns status `delta-skeleton-written` (exit 0) instead of refusing. */
++export function writeCriticDeltaSkeleton(options = {}) {
++  return addCriticDeltaRequest({ ...options, skeletonOnly: true });
++}
+diff --git a/plugins/pipeline-core/lib/gh-cmd.mjs b/plugins/pipeline-core/lib/gh-cmd.mjs
+index 630afd8106a115dfb1d47daf074211d7ceaf7b8a..636d2b6388e7170aa7f5e41663ae870725bb7d43 100644
+--- a/plugins/pipeline-core/lib/gh-cmd.mjs
++++ b/plugins/pipeline-core/lib/gh-cmd.mjs
+@@ -412,6 +412,12 @@ function classifyGhArgs(args) {
+   if (top === "pr") return classifyPr(rest);
+   if (top === "run") return classifyRun(rest);
+   const sub = rest[0];
++  if (top === "auth") {
++    if (sub === "status") return READ_ONLY;
++    return unclassified(
++      "gh auth switch/login/logout mutates the host-wide GitHub CLI account state and is not run by an agent; ask the PO to switch accounts in an attended terminal (use `gh auth status` to inspect accounts read-only)",
++    );
++  }
+   if (top === "release") {
+     if (sub === "upload") return refused(ARTIFACT_HANDOFF, "gh release upload hands an artifact over");
+     if (sub === "view" || sub === "list") return READ_ONLY;
+diff --git a/plugins/pipeline-core/lib/gh-cmd.test.mjs b/plugins/pipeline-core/lib/gh-cmd.test.mjs
+index 37a890f7cf6f02e4d0fe3733f92c6eb106e17433..87a7798042dac398db73e68e1f681b68e6b8292d 100644
+--- a/plugins/pipeline-core/lib/gh-cmd.test.mjs
++++ b/plugins/pipeline-core/lib/gh-cmd.test.mjs
+@@ -398,3 +398,13 @@ test("D230: the most severe result wins: a rerun beside a pull request create st
+   assert.equal(classifyGhCommand("gh run rerun 1 && gh pr merge 1").kind, "refused");
+   assert.equal(classifyGhCommand("gh run watch 1 && gh run rerun 1").kind, "ci-rerun");
+ });
++
++test("C33b S10: gh auth switch/login/logout stays refused as unclassified and names the PO terminal reason while gh auth status stays read-only", () => {
++  assert.equal(classifyGhCommand("gh auth status").kind, "read-only");
++  for (const cmd of ["gh auth switch -u other", "gh auth login", "gh auth logout"]) {
++    const res = classifyGhCommand(cmd);
++    assert.equal(res.kind, "refused", cmd);
++    assert.equal(res.code, UNCLASSIFIED, cmd);
++    assert.match(res.reason, /mutates the host-wide GitHub CLI account state.*attended terminal/u, cmd);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index 79af80b919480d3a625511a30c9120f5c6daa795..ae394e6fb43b52368a13eb3b82ec552a9298a38b 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -244,7 +244,7 @@ function sanctionedRegisterFeaturePackageArgs(allArgs, root) {
+   const staged = allArgs.length > 2 && allArgs.at(-1) === "--stage" ? allArgs.slice(0, -1) : allArgs;
+   // C30J-J14: the lineage and the delta request forms take ONE trailing `--feature <feature id>` (a lowercase id of the registrar's own shape, never a path), also before `--stage`; no other verb takes it.
+   const selected = staged.length >= 6 && staged.at(-2) === "--feature" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(staged.at(-1))
+-    && ["--add-review-lineage", "--add-delta-request"].includes(staged[2]);
++    && ["--add-review-lineage", "--add-delta-request", "--write-delta-skeleton"].includes(staged[2]);
+   const args = selected ? staged.slice(0, -2) : staged;
+   if (!exactRoot(args, root, 0)) return false;
+   if (args.length === 2) return true;
+@@ -261,7 +261,7 @@ function sanctionedRegisterFeaturePackageArgs(allArgs, root) {
+   // D165-CDR: the diagnostic evidence form names one repository-relative path (no dash, no absolute path, no `..`).
+   // The Verify evidence form (feature-close audit route) takes the same single repository-relative path.
+   // ADR-0095: the Spec addendum form names the approval record; it registers only what a private PO approval already covers.
+-  return args.length === 4 && ["--add-diagnostic-evidence", "--add-delta-request", "--add-verify-evidence", "--add-spec-addendum"].includes(args[2]) && relativeInput(args[3]);
++  return args.length === 4 && ["--add-diagnostic-evidence", "--add-delta-request", "--write-delta-skeleton", "--add-verify-evidence", "--add-spec-addendum"].includes(args[2]) && relativeInput(args[3]);
+ }
+ 
+ // D247: the observed review text becomes the report under the same design-course paths a receipt's inputs use.
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index 2f38cb59512215083c9ef85cd7a543006698881b..bde4a53efe3a8a094d4803ba8da2d258627f1210 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -109,6 +109,12 @@ export function blocked(
+             + `path inside it) and any Edit/Write/NotebookEdit write whose resolved path is `
+             + `inside it.`,
+         ]
++        : typedLifecycleStatus === "bootstrap-binding-required"
++          ? [
++            `Pipeline session readiness is ${typedLifecycleStatus}.`,
++            "Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.",
++            "Before bootstrap-bind-plan / bootstrap-bind-apply can run, complete the preceding step that inspection's nextAction names: author the staging PRD (including its pipeline-architecture-design block) and staging Spec, then complete the policy-selected PO acknowledgement (bootstrap-acknowledge-plan / sign-intent / bootstrap-acknowledge-apply, or chat acknowledgement); staging PRD/Spec edits, scratch/ writes, and local git config user.name/user.email stay admitted while status is bootstrap-binding-required.",
++          ]
+         : [
+           `Pipeline session readiness is ${typedLifecycleStatus}.`,
+           "Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.",
+diff --git a/plugins/pipeline-core/lib/guard/shell-grammar.mjs b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+index 95a04cb2d399ce67f57906c490c6c902312d61a3..3b64d29536200c026fa094a51457a3d4eb47067b 100644
+--- a/plugins/pipeline-core/lib/guard/shell-grammar.mjs
++++ b/plugins/pipeline-core/lib/guard/shell-grammar.mjs
+@@ -6,7 +6,7 @@ import { homedir } from "node:os";
+ import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
+ import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { isAllowedPassiveReadTarget, isCredentialReadTarget, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
++import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlobOperand, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+ // Expose the policy-owned binding; shell decisions continue through the same policy function.
+ export { PASSIVE_READ_CREDENTIAL_ROOTS };
+ import { expandBooleanShortClusters, gitShowObjectOperand, isBoundedFilenameFilter, isBoundedReadOnlyPipeline, isBoundedSingleRg, isContainedGitObjectSpec, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+@@ -1380,7 +1380,7 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
+     // The single-command sibling of isOutsideRootBoundedDiagnosticRead's containment check --
+     // see isOutsideRootSingleCommandRead() below, whose comment carries the item's done_when
+     // marker.
+-    return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots));
++    return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots) || (executable === "ls" && isSafeScratchLsGlobOperand(arg, { rootDir: root })));
+   }
+   if (executable === "nl") return isNumberedFileReadArgs(args, root, extraRoots);
+   if (executable === "sed") {
+diff --git a/plugins/pipeline-core/lib/passive-read-policy.mjs b/plugins/pipeline-core/lib/passive-read-policy.mjs
+index e4b26661772920cbd4564b7afd6f0a88bd52614f..11d3165aeca458be3e8c7cad1e63c1bb6ca9d8e1 100644
+--- a/plugins/pipeline-core/lib/passive-read-policy.mjs
++++ b/plugins/pipeline-core/lib/passive-read-policy.mjs
+@@ -1,9 +1,9 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /** Exact host-visible read operands may leave the repository, but credential roots remain private. */
+ import { spawnSync } from "node:child_process";
+-import { readdirSync, realpathSync, statSync } from "node:fs";
++import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
+ import { homedir } from "node:os";
+-import { basename, isAbsolute, relative, resolve, sep } from "node:path";
++import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+ import { declaredSkillDirectories } from "./host-skill-catalog.mjs";
+ import { readMachinePlane } from "./machine-plane.mjs";
+ import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
+@@ -531,3 +531,41 @@ export function isAllowedPassiveReadTarget(raw, {
+   }
+   return true;
+ }
++
++const SCRATCH_LS_GLOB = /^scratch\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\*[A-Za-z0-9._-]*$/u;
++
++/**
++ * C33b (AGY S8): admits a simple single-`*` basename glob strictly under `<rootDir>/scratch/` (e.g. `scratch/acceptance-*`)
++ * for a read-only `ls`, provided no segment is hidden or `..`, no prefix directory is a symlink, and no entry in the target
++ * directory is a credential name or a link escaping `scratch/`.
++ */
++export function isSafeScratchLsGlobOperand(raw, { rootDir, realpath = realpathSync.native ?? realpathSync } = {}) {
++  if (typeof raw !== "string" || typeof rootDir !== "string" || !rootDir || !SCRATCH_LS_GLOB.test(raw)) return false;
++  if ((raw.match(/\*/gu) ?? []).length !== 1) return false;
++  let realRoot;
++  try { realRoot = realpath(rootDir); } catch { return false; }
++  const scratchRoot = join(realRoot, "scratch");
++  const segments = raw.split("/").slice(0, -1);
++  let current = realRoot;
++  for (const segment of segments) {
++    current = resolve(current, segment);
++    let info;
++    try { info = lstatSync(current); }
++    catch (error) { return error?.code === "ENOENT"; }
++    if (info.isSymbolicLink() || !info.isDirectory()) return false;
++    try { if (realpath(current) !== current || !within(scratchRoot, current)) return false; } catch { return false; }
++  }
++  let entries;
++  try { entries = readdirSync(current, { withFileTypes: true }); } catch { return false; }
++  if (entries.length > ALL_FILES_ENTRY_LIMIT) return false;
++  for (const entry of entries) {
++    if (SECRET_BASENAME.test(entry.name)) return false;
++    if (entry.isSymbolicLink()) {
++      try {
++        const target = realpath(resolve(current, entry.name));
++        if (!within(scratchRoot, target) || SECRET_BASENAME.test(basename(target))) return false;
++      } catch { /* a dangling link under scratch exposes no target */ }
++    }
++  }
++  return true;
++}
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index 6adb796217bda9e8c6d6b213fafab614ab21faa5..57bf7188d3cfaf7c8e916794063bdfc5803e365f 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -50,7 +50,7 @@ function parse(argv) {
+     if (argv[index] === "--acknowledge-goldfish" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(argv[index + 1] ?? "") && !flags.acknowledge.includes(argv[index + 1])) { flags.acknowledge.push(argv[index + 1]); index += 1; continue; }
+     if ((argv[index] === "--agent" || argv[index] === "--human") && flags.agent === undefined) { flags.agent = argv[index] === "--agent"; continue; }
+     if (argv[index] === "--root" && flags.root === undefined && typeof argv[index + 1] === "string" && !argv[index + 1].startsWith("--")) { flags.root = argv[index + 1]; index += 1; continue; }
+-    return { error: usage };
++    return { error: `unexpected argument ${JSON.stringify(argv[index])}: commit-pipeline-owned.mjs takes no file paths (it commits dirty Pipeline-owned state files as a whole); to commit staged registration or specs/<feature>/evidence/* files directly, write scratch/<msg>.txt ending with trailers "AI-Assisted: true" and "Dispatch: stage-0 (elephant)" and run git commit -F scratch/<msg>.txt; ${usage}` };
+   }
+   if (flags.root === undefined) return { error: "--root <root> is required" };
+   return flags.agent === undefined ? { error: `state who runs it: --agent (an agent session) or --human (a PO terminal commit); ${usage}` } : flags;
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+index 10dc179031a32f4495b0bded84ba8d2a9be0e34b..0c318347357204dcc9533338a96f47247054a673 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs
+@@ -344,3 +344,13 @@ test("RGC: an owned path outside a running Goldfish's scope commits with the war
+     assert.doesNotMatch(git("log", "-1", "--format=%B"), /Concurrent-Goldfish/u);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("C33b S6: passing a file path to commit-pipeline-owned refuses CPO-ARGS and names git commit -F with both GIT-03 trailers", () => {
++  const res = commitPipelineOwned(["--root", "/tmp", "--agent", "specs/feat/evidence/diag.json"]);
++  assert.equal(res.status, "refused");
++  assert.equal(res.code, "CPO-ARGS");
++  assert.match(res.reason, /takes no file paths/u);
++  assert.match(res.reason, /git commit -F/u);
++  assert.match(res.reason, /AI-Assisted: true/u);
++  assert.match(res.reason, /Dispatch: stage-0 \(elephant\)/u);
++});
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 326439caee02d146d74c20bc10bf945a93fbf767..69b53b7284940b3e0f1a3fe31307082f59d493f6 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -35,7 +35,7 @@ import { createHash } from "node:crypto";
+ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+ import { dirname, join, sep } from "node:path";
+ 
+-import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
++import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
+ import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
+ import { checkOpenFindingsAgainstReport, designReviewReportLines } from "../lib/design-review-report-sections.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -384,6 +384,10 @@ export function createReceiptFromDisk(input, deps = {}) {
+       const why = describeDesignReviewFindingIdRefusal(openFindingIds);
+       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-FINDING-IDS: ${why}`);
+     }
++    if (created.code === "DRR-SOURCES") {
++      const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths });
++      if (why !== null) return refuse(created.code, `design review receipt refused: DRR-SOURCES: ${why}`);
++    }
+     // C30-6: one full round and two delta rounds. A fourth is never created; the open findings of round 3 go to the PO, who signs them knowingly.
+     if (created.code === "DRR-ROUND-CAP") {
+       return refuse(created.code, "design review receipt refused: DRR-ROUND-CAP: the design review is one full round and at most two delta rounds (C30-6), and the previous receipt is already round 3. No round 4 is made. Correct what you can, commit, and run present-plan with every receipt of the chain: the findings still open after round 3 are carried in the design binding and shown to the PO before the one signature, who accepts them knowingly or sends the design back.");
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index ee1cb0c6ecea495b87cb8c556b2a49e3d5b4a2f0..3366954519e03f53e5e5c1721734fb913e401be9 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -467,6 +467,13 @@ test("library refusals pass through under their own code and write nothing", wit
+   assert.match(twice.message, /a finding id is given twice/u);
+   const sameSources = createReceiptFromDisk(request(repo, { specPath: PRD }), { env: CLAUDE, now });
+   assert.equal(sameSources.code, "DRR-SOURCES");
++  assert.match(sameSources.message, new RegExp(`--prd and --spec name the same path \\(${PRD}\\)`, "u"));
++  const prdInCompanions = createReceiptFromDisk(request(repo, { companionPaths: [PRD] }), { env: CLAUDE, now });
++  assert.equal(prdInCompanions.code, "DRR-SOURCES");
++  assert.match(prdInCompanions.message, new RegExp(`--companion repeats the --prd path \\(${PRD}\\)`, "u"));
++  const dupCompanions = createReceiptFromDisk(request(repo, { companionPaths: [DESIGN, DESIGN] }), { env: CLAUDE, now });
++  assert.equal(dupCompanions.code, "DRR-SOURCES");
++  assert.match(dupCompanions.message, new RegExp(`--companion names duplicate path\\(s\\): ${DESIGN}`, "u"));
+   const badFeature = createReceiptFromDisk(request(repo, { featureId: "Not A Feature" }), { env: CLAUDE, now });
+   assert.equal(badFeature.code, "DRR-SHAPE");
+   // Glossover G1: the refusal names the field and the shape instead of the bare code.
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 4fbfa2f6a0dfe1b4708fba3296e52e50e8320aa4..ed3a02cbc289884dcc3f58c289855a5e7cedd5fa 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -135,6 +135,7 @@ const {
+   packageAdvisories,
+   renderGoldfishBriefing,
+   resolveBriefingCalibration,
++  resolveBriefingLineBound,
+   skeletonToolBudget,
+   validateBriefingPackage,
+ } = cliHelp ? {} : await import("../lib/dispatch-briefing-build.mjs");
+@@ -1586,7 +1587,8 @@ export function buildDispatchBriefing(options, deps = {}) {
+   const decision = budgetDecision(pkg, budget);
+   // D196 (R4): warnings only. An estimate above the base cap with no planned grant, and one far above a single grant step.
+   const estimateWarnings = estimateWarningsOf(pkg, budget);
+-  const rendered = renderGoldfishBriefing(pkg, generated, calibration, decision, obligationsPathFor(root, deps));
++  const lineBound = resolveBriefingLineBound(root, generated.binding?.allowedPaths ?? [], deps.boundaryPolicy);
++  const rendered = renderGoldfishBriefing(pkg, generated, calibration, decision, obligationsPathFor(root, deps), lineBound);
+   if (options.out !== undefined) {
+     const target = resolve(root, options.out);
+     mkdirSync(dirname(target), { recursive: true });
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 06fee10f86ee0b1477c27d4f5b57b9740bcefd14..526fa40675553801b47f1f9c0f3d51ab82ce340a 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3318,3 +3318,26 @@ test("C33-FR2 T23 (5): when the write scope holds a test file other than the che
+   const builtPlain = runDispatchBriefing(plain.argv, depsOf(plain.fx));
+   assert.doesNotMatch(builtPlain.text, /test files named in the write scope are allowed/u);
+ });
++
++test("C33b S3 + F3 + F4b: DBG-PACKAGE-PATH-MISSING states both paths and newFiles, boundary-policy adds the line-bound DoD check, and Antigravity briefings lead with the absolute-path rule", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { registeredFunctionalTaskRoutes } = await import("../lib/model-role-route-source.mjs");
++  const { fx: missFx, argv: missArgv } = packageFixture({ paths: ["plugins/x/created.mjs"] });
++  const miss = runDispatchBriefing(missArgv, depsOf(missFx));
++  assert.equal(miss.code, "DBG-PACKAGE-PATH-MISSING");
++  assert.match(miss.message, /list it in both "paths" and "newFiles"/u);
++
++  const route = registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === "duty.implement");
++  const { fx: agyFx, argv: agyArgv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity" });
++  const agyBuilt = runDispatchBriefing(agyArgv, depsOf(agyFx, {
++    boundaryPolicy: {
++      exists: (rel) => rel === "architecture/boundary-policy.json",
++      readText: () => JSON.stringify({ schema: "pipeline.architecture-boundary-policy.v1", lineBound: 900, exceptions: [{ rule: "over-line-bound", path: PATH_A, maxLines: 1200, reason: "legacy" }] }),
++    },
++  }));
++  assert.equal(agyBuilt.ok, true, JSON.stringify(agyBuilt).slice(0, 400));
++  assert.match(agyBuilt.text, /^Antigravity path rule \(read before your first tool call\): native file tools \(`read_file`/u);
++  const dod = agyBuilt.text.split("### 3. DoD checks")[1].split("### 4. Forbidden")[0];
++  assert.match(dod, /File-length bound \(`architecture\/boundary-policy\.json`\): keep every owned file at or below 900 lines/u);
++  assert.ok(dod.includes(`\`${PATH_A}\` ≤ 1200`), dod);
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 3b68302b0e533d5fa57695d177390f6fbf382122..dc36741e2467128b95c29feb12ed9b1868c1986c 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -132,7 +132,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+     return outcome(verb, "ready", { ...common, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
+   }
+   if (runner === "antigravity") {
+-    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
++    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+   }
+   return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
+ }
+@@ -221,15 +221,50 @@ export function prepareCriticDispatch(input, deps = {}) {
+     (deps.mkdir ?? mkdirSync)(dirname(resolve(root, file.path)), { recursive: true });
+     (deps.writeFile ?? writeFileSync)(resolve(root, file.path), file.text, "utf8");
+   }
++  const safeGit = (argv) => { try { return gitOutput(run, argv); } catch { return ""; } };
++  const agyHeadCommit = briefing.runner === "antigravity" ? (safeGit(["rev-parse", "--verify", "HEAD"]) || (value.candidate?.commit ?? candidate)) : null;
++  const agyHeadTree = briefing.runner === "antigravity" ? (safeGit(["rev-parse", `${agyHeadCommit}^{tree}`]) || (value.candidate?.tree ?? "0".repeat(40))) : null;
++  const agyRequiredPaths = briefing.runner === "antigravity"
++    ? [...new Set([spec, ...guardrails, ...evidencePaths].map((p) => String(p).replace(/\\/gu, "/")).filter((p) => p !== ""))].sort()
++    : [];
++  const agyRequiredSha256 = briefing.runner === "antigravity"
++    ? Object.fromEntries(agyRequiredPaths.map((p) => {
++        try { return [p, createHash("sha256").update((deps.readFile ?? readFileSync)(resolve(root, p))).digest("hex")]; }
++        catch { return [p, "0".repeat(64)]; }
++      }))
++    : null;
++  const agyNativeRequests = briefing.runner !== "antigravity" ? null : briefing.files.map((file) => {
++    const dispatchId = `critic-${String(value.admitRequest.packetId ?? "round").slice(0, 12)}${file.entryId === null ? "" : `-${file.entryId}`}`.toLowerCase().replace(/[^a-z0-9._-]/gu, "-");
++    return {
++      suggestedRequestPath: file.path.replace(/\.briefing\.md$/u, ".agy-request.json"),
++      request: {
++        packets: [{
++          schema: "pipeline.role-dispatch-request.v1",
++          dispatchId,
++          transport: "antigravity",
++          role: "critic",
++          prompt: file.text,
++          candidate: { commit: agyHeadCommit, tree: agyHeadTree },
++          requiredPaths: agyRequiredPaths,
++          requiredPathSha256: agyRequiredSha256,
++          resultDestination: { kind: "return" },
++        }],
++        TypeName: "critic",
++        Role: "Critic Review",
++        Prompt: file.text,
++      },
++    };
++  });
+   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${HERE.replace(/\\/gu, "/")}/`));
+   return outcome(verb, "ready", {
+     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
+     ...(previousRequest === null ? {} : { previousRequest }),
+     next: { requestPath: ADMIT_REQUEST_FILE, placeholders: admitRequestPlaceholderPaths(value.admitRequest), admitCommand,
+       briefings: briefing.files.map(({ path, entryId, placeholders, limitation }) => ({ path, entryId, placeholders, ...(limitation === undefined ? {} : { limitation }) })),
++      ...(agyNativeRequests === null ? {} : { agyNativeRequests }),
+       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
+       briefingUse: briefing.runner === "antigravity"
+-        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: write one request file with `packets` (one pipeline.role-dispatch-request.v1 packet) and that call's own TypeName, Role and Prompt, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
++        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
+         : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
+           + "On Claude hand the briefing over as a pointer instead of retyping it: run `prepare-dispatch.mjs critic-fill --root <root> --briefing <file> --fill MODEL_ID=<concrete model id> --fill EFFORT=<effort>` and pass the printed promptPointer (two lines) as the whole prompt of the Agent call; the dispatch guard verifies the file against its marker and every later check judges the expanded text. The Antigravity and Codex carriers still carry the full text.",
+       nextStep: value.nextStep,
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index dc62a28f493fdb0f3f26fb184c2d93db9d125206..6c200ff48539e847ee61670f39e52623f3d724b5 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -354,15 +354,24 @@ test("C29e T5: the Critic template tells a split part to begin trajectory_eviden
+ });
+ 
+ test("R14 (Antigravity run 3): on Antigravity the briefing use names the prepare step a read-only Critic call needs", () => {
+-  const steps = stub({ "critic-dispatch-preflight.mjs": ok({ ...deltaSplitPreflight(), split: undefined }), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }), "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" } });
++  const steps = stub({ "critic-dispatch-preflight.mjs": ok({ ...deltaSplitPreflight(), split: undefined }), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }), "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
++  const written = new Map();
+   const result = prepareCriticDispatch({ root: ROOT, spec: "specs/f/spec.md", base: PREV, candidate: HEAD, evidence: ["specs/f/evidence/suite-2.json"] },
+-    { exists: () => false, mkdir: () => {}, writeFile: () => {}, env: { AI_AGENT: "antigravity" }, runCommand: steps.runCommand });
++    { exists: () => false, mkdir: () => {}, writeFile: (p, t) => written.set(p.replace(/\\/gu, "/"), t), readFile: () => Buffer.from("spec-bytes"), env: { AI_AGENT: "antigravity" }, runCommand: steps.runCommand });
+   assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
+   assert.match(result.next.briefingUse, /antigravity-native-dispatch-prepare\.mjs prepare --root <root> --request <file>/u);
+   assert.match(result.next.briefingUse, /AGY-NATIVE-ARTIFACT-MISSING/u);
+   assert.match(result.next.briefingUse, /TypeName critic, no Model/u);
+   // C30d (Antigravity greenfield): the `model:` row takes the concrete id of the session; the word inherit sent the dispatcher round in circles (DISPATCH-NO-MODEL).
+   assert.match(result.next.briefingUse, /`model:` row takes the concrete model id this session runs on.*never the word inherit/u);
++  // C33b S4: ready Antigravity native-dispatch request skeleton returned alongside the briefing.
++  assert.match(result.next.agyNativeRequests[0].suggestedRequestPath, /^scratch\/critic-briefing\/.+\/critic\.agy-request\.json$/u);
++  const reqObj = result.next.agyNativeRequests[0].request;
++  assert.equal(reqObj.TypeName, "critic");
++  assert.equal(Object.hasOwn(reqObj, "Model"), false);
++  assert.equal(reqObj.packets[0].schema, "pipeline.role-dispatch-request.v1");
++  assert.deepEqual(reqObj.packets[0].requiredPaths, ["specs/f/evidence/suite-2.json", "specs/f/spec.md"]);
++  assert.equal(reqObj.packets[0].resultDestination.kind, "return");
+ });
+ 
+ test("C30d: the Antigravity envelope's model row asks for the session's concrete id, and the policy finding says what to write for it", () => {
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 683c75e0862e0040da0fc8c7877c24f85637fd7e..be9ee938bb5b07437786870fea3dafbc9a16c30b 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -107,6 +107,7 @@
+ 
+ import { spawnSync } from "node:child_process";
+ import { existsSync, readFileSync } from "node:fs";
++import { homedir } from "node:os";
+ import { isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -124,6 +125,7 @@ import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
+ import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
++import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+ import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";
+ import { pushPrepareReport as realPushPrepareReport, resolveEvidenceProjectDir } from "./push-prepare.mjs";
+ import { buildLateVerifyRecoveryAction } from "./pipeline-state.mjs";
+@@ -433,8 +435,45 @@ function inspectPushCriticCoverage({ root, base, remote, destination }) {
+  * setup, and remembered in the machine-local file (lib/machine-plane.mjs `pushTransport`), never in a tracked file; every later push-init reads it back. Advice only:
+  * it moves neither the outcome nor the checks. A name or path is stored, never a key's content; a refused answer writes nothing.
+  */
++function resolveTransportKeyPath(reference, root, home = homedir()) {
++  if (typeof reference !== "string" || reference === "") return null;
++  if (reference === "~") return home;
++  if (reference.startsWith("~/") || (process.platform === "win32" && reference.startsWith("~\\"))) return join(home, reference.slice(2));
++  return isAbsolute(reference) ? reference : resolve(root, reference);
++}
++
++function inspectSecurityRemoteCheck(root, remote, prepareDeps = {}) {
++  const manifestResult = (prepareDeps.loadManifest ?? loadManifest)(root);
++  const securityGate = manifestResult?.status === "ok" ? gateConfig(manifestResult.manifest, "security") : null;
++  if (!securityGate || securityGate.mode === "off") return null;
++  const evidenceDir = resolveEvidenceProjectDir(root);
++  let data;
++  try { data = JSON.parse((prepareDeps.readFile ?? readFileSync)(join(evidenceDir, "evidence/security-latest.json"), "utf8")); } catch { return null; }
++  if (data?.schema !== "pipeline.security-evidence.v1") return null;
++  const scanScript = fileURLToPath(new URL("./security-scan.mjs", import.meta.url));
++  const remedy = `Run node ${JSON.stringify(scanScript)} --root ${JSON.stringify(root)} --remote ${remote} once HEAD is final, then re-run push-init.`;
++  if (data.candidate?.destination === "local-only") {
++    return { id: "security-evidence-remote", ok: false, status: "security-local-only", message: `evidence/security-latest.json was produced for a local-only repository without --remote and will be refused by guard-push for remote "${remote}".`, remedy };
++  }
++  const identity = (prepareDeps.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity)(evidenceDir, remote);
++  if (!identity.ok) {
++    return { id: "security-evidence-remote", ok: false, status: "security-remote-unavailable", message: `evidence/security-latest.json: push remote "${remote}" identity is unavailable or ambiguous.`, remedy };
++  }
++  if (data.candidate?.repositorySha256 !== identity.repositorySha256) {
++    return { id: "security-evidence-remote", ok: false, status: "security-remote-mismatch", message: `evidence/security-latest.json candidate repository identity does not match push remote "${remote}".`, remedy };
++  }
++  return null;
++}
++
+ function pushTransportField({ root, by, remote, destination, base, candidate, recordRef, transport, transportDeps }) {
+   if (transport !== null && transport !== undefined) {
++    if (transport.kind === "ssh-key" && typeof transport.reference === "string" && transport.reference !== "") {
++      const home = typeof transportDeps?.homedirFn === "function" ? transportDeps.homedirFn() : homedir();
++      const keyPath = resolveTransportKeyPath(transport.reference, root, home);
++      if (!keyPath || !(transportDeps?.exists ?? existsSync)(keyPath)) {
++        return { status: "refused", remote, code: "PUSH-TRANSPORT-KEY-MISSING", reference: transport.reference, message: `the --transport-reference SSH key path "${transport.reference}" does not exist (checked by existsSync only, never read); pass an existing private key file path or configured-default` };
++      }
++    }
+     try { recordPushTransport(remote, transport, transportDeps); } catch { return { status: "refused", remote, code: "PUSH-TRANSPORT-REFUSED" }; }
+     return { status: "recorded-now", remote, kind: transport.kind, reference: transport.reference };
+   }
+@@ -454,9 +493,13 @@ function pushTransportField({ root, by, remote, destination, base, candidate, re
+ export function drivePushInit(options = {}) {
+   const { inspectCriticCoverage = inspectPushCriticCoverage, transport = null, transportDeps = {}, ...rest } = options;
+   const core = drivePushInitCore(rest);
+-  const result = rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error" ? core
+-    : { ...core, transport: pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps }) };
+-  if (rest.checkpoint === true || typeof result?.root !== "string" || result.outcome === "usage-error") return result;
++  if (rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error") return core;
++  const transportField = pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps });
++  let result = { ...core, transport: transportField };
++  if (transportField.code === "PUSH-TRANSPORT-KEY-MISSING") {
++    const keyCheck = { id: "push-transport-key", ok: false, status: "PUSH-TRANSPORT-KEY-MISSING", message: transportField.message, remedy: "pass an existing private key path to --transport-reference, or --transport-kind configured-default" };
++    result = { schema: SCHEMA, root: core.root, outcome: "precondition-unmet", steps: core.steps ?? [], checks: [...(core.checks ?? []), keyCheck], transport: transportField };
++  }
+   let listing;
+   try { listing = inspectCriticCoverage({ root: result.root, base: rest.base ?? null, remote: rest.remote, destination: rest.destination }); }
+   catch (error) { listing = { records: [], totalCount: 0, unavailable: `the Critic coverage evaluation could not run (${String(error?.message ?? error).split("\n")[0].slice(0, 200)})` }; }
+@@ -630,6 +673,8 @@ function drivePushInitCore({
+     return { schema: SCHEMA, root, outcome: "error", steps, error: { faultCode: "usage-error", message: prepare.error } };
+   }
+   if (!prepare.report.ready) failedChecks.push(...prepare.report.checks.filter((check) => !check.ok));
++  const remoteSecurityCheck = inspectSecurityRemoteCheck(root, remote, prepareDeps);
++  if (remoteSecurityCheck !== null) failedChecks.push(remoteSecurityCheck);
+   // Candidate 22 (CGR-19, CGF-19): the prepare report's named notices (a repository mode that does not match the push target, an unchanged
+   // threat-model template) reach the result as advice; they move neither the outcome nor the checks.
+   const noticeFields = Array.isArray(prepare.report.notices) && prepare.report.notices.length > 0 ? { notices: prepare.report.notices } : {};
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 1affdf9d0f5f83b1664374744ca00f54c6c98d35..0a3fc72e81fa31cb0d77a2794b234c09dea7ef2f 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -604,17 +604,24 @@ test("C28-ONBOARDING-QUESTIONS: the push transport is asked once, remembered mac
+     assert.ok(asked.transport.applyAction.argv.includes("--transport-reference"));
+     assert.equal(asked.transport.applyAction.mutation, true);
+     assert.equal(readMachinePlane(transportDeps).status, "absent", "asking writes nothing");
+-    const answered = drive({ transport: { kind: "ssh-key", reference: "/home/fixture/.ssh/id_fixture_key" } });
++    const keyFile = join(home, ".ssh", "id_fixture_key");
++    mkdirSync(dirname(keyFile), { recursive: true });
++    writeFileSync(keyFile, "");
++    const answered = drive({ transport: { kind: "ssh-key", reference: keyFile } });
+     assert.equal(answered.outcome, "signature-required");
+     assert.equal(answered.transport.status, "recorded-now");
+-    assert.deepEqual(readMachinePlane(transportDeps).plane.pushTransport.origin, { kind: "ssh-key", reference: "/home/fixture/.ssh/id_fixture_key" });
++    assert.deepEqual(readMachinePlane(transportDeps).plane.pushTransport.origin, { kind: "ssh-key", reference: keyFile });
+     const later = drive();
+     assert.equal(later.transport.status, "recorded");
+     assert.equal(later.transport.kind, "ssh-key");
+-    assert.equal(later.transport.reference, "/home/fixture/.ssh/id_fixture_key");
++    assert.equal(later.transport.reference, keyFile);
+     assert.equal(Object.hasOwn(later.transport, "question"), false, "asked once, never again");
+     assert.equal(drive({ transport: { kind: "ssh-key", reference: "" } }).transport.status, "refused", "a refused answer is typed and writes nothing");
+-    assert.equal(readMachinePlane(transportDeps).plane.pushTransport.origin.reference, "/home/fixture/.ssh/id_fixture_key");
++    assert.equal(readMachinePlane(transportDeps).plane.pushTransport.origin.reference, keyFile);
++    const missingKey = drive({ transport: { kind: "ssh-key", reference: join(home, ".ssh", "missing_key") } });
++    assert.equal(missingKey.outcome, "precondition-unmet");
++    assert.equal(missingKey.transport.code, "PUSH-TRANSPORT-KEY-MISSING");
++    assert.equal(readMachinePlane(transportDeps).plane.pushTransport.origin.reference, keyFile, "a missing key path writes nothing");
+     // The fixture root has no .git; whatever repository files exist must not carry the transport (it lives only in the machine file).
+     const gitConfig = join(root, ".git", "config");
+     if (existsSync(gitConfig)) assert.doesNotMatch(readFileSync(gitConfig, "utf8"), /id_fixture_key/u, "nothing about the transport lands in the repository");
+@@ -1451,3 +1458,30 @@ test("N27 negative pins: a code commit between the verified candidate and HEAD k
+     assert.notEqual(repo.push("refs/tags/rollback/2026-10-30-unpublished").status, 0, "a rollback tag on an unpublished commit stays refused");
+   } finally { rmSync(repo.base, { recursive: true, force: true }); }
+ });
++
++test("C33b F6: push-init refuses local-only or mismatched-remote v1 security-latest.json before signature preparation and names security-scan.mjs --remote", () => {
++  const root = freshFixtureRoot();
++  try {
++    const driveWithSec = (secObj, remoteIdentity = { ok: true, repositorySha256: "b".repeat(64) }) => drivePushInit({
++      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
++      satisfiabilityDeps: satisfiabilityDepsAllGreen(),
++      prepareDeps: {
++        ...prepareDepsAllGreen(),
++        loadManifest: () => ({ status: "ok", manifest: { gates: { push: { mode: "blocking", type: "human", approval: "required" }, security: { mode: "blocking" } } } }),
++        readFile: (p) => {
++          if (p.endsWith("security-latest.json")) return JSON.stringify(secObj);
++          return prepareDepsAllGreen().readFile(p);
++        },
++        resolveSecurityRemoteIdentity: () => remoteIdentity,
++      },
++    });
++    const localOnly = driveWithSec({ schema: "pipeline.security-evidence.v1", exitCode: 0, commit: HEAD, candidate: { destination: "local-only", repositorySha256: null } });
++    assert.equal(localOnly.outcome, "precondition-unmet");
++    assert.ok(localOnly.checks.some((c) => c.id === "security-evidence-remote" && c.status === "security-local-only" && /--remote origin/u.test(c.remedy)));
++    const mismatch = driveWithSec({ schema: "pipeline.security-evidence.v1", exitCode: 0, commit: HEAD, candidate: { destination: "remote", repositorySha256: "c".repeat(64) } });
++    assert.equal(mismatch.outcome, "precondition-unmet");
++    assert.ok(mismatch.checks.some((c) => c.id === "security-evidence-remote" && c.status === "security-remote-mismatch"));
++    const matching = driveWithSec({ schema: "pipeline.security-evidence.v1", exitCode: 0, commit: HEAD, candidate: { destination: "remote", repositorySha256: "b".repeat(64) } });
++    assert.equal(matching.outcome, "signature-required");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/push-prepare.mjs b/plugins/pipeline-core/scripts/push-prepare.mjs
+index bf4883ec2b80b70bde7e2f34639a7fba65795fc6..3a341e1864709e83bcbe4be348cc7c6d709fbe7b 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.mjs
+@@ -203,7 +203,7 @@ function readEvidenceInput(path, deps) {
+  */
+ export function resolveVerifyRemedyPlan(dir, relPath, deps = {}) {
+   // C23 (Claude greenfield): "the configured producer" named nothing the run could find, so it reported the producer as not configured and stopped.
+-  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("./security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} once HEAD is final: it writes ${relPath} for the current HEAD. Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
++  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("./security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} --remote <push-remote> once HEAD is final: it writes ${relPath} bound to the push remote for the current HEAD (a local-only scan without --remote is refused by guard-push). Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
+   const script = fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url));
+   const base = typeof deps.verifyBase === "string" && deps.verifyBase.trim() && !deps.verifyBase.startsWith("-") ? deps.verifyBase : null;
+   return {
+diff --git a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+index 075cf5b0d1726e54707bdcf7efbbf52ff4383e73..266eaa332e0ad7141ef55906d79cc8c02d38e0ac 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+@@ -946,4 +946,21 @@ test("C31-M12-4: the help no longer says the map must hold exactly the changed p
+   assert.doesNotMatch(REGISTER_FEATURE_PACKAGE_HELP, /exactly the changed paths/iu);
+   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /every behaviou?r path/iu);
+   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /registered evidence paths? (?:need|needs) no entry/iu);
++  assert.match(REGISTER_FEATURE_PACKAGE_HELP, /--write-delta-skeleton/u);
++  assert.match(REGISTER_FEATURE_PACKAGE_HELP, /AI-Assisted: true.*Dispatch: stage-0 \(elephant\)/u);
++});
++
++test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {
++  const f = m12Round();
++  put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));
++  const out = [];
++  const code = runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel.json", "--feature", SUCCESSOR], (t) => out.push(t));
++  assert.equal(code, 0, out.join(""));
++  const body = JSON.parse(out.join(""));
++  assert.equal(body.status, "delta-skeleton-written");
++  assert.equal(body.skeletonWritten, true);
++  assert.ok(existsSync(join(f.root, "scratch/skel.json")));
++  const second = [];
++  assert.equal(runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel.json", "--feature", SUCCESSOR], (t) => second.push(t)), 2);
++  assert.equal(JSON.parse(second.join("")).code, "FPR-DELTA-INPUT-EXISTS");
+ });
+diff --git a/plugins/pipeline-core/scripts/register-feature-package.mjs b/plugins/pipeline-core/scripts/register-feature-package.mjs
+index be7a8876f8fe694acaf4edef280cd520e8d19f05..772b106bf76a905d8fb2164807a6a8c9c07b5b59 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package.mjs
+@@ -34,7 +34,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
+-import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
++import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage, writeCriticDeltaSkeleton } from "../lib/feature-package-registration.mjs";
+ import { readAcceptedDeliveryContract, readState } from "./pipeline-state.mjs";
+ 
+ function git(root, args) {
+@@ -50,7 +50,7 @@ function commitPlan(root, result) {
+   const steps = [
+     { step: 1, action: forceEnvelope && !trackedEnvelope ? "git add -f -- <envelopePath>" : "git add -- <envelopePath> (skip when already tracked)" },
+     { step: 2, action: "git add -- <manifestPath>" + (generatedPaths.length > 0 ? " and every generated path in commitPaths" : "") },
+-    { step: 3, action: "commit all of commitPaths in one commit (Conventional Commits, the dispatch trailers your role requires)" },
++    { step: 3, action: "commit all of commitPaths in one commit via git commit -F scratch/<msg>.txt with Conventional Commits subject and both trailers: AI-Assisted: true and Dispatch: stage-0 (elephant)" },
+     { step: 4, action: "only then generate the item binding: dispatch-briefing.mjs binding --root <root> ... (a binding generated before this commit carries a stale candidate)" },
+   ];
+   return { commitPaths: [result.manifestPath, result.envelopePath, ...generatedPaths], envelopeTracked: trackedEnvelope, envelopeIgnored: forceEnvelope, order: steps, pushThreatModel: pushThreatModelReadback(root) };
+@@ -75,7 +75,7 @@ export function pushThreatModelReadback(root) {
+ }
+ 
+ export const REGISTER_FEATURE_PACKAGE_HELP = [
+-  "register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit | --add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>] [--stage]",
++  "register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit | --add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --write-delta-skeleton <input.json> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>] [--stage]",
+   "",
+   "Several features with a Critic review unit (an active feature and a retained DISCARDED predecessor): the lineage verb picks the feature the consumed packet's course claim binds, and the delta verb leaves out the retained predecessors",
+   "  (discarded in the State, or named by a successor's supersedes). Where that does not decide, name the feature with a trailing --feature <feature id> on the lineage or delta command; it is checked, never trusted.",
+@@ -86,7 +86,7 @@ export const REGISTER_FEATURE_PACKAGE_HELP = [
+   "  so a feature already registered without it names the predecessor at review time with --successor-of <feature id of the discarded predecessor>.",
+   "",
+   "Add --stage as the LAST argument to stage exactly the paths the result names in commitPaths (the result then carries staged: [...]). It never commits and stages nothing else:",
+-  "  your commit stays one `git commit -F <message file>` of what is staged.",
++  "  your commit stays one `git commit -F scratch/<message>.txt` of what is staged, ending with both GIT-03 trailers (`AI-Assisted: true` and `Dispatch: stage-0 (elephant)`). Note: `commit-pipeline-owned.mjs` takes no file path arguments (passing a path under `specs/<feature>/evidence/` refuses CPO-ARGS).",
+   "",
+   "Feature-close audit route, package side (run in this order, nothing committed in between: the package candidate must equal HEAD):",
+   "  1. Produce passing Verify evidence for HEAD: verify-evidence-producer.mjs --root <root> --mode candidate --critic-packet-id <id> --out specs/<feature>/evidence/<name>.json",
+@@ -127,9 +127,9 @@ export const REGISTER_FEATURE_PACKAGE_HELP = [
+   "     until you rerun it with --confirm-full-round.",
+   "     pathInvariantMap needs an entry for every behaviour path (every changed path that is not pipeline evidence); registered evidence paths need no entry (the lineage file, a registered diagnostic or Verify evidence file, the manifest): the verb writes no key for them and the Critic still sees them as changed paths.",
+   "     A key of pathInvariantMap that is not a changed path is refused (FPR-DELTA-MAP) with the changed paths printed.",
+-  "     If <input.json> does not exist yet, step 5 writes a PATH SKELETON there (the changed paths, the registered ids or an empty list each; never the two confirmations) and refuses (FPR-DELTA-INPUT-PATH); complete it and rerun.",
++  "     If <input.json> does not exist yet, run `register-feature-package.mjs --root <root> --write-delta-skeleton <input.json>` first (writes the path skeleton and exits 0; running `--add-delta-request` on a missing file also writes the skeleton and refuses FPR-DELTA-INPUT-PATH); complete it and run step 5.",
+   "  5. Run: register-feature-package.mjs --root <root> --add-delta-request <input.json> [--confirm-full-round, only when a true value is meant]",
+-  "  6. Commit the manifest and the request file the verb names (evidence-only commit).",
++  "  6. Commit the manifest and the request file the verb names in one evidence-only commit (`git commit -F scratch/<msg>.txt` with trailers `AI-Assisted: true` and `Dispatch: stage-0 (elephant)`, never the input file).",
+   "  7. Rerun critic-dispatch-preflight.mjs with the arguments the verb prints.",
+   "  8. If the range contains the handover file or a retained Critic result, first run critic-correction-input-bindings.mjs derive --root <root> --base <base> --head <candidate> --out <file under scratch/> and pass that file as --correction-input-bindings <file> (admit and finalize: review.correctionInputBindings, same value). Optional: the preflight derives the same bindings itself when the flag is omitted (echoed with derived: true); a history-named file in the range is refused early with CDP-HISTORY-IN-RANGE.",
+   "",
+@@ -183,13 +183,14 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
+   // PF-94: `--add-delta-request <input.json>` builds, writes and registers the delta request of the next Critic round.
+   // C30d: the optional `--confirm-full-round` is the Coordinator's explicit yes to a delta request whose impactAmbiguous is true (the next round is then a FULL round).
+   const addDelta = (argv.length === 4 || (argv.length === 5 && argv[4] === "--confirm-full-round")) && argv[2] === "--add-delta-request" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
++  const writeSkeleton = argv.length === 4 && argv[2] === "--write-delta-skeleton" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
+   // ADR-0095: `--add-spec-addendum <approval record>` registers a PO-approved Spec addendum and its approval record.
+   const addAddendum = argv.length === 4 && argv[2] === "--add-spec-addendum" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
+   // C30I-S3: `--root <root> --supersedes <predecessor feature id>` registers the successor of a DISCARDED feature with its predecessor written into the manifest.
+   const withSupersedes = argv.length === 4 && argv[2] === "--supersedes" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
+-  if ((argv.length !== 2 && !addReviewUnit && !addDiagnostic && !addVerify && !addLineage && !addDelta && !addAddendum && !withSupersedes) || rootIndex !== 0 || typeof rootValue !== "string" || rootValue === "" || rootValue.startsWith("--")
+-    || (featureSelector !== null && (!(addLineage || addDelta) || featureSelector === "" || featureSelector.startsWith("--")))) {
+-    out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-ARGS", reason: "usage: register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit |--add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>]" })}\n`);
++  if ((argv.length !== 2 && !addReviewUnit && !addDiagnostic && !addVerify && !addLineage && !addDelta && !writeSkeleton && !addAddendum && !withSupersedes) || rootIndex !== 0 || typeof rootValue !== "string" || rootValue === "" || rootValue.startsWith("--")
++    || (featureSelector !== null && (!(addLineage || addDelta || writeSkeleton) || featureSelector === "" || featureSelector.startsWith("--")))) {
++    out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-ARGS", reason: "usage: register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit |--add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --write-delta-skeleton <input.json> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>]" })}\n`);
+     return 2;
+   }
+   let root;
+@@ -204,6 +205,11 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
+     out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-NO-APPROVED-PLAN", reason: "the project authority State is unavailable; run set-feature, submit-plan, present-plan and approve-plan first", stateStatus: read?.status ?? null })}\n`);
+     return 2;
+   }
++  if (writeSkeleton) {
++    const written = writeCriticDeltaSkeleton({ root, inputPath: argv[3], state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
++    out(emit(written));
++    return written.status === "refused" ? 2 : 0;
++  }
+   if (addDelta) {
+     const added = addCriticDeltaRequest({ root, inputPath: argv[3], readAcceptedDeliveryContract, confirmFullRound: argv[4] === "--confirm-full-round", state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
+     out(emit(added));
+diff --git a/plugins/pipeline-core/scripts/resume-hint.mjs b/plugins/pipeline-core/scripts/resume-hint.mjs
+index 463ddfdce7506dd99a6caa716f87658a7c154467..70a7ee0a760ea90ad957c390cd3638f453828cd6 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.mjs
+@@ -69,7 +69,7 @@ function validValues(values) {
+ function main() {
+   const [command, ...args] = process.argv.slice(2); const root = value(args, "--root");
+   if (!root || !["inspect", "capture", "discard", "consume", "query"].includes(command)) {
+-    throw new Error("usage: resume-hint.mjs <inspect|capture|discard|consume|query> --root <project> [--card-file <json>] [--session-id <id>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>");
++    throw new Error("usage: resume-hint.mjs consume --session-id <id> --root <project> | query --session-id <id> --root <project> | <inspect|capture|discard> --root <project> [--card-file <json>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>]");
+   }
+   const rootDir = resolve(root); const observedBasis = basis(args);
+   // NVA-R4-RESUMERECEIPT: `consume`/`query` are the mechanical consumption-observability
+diff --git a/plugins/pipeline-core/scripts/resume-hint.test.mjs b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+index 9c794c37e53ecccc5632909adb0442bc7c43daf1..61525f184ef70d2221d09c1b1cb1c605bbfee4dd 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.test.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+@@ -342,3 +342,10 @@ test("an unreadable card-digest record is reported via inspect/query, never fata
+   assert.equal(queried.status, 0, "a corrupt digest record must not fail query");
+   assert.equal(JSON.parse(queried.stdout).outcome, "no-card");
+ });
++
++test("C33b S1: usage leads consume and query with the required --session-id <id>", () => {
++  const missing = run([]);
++  assert.notEqual(missing.status, 0);
++  assert.match(missing.stderr, /consume --session-id <id> --root <project>/u);
++  assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+index a1340cd89b57261d6baf22fc11b717b8609b305c..a191c379645737f5ef660a61e0ea5cfa2dd9d3ab 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+@@ -115,13 +115,17 @@ Read-only carriers are named in the `DISPATCH-WRITE-CARRIER-REQUIRED` refusal: `
+   "requiredPathSha256": { "input.txt": "<sha256>" }, "resultDestination": { "kind": "return" } }
+ ```
+ 
+-The closed request file of one child (flat host arguments around the packet; `Model` is one of `inherit|flash_lite|flash|pro` and is optional: a read-only role inherits, so `"inherit"` or no `Model` at all, never an explicit alias on a Critic):
++The closed request file of one child (flat host arguments around the packet, bare `TypeName` without `pipeline-core:`; `Model` follows the configured Antigravity duty route: **omit `Model`** on `critic` because its duty route is `inherit`, whereas `readiness-reviewer` and `consult-advisor` require their explicit configured native alias — `"flash"` by default for `duty.readiness`, `"pro"` for `duty.advisory`, or whatever `pipeline.user.yaml` selects; omitting `Model` or passing `"inherit"` on them is refused `DISPATCH-MODEL-MISSING` naming the configured selector):
+ 
+ ```json
+ { "packets": [ { "schema": "pipeline.role-dispatch-request.v1", "dispatchId": "review-1", "transport": "antigravity",
+-                 "role": "pipeline-core:readiness-reviewer", "prompt": "<briefing>" } ],
+-  "TypeName": "pipeline-core:readiness-reviewer", "Role": "pipeline-core:readiness-reviewer", "Prompt": "<briefing>",
+-  "Workspace": "inherit", "Model": "inherit" }
++                 "role": "readiness-reviewer", "prompt": "<briefing>",
++                 "candidate": { "commit": "<head-sha>", "tree": "<head-tree-sha>" },
++                 "requiredPaths": ["specs/<feature>/prd.md", "specs/<feature>/spec.md"],
++                 "requiredPathSha256": { "specs/<feature>/prd.md": "<sha256>", "specs/<feature>/spec.md": "<sha256>" },
++                 "resultDestination": { "kind": "return" } } ],
++  "TypeName": "readiness-reviewer", "Role": "Readiness Reviewer", "Prompt": "<briefing>",
++  "Workspace": "inherit", "Model": "flash" }
+ ```
+ 
+ The Goldfish briefing package for `prepare-dispatch.mjs goldfish --package` / `dispatch-briefing.mjs build|probe` uses exactly these field names (copy and fill; the write scope is `paths`, never `ownedPaths`; unknown keys are refused):

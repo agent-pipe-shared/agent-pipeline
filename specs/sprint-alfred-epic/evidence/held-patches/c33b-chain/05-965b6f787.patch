@@ -1,0 +1,178 @@
+diff --git a/plugins/pipeline-core/lib/critic-lapsed-findings.mjs b/plugins/pipeline-core/lib/critic-lapsed-findings.mjs
+index 454ca522e804249c29f9a0bd5c8547cf249cc7ce..9bf42047e3c232500177da8c82dca423c7998876 100644
+--- a/plugins/pipeline-core/lib/critic-lapsed-findings.mjs
++++ b/plugins/pipeline-core/lib/critic-lapsed-findings.mjs
+@@ -24,7 +24,7 @@ import { isCorrectionPath } from "./close-commit-split.mjs";
+ import { canonicalJson, readConsumedCandidateResult, sha256 } from "./critic-packet-preflight-read.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+ import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
+-import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
++import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "./critic-verify-readiness.mjs";
+ import { RESIDUAL_REASON_CLASS } from "./critic-verify-lifecycle.mjs";
+ import { readSpecAddenda } from "./spec-addendum.mjs";
+ 
+@@ -45,13 +45,20 @@ const entry = (finding, prior, reviewId, state) => Object.freeze({
+ 
+ /**
+  * Pure: the unresolved blocker/major findings of an ordered (oldest first) retained course. `dispositioned` holds finding ids an applied
+- * Spec addendum names.
++ * Spec addendum names; `latestAccepted` is true when the latest reviewed round's own open findings are completely covered by a verified PO
++ * residual acceptance (ADR-0111: an accepted round stands on the same footing as a passing round once a reviewed round after the finding's
++ * origin round changed a product correction path).
+  */
+-export function lapsedCriticFindings({ history, featureId, dispositioned = [] }) {
++export function lapsedCriticFindings({ history, featureId, dispositioned = [], latestAccepted = false }) {
+   if (!Array.isArray(history) || history.length === 0) return [];
+   const settledByAddendum = new Set(dispositioned);
+   const codeRound = (record) => REVIEWED.has(record?.verdict?.status)
+     && (record?.diff?.changedPaths ?? []).some((path) => isCorrectionPath(path, featureId));
++  const originIndexOf = (findingId) => history.findIndex((record) => (record?.findings ?? []).some((item) => item?.id === findingId));
++  const hasCodeRoundAfterOrigin = (findingId, fallbackIndex) => {
++    const originIndex = originIndexOf(findingId);
++    return history.slice(originIndex >= 0 ? originIndex + 1 : fallbackIndex).some(codeRound);
++  };
+   const lapsed = [];
+   for (let index = 1; index < history.length; index += 1) {
+     const parent = new Map((history[index - 1]?.findings ?? []).map((finding) => [finding.id, finding]));
+@@ -64,9 +71,11 @@ export function lapsedCriticFindings({ history, featureId, dispositioned = [] })
+   }
+   const latest = history.at(-1);
+   if (history.length > 1) {
++    const acceptedTerminal = latestAccepted === true && REVIEWED.has(latest?.verdict?.status);
+     for (const finding of latest?.findings ?? []) {
+       if (finding?.status !== "open" || finding.priorFindingId === null || finding.priorFindingId === undefined
+         || !Object.hasOwn(SEVERITY, finding.severity) || settledByAddendum.has(finding.id)) continue;
++      if (acceptedTerminal && hasCodeRoundAfterOrigin(finding.id, history.length - 1)) continue;
+       lapsed.push(entry(finding, finding, latest.reviewId, "still-open"));
+     }
+   }
+@@ -118,7 +127,8 @@ export function addendumDispositionedFindingIds({ repoRoot, featureId, commit })
+  * A course that cannot be read is `unavailable` (the close keeps its own course-evidence checks); never throws.
+  */
+ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit, gitCommonDir, projectDir = null, boundPacketId = null,
+-  resolveFn = resolveRetainedCriticCourseRecords, loadFn = loadResidualAcceptanceDepsForPacket, dispositionedFn = addendumDispositionedFindingIds, readRawFindingsFn = readOriginRawFindings } = {}) {
++  resolveFn = resolveRetainedCriticCourseRecords, loadFn = loadResidualAcceptanceDepsForPacket, dispositionedFn = addendumDispositionedFindingIds, readRawFindingsFn = readOriginRawFindings,
++  latestAcceptedFn = null } = {}) {
+   const unavailable = (reason) => Object.freeze({ schema: CRITIC_LAPSED_FINDINGS_SCHEMA, status: "unavailable", reason: String(reason).slice(0, 200), open: [], settled: [] });
+   let history;
+   try { history = resolveFn({ repoRoot, featureId, candidateCommit }).history; } catch (error) { return unavailable(error?.message ?? error); }
+@@ -126,9 +136,20 @@ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit,
+   if (boundPacketId !== null && history.length > 0 && history.at(-1)?.request?.packetId !== boundPacketId) return unavailable("the bound Critic round is not the last registered round yet");
+   let dispositioned = [];
+   try { dispositioned = dispositionedFn({ repoRoot, featureId, commit: candidateCommit }); } catch { dispositioned = []; }
++  const latest = history.at(-1);
++  let latestAccepted = false;
++  if (history.length > 1 && REVIEWED.has(latest?.verdict?.status)) {
++    try {
++      latestAccepted = typeof latestAcceptedFn === "function"
++        ? latestAcceptedFn(latest) === true
++        : typeof latest?.request?.packetId === "string" && residualAcceptanceVerifiedForPacket(
++          { gitCommonDir, projectDir, criticPacketId: latest.request.packetId },
++          { loadFn, expectedCandidateCommit: latest?.candidate?.commit ?? null });
++    } catch { latestAccepted = false; }
++  }
+   const open = [];
+   const settled = [];
+-  for (const finding of lapsedCriticFindings({ history, featureId, dispositioned })) {
++  for (const finding of lapsedCriticFindings({ history, featureId, dispositioned, latestAccepted })) {
+     let ok = false;
+     try { ok = lapsedFindingSettled(finding, { gitCommonDir, projectDir, loadFn, readRawFindingsFn }); } catch { ok = false; }
+     (ok ? settled : open).push(finding);
+diff --git a/plugins/pipeline-core/lib/critic-review-lineage.test.mjs b/plugins/pipeline-core/lib/critic-review-lineage.test.mjs
+index da2e37650361c4f1642973e0cacc4ed819e2843d..7d6450ae3090e634b2fbfc7131111c57ee454eca 100644
+--- a/plugins/pipeline-core/lib/critic-review-lineage.test.mjs
++++ b/plugins/pipeline-core/lib/critic-review-lineage.test.mjs
+@@ -1084,5 +1084,36 @@ console.log(`${n20Passed}/5 N20 checks passed.`);
+   assert.equal(read.status, "open"); assert.deepEqual(read.open.map((f) => f.findingId), [id(2)]); assert.deepEqual(read.settled.map((f) => f.findingId), [id(1)]);
+   const unreadable = readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("2"), gitCommonDir: "/x", resolveFn: () => { throw new Error("CCA-HISTORY"); } });
+   assert.equal(unreadable.status, "unavailable"); assert.deepEqual(unreadable.open, []);
++  // ADR-0111 (C34-G3, Codex greenfield): when the latest reviewed round's own open findings are completely covered by a verified PO
++  // residual acceptance, carried earlier findings resolve once a reviewed round after their origin round changed a product correction
++  // path -- and stay still-open when no reviewed code round ran after their origin round or when the latest round is not accepted.
++  const minorOnlyR2 = round("r2", "findings", ["src/app.js"], [
++    { ...r1.findings[0], priorFindingId: r1.findings[0].id, status: "open" },
++    { id: `CRF-${"b".repeat(32)}-1`, priorFindingId: null, severity: "medium", status: "open", evidenceSha256: H("4") },
++  ]);
++  assert.deepEqual(lapsedCriticFindings({ history: [r1, minorOnlyR2], featureId: feature, latestAccepted: false }).map((f) => [f.findingId, f.state]),
++    [[id(1), "still-open"]], "without a verified residual acceptance of round 2, round 1's major stays still-open");
++  assert.deepEqual(lapsedCriticFindings({ history: [r1, minorOnlyR2], featureId: feature, latestAccepted: true }), [],
++    "ADR-0111: code fix reviewed in round 2 + verified PO residual acceptance of round 2's minor resolves round 1's carried major");
++  const specOnlyR2Open = round("r2", "findings", [`specs/${feature}/spec.md`], minorOnlyR2.findings);
++  assert.deepEqual(lapsedCriticFindings({ history: [r1, specOnlyR2Open], featureId: feature, latestAccepted: true }).map((f) => [f.findingId, f.state]),
++    [[id(1), "still-open"]], "ADR-0111 negative: without a reviewed product correction path, accepting round 2's minor never resolves round 1's major");
++  // Multi-round course (4 rounds, as in the Codex greenfield): rounds 1-3 each raise a major, later rounds review product corrections, round 4 fails only on a minor accepted by the PO.
++  const p2 = "c".repeat(32), p3 = "d".repeat(32), p4 = "e".repeat(32);
++  const m1 = { id: `CRF-${origin}-1`, priorFindingId: null, severity: "high", status: "open", evidenceSha256: e1 };
++  const m2 = { id: `CRF-${p2}-1`, priorFindingId: null, severity: "high", status: "open", evidenceSha256: H("5") };
++  const m3 = { id: `CRF-${p3}-1`, priorFindingId: null, severity: "high", status: "open", evidenceSha256: H("6") };
++  const carry = (f) => ({ ...f, priorFindingId: f.id, status: "open" });
++  const fourRoundHistory = [
++    { ...round("r1", "findings", ["src/a.js"], [m1]), request: { packetId: origin }, candidate: { commit: O("1") } },
++    { ...round("r2", "findings", ["src/a.js"], [carry(m1), m2]), request: { packetId: p2 }, candidate: { commit: O("2") } },
++    { ...round("r3", "findings", ["src/b.js"], [carry(m1), carry(m2), m3]), request: { packetId: p3 }, candidate: { commit: O("3") } },
++    { ...round("r4", "findings", ["src/c.js"], [carry(m1), carry(m2), carry(m3), { id: `CRF-${p4}-1`, priorFindingId: null, severity: "medium", status: "open", evidenceSha256: H("7") }]), request: { packetId: p4 }, candidate: { commit: O("4") } },
++  ];
++  assert.equal(readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
++    resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: () => false }).open.length, 3);
++  const clearedFour = readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
++    resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: (last) => last.request.packetId === p4 });
++  assert.equal(clearedFour.status, "clear"); assert.deepEqual(clearedFour.open, []);
+   console.log("PASS C29 L1 lapsed findings");
+ }
+diff --git a/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs b/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
+index d006c1f6cc909614cf4c6acef63642abaa645fae..deceea5933f6b0d07308c160ff983edbdcf02cdf 100644
+--- a/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-readiness-read.mjs
+@@ -40,7 +40,9 @@ export function loadResidualAcceptanceDeps({ gitCommonDir, projectDir = null, cr
+       || !Array.isArray(record.findings)) return null;
+     let projectState = {};
+     if (typeof projectDir === "string" && projectDir.length > 0) {
+-      try { projectState = JSON.parse(readFileSync(join(projectDir, "project", "pipeline-state.json"), "utf8")); } catch { projectState = {}; }
++      for (const rel of [join("project", "pipeline-state.json"), join(".claude", "pipeline-state.json")]) {
++        try { projectState = JSON.parse(readFileSync(join(projectDir, rel), "utf8")); break; } catch { /* try next tier */ }
++      }
+     }
+     const state = { ...projectState, residualAcceptance: { lastAccepted: record },
+       criticalProofConsumption: stored.consumption === null || stored.consumption === undefined ? [] : [stored.consumption] };
+diff --git a/plugins/pipeline-core/lib/critic-verify-readiness.mjs b/plugins/pipeline-core/lib/critic-verify-readiness.mjs
+index b7045123049931e372702509cb534ef56967b185..73ca962ebb782d9c0192e552e5cec83fb20c7961 100644
+--- a/plugins/pipeline-core/lib/critic-verify-readiness.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-readiness.mjs
+@@ -16,6 +16,7 @@ export function residualAcceptanceVerifiedForPacket({ gitCommonDir, projectDir =
+   try {
+     const consumed = (deps.readConsumedCandidateReceiptFn ?? readConsumedCandidateReceipt)({ controlRoot: join(gitCommonDir, "agent-pipeline", "critic-packets"), packetId: criticPacketId });
+     const reviewed = consumed?.packet?.candidate;
++    if (deps.expectedCandidateCommit && reviewed?.commit !== deps.expectedCandidateCommit) return false;
+     const residualDeps = (deps.loadFn ?? loadResidualAcceptanceDepsForPacket)({ gitCommonDir, projectDir, criticPacketId });
+     if (!reviewed || !residualDeps) return false;
+     const bound = (deps.readBoundFn ?? readBoundConsumedCriticReceipt)({ gitCommonDir, criticPacketId, candidate: { commit: reviewed.commit, tree: reviewed.tree } },
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 51c5f12f8ad2eb409f14b264fc0cd4cfd71e5279..134e7b32f509f8c6ccd364f03700f3bfcea9ad22 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -21,7 +21,7 @@ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-b
+ import { FEATURE_ACCEPTANCE_CODES, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, featureStatusVocabulary, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
+ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+-import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
++import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+ import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors } from "../lib/open-minors.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+@@ -508,11 +508,15 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       try { standing = command(runner, process.execPath, [COORDINATOR, "critic-standing", "--root", root, "--packet", packet], "ONESHOT-CRITIC-STANDING"); } catch { standing = null; /* the close keeps its own check */ }
+       // C34-G1 (Codex greenfield): the acceptance lives in the private approval store (pipeline-state.mjs approve-residual-acceptance), verified like Verify reads it, never a state field.
+       if (standing?.status === "failed" && !(deps.residualAcceptedFn ?? residualAcceptanceVerifiedForPacket)({ gitCommonDir: common(), projectDir: root, criticPacketId: packet })) {
++        const storedResidual = loadResidualAcceptanceDepsForPacket({ gitCommonDir: common(), projectDir: root, criticPacketId: packet }) !== null;
+         const signed = ` Under a signature gate that step also needs --proof-request, --proof-authority and --proof, which the PO's terminal prepares with node ${join(dirname(STATE_WRITER), "po-human-approval.mjs")} authorize-critical --kind accept-residual-critic-findings --critic-packet ${packet} and that command's usual flags.`;
+         const acceptance = standing.blockers > 0 ? "A blocker can never be accepted."
+           : standing.majors > 0 ? `A major can be accepted only when no commit can correct it (the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet} --reason-class uncorrectable-past-authorship); a major that a commit can correct has to be corrected.${signed}`
+             : `Only minor findings are open, so the PO may instead accept them in the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet}.${signed}`;
+-        return stopResult("critic-standing", "ONESHOT-CRITIC-NOT-PASSED", `The Critic round ${packet} did not pass (${standing.blockers} blocker, ${standing.majors} major, ${standing.minors} minor) and no PO residual acceptance is on record, so this candidate cannot close. A statement in chat is not an acceptance.`,
++        const statusClause = storedResidual
++          ? "and the recorded PO residual acceptance no longer verifies (most often its --expires-at window has passed, or it does not match the open findings)"
++          : "and no PO residual acceptance is on record";
++        return stopResult("critic-standing", "ONESHOT-CRITIC-NOT-PASSED", `The Critic round ${packet} did not pass (${standing.blockers} blocker, ${standing.majors} major, ${standing.minors} minor) ${statusClause}, so this candidate cannot close. A statement in chat is not an acceptance.`,
+           `nothing was written; correct the findings through a dispatch, run a Critic delta round on the new candidate, then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <new-packet-id>. ${acceptance}`);
+       }
+       // C29 (Claude greenfield run 3, L1): an earlier blocker/major was marked fixed by a round that changed only the Spec text, evidence or administration, or is still carried open.
