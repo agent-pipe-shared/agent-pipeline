@@ -1050,6 +1050,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
   // Candidate 33 (layering guard imports): the attended-human signing command list the guard reads lives in lib/ and the kernel-listed script re-exports it.
   "plugins/pipeline-core/lib/po-human-approval-commands-core.mjs",
+  // Candidate 33 (layering guard catalogue/receipt/tool identity): the owning-course task-source reader, the dispatched-subagent identity resolver and the tool-identity helpers live in lib/ and the kernel-listed guard files, hook and scripts import or re-export them.
+  "plugins/pipeline-core/lib/owning-verification-controller-core.mjs",
+  "plugins/pipeline-core/lib/subagent-identity-core.mjs",
+  "plugins/pipeline-core/lib/tool-identity-core.mjs",
   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",

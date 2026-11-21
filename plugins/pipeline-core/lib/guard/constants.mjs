@@ -5,7 +5,7 @@ import { realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PROJECT_ONBOARDING_CONTROLLING_NON_READY_STATUSES } from "../project-onboarding-ready-gate.mjs";
-import { automatedLifecycleArgvCommands } from "../../scripts/project-onboarding-v3.mjs";
+import { automatedLifecycleArgvCommands } from "../onboarding-argv-shapes.mjs";
 import { loadRuntimeProjectionV3OwnedKeys } from "../runtime-projection-v3.mjs";
 
 // ADR-0059 Decision 3/4: the same generic, exact-command-bound Human-Guard-Override

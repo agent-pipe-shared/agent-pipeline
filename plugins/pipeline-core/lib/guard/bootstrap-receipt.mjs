@@ -3,7 +3,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { subagentIdentity } from "../../hooks/guard-dispatch-budget.mjs";
+import { subagentIdentity } from "../subagent-identity-core.mjs";
 import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
 import { RUNTIME_AGENT_ID, RUNTIME_AGENT_TYPE, START_PREFLIGHT_SCRIPT } from "./constants.mjs";
 import { verdict } from "./verdict.mjs";

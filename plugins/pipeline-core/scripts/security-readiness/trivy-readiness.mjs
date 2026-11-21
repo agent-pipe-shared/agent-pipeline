@@ -3,7 +3,7 @@
 // probe environment (tool-identity.mjs: fixed PATH, private temp directory, no HOME and no TRIVY_* variable); neither call touches a cache.
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { buildHandle, executableIdentity } from "../tool-identity.mjs";
+import { buildHandle, executableIdentity } from "../../lib/tool-identity-core.mjs";
 import { runProbeRetryingEperm as runProbe } from "./probe-retry.mjs";
 
 /** The switches the close scan passes (security-adapters/trivy.mjs); a release without one of them cannot run that scan. */

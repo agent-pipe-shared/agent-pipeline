@@ -171,3 +171,129 @@ export function mutatingApplyCommandHint(name, placeholders = {}) {
   for (const flag of shape.required) parts.push(flag);
   return parts.join(" ");
 }
+
+// GUARDDERIVE-1 (backlog:
+// 2026-08-16-guard-lifecycle-allowlist-should-derive-from-the-onboarding-cli-table.md).
+// The ONE registered subcommand table of this CLI. Every consumer of "which
+// subcommands exist / which of them write / which of them an automated session
+// may be told to run" derives from this literal, so adding a subcommand is a
+// single edit that forces an explicit decision per property instead of leaving
+// a second, hand-maintained copy somewhere else to drift. Three consumers today:
+//
+//   1. parse() below -- FLAT_COMMANDS, the argv[0] tokens it recognises.
+//   2. APPLY_SHAPED_COMMANDS below -- the --activate validity check and the
+//      exit-status decision, which stay derived from ONE `mutates` declaration
+//      so they can never silently disagree (RUNNERNEUT-1 mechanism C).
+//   3. hooks/guard-lifecycle-ready.mjs -- via automatedLifecycleArgvCommands(),
+//      replacing the hand-maintained plan* array that had gone stale three
+//      separate times (backlog items 2026-08-08, 2026-08-09, 2026-08-16).
+//
+// Per entry:
+//   name    -- the internal command id. `flat: true` entries are also the exact
+//              argv[0] token; `flat: false` entries are synthesized by parse()
+//              from a compound form (`kickoff promote apply` -> kickoff-promote-apply).
+//   mutates -- the DECLARED write property. `true` means the command may write
+//              and therefore accepts --activate. This is what read-only-ness is
+//              keyed on: never the `plan` name prefix, so a future WRITING
+//              subcommand that happens to be named plan-* is not admitted
+//              anywhere merely for matching the naming convention.
+//   automatedArgvShape -- "lifecycle" means an AUTOMATED (machine-issued)
+//              invocation of this command is exactly the bare
+//              lifecycleArgv([SCRIPT, name, "--root", root], runner, intent)
+//              argv: `--root <root> [--runner <claude|codex>] [--intent <value>]`
+//              and nothing wider -- deliberately NOT the full human-invoked CLI
+//              surface, which for some of these commands accepts further flags
+//              (plan-partial-authority's --profile/--source). `null` means the
+//              command has no such bare automated shape (it carries digests,
+//              operands, or arrives through a compound subcommand path); those
+//              are admitted, where they are admitted at all, only by the guard's
+//              own explicit per-command branches. This distinction is the
+//              twice-Critic-reviewed defense-in-depth the guard is built on and
+//              is preserved here on purpose, not widened.
+const ONBOARDING_SUBCOMMANDS = Object.freeze([
+  {name:"plan-enrollment-git-creation",flat:true,mutates:false,automatedArgvShape:"lifecycle"},
+  {name:"apply-enrollment-git-creation",flat:true,mutates:true,automatedArgvShape:null},
+  { name: "inspect", flat: true, mutates: false, automatedArgvShape: null },
+  { name: "plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "plan-reinstall", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "apply-reinstall", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "plan-existing-trust-anchor", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "materialize-existing-trust-anchor", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "plan-partial-authority", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "apply-partial-authority", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "plan-source-recovery", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "plan-manifest-repair", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "apply-manifest-repair", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "apply-portable-seed", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "plan-runtime", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "initialize-runtime", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "plan-repair", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "apply-repair", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "plan-readback", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "apply-readback", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "continuity-inspect", flat: false, mutates: false, automatedArgvShape: null },
+  { name: "kickoff-plan", flat: false, mutates: false, automatedArgvShape: null },
+  { name: "kickoff-apply", flat: false, mutates: true, automatedArgvShape: null },
+  { name: "kickoff-promote-plan", flat: false, mutates: false, automatedArgvShape: null },
+  { name: "kickoff-promote-apply", flat: false, mutates: true, automatedArgvShape: null },
+  { name: "adopt-remote-plan", flat: false, mutates: false, automatedArgvShape: null },
+  { name: "adopt-remote-apply", flat: false, mutates: true, automatedArgvShape: null },
+  // Wave 4 onboarding coordinator, Phase 1 (NVA-W4-COORD-1, specs/wave4-onboarding-coordinator/design.md
+  // SSa.5 steps 1-3). Apply-only: no separate plan step exists for these three (design SSa.5 lists them
+  // as single "-apply" commands, unlike steps 4-5's plan/apply pairs). Like every other `mutates: true`
+  // entry above, GUARDDERIVE-1's derived admission never covers these three names -- but
+  // guard-lifecycle-ready.mjs's sanctionedOnboardingArgs() DOES have its own admission branch for each,
+  // closed by NVA-W5-GUARDADMIT-1 (commit 70bd1fb3, 2026-08-19; backlog:
+  // 2026-08-19-guard-lifecycle-ready-has-no-admission-branch-for-the-intake-checkpoint-subcommands.md).
+  // This is no longer a KNOWN GAP.
+  { name: "intake-consent-apply", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "intake-capture-apply", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "intake-design-questions-apply", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "intake-design-questions-replace", flat: true, mutates: true, automatedArgvShape: null },
+  // Wave 4 onboarding coordinator, step 4 (NVA-W4-COORD-2, design.md SSa.5 point 4). Unlike the
+  // three apply-only commands above, this IS a plan/apply pair (mirroring every other command in
+  // the table, per design): intake-generate-plan needs no operand beyond the bare lifecycle argv
+  // (staging content is a pure function of the already-durable checkpoint), so it is
+  // `automatedArgvShape: "lifecycle"` and is covered automatically by GUARDDERIVE-1's derived
+  // admission -- no guard-lifecycle-ready.mjs change needed for the plan half. intake-generate-apply
+  // mutates, so it needed its own sanctionedOnboardingArgs() admission branch -- added in the same
+  // closure pass as the three commands above, directly (commit 0b2386fd, 2026-08-19; see the
+  // "Closure" note in
+  // backlog/items/2026-08-19-guard-lifecycle-ready-has-no-admission-branch-for-the-intake-checkpoint-subcommands.md).
+  // This is no longer a KNOWN GAP.
+  { name: "intake-generate-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "intake-generate-apply", flat: true, mutates: true, automatedArgvShape: null },
+  // Wave 4 onboarding coordinator, step 5 (NVA-W5-COORD-STEP5-2, design.md SSa.5 point 5, SSc.3).
+  // A plan/apply pair like intake-generate's, same reasoning: bootstrap-bind-plan needs no operand
+  // beyond the bare lifecycle argv (every input -- profile/featureId/prdPath/specPath/designInputPath
+  // -- is derived from the already-durable intake checkpoint, resolveBootstrapBindInputs() in
+  // lib/onboarding-continuity.mjs), so it is `automatedArgvShape: "lifecycle"`, covered automatically
+  // by GUARDDERIVE-1's derived admission. bootstrap-bind-apply mutates, so it needed its own
+  // sanctionedOnboardingArgs() branch too -- added under this same NVA-W5-COORD-STEP5-2 dispatch,
+  // not literally alongside intake-generate-apply's (that one landed earlier, 2026-08-19, under
+  // NVA-W5-GUARDADMIT-1's closure). Both branches exist today.
+  { name: "intake-spec-marker-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "intake-spec-marker-apply", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "bootstrap-bind-plan", flat: true, mutates: false, automatedArgvShape: "lifecycle" },
+  { name: "bootstrap-bind-apply", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "bootstrap-acknowledge-chat-apply", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "bootstrap-acknowledge-plan", flat: true, mutates: true, automatedArgvShape: null },
+  { name: "bootstrap-acknowledge-apply", flat: true, mutates: true, automatedArgvShape: null },
+].map((entry) => Object.freeze(entry)));
+
+export { ONBOARDING_SUBCOMMANDS };
+
+/**
+ * GUARDDERIVE-1: the read-only, bare-lifecycleArgv-shaped subcommand names,
+ * derived from the two DECLARED properties above -- never from the `plan` name
+ * prefix. Both conditions must hold: a mutating command is excluded whatever it
+ * is named, and a read-only command whose automated invocation is not the bare
+ * lifecycle argv is excluded too. Exported for hooks/guard-lifecycle-ready.mjs;
+ * takes the table as a parameter so the derivation itself is unit-testable
+ * against synthetic entries without touching the real registration.
+ */
+export function automatedLifecycleArgvCommands(subcommands = ONBOARDING_SUBCOMMANDS) {
+  return Object.freeze(subcommands
+    .filter((entry) => entry.mutates === false && entry.automatedArgvShape === "lifecycle")
+    .map((entry) => entry.name));
+}
