@@ -1029,6 +1029,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   // Candidate 33 (L2-dispatch): the briefing route binding of guard-dispatch.mjs and the launch-observation pieces of guard-dispatch-budget.mjs live in lib/ and the hooks import them.
   "plugins/pipeline-core/lib/guard-dispatch-core.mjs",
   "plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs",
+  // Candidate 33 (PS first cut, L3-publication): modules the kernel scripts push-prepare.mjs and pipeline-state.mjs import since their shared code moved into lib/.
+  "plugins/pipeline-core/lib/push-prepare-core.mjs",
+  "plugins/pipeline-core/lib/pipeline-state-core.mjs",
   "plugins/pipeline-core/lib/advisor-prohibition-binding.mjs",
   "plugins/pipeline-core/lib/dispatch-briefing-route-record.mjs",
   "plugins/pipeline-core/lib/fanout-ledger.mjs",

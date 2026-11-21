@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: SUL-1.0
-import {readState,statePath} from '../scripts/pipeline-state.mjs';
+import {readState,statePath} from './pipeline-state-core.mjs';
 import {relative,sep} from 'node:path';
 import {realpathSync} from 'node:fs';
 import {canonical,hash,same,exact,requireFact,physicalRoot,physicalBytes,jsonBytes,gitText,safeId,safePath,publicRef,sourceIdentity,sourcePaths,policySha256} from './doc-reader-documentation-snapshot.mjs';

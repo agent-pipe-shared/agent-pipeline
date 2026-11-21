@@ -112,7 +112,7 @@ export async function recordPushesAtStop({ cwd }, deps = {}) {
     return known.has(key) || Object.hasOwn(attempts, key) ? [] : [{ ...found, commit, key }];
   }).slice(0, MAX_RECORDS_PER_STOP);
   if (open.length === 0) return { recorded: [], skipped: "nothing-new" };
-  const recordReadback = deps.recordReadback ?? (await import("../scripts/publication-readback.mjs")).recordPublicationReadback;
+  const recordReadback = deps.recordReadback ?? (await import("./publication-readback-core.mjs")).recordPublicationReadback;
   const recorded = [];
   for (const { remote, destination, commit, key } of open) {
     attempts[key] = nowMs + RETRY_AFTER_MS;

@@ -14,7 +14,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { spawnSync as realSpawnSync } from 'node:child_process';
-import { classifyVerifyCommand } from '../scripts/pipeline-state.mjs';
+import { classifyVerifyCommand } from './pipeline-state-core.mjs';
 import { CALIBRATION_PATHS } from './project-authority-read.mjs';
 
 export const ANALYSIS_RESULT_SCHEMA = 'pipeline.analysis-run.v1';

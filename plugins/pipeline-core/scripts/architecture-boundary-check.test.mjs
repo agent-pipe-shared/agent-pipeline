@@ -56,14 +56,12 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // from the list, so the list is a self-pruning copy of a live fact and is removed when the declared module graph enforces the layer order.
 // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
-  "analysis-run.mjs",
   "calibration-verify-commit-transition.mjs",
   "chat-gate-ceremony.mjs",
   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
-  "doc-reader-plan-scope.mjs",
   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
   "project-onboarding-v3.mjs",
-  "publication-readback-stop.mjs", "rebind-approval.mjs",
+  "rebind-approval.mjs",
   "session-authority-observers.mjs", "session-authority-registry.mjs",
   "session-requester-bridge-owner-route.mjs",
 ]);
