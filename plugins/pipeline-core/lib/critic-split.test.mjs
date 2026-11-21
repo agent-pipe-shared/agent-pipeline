@@ -40,6 +40,34 @@ function rangeFixture(files, deleted = []) {
 const many = (count, lineCount, dir = "src/a") => Object.fromEntries(Array.from({ length: count }, (_, index) => [`${dir}/f${String(index).padStart(2, "0")}.mjs`, lineCount]));
 const weightOf = (fx, paths) => paths.reduce((sum, path) => sum + (fx.files[path] ?? 0), 0);
 
+test("C33A an admitted split cut under an older, larger bound still covers its range; a gap, a foreign path, an oversize part, another range or reviewer input does not", () => {
+  const fx = rangeFixture(many(40, 5));
+  try {
+    const current = buildCriticSplit({ root: fx.root, result: fx.result });
+    assert.ok(current !== null && current.entries.length >= 2, "40 files are split under the current bound");
+    // The split a plugin with a bound of 28 files admitted: the same paths in two parts of 20, a different object than today's rebuild.
+    const paths = current.entries.flatMap((entry) => entry.paths).sort();
+    const part = (id, items, index) => ({ id, moduleId: null, paths: items, scopeMarker: `${current.entries[0].scopeMarker.replace(current.entries[0].id, id)}`,
+      reviewerInput: { ...fx.result.dispatch.reviewerInput, changedPaths: items }, batchScopeLine: `Batch scope (MP-07): part ${index + 1} of 2 of one split review round.` });
+    const older = { ...current, maxChangedFiles: 28, entries: [part("shared-part-1", paths.slice(0, 20), 0), part("shared-part-2", paths.slice(20), 1)] };
+    assert.equal(criticSplitProblem(older), null, "the older split is well formed");
+    assert.notDeepEqual(older, current, "today's rebuild differs");
+    assert.equal(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: older }), null);
+    assert.equal(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: current }), null);
+    const withEntries = (entries, extra = {}) => ({ ...older, ...extra, entries });
+    const gap = withEntries([older.entries[0], { ...older.entries[1], paths: older.entries[1].paths.slice(1), reviewerInput: { changedPaths: older.entries[1].paths.slice(1) } }]);
+    assert.match(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: gap }), /every reviewable path/u);
+    const foreignPaths = [...older.entries[1].paths, "src/a/not-in-range.mjs"];
+    const foreign = withEntries([older.entries[0], { ...older.entries[1], paths: foreignPaths, reviewerInput: { changedPaths: foreignPaths } }]);
+    assert.match(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: foreign }), /every reviewable path/u);
+    assert.match(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: { ...older, maxChangedFiles: 18 } }), /above the bound it was admitted under/u);
+    assert.match(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: { ...older, changedFileCount: 39 } }), /another range/u);
+    const otherInput = withEntries([older.entries[0], { ...older.entries[1], reviewerInput: { ...older.entries[1].reviewerInput, specPath: "other.md" } }]);
+    assert.match(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: otherInput }), /another reviewer input/u);
+    assert.notEqual(splitLib.admittedSplitCoverageProblem({ root: fx.root, result: fx.result, split: { ...older, schema: "x" } }), null, "a malformed split is refused");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 test("C33-FR3 the weight bound is one exported figure next to the file-count bound", () => {
   assert.ok(Number.isSafeInteger(splitLib.SPLIT_MAX_PART_LINES) && splitLib.SPLIT_MAX_PART_LINES > 0, `SPLIT_MAX_PART_LINES is ${splitLib.SPLIT_MAX_PART_LINES}`);
 });

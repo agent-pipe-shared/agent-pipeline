@@ -327,6 +327,31 @@ export function buildCriticSplit({ root, result }) {
   };
 }
 
+/**
+ * C33A (install over an open split packet): whether an ADMITTED split still covers the packet-ready range of `result`, checked without the sizing
+ * constants. The split's own `maxChangedFiles` is the bound it was admitted under; a later plugin may cut parts differently (PR-3 moved the bound
+ * from 28 to 18), so a byte-identical rebuild is not required. What is required: a well-formed split of the same base, candidate, changed-file count
+ * and plan, every reviewable path (bound exclusions and delivery records left out) in exactly one entry and no other path, no part above the bound it
+ * was admitted under, and every entry's reviewer input the result's own with that entry's paths. Returns null when it covers the range, else why not.
+ */
+export function admittedSplitCoverageProblem({ root, result, split }) {
+  const shape = criticSplitProblem(split);
+  if (shape !== null) return shape;
+  const range = rangePaths(root, result);
+  if (range === null) return "the result is not a packet-ready exact range";
+  if (split.base !== range.base || split.candidate !== range.candidate || split.changedFileCount !== range.changed.length) return "the split names another range or changed-file count";
+  const plan = readPlan(root, range.candidate, result.spec?.path ?? "");
+  if (split.plan.status !== plan.status || split.plan.path !== plan.path) return "the split was cut along another architecture plan";
+  const reviewable = new Set(range.remaining.filter((file) => !isDeliveryRecord(file)));
+  const covered = split.entries.flatMap((entry) => entry.paths);
+  if (covered.length !== reviewable.size || !covered.every((path) => reviewable.has(path))) return "the split entries do not hold every reviewable path of the range exactly once";
+  for (const entry of split.entries) {
+    if (entry.paths.length > split.maxChangedFiles && entry.paths.length !== 1) return `split entry ${entry.id} is above the bound it was admitted under`;
+    if (sha256Canonical(entry.reviewerInput) !== sha256Canonical({ ...result.dispatch.reviewerInput, changedPaths: entry.paths })) return `split entry ${entry.id} carries another reviewer input`;
+  }
+  return null;
+}
+
 /** Why a value is not a split this module produced (null when it is one). Closed shapes; the entry scopes are disjoint. */
 export function criticSplitProblem(split) {
   if (!closed(split, SPLIT_KEYS) || split.schema !== CRITIC_SPLIT_SCHEMA || !OID.test(split.base ?? "") || !OID.test(split.candidate ?? "")

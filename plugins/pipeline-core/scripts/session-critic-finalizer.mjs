@@ -16,7 +16,7 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { reserveFeatureCriticReviewUnitOwnership, republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
 import { admittedPacketForRange, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
 import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
-import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
+import { SPLIT_NEXT_ROUND_REPAIR, admittedSplitCoverageProblem, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
 import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
 import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
@@ -708,8 +708,11 @@ export function finalizeSessionCriticReview(options, deps = {}) {
   let splitContext = null;
   if (admitted.admission.splitSha256 !== undefined) {
     const split = readAdmittedSplit(join(controlRoot, packetId), admitted.admission.splitSha256);
+    // C33A: the split is the one the admission bound (readAdmittedSplit checks its digest); a plugin update may cut a new split differently, so an admitted split
+    // that is not rebuilt byte-identically is still accepted when it covers this range under the bound it was admitted under (lib/critic-split.mjs).
     const rebuilt = buildCriticSplit({ root, result: preflight });
-    if (split === undefined || rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256) fail("SCF-PRELAUNCH-BINDING");
+    if (split === undefined || ((rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256)
+      && admittedSplitCoverageProblem({ root, result: preflight, split }) !== null)) fail("SCF-PRELAUNCH-BINDING");
     splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: options.verdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
   }
   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
