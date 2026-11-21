@@ -1158,3 +1158,65 @@ test("(k) a write failure leaves the plan refusing with its typed code and no pa
     assert.ok(lstatSync(blocked).isSymbolicLink(), "the pre-existing entry is left as it was");
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+// C34-G2 + C34-G3 (ADR-0111, ADR-0112, Codex greenfield): round 1 raises a major, code is fixed, round 2 reviews the code fix and fails only on
+// minors accepted by the PO; a subsequent T1 dispatch fixes a documentation value (docs/contracts/interface.md) after round 2's candidate.
+test("(l) ADR-0111 + ADR-0112: post-review documentation-only T1 dispatch is covered by Critic carry-forward and carried round-1 major resolves", async () => {
+  const { readLapsedCriticFindings } = await import("../critic-lapsed-findings.mjs");
+  const { evaluateRepositoryCriticSkipCoverage } = await import("../../scripts/check-critic-skip-coverage.mjs");
+  const fx = w9Course({ label: "c34-g2g3", rounds: W9_ROUNDS_LAST_ACCEPTED(), slices: ["TASK-ONE", "TASK-TWO"] });
+  try {
+    const { root } = fx;
+    // Post-review documentation-only T1 dispatch commit after round 2's candidate (mirroring a contract doc correction after the last Critic round).
+    w9Put(root, "docs/contracts/interface.md", "Decoder memory limit: 64 MB\n");
+    const docCommit = w9CommitPaths(root, ["docs/contracts/interface.md"], "docs(contracts): align decoder limit\n\nAI-Assisted: true\nDispatch: FN-DOC-CORRECTION (goldfish)");
+    w9Put(root, "scratch/briefing-FN-DOC-CORRECTION.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-DOC-CORRECTION", candidateCommit: git(root, ["rev-parse", `${docCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/contracts/interface.md"], criticDecision: w9Required() })}\n-->\n`);
+    w9Put(root, "scratch/handback-FN-DOC-CORRECTION.txt", "Updated interface contract memory limit.\n");
+    w9Put(root, "scratch/attested-FN-DOC-CORRECTION.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-DOC-CORRECTION.md", handbackPath: "scratch/handback-FN-DOC-CORRECTION.txt", commits: [docCommit] }));
+    const attested = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-DOC-CORRECTION.json"]);
+    assert.equal(attested.status, 0, `${attested.text}${attested.stderr}`);
+    w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "TASK-TWO", "FN-DOC-CORRECTION"])));
+    w9CommitPaths(root, ["evidence/dispatch-record-FN-DOC-CORRECTION.json"], "persist doc-correction dispatch record");
+    // Start the close lifecycle with all 3 slices in the delivery queue; derive and commit addenda for TASK-ONE and TASK-TWO.
+    const session = w9CloseSession(root);
+    const derived = session.planPrepared();
+    assert.equal(derived.body.code, "CLOSE-CRITIC-ADDENDA-WRITTEN", JSON.stringify(derived.body));
+    const head = w9CommitPaths(root, derived.body.criticAddenda.commitPaths, "persist derived Critic addenda");
+    // G3: carried round-1 major resolves because round 2 reviewed src/fix2.mjs and round 2's minors are residual-accepted.
+    const lapsed = readLapsedCriticFindings({ repoRoot: root, featureId: COURSE_FEATURE, candidateCommit: head, gitCommonDir: w9CommonDir(root), projectDir: root, boundPacketId: fx.lastPacketId });
+    assert.equal(lapsed.status, "clear", JSON.stringify(lapsed));
+    assert.deepEqual(lapsed.open, []);
+    // G2: coverage succeeds directly via Critic carry-forward and names the carry-forward reason and packet id.
+    const coverage = evaluateRepositoryCriticSkipCoverage({ root, taskIds: ["TASK-ONE", "TASK-TWO", "FN-DOC-CORRECTION"] });
+    assert.equal(coverage.ok, true, JSON.stringify(coverage));
+    assert.equal(coverage.carriedForwardRecordCount, 1);
+    assert.match(coverage.reason, new RegExp(`1 carried over administration/documentation paths from Critic packet ${fx.lastPacketId}`, "u"));
+    // And the real close coordinator reaches feature-close-prepared without forcing another addendum commit, recording all 3 slices.
+    const close = session.planPrepared();
+    assert.equal(close.status, 0, JSON.stringify(close.body));
+    assert.equal(close.body.phase, "feature-close-prepared");
+    assert.deepEqual(close.body.courseAuthorship.dispatchRecord, ["FN-DOC-CORRECTION", "TASK-ONE", "TASK-TWO"]);
+    assert.equal(invokeAction(close.body.nextAction).body.status, "applied");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("(l) ADR-0112 negative: a post-review T1 dispatch touching a product path (src/) is never carried forward and blocks close", () => {
+  const fx = w9Course({ label: "c34-g2-neg", rounds: W9_ROUNDS_LAST_ACCEPTED(), slices: ["TASK-ONE"] });
+  try {
+    const { root } = fx;
+    w9Put(root, "src/post-review-code.mjs", "export const limit = 64;\n");
+    const codeCommit = w9CommitPaths(root, ["src/post-review-code.mjs"], "feat(core): post-review code change\n\nAI-Assisted: true\nDispatch: FN-POST-CODE (goldfish)");
+    w9Put(root, "scratch/briefing-FN-POST-CODE.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CODE", candidateCommit: git(root, ["rev-parse", `${codeCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["src/post-review-code.mjs"], criticDecision: w9Required() })}\n-->\n`);
+    w9Put(root, "scratch/handback-FN-POST-CODE.txt", "Changed product code.\n");
+    w9Put(root, "scratch/attested-FN-POST-CODE.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CODE.md", handbackPath: "scratch/handback-FN-POST-CODE.txt", commits: [codeCommit] }));
+    assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CODE.json"]).status, 0);
+    w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CODE"])));
+    w9CommitPaths(root, ["evidence/dispatch-record-FN-POST-CODE.json"], "persist code dispatch record");
+    const session = w9CloseSession(root);
+    const derived = session.planPrepared();
+    assert.equal(derived.body.code, "CLOSE-CRITIC-ADDENDA-WRITTEN");
+    w9CommitPaths(root, derived.body.criticAddenda.commitPaths, "persist derived Critic addenda");
+    const refused = session.planPrepared();
+    assertRefusedForMissingCritic(refused, { named: ["FN-POST-CODE"], notNamed: ["TASK-ONE"] });
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});

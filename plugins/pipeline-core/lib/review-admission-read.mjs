@@ -29,6 +29,7 @@ import { canonicalJson, sha256, packetDigestMatches, readConsumedCandidateResult
 import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
 import { readCriticPoExceptionEnvelopes, requireCriticPoException } from "./critic-po-exception.mjs";
 import { AGY_HOST_OBSERVED_TRAILER, agyAuthoredRecordBytes } from "./agy-host-observed-receipt.mjs";
+import { createPostReviewCarryLookup, postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = resolve(HERE, "..", "..", "..");
@@ -458,7 +459,7 @@ function boundCriticReviewFinding(root, addendum, recordBytes, options = {}) {
       cwd: root, maxBuffer: 1024 * 1024, env: gitEnv,
     }));
     const gitCommonDir = resolve(root, gitRead(["rev-parse", "--git-common-dir"]));
-    gitRead(["merge-base", "--is-ancestor", addendum.candidateCommit, addendum.reviewCandidateCommit]);
+    const ancestorOfReviewed = gitIsAncestor(gitRead, addendum.candidateCommit, addendum.reviewCandidateCommit);
     const tree = gitRead(["rev-parse", "--verify", `${addendum.reviewCandidateCommit}^{tree}`]);
     // D217 (N35 A): the PO residual acceptance of this packet's receipt (the same loader Verify and the push gate use) reaches the
     // receipt reader, which admits a failed receipt only through a candidate-, digest- and finding-set-bound, all-minor acceptance.
@@ -477,6 +478,9 @@ function boundCriticReviewFinding(root, addendum, recordBytes, options = {}) {
     }
     // A failed receipt never binds without a valid PO residual acceptance (`residual` is non-null only then).
     if (bound.critic.reviewPass !== true && (bound.residual === null || bound.residual === undefined)) return FAILED_RECEIPT_FINDING;
+    if (!ancestorOfReviewed) {
+      return postReviewCarryAddendumFinding({ root, addendum, recordBytes, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase, readCourseHistory: options.readCourseHistory ?? defaultReadCourseHistory });
+    }
     if (bound?.packet?.request?.taskId !== addendum.taskId) {
       // D212 (N33 B): task-id equality stays sufficient (below); a receipt of another task id is a course receipt and satisfies the
       // record when the record's commit lies inside the receipt's reviewed range or, D217 (N35 B), inside the union of the
@@ -1317,6 +1321,15 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
   let skipRecordCount = 0;
   let requiredRecordCount = 0;
   let criticEvidenceRecordCount = 0;
+  let carriedForwardRecordCount = 0;
+  const carriedPackets = new Set();
+  const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^GIT_/iu.test(key)));
+  const defaultGitRead = options.gitRead ?? ((args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1024 * 1024, env: gitEnv }).trim());
+  const carryLookup = createPostReviewCarryLookup({
+    root, gitRead: defaultGitRead, gitIsAncestor, gitIsAtOrBeforeBase,
+    readBound: options.readBoundCriticReceipt ?? ((input, deps) => readBoundConsumedCriticReceipt(input, deps)),
+    loadResidualDeps: options.loadResidualDeps ?? ((input) => loadResidualAcceptanceDepsForPacket(input)),
+  });
   let reconciledLegacyRecordCount = 0;
   let administrativelyRetiredRecordCount = 0;
   // Optional scope: only records belonging to one of these ids (`sliceId ?? taskId`) are evaluated.
@@ -1393,11 +1406,18 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
         if (portable?.ok && portable.authority === "host-observed-portable") {
           criticEvidenceRecordCount += 1;
         } else {
-          requiredRecordCount += 1;
-          requiredTaskIds.add(record.taskId);
-          findings.push(portable && portable.code !== "agy-export-missing"
-            ? `${path}: signed portable Agy export is invalid (${portable.code})`
-            : `${path}: Critic is required by ${record.criticRequired.appliedRow}; task/candidate/digest-bound criticEvidence is missing`);
+          const carried = portable && portable.code !== "agy-export-missing" ? null : carryLookup(record);
+          if (carried !== null) {
+            criticEvidenceRecordCount += 1;
+            carriedForwardRecordCount += 1;
+            carriedPackets.add(carried.criticPacketId);
+          } else {
+            requiredRecordCount += 1;
+            requiredTaskIds.add(record.taskId);
+            findings.push(portable && portable.code !== "agy-export-missing"
+              ? `${path}: signed portable Agy export is invalid (${portable.code})`
+              : `${path}: Critic is required by ${record.criticRequired.appliedRow}; task/candidate/digest-bound criticEvidence is missing`);
+          }
         }
       }
       continue;
@@ -1417,7 +1437,7 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
     ok,
     finding: !ok,
     reason: ok
-      ? `${skipRecordCount} skipped and ${criticEvidenceRecordCount} evidenced v3/v4 dispatch record(s); ${legacyRecordCount} pre-cutover record(s) preserved as legacy (${reconciledLegacyRecordCount} byte-bound no-commit reconciliation(s))`
+      ? `${skipRecordCount} skipped and ${criticEvidenceRecordCount} evidenced v3/v4 dispatch record(s)${carriedForwardRecordCount > 0 ? ` (${carriedForwardRecordCount} carried over administration/documentation paths from Critic packet ${[...carriedPackets].join(", ")})` : ""}; ${legacyRecordCount} pre-cutover record(s) preserved as legacy (${reconciledLegacyRecordCount} byte-bound no-commit reconciliation(s))`
       : findings.length > 0
         ? `${findings.length} dispatch/evidence validation finding(s); ${uncoveredRecordCount} applicable v3/v4 record(s) remain uncovered`
         : `${uncoveredRecordCount} of ${applicableRecordCount} applicable v3/v4 dispatch record(s) lack a valid per-record Critic disposition`,
@@ -1426,6 +1446,7 @@ export function evaluateRepositoryCriticSkipCoverage(options = {}) {
     legacyRecordCount,
     criticArtifactCount: criticEvidenceRecordCount,
     criticEvidenceRecordCount,
+    ...(carriedForwardRecordCount > 0 ? { carriedForwardRecordCount } : {}),
     requiredRecordCount,
     skipRecordCount,
     reconciledLegacyRecordCount,
