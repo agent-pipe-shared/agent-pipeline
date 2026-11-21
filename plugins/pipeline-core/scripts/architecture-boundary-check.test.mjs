@@ -55,10 +55,7 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // fails this case (move the shared code into lib/ instead), and a listed file that no longer imports scripts/ or hooks/ must be deleted
 // from the list, so the list is a self-pruning copy of a live fact and is removed when the declared module graph enforces the layer order.
 // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
-const LIB_INVERSION_OFFENDERS = Object.freeze([
-  "onboarding-continuity.mjs",
-  "session-authority-registry.mjs",
-]);
+const LIB_INVERSION_OFFENDERS = Object.freeze([]);
 
 test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {
   const libDir = path.join(fileURLToPath(new URL("..", import.meta.url)), "lib");
@@ -1123,7 +1120,7 @@ report(out);`);
   assert.deepEqual(result.coreKinds, result.coreExports.map(() => "function"), "no export of the owner core is the cell, a frame, a map, an entry set, the port, a mint, the seal or an installer");
   assertOwnerRefusal(result.before, OWNER_REFUSAL.unregistered, "the sanctioned run in a process that loaded the slot and never the facade (its load-time claim would have registered)");
   assertOwnerRefusal(result.claim, OWNER_REFUSAL.foreign, "a claim from a module that is not the facade");
-  assert.equal(result.coreLoadsFacade, true, "slices 4 and 5: loading the owner core loads the facade through the registry and the continuity owner, and the facade claims at load; slice 6 turns this assertion round");
+  assert.equal(result.coreLoadsFacade, false, "slice 6: the owner core loads the registry and the continuity owner, and neither loads the facade any more, so a process that holds the slot and the owner core has no registered run (slices 4 and 5 asserted the opposite)");
   assert.equal(result.open.length, 6);
   for (const refused of result.open) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "an open of the owner port with the three callbacks and without the owner key");
   assert.equal(result.openShape.length, 6);
@@ -1143,6 +1140,45 @@ report(out);`);
   assert.equal(result.sanctioned, result.own, "after the late facade import the sanctioned run returns what the facade's own run returns: the refused attempts consumed nothing, and the facade claimed at load, before any of its functions was called");
   assert.deepEqual([result.forgedWrite.code, result.forgedWrite.reason], ["SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable"], JSON.stringify(result.forgedWrite));
   assertOwnerRefusal(result.claimAfter, OWNER_REFUSAL.foreign, "a foreign claim with the facade's public run, once the facade is loaded, obtains no key");
+});
+
+test("N1 (registry form, slice 6) a process that loads only the registry, the observers or the continuity owner has no registered run, no claim and no open, can still make the push port and read from it, and a late facade import registers", () => {
+  const entries = ["registry", "observers", "continuity"];
+  for (const first of entries) {
+    const { result } = seamChild(`
+const first = await import(url[${JSON.stringify(first)}]);
+const slot = await import(url.slot);
+const core = await import(url.core);
+const out = { first: Object.keys(first).length > 0 };
+out.before = refusal(() => slot.runSanctionedPipelineState(["inspect"], {}));
+out.claim = refusal(() => slot.claimStateAuthorityOwner({ run() { return 0; } }));
+out.open = refusal(() => core.openStateAuthorityOwnerPort(Object.freeze({}), ${OWNER_CALLBACKS}));
+out.write = refusal(() => core.executeStateAuthorityWrite(Object.freeze({})));
+out.companion = refusal(() => core.executeStateAuthorityCompanionWrite(Object.freeze({})));
+out.exports = [Object.keys(slot).sort(), Object.keys(core).sort()];
+const { inspectSignedDescriptorCustodyRepository } = await import(url.worktree);
+const root = await gitFixture("seam-n1-registry-");
+try {
+  const repository = inspectSignedDescriptorCustodyRepository(root);
+  const port = core.createStatePushChallengeAuthorityProducerPort({ repository });
+  out.port = { owned: core.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }), assurance: refusal(() => port.readAssurance()).returned ?? null,
+    forged: core.isOwnedStatePushChallengeAuthorityProducerPort(Object.freeze({ readAssurance() {} }), { repository }) };
+} finally { (await import("node:fs")).rmSync(root, { recursive: true, force: true }); }
+const facade = await import(url.facade);
+out.sanctioned = quiet(() => slot.runSanctionedPipelineState(["--help"]));
+out.own = quiet(() => facade.run(["--help"]));
+report(out);`);
+    assert.equal(result.first, true, first);
+    assertOwnerRefusal(result.before, OWNER_REFUSAL.unregistered, `${first} only: the sanctioned run has no registered run (the facade was not loaded)`);
+    assertOwnerRefusal(result.claim, OWNER_REFUSAL.foreign, `${first} only: a claim from a module that is not the facade`);
+    assertOwnerRefusal(result.open, OWNER_REFUSAL.foreign, `${first} only: an open of the owner port without the owner key`);
+    assert.deepEqual([result.write.code, result.write.reason], ["SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable"], `${first} only: a forged write handle: ${JSON.stringify(result.write)}`);
+    assert.deepEqual([result.companion.code, result.companion.reason], ["SDC-AUTHORITY-UNAVAILABLE", "companion-source-context-unavailable"], `${first} only: a forged companion handle: ${JSON.stringify(result.companion)}`);
+    assert.deepEqual(result.exports, [["claimStateAuthorityOwner", "isStateAuthorityOwnerKey", "runSanctionedPipelineState"], [...OWNER_CORE_EXPORTS].sort()], `${first} only: the closed export lists of the slot and of the owner core`);
+    assert.deepEqual(result.port, { owned: true, assurance: "physical-readback", forged: false }, `${first} only: the push port is made and answers a read method without the facade, and a forged port is not owned`);
+    assert.equal(typeof result.own, "number", first);
+    assert.equal(result.sanctioned, result.own, `${first} only: after the late facade import the sanctioned run returns what the facade's own run returns; the refused attempts consumed nothing`);
+  }
 });
 
 const SEAM_IMPORT_ORDER = Object.freeze(["facade", "registry", "core", "lock", "slot", "observers", "calibration"]);

@@ -11,6 +11,9 @@ import {createSessionAuthorityParticipantPorts} from './session-authority-observ
 import {observeSessionCleanupState} from './onboarding-continuity.mjs';
 import * as reg from './session-authority-registry.mjs';
 import {registerTestCaseCompletion} from './test-case-completion.mjs';
+// The cases drive a port's executeOperation, which runs the sanctioned State run; that run is registered by the facade's load-time claim
+// and the registry and the continuity owner no longer load the facade (trust-anchor slice 6, ADR-0107 Decision 4: a test may import scripts).
+import '../scripts/pipeline-state.mjs';
 const cases=[];
 const add=(id,name,run)=>cases.push({id,name,run});
 const member=f=>{const bytes=readFileSync(join(f.repository.commonDir,f.memberPath.slice(5)));return {path:f.memberPath,sha256:fxt.hash(bytes),size:bytes.length};};

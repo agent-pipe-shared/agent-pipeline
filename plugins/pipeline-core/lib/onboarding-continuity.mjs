@@ -128,9 +128,10 @@ import { withSessionAuthorityBoundary, advanceSessionAuthorityMember, reserveSes
 import { isOwnedStateAuthorityWriteHandle, observeStateAuthorityWrite,
   observeStateAuthorityWriteTerminal, isOwnedStateAuthorityCompanionWriteHandle,
   observeStateAuthorityCompanionWrite, observeStateAuthorityCompanionWriteTerminal,
-  getOwnedStateAuthorityCompanionContextHandle, readState as readSanctionedPlanState,
-  readAcceptedDeliveryContract as readSanctionedAcceptedContract,
-  statePath as statePathForMethod, inspectOwnedContinuityStateWriterLock } from "../scripts/pipeline-state.mjs";
+  getOwnedStateAuthorityCompanionContextHandle } from "./pipeline-state-authority-core.mjs";
+import { inspectOwnedContinuityStateWriterLock } from "./pipeline-state-authority-lock-core.mjs";
+import { readState as readSanctionedPlanState, statePath as statePathForMethod } from "./pipeline-state-core.mjs";
+import { readAcceptedDeliveryContract as readSanctionedAcceptedContract } from "./pipeline-state-accepted-contract-core.mjs";
 import { runSanctionedPipelineState } from "./pipeline-state-authority-owner-slot.mjs";
 import { AsyncLocalStorage } from "node:async_hooks";
 import {inspectSourceOwnedSessionAuthorityMember} from "./session-authority-registry.mjs";
