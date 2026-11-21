@@ -176,3 +176,22 @@ paths = [
 regexes = [
   '''courseKey"\s*:\s*"[0-9a-f]{64}"'''
 ]
+
+# Candidate 33 (2026-11-21, same class as 28b option C, narrower): a held patch is written with `git diff --binary --full-index`, so its
+# `index <40 hex>..<40 hex>` header carries two blob ids, and `sourcegraph-access-token` reads one of them as a token (30b, then the
+# c33-chain-q patch). Exempted ONLY in a held-patches `.patch` file AND ONLY when the whole matched LINE is exactly that git index header
+# (condition = "AND", regexTarget = "line"): a real token anywhere else in the same file, the rule in every other file and every other
+# rule stay fully armed. Kept LAST in this file: a [[rules.allowlists]] table belongs to the [[rules]] table above it.
+[[rules]]
+id = "sourcegraph-access-token"
+
+[[rules.allowlists]]
+description = "git index header lines of held-patch evidence copies"
+condition = "AND"
+regexTarget = "line"
+paths = [
+  '''.*/specs/[^/]+/evidence/held-patches/.*\.patch$'''
+]
+regexes = [
+  '''^index [0-9a-f]{40}\.\.[0-9a-f]{40}(?: [0-7]{6})?$'''
+]
