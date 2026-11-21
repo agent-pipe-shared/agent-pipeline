@@ -13,6 +13,7 @@ import { createPoApprovalIntent, verifyPoApprovalProof } from "../lib/po-approva
 import { verifyQualityPackageIntegrationPostCommit } from "../lib/signed-quality-package.mjs";
 import { parseIntegrationTrailerBlock } from "../lib/commit-message-policy.mjs";
 import { readBoundConsumedCriticReceipt } from "../lib/critic-verify-lifecycle.mjs";
+import { criticPoExceptionReportLines } from "../lib/critic-po-exception.mjs";
 import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
 import { deriveGateEvidence } from "./publication-gate-evidence.mjs";
 
@@ -179,9 +180,20 @@ function critics(root, candidate, packetIds) {
   const verified = [];
   for (const packetId of [...new Set(packetIds)]) {
     const bound = readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId: packetId, candidate });
-    verified.push({ kind: "consumed-session-critic", packetId, candidate: { ...candidate }, reviewRange: bound.critic.reviewRange, reviewPass: bound.critic.reviewPass, receiptSha256: bound.criticReceiptSha256, verdictSha256: bound.critic.verdictSha256, findingCount: bound.critic.findingCount, assurance: bound.critic.assurance, verification: "canonical-consumed-critic-receipt-verified" });
+    verified.push(criticReportSummary(bound, packetId, candidate));
   }
   return { verified, missing: [] };
+}
+/**
+ * One audit-pack entry for a consumed Critic receipt. C33A (ADR-0110): a receipt with a PO exception fragment is never summarised as a Critic
+ * review; its entry carries the kind `po-exception-critic-skip`, the approval mode and the report lines with every open finding.
+ */
+export function criticReportSummary(bound, packetId, candidate) {
+  const fragment = bound.poException ?? null;
+  return { kind: fragment === null ? "consumed-session-critic" : "po-exception-critic-skip", packetId, candidate: { ...candidate },
+    reviewRange: bound.critic.reviewRange, reviewPass: bound.critic.reviewPass, receiptSha256: bound.criticReceiptSha256, verdictSha256: bound.critic.verdictSha256,
+    findingCount: bound.critic.findingCount, assurance: bound.critic.assurance, verification: "canonical-consumed-critic-receipt-verified",
+    ...(fragment === null ? {} : { poException: { mode: fragment.mode, report: criticPoExceptionReportLines(fragment) } }) };
 }
 function sourceKindCounts(sources) {
   return Object.fromEntries([...new Set(sources.map((source) => source.kind))].sort().map((kind) => [kind, sources.filter((source) => source.kind === kind).length]));

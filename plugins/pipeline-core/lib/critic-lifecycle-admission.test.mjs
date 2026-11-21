@@ -336,6 +336,22 @@ test("the report line says the Critic was skipped by PO exception, with the mode
   assert.equal(state.po.criticPoExceptionReportLines({ ...fragment, openFindings: [] })[0], "Critic skipped by PO exception (chat-attributed-unattested): 0 open findings");
 });
 
+test("the audit pack summarises a po-exception receipt as a Critic skip with its mode and open findings, a plain receipt as a Critic review", async () => {
+  const state = await clearedChat();
+  const fragment = state.po.poExceptionFragmentFor({ request: state.request, approval: state.approval });
+  const { criticReportSummary } = await import("../scripts/audit-pack.mjs");
+  const candidate = { commit: "e".repeat(40), tree: "f".repeat(40) };
+  const critic = { reviewRange: { base: BASE, commit: candidate.commit, diffSha256: "a".repeat(64) }, reviewPass: true, verdictSha256: "d".repeat(64), findingCount: 0, assurance: "session-critic" };
+  const plain = criticReportSummary({ critic, criticReceiptSha256: "c".repeat(64), poException: null }, PACKET, candidate);
+  assert.equal(plain.kind, "consumed-session-critic");
+  assert.equal(Object.hasOwn(plain, "poException"), false);
+  const skipped = criticReportSummary({ critic, criticReceiptSha256: "c".repeat(64), poException: fragment }, PACKET, candidate);
+  assert.equal(skipped.kind, "po-exception-critic-skip");
+  assert.equal(skipped.poException.mode, fragment.mode);
+  assert.deepEqual(skipped.poException.report, state.po.criticPoExceptionReportLines(fragment));
+  for (const finding of FINDINGS) assert.ok(skipped.poException.report.some((line) => line.includes(finding.title)), finding.title);
+});
+
 function boundRead(common, receipt, now = NOW, extraDeps = {}) {
   const stubPacket = { packetId: PACKET, candidate: { base: BASE, commit: receipt.candidate.commit, tree: receipt.candidate.tree }, diff: { base: BASE, commit: receipt.candidate.commit, sha256: receipt.reviewRange.diffSha256 } };
   const sealed = { ...receipt, packetDigest: criticLifecycleDigest(stubPacket) };
