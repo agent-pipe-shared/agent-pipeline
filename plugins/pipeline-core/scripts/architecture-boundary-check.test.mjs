@@ -57,11 +57,8 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
   "calibration-verify-commit-transition.mjs",
-  "critic-accepted-contract.mjs", "critic-course-admission.mjs",
   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
-  "rebind-approval.mjs",
   "session-authority-observers.mjs", "session-authority-registry.mjs",
-  "session-requester-bridge-owner-route.mjs",
 ]);
 
 test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {

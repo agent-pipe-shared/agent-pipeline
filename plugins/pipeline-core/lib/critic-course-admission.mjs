@@ -8,7 +8,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
-import { readAcceptedDeliveryContract } from "../scripts/pipeline-state.mjs";
+import { readAcceptedDeliveryContract } from "./pipeline-state-accepted-contract-core.mjs";
 import { readConsumedCriticCourseResult, readConsumedCourseClaimBinding } from "./critic-verify-lifecycle.mjs";
 import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";

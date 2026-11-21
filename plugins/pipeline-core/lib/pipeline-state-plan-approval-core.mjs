@@ -1,0 +1,362 @@
+// SPDX-License-Identifier: SUL-1.0
+// Guard module "pipeline-state-plan-approval-core" (layer 2), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+
+import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { verifyAgainstTrustAnchors as verifyAcceptedTrustAnchors, readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { checkDesignConsistency, registerFromRequirementTraceability } from "./design-consistency-check.mjs";
+import { DESIGN_REVIEW_MAX_ROUNDS, summarizeDesignReviewReceipt } from "./design-review-receipt.mjs";
+import { verifyDesignApprovalRequest, validateDesignApprovalBinding } from "./design-approval-binding.mjs";
+import { inspectDesignDecisionBindingsDraft } from "./design-decision-bindings.mjs";
+import { canonical as canonicalDesignApproval, verifyPoApprovalProof } from "./po-approval-proof.mjs";
+import { evaluateRequirementTraceability, requirementMapPath } from "./requirement-traceability.mjs";
+import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+import { validatePoGateProfileForRepository } from "./po-gate-authority.mjs";
+import { derivePlanLifecycle, sha256CanonicalJson, validCurrentPlanApproval, validPlanSubmission } from "./plan-spec-state-v2.mjs";
+import { parseStrictJson } from "./governance-event.mjs";
+import { discoverRepository } from "./worktree-lifecycle.mjs";
+import { observeOnboardingBootstrapPlanApproval } from "./onboarding-continuity.mjs";
+import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
+import { inspectWindowsOwnedAuthorityPath } from "./windows-owned-authority-backend.mjs";
+import { windowsAuthorityCause } from "./windows-authority-readiness.mjs";
+import { statePath } from "./pipeline-state-core.mjs";
+import { checkPoGateAuthority, physicalRebindFile, readAcceptedDeliveryContract, sha256Bytes } from "./pipeline-state-accepted-contract-core.mjs";
+
+export const SHA256_RE = /^[a-f0-9]{64}$/;
+
+export function stateRelativePath(dir) {
+  return relative(resolve(dir), statePath(dir)).split(sep).join("/");
+}
+
+/**
+ * The late route is narrower than merely having `phase: implementation`: the
+ * shared lifecycle projection must confirm a current, authorized approval.
+ * Keeping this predicate exported lets every caller which advertises or admits
+ * the route use the writer's exact authority boundary.
+ */
+export function isLateVerifyRecoveryLifecycle(lifecycle) {
+  return lifecycle?.ok === true
+    && lifecycle.status === "implementing"
+    && lifecycle.code === "PLAN-LIFECYCLE-CURRENT"
+    && lifecycle.approvalCurrent === true;
+}
+
+/** Default `git rev-parse HEAD` runner; injectable for tests. Never throws. */
+export function defaultGitHead(dir) {
+  const res = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dir, encoding: "utf8" });
+  if (!isSuccessfulSpawn(res)) {
+    return { ok: false, error: res.error?.message ?? (res.stderr || `git rev-parse HEAD exited ${res.status}`).trim() };
+  }
+  if (!res.stdout || res.stdout.trim() === "") {
+    return { ok: false, error: (res.stderr || "git rev-parse HEAD returned no output").trim() };
+  }
+  return { ok: true, commit: res.stdout.trim() };
+}
+
+export function defaultGitCandidate(dir) {
+  const commit = defaultGitHead(dir);
+  if (!commit.ok) return commit;
+  const tree = spawnSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: dir, encoding: "utf8" });
+  if (!isSuccessfulSpawn(tree) || !/^[0-9a-f]{40,64}$/u.test(tree.stdout?.trim() ?? "")) {
+    return { ok: false, error: tree.error?.message ?? (tree.stderr || "git rev-parse HEAD^{tree} failed").trim() };
+  }
+  return { ok: true, commit: commit.commit, tree: tree.stdout.trim() };
+}
+
+function isPlainRecord(value) {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+export function hasExactBriefingKeys(value, keys) {
+  return isPlainRecord(value)
+    && Object.keys(value).length === keys.length
+    && keys.every((key) => Object.prototype.hasOwnProperty.call(value, key));
+}
+
+/**
+ * NVA-R22-PLANSHOWN: closes the gap named in
+ * backlog/items/2026-08-29-plan-approval-is-recorded-without-a-check-that-the-design-was-shown.md
+ * -- `approve-plan` previously checked WHO approved (`--by`) and WHICH plan
+ * (lifecycle-match) but never WHETHER the plan/design content was actually
+ * rendered to the human first. `present-plan` is the new, separate CLI step
+ * (mirroring EL-19's "present readably + wait for 'approved'") that records
+ * this fact; it must run after `submit-plan` and before `approve-plan`.
+ *
+ * Bound to `submissionSha256` (the same digest `derivePlanLifecycle` already
+ * computes from `state.planSubmission`, and the same one `approve-plan`
+ * already requires to be current) rather than to raw plan/spec digests
+ * directly: this ties the presentation record to the EXACT submission (plan
+ * + spec + profile, as bound at submit time) that is later approved, so a
+ * resubmission (new plan, new spec, or even just a new profile) invalidates
+ * any prior presentation and forces a fresh `present-plan` call -- exactly
+ * the "was THIS content shown" question, not "was something once shown".
+ *
+ * Deliberately a top-level sibling of `planApproval`/`planSubmission`
+ * (mirrors `planApprovalBriefing` immediately above) rather than a field
+ * inside either: `plan-spec-state-v2.mjs` owns the closed key sets of those
+ * two records and stays untouched by this change.
+ *
+ * Deliberately a session-side ATTESTATION (an explicit "I rendered this"
+ * claim by the caller, like `--by` is an explicit "I am this person" claim)
+ * rather than a hash of literally-rendered bytes or a passive flag some
+ * other step sets as a side effect: this CLI has no channel to observe what
+ * actually appeared on a human's screen, so the strongest available
+ * mechanism is the same one `--by` already relies on -- a caller-supplied,
+ * non-blank, exactly-bound claim, refused unattributed exactly like every
+ * other `--by`-taking mutation in this file.
+ */
+export const PLAN_PRESENTATION_SCHEMA = "pipeline.plan-presentation.v1";
+
+export const PLAN_PRESENTATION_DWP_SCHEMA = "pipeline.plan-presentation.v2";
+
+export const PLAN_PRESENTATION_DESIGN_SCHEMA = "pipeline.plan-presentation.v3";
+
+const PLAN_PRESENTATION_DESIGN_KEYS = ["schema", "submissionSha256", "presentedBy", "presentedAt", "designApprovalBinding", "designApprovalRequestPath"];
+
+const PLAN_PRESENTATION_KEYS = ["schema", "submissionSha256", "presentedBy", "presentedAt"];
+
+const PLAN_PRESENTATION_DWP_KEYS = [...PLAN_PRESENTATION_KEYS, "designWorkflowPackagePath", "designWorkflowPackageSha256", "designWorkflowApprovalRequestPath"];
+
+export const DESIGN_WORKFLOW_PACKAGE_PATH_RE = /^(?!\/)(?!.*\\)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._/@:-]+$/u;
+
+export function validPlanPresentation(value) {
+  const legacy = hasExactBriefingKeys(value, PLAN_PRESENTATION_KEYS) && value.schema === PLAN_PRESENTATION_SCHEMA;
+  const workflow = hasExactBriefingKeys(value, PLAN_PRESENTATION_DWP_KEYS) && value.schema === PLAN_PRESENTATION_DWP_SCHEMA
+    && DESIGN_WORKFLOW_PACKAGE_PATH_RE.test(value.designWorkflowPackagePath ?? "")
+    && SHA256_RE.test(value.designWorkflowPackageSha256 ?? "")
+    && value.designWorkflowApprovalRequestPath === `scratch/design-workflow-approval-request-${value.designWorkflowPackageSha256}.json`;
+  const design = hasExactBriefingKeys(value, PLAN_PRESENTATION_DESIGN_KEYS)
+    && value.schema === PLAN_PRESENTATION_DESIGN_SCHEMA
+    && validateDesignApprovalBinding(value.designApprovalBinding).ok
+    && value.designApprovalRequestPath === `scratch/design-approval-request-${sha256Bytes(canonicalDesignApproval(value.designApprovalBinding))}.json`;
+  return (legacy || workflow || design)
+    && SHA256_RE.test(value.submissionSha256)
+    && typeof value.presentedBy === "string" && value.presentedBy.length > 0
+    && typeof value.presentedAt === "string" && value.presentedAt.length > 0;
+}
+
+// ADR-0085: observe physical, tracked, clean sources and the explicit receipt chain.
+export function readDesignApprovalInputs(dir, submission, paths) {
+  try {
+    if (!Array.isArray(paths) || paths.length < 1 || new Set(paths).size !== paths.length) return { ok: false, code: "DCC-REVIEW-RECEIPT-MISSING" };
+    // L3: every receipt of the chain is passed (initial first); above the structural bound the chain check names DCC-REVIEW-ROUND-EXCEEDED.
+    if (paths.length > DESIGN_REVIEW_MAX_ROUNDS) return { ok: false, code: "DCC-REVIEW-ROUND-EXCEEDED" };
+    const receipts = paths.map(path => ({ path, bytes: physicalRebindFile(dir, path)?.bytes }));
+    const summaries = receipts.map(entry => summarizeDesignReviewReceipt(entry));
+    const refused = summaries.find(entry => !entry.ok);
+    if (refused) return refused;
+    const latest = summaries.at(-1).summary;
+    // Folder rebind: when the submission's feature directory differs from the latest receipt's, a path under the old directory is
+    // observed at the same relative position under the new one if it exists there; otherwise the receipt's own path is kept.
+    const fromDir = dirname(latest.sources.prd.path).replaceAll("\\", "/"), toDir = dirname(submission.planPath).replaceAll("\\", "/");
+    const moved = path => {
+      if (fromDir === toDir || !path.startsWith(`${fromDir}/`)) return path;
+      const candidate = `${toDir}/${path.slice(fromDir.length + 1)}`;
+      return physicalRebindFile(dir, candidate) !== null ? candidate : path;
+    };
+    const companions = latest.sources.companions.map(entry => moved(entry.path));
+    const bound = [...new Set([submission.planPath, submission.specPath, ...companions, ...paths, ...summaries.map(entry => moved(entry.summary.report.path))])];
+    const git = (...args) => { const out = spawnSync("git", args, { cwd: dir, encoding: "utf8" }); if (out.status !== 0 && out.status !== 1) throw Error("git observation unavailable"); return out; };
+    const pathStates = bound.map(path => {
+      const file = physicalRebindFile(dir, path);
+      const tracked = git("ls-files", "--error-unmatch", "--", path).status === 0;
+      return { path, tracked, modified: tracked && git("status", "--porcelain", "--", path).stdout.length > 0,
+        ignored: !tracked && git("check-ignore", "--quiet", "--", path).status === 0,
+        regular: file !== null, sha256: file?.sha256 ?? null };
+    });
+    const prd = physicalRebindFile(dir, submission.planPath), spec = physicalRebindFile(dir, submission.specPath);
+    if (!prd || !spec) return { ok: false, code: "DCC-PATH-UNSAFE" };
+    const candidate = designWorkflowGitCandidate(dir);
+    // One ls-tree for the whole HEAD tree instead of one spawn per path (Windows: minutes).
+    const tree = spawnSync("git", ["ls-tree", "-r", "--full-tree", "HEAD"], { cwd: dir, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    if (tree.status !== 0) throw Error("git observation unavailable");
+    const inventory = new Map(tree.stdout.split("\n").filter(Boolean).map(line => { const tab = line.indexOf("\t"); return [line.slice(tab + 1), { readable: line.startsWith("100") }]; }));
+    let traceabilityResult;
+    try { traceabilityResult = evaluateRequirementTraceability({ specPath: submission.specPath, candidate, candidateFiles: inventory,
+      readCandidateFile: path => { const out = spawnSync("git", ["show", `HEAD:${path}`], { cwd: dir }); if (out.status !== 0) throw Error("candidate read unavailable"); return out.stdout; } }); }
+    catch (error) { traceabilityResult = error; }
+    const tracePath = `${dirname(submission.specPath).replaceAll("\\", "/")}/traceability.md`;
+    const trace = physicalRebindFile(dir, tracePath);
+    const checked = checkDesignConsistency({ submission: { featureId: submission.featureId, planPath: submission.planPath, planSha256: submission.planSha256, specPath: submission.specPath, specSha256: submission.specSha256 }, prdBytes: prd.bytes, specBytes: spec.bytes, companions,
+      traceability: trace ? { path: tracePath, bytes: trace.bytes } : null,
+      register: registerFromRequirementTraceability(traceabilityResult, requirementMapPath(submission.specPath)),
+      pathStates, reviewReceipts: summaries.map(entry => entry.summary) });
+    if (!checked.ok) {
+      // The entry gate still runs the checks that need the source set, so one dirty file does not hide a second fault.
+      const digestOf = new Map(pathStates.map(entry => [entry.path, entry.sha256]));
+      const draftSources = [submission.planPath, submission.specPath, ...companions].every(path => typeof digestOf.get(path) === "string")
+        ? { prd: { path: submission.planPath, sha256: digestOf.get(submission.planPath) }, spec: { path: submission.specPath, sha256: digestOf.get(submission.specPath) },
+          companions: [...new Set(companions)].sort().map(path => ({ path, sha256: digestOf.get(path) })) } : null;
+      return { ok: false, code: checked.inconsistencies[0].code, inconsistencies: checked.inconsistencies, draftSources };
+    }
+    return { ok: true, receipts, currentSources: checked.sources };
+  } catch { return { ok: false, code: "DCC-INPUT" }; }
+}
+
+export function observeDesignApprovalRequest({ dir, presentation, submission, deps = {}, signature = false }) {
+  const requestPath = presentation?.designApprovalRequestPath;
+  const request = readPhysicalScratchJson(dir, requestPath);
+  if (!request || !validPlanPresentation(presentation) || presentation.schema !== PLAN_PRESENTATION_DESIGN_SCHEMA) return { ok: false, code: "DAB-REQUEST-UNAVAILABLE" };
+  const inputs = readDesignApprovalInputs(dir, submission, request.binding?.reviewReceipts?.map(entry => entry.path));
+  if (!inputs.ok) return inputs;
+  const decisionDraft = inspectDesignDecisionBindingsDraft({rootDir:dir,sources:inputs.currentSources});
+  if (!decisionDraft.ok) return {ok:false,code:decisionDraft.code};
+  // The seal plan digest of a draft package travels inside the binding the PO signs; a package without one verifies exactly as before.
+  const presentedSealPlan = presentation.designApprovalBinding?.sealPlanSha256;
+  const checked = verifyDesignApprovalRequest({ request, featureId: submission.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
+    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }) });
+  if (!checked.ok) return checked;
+  if (canonicalDesignApproval(request.binding) !== canonicalDesignApproval(presentation.designApprovalBinding)
+    || canonicalDesignApproval(checked.candidate) !== canonicalDesignApproval(designWorkflowGitCandidate(dir, deps))) return { ok: false, code: "DAB-CANDIDATE-DRIFT" };
+  if (!signature) return { ...checked, request, decisionBindingsRequired:decisionDraft.required, decisionBindingsDisclosure:decisionDraft.disclosure ?? null };
+  const proof = readPhysicalScratchJson(dir, requestPath.replace("request-", "proof-"));
+  const policy = (deps.readCriticalHumanProofPolicy ?? readCriticalHumanProofPolicy)(dir);
+  if (!policy?.ok) return { ok: false, code: policy?.code ?? "DAB-TRUST-POLICY" };
+  const anchors = policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : []);
+  const verified = Array.isArray(policy.trustAnchors)
+    ? verifyAcceptedTrustAnchors({ intent: request.approvalIntent, anchors: policy.trustAnchors, proof })
+    : anchors.map(trustPolicy => verifyPoApprovalProof({ intent: request.approvalIntent, trustPolicy, proof })).find(value => value.verified);
+  if (!verified?.verified) return { ok: false, code: "DAB-APPROVAL-PROOF-INVALID" };
+  return { ...checked, request, proof, proofSha256: verified.proofSha256, signer: { keyReference: proof.keyReference }, decisionBindingsRequired:decisionDraft.required, decisionBindingsDisclosure:decisionDraft.disclosure ?? null };
+}
+
+export function designWorkflowGitCandidate(dir, deps = {}) {
+  const candidate = (deps.gitCandidate ?? defaultGitCandidate)(dir);
+  return candidate?.ok === true ? { commit: candidate.commit, tree: candidate.tree } : null;
+}
+
+export function readPhysicalScratchJson(dir, relativePath) {
+  if (typeof relativePath !== "string" || !/^scratch\/[A-Za-z0-9._-]+\.json$/u.test(relativePath)) return null;
+  const root = realpathSync(resolve(dir));
+  const scratch = join(root, "scratch");
+  const target = resolve(root, relativePath);
+  try {
+    const directory = lstatSync(scratch);
+    const file = lstatSync(target);
+    if (!directory.isDirectory() || directory.isSymbolicLink() || realpathSync(scratch) !== scratch
+      || !file.isFile() || file.isSymbolicLink() || file.nlink !== 1 || file.size > 1024 * 1024
+      || dirname(realpathSync(target)) !== scratch || realpathSync(target) !== target) return null;
+    return parseStrictJson(readFileSync(target));
+  } catch { return null; }
+}
+
+// P16: factual source approval observation for the narrow normal calibration
+// commit route. No caller observations, injected proof readers or native grant.
+export function calibrationApprovalFile(root, path, {privateState = false} = {}) {
+  if (typeof path !== "string" || !path || path.length > 240 || isAbsolute(path)
+    || path.includes("\\") || path.includes("\0") || path.split("/").some(part => !part || part === "." || part === "..")) throw Error("CVCT-PATH");
+  let target = root;
+  for (const part of path.split("/")) {
+    target = join(target, part);
+    const info = lstatSync(target);
+    if (info.isSymbolicLink() || realpathSync(target) !== target) throw Error("CVCT-PATH");
+  }
+  const before = lstatSync(target);
+  if (!before.isFile() || before.nlink !== 1 || before.size < 1 || before.size > 1048576
+    || (typeof process.getuid === "function" && before.uid !== process.getuid())
+    || (privateState && process.platform !== "win32" && (before.mode & 0o077) !== 0)) throw Error("CVCT-FILE");
+  if (privateState && process.platform === "win32" && assessWindowsPrivatePath(target).status !== "secure") {
+    const error = Error("CVCT-FILE");
+    try { inspectWindowsOwnedAuthorityPath({ path: target, directory: false }); }
+    catch (nativeError) { error.windowsAuthorityCause = windowsAuthorityCause(nativeError); }
+    throw error;
+  }
+  const same = info => info.isFile() && info.dev === before.dev && info.ino === before.ino
+    && info.mode === before.mode && info.nlink === 1 && info.size === before.size;
+  const fd = openSync(target, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let bytes;
+  try {
+    if (!same(fstatSync(fd))) throw Error("CVCT-CAS");
+    const first = Buffer.alloc(before.size + 1), second = Buffer.alloc(before.size + 1);
+    const one = readSync(fd, first, 0, first.length, 0), two = readSync(fd, second, 0, second.length, 0);
+    if (one !== before.size || two !== before.size || !first.equals(second) || !same(fstatSync(fd)) || !same(lstatSync(target))) throw Error("CVCT-CAS");
+    bytes = first.subarray(0, one);
+  } finally { closeSync(fd); }
+  return {bytes,ref:Object.freeze({path,sha256:sha256Bytes(bytes),size:bytes.length})};
+}
+
+export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = false} = {}) {
+  const unavailable = (code, windowsAuthorityCause = null, detail = null) => Object.freeze({status:"unavailable",code,reason:"Current original approval evidence or its physical source binding is unavailable.",
+    ...(windowsAuthorityCause ? {windowsAuthorityCause} : {}), ...(typeof detail === "string" && detail !== "" ? {detail} : {})});
+  try {
+    const root = resolve(rootDir);
+    if (realpathSync(root) !== root || !lstatSync(root).isDirectory()) return unavailable("CVCT-ROOT");
+    const repository = discoverRepository(root, {timeout:5000});
+    if (!repository?.primaryRoot || !repository?.commonDir) return unavailable("CVCT-ROOT");
+    const selected = stateRelativePath(root);
+    const physical = calibrationApprovalFile(root, selected, {privateState:true});
+    const state = JSON.parse(physical.bytes.toString("utf8"));
+    const lifecycle = derivePlanLifecycle(state);
+    const eligibleLifecycle = phaseEntry === true
+      ? lifecycle.ok && lifecycle.status === "approved" && state.activeFeature?.phase === "design"
+      : isLateVerifyRecoveryLifecycle(lifecycle);
+    if (!eligibleLifecycle || !validCurrentPlanApproval(state.planApproval)
+      || !validPlanSubmission(state.planSubmission)) return unavailable("CVCT-APPROVAL-UNAVAILABLE");
+    const authority = checkPoGateAuthority({repoRoot:root});
+    if (!authority?.ok || authority.divergences?.length !== 0
+      || !authority.prdCardinality?.head?.ok || !authority.prdCardinality?.worktree?.ok
+      || canonicalDesignApproval(authority.value) !== canonicalDesignApproval(state.planApproval.poGateAuthority)) return unavailable("CVCT-AUTHORITY-STALE");
+    const candidate = defaultGitCandidate(root);
+    if (!candidate.ok || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.commit)
+      || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(candidate.tree)) return unavailable("CVCT-HEAD-UNAVAILABLE");
+    const profile = validatePoGateProfileForRepository({repoRoot:root});
+    if (!profile?.ok || sha256CanonicalJson(profile.value) !== state.planSubmission.profileSha256) return unavailable("CVCT-PROFILE-STALE");
+    const mode = readHumanApprovalMode(root);
+    if (!mode || !["signature","chat"].includes(mode.mode)) return unavailable("CVCT-MODE-UNAVAILABLE");
+    const refs = [physical.ref];
+    const retain = path => { const read = calibrationApprovalFile(root,path); refs.push(read.ref); return read; };
+    retain(state.planSubmission.planPath); retain(state.planSubmission.specPath);
+    if (existsSync(join(root,"pipeline.user.yaml"))) retain("pipeline.user.yaml");
+    let approvalBasis;
+    if (state.planApproval.schema === "pipeline.plan-approval.v9") {
+      const observed = readAcceptedDeliveryContract({dir:root,envelopePath:state.planApproval.acceptedContract.path});
+      if (!observed.ok || observed.authorityBasis !== (mode.mode === "signature" ? "signature" : "chat-attributed-unattested")) return unavailable(observed.code ?? "CVCT-APPROVAL-UNAVAILABLE", null, observed.detail);
+      retain(state.planApproval.acceptedContract.path);
+      const envelope = JSON.parse(calibrationApprovalFile(root,state.planApproval.acceptedContract.path).bytes.toString("utf8"));
+      retain(envelope.policyBinding.path);
+      for (const entry of envelope.request.binding.reviewReceipts) retain(entry.path);
+      for (const entry of envelope.request.binding.sources.companions) retain(entry.path);
+      approvalBasis = observed.authorityBasis;
+    } else if (["epic","feature"].includes(state.planSubmission.profile)) {
+      const observed = observeDesignApprovalRequest({dir:root,presentation:state.planPresentation,submission:state.planSubmission,signature:mode.mode === "signature"});
+      if (!observed.ok) return unavailable(/^(?:CVCT|DAB)-[A-Z0-9-]+$/u.test(observed.code ?? "") ? observed.code : "CVCT-DESIGN-REQUEST-UNAVAILABLE"); const stored = state.planApproval.designApproval;
+      if (!observed.ok || !stored || stored.mode !== mode.mode
+        || stored.bindingSha256 !== observed.bindingSha256 || stored.intentSha256 !== observed.intentSha256
+        || canonicalDesignApproval(state.planApproval.designApprovalBinding) !== canonicalDesignApproval(observed.request.binding)
+        || (mode.mode === "signature" && (stored.proofSha256 !== observed.proofSha256
+          || canonicalDesignApproval(stored.proof) !== canonicalDesignApproval(observed.proof)
+          || stored.approvedBy !== `verified:${observed.signer.keyReference}`))
+        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml"
+          || stored.proof !== null || stored.proofSha256 !== null))) return unavailable("CVCT-DESIGN-APPROVAL-MISMATCH");
+      retain(state.planPresentation.designApprovalRequestPath);
+      if (mode.mode === "signature") retain(state.planPresentation.designApprovalRequestPath.replace("request-","proof-"));
+      for (const entry of observed.request.binding.reviewReceipts) retain(entry.path);
+      for (const entry of observed.request.binding.sources.companions) retain(entry.path);
+      retain(mode.mode === "chat" ? "pipeline.user.yaml" : "project/critical-human-proof.json");
+      approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
+    } else if (state.planSubmission.profile === "mini") {
+      const observed = observeOnboardingBootstrapPlanApproval({rootDir:root,authority:{planPath:authority.value.planPath,specPath:authority.value.specPath}});
+      if ((mode.mode === "signature" && (observed.status !== "verified" || state.planApproval.approvedBy !== `verified:${observed.signer?.keyReference}`))
+        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml" || observed.status !== "chat"))) return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+      retain(observed.receiptPath);
+      if (mode.mode === "signature") { retain(observed.proofPath); retain("project/critical-human-proof.json"); }
+      else retain("pipeline.user.yaml");
+      approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
+    } else return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+    const after = calibrationApprovalFile(root,selected,{privateState:true});
+    const finalCandidate = defaultGitCandidate(root);
+    if (after.ref.sha256 !== physical.ref.sha256 || !finalCandidate.ok
+      || finalCandidate.commit !== candidate.commit || finalCandidate.tree !== candidate.tree) return unavailable("CVCT-APPROVAL-CAS");
+    for (const ref of refs) {
+      const current = calibrationApprovalFile(root,ref.path,{privateState:ref.path === selected});
+      if (current.ref.sha256 !== ref.sha256 || current.ref.size !== ref.size) return unavailable("CVCT-APPROVAL-CAS");
+    }
+    return Object.freeze({status:"eligible",rootDir:root,statePath:selected,stateSha256:physical.ref.sha256,
+      stateRevision:Number.isSafeInteger(state.continuity?.revision) ? state.continuity.revision : null,
+      candidate:Object.freeze({commit:candidate.commit,tree:candidate.tree}),
+      submissionSha256:sha256CanonicalJson(state.planSubmission),approvalSha256:sha256CanonicalJson(state.planApproval),
+      authoritySha256:sha256CanonicalJson(authority.value),approvalBasis,
+      sourceRefs:Object.freeze([...new Map(refs.map(ref=>[ref.path,ref])).values()].sort((a,b)=>a.path.localeCompare(b.path)))});
+  } catch (error) { return unavailable(/^CVCT-[A-Z0-9-]+$/u.test(error?.message ?? "") ? error.message : error?.code === "ENOENT" ? "CVCT-SOURCE-MISSING" : "CVCT-APPROVAL-UNAVAILABLE", error?.windowsAuthorityCause); } // AC-140: keep the typed source failure
+}

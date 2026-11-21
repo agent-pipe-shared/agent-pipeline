@@ -1036,6 +1036,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs",
   "plugins/pipeline-core/lib/project-onboarding-v3-recovery-core.mjs",
   "plugins/pipeline-core/lib/human-guard-override-patch-core.mjs",
+  // Candidate 33 (PS second cut): the accepted-delivery-contract reader, the plan-approval observer and the critic accepted-contract implementation live in lib/ and the kernel-listed script and facade import them.
+  "plugins/pipeline-core/lib/critic-accepted-contract-core.mjs",
+  "plugins/pipeline-core/lib/pipeline-state-accepted-contract-core.mjs",
+  "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
   // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a

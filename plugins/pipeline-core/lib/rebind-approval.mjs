@@ -35,7 +35,8 @@ import { poGateProfileProjectionPaths, validatePoGateAuthorityForRepository, val
 import { sha256CanonicalJson } from "./plan-spec-state-v2.mjs";
 import { createPlanApprovalDeviceRebindReceipt, differsOnlyInDeviceFields, PROFILE_ROUTING_REBIND_FIELDS, profileRuntimeChangedKeys, profileSourceChangedKeys,
   withOriginDeviceValues, writePlanApprovalDeviceRebindReceipt } from "./plan-approval-device-rebind.mjs";
-import { observeCurrentPlanApprovalForCalibration, readAcceptedDeliveryContract } from "../scripts/pipeline-state.mjs";
+import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
+import { readAcceptedDeliveryContract } from "./pipeline-state-accepted-contract-core.mjs";
 
 export const REBIND_APPROVAL_SCHEMA = "pipeline.rebind-approval.v1";
 export const REBIND_RECEIPT_SCHEMA = "pipeline.rebind-approval-receipt.v1";
