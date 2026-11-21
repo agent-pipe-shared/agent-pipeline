@@ -220,7 +220,7 @@ export function runCriticPoExceptionVerb({ verb, spec, packet, admission, mode, 
     writeRequestFile(requestPath, built.request);
     return { ok: true, status: "request-written", mode: readMode, requestPath, proofPath, intentSha256: built.request.intentSha256,
       next: readMode === "chat" ? "after the PO has said yes in the chat, run po-exception-finalize with the same spec file; it records the chat-attributed approval"
-        : "hand the PO exactly this one line for their own terminal: po-human-approval.mjs sign-intent --repo-root <repo> --request <requestPath>; then run po-exception-finalize with the same spec file; do not change the tree in between" };
+        : "hand the PO exactly the sign-intent block in poCommand (printed below the JSON), never re-typed or joined into one line; then run po-exception-finalize with the same spec file; do not change the tree in between" };
   }
   // A request cleared by an earlier run (an entries exception is cleared first, then merged, then finalized by a second run) is reused, never cleared twice: a consumed proof is single use.
   const existing = verifyClearedCriticPoException({ intentSha256: built.request.intentSha256, packetId: packet.packetId, envelopes: readEnvelopes(), now });

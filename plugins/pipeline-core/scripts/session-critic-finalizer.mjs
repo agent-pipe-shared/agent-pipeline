@@ -26,7 +26,7 @@ import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAd
 import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
 import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, validateSessionCriticReceipt, independenceFlagsConsistent, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "../lib/session-critic-finalizer-read.mjs";
 import { criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
-import { criticPoExceptionHostPorts } from "../lib/critic-po-exception-host.mjs";
+import { criticPoExceptionHostPorts, criticPoExceptionSignBlock } from "../lib/critic-po-exception-host.mjs";
 export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
 import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
 export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
@@ -1081,7 +1081,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
         ...criticPoExceptionHostPorts({ root, readJson: (path) => readBoundedJson(root, path, "SCF-PO-EXCEPTION-PROOF"), ...(deps.readApprovalModeFn ? { readMode: deps.readApprovalModeFn } : {}) }),
         finalize: (exception) => finalizeSessionCriticReview({ ...common, ...(exception.request.scope.kind === "round" ? {} : { verdict: (() => { try { return readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE"); } catch { fail("SCF-PO-EXCEPTION-MERGE-FIRST", "the exception is cleared and recorded; merge with critic-split-merge.mjs --packet <id> --po-exception <request file> --out <verdict file>, then run this verb again"); } })() }), poException: exception }, deps) });
       return Object.freeze({ exitCode: outcome.ok === true && (outcome.finalization === undefined || outcome.finalization.status === "completed") ? 0 : 2,
-        output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });
+        output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome, ...(outcome.status === "request-written" && outcome.mode === "signature" ? { poCommand: criticPoExceptionSignBlock({ root, requestPath: outcome.requestPath }) } : {}) } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });
     }
     const verdict = readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE");
     const result = finalizeSessionCriticReview({ ...common, verdict, ...(optIn ? { allowCallerAuthoredFallback: true } : {}) }, deps);
@@ -1138,7 +1138,7 @@ if (isDirectInvocation(import.meta.url)) {
     process.stdout.write(`${takeoverVerbHelp(argv[0])}\n`);
   } else {
     const result = runSessionCriticFinalizerCli(argv);
-    process.stdout.write(`${JSON.stringify(result.output)}\n`);
+    process.stdout.write(`${JSON.stringify(result.output)}\n`); if (typeof result.output?.poCommand === "string") process.stderr.write(`${result.output.poCommand}\n`);
     process.exitCode = result.exitCode;
   }
 }

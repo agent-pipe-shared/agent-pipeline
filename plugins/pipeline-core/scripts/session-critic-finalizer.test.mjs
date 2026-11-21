@@ -1030,6 +1030,12 @@ test("C33A scope round: po-exception-request writes the request, signature mode 
     assert.equal(written.output.status, "request-written");
     assert.equal(written.output.mode, "signature", "unset mode is signature");
     assert.match(written.output.requestPath, /^scratch\/critic-po-exception-request-[a-f0-9]{16}\.json$/u);
+    // C34-F1b: the signing step is the shared copy-safe block, never a line the agent assembles from a placeholder text.
+    const { renderPoTerminalCommand } = await import("../lib/copy-safe-command.mjs");
+    assert.equal(written.output.poCommand, renderPoTerminalCommand({ label: "PO signs the Critic PO exception", executable: process.execPath,
+      argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", fx.root, "--request", written.output.requestPath] }).text);
+    assert.ok(written.output.poCommand.split("\n").every((line) => line.length <= 72), written.output.poCommand);
+    assert.match(written.output.next, /poCommand/u); assert.doesNotMatch(written.output.next, /<requestPath>/u);
     assert.equal(JSON.parse(readFileSync(join(fx.root, written.output.requestPath), "utf8")).scope.kind, "round");
     // Signature mode needs the PO's proof; the agent cannot supply one, and nothing is consumed by the refusal.
     const refused = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath]);

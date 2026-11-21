@@ -8,9 +8,17 @@
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { CRITIC_PO_EXCEPTION_KIND } from "./critic-po-exception.mjs";
+import { renderPoTerminalCommand } from "./copy-safe-command.mjs";
 import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
 import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
+
+/** C34-F1b: the PO's signing step for a written request, as the shared copy-safe block for the PO's own terminal (as at the design, push and acceptance gates), never a line the agent assembles. */
+export function criticPoExceptionSignBlock({ root, requestPath }) {
+  return renderPoTerminalCommand({ label: "PO signs the Critic PO exception", executable: process.execPath,
+    argv: [fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
+}
 
 /** The trust anchors of the PO proof policy, or none when the policy does not read. */
 function trustAnchorsOf(root) {
