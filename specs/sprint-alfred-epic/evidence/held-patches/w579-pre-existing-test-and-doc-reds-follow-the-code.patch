@@ -1,0 +1,87 @@
+diff --git a/README.md b/README.md
+index 1a7f3fdbad..ed6387cde7 100644
+--- a/README.md
++++ b/README.md
+@@ -298,8 +298,8 @@ Ein vollständiges Beispiel ist das
+ ## Lizenz und Preis
+ 
+ [`LICENSE`](LICENSE) und [`LICENSE-DOCS`](LICENSE-DOCS) verwenden die
+-source-available Sustainable Use License 1.0 (SUL-1.0) mit der Agent-Pipeline
+-Additional Permission; siehe [`docs/licensing.md`](docs/licensing.md).
++source-available
++Sustainable Use License 1.0 (SUL-1.0) mit der Agent-Pipeline Additional Permission; siehe [`docs/licensing.md`](docs/licensing.md).
+ 
+ > **Preis heute: 0 EUR.** Das gilt für die private Nutzung und für die interne
+ > Nutzung in Unternehmen, auch in einem kommerziellen Unternehmen. Wer
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index 47aef76d26..e7807c3c7a 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -355,16 +355,17 @@ test("a not-ready session admits the help flag of a script that answers it and r
+     markGovernedFixture(path);
+     const dependencies = { projectDir: path, requireProjectOnboardingReadyFn() { deny(NON_PARTIAL_DENIAL_STATUS); } };
+     const scriptPath = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
+-    for (const tail of ["onboarding-init.mjs --help", "onboarding-init.mjs -h", "design-review-receipt.mjs --help", "dispatch-briefing.mjs --help", "project-reset.mjs --help"]) {
++    for (const tail of ["onboarding-init.mjs --help", "onboarding-init.mjs -h", "design-review-receipt.mjs --help", "dispatch-briefing.mjs --help", "project-reset.mjs --help", "critic-split-merge.mjs --help", "critic-split-merge.mjs -h"]) {
+       const [name, flag] = tail.split(" ");
+       assert.deepEqual(evaluateLifecycleReadyGuard(bash(`node ${scriptPath(name)} ${flag}`), dependencies), { exitCode: 0, stderr: "" }, tail);
+     }
+-    for (const tail of ["critic-split-merge.mjs --help", "close-coordinator.mjs -h", "dispatch-briefing.mjs --help --root x"]) {
++    // Candidate 33: critic-split-merge gained a help branch and is listed as answering it; audit-index.mjs has none (it rejects an unknown flag without a usage text), so it stays refused.
++    for (const tail of ["audit-index.mjs --help", "close-coordinator.mjs -h", "dispatch-briefing.mjs --help --root x"]) {
+       const [name, ...rest] = tail.split(" ");
+       const refused = evaluateLifecycleReadyGuard(bash(`node ${scriptPath(name)} ${rest.join(" ")}`), dependencies);
+       assert.equal(refused.exitCode, 2, tail);
+       assert.match(refused.stderr, /GUARD-LIFECYCLE-NOT-READY/u, tail);
+-      assert.match(refused.stderr, { "critic-split-merge.mjs --help": /critic-split-merge\.mjs has no usable help: --help would start the script/u, "close-coordinator.mjs -h": /close-coordinator\.mjs answers --help, not -h/u }[tail] ?? /^(?![\s\S]*has no usable help:)/u, tail);
++      assert.match(refused.stderr, { "audit-index.mjs --help": /audit-index\.mjs has no usable help: --help would start the script/u, "close-coordinator.mjs -h": /close-coordinator\.mjs answers --help, not -h/u }[tail] ?? /^(?![\s\S]*has no usable help:)/u, tail);
+     }
+   } finally { rmSync(path, { recursive: true, force: true }); }
+ });
+@@ -13907,11 +13908,14 @@ test("C28-GL-4: a refusal that is about a read names the admitted read form and
+   try {
+     const scriptsDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts").replaceAll("\\", "/");
+     const spy = [];
++    // Candidate 33: usage-ledger gained a help branch, so its `--help` is admitted.
++    const answered = c28DraftRun(path, `node ${scriptsDir}/usage-ledger.mjs --help`, spy);
++    assert.equal(answered.exitCode, 0, answered.stderr);
+     // `--help` on a plugin script that has no help branch would START the script: refused as a command, but the refusal is about the flag, so it points at the read.
+-    const help = c28DraftRun(path, `node ${scriptsDir}/usage-ledger.mjs --help`, spy);
++    const help = c28DraftRun(path, `node ${scriptsDir}/audit-index.mjs --help`, spy);
+     assert.equal(help.exitCode, 2, help.stderr);
+     assert.match(help.stderr, /no usable help/u);
+-    assert.match(help.stderr, /head -n \d+ \S*usage-ledger\.mjs/u, "the admitted read form of the script's header is named");
++    assert.match(help.stderr, /head -n \d+ \S*audit-index\.mjs/u, "the admitted read form of the script's header is named");
+     assert.doesNotMatch(help.stderr, /guard-human-override/u);
+     assert.equal(spy.length, 0, "a signature plan was requested for a flag refusal");
+     // Independent read-only diagnostics joined with `;` are refused as a composition, with the separate admitted calls typed as retry actions, and no signature.
+diff --git a/plugins/pipeline-core/lib/critic-lane-fallback.test.mjs b/plugins/pipeline-core/lib/critic-lane-fallback.test.mjs
+index 1a4211f6cd..2df61c1b30 100644
+--- a/plugins/pipeline-core/lib/critic-lane-fallback.test.mjs
++++ b/plugins/pipeline-core/lib/critic-lane-fallback.test.mjs
+@@ -159,8 +159,9 @@ test("AL-12: an unreadable persisted selection or id mismatch yields CLF-SELECTI
+ });
+ 
+ test("AL-13: every terminalCode and failureClass maps to one code or an explicit no-fallback; T1 allowed codes unchanged", async () => {
+-  const source = readFileSync(new URL("../scripts/codex-sandbox-select.mjs", import.meta.url), "utf8");
+-  const classes = /const FAILURE_CLASSES = new Set\(\[([^\]]+)\]\)/u.exec(source)[1].match(/"[^"]+"/gu).map((s) => s.slice(1, -1));
++  // The failure-class set moved out of the script into its core module (the script now imports it).
++  const source = readFileSync(new URL("./codex-sandbox-select-core.mjs", import.meta.url), "utf8");
++  const classes = /export const FAILURE_CLASSES = new Set\(\[([^\]]+)\]\)/u.exec(source)[1].match(/"[^"]+"/gu).map((s) => s.slice(1, -1));
+   const terminals = ["eligible", "child-stdio-error", "profile-unavailable", "network-unavailable", "host-error"];
+   const { decideCriticLaneFallback, CLF_CODES } = await loadModule();
+   assert.equal(CLF_CODES.length, 6);
+diff --git a/plugins/pipeline-core/lib/pins/signed-quality-package-route-is-not-agent-operable-on-windows.test.mjs b/plugins/pipeline-core/lib/pins/signed-quality-package-route-is-not-agent-operable-on-windows.test.mjs
+index 60a53c615d..c04d794e1a 100644
+--- a/plugins/pipeline-core/lib/pins/signed-quality-package-route-is-not-agent-operable-on-windows.test.mjs
++++ b/plugins/pipeline-core/lib/pins/signed-quality-package-route-is-not-agent-operable-on-windows.test.mjs
+@@ -302,7 +302,8 @@ test("P5: a verified package is recognised pre-commit and post-commit without an
+ });
+ 
+ test("P5: the commit-msg hook installer and guard-git both call the pre-commit package verifier", () => {
+-  for (const rel of [join("scripts", "commit-msg-hook-install.mjs"), join("hooks", "guard-git.mjs")]) {
++  // The installer's hook body moved from scripts/commit-msg-hook-install.mjs into lib/commit-msg-hook-install-core.mjs; the call lives there now.
++  for (const rel of [join("lib", "commit-msg-hook-install-core.mjs"), join("hooks", "guard-git.mjs")]) {
+     assert.match(readFileSync(join(PLUGIN_ROOT, rel), "utf8"), /verifyQualityPackageIntegrationPreCommit\(\{ repoRoot/u, rel);
+   }
+ });
