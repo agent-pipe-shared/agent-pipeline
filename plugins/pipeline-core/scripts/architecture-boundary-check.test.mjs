@@ -996,7 +996,7 @@ test("EDG05 the number of open edges is exact and the JSON lists only the first 
 // what the facade does today, through its exports, and keep asserting it while the code moves.
 const PLUGIN_DIR = fileURLToPath(new URL("..", import.meta.url));
 const SEAM_FILES = Object.freeze({
-  slot: "lib/pipeline-state-authority-owner-slot.mjs", core: "lib/pipeline-state-authority-core.mjs", facade: "scripts/pipeline-state.mjs", registry: "lib/session-authority-registry.mjs",
+  slot: "lib/pipeline-state-authority-owner-slot.mjs", core: "lib/pipeline-state-authority-core.mjs", lock: "lib/pipeline-state-authority-lock-core.mjs", facade: "scripts/pipeline-state.mjs", registry: "lib/session-authority-registry.mjs",
   observers: "lib/session-authority-observers.mjs", calibration: "lib/calibration-verify-commit-transition.mjs", worktree: "lib/worktree-lifecycle.mjs",
   governance: "lib/governance-scope.mjs", courseFixture: "lib/test-item-approved-course-fixture.mjs",
 });
@@ -1091,7 +1091,7 @@ report(out);`);
   assertOwnerRefusal(result.claimAfter, OWNER_REFUSAL.foreign, "a foreign claim with the facade's public run, once the facade is loaded, obtains no key");
 });
 
-const SEAM_IMPORT_ORDER = Object.freeze(["facade", "registry", "core", "slot", "observers", "calibration"]);
+const SEAM_IMPORT_ORDER = Object.freeze(["facade", "registry", "core", "lock", "slot", "observers", "calibration"]);
 
 test("N2 every import order evaluates, and the facade's run and the sanctioned run agree in each", () => {
   const values = [];
@@ -1130,6 +1130,7 @@ function seamSourceFindings({ slot, core, facade, allowed = ["claimStateAuthorit
   const bound = [];
   const passed = [];
   for (const match of facade.matchAll(/["']([^"'\n]*pipeline-state-authority-[^"'\n]*)["']/gu)) {
+    if (/pipeline-state-authority-lock-core\.mjs$/u.test(match[1])) continue; // the writer-lock cluster has its own rule: lockCoreFindings
     const start = Math.max(facade.lastIndexOf("\nimport ", match.index), facade.lastIndexOf("\nexport ", match.index)) + 1;
     const end = match.index + match[0].length;
     const named = /^(import|export)\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-[a-z0-9-]+\.mjs["']$/u.exec(facade.slice(start, end));
@@ -1193,7 +1194,7 @@ const OWNER_STATE_CELLS = Object.freeze({
   stateAuthorityInvocation: "lib/pipeline-state-authority-core.mjs", stateAuthorityWriteBrands: "scripts/pipeline-state.mjs", validatedCalibrationSourceWitnesses: "lib/pipeline-state-authority-core.mjs",
   stateOwnedCompanionFailureFrames: "scripts/pipeline-state.mjs", statePushPorts: "scripts/pipeline-state.mjs", statePushPortBrands: "scripts/pipeline-state.mjs",
   statePushOperations: "scripts/pipeline-state.mjs", statePushExecutions: "scripts/pipeline-state.mjs", statePushTerminals: "scripts/pipeline-state.mjs",
-  statePushWitnesses: "scripts/pipeline-state.mjs", stateCompanionBrands: "scripts/pipeline-state.mjs", acquiredContinuityLockObjects: "scripts/pipeline-state.mjs",
+  statePushWitnesses: "scripts/pipeline-state.mjs", stateCompanionBrands: "scripts/pipeline-state.mjs", acquiredContinuityLockObjects: "lib/pipeline-state-authority-lock-core.mjs",
   stateBoundContinuityReleaseWitnesses: "scripts/pipeline-state.mjs", stateAuthorityOwnerRun: "lib/pipeline-state-authority-owner-slot.mjs", stateAuthorityOwnerKey: "lib/pipeline-state-authority-owner-slot.mjs",
   stateAuthorityOwnerPort: "lib/pipeline-state-authority-core.mjs",
 });
@@ -1503,4 +1504,92 @@ test("the facade reaches the invocation cell and the calibration witness through
   assert.doesNotMatch(core, /return[^\n;]*validatedCalibrationSourceWitnesses/u, "no function of the owner core returns the witness map or the result of a call on it");
   assert.equal(core.split("return stateAuthorityInvocation").length - 1, 1, "the cell is returned by current() alone");
   assert.match(core, /current\(\) \{ return stateAuthorityInvocation; \}/u);
+});
+
+// ADR-0108 (candidate 33, trust-anchor slice 3): the writer-lock cluster lives in lib/pipeline-state-authority-lock-core.mjs. Control
+// slice C3 (design section 5) as source cases: the lock set, its one writer and its one reader stand in one file, no other file can
+// mint a lock object, and the facade passes on every lock name it published before the move.
+const LOCK_CORE_MOVED = Object.freeze(["stateDirectory", "continuityLockPath", "lockRecoveryPath", "canonicalLockRecord", "parseLockRecord", "replaceFdContents", "safeUnlink", "syncDirectory",
+  "publishExclusiveRecord", "acquireRecoveryGuard", "releaseRecoveryGuard", "acquiredContinuityLockObjects", "rememberAcquiredContinuityLock", "acquireContinuityLock",
+  "inspectOwnedContinuityStateWriterLock", "CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS", "LOCK_TOKEN_RE", "LEGACY_WRITER_LOCK_TOKEN"]);
+const LOCK_CORE_EXPORTS = Object.freeze(["CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS", "LEGACY_WRITER_LOCK_TOKEN", "LOCK_TOKEN_RE", "acquireContinuityLock", "continuityLockPath",
+  "inspectOwnedContinuityStateWriterLock", "parseLockRecord", "replaceFdContents", "safeUnlink", "stateDirectory", "syncDirectory"]);
+// What the facade binds from the lock core for its own calls (a re-export creates no local binding), closed like the lists of the owner slot and the owner core.
+const LOCK_CORE_FACADE_BINDINGS = Object.freeze(["LEGACY_WRITER_LOCK_TOKEN", "LOCK_TOKEN_RE", "acquireContinuityLock", "continuityLockPath", "inspectOwnedContinuityStateWriterLock", "parseLockRecord", "replaceFdContents", "safeUnlink", "stateDirectory", "syncDirectory"]);
+const LOCK_CORE_FACADE_REEXPORTS = Object.freeze(["CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS", "acquireContinuityLock", "continuityLockPath", "inspectOwnedContinuityStateWriterLock"]);
+
+/** The lock core source rule as one pure function over source text; an empty list is a pass. `others` is every other non-test plugin source. */
+function lockCoreFindings({ lock, facade, others }) {
+  const findings = [];
+  const uses = (text, name) => [...text.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "gu"))].length;
+  const enclosing = (text, index) => /^(?:export )?function ([A-Za-z]+)\(/u.exec([...text.slice(0, index).matchAll(/^(?:export )?function [A-Za-z]+\(/gmu)].pop()?.[0] ?? "")?.[1] ?? null;
+  for (const spec of extractJsImports(lock)) if (!/^(?:\.\/[A-Za-z0-9.-]+\.mjs|node:[a-z_/]+)$/u.test(spec)) findings.push(`the lock core imports from outside lib/: ${spec}`);
+  if (/\bimport\s*\(|\brequire\s*\(|createRequire|getBuiltinModule|process\s*\.\s*binding/u.test(lock)) findings.push("the lock core loads a module outside its static imports");
+  const exported = [...lock.matchAll(/^export (?:const|function) ([A-Za-z_]+)/gmu)].map((match) => match[1]).sort();
+  if (/^export (?!const |function )/mu.test(lock)) findings.push("the lock core has an export that is neither a const nor a function declaration");
+  if (JSON.stringify(exported) !== JSON.stringify([...LOCK_CORE_EXPORTS].sort())) findings.push(`the lock core exports ${JSON.stringify(exported)}; the closed list is ${JSON.stringify([...LOCK_CORE_EXPORTS].sort())}`);
+  const set = "acquiredContinuityLockObjects";
+  if (lock.split(`\nconst ${set} = new WeakSet();\n`).length - 1 !== 1) findings.push("the lock core does not declare the lock set once");
+  const add = lock.indexOf(`${set}.add(`);
+  const has = lock.indexOf(`${set}.has(`);
+  if (uses(lock, set) !== 3 || add < 0 || has < 0 || lock.lastIndexOf(`${set}.add(`) !== add || lock.lastIndexOf(`${set}.has(`) !== has) findings.push("the lock set is not named by exactly its declaration, one add and one has");
+  else if (enclosing(lock, add) !== "rememberAcquiredContinuityLock" || enclosing(lock, has) !== "inspectOwnedContinuityStateWriterLock") findings.push("the lock set is not written by rememberAcquiredContinuityLock alone and read by the inspector alone");
+  if (/return[^\n;]*acquiredContinuityLockObjects/u.test(lock)) findings.push("a function of the lock core returns the lock set");
+  if (!/\nfunction rememberAcquiredContinuityLock\(/u.test(lock) || /export[^\n]*rememberAcquiredContinuityLock/u.test(lock)) findings.push("rememberAcquiredContinuityLock is not an unexported function declaration of the lock core");
+  if (uses(lock, "rememberAcquiredContinuityLock") !== 3) findings.push("rememberAcquiredContinuityLock is not named by exactly its declaration and the two returns of acquireContinuityLock");
+  for (const name of LOCK_CORE_MOVED) if (new RegExp(`(?:function|const|let|var)\\s+${name}\\b`, "u").test(facade)) findings.push(`the facade still declares ${name}`);
+  for (const name of ["acquiredContinuityLockObjects", "rememberAcquiredContinuityLock", "lockRecoveryPath", "publishExclusiveRecord", "acquireRecoveryGuard", "releaseRecoveryGuard", "canonicalLockRecord"]) if (uses(facade, name) > 0) findings.push(`the facade names ${name}`);
+  for (const match of facade.matchAll(/["']([^"'\n]*pipeline-state-authority-lock-core[^"'\n]*)["']/gu)) {
+    const start = Math.max(facade.lastIndexOf("\nimport ", match.index), facade.lastIndexOf("\nexport ", match.index)) + 1;
+    if (!/^(?:import|export)\s*\{[^}]*\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-lock-core\.mjs["']$/u.test(facade.slice(start, match.index + match[0].length))) findings.push(`the facade names the lock core outside a named import or a named re-export: ${match[1]}`);
+  }
+  const bound = [...facade.matchAll(/^import\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-lock-core\.mjs["'];?$/gmu)].flatMap((match) => match[1].split(",").map((entry) => entry.trim()).filter(Boolean)).sort();
+  if (JSON.stringify(bound) !== JSON.stringify([...LOCK_CORE_FACADE_BINDINGS].sort())) findings.push(`the facade binds ${JSON.stringify(bound)} from the lock core; the closed list is ${JSON.stringify([...LOCK_CORE_FACADE_BINDINGS].sort())}`);
+  const passed = [...facade.matchAll(/^export\s*\{([^}]*)\}\s*from\s*["']\.\.\/lib\/pipeline-state-authority-lock-core\.mjs["'];?$/gmu)].flatMap((match) => match[1].split(",").map((entry) => entry.trim()).filter(Boolean)).sort();
+  if (JSON.stringify(passed) !== JSON.stringify([...LOCK_CORE_FACADE_REEXPORTS].sort())) findings.push(`the facade re-exports ${JSON.stringify(passed)} from the lock core; the closed list is ${JSON.stringify([...LOCK_CORE_FACADE_REEXPORTS].sort())}`);
+  for (const [file, text] of others) if (uses(text, "rememberAcquiredContinuityLock") > 0) findings.push(`${file} names rememberAcquiredContinuityLock`);
+  return findings;
+}
+
+test("the writer-lock cluster stands in the lock core: its set, its one writer and its one reader in one file, no other file mints a lock object, and the facade passes on every lock name", () => {
+  const lock = readFileSync(seamPath("lock"), "utf8");
+  const facade = readFileSync(seamPath("facade"), "utf8");
+  const others = pluginSources().filter(([file]) => file !== SEAM_FILES.lock && file !== SEAM_FILES.facade);
+  assert.deepEqual(lockCoreFindings({ lock, facade, others }), []);
+  const fails = (mutated, pattern, label) => assert.ok(lockCoreFindings({ lock, facade, others, ...mutated }).some((finding) => pattern.test(finding)), label);
+  fails({ lock: `${lock}\nimport { run } from "../scripts/pipeline-state.mjs";\n` }, /imports from outside lib/u, "the lock core imports the facade");
+  fails({ lock: `${lock}\nconst late = await import("./session-authority-registry.mjs");\n` }, /outside its static imports/u, "the lock core gains a dynamic import");
+  fails({ lock: lock.replace("function rememberAcquiredContinuityLock(", "export function rememberAcquiredContinuityLock(") }, /closed list|unexported function declaration/u, "the lock core publishes the one writer of the set");
+  fails({ lock: `${lock}\nexport function lockSet() { return acquiredContinuityLockObjects; }\n` }, /returns the lock set|exactly its declaration/u, "the lock core hands the set out");
+  fails({ lock: `${lock}\nexport function addToLockSet(lock) { acquiredContinuityLockObjects.add(lock); }\n` }, /exactly its declaration|closed list/u, "a second writer of the lock set appears");
+  fails({ facade: `${facade}\nconst acquiredContinuityLockObjects = new WeakSet();\n` }, /the facade still declares acquiredContinuityLockObjects/u, "the facade declares a second lock set");
+  fails({ facade: `${facade}\nfunction parseLockRecord(raw) { return null; }\n` }, /the facade still declares parseLockRecord/u, "the facade keeps a second copy of a moved function");
+  fails({ facade: facade.replace(/^export\s*\{[^}]*\}\s*from\s*"\.\.\/lib\/pipeline-state-authority-lock-core\.mjs";?$/mu, "") }, /the facade re-exports/u, "the facade stops passing on the lock names");
+  fails({ facade: facade.replace("import { LEGACY_WRITER_LOCK_TOKEN, ", "import { LEGACY_WRITER_LOCK_TOKEN, rememberAcquiredContinuityLock, ") }, /the facade binds/u, "the facade binds one more name from the lock core");
+  fails({ facade: `${facade}\nexport * from "../lib/pipeline-state-authority-lock-core.mjs";\n` }, /outside a named import/u, "the facade re-exports the lock core wholesale");
+  fails({ others: [...others, ["lib/forged.mjs", "import { rememberAcquiredContinuityLock } from './pipeline-state-authority-lock-core.mjs';"]] }, /names rememberAcquiredContinuityLock/u, "another file imports the one writer of the lock set");
+});
+
+test("the lock core is the one home of the lock set at run time: a lock either facade instance acquires is known to the core's inspector, a forged one is not, and the facade passes on the core's own functions", () => {
+  const { result } = seamChild(`
+const { realpathSync, rmSync } = await import("node:fs");
+const lockCore = await import(url.lock);
+const facade = await import(url.facade);
+const twin = await import(url.facade + "?instance=lock");
+const passedOn = ["acquireContinuityLock", "continuityLockPath", "inspectOwnedContinuityStateWriterLock", "CONTINUITY_LOCK_SCHEMA_ID", "CONTINUITY_LOCK_STALE_MS"];
+const out = { exports: Object.keys(lockCore).sort(), same: passedOn.map((name) => facade[name] === lockCore[name] && twin[name] === lockCore[name]), schema: lockCore.CONTINUITY_LOCK_SCHEMA_ID };
+const root = realpathSync(await gitFixture("lock-core-"));
+try {
+  const known = (lock) => { const fact = lockCore.inspectOwnedContinuityStateWriterLock({ dir: root, lock }); return fact === null ? null : { path: fact.path === lockCore.continuityLockPath(root), frozen: Object.isFrozen(fact) }; };
+  const first = facade.acquireContinuityLock(root, "lock-core-token-one");
+  out.first = { ok: first.ok, known: known(first), forged: known({ ...first }), released: facade.releaseContinuityLock(first).ok };
+  const second = twin.acquireContinuityLock(root, "lock-core-token-two");
+  out.second = { ok: second.ok, known: known(second), released: twin.releaseContinuityLock(second).ok };
+} finally { rmSync(root, { recursive: true, force: true }); }
+report(out);`);
+  assert.deepEqual(result.exports, [...LOCK_CORE_EXPORTS].sort(), "the closed export list of the lock core: no set, no writer of the set, no recovery guard");
+  assert.deepEqual(result.same, [true, true, true, true, true], "both facade instances pass on the lock core's own functions and constants");
+  assert.equal(result.schema, "pipeline.continuity-lock.v0");
+  assert.deepEqual(result.first, { ok: true, known: { path: true, frozen: true }, forged: null, released: true }, "a lock the facade acquired is known to the core's inspector, a copy of it is not, and the facade's release still works");
+  assert.deepEqual(result.second, { ok: true, known: { path: true, frozen: true }, released: true }, "a lock the second facade instance acquired is known to the same set: the set exists once");
 });
