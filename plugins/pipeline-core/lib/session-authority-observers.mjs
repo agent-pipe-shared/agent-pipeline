@@ -4,7 +4,7 @@
 import * as onboarding from './onboarding-continuity.mjs';
 import * as hgo from './human-guard-override.mjs';
 import * as chat from './chat-gate-ceremony.mjs';
-import * as state from '../scripts/pipeline-state.mjs';
+import * as state from './pipeline-state-authority-core.mjs';
 import * as native from './native-goldfish-host-state.mjs';
 import * as codex from './codex-host-process-journal.mjs';
 import * as consent from './agy-session-authority.mjs';

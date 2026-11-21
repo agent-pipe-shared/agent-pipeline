@@ -431,3 +431,121 @@ for (const [tamper, label] of [["commit", "a proof signed for another commit"], 
   });
 }
 }
+
+
+// ---- C33-TA-S5: the candidate reader of the State push producer route (trust-anchor slice 5, ADR-0108; block-scoped helpers) ----
+/*
+ * The State push producer route is the route a WAIVED push takes while the session-authority catalogue exists (K52). Its input check
+ * `statePushValidateInput` named `gitCandidate`, which is a constant of `runStateSource` and no binding of its own scope: once the
+ * grammar and the waived mode had passed, the route threw a ReferenceError where it has to compare the candidate. No suite reached
+ * that line, because `approve-push` asks for the requester first and a shell binds none (K103). The producer port's `prepareOperation`
+ * checks its input BEFORE it asks for the requester, so it is the seam that reaches the line without a host process.
+ * Now the route reads the candidate with `defaultGitCandidate`, the reader every other route of the file falls back to. It has no
+ * injected reader to prefer: an injected route is refused while a catalogue exists (state-push-injected-route).
+ */
+{
+const REMOTE = "origin";
+const DESTINATION = "refs/heads/main";
+const ARGV = ["approve-push", "--by", "PO", "--remote", REMOTE, "--destination", DESTINATION];
+
+const roots = [];
+test.after(() => { for (const root of roots) rmSync(root, { recursive: true, force: true }); });
+
+function git(cwd, args) {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (result.error || result.status !== 0) throw new Error(`git ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+/** A governed repository with an initialized catalogue whose committed push gate is `mode` ("chat" waives the proof), and its State push producer port. */
+function buildFixture(mode) {
+  const parent = nativeContractFixtureParent();
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const dir = mkdtempSync(join(parent, "ta-s5-push-candidate-"));
+  roots.push(dir);
+  const home = mkdtempSync(join(tmpdir(), "ta-s5-push-candidate-home-"));
+  roots.push(home);
+  mkdirSync(join(dir, "evidence"), { mode: 0o700 });
+  git(dir, ["init", "-q", "-b", "main"]);
+  for (const [name, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) git(dir, ["config", name, value]);
+  writeFileSync(join(dir, "README.md"), "fixture\n");
+  writeFileSync(join(dir, ".gitignore"), "scratch/\nevidence/\n.claude/\n");
+  git(dir, ["add", "README.md", ".gitignore"]);
+  git(dir, ["commit", "-q", "-m", "init"]);
+  const controller = createGovernanceScopeController({ hostStateRoot: join(dir, "fixture-host") });
+  const plan = controller.planDecision({ rootDir: dir, decision: "enroll", by: "fixture explicit course" });
+  controller.applyDecision(plan, { activate: true, planSha256: plan.planSha256 });
+  prepareApprovedItemCourseFixture({ root: dir });
+  writeFileSync(join(dir, "pipeline.user.yaml"), `schema: "pipeline.user.v1"\ngates:\n  push_approval: "${mode}"\n`);
+  mkdirSync(join(home, ".agent-pipeline"), { recursive: true });
+  writeFileSync(join(home, ".agent-pipeline", "machine.json"), JSON.stringify({
+    schema: "pipeline.machine-plane.v1", poKeyDirectory: null, pushApprovalDefault: "chat",
+    routing: null, language: null, session: null, usage: null, updatedAt: "2026-10-22T00:00:00.000Z",
+  }));
+  git(dir, ["add", "pipeline.user.yaml"]);
+  git(dir, ["commit", "-q", "-m", "fixture policy"]);
+  const repository = inspectSignedDescriptorCustodyRepository(dir);
+  const ports = createSessionAuthorityParticipantPorts({ repository });
+  initializeSessionAuthorityRegistry({ repository }, ports);
+  return { dir, home, stateFile: join(dir, ".claude", "pipeline-state.json"), port: ports.find((row) => row.producerId === "state-push-challenge").port };
+}
+
+/** Runs `fn` with the machine plane pointed at the fixture home; the real home and the real machine plane are never read. */
+function withFixtureHome(fixture, fn) {
+  const names = ["HOME", "USERPROFILE", "PIPELINE_PO_APPROVAL_DIRECTORY"];
+  const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+  process.env.HOME = fixture.home;
+  process.env.USERPROFILE = fixture.home;
+  delete process.env.PIPELINE_PO_APPROVAL_DIRECTORY;
+  try { return fn(); } finally {
+    for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
+  }
+}
+
+function captured(fn) {
+  const stdout = [];
+  const stderr = [];
+  const saved = { log: console.log, error: console.error };
+  console.log = (...args) => stdout.push(args.join(" "));
+  console.error = (...args) => stderr.push(args.join(" "));
+  let code;
+  try { code = fn(); } finally { Object.assign(console, saved); }
+  return { code, stdout: stdout.join("\n"), stderr: stderr.join("\n") };
+}
+
+/** What `prepareOperation` of the producer port answers or throws for a caller that bound no requester. */
+function prepare(fixture, input, entry = "approve-push") {
+  return withFixtureHome(fixture, () => {
+    try { return { returned: fixture.port.prepareOperation({ requesterHandle: Object.freeze({}), entry, input }) }; }
+    catch (error) { return { name: error?.name ?? null, code: error?.code ?? null, reason: error?.reason ?? null, message: String(error?.message ?? error) }; }
+  });
+}
+
+test("C33-TA-S5: with a catalogue present the waived push route compares the candidate it reads itself and then refuses a caller without a bound requester by type (it threw a ReferenceError before)", () => {
+  const fixture = buildFixture("chat");
+  const before = readFileSync(fixture.stateFile);
+  const first = prepare(fixture, { argv: ARGV });
+  assert.notEqual(first.name, "ReferenceError", `the input check of the waived push route names a binding it does not have: ${first.message}`);
+  assert.deepEqual([first.name, first.code, first.reason], ["SessionAuthorityError", "SDC-AUTHORITY-UNAVAILABLE", "state-push-requester-context"],
+    `grammar, waived mode and candidate pass (the candidate the route reads equals the custody candidate); the next refusal is the requester this process never bound: ${JSON.stringify(first)}`);
+  // A second attempt after the refusal answers the same; the refused attempts reserved no operation and wrote no State byte.
+  assert.deepEqual(prepare(fixture, { argv: ARGV }), first, "a second attempt after the refusal");
+  assert.deepEqual(withFixtureHome(fixture, () => [...fixture.port.readBaseline().legacyOperations]), [], "no operation is reserved");
+  assert.ok(readFileSync(fixture.stateFile).equals(before), "the State file is byte-identical");
+  // The refusals that stand before the candidate line keep their types: a flag missing, a flag too many, another entry, another input key.
+  const earlier = [prepare(fixture, { argv: ARGV.slice(0, 5) }), prepare(fixture, { argv: [...ARGV, "--proof", "x"] }), prepare(fixture, { argv: ARGV }, "confirm-push"), prepare(fixture, { argv: ARGV, extra: 1 })];
+  assert.deepEqual(earlier.map((refused) => [refused.code, refused.reason]), [["SDC-AUTHORITY-UNAVAILABLE", "state-push-grammar"], ["SDC-AUTHORITY-UNAVAILABLE", "state-push-grammar"],
+    ["SDC-AUTHORITY-UNAVAILABLE", "state-push-input"], ["SDC-AUTHORITY-UNAVAILABLE", "state-push-input"]]);
+  // The command entry of the same route asks for the requester first (K103), so a shell is refused there before the input check.
+  const cli = withFixtureHome(fixture, () => captured(() => run(ARGV, { dir: fixture.dir })));
+  assert.equal(cli.code, 2, cli.stderr);
+  assert.match(cli.stderr, /SDC-AUTHORITY-UNAVAILABLE: state-push-source-requester/u);
+  assert.ok(readFileSync(fixture.stateFile).equals(before), "the refused command wrote no State byte");
+});
+
+test("C33-TA-S5: in signature mode the producer route is not selected, and its refusal stands before the candidate line", () => {
+  const fixture = buildFixture("signature");
+  const refused = prepare(fixture, { argv: ARGV });
+  assert.deepEqual([refused.name, refused.code, refused.reason], ["SessionAuthorityError", "SDC-AUTHORITY-UNAVAILABLE", "state-push-pending-route-not-selected"], JSON.stringify(refused));
+});
+}

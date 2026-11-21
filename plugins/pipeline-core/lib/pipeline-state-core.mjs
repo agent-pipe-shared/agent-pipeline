@@ -88,3 +88,46 @@ export function classifyVerifyCommand(command) {
   if (typeof command !== "string" || command.trim() === "") return "baseline-only";
   return command.includes(UNCONFIGURED_VERIFY_MARKER) ? "baseline-only" : "configured";
 }
+
+// ADR-0108 (candidate 33, trust-anchor slice 5): three pure functions that the push challenge in lib/pipeline-state-authority-core.mjs and
+// scripts/pipeline-state.mjs both call. They moved here from that script line for line, and it binds them back by name.
+
+// Closed persisted encodings and their digests intentionally retain this
+// stricter token alphabet. Structural readback comparison belongs in sameJson.
+export function canonicalJson(value) {
+  if (value === null) return "null";
+  if (value === true) return "true";
+  if (value === false) return "false";
+  if (typeof value === "number") {
+    if (!Number.isSafeInteger(value)) throw new Error("unsafe number");
+    return String(value);
+  }
+  if (typeof value === "string") {
+    if (!/^[A-Za-z0-9$][A-Za-z0-9._:/$-]{0,511}$/.test(value)) throw new Error("unsafe string");
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value === null || typeof value !== "object") throw new Error("unsupported value");
+  const keys = Object.keys(value).sort();
+  return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+}
+
+/** Closed parser for commands whose entire argument surface is part of their CAS tuple. */
+export function parseExactFlags(argv, names) {
+  const out = {};
+  for (let i = 0; i < argv.length; i++) {
+    const raw = argv[i];
+    if (typeof raw !== "string" || !raw.startsWith("--")) return { ok: false };
+    const name = raw.slice(2);
+    const value = argv[i + 1];
+    if (!names.has(name) || Object.prototype.hasOwnProperty.call(out, name)
+      || value === undefined || (typeof value === "string" && value.startsWith("--"))) return { ok: false };
+    out[name] = value;
+    i++;
+  }
+  return Object.keys(out).length === names.size ? { ok: true, value: out } : { ok: false };
+}
+
+export function isBlank(v) {
+  return v === undefined || v === null || String(v).trim() === "";
+}

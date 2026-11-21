@@ -57,7 +57,7 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
   "onboarding-continuity.mjs",
-  "session-authority-observers.mjs", "session-authority-registry.mjs",
+  "session-authority-registry.mjs",
 ]);
 
 test("R1 no new file directly in lib/ imports scripts/ or hooks/, and a listed file that stopped doing so leaves the list", () => {
@@ -1054,28 +1054,37 @@ function pluginSources() {
   return pluginSourceCache;
 }
 
-// The two functions the open of the owner port registers at this slice (slice 5 adds writeState). Child scripts inline this text.
-const OWNER_CALLBACKS = "{ runStateSource() {}, syncNextActionDocs() {} }";
-// The closed method list of the owner port: four methods of slice 2, three of slice 4.
-const OWNER_PORT_METHODS = Object.freeze(["bindCalibrationWitness", "current", "dropCalibrationWitness", "install", "mintCompanion", "ownedCompanion", "sealCompanion"]);
+// The three functions the open of the owner port registers (slice 5 added writeState). Child scripts inline this text.
+const OWNER_CALLBACKS = "{ runStateSource() {}, syncNextActionDocs() {}, writeState() {} }";
+// The closed method list of the owner port: four methods of slice 2, three of slice 4, two of slice 5. The port is closed at these nine.
+const OWNER_PORT_METHODS = Object.freeze(["bindCalibrationWitness", "current", "dropCalibrationWitness", "install", "mintCompanion", "mintWrite", "ownedCompanion", "runPushSource", "sealCompanion"]);
 // The closed export list of the owner core at this slice: the open, the calibration inspector, the five companion functions the
 // registry and the continuity owner call, the stateless helpers the facade keeps calling, and three read-only predicates over the
 // companion entry sets. The sets themselves, the brand map, the two mints, the record reader and the seal are not among them.
 const OWNER_CORE_EXPORTS = Object.freeze(["executeStateAuthorityCompanionWrite", "getOwnedStateAuthorityCompanionContextHandle", "inspectValidatedCalibrationSourceWitness",
   "isOwnedStateAuthorityCompanionWriteHandle", "isStateCompanionEntry", "isStateCompanionResultSelectedOnlyEntry", "isStateDirectWithoutOwningContextEntry",
   "observeStateAuthorityCompanionWrite", "observeStateAuthorityCompanionWriteTerminal", "openStateAuthorityOwnerPort", "refuseWhileStateOperationInFlight",
-  "stateAuthorityFailure", "stateCataloguePresent", "stateCompanionImage", "statePushEqual", "stateRepositoryDigest"]);
+  "stateAuthorityFailure", "stateCataloguePresent", "stateCompanionImage", "statePushEqual",
+  // Slice 5: the four write functions and the four push functions the registry and the observers call, and two read-only predicates over
+  // the entry table. The digest of the repository pair is private again: the facade's last use of it moved here with the write.
+  "isOwnedStateAuthorityWriteHandle", "observeStateAuthorityWrite", "executeStateAuthorityWrite", "observeStateAuthorityWriteTerminal", "createStatePushChallengeAuthorityProducerPort",
+  "isOwnedStatePushChallengeAuthorityProducerPort", "inspectOwnedStatePushWrite", "inspectOwnedStatePushTerminal", "isStateAuthorityEntry", "stateAuthorityEntryFor"]);
 // The four companion functions that take a handle alone (the fifth, the predicate, also takes the repository).
 const COMPANION_HANDLE_FUNCTIONS = Object.freeze(["getOwnedStateAuthorityCompanionContextHandle", "observeStateAuthorityCompanionWrite", "executeStateAuthorityCompanionWrite", "observeStateAuthorityCompanionWriteTerminal"]);
 // What the facade binds from the owner core besides the open (closed): the stateless helpers and the companion functions it calls
 // itself. Each is a function declaration of the owner core, so binding it reads no dead zone. Calling one while the modules load
 // could (the entry sets and the brand map are consts of the core), so none is named in a top-level statement of the facade.
-const OWNER_CORE_FACADE_HELPERS = Object.freeze(["getOwnedStateAuthorityCompanionContextHandle", "isOwnedStateAuthorityCompanionWriteHandle", "isStateCompanionEntry", "isStateCompanionResultSelectedOnlyEntry",
-  "isStateDirectWithoutOwningContextEntry", "observeStateAuthorityCompanionWrite", "observeStateAuthorityCompanionWriteTerminal", "refuseWhileStateOperationInFlight", "stateAuthorityFailure",
-  "stateCataloguePresent", "stateCompanionImage", "statePushEqual", "stateRepositoryDigest"]);
+const OWNER_CORE_FACADE_HELPERS = Object.freeze(["getOwnedStateAuthorityCompanionContextHandle", "isOwnedStateAuthorityCompanionWriteHandle", "isStateAuthorityEntry", "isStateCompanionEntry", "isStateCompanionResultSelectedOnlyEntry",
+  "isStateDirectWithoutOwningContextEntry", "observeStateAuthorityCompanionWriteTerminal", "refuseWhileStateOperationInFlight", "stateAuthorityEntryFor", "stateAuthorityFailure",
+  "stateCataloguePresent", "stateCompanionImage", "statePushEqual"]);
 // What the facade passes on from the owner core (closed): the calibration inspector and the five companion functions it published before the move.
 const OWNER_CORE_FACADE_REEXPORTS = Object.freeze(["executeStateAuthorityCompanionWrite", "getOwnedStateAuthorityCompanionContextHandle", "inspectValidatedCalibrationSourceWitness",
-  "isOwnedStateAuthorityCompanionWriteHandle", "observeStateAuthorityCompanionWrite", "observeStateAuthorityCompanionWriteTerminal"]);
+  "isOwnedStateAuthorityCompanionWriteHandle", "observeStateAuthorityCompanionWrite", "observeStateAuthorityCompanionWriteTerminal",
+  // Slice 5: the four write functions and the four push functions. Every name the facade published before a move it still publishes.
+  "isOwnedStateAuthorityWriteHandle", "observeStateAuthorityWrite", "executeStateAuthorityWrite", "observeStateAuthorityWriteTerminal",
+  "createStatePushChallengeAuthorityProducerPort", "isOwnedStatePushChallengeAuthorityProducerPort", "inspectOwnedStatePushWrite", "inspectOwnedStatePushTerminal"]);
+// The three write functions that take a handle alone (the fourth, the predicate, also takes the repository).
+const WRITE_HANDLE_FUNCTIONS = Object.freeze(["observeStateAuthorityWrite", "executeStateAuthorityWrite", "observeStateAuthorityWriteTerminal"]);
 
 test("N1 a process without the facade can neither run nor claim, the owner port opens for no value that is not the owner key, and a late facade import still registers", () => {
   const { result } = seamChild(`
@@ -1094,7 +1103,10 @@ out.coreKinds = coreNames.map((name) => typeof core[name]);
 out.coreLoadsFacade = typeof quiet(() => refusal(() => slot.runSanctionedPipelineState(["--help"])).returned) === "number";
 const callbacks = ${OWNER_CALLBACKS};
 out.open = [Object.freeze({}), {}, undefined, null, slot, core].map((value) => refusal(() => core.openStateAuthorityOwnerPort(value, callbacks)));
-out.openShape = [[Object.freeze({})], [undefined, null], [null, {}], [slot, { ...callbacks, writeState() {} }], [core, { runStateSource() {} }], [{}, { runStateSource: 1, syncNextActionDocs() {} }]].map((args) => refusal(() => core.openStateAuthorityOwnerPort(...args)));
+out.openShape = [[Object.freeze({})], [undefined, null], [null, {}], [slot, { ...callbacks, parseExactFlags() {} }], [core, { runStateSource() {}, syncNextActionDocs() {} }], [{}, { runStateSource: 1, syncNextActionDocs() {}, writeState() {} }]].map((args) => refusal(() => core.openStateAuthorityOwnerPort(...args)));
+out.forgedCoreWrite = ${JSON.stringify(WRITE_HANDLE_FUNCTIONS)}.map((name) => refusal(() => core[name](Object.freeze({}))));
+out.ownedWrite = core.isOwnedStateAuthorityWriteHandle(Object.freeze({}), { repository: { primaryRoot: "nowhere", commonDir: "nowhere" } });
+out.entryTable = [core.isStateAuthorityEntry("set-feature"), core.isStateAuthorityEntry("approve-push"), core.stateAuthorityEntryFor("set-phase"), core.stateAuthorityEntryFor("constructor") ?? null];
 out.witness = core.inspectValidatedCalibrationSourceWitness(Object.freeze({}));
 out.forgedCompanion = ${JSON.stringify(COMPANION_HANDLE_FUNCTIONS)}.map((name) => refusal(() => core[name](Object.freeze({}))));
 out.ownedCompanion = refusal(() => core.isOwnedStateAuthorityCompanionWriteHandle(Object.freeze({}), { repository: { primaryRoot: "nowhere", commonDir: "nowhere" } })).returned;
@@ -1113,13 +1125,17 @@ report(out);`);
   assertOwnerRefusal(result.claim, OWNER_REFUSAL.foreign, "a claim from a module that is not the facade");
   assert.equal(result.coreLoadsFacade, true, "slices 4 and 5: loading the owner core loads the facade through the registry and the continuity owner, and the facade claims at load; slice 6 turns this assertion round");
   assert.equal(result.open.length, 6);
-  for (const refused of result.open) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "an open of the owner port with the two callbacks and without the owner key");
+  for (const refused of result.open) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "an open of the owner port with the three callbacks and without the owner key");
   assert.equal(result.openShape.length, 6);
-  for (const refused of result.openShape) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "an open whose second argument is not exactly the two callbacks (the shape is checked before the key)");
+  for (const refused of result.openShape) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "an open whose second argument is not exactly the three callbacks (the shape is checked before the key): a fourth function, the two of slice 4 alone, a value that is no function");
   assert.equal(result.witness, null, "a forged witness is no validated calibration witness");
   assert.equal(result.forgedCompanion.length, 4);
   for (const refused of result.forgedCompanion) assert.deepEqual([refused.code, refused.reason], ["SDC-AUTHORITY-UNAVAILABLE", "companion-source-context-unavailable"], `a forged companion handle at the owner core: ${JSON.stringify(refused)}`);
   assert.equal(result.ownedCompanion, false, "a forged companion handle is not owned");
+  assert.equal(result.forgedCoreWrite.length, 3);
+  for (const refused of result.forgedCoreWrite) assert.deepEqual([refused.code, refused.reason], ["SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable"], `a forged write handle at the owner core: ${JSON.stringify(refused)}`);
+  assert.equal(result.ownedWrite, false, "a forged write handle is not owned");
+  assert.deepEqual(result.entryTable, [true, false, "state.set-phase-no-calibration", null], "the entry table is read through two predicates: a verb of the table, a verb outside it, the entry of a verb, and no entry for a name of Object.prototype");
   assertOwnerRefusal(result.openAfter, OWNER_REFUSAL.foreign, "an open of the owner port without the owner key, once the facade is loaded");
   assert.deepEqual(result.keys, [false, false, false, false, false], "nothing is the owner key before a claim");
   assertOwnerRefusal(result.stillBefore, OWNER_REFUSAL.unregistered, "the refused claim registered nothing");
@@ -1238,14 +1254,16 @@ test("N2 (source) the slot is a leaf, the owner core stays in lib/, and the faca
   fails({ facade: `${facade}\nconst eager = stateCataloguePresent({});\n` }, /stateCataloguePresent is named in a top-level statement/u, "a top-level statement of the facade calls a helper of the owner core");
   fails({ facade: `${facade}\nexport { stateAuthorityFailure } from "../lib/pipeline-state-authority-core.mjs";\n` }, /the facade re-exports/u, "the facade publishes a helper it only binds");
   fails({ core: `${core}\nexport const STATE_COMPANION_ENTRIES = new Set();\n` }, /the owner core exports something other than a function declaration/u, "the owner core publishes an entry set, which any importer could change");
+  fails({ core: `${core}\nexport const STATE_AUTHORITY_ENTRIES = new Map();\n` }, /the owner core exports something other than a function declaration/u, "the owner core publishes the entry table, which any importer could change");
+  fails({ facade: `${facade}\nimport { prepareStateAuthorityWrite } from "../lib/pipeline-state-authority-core.mjs";\n` }, /the facade binds/u, "the facade binds the write mint by name");
 });
 
-// The thirteen cells of the design's section 1.2, the slot's two variables, the opened owner port and the two functions it registered, each with the one file that declares it today.
+// The thirteen cells of the design's section 1.2, the slot's two variables, the opened owner port and the three functions it registered, each with the one file that declares it today.
 const OWNER_STATE_CELLS = Object.freeze({
-  stateAuthorityInvocation: "lib/pipeline-state-authority-core.mjs", stateAuthorityWriteBrands: "scripts/pipeline-state.mjs", validatedCalibrationSourceWitnesses: "lib/pipeline-state-authority-core.mjs",
-  stateOwnedCompanionFailureFrames: "scripts/pipeline-state.mjs", statePushPorts: "scripts/pipeline-state.mjs", statePushPortBrands: "scripts/pipeline-state.mjs",
-  statePushOperations: "scripts/pipeline-state.mjs", statePushExecutions: "scripts/pipeline-state.mjs", statePushTerminals: "scripts/pipeline-state.mjs",
-  statePushWitnesses: "scripts/pipeline-state.mjs", stateCompanionBrands: "lib/pipeline-state-authority-core.mjs", acquiredContinuityLockObjects: "lib/pipeline-state-authority-lock-core.mjs",
+  stateAuthorityInvocation: "lib/pipeline-state-authority-core.mjs", stateAuthorityWriteBrands: "lib/pipeline-state-authority-core.mjs", validatedCalibrationSourceWitnesses: "lib/pipeline-state-authority-core.mjs",
+  stateOwnedCompanionFailureFrames: "scripts/pipeline-state.mjs", statePushPorts: "lib/pipeline-state-authority-core.mjs", statePushPortBrands: "lib/pipeline-state-authority-core.mjs",
+  statePushOperations: "lib/pipeline-state-authority-core.mjs", statePushExecutions: "lib/pipeline-state-authority-core.mjs", statePushTerminals: "lib/pipeline-state-authority-core.mjs",
+  statePushWitnesses: "lib/pipeline-state-authority-core.mjs", stateCompanionBrands: "lib/pipeline-state-authority-core.mjs", acquiredContinuityLockObjects: "lib/pipeline-state-authority-lock-core.mjs",
   stateBoundContinuityReleaseWitnesses: "scripts/pipeline-state.mjs", stateAuthorityOwnerRun: "lib/pipeline-state-authority-owner-slot.mjs", stateAuthorityOwnerKey: "lib/pipeline-state-authority-owner-slot.mjs",
   stateAuthorityOwnerPort: "lib/pipeline-state-authority-core.mjs", stateAuthorityOwnerCallbacks: "lib/pipeline-state-authority-core.mjs",
 });
@@ -1273,8 +1291,10 @@ const root = await gitFixture("seam-n3-");
 try {
   const repository = inspectSignedDescriptorCustodyRepository(root);
   const port = facade.createStatePushChallengeAuthorityProducerPort({ repository });
-  out.port = { own: facade.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }), twin: twin.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }),
-    once: facade.createStatePushChallengeAuthorityProducerPort({ repository }) === port };
+  out.port = { own: facade.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }), core: core.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }),
+    strange: coreStrange.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }), twin: twin.isOwnedStatePushChallengeAuthorityProducerPort(port, { repository }),
+    once: facade.createStatePushChallengeAuthorityProducerPort({ repository }) === port && twin.createStatePushChallengeAuthorityProducerPort({ repository }) === port && core.createStatePushChallengeAuthorityProducerPort({ repository }) === port,
+    another: coreStrange.createStatePushChallengeAuthorityProducerPort({ repository }) !== port };
   out.twinRead = quiet(() => twin.run(["--help"]));
   out.twinRoute = refusal(() => quiet(() => twin.run(["set-feature", "--id", "seam-n3"], { dir: root })));
   out.twinWrote = (await import("node:fs")).existsSync(twin.statePath(root));
@@ -1287,7 +1307,11 @@ report(out);`);
   assert.equal(typeof result.own, "number");
   assert.equal(result.canonical, result.own, "the second facade instance loads (its claim is refused and remembered, never thrown) and the canonical registration is untouched");
   assertOwnerRefusal(result.strange, OWNER_REFUSAL.unregistered, "the query-spelled slot instance holds no registration: the registered run exists once");
-  assert.deepEqual(result.port, { own: true, twin: false, once: true }, "the push port created through the facade is owned by that facade instance only");
+  // Slice 5: the push registries live once, in the owner core. The port made through the facade is the core's own port, every facade
+  // instance passes on the core's own functions (so the second facade instance now answers as the core does), and a second instance of
+  // the owner core, under a query spelling, knows nothing of it and makes a port of its own.
+  assert.deepEqual(result.port, { own: true, core: true, strange: false, twin: true, once: true, another: true },
+    "the push port created through the facade is owned by the one owner core: the core's own predicate honours it, the predicate of a query-spelled core instance does not");
   // Design 3.4, item 2: after a refused claim a route that needs the owner port refuses with the remembered refusal as its cause, and a read verb works.
   assert.equal(result.twinRead, result.own, "a read verb of the second facade instance needs no owner port");
   assert.deepEqual(result.twinRoute, { returned: 2 }, "a State route of the second facade instance, whose claim was refused, reaches no owner state: it is refused with exit 2 (the print and the remembered cause: the case on a refused claim below)");
@@ -1319,6 +1343,13 @@ test("N4 the participant source hash of the state-push producer covers every own
   // The facade stays in the row, and the three cores cut earlier in candidate 33 join it: stateAuthorityImage runs statePath and calibrationApprovalFile from them.
   for (const source of ["scripts/pipeline-state.mjs", "lib/pipeline-state-core.mjs", "lib/pipeline-state-accepted-contract-core.mjs", "lib/pipeline-state-plan-approval-core.mjs"]) assert.ok(rowSources.includes(source), `the row names ${source}`);
   for (const source of rowSources) assert.ok(existsSync(path.join(PLUGIN_DIR, ...source.split("/"))), `${source} of the row exists`);
+  // Slice 5: whatever module a consumer in lib/ takes the producer's factory and predicate from (its `state` namespace) is a source of the
+  // row, so the code behind the port is in the digest. The observers take the owner core; the registry takes the facade until slice 6.
+  const stateNamespace = (name) => /^import \* as state from '([^']+)';$/mu.exec(readFileSync(seamPath(name), "utf8"))?.[1] ?? null;
+  assert.equal(stateNamespace("observers"), "./pipeline-state-authority-core.mjs", "the observers take the State push producer from the owner core");
+  for (const consumer of ["observers", "registry"]) assert.ok(rowSources.includes(path.posix.join("lib", stateNamespace(consumer) ?? "")), `the module that ${consumer} binds as its state namespace is a source of the row: ${stateNamespace(consumer)}`);
+  assert.deepEqual(ownerSourceBinding(ownerFiles.filter((file) => file !== "lib/pipeline-state-authority-core.mjs"), rowSources), { missing: [], stale: ["lib/pipeline-state-authority-core.mjs"] },
+    "an owner entry of the row that has no file is reported by name");
 });
 
 test("N5 a lib importer cannot forge a handle, a port or a claim", () => {
@@ -1369,10 +1400,19 @@ try {
   const core = await import(url.core);
   // Slice 4: the same forged handles at the owner core's own functions, which a lib importer reaches directly once slice 6 has landed.
   out.coreHandles = Object.fromEntries(Object.entries(handles).map(([label, handle]) => [label, { owned: core.isOwnedStateAuthorityCompanionWriteHandle(handle, { repository }),
-    companion: ${JSON.stringify(COMPANION_HANDLE_FUNCTIONS)}.map((name) => refusal(() => core[name](handle))) }]));
+    companion: ${JSON.stringify(COMPANION_HANDLE_FUNCTIONS)}.map((name) => refusal(() => core[name](handle))),
+    ownedWrite: core.isOwnedStateAuthorityWriteHandle(handle, { repository }), write: ${JSON.stringify(WRITE_HANDLE_FUNCTIONS)}.map((name) => refusal(() => core[name](handle))),
+    push: [core.inspectOwnedStatePushWrite, core.inspectOwnedStatePushTerminal].map((fn) => refusal(() => fn(handle, { repository }))) }]));
+  // Slice 5, T10: the genuine push port of this repository refuses an operation, a terminal, an execution and a witness it does not own.
+  const genuinePush = core.createStatePushChallengeAuthorityProducerPort({ repository });
+  out.corePort = [core.isOwnedStatePushChallengeAuthorityProducerPort(forgedPort, { repository }), core.isOwnedStatePushChallengeAuthorityProducerPort({ ...genuinePush }, { repository }),
+    core.isOwnedStatePushChallengeAuthorityProducerPort(genuinePush, { repository }), facade.createStatePushChallengeAuthorityProducerPort({ repository }) === genuinePush];
+  out.forgedPush = [() => genuinePush.observeOperation(frozen), () => genuinePush.observeTerminal(frozen), () => genuinePush.executeOperation({ operationHandle: frozen, memberHandle: frozen, expectedMemberRef: null }),
+    () => genuinePush.finishOperation({ operationHandle: frozen, executionHandle: frozen, entry: "confirm-push", input: {}, expectedMemberRef: null }), () => genuinePush.verifySharedStateWrite(frozen, frozen),
+    () => genuinePush.observeSharedStateWrite(frozen, {}), () => genuinePush.refreshSharedStateMemberRefs(frozen, frozen, { boundary: frozen })].map((attempt) => { const refused = refusal(attempt); return [refused.code, refused.reason]; });
   out.passedOn = ${JSON.stringify(OWNER_CORE_FACADE_REEXPORTS)}.every((name) => typeof core[name] === "function" && facade[name] === core[name]);
   out.opens = [frozen, handles.clone, forgedPort, facade.run, slot, undefined].map((value) => refusal(() => core.openStateAuthorityOwnerPort(value, ${OWNER_CALLBACKS})));
-  out.opensShape = [[frozen], [frozen, { writeState() {}, runStateSource() {}, syncNextActionDocs() {} }], [undefined, forgedPort]].map((args) => refusal(() => core.openStateAuthorityOwnerPort(...args)));
+  out.opensShape = [[frozen], [frozen, { runStateSource() {}, syncNextActionDocs() {} }], [frozen, { writeState() {}, runStateSource() {}, syncNextActionDocs() {}, canonicalJson() {} }], [undefined, forgedPort]].map((args) => refusal(() => core.openStateAuthorityOwnerPort(...args)));
   out.witnesses = [frozen, handles.clone, forgedPort].map((value) => core.inspectValidatedCalibrationSourceWitness(value));
   out.keys = [frozen, handles.clone, forgedPort, facade.run].map((value) => slot.isStateAuthorityOwnerKey(value));
   out.sanctioned = quiet(() => slot.runSanctionedPipelineState(["--help"])) === quiet(() => facade.run(["--help"]));
@@ -1402,15 +1442,22 @@ report(out);`);
   for (const refused of result.claims) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "a claim from a module that is not the facade, while the facade is loaded");
   assert.equal(result.opens.length, 6);
   for (const refused of result.opens) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "an open of the owner port without the owner key, while the facade is loaded");
-  assert.equal(result.opensShape.length, 3);
-  for (const refused of result.opensShape) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "an open whose second argument is not exactly the two callbacks, while the facade is loaded");
+  assert.equal(result.opensShape.length, 4);
+  for (const refused of result.opensShape) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "an open whose second argument is not exactly the three callbacks, while the facade is loaded");
   assert.deepEqual(Object.keys(result.coreHandles), ["frozen", "clone", "spread"]);
   for (const [label, entry] of Object.entries(result.coreHandles)) {
     assert.equal(entry.owned, false, `${label}: the owner core's own predicate`);
     assert.equal(entry.companion.length, 4);
     for (const refused of entry.companion) assert.deepEqual([refused.code, refused.reason], ["SDC-AUTHORITY-UNAVAILABLE", "companion-source-context-unavailable"], `${label} at the owner core: ${JSON.stringify(refused)}`);
+    assert.equal(entry.ownedWrite, false, `${label}: the owner core's own write predicate`);
+    assert.deepEqual([entry.write.length, entry.push.length], [3, 2]);
+    for (const refused of [...entry.write, ...entry.push]) assert.deepEqual([refused.code, refused.reason], ["SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable"], `${label} at the owner core's write and push functions: ${JSON.stringify(refused)}`);
   }
-  assert.equal(result.passedOn, true, "every companion function the facade passes on is the owner core's own function");
+  assert.deepEqual(result.corePort, [false, false, true, true], "at the owner core an object with the observer methods and a copy of the genuine port are no owned push port; the genuine port is, and it is the port the facade hands out");
+  assert.deepEqual(result.forgedPush, [["SDC-AUTHORITY-CAS", "state-push-unowned-operation"], ["SDC-AUTHORITY-CAS", "state-push-unowned-terminal"], ["SDC-AUTHORITY-CAS", "state-push-unowned-operation"],
+    ["SDC-AUTHORITY-CAS", "state-push-unowned-operation"], ["SDC-AUTHORITY-CAS", "state-push-witness-unowned"], ["SDC-AUTHORITY-UNAVAILABLE", "state-push-write-witness-unowned"], ["SDC-AUTHORITY-CAS", "state-push-ref-witness"]],
+    "the genuine push port refuses a forged operation, terminal, execution and witness by type");
+  assert.equal(result.passedOn, true, "every function the facade passes on is the owner core's own function");
   assert.deepEqual(result.witnesses, [null, null, null], "no forged value is a validated calibration witness");
   assert.deepEqual(result.keys, [false, false, false, false], "no forged value is the owner key");
   assert.equal(result.sanctioned, true, "the refused attempts left the registration as it was");
@@ -1424,13 +1471,23 @@ const OWNER_CORE_FIXTURE_LIBS = Object.freeze({
   "plan-spec-state-v2.mjs": ['import { createHash } from "node:crypto";',
     'const canonical = (value) => Array.isArray(value) ? value.map(canonical) : value !== null && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, canonical(value[key])])) : value;',
     'export function sha256CanonicalJson(value) { return createHash("sha256").update(String(JSON.stringify(canonical(value)))).digest("hex"); }', ""].join("\n"),
-  "session-authority-registry.mjs": ["export function withSessionAuthorityBoundary(input, body) { return body(globalThis.seamFixture.boundary); }", ""].join("\n"),
+  "session-authority-registry.mjs": ["export function withSessionAuthorityBoundary(input, body) { return body(globalThis.seamFixture.boundary); }",
+    ...["reserveSessionAuthorityMember", "recoverSessionAuthorityMember", "inspectSourceOwnedSessionAuthorityMember", "inspectSourceOwnedSessionAuthorityMemberRecord", "inspectSourceOwnedSessionAuthorityProducerRecord",
+      "inspectSourceOwnedSessionAuthorityCompanionRefresh", "inspectSourceOwnedSessionAuthorityStateRefresh"].map((name) => `export function ${name}(input) { return globalThis.seamFixture.registry("${name}", input); }`), ""].join("\n"),
+  // Slice 5: the State path (the case appends the real text of the three pure functions), the State file reader, the candidate reader, the waiver and the requester bridge.
+  "pipeline-state-core.mjs": ['import { join } from "node:path";', 'export function statePath(dir) { return join(dir, "state.json"); }', ""].join("\n"),
+  "pipeline-state-plan-approval-core.mjs": ['import { createHash } from "node:crypto";', 'import { readFileSync } from "node:fs";', 'import { join } from "node:path";',
+    'export function calibrationApprovalFile(root, file) { const bytes = readFileSync(join(root, file)); return { bytes, ref: { sha256: createHash("sha256").update(bytes).digest("hex") } }; }',
+    "export function defaultGitCandidate() { return globalThis.seamFixture.candidate; }", ""].join("\n"),
+  "critical-human-proof-policy.mjs": ["export function criticalProofWaiverFor() { return globalThis.seamFixture.waiver; }", ""].join("\n"),
+  "session-requester-bridge.mjs": ["export function readSourceOwnedAuthorityContext() { return globalThis.seamFixture.requester; }",
+    "export function createSignedCleanupRequesterObserver() { return () => globalThis.seamFixture.observed; }", ""].join("\n"),
   "onboarding-continuity.mjs": ["export function readSourceOwnedOnboardingContinuityCompanionContext() { return globalThis.seamFixture.offered; }",
     "export function isOwnedOnboardingContinuityCompanionContextHandle(handle) { return handle !== null && handle === globalThis.seamFixture.context; }", ""].join("\n"),
   "worktree-lifecycle.mjs": ["export function inspectSignedDescriptorCustodyRepository() { return globalThis.seamFixture.repository; }", ""].join("\n"),
 });
 
-test("N6 the set-once claim and the set-once open refuse with typed codes, leave the two Error properties as they were, and the opened port carries the companion write with every guard", () => {
+test("N6 the set-once claim and the set-once open refuse with typed codes, leave the two Error properties as they were, and the opened port carries the companion write, the State write and the push challenge with every guard", () => {
   // CONFLICT is reachable only from the facade's own address, and the owner port opens only for a claimed key, so the slot and the
   // owner core are copied byte for byte beside a fixture facade.
   const dir = mkdtempSync(path.join(os.tmpdir(), "seam-n6-"));
@@ -1439,7 +1496,14 @@ test("N6 the set-once claim and the set-once open refuse with typed codes, leave
   for (const name of ["slot", "core"]) writeFileSync(path.join(dir, "lib", path.basename(seamPath(name))), readFileSync(seamPath(name)));
   const collaborators = [...new Set(extractJsImports(readFileSync(seamPath("core"), "utf8")))].filter((spec) => spec.startsWith("./") && spec !== `./${path.basename(seamPath("slot"))}`).map((spec) => spec.slice(2)).sort();
   assert.deepEqual(collaborators, Object.keys(OWNER_CORE_FIXTURE_LIBS).sort(), "the fixture stands in for every lib module the owner core loads besides the slot; a slice that adds one extends the fixture");
-  for (const [name, text] of Object.entries(OWNER_CORE_FIXTURE_LIBS)) writeFileSync(path.join(dir, "lib", name), text);
+  // The three pure functions that slice 5 moved into lib/pipeline-state-core.mjs stand in the fixture with their real text: they need nothing else of that file.
+  const stateCore = readFileSync(path.join(PLUGIN_DIR, "lib", "pipeline-state-core.mjs"), "utf8");
+  const pure = ["parseExactFlags", "isBlank", "canonicalJson"].map((name) => {
+    const start = stateCore.indexOf(`\nexport function ${name}(`);
+    assert.ok(start >= 0, `lib/pipeline-state-core.mjs publishes the pure function ${name}`);
+    return stateCore.slice(start + 1, stateCore.indexOf("\n}\n", start) + 3);
+  });
+  for (const [name, text] of Object.entries(OWNER_CORE_FIXTURE_LIBS)) writeFileSync(path.join(dir, "lib", name), name === "pipeline-state-core.mjs" ? `${text}${pure.join("")}` : text);
   writeFileSync(path.join(dir, "scripts", "pipeline-state.mjs"), [
     'import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";',
     'import { openStateAuthorityOwnerPort } from "../lib/pipeline-state-authority-core.mjs";',
@@ -1450,7 +1514,8 @@ test("N6 the set-once claim and the set-once open refuse with typed codes, leave
     'export function syncNextActionDocs(root, state) { ran.push(["syncNextActionDocs", root, state]); }',
     "export const claim = (candidate) => claimStateAuthorityOwner(candidate);",
     "export const invoke = (callback) => callback();",
-    "export const open = (key, callbacks = { runStateSource, syncNextActionDocs }) => openStateAuthorityOwnerPort(key, callbacks);",
+    'export function writeState(dir, state, expectedState, options) { ran.push(["writeState", dir, "state"]); return globalThis.seamFixture.write(dir, state, expectedState, options); }',
+    "export const open = (key, callbacks = { runStateSource, syncNextActionDocs, writeState }) => openStateAuthorityOwnerPort(key, callbacks);",
     "",
   ].join("\n"));
   const urls = Object.fromEntries([["slot", "lib", path.basename(seamPath("slot"))], ["core", "lib", path.basename(seamPath("core"))], ["facade", "scripts", "pipeline-state.mjs"]].map(([name, ...parts]) => [name, pathToFileURL(path.join(dir, ...parts)).href]));
@@ -1494,12 +1559,14 @@ try { out.blind = refusal(() => fixture.claim({ run: fixture.run })); } finally 
 out.state.push(errorState());
 const core = await import(url.core);
 out.openForeign = [undefined, null, {}, Object.freeze({}), fixture.run, slot, core].map((value) => refusal(() => fixture.open(value, ${OWNER_CALLBACKS})));
-out.openInvalid = [[first], [first, null], [first, {}], [first, { runStateSource: 1, syncNextActionDocs() {} }], [first, { runStateSource() {}, syncNextActionDocs() {}, writeState() {} }],
-  [first, Object.create({ runStateSource() {}, syncNextActionDocs() {} })], [first, { get runStateSource() { return () => 1; }, syncNextActionDocs() {} }], [undefined, null]].map((args) => refusal(() => core.openStateAuthorityOwnerPort(...args)));
+out.openInvalid = [[first], [first, null], [first, {}], [first, { runStateSource: 1, syncNextActionDocs() {}, writeState() {} }], [first, { runStateSource() {}, syncNextActionDocs() {} }],
+  [first, { runStateSource() {}, syncNextActionDocs() {}, writeState() {}, parseExactFlags() {} }], [first, Object.create({ runStateSource() {}, syncNextActionDocs() {}, writeState() {} })],
+  [first, { get runStateSource() { return () => 1; }, syncNextActionDocs() {}, writeState() {} }], [undefined, null]].map((args) => refusal(() => core.openStateAuthorityOwnerPort(...args)));
 const port = fixture.open(first);
-out.openConflict = [{ runStateSource: fixture.other, syncNextActionDocs: fixture.syncNextActionDocs }, { runStateSource: fixture.runStateSource, syncNextActionDocs: fixture.other }, ${OWNER_CALLBACKS}].map((callbacks) => refusal(() => fixture.open(first, callbacks)));
+const registered = { runStateSource: fixture.runStateSource, syncNextActionDocs: fixture.syncNextActionDocs, writeState: fixture.writeState };
+out.openConflict = [{ ...registered, runStateSource: fixture.other }, { ...registered, syncNextActionDocs: fixture.other }, { ...registered, writeState: fixture.other }, ${OWNER_CALLBACKS}].map((callbacks) => refusal(() => fixture.open(first, callbacks)));
 out.openKept = fixture.open(first) === port;
-out.port = { same: fixture.open(first) === port && core.openStateAuthorityOwnerPort(first, { runStateSource: fixture.runStateSource, syncNextActionDocs: fixture.syncNextActionDocs }) === port, frozen: Object.isFrozen(port), plain: Object.getPrototypeOf(port) === Object.prototype,
+out.port = { same: fixture.open(first) === port && core.openStateAuthorityOwnerPort(first, { ...registered }) === port, frozen: Object.isFrozen(port), plain: Object.getPrototypeOf(port) === Object.prototype,
   methods: Reflect.ownKeys(port).map(String).sort(), kinds: Reflect.ownKeys(port).map((name) => typeof port[name]) };
 const boundary = Object.freeze({});
 const frame = { boundary, executingWrite: null };
@@ -1609,6 +1676,137 @@ out.validated = { context: core.getOwnedStateAuthorityCompanionContextHandle(val
   synced: fixture.ran.at(-1)[1] === primaryRoot && fixture.ran.at(-1)[2] === validatedState, projection: typeof validatedFrame.completedCompanionProjection === "string" && validatedFrame.completedCompanionProjection.length === 64,
   postimage: core.observeStateAuthorityCompanionWriteTerminal(validatedHandle).effects[0].postimage.sha256 === sha(published) };
 port.install(null);
+// The State write through the opened port (slice 5, control slice C5), against the copied owner core. The State path, the State file
+// reader, the candidate reader, the waiver, the requester bridge and the registry are the fixture's stand-ins; files, images and digests are real.
+const { chmodSync, mkdirSync } = await import("node:fs");
+const stateBytes = (value) => Buffer.from(JSON.stringify(value) + "\\n");
+const expected = { schema: "fixture", n: 1 };
+const nextState = { schema: "fixture", n: 2 };
+writeFileSync(stateFile, stateBytes(expected));
+const writeFrame = (extra = {}) => ({ repository, boundary: held, cataloguePresent: true, sub: "set-feature", entry: "state.set-feature", sourceDefaults: true, executingWrite: null, ...extra });
+const writeRefused = (tried, { entry = tried.entry, current = true, dir = primaryRoot, expectedState = expected } = {}) => {
+  port.install(current ? tried : null);
+  try { const refused = refusal(() => port.mintWrite(tried, entry, dir, nextState, expectedState, {})); return [refused.code, refused.reason]; } finally { port.install(null); }
+};
+out.writeGuards = [writeRefused(writeFrame(), { current: false }), writeRefused(writeFrame({ boundary: null })), writeRefused(writeFrame({ cataloguePresent: false })), writeRefused(writeFrame({ sourceDefaults: false })),
+  writeRefused(writeFrame(), { dir: repository.commonDir }), writeRefused(writeFrame({ sub: "approve-plan", entry: "state.approve-plan" })), writeRefused(writeFrame(), { entry: "state.revoke-plan" }),
+  writeRefused(writeFrame({ push: { effect: "challenge" } }), { entry: "state.approve-push.challenge" }), writeRefused(writeFrame({ sub: "approve-push", push: { effect: "challenge" } }), { entry: "state.approve-push.confirmation" })];
+out.writeStale = writeRefused(writeFrame(), { expectedState: { schema: "fixture", n: 0 } });
+const frame5 = writeFrame();
+port.install(frame5);
+const writeOptions = { marker: true };
+const writeHandle = port.mintWrite(frame5, "state.set-feature", primaryRoot, nextState, expected, writeOptions);
+const seenWrite = core.observeStateAuthorityWrite(writeHandle);
+out.writeMinted = { handle: Object.isFrozen(writeHandle) && Reflect.ownKeys(writeHandle).length === 0, owned: core.isOwnedStateAuthorityWriteHandle(writeHandle, { repository }), frozen: Object.isFrozen(seenWrite),
+  keys: Object.keys(seenWrite).sort().join(), entry: seenWrite.entry, preimage: seenWrite.preimage.sha256 === sha(readFileSync(stateFile)), producers: seenWrite.affectedProducerIds, frameKeys: Object.keys(frame5).sort().join() };
+out.writeForged = [{ ...writeHandle }, structuredClone(writeHandle), Object.freeze({})].map((forged) => [core.isOwnedStateAuthorityWriteHandle(forged, { repository }), refusal(() => core.observeStateAuthorityWrite(forged)).reason]);
+const writeHonoured = () => [core.isOwnedStateAuthorityWriteHandle(writeHandle, { repository }), refusal(() => core.observeStateAuthorityWrite(writeHandle)).reason ?? "owned"];
+out.writeHonoured = { now: writeHonoured() };
+port.install(null); out.writeHonoured.notCurrent = writeHonoured(); port.install(frame5);
+frame5.boundary = null; out.writeHonoured.noBoundary = writeHonoured(); frame5.boundary = held;
+out.writeHonoured.otherRepository = core.isOwnedStateAuthorityWriteHandle(writeHandle, { repository: { primaryRoot, commonDir: join(primaryRoot, "elsewhere") } });
+writeFileSync(stateFile, stateBytes({ schema: "fixture", n: 9 })); out.writeHonoured.preimageChanged = writeHonoured(); writeFileSync(stateFile, stateBytes(expected));
+out.writeHonoured.again = writeHonoured();
+const written = stateBytes(nextState);
+globalThis.seamFixture.write = (dir, state, expectedState, options) => {
+  const record = port.current().executingWrite;
+  out.writeInside = { args: dir === primaryRoot && state === nextState && expectedState === expected && options === writeOptions, executing: record !== null && record.frame === frame5 && record.entry === "state.set-feature" && record.sealedBytes === null,
+    reentered: refusal(() => core.executeStateAuthorityWrite(writeHandle)).reason };
+  writeFileSync(stateFile, written);
+  record.sealedBytes = written;
+  return { ok: true, committed: true };
+};
+const ranBeforeWrite = fixture.ran.length;
+const writeResult = core.executeStateAuthorityWrite(writeHandle);
+const writeTerminal = core.observeStateAuthorityWriteTerminal(writeHandle);
+out.writeExecuted = { result: writeResult, ran: fixture.ran.slice(ranBeforeWrite).map((entry) => entry[0]), notExecuting: frame5.executingWrite === null, frozen: Object.isFrozen(writeTerminal), same: writeTerminal.result === writeResult,
+  entry: writeTerminal.entry, postimage: writeTerminal.postimage.sha256 === sha(written), preimage: writeTerminal.preimage.sha256 === seenWrite.preimage.sha256, again: refusal(() => core.executeStateAuthorityWrite(writeHandle)).reason };
+writeFileSync(stateFile, stateBytes({ schema: "fixture", n: 3 }));
+out.writeExecuted.changed = refusal(() => core.observeStateAuthorityWriteTerminal(writeHandle)).reason;
+const writeAttempt = (write) => {
+  writeFileSync(stateFile, stateBytes(expected));
+  const tried = writeFrame();
+  port.install(tried);
+  const minted = port.mintWrite(tried, "state.set-feature", primaryRoot, nextState, expected, {});
+  globalThis.seamFixture.write = write;
+  try { const attempted = refusal(() => core.executeStateAuthorityWrite(minted)); return attempted.reason ?? attempted.returned; } finally { port.install(null); }
+};
+out.writeUnsealed = writeAttempt(() => { writeFileSync(stateFile, written); return { ok: true, committed: true }; });
+out.writeMismatch = writeAttempt(() => { writeFileSync(stateFile, written); port.current().executingWrite.sealedBytes = stateBytes({ other: 1 }); return { ok: true, committed: true }; });
+out.writeRefusedClean = writeAttempt(() => ({ ok: false, committed: false, code: "FIXTURE-REFUSED" }));
+const calibrationFrame = writeFrame({ cataloguePresent: false, sub: "set-phase", entry: "state.set-phase-with-calibration" });
+writeFileSync(stateFile, stateBytes(expected));
+port.install(calibrationFrame);
+out.writeCalibration = core.isOwnedStateAuthorityWriteHandle(port.mintWrite(calibrationFrame, "state.set-phase-with-calibration", primaryRoot, nextState, expected, {}), { repository });
+port.install(null);
+// The push challenge through the opened port (slice 5): runPushSource drives the moved producer route to its armed challenge and, in a
+// second run, to its terminal. The command source is the fixture facade's registered function. It writes as the facade's writer does
+// for a push frame: it enters the boundary, mints through the port and runs the executor, which calls the registered State writer.
+const catalogueDir = join(repository.commonDir, "agent-pipeline", "session-authority");
+mkdirSync(catalogueDir, { recursive: true });
+for (const folder of [join(repository.commonDir, "agent-pipeline"), catalogueDir]) chmodSync(folder, 0o700);
+writeFileSync(join(catalogueDir, "catalogue.json"), "{}\\n");
+chmodSync(join(catalogueDir, "catalogue.json"), 0o600);
+const candidate = { commit: "a".repeat(40), tree: "b".repeat(40) };
+const pushRepository = { ...repository, candidate };
+const requesterHandle = Object.freeze({});
+const requester = { sessionId: "s".repeat(32), descriptorSha256: "d".repeat(64), ownerNonceSha256: "e".repeat(64), assurance: "fixture-assurance" };
+const pushArgv = ["approve-push", "--by", "PO", "--remote", "origin", "--destination", "refs/heads/main"];
+const pending = { code: "PO-AB12", forCommit: candidate.commit, remote: "origin", destination: "refs/heads/main", expiresAt: "2099-01-01T00:00:00.000Z" };
+const approval = { forCommit: candidate.commit, remote: "origin", destination: "refs/heads/main", criticalProof: null, criticalProofWaiver: { mode: "chat" } };
+const memberRef = { path: ".git/fixture/member-1.json", sha256: "f".repeat(64) };
+const pushSeen = { frames: [], registry: [], member: null, released: false };
+Object.assign(globalThis.seamFixture, { repository: pushRepository, candidate: { ok: true, ...candidate }, waiver: { waived: true, code: null, waiver: { kind: "push", reason: "fixture", mode: "chat" } },
+  requester: { status: "unbound" }, observed: { status: "bound", requester },
+  registry: (name) => {
+    pushSeen.registry.push(name);
+    if (name === "reserveSessionAuthorityMember" || name === "recoverSessionAuthorityMember") return { memberHandle: Object.freeze({}), memberRef };
+    if (name === "inspectSourceOwnedSessionAuthorityMember") return { memberId: "member-1", memberGeneration: 1 };
+    if (name === "inspectSourceOwnedSessionAuthorityProducerRecord") return { record: { members: [{ memberRef }] } };
+    if (name === "inspectSourceOwnedSessionAuthorityMemberRecord") return pushSeen.released ? { record: { ...pushSeen.member, phase: "released" }, memberRef, releaseRef: { path: ".git/fixture/release-1.json" }, releaseRecord: { terminal: "consumed" } } : { record: pushSeen.member, memberRef };
+    throw new Error("the fixture registry has no " + name);
+  } });
+writeFileSync(stateFile, stateBytes(expected));
+globalThis.seamFixture.source = (ranArgv, deps) => {
+  const frame = port.current(), effect = frame.push.effect;
+  pushSeen.frames.push([effect, frame.sub, frame.boundary === null, frame.cataloguePresent, frame.sourceDefaults, ranArgv.join(" ") === pushArgv.join(" "), Object.keys(deps).join() === "dir" && deps.dir === primaryRoot].join());
+  const before = JSON.parse(readFileSync(stateFile, "utf8"));
+  const after = effect === "challenge" ? { ...before, pendingPushChallenge: pending } : { schema: before.schema, n: before.n, pushApproval: { lastApproved: approval } };
+  frame.boundary = held;
+  try {
+    const handle = port.mintWrite(frame, "state.approve-push." + effect, primaryRoot, after, before, {});
+    pushSeen[effect] = [Object.keys(core.inspectOwnedStatePushWrite(handle, { repository: pushRepository })).sort().join(), refusal(() => core.inspectOwnedStatePushTerminal(handle, { repository: pushRepository })).reason ?? "terminal"];
+    globalThis.seamFixture.write = (dir, state) => { const bytes = stateBytes(state); writeFileSync(stateFile, bytes); port.current().executingWrite.sealedBytes = bytes; return { ok: true, committed: true }; };
+    core.executeStateAuthorityWrite(handle);
+    if (effect === "confirmation") { pushSeen.terminalHandle = core.inspectOwnedStatePushTerminal(handle, { repository: pushRepository }); pushSeen.released = true; }
+  } finally { frame.boundary = null; }
+  return effect === "challenge" ? 1 : 0;
+};
+const pushUnbound = refusal(() => port.runPushSource(pushArgv, pushRepository));
+globalThis.seamFixture.requester = { status: "bound", requesterHandle };
+const pushPort = core.createStatePushChallengeAuthorityProducerPort({ repository: pushRepository });
+const prepareRefused = (handle = requesterHandle) => { const refused = refusal(() => pushPort.prepareOperation({ requesterHandle: handle, entry: "approve-push", input: { argv: pushArgv } })); return [refused.code, refused.reason]; };
+out.push = { unbound: [pushUnbound.code, pushUnbound.reason], port: [core.createStatePushChallengeAuthorityProducerPort({ repository: pushRepository }) === pushPort, core.isOwnedStatePushChallengeAuthorityProducerPort(pushPort, { repository: pushRepository }),
+  core.isOwnedStatePushChallengeAuthorityProducerPort({ ...pushPort }, { repository: pushRepository }), Object.isFrozen(pushPort), Reflect.ownKeys(pushPort).length], otherRequester: prepareRefused(Object.freeze({})) };
+globalThis.seamFixture.candidate = { ok: true, commit: "c".repeat(40), tree: candidate.tree };
+out.push.candidateChanged = prepareRefused();
+globalThis.seamFixture.candidate = { ok: true, ...candidate };
+// Design 3.7: an instance of the owner core that no facade opened makes the port and answers its read methods; a run of the command
+// source it cannot reach is refused by type before anything changes.
+const unopened = await import(url.core + "?instance=unopened");
+const unopenedPort = unopened.createStatePushChallengeAuthorityProducerPort({ repository: pushRepository });
+const unopenedOperation = unopenedPort.prepareOperation({ requesterHandle, entry: "approve-push", input: { argv: pushArgv } }).operationHandle;
+const unopenedRun = () => refusal(() => unopenedPort.executeOperation({ operationHandle: unopenedOperation, memberHandle: Object.freeze({}), expectedMemberRef: memberRef }));
+out.push.unopened = { another: unopenedPort !== pushPort, baseline: unopenedPort.readBaseline().memberships.length, assurance: unopenedPort.readAssurance(), phase: unopenedPort.observeOperation(unopenedOperation).phase, first: unopenedRun(), second: unopenedRun(),
+  after: unopenedPort.observeOperation(unopenedOperation).phase, registry: pushSeen.registry.length, cell: port.current() };
+const ranBeforePush = fixture.ran.length;
+out.push.challenge = port.runPushSource(pushArgv, pushRepository);
+const armed = pushPort.readBaseline().legacyOperations;
+pushSeen.member = { memberId: "member-1", memberGeneration: 1, ...pushPort.observeOperation(armed[0]) };
+out.push.armed = [armed.length, pushSeen.member.phase, pushSeen.member.association.state, port.current(), prepareRefused(), refusal(() => pushPort.executeOperation({ operationHandle: armed[0], memberHandle: Object.freeze({}), expectedMemberRef: memberRef })).reason];
+out.push.confirmation = port.runPushSource(pushArgv, pushRepository);
+out.push.terminal = [pushPort.observeTerminal(pushSeen.terminalHandle).terminal, refusal(() => pushPort.observeTerminal(Object.freeze({}))).reason, port.current(), JSON.parse(readFileSync(stateFile, "utf8")).pushApproval.lastApproved.forCommit === candidate.commit];
+out.push.seen = { frames: pushSeen.frames, challenge: pushSeen.challenge, confirmation: pushSeen.confirmation, ran: fixture.ran.slice(ranBeforePush).map((entry) => entry[0]), registry: [...new Set(pushSeen.registry)].sort() };
 report(out);`, urls);
   assert.equal(result.invalid.length, 6);
   for (const refused of result.invalid) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "a claim of the wrong shape (the shape is checked before the caller)");
@@ -1631,11 +1829,11 @@ report(out);`, urls);
   // The owner port: opened by the claimed key with the two callbacks, set once, one frozen object, the closed method list, and no method hands out the cell's map.
   assert.equal(result.openForeign.length, 7);
   for (const refused of result.openForeign) assertOwnerRefusal(refused, OWNER_REFUSAL.foreign, "an open of the owner port from the facade's own address with a value that is not the owner key");
-  assert.equal(result.openInvalid.length, 8);
-  for (const refused of result.openInvalid) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "an open with the owner key whose second argument is not a plain object of exactly the two functions (the shape is checked first)");
+  assert.equal(result.openInvalid.length, 9);
+  for (const refused of result.openInvalid) assertOwnerRefusal(refused, OWNER_REFUSAL.invalid, "an open with the owner key whose second argument is not a plain object of exactly the three functions (the shape is checked first): a fourth function, a parser among them, is refused");
   assert.deepEqual(result.port, { same: true, frozen: true, plain: true, methods: [...OWNER_PORT_METHODS], kinds: OWNER_PORT_METHODS.map(() => "function") },
-    "the same key with the same two functions opens the same frozen port again (the refused opens before it registered nothing), and the port has exactly the seven methods");
-  assert.equal(result.openConflict.length, 3);
+    "the same key with the same three functions opens the same frozen port again (the refused opens before it registered nothing), and the port has exactly the nine methods");
+  assert.equal(result.openConflict.length, 4);
   for (const refused of result.openConflict) assertOwnerRefusal(refused, OWNER_REFUSAL.conflict, "an open with the owner key and another function in either place");
   assert.equal(result.openKept, true, "after a refused conflict the first registration stands: the same two functions still open the same port");
   assert.deepEqual(result.cell, [null, true, null, null], "the cell is null until a frame is installed, holds the installed frame, and is null again after install(null)");
@@ -1675,6 +1873,43 @@ report(out);`, urls);
   assert.equal(result.plannedBeforeValidatedGuards, 0, "no refused validated mint ran its planner");
   assert.deepEqual(result.validated, { context: true, result: { ok: true }, ran: ["syncNextActionDocs"], synced: true, projection: true, postimage: true },
     "the validated write runs its own publication, never the command source, and then the registered projection with the validated State");
+  // The State write (slice 5, control slice C5). T1: the mint refuses a frame that is not current, holds no boundary, has no catalogue (the
+  // calibration entry alone is exempt), comes from an injected route, names another root, a verb outside the fixed table or another
+  // entry than its own, and a push frame of another verb or of the other effect; then it compares the State on disk with the expected State.
+  assert.deepEqual(result.writeGuards, Array.from({ length: 9 }, () => unavailable("state-source-entry-unavailable")), "the guards of the write mint");
+  assert.deepEqual(result.writeStale, ["SDC-AUTHORITY-CAS", "state-source-preimage-stale"], "a State on disk that is not the expected State mints nothing");
+  assert.deepEqual(result.writeMinted, { handle: true, owned: true, frozen: true, keys: "affectedProducerIds,entry,preimage,repositorySha256,selectedPathSha256", entry: "state.set-feature", preimage: true,
+    producers: ["onboarding-continuity", "state-push-challenge"], frameKeys: "boundary,cataloguePresent,entry,executingWrite,repository,sourceDefaults,sub" },
+    "the minted handle is an empty frozen object, the observation names digests and images only, and the mint hangs nothing on the frame");
+  const noWrite = [false, "state-write-handle-unavailable"];
+  assert.deepEqual(result.writeForged, [noWrite, noWrite, noWrite], "a copy of a genuine write handle is not owned while the genuine frame is current");
+  // T3 and T7: honoured only while its own frame is current and holds a boundary, for its own repository custody, and re-proved against the disk.
+  assert.deepEqual(result.writeHonoured, { now: [true, "owned"], notCurrent: noWrite, noBoundary: [true, "state-write-handle-unavailable"], otherRepository: false, preimageChanged: [true, "state-write-preimage-changed"], again: [true, "owned"] });
+  // T6 and the executor question of C5: one attempt, through the registered State writer alone, with the minted arguments; the postimage is the sealed bytes.
+  assert.deepEqual(result.writeInside, { args: true, executing: true, reentered: "state-write-already-attempted" });
+  assert.deepEqual(result.writeExecuted, { result: { ok: true, committed: true }, ran: ["writeState"], notExecuting: true, frozen: true, same: true, entry: "state.set-feature", postimage: true, preimage: true,
+    again: "state-write-already-attempted", changed: "state-write-terminal-changed" }, "the executor ran the registered State writer once and nothing else; the terminal carries the sealed postimage");
+  assert.deepEqual([result.writeUnsealed, result.writeMismatch, result.writeRefusedClean, result.writeCalibration], ["state-write-no-valid-terminal", "state-write-sealed-postimage-mismatch", { ok: false, committed: false, code: "FIXTURE-REFUSED" }, true],
+    "a write that sealed nothing and a postimage that is not the sealed bytes are refused; a refusal that committed nothing seals the preimage and returns the writer's result; the calibration entry mints without a catalogue");
+  // The push challenge (slice 5). T10 to T12 and T15: one port per repository custody; the command source runs in a frame without a boundary, with
+  // dir alone; the write is minted for the effect of that frame; the State has to show the challenge, then the approval; the cell is put back.
+  assert.deepEqual(result.push.unbound, unavailable("state-push-source-requester"), "the push source asks for the requester first");
+  assert.deepEqual(result.push.port, [true, true, false, true, 15], "one frozen port of fifteen methods per repository custody; a copy is not owned");
+  assert.deepEqual([result.push.otherRequester, result.push.candidateChanged], [unavailable("state-push-requester-context"), ["SDC-AUTHORITY-CAS", "state-push-candidate-changed"]],
+    "an operation is prepared for the bound requester alone and for the candidate the route reads itself: another commit is refused");
+  assertOwnerRefusal(result.push.unopened.first, OWNER_REFUSAL.unregistered, "the push run of an owner core instance that no facade opened");
+  assert.deepEqual({ ...result.push.unopened, first: null }, { another: true, baseline: 1, assurance: "fixture-assurance", phase: "reserved", first: null, second: result.push.unopened.first, after: "reserved", registry: 0, cell: null },
+    "without a registered command source the port is made and its read methods answer; the run is refused before the registry is entered, the operation stays reserved and is refused the same way again, and the cell is untouched");
+  assert.equal(result.push.challenge, 1, "the first run arms the challenge and returns 1");
+  assert.deepEqual(result.push.armed, [1, "armed", "bound", null, ["SDC-AUTHORITY-HELD", "state-push-existing-challenge"], "state-push-already-attempted"],
+    "one armed operation bound to the requester; the cell is put back; a second challenge and a second run of the same operation are refused");
+  assert.equal(result.push.confirmation, 0, "the second run recovers the armed member, confirms and returns 0");
+  assert.deepEqual(result.push.terminal, ["consumed", "state-push-unowned-terminal", null, true], "the terminal is observed by its own handle only, the cell is put back, and the State shows the approval for the candidate");
+  const pushWrite = ["effect,expectedMemberRef,memberHandle,operationHandle,producerPort", "state-push-terminal-unavailable"];
+  assert.deepEqual(result.push.seen, { frames: ["challenge,approve-push,true,true,true,true,true", "confirmation,approve-push,true,true,true,true,true"], challenge: pushWrite, confirmation: pushWrite,
+    ran: ["runStateSource", "writeState", "runStateSource", "writeState"], registry: ["inspectSourceOwnedSessionAuthorityMember", "inspectSourceOwnedSessionAuthorityMemberRecord", "inspectSourceOwnedSessionAuthorityProducerRecord",
+      "recoverSessionAuthorityMember", "reserveSessionAuthorityMember"] },
+    "each run calls the registered command source once, in a push frame without a boundary and with dir alone; the write inside it is minted for that frame's effect and runs the registered State writer");
 });
 
 test("the state-authority owner claim has exactly one non-test call site, in the facade", () => {
@@ -1691,15 +1926,16 @@ test("the facade reaches the invocation cell and the calibration witness through
   const opening = pluginSources().filter(([, text]) => text.includes("openStateAuthorityOwnerPort")).map(([file, text]) => [file, text.split("openStateAuthorityOwnerPort(").length - 1]);
   assert.deepEqual(opening, [["lib/pipeline-state-authority-core.mjs", 1], ["scripts/pipeline-state.mjs", 1]],
     "the owner core declares the open (its one `name(`), the facade calls it once, and no other non-test file of the plugin names it");
-  // The accessor is declared once; every other mention calls one of the seven port methods at once, so the port is never kept, passed on or returned.
+  // The accessor is declared once; every other mention calls one of the nine port methods at once, so the port is never kept, passed on or returned.
   const accessor = "stateAuthorityPort";
   const mentions = [...facade.matchAll(new RegExp(`(?<![\\w$])${accessor}(?![\\w$])`, "gu"))].length;
   const calls = Object.fromEntries(OWNER_PORT_METHODS.map((method) => [method, facade.split(`${accessor}().${method}(`).length - 1]));
   assert.equal(facade.split(`\nfunction ${accessor}() {\n`).length - 1, 1, "the facade declares the port accessor once, as an unexported function");
   assert.equal(mentions, 1 + Object.values(calls).reduce((sum, count) => sum + count, 0), `every mention of the accessor outside its declaration calls a port method at once: ${JSON.stringify(calls)}`);
   assert.ok(calls.current > 0, "the cell is read through current()");
-  assert.deepEqual([calls.install, facade.split(`${accessor}().install(frame)`).length - 1, facade.split(`${accessor}().install(previous)`).length - 1, calls.bindCalibrationWitness, calls.dropCalibrationWitness], [6, 4, 2, 1, 1],
-    "install stands at the six former assignments (three dispatcher frames, the push run's frame, the two restores), and the two witness sites are the two witness methods");
+  assert.deepEqual([calls.install, facade.split(`${accessor}().install(frame)`).length - 1, facade.split(`${accessor}().install(previous)`).length - 1, calls.bindCalibrationWitness, calls.dropCalibrationWitness], [4, 3, 1, 1, 1],
+    "install stands at the four assignments of the dispatcher (its three frames and its one restore); the push run moved into the owner core in slice 5 and assigns the cell there by name; the two witness sites are the two witness methods");
+  assert.deepEqual([calls.mintWrite, calls.runPushSource], [1, 1], "the State writer mints at its one site, and the dispatcher hands a waived push to the push source at its one site");
   assert.deepEqual([calls.mintCompanion, calls.ownedCompanion, calls.sealCompanion], [2, 1, 9], "the two planners mint, the afk-project adapter reads its own companion record, and the nine publication sites seal");
   for (const restore of facade.matchAll(new RegExp(`${accessor}\\(\\)\\.install\\(previous\\)`, "gu"))) {
     assert.match(facade.slice(facade.lastIndexOf("finally", restore.index), restore.index), /^finally \{[^{}]*$/u, "each restore of the previous frame stands directly in a finally block");
@@ -1770,10 +2006,10 @@ function companionCoreFindings({ core, facade, others }) {
     const mint = calls.length === 1 ? [...core.slice(0, calls[0].index).matchAll(/^function (mint[A-Za-z]*StateCompanion)\(/gmu)].pop() : null;
     if (!mint || enclosing(core, calls[0].index) !== mint[1] || core.indexOf("plan.effects()", mint.index) < calls[0].index) findings.push(`${guard} is not called by the mint alone, before its planner`);
   }
-  // The registered functions: named by the open, which registers and compares them, and by the executor, which calls them; returned by nothing.
+  // The registered functions: named by the open, which registers and compares them, and by the two executors and the push run, which call them; returned by nothing.
   const cell = "stateAuthorityOwnerCallbacks";
   const holders = uses(core, cell).filter((site) => !core.slice(0, site.index).endsWith("let ")).map((site) => enclosing(core, site.index));
-  if (holders.length === 0 || holders.some((name) => !["openStateAuthorityOwnerPort", "executeStateAuthorityCompanionWrite"].includes(name)) || new RegExp(`return[^\\n;]*${cell}`, "u").test(core)) {
+  if (holders.length === 0 || holders.some((name) => !["openStateAuthorityOwnerPort", "executeStateAuthorityCompanionWrite", "executeStateAuthorityWrite", "statePushRun"].includes(name)) || new RegExp(`return[^\\n;]*${cell}`, "u").test(core)) {
     findings.push("the registered functions are named outside the open and the executor, or handed out");
   }
   // The planners stay in the facade, hand over an effect list alone, and run as a function the mint calls after its guards.
@@ -1813,6 +2049,137 @@ test("the companion write stands in the owner core: the brand map is written by 
   fails({ facade: facade.replace(",effects:()=>planStateCompanionEffects(frame,argv)", ",effects:planStateCompanionEffects(frame,argv)") }, /does not receive its planner as a function/u, "a planner runs before the guards of the mint");
   fails({ facade: facade.replace('if(frame.boundary || frame.sub !== "approve-plan") stateAuthorityFailure(', 'if(frame.sub !== "approve-plan") stateAuthorityFailure(') }, /no longer refuses a prompt while a boundary is held/u, "the prompt guard loses its boundary condition");
   fails({ others: [...others, ["lib/forged.mjs", "import { ownedStateCompanion } from './pipeline-state-authority-core.mjs';"]] }, /lib\/forged\.mjs names ownedStateCompanion/u, "another file reaches for the record reader");
+});
+
+// ADR-0108 (candidate 33, trust-anchor slice 5): the State write and the push challenge live in the owner core, and the owner port is
+// closed at nine methods. Control slice C5 (design section 5) as source cases: the guards of the write mint stand as the facade had
+// them, the executor calls the registered State writer and nothing else of the facade, the push run calls the registered command
+// source, no parser and no reader is a registered function, the cell has its two assigners, and no file but the owner core names a
+// moved private name. N6 drives the same code through an opened port.
+const WRITE_PUSH_MOVED = Object.freeze(["STATE_AUTHORITY_ENTRIES", "stateAuthorityWriteBrands", "stateAuthorityImage", "prepareStateAuthorityWrite", "ownedStateAuthorityWrite", "isOwnedStateAuthorityWriteHandle",
+  "observeStateAuthorityWrite", "executeStateAuthorityWrite", "observeStateAuthorityWriteTerminal", "statePushPorts", "statePushPortBrands", "statePushOperations", "statePushExecutions", "statePushTerminals",
+  "statePushWitnesses", "STATE_PUSH_NAMESPACE", "statePushOpaque", "statePushOwnedPort", "statePushFact", "statePushMembership", "statePushPending", "statePushBinding", "statePushOperation", "statePushObservation",
+  "statePushLegacy", "statePushValidateInput", "createStatePushChallengeAuthorityProducerPort", "isOwnedStatePushChallengeAuthorityProducerPort", "statePushRun", "inspectOwnedStatePushWrite",
+  "inspectOwnedStatePushTerminal", "statePushPrepareWitness", "statePushVerifyWitness", "statePushAfterWrite", "runStatePushSource"]);
+// Private to the owner core: the facade names none of them and no other file does. (statePushAfterWrite is private as well; a comment of the facade's approve-push verb still names it.)
+const WRITE_PUSH_PRIVATE = Object.freeze(WRITE_PUSH_MOVED.filter((name) => !OWNER_CORE_FACADE_REEXPORTS.includes(name) && name !== "statePushAfterWrite"));
+const WRITE_PUSH_REGISTRIES = Object.freeze(["stateAuthorityWriteBrands", "statePushPorts", "statePushPortBrands", "statePushOperations", "statePushExecutions", "statePushTerminals", "statePushWitnesses"]);
+const PURE_STATE_FUNCTIONS = Object.freeze(["canonicalJson", "isBlank", "parseExactFlags"]);
+// Refusals of the moved write and push code that the cases of this suite and of the push-anchor suite name: each stands in the owner core, and the facade throws none of them.
+const WRITE_PUSH_CORE_REASONS = Object.freeze(["selected-state-physical-image-changed", "selected-state-invalid-json", "selected-state-invalid-object", "state-source-entry-unavailable", "state-source-preimage-stale",
+  "state-write-handle-unavailable", "state-write-preimage-changed", "state-write-already-attempted", "state-write-no-valid-terminal", "state-write-sealed-postimage-mismatch", "state-write-terminal-unavailable",
+  "state-write-terminal-changed", "state-push-owner-unavailable", "state-push-unowned-operation", "state-push-unowned-terminal", "state-push-input", "state-push-grammar", "state-push-pending-route-not-selected",
+  "state-push-candidate-changed", "state-push-existing-challenge", "state-push-requester-context", "state-push-already-attempted", "state-push-challenge-not-armed", "state-push-confirmation-not-terminal",
+  "state-push-release-not-read-back", "state-push-challenge-postimage", "state-push-confirmation-postimage", "state-push-source-requester", "state-push-witness-unowned", "state-push-write-witness-unowned"]);
+// The guards of the write mint and its comparison with the State on disk, as the facade had them (design T1); the cell is read by name.
+const WRITE_MINT_GUARD = [
+  "  if (frame !== stateAuthorityInvocation || !frame.boundary",
+  '    || (!frame.cataloguePresent && entry !== "state.set-phase-with-calibration")',
+  "    || !frame.sourceDefaults || resolve(dir) !== frame.repository.primaryRoot",
+  '    || (frame.push ? frame.sub !== "approve-push" || entry !== `state.approve-push.${frame.push.effect}`',
+  "      : !STATE_AUTHORITY_ENTRIES.has(frame.sub) || entry !== frame.entry)) {",
+  '    stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "state-source-entry-unavailable");',
+  "  }",
+  "  const before = stateAuthorityImage(frame.repository);",
+  "  if (JSON.stringify(before.value) !== JSON.stringify(expectedState)) {",
+  '    stateAuthorityFailure("SDC-AUTHORITY-CAS", "state-source-preimage-stale");',
+  "  }",
+].join("\n");
+
+/** The write and push source rule as one pure function over source text; an empty list is a pass. `others` is every other non-test plugin source. */
+function writeAndPushCoreFindings({ core, stateCore, facade, observers, others }) {
+  const findings = [];
+  const uses = (text, name) => [...text.matchAll(new RegExp(`(?<![\\w$])${name}(?![\\w$])`, "gu"))];
+  const enclosing = (text, index) => /^(?:export )?function ([A-Za-z]+)\(/u.exec([...text.slice(0, index).matchAll(/^(?:export )?function [A-Za-z]+\(/gmu)].pop()?.[0] ?? "")?.[1] ?? null;
+  const declarations = (text, name) => [...text.matchAll(new RegExp(`^(?:export )?(?:function|const|let|var) ${name}\\b`, "gmu"))].length;
+  const body = (text, name) => { const start = text.search(new RegExp(`^(?:export )?function ${name}\\(`, "mu")); return start < 0 ? "" : text.slice(start, text.indexOf("\n}\n", start)); };
+  for (const name of WRITE_PUSH_MOVED) {
+    if (declarations(facade, name) > 0) findings.push(`the facade still declares ${name}`);
+    if (declarations(core, name) !== 1) findings.push(`the owner core does not declare ${name} exactly once`);
+  }
+  for (const name of WRITE_PUSH_PRIVATE) {
+    if (uses(facade, name).length > 0) findings.push(`the facade names ${name}`);
+    if (new RegExp(`^export (?:function|const|let|var) ${name}\\b`, "mu").test(core)) findings.push(`the owner core publishes ${name}`);
+    for (const [file, text] of others) if (uses(text, name).length > 0) findings.push(`${file} names ${name}`);
+  }
+  // The write mint: its guards as the facade had them, the one writer of the brand map, reached through the owner port alone.
+  if (!body(core, "prepareStateAuthorityWrite").includes(WRITE_MINT_GUARD)) findings.push("the write mint does not carry the guards and the preimage comparison the facade had");
+  const writes = [...core.matchAll(/stateAuthorityWriteBrands\.set\(/gu)];
+  if (writes.length !== 1 || enclosing(core, writes[0].index) !== "prepareStateAuthorityWrite") findings.push("the write brand map is not written by the mint alone");
+  const readers = [...core.matchAll(/stateAuthorityWriteBrands\.get\(/gu)].map((site) => enclosing(core, site.index)).sort();
+  if (JSON.stringify(readers) !== JSON.stringify(["isOwnedStateAuthorityWriteHandle", "ownedStateAuthorityWrite", "statePushVerifyWitness"])) findings.push(`the write brand map is read by ${JSON.stringify(readers)}, not by the record reader, the handle predicate and the push witness alone`);
+  for (const [mint, method] of [["prepareStateAuthorityWrite", "mintWrite"], ["runStatePushSource", "runPushSource"]]) {
+    const calls = uses(core, mint).filter((site) => !core.slice(0, site.index).endsWith("function "));
+    if (calls.length !== 1 || enclosing(core, calls[0].index) !== "openStateAuthorityOwnerPort" || !new RegExp(`^ {6}${method}\\([^)]*\\) \\{ return ${mint}\\(`, "mu").test(core)) findings.push(`${mint} is not called by the port method ${method} alone`);
+  }
+  // The registries: each declared once as a private map, none handed out by a return statement. A read of one entry is no hand-out, and
+  // neither is the handle that the private minter statePushOpaque answers for the registry it is given.
+  for (const map of WRITE_PUSH_REGISTRIES) {
+    if (core.split(new RegExp(`^const ${map} = new (?:Weak)?Map\\(\\);$`, "mu")).length - 1 !== 1) findings.push(`${map} is not declared once as a private map of the owner core`);
+    if (new RegExp(`return[^\\n;]*(?<![\\w$])(?<!statePushOpaque\\()${map}(?![\\w$])(?!\\.(?:get|has)\\()`, "u").test(core)) findings.push(`a function of the owner core returns ${map}`);
+  }
+  // The executor calls the registered State writer and no other function of the facade; the push run calls the registered command source.
+  const executor = body(core, "executeStateAuthorityWrite");
+  if (executor.split("stateAuthorityOwnerCallbacks").length - 1 !== 1 || !executor.includes("try { result = stateAuthorityOwnerCallbacks.writeState(data.dir,data.state,data.expectedState,data.options); }")
+    || /runStateSource|syncNextActionDocs/u.test(executor)) findings.push("the write executor does not call the registered State writer alone, once, with the minted arguments");
+  const pushRun = body(core, "statePushRun");
+  if (!pushRun.includes("result=stateAuthorityOwnerCallbacks.runStateSource(operation.argv,{dir:data.repository.primaryRoot});") || /writeState|syncNextActionDocs/u.test(pushRun)) findings.push("the push run does not call the registered command source with the argv of the operation and dir alone");
+  // T4: besides its declaration the cell is assigned by install and by the push run, which puts the previous frame back in a finally block.
+  const assigners = [...core.matchAll(/(?<!let )(?<![\w$])stateAuthorityInvocation\s*=(?!=)/gu)].map((site) => enclosing(core, site.index)).sort();
+  if (JSON.stringify(assigners) !== JSON.stringify(["openStateAuthorityOwnerPort", "statePushRun", "statePushRun"])) findings.push(`the cell is assigned in ${JSON.stringify(assigners)}, not by install and by the push run alone`);
+  if (!pushRun.includes("previous=stateAuthorityInvocation;") || !pushRun.includes("finally { stateAuthorityInvocation=previous; }")) findings.push("the push run no longer puts the previous frame back in a finally block");
+  // No parser and no reader is a registered function: the open takes exactly the command source, the advisory projection and the State writer.
+  if (facade.split("openStateAuthorityOwnerPort(stateAuthorityOwnerClaim.key, { runStateSource, syncNextActionDocs, writeState })").length - 1 !== 1) findings.push("the facade does not open the owner port with exactly its command source, its advisory projection and its State writer");
+  for (const name of PURE_STATE_FUNCTIONS) {
+    if (declarations(facade, name) > 0) findings.push(`the facade still declares ${name}`);
+    if (!new RegExp(`^export function ${name}\\(`, "mu").test(stateCore)) findings.push(`lib/pipeline-state-core.mjs does not publish ${name} as a function declaration`);
+    if (uses(body(core, "ownerCallbacksOf") + body(core, "openStateAuthorityOwnerPort"), name).length > 0) findings.push(`${name} is named where the functions of the facade are registered`);
+  }
+  for (const [label, text, specifier] of [["facade", facade, "../lib/pipeline-state-core.mjs"], ["owner core", core, "./pipeline-state-core.mjs"]]) {
+    const bound = text.split("\n").find((line) => line.startsWith("import {") && line.endsWith(`} from "${specifier}";`))?.slice("import {".length).split("}")[0].split(",").map((entry) => entry.trim()) ?? [];
+    for (const name of PURE_STATE_FUNCTIONS) if (!bound.includes(name)) findings.push(`the ${label} does not bind ${name} from lib/pipeline-state-core.mjs`);
+  }
+  // The facade: the writer mints through the port, the dispatcher hands a waived push to the port and reads the entry table through two
+  // predicates, and it throws none of the refusals of the moved code.
+  for (const [needle, count, label] of [["const handle=stateAuthorityPort().mintWrite(frame,entry,dir,state,expectedState,options);", 1, "the State writer does not mint through the owner port"],
+    ['if(criticalProofWaiverFor(dir,"push").waived===true) return stateAuthorityPort().runPushSource(argv,repository);', 1, "the dispatcher does not hand a waived push to the push source of the owner port"],
+    ["isStateAuthorityEntry(sub)", 2, "the dispatcher does not ask the entry table twice"], ["stateAuthorityEntryFor(sub)", 1, "the dispatcher does not take the entry of its verb from the entry table"]]) {
+    if (facade.split(needle).length - 1 !== count) findings.push(label);
+  }
+  for (const reason of WRITE_PUSH_CORE_REASONS) {
+    if (!core.includes(`"${reason}"`)) findings.push(`the owner core does not refuse with ${reason}`);
+    if (new RegExp(`stateAuthorityFailure\\([^)\\n]*"${reason}"\\)`, "u").test(facade)) findings.push(`the facade still refuses with ${reason}`);
+  }
+  // The observers take the producer from the owner core and nothing from above lib/.
+  if (!observers.includes("\nimport * as state from './pipeline-state-authority-core.mjs';\n") || /\.\.\/(?:scripts|hooks)\//u.test(observers)) findings.push("the observers do not take the State push producer from the owner core, or still reach above lib/");
+  return findings;
+}
+
+test("the State write and the push challenge stand in the owner core: the mint keeps its guards and is reached through the owner port alone, the executor calls the registered State writer alone, and the facade keeps no copy", () => {
+  const core = readFileSync(seamPath("core"), "utf8");
+  const facade = readFileSync(seamPath("facade"), "utf8");
+  const observers = readFileSync(seamPath("observers"), "utf8");
+  const stateCore = readFileSync(path.join(PLUGIN_DIR, "lib", "pipeline-state-core.mjs"), "utf8");
+  const others = pluginSources().filter(([file]) => file !== SEAM_FILES.core && file !== SEAM_FILES.facade);
+  assert.deepEqual(writeAndPushCoreFindings({ core, stateCore, facade, observers, others }), []);
+  const fails = (mutated, pattern, label) => assert.ok(writeAndPushCoreFindings({ core, stateCore, facade, observers, others, ...mutated }).some((finding) => pattern.test(finding)), label);
+  fails({ facade: `${facade}\nconst stateAuthorityWriteBrands = new WeakMap();\n` }, /the facade still declares stateAuthorityWriteBrands/u, "the facade keeps a copy of the write brand map");
+  fails({ facade: `${facade}\nfunction runStatePushSource(argv,repository) {}\n` }, /the facade still declares runStatePushSource/u, "the facade keeps a second push source");
+  fails({ facade: `${facade}\nfunction keep() { stateAuthorityFailure("SDC-AUTHORITY-CAS","state-push-candidate-changed"); }\n` }, /the facade still refuses with state-push-candidate-changed/u, "the facade keeps a refusal of the push challenge");
+  fails({ facade: facade.replace("{ runStateSource, syncNextActionDocs, writeState })", "{ runStateSource, syncNextActionDocs, writeState, parseExactFlags })") }, /does not open the owner port with exactly/u, "a parser becomes a registered function");
+  fails({ facade: `${facade}\nfunction isBlank(v) { return !v; }\n` }, /the facade still declares isBlank/u, "the facade keeps a second copy of a pure function");
+  fails({ core: core.replace("    || !frame.sourceDefaults || resolve(dir) !== frame.repository.primaryRoot\n", "    || resolve(dir) !== frame.repository.primaryRoot\n") }, /does not carry the guards/u, "the write mint loses its guard against an injected route");
+  fails({ core: `${core}\nexport function forgeWrite(handle, data) { stateAuthorityWriteBrands.set(handle, data); }\n` }, /not written by the mint alone/u, "a second writer of the write brand map appears");
+  fails({ core: `${core}\nexport function writeBrands() { return stateAuthorityWriteBrands; }\n` }, /returns stateAuthorityWriteBrands/u, "the owner core hands the write brand map out");
+  fails({ core: `${core}\nexport function pushOperations() { return statePushOperations; }\n` }, /returns statePushOperations/u, "the owner core hands a push registry out");
+  fails({ core: core.replace(/^function prepareStateAuthorityWrite\(/mu, "export function prepareStateAuthorityWrite(") }, /the owner core publishes prepareStateAuthorityWrite/u, "the owner core publishes the write mint");
+  fails({ core: `${core}\nexport function mintAgain(...args) { return prepareStateAuthorityWrite(...args); }\n` }, /prepareStateAuthorityWrite is not called by the port method mintWrite alone/u, "a second caller of the write mint appears");
+  fails({ core: core.replace("try { result = stateAuthorityOwnerCallbacks.writeState(", "try { result = stateAuthorityOwnerCallbacks.runStateSource(") }, /does not call the registered State writer alone/u, "the write executor calls another registered function");
+  fails({ core: `${core}\nexport function enter(frame) { stateAuthorityInvocation = frame; }\n` }, /the cell is assigned in/u, "a third assigner of the cell appears");
+  fails({ core: core.replace("finally { stateAuthorityInvocation=previous; }", "finally { }") }, /no longer puts the previous frame back/u, "the push run no longer puts the previous frame back");
+  fails({ observers: observers.replace("'./pipeline-state-authority-core.mjs'", "'../scripts/pipeline-state.mjs'") }, /the observers do not take/u, "the observers reach for the facade again");
+  fails({ stateCore: stateCore.replace("export function parseExactFlags(", "function parseExactFlags(") }, /does not publish parseExactFlags/u, "a pure function leaves the lower module");
+  fails({ others: [...others, ["lib/forged.mjs", "import { ownedStateAuthorityWrite } from './pipeline-state-authority-core.mjs';"]] }, /lib\/forged\.mjs names ownedStateAuthorityWrite/u, "another file reaches for the record reader of the write");
 });
 
 // Carried from control slice C2: after a refused claim the refusal of the owner port left run() as a thrown error, because the
