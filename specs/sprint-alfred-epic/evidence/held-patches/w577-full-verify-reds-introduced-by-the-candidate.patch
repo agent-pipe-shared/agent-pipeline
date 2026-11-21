@@ -1,0 +1,115 @@
+diff --git a/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md b/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md
+index 3baf20ec23..ec47b33a72 100644
+--- a/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md
++++ b/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md
+@@ -10,7 +10,7 @@ closure_commit: 01062acb163f01c592922009a4af8e1b5d5c951e
+ closure_evidence: plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs
+ created: 2026-08-29
+ sprint: nova
+-done_when: contains plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs pipeline.dispatch-record-briefing-fields-enforced
++done_when: contains plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs pipeline.dispatch-record-briefing-fields-enforced
+ source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md §3.1), cited by scratch/greenfield-triage-2026-08-29.md finding F18, observed during the 2026-08-29 three-runner greenfield test."
+ ---
+ 
+diff --git a/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md b/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md
+index 6cc9f02e8c..e68d787de7 100644
+--- a/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md
++++ b/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md
+@@ -10,7 +10,7 @@ closure_repository: self
+ closure_commit: 683b8fcc51ec0c32aff82e830717627f520ff401
+ closure_evidence: plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+ sprint: nova
+-done_when: contains plugins/pipeline-core/hooks/guard-dispatch-budget.mjs pipeline.identity-attestation-fail-closed-fallback
++done_when: contains plugins/pipeline-core/lib/subagent-identity-core.mjs pipeline.identity-attestation-fail-closed-fallback
+ source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md, section 3.1), observed during the 2026-08-29 three-runner greenfield test; this is the only one of the three runs that actually shipped code."
+ ---
+ 
+diff --git a/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md b/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md
+index fd31d850f2..3360436a87 100644
+--- a/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md
++++ b/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md
+@@ -10,7 +10,7 @@ closure_repository: self
+ closure_commit: eb157d2c859e4d22bbb847742e58ceaa4fe10f92
+ closure_evidence: plugins/pipeline-core/lib/plan-spec-state-v2.test.mjs
+ sprint: nova
+-done_when: contains plugins/pipeline-core/lib/plan-spec-state-v2.mjs pipeline.reopen-bound-unsubmitted-prd
++done_when: contains plugins/pipeline-core/lib/plan-spec-state-v2-schema.mjs pipeline.reopen-bound-unsubmitted-prd
+ source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md, sections 2 and 3.2), observed during the 2026-08-29 three-runner greenfield test. Claude had no way back from this state; Codex succeeded only because it happened to author framing before binding occurred."
+ ---
+ 
+diff --git a/harness/scripts/architecture-entry-required-source.test.mjs b/harness/scripts/architecture-entry-required-source.test.mjs
+index 9940d43ddc..60fe7926fa 100644
+--- a/harness/scripts/architecture-entry-required-source.test.mjs
++++ b/harness/scripts/architecture-entry-required-source.test.mjs
+@@ -43,7 +43,7 @@ function observe(inherited) {
+       schema: "pipeline.architecture-decision.v1", id: "ADR-REPRO", title: "Reproduction",
+       status: "accepted", digest: sha(body), scope: "project", date: "2026-10-09",
+     }) + "\n");
+-    const local = inspectArchitectureDecisionAuthoringSources({ rootDir: root, area: "pipeline-core", now });
++    const local = inspectArchitectureDecisionAuthoringSources({ rootDir: root, area: "pipeline-core-lib", now });
+     assert.equal(local.status, "ready", JSON.stringify(local));
+     const readerCalls = [];
+     const result = inspectArchitectureEntryReadiness({
+@@ -72,7 +72,8 @@ function observe(inherited) {
+     assert.equal(result.artifacts.fitnessModel.status, "current", JSON.stringify(result));
+     assert.equal(result.artifacts.baseline.status, "current", JSON.stringify(result));
+     assert.equal(result.disposition.disposition, "approved-scoped");
+-    assert.deepEqual(readerCalls, [{ area: "pipeline-core", now }]);
++    // The surface path lives under plugins/pipeline-core/lib/, which the T2 layer split made its own architecture area.
++    assert.deepEqual(readerCalls, [{ area: "pipeline-core-lib", now }]);
+     console.log("OBSERVATION " + JSON.stringify({
+       inheritedStatus: inherited.status, inheritedCode: inherited.code,
+       inheritedFindings: inherited.findings,
+diff --git a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+index 1a7cb948fd..b4a6cbc626 100644
+--- a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+@@ -28,6 +28,11 @@
+ //         without origin is a producer record (role-dispatch-preflight) and stays authoritative: a tampered briefing after
+ //         it is refused DISPATCH-BRIEFING-DIGEST-MISMATCH, as are two different briefings of one slice in one call.
+ //         Only a dispatch that is itself recorded (a Goldfish briefing) can supersede an admission record.
++//         Candidate 33 (L2-dispatch, guard half): the route binding (buildBriefingRoute, evaluateBriefingRoute, briefingSha256) is DEFINED in
++//         lib/guard-dispatch-core.mjs; hooks/guard-dispatch.mjs imports and re-exports it and still holds the admission step
++//         (recordAdmittedBriefingRoutes). The caller set below is therefore stated against the new defining file: buildBriefingRoute is
++//         CALLED only by the producer lib/dispatch-briefing-route-record.mjs (which now imports it from the core); the hook's mention is the
++//         re-export, not a call and not a new route. recordDispatchBriefingRoute keeps its two callers.
+ //         Typed gaps (no fake record is written for any of them):
+ //         V-10 Critic and unrelated-role dispatches are not recorded (critic-review.md carries no Slice line): dispositioned, out of scope of V-10
+ //              (PO decision 2026-10-22, ALF-K35, commit 38e94a0ef: a Critic has no slice of its own, so a slice-keyed record has no governed effect)
+@@ -438,7 +443,8 @@ function callersOf(name, definingRel, pluginRoot) {
+ function checkV10Callers(pluginRoot) {
+   const expected = [
+     ["recordDispatchBriefingRoute", "lib/dispatch-briefing-route-record.mjs", ["hooks/guard-dispatch.mjs", "lib/role-dispatch-preflight.mjs"]],
+-    ["buildBriefingRoute", "hooks/guard-dispatch.mjs", ["lib/dispatch-briefing-route-record.mjs"]],
++    // defined in the guard core since candidate 33; the hook only re-exports the name (no call), the producer is the one caller
++    ["buildBriefingRoute", "lib/guard-dispatch-core.mjs", ["hooks/guard-dispatch.mjs", "lib/dispatch-briefing-route-record.mjs"]],
+   ];
+   for (const [name, defining, callers] of expected) {
+     const actual = callersOf(name, defining, pluginRoot);
+@@ -461,8 +467,9 @@ describe("V-10 caller set of the route producer is pinned", () => {
+     try {
+       const put = (rel, text) => { mkdirSync(dirname(join(dir, rel)), { recursive: true }); writeFileSync(join(dir, rel), text); };
+       const real = () => {
+-        put("hooks/guard-dispatch.mjs", "import { recordDispatchBriefingRoute } from \"../lib/dispatch-briefing-route-record.mjs\"; export function buildBriefingRoute() {} recordDispatchBriefingRoute();\n");
+-        put("lib/dispatch-briefing-route-record.mjs", "import { buildBriefingRoute } from \"../hooks/guard-dispatch.mjs\"; export function recordDispatchBriefingRoute() { buildBriefingRoute(); }\n");
++        put("lib/guard-dispatch-core.mjs", "export function buildBriefingRoute() {}\n");
++        put("hooks/guard-dispatch.mjs", "import { recordDispatchBriefingRoute } from \"../lib/dispatch-briefing-route-record.mjs\"; export { buildBriefingRoute } from \"../lib/guard-dispatch-core.mjs\"; recordDispatchBriefingRoute();\n");
++        put("lib/dispatch-briefing-route-record.mjs", "import { buildBriefingRoute } from \"./guard-dispatch-core.mjs\"; export function recordDispatchBriefingRoute() { buildBriefingRoute(); }\n");
+         put("lib/role-dispatch-preflight.mjs", "import { recordDispatchBriefingRoute } from \"./dispatch-briefing-route-record.mjs\"; recordDispatchBriefingRoute();\n");
+       };
+       real();
+diff --git a/plugins/pipeline-core/scripts/repair-map.test.mjs b/plugins/pipeline-core/scripts/repair-map.test.mjs
+index 977929f44c..183a3ba6b0 100644
+--- a/plugins/pipeline-core/scripts/repair-map.test.mjs
++++ b/plugins/pipeline-core/scripts/repair-map.test.mjs
+@@ -181,7 +181,9 @@ test("AC-9: CAC-REGISTRATION-INVALID names the registration writer, and that cod
+   assert.ok(script.endsWith("register-feature-package.mjs") && existsSync(script), "the named writer must be a shipped script");
+   assert.match(row.reason, /commit the manifest/iu);
+   assert.match(row.reason, /binding afterwards/u);
+-  const reader = readFileSync(join(PLUGIN_ROOT, "scripts", "pipeline-state.mjs"), "utf8");
++  // Candidate 33 moved the accepted-contract reader out of scripts/pipeline-state.mjs into this lib core.
++  const reader = readFileSync(join(PLUGIN_ROOT, "lib", "pipeline-state-accepted-contract-core.mjs"), "utf8");
++  assert.ok(reader.includes("function readAcceptedDeliveryContract("), "the reader must live in the accepted-contract core");
+   assert.ok(reader.includes('code:"CAC-REGISTRATION-INVALID"'), "the code must still be emitted by readAcceptedDeliveryContract");
+ });
+ 
