@@ -1,0 +1,267 @@
+diff --git a/plugins/pipeline-core/config/runner-mappings.json b/plugins/pipeline-core/config/runner-mappings.json
+index 7ff87a46d..08618dd02 100644
+--- a/plugins/pipeline-core/config/runner-mappings.json
++++ b/plugins/pipeline-core/config/runner-mappings.json
+@@ -43,25 +43,31 @@
+     },
+     "antigravity": {
+       "capabilities": {
+-        "design": "gemini-3.1-pro-high",
+-        "implement": "gemini-3.8-flash-high",
+-        "mechanic": "gemini-3.8-flash-low",
+-        "deep": "gemini-3.8-flash-high",
+-        "review": "gemini-3.1-pro-high"
++        "design": "gemini-4-carbon-high",
++        "implement": "gemini-4-hydrogen-high",
++        "mechanic": "gemini-4-hydrogen-low",
++        "deep": "gemini-4-neon-high",
++        "review": "gemini-4-neon-high"
+       },
+       "aliases": {
+         "flash-high": "gemini-3.8-flash-high",
+         "flash-medium": "gemini-3.8-flash-medium",
+         "flash-low": "gemini-3.8-flash-low",
+-        "pro-high": "gemini-3.1-pro-high",
+-        "pro-low": "gemini-3.1-pro-low"
++        "pro-high": "gemini-4-carbon-high",
++        "pro-low": "gemini-4-carbon-low",
++        "carbon-high": "gemini-4-carbon-high",
++        "neon-high": "gemini-4-neon-high",
++        "neon-medium": "gemini-4-neon-medium",
++        "hydrogen-high": "gemini-4-hydrogen-high",
++        "hydrogen-medium": "gemini-4-hydrogen-medium",
++        "hydrogen-low": "gemini-4-hydrogen-low"
+       },
+       "directSelectors": {
+-        "design": { "kind": "model-id", "value": "gemini-3.1-pro-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "review": { "kind": "model-id", "value": "gemini-3.1-pro-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "implement": { "kind": "model-id", "value": "gemini-3.8-flash-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "mechanic": { "kind": "model-id", "value": "gemini-3.8-flash-low", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "deep": { "kind": "model-id", "value": "gemini-3.8-flash-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" }
++        "design": { "kind": "model-id", "value": "gemini-4-carbon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "review": { "kind": "model-id", "value": "gemini-4-neon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "implement": { "kind": "model-id", "value": "gemini-4-hydrogen-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "mechanic": { "kind": "model-id", "value": "gemini-4-hydrogen-low", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "deep": { "kind": "model-id", "value": "gemini-4-neon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" }
+       },
+       "effortMode": "identity"
+     }
+diff --git a/plugins/pipeline-core/config/runner-profiles-v3.json b/plugins/pipeline-core/config/runner-profiles-v3.json
+index 7dcb23c7d..accfc16f5 100644
+--- a/plugins/pipeline-core/config/runner-profiles-v3.json
++++ b/plugins/pipeline-core/config/runner-profiles-v3.json
+@@ -36,7 +36,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.1-pro-high"
++            "value": "gemini-4-carbon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -68,7 +68,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -102,7 +102,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.1-pro-high"
++            "value": "gemini-4-carbon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -134,7 +134,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -168,7 +168,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -200,7 +200,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -235,9 +235,9 @@
+         "state": "opt-in",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-medium"
++          "value": "gemini-4-hydrogen-high"
+         },
+-        "effort": "medium",
++        "effort": "high",
+         "unavailable": "defer",
+         "evidence": "dispatch-receipt"
+       }
+@@ -267,7 +267,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-low"
++          "value": "gemini-4-hydrogen-low"
+         },
+         "effort": "low",
+         "unavailable": "defer",
+@@ -299,7 +299,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-high"
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -331,7 +331,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-high"
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -427,7 +427,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-high"
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -459,7 +459,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-medium"
++          "value": "gemini-4-hydrogen-medium"
+         },
+         "effort": "medium",
+         "unavailable": "defer",
+@@ -515,7 +515,7 @@
+         "runner": "antigravity",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.1-pro-high"
++          "value": "gemini-4-carbon-high"
+         },
+         "effort": "high",
+         "isolation": "selected-sandbox-network-open-read-only",
+diff --git a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+index b5ab6c3c2..9c3c8c75d 100644
+--- a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+@@ -85,19 +85,21 @@ const cases = [
+       "test-author.antigravity": route(registry.duties.test_author.antigravity),
+     }, {
+       "epic.design.codex": "gpt-6-sol / xhigh", "epic.design.claude": "opus / xhigh",
+-      "epic.design.antigravity": "gemini-3.1-pro-high / high",
++      // QG-04 restated (C33A, PO tile 2026-11-21): the Antigravity routes move to Gemini 4 (gemini-3.1-pro is no longer offered by `agy models`):
++      // design and advisory Carbon, the main session's execution and the deep, test-author and readiness duties Neon, implement, mechanic and read Hydrogen.
++      "epic.design.antigravity": "gemini-4-carbon-high / high",
+       "epic.execution.codex": "gpt-6-sol / medium", "epic.execution.claude": "opus / medium",
+-      "epic.execution.antigravity": "gemini-3.8-flash-high / high",
++      "epic.execution.antigravity": "gemini-4-neon-high / high",
+       "feature.design.codex": "gpt-6-sol / high", "feature.design.claude": "opus / high",
+-      "feature.design.antigravity": "gemini-3.1-pro-high / high",
++      "feature.design.antigravity": "gemini-4-carbon-high / high",
+       "feature.execution.codex": "gpt-6-sol / medium", "feature.execution.claude": "opus / medium",
+-      "feature.execution.antigravity": "gemini-3.8-flash-high / high",
++      "feature.execution.antigravity": "gemini-4-neon-high / high",
+       "mini.design.codex": "gpt-6-sol / medium", "mini.design.claude": "opus / medium",
+-      "mini.design.antigravity": "gemini-3.8-flash-high / high",
++      "mini.design.antigravity": "gemini-4-neon-high / high",
+       "mini.execution.codex": "gpt-6-sol / medium", "mini.execution.claude": "opus / medium",
+-      "mini.execution.antigravity": "gemini-3.8-flash-high / high",
++      "mini.execution.antigravity": "gemini-4-neon-high / high",
+       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
+-      "advisory.antigravity": "gemini-3.1-pro-high / high",
++      "advisory.antigravity": "gemini-4-carbon-high / high",
+       "advisory.claude.consult": "opus / max",
+       "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
+       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
+@@ -107,17 +109,17 @@ const cases = [
+       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
+       // project keeps its own value; this pin is the seed a new project starts from.
+       "deep.codex": "gpt-6-sol / medium", "deep.claude": "sonnet / high",
+-      "deep.antigravity": "gemini-3.8-flash-high / high",
++      "deep.antigravity": "gemini-4-neon-high / high",
+       "implement.codex": "gpt-6-luna / high", "implement.claude": "sonnet / medium",
+-      "implement.antigravity": "gemini-3.8-flash-medium / medium",
++      "implement.antigravity": "gemini-4-hydrogen-high / high",
+       "mechanic.codex": "gpt-6-luna / high", "mechanic.claude": "haiku / high",
+-      "mechanic.antigravity": "gemini-3.8-flash-low / low", // G20-43: mechanic = flash low (was flash medium)
++      "mechanic.antigravity": "gemini-4-hydrogen-low / low", // G20-43: mechanic = the low variant of the implement family
+       "readiness.codex": "gpt-6-luna / high", "readiness.claude": "sonnet / high",
+-      "readiness.antigravity": "gemini-3.8-flash-high / high",
++      "readiness.antigravity": "gemini-4-neon-high / high",
+       "read.codex": "gpt-6-luna / medium", "read.claude": "haiku / medium",
+-      "read.antigravity": "gemini-3.8-flash-medium / medium",
++      "read.antigravity": "gemini-4-hydrogen-medium / medium",
+       "test-author.codex": "gpt-6-sol / medium", "test-author.claude": "opus / medium",
+-      "test-author.antigravity": "gemini-3.8-flash-high / high",
++      "test-author.antigravity": "gemini-4-neon-high / high",
+     });
+   }],
+   ["complete V3 intent is accepted", () => assert.equal(validatePipelineUserV3(completeIntent()).ok, true)],
+diff --git a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+index 01ae73841..5fee95b6a 100644
+--- a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
++++ b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+@@ -210,23 +210,25 @@ try {
+ }
+ 
+ check("RP37 Antigravity runner provider is google", expectedProviderForRunner("antigravity") === "google");
+-check("RP38 current V3 Antigravity duties keep Pro design and distinct Flash-high/medium routes",
+-  v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-3.1-pro-high"
+-  && v3Registry.duties.implement.antigravity.selector.value === "gemini-3.8-flash-medium"
+-  && v3Registry.duties.implement.antigravity.effort === "medium"
+-  // G20-43 (PO 2026-11-07): mechanic = flash low (was flash medium); the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
+-  && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-3.8-flash-low"
++// QG-04 restated (C33A, PO tile 2026-11-21): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low.
++check("RP38 current V3 Antigravity duties keep a Carbon design route and distinct Hydrogen high/low routes",
++  v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-4-carbon-high"
++  && v3Registry.duties.implement.antigravity.selector.value === "gemini-4-hydrogen-high"
++  && v3Registry.duties.implement.antigravity.effort === "high"
++  // G20-43 (PO 2026-11-07): mechanic is the low variant; the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
++  && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-4-hydrogen-low"
+   && v3Registry.duties.mechanic.antigravity.effort === "low"
+   && v3Registry.duties.critic_normal.antigravity.selector.value === "inherit"
+ );
+ check("RP39 Antigravity aliases resolve accurately",
+-  projectRunnerAssignment("antigravity", { model: "flash-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "implement", effort: "high" }).model
++  // QG-04 restated (C33A, PO tile 2026-11-21): implement is Hydrogen high, so its alias is hydrogen-high (flash-high stays a plain alias).
++  projectRunnerAssignment("antigravity", { model: "hydrogen-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "implement", effort: "high" }).model
+   && projectRunnerAssignment("antigravity", { model: "pro-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "design", effort: "high" }).model
+ );
+ check("RP40 Antigravity direct routes validate against observed model-ids",
+   validateDirectRoute({
+     runner: "antigravity",
+-    selector: { kind: "model-id", value: "gemini-3.1-pro-high" },
++    selector: { kind: "model-id", value: "gemini-4-carbon-high" },
+     effort: "high",
+     unavailability: "defer",
+     evidenceRequirement: "dispatch-receipt",
