@@ -1,0 +1,332 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 0d0b07adcb14ae701205be84d079208e568ad9d6..2e84d132784dc3f1ee1fa7a967007f43b2f1d1c8 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -163,6 +163,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/guard-dispatch-core.mjs`, `lib/guard-dispatch-budget-core.mjs` (candidate 33, L2-dispatch: the briefing route binding and the launch-observation pieces moved out of the two dispatch hooks, which import them),
+   `lib/project-onboarding-v3-core.mjs`, `lib/project-onboarding-v3-recovery-core.mjs`, `lib/human-guard-override-patch-core.mjs` (candidate 33: the onboarding source-recovery and manifest-repair block and the override patch-envelope converter, moved out of the two kernel-listed lib files, which import and re-export them; `policySha256` of the override plugin identity binds the facade together with every `lib/human-guard-override-*-core.mjs` file, so a cut of the override code never drops bytes out of the identity),
+   `lib/critic-accepted-contract-core.mjs`, `lib/pipeline-state-accepted-contract-core.mjs`, `lib/pipeline-state-plan-approval-core.mjs` (candidate 33, PS second cut: the accepted-delivery-contract reader, the plan-approval observer for calibration and the critic accepted-contract implementation, moved out of `scripts/pipeline-state.mjs` and `lib/critic-accepted-contract.mjs`, which import and re-export them; they hold no state write),
++  `lib/pipeline-start-preflight-core.mjs` (candidate 33, layering hooks: the plugin-manifest version resolver and the bootstrap scratch lifecycle moved out of `scripts/pipeline-start-preflight.mjs`, which imports and re-exports them; the kernel hook `hooks/staleness-check.mjs` imports it, so a window must not cover it),
+   `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+diff --git a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+index 90397bcdd28c656d3c1e2b0e8136b68fe7dfa54f..b81e7d5a929e6e841455c0c6c67ba34a5bb55de1 100644
+--- a/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-start-hint.mjs
+@@ -6,7 +6,7 @@ import { machinePlaneFilePath } from '../lib/machine-plane.mjs';
+ import { fileURLToPath } from 'node:url';
+ import { intakeVerbatimContextLines, sessionStartDecision } from './codex-session-start-hint.mjs';
+ import { armAntigravityBootstrapSession } from './antigravity-bootstrap-lock.mjs';
+-import { resolvePluginManifestVersion } from '../scripts/pipeline-start-preflight.mjs';
++import { resolvePluginManifestVersion } from '../lib/pipeline-start-preflight-core.mjs';
+ import { nativeHookSessionId } from '../lib/native-hook-failure-memory.mjs';
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+diff --git a/plugins/pipeline-core/hooks/staleness-check.mjs b/plugins/pipeline-core/hooks/staleness-check.mjs
+index 41b36d1703fbd92608e5031c2505ac066d65945b..5d420bda0bb19f7da98fb17927f3053e8c6aa148 100644
+--- a/plugins/pipeline-core/hooks/staleness-check.mjs
++++ b/plugins/pipeline-core/hooks/staleness-check.mjs
+@@ -21,7 +21,7 @@ import { inspectPipelineUpdateAvailability } from "../scripts/ruleset-freshness.
+ // identity -- see runScratchLifecycleForSessionStart below for the full wiring rationale.
+ // Static import, matching NVA-STALENESSTLA-1's discipline above: this call is synchronous
+ // end to end (spawnSync throughout), so no dynamic import is needed here either.
+-import { runBootstrapScratchLifecycle } from "../scripts/pipeline-start-preflight.mjs";
++import { runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
+ import { resolveRunnerHostPid } from "../lib/session-cleanup-recovery.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+diff --git a/plugins/pipeline-core/hooks/stop-suggest.mjs b/plugins/pipeline-core/hooks/stop-suggest.mjs
+index 0798aec49deea6f204606f4f33c7d370d4ee00b5..aa985852055c4f0d9e729893fcf3f9bfb0cbf310 100644
+--- a/plugins/pipeline-core/hooks/stop-suggest.mjs
++++ b/plugins/pipeline-core/hooks/stop-suggest.mjs
+@@ -100,7 +100,7 @@ import {
+ import {
+   coordinatorNextPhases,
+   readCloseCoordinator,
+-} from "../scripts/publication-close-journal.mjs";
++} from "../lib/publication-close-journal-core.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 23911076356a7e67562d4a2668f080e1e736edd0..b6b92a530ac7a69064049dc54a774fcac34b2294 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -463,6 +463,7 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/portable-critic-export.mjs",
+   "plugins/pipeline-core/lib/role-dispatch-preflight.mjs",
+   "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
++  "plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs",
+   "plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs",
+   "plugins/pipeline-core/scripts/pipeline-update-channel.mjs",
+   "plugins/pipeline-core/scripts/po-approval-request.mjs",
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..6debfea714f21a6113d29e6d0b7785f4b0035aa7
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs
+@@ -0,0 +1,119 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/**
++ * The two pieces of the pipeline-start preflight that hooks reach: the plugin-manifest
++ * version resolver and the bootstrap scratch lifecycle. They live in lib so a hook imports
++ * them without reaching into scripts/ (candidate 33 layer order); scripts/pipeline-start-preflight.mjs
++ * imports and re-exports the same names.
++ */
++import { existsSync, readFileSync } from "node:fs";
++import { resolve } from "node:path";
++import {
++  bindScratchDescriptor,
++  resolveRunnerHostPid,
++  retireOrphanScratchDescriptors,
++} from "./session-cleanup-recovery.mjs";
++
++/**
++ * The ONE place this file resolves "what version is this loaded plugin
++ * distribution" -- reads the plugin's own manifest file directly
++ * (`.claude-plugin/plugin.json` for Claude, `plugin.json` for Antigravity,
++ * and `.codex-plugin/plugin.json` for Codex).
++ * `observePipelineStartPreflight` uses this for its own `version` field below;
++ * `antigravity-start-hint.mjs` imports it directly for the SAME resolution
++ * rather than re-deriving a second one (NVA-ARMEDPROOF-1) -- a lock's
++ * recorded version must trace to this exact function, or a drift between two
++ * independently-written manifest readers could silently un-bind the proof
++ * from the build it is supposed to name.
++ */
++export function resolvePluginManifestVersion(pluginRoot, runner, read = readFileSync) {
++  const manifestRelativePath = runner === "claude"
++    ? ".claude-plugin/plugin.json"
++    : runner === "antigravity"
++      ? "plugin.json"
++      : ".codex-plugin/plugin.json";
++  try {
++    const manifest = JSON.parse(read(resolve(pluginRoot, manifestRelativePath), "utf8"));
++    return typeof manifest?.version === "string" && manifest.version.trim() !== "" ? manifest.version : null;
++  } catch {
++    return null;
++  }
++}
++export const SCRATCH_LIFECYCLE_SCHEMA = "pipeline.bootstrap-scratch-lifecycle.v1";
++
++/**
++ * The scratch-descriptor lifecycle's two BOOTSTRAP events, in the order the backlog item
++ * (2026-08-08-the-scratch-cleanup-mechanism-exists-but-no-event-calls-it.md) requires after
++ * the PO's correction: sweep the PREVIOUS session's orphans first, then bind this session's
++ * own directory. Neither event is the close — a close is the least reliable moment to
++ * schedule cleanup, because the sessions whose scratch directories most need collecting are
++ * exactly the ones that ended abruptly and never reached one. Correctness therefore comes
++ * from the sweep alone, and `releaseScratchDescriptor` stays a fast path nothing depends on.
++ *
++ * The sweep is descriptor-bound, never a wholesale clear: `retireOrphanScratchDescriptors`
++ * removes only the exact directory a verified-dead session's own descriptor claims, re-reading
++ * and re-validating each descriptor immediately before deleting. A bootstrap runs against a
++ * tree whose other contents it did not create, so that binding matters more here, not less.
++ *
++ * FAIL-OPEN, ALWAYS. This is housekeeping attached to the bootstrap, never a gate on it: any
++ * fault is recorded as a typed code and the bootstrap continues. Faults carry the library's
++ * own `WT-*` codes only — never a message or a path, which is what would leak a machine-local
++ * directory layout into a bootstrap log.
++ *
++ * SESSION IDENTITY: binding needs a stable per-session id and the preflight has no session
++ * identity of its own (it reads no hook stdin, where `session_id` is delivered). A caller
++ * that knows its own id supplies it via `PIPELINE_SCRATCH_SESSION_ID`; otherwise the session's
++ * own `CLAUDE_CODE_SESSION_ID`, which a Claude session's shell carries, is used (D54, E37 (a):
++ * observed, not authenticated, the identity late binding already uses). Without either this
++ * reports `unbound-no-session-identity` and performs the sweep only. Inventing an id per
++ * invocation is deliberately NOT done — it would mint a fresh descriptor on every bootstrap
++ * that no later sweep could ever match to a dead process, which is the unbounded growth this
++ * whole mechanism exists to stop. The sweep keeps this session's own descriptor, and the bind
++ * anchors it to the runner host rather than this one-shot process (`resolveRunnerHostPid`).
++ *
++ * NO PRE-EXISTING scratch/, NO SWEEP. Both `retireOrphanScratchDescriptors` and
++ * `bindScratchDescriptor` resolve their scratch root via `physicalScratchRoot`, which
++ * `mkdirSync`s `scratch/` unconditionally — including in a project where it never existed. A
++ * consumer project's `.gitignore` predating onboarding does not ignore `scratch/`, so that
++ * unconditional create dirties the tree on the very first bootstrap and can trip
++ * `security-scan.mjs`'s dirty-tree refusal. Nothing can be bound to sweep if `scratch/` never
++ * existed, so checking existence FIRST and skipping the whole lifecycle when it is absent loses
++ * nothing: it only reaches (2) whether `rootDir` itself resolves at all, which the existing
++ * fail-open path below still handles unchanged.
++ */
++export function runBootstrapScratchLifecycle({
++  rootDir = process.cwd(),
++  env = process.env,
++  deps = {},
++} = {}) {
++  if (existsSync(rootDir) && !existsSync(resolve(rootDir, "scratch"))) {
++    return {
++      schema: SCRATCH_LIFECYCLE_SCHEMA,
++      sweep: null,
++      binding: { status: "skipped-no-scratch-directory" },
++      faults: [],
++    };
++  }
++  const faults = [];
++  const faultCode = (error) => String(error?.code ?? "unknown");
++  const sessionId = [env.PIPELINE_SCRATCH_SESSION_ID, env.CLAUDE_CODE_SESSION_ID]
++    .find((value) => typeof value === "string" && value !== "") ?? null;
++  let sweep = null;
++  try {
++    const retired = retireOrphanScratchDescriptors({ rootDir, deps, currentSessionId: sessionId });
++    sweep = { retiredCount: retired.retiredCount, retainedCount: retired.retained.length };
++  } catch (error) {
++    faults.push(`sweep:${faultCode(error)}`);
++  }
++  let binding = { status: "unbound-no-session-identity" };
++  if (sessionId !== null) {
++    try {
++      const bound = bindScratchDescriptor({ rootDir, sessionId, deps: { pidFn: () => resolveRunnerHostPid(), ...deps } });
++      binding = { status: bound.status, scratchRelativePath: bound.scratchRelativePath };
++    } catch (error) {
++      binding = { status: "unavailable" };
++      faults.push(`bind:${faultCode(error)}`);
++    }
++  }
++  return { schema: SCRATCH_LIFECYCLE_SCHEMA, sweep, binding, faults };
++}
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index 5e7d2c19d9c5fc8f4ac60ea73f7922803af8a4d4..d396075780a3cbf087d1b1c492e0b58085744375 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -50,9 +50,7 @@ import {
+   pluginRootHasSelfApplicationGit,
+ } from "../lib/self-application-attestation-gate.mjs";
+ import {
+-  bindScratchDescriptor,
+   resolveRunnerHostPid,
+-  retireOrphanScratchDescriptors,
+   retireOrphanWorktreeDirectories,
+   retireRegisteredWorktrees,
+ } from "../lib/session-cleanup-recovery.mjs";
+@@ -65,6 +63,10 @@ import {
+ import { planInstall } from "./pre-push-hook-install.mjs";
+ import { MANDATORY_HOOK_IDS, applyMandatoryHookGate, assessMandatoryHookReadiness, checkCloneProvisioning } from "./check-clone-provisioning.mjs";
+ import { WSL_FRESHNESS_BOUNDARY_ID } from "./ruleset-freshness.mjs";
++// The manifest-version resolver and the bootstrap scratch lifecycle live in a lib core so hooks import them without reaching into scripts/.
++// `export ... from` makes no local binding, so the two functions this file calls itself are imported separately.
++import { resolvePluginManifestVersion, runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
++export { SCRATCH_LIFECYCLE_SCHEMA, resolvePluginManifestVersion, runBootstrapScratchLifecycle } from "../lib/pipeline-start-preflight-core.mjs";
+ import {
+   DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS,
+   INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER,
+@@ -426,32 +428,6 @@ export function installedPipelineVersion(pluginList = () => readInstalledPluginL
+   return installedPipelineIdentity(pluginList, runner)?.version ?? null;
+ }
+ 
+-/**
+- * The ONE place this file resolves "what version is this loaded plugin
+- * distribution" -- reads the plugin's own manifest file directly
+- * (`.claude-plugin/plugin.json` for Claude, `plugin.json` for Antigravity,
+- * and `.codex-plugin/plugin.json` for Codex).
+- * `observePipelineStartPreflight` uses this for its own `version` field below;
+- * `antigravity-start-hint.mjs` imports it directly for the SAME resolution
+- * rather than re-deriving a second one (NVA-ARMEDPROOF-1) -- a lock's
+- * recorded version must trace to this exact function, or a drift between two
+- * independently-written manifest readers could silently un-bind the proof
+- * from the build it is supposed to name.
+- */
+-export function resolvePluginManifestVersion(pluginRoot, runner, read = readFileSync) {
+-  const manifestRelativePath = runner === "claude"
+-    ? ".claude-plugin/plugin.json"
+-    : runner === "antigravity"
+-      ? "plugin.json"
+-      : ".codex-plugin/plugin.json";
+-  try {
+-    const manifest = JSON.parse(read(resolve(pluginRoot, manifestRelativePath), "utf8"));
+-    return typeof manifest?.version === "string" && manifest.version.trim() !== "" ? manifest.version : null;
+-  } catch {
+-    return null;
+-  }
+-}
+-
+ export const ANTIGRAVITY_HARD_ENFORCEMENT_SCHEMA = "pipeline.antigravity-hard-enforcement-observation.v1";
+ // NVA-ARMEDPROOF-1: the fail-closed status `observePipelineStartPreflight` reports
+ // (instead of "ready") when the runner is Antigravity and the hard-enforcement
+@@ -2298,85 +2274,6 @@ export function pipelineStartPreflightExitCode(result) {
+   return ["ready", "plugin-refresh-required", "pipeline-governance-inactive", "pipeline-governance-declined"].includes(result?.status) ? 0 : 2;
+ }
+ 
+-export const SCRATCH_LIFECYCLE_SCHEMA = "pipeline.bootstrap-scratch-lifecycle.v1";
+-
+-/**
+- * The scratch-descriptor lifecycle's two BOOTSTRAP events, in the order the backlog item
+- * (2026-08-08-the-scratch-cleanup-mechanism-exists-but-no-event-calls-it.md) requires after
+- * the PO's correction: sweep the PREVIOUS session's orphans first, then bind this session's
+- * own directory. Neither event is the close — a close is the least reliable moment to
+- * schedule cleanup, because the sessions whose scratch directories most need collecting are
+- * exactly the ones that ended abruptly and never reached one. Correctness therefore comes
+- * from the sweep alone, and `releaseScratchDescriptor` stays a fast path nothing depends on.
+- *
+- * The sweep is descriptor-bound, never a wholesale clear: `retireOrphanScratchDescriptors`
+- * removes only the exact directory a verified-dead session's own descriptor claims, re-reading
+- * and re-validating each descriptor immediately before deleting. A bootstrap runs against a
+- * tree whose other contents it did not create, so that binding matters more here, not less.
+- *
+- * FAIL-OPEN, ALWAYS. This is housekeeping attached to the bootstrap, never a gate on it: any
+- * fault is recorded as a typed code and the bootstrap continues. Faults carry the library's
+- * own `WT-*` codes only — never a message or a path, which is what would leak a machine-local
+- * directory layout into a bootstrap log.
+- *
+- * SESSION IDENTITY: binding needs a stable per-session id and the preflight has no session
+- * identity of its own (it reads no hook stdin, where `session_id` is delivered). A caller
+- * that knows its own id supplies it via `PIPELINE_SCRATCH_SESSION_ID`; otherwise the session's
+- * own `CLAUDE_CODE_SESSION_ID`, which a Claude session's shell carries, is used (D54, E37 (a):
+- * observed, not authenticated, the identity late binding already uses). Without either this
+- * reports `unbound-no-session-identity` and performs the sweep only. Inventing an id per
+- * invocation is deliberately NOT done — it would mint a fresh descriptor on every bootstrap
+- * that no later sweep could ever match to a dead process, which is the unbounded growth this
+- * whole mechanism exists to stop. The sweep keeps this session's own descriptor, and the bind
+- * anchors it to the runner host rather than this one-shot process (`resolveRunnerHostPid`).
+- *
+- * NO PRE-EXISTING scratch/, NO SWEEP. Both `retireOrphanScratchDescriptors` and
+- * `bindScratchDescriptor` resolve their scratch root via `physicalScratchRoot`, which
+- * `mkdirSync`s `scratch/` unconditionally — including in a project where it never existed. A
+- * consumer project's `.gitignore` predating onboarding does not ignore `scratch/`, so that
+- * unconditional create dirties the tree on the very first bootstrap and can trip
+- * `security-scan.mjs`'s dirty-tree refusal. Nothing can be bound to sweep if `scratch/` never
+- * existed, so checking existence FIRST and skipping the whole lifecycle when it is absent loses
+- * nothing: it only reaches (2) whether `rootDir` itself resolves at all, which the existing
+- * fail-open path below still handles unchanged.
+- */
+-export function runBootstrapScratchLifecycle({
+-  rootDir = process.cwd(),
+-  env = process.env,
+-  deps = {},
+-} = {}) {
+-  if (existsSync(rootDir) && !existsSync(resolve(rootDir, "scratch"))) {
+-    return {
+-      schema: SCRATCH_LIFECYCLE_SCHEMA,
+-      sweep: null,
+-      binding: { status: "skipped-no-scratch-directory" },
+-      faults: [],
+-    };
+-  }
+-  const faults = [];
+-  const faultCode = (error) => String(error?.code ?? "unknown");
+-  const sessionId = [env.PIPELINE_SCRATCH_SESSION_ID, env.CLAUDE_CODE_SESSION_ID]
+-    .find((value) => typeof value === "string" && value !== "") ?? null;
+-  let sweep = null;
+-  try {
+-    const retired = retireOrphanScratchDescriptors({ rootDir, deps, currentSessionId: sessionId });
+-    sweep = { retiredCount: retired.retiredCount, retainedCount: retired.retained.length };
+-  } catch (error) {
+-    faults.push(`sweep:${faultCode(error)}`);
+-  }
+-  let binding = { status: "unbound-no-session-identity" };
+-  if (sessionId !== null) {
+-    try {
+-      const bound = bindScratchDescriptor({ rootDir, sessionId, deps: { pidFn: () => resolveRunnerHostPid(), ...deps } });
+-      binding = { status: bound.status, scratchRelativePath: bound.scratchRelativePath };
+-    } catch (error) {
+-      binding = { status: "unavailable" };
+-      faults.push(`bind:${faultCode(error)}`);
+-    }
+-  }
+-  return { schema: SCRATCH_LIFECYCLE_SCHEMA, sweep, binding, faults };
+-}
+-
+ export const WORKTREE_SWEEP_SCHEMA = "pipeline.bootstrap-worktree-sweep.v1";
+ 
+ /**

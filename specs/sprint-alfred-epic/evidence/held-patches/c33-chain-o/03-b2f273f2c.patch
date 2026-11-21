@@ -1,0 +1,36 @@
+diff --git a/harness/guard-split-map.json b/harness/guard-split-map.json
+index 80bcb39430fab6f7e7f77dca98c62668b3ebfacd..7de4d030c28b2ba0a64955d09acdcbc7134017a2 100644
+--- a/harness/guard-split-map.json
++++ b/harness/guard-split-map.json
+@@ -8,7 +8,7 @@
+     "/** Codex implementation-write guard for already Pipeline-governed roots. */"
+   ],
+   "decisions": [
+-    "R-14 settled by graph: shell-grammar <-> read-only-commands form a real cycle (5 names one way, 7 the other), so the plan's fallback is applied: one shell-grammar.mjs (L1) holds the whole of C14; read-only-commands is not a module (23 modules plus facade; env-dump-lane added, Ruling 102).",
++    "R-14 settled by graph: shell-grammar <-> read-only-commands form a real cycle (5 names one way, 7 the other), so the plan's fallback is applied: one shell-grammar.mjs (L1) holds the whole of C14; read-only-commands is not a module (25 modules plus facade; env-dump-lane added, Ruling 102; read-command-diagnosis relocated into lib/guard).",
+     "MAX_AND_CHAIN_SEGMENTS lives in grammar-denials (L0), its base cluster: the denial text there consumes it, so placing it in shell-grammar (plan section 1.2 resolution) would be an L0 -> L1 back-edge.",
+     "Layer labels follow the measured edges (plan section 2: 'dependency layers from the measured edges'): sanctioned-args-onboarding calls resolveSanctionedScriptInvocation (sanctioned-args-scripts), so it is L3; command-catalogue L4; devplan-shell-lane, denial-telemetry, powershell-dialect L5. No declaration was moved for this."
+   ],
+@@ -31,6 +31,9 @@
+     "denial-route": {
+       "layer": 2
+     },
++    "read-command-diagnosis": {
++      "layer": 2
++    },
+     "bootstrap-receipt": {
+       "layer": 2
+     },
+diff --git a/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs b/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+index 7350dee33cf9dc1f687ca1a372ba1dce5b24a521..f0edaa358a38ff53a78d069d2f60b5a3635f2048 100644
+--- a/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
++++ b/plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+@@ -140,7 +140,7 @@ function laneEdges(name, source) {
+ test("GSC01 the module files of lib/guard are exactly the modules of the split map", () => {
+   const { moduleNames } = loadMap();
+   // QG-04: the control-plane-script-scan module (candidate 19, Q5) is a legitimate 24th module; the count is restated, the exact-set check above stays.
+-  assert.equal(moduleNames.length, 24, "the map names 24 modules besides the facade");
++  assert.equal(moduleNames.length, 25, "the map names 25 modules besides the facade");
+   assert.deepEqual(diskModuleNames(), moduleNames);
+ });
+ 

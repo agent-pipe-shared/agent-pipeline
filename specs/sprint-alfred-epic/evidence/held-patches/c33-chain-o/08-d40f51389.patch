@@ -1,0 +1,27 @@
+diff --git a/plugins/pipeline-core/lib/pins/windows-pre-push-installer-fsync-and-relative-action.test.mjs b/plugins/pipeline-core/lib/pins/windows-pre-push-installer-fsync-and-relative-action.test.mjs
+index b5b238d455ec29c72170b3d1ecd9c4a044f5541c..d6403cce2467cd05746d10a2c90628926c70a92f 100644
+--- a/plugins/pipeline-core/lib/pins/windows-pre-push-installer-fsync-and-relative-action.test.mjs
++++ b/plugins/pipeline-core/lib/pins/windows-pre-push-installer-fsync-and-relative-action.test.mjs
+@@ -95,7 +95,8 @@ test("A1 host fact: fsync on a read-only descriptor is the Windows EPERM defect;
+ });
+ 
+ function extractDurableWriter(mutate) {
+-  const src = readFileSync(INSTALLER, "utf8");
++  // The writer moved with the installer implementation into lib/pre-push-hook-install-core.mjs (the script is its facade), so the mirror reads it there.
++  const src = readFileSync(join(PLUGIN_LIB_DIR, "pre-push-hook-install-core.mjs"), "utf8");
+   const start = src.indexOf("function writeDurableInstallArtifact(");
+   const end = src.indexOf("\n}\n", start);
+   assert.ok(start > 0 && end > start, "writeDurableInstallArtifact must be extractable");
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index 932aee4f0f25c19f52e173527bae7ac45261b68a..3cecbb763330c2c538a131047c1039085b4d5ff3 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -6183,6 +6183,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
+     const COPY_MAP = [
+       ["../scripts/security-scan.mjs", ["plugins", "pipeline-core", "scripts", "security-scan.mjs"]],
+       ["../scripts/tool-identity.mjs", ["plugins", "pipeline-core", "scripts", "tool-identity.mjs"]],
++      // Candidate 33 (layering group 6): scripts/tool-identity.mjs became a facade over lib/tool-identity-core.mjs, so the import closure of this fixture grew by it.
++      ["./tool-identity-core.mjs", ["plugins", "pipeline-core", "lib", "tool-identity-core.mjs"]],
+       ["./trusted-tool-resolution.mjs", ["plugins", "pipeline-core", "lib", "trusted-tool-resolution.mjs"]],
+       ["./security-scanner-diagnostics.mjs", ["plugins", "pipeline-core", "lib", "security-scanner-diagnostics.mjs"]],
+       ["./security-scanner-diagnostics-publication.mjs", ["plugins", "pipeline-core", "lib", "security-scanner-diagnostics-publication.mjs"]],

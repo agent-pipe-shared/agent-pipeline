@@ -1,0 +1,65 @@
+diff --git a/plugins/pipeline-core/lib/dispatch-record-liveness.mjs b/plugins/pipeline-core/lib/dispatch-record-liveness.mjs
+index 925c13de65f5f0bc19fcfd536a3a1cbe70804de6..5e865fb5b3554dbb0f5580d475e2a203cd72a2f2 100644
+--- a/plugins/pipeline-core/lib/dispatch-record-liveness.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record-liveness.mjs
+@@ -21,8 +21,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+-import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA } from "./guard/dispatch-record-lane.mjs";
++import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA, isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+ import { inspectSessionOwnerRuntime, inspectSignedDescriptorCustodyRepository, loadSessionDescriptor } from "./worktree-lifecycle.mjs";
+ 
+ export const DISPATCH_RECORD_LIVENESS_SCHEMA = "pipeline.dispatch-record-liveness.v1";
+diff --git a/plugins/pipeline-core/lib/dispatch-record.mjs b/plugins/pipeline-core/lib/dispatch-record.mjs
+index 02011689db3198221a75ac1d2c03e3587ca18fad..fd1679202526ffbc79469100d6b9e538a9c36138 100644
+--- a/plugins/pipeline-core/lib/dispatch-record.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record.mjs
+@@ -17,6 +17,12 @@ export const MODEL_ASSURANCE_DECLARED_UNOBSERVED = "declared-unobserved";
+ const RESERVED_NON_AUTHORING_OUTCOMES = Object.freeze({ "read-only-completed": "read-only", "stopped-without-commit": "stopped-without-commit" });
+ export const NON_TERMINAL_OUTCOMES = Object.freeze(["in-progress", "in progress", "started", "pending", "running"]);
+ export const NO_DELIVERY_OUTCOME = "completed-no-delivery";
++// The dispatch-record owner-claim schemas and the interim outcome, moved down from lib/guard/dispatch-record-lane.mjs (which re-exports them under the same
++// names) so lib/dispatch-record-liveness.mjs reads them without a lib to guard import (candidate 33 layering, ADR-0107).
++export const DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v1";
++export const DISPATCH_RECORD_INTERIM_OUTCOME = "committed-pending-report";
++// A source-owned METHOD creation is distinct from the native PreToolUse v1 attempt.
++export const LANDED_DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v2";
+ export const SAFE_TASK_ID = /^[A-Za-z0-9._-]+$/u;
+ const FULL_COMMIT = /^[a-f0-9]{40}$/u;
+ const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+/@-]{0,255}$/u;
+diff --git a/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs b/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs
+index 8ca6c267bfb30eee83dde607cfaae9f187cf1aff..a73a25efcd5c43ffa4f420497393534f6b25666d 100644
+--- a/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs
+@@ -9,7 +9,7 @@ import { inspectSignedDescriptorCustodyRepository } from "../worktree-lifecycle.
+ import { createControlledMethodRuntimeFixture, inspectSourceOwnedCurrentAuthorityContext } from "../session-requester-bridge.mjs";
+ import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
+ import { join } from "node:path";
+-import { isTerminalOutcome } from "../dispatch-record.mjs";
++import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA, isTerminalOutcome } from "../dispatch-record.mjs";
+ import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { lifecycleSubagentIdentity } from "./bootstrap-receipt.mjs";
+@@ -60,9 +60,9 @@ export const DISPATCH_RECORD_PATH_DENIAL_CODE = "GUARD-DISPATCH-RECORD-PATH";
+ //     (a no-op, so a retried finalising write is not mistaken for a failure); an Edit can never prove identity and is refused.
+ // An UNCLAIMED record (created by the orchestrator, before this fix, or by a runner whose payload carries no agent identity) keeps the previous
+ // logic, plus one PO-decided admission (ALF-K34, see dispatchRecordInterimExtension): the next post-commit checkpoint of an interim record. No identity is ever guessed.
+-export const DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v1";
++export { DISPATCH_RECORD_OWNER_SCHEMA };
+ 
+-export const DISPATCH_RECORD_INTERIM_OUTCOME = "committed-pending-report";
++export { DISPATCH_RECORD_INTERIM_OUTCOME };
+ 
+ const DISPATCH_RECORD_PATH = /^evidence\/dispatch-record-([A-Za-z0-9._-]+)\.json$/;
+ 
+@@ -266,7 +266,7 @@ export function checkDispatchRecordCollision({ relPath, requested, payload, root
+ }
+ 
+ // A source-owned METHOD creation is distinct from the native PreToolUse v1 attempt.
+-export const LANDED_DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v2";
++export { LANDED_DISPATCH_RECORD_OWNER_SCHEMA };
+ const creationFaults = new AsyncLocalStorage();
+ const CREATION_LIMIT = 16384;
+ const FIXTURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;

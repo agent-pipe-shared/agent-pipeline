@@ -1,0 +1,3193 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 2e84d132784dc3f1ee1fa7a967007f43b2f1d1c8..06f340a859d8beb5849fc74517731bfbf5c5ea95 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -164,6 +164,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/project-onboarding-v3-core.mjs`, `lib/project-onboarding-v3-recovery-core.mjs`, `lib/human-guard-override-patch-core.mjs` (candidate 33: the onboarding source-recovery and manifest-repair block and the override patch-envelope converter, moved out of the two kernel-listed lib files, which import and re-export them; `policySha256` of the override plugin identity binds the facade together with every `lib/human-guard-override-*-core.mjs` file, so a cut of the override code never drops bytes out of the identity),
+   `lib/critic-accepted-contract-core.mjs`, `lib/pipeline-state-accepted-contract-core.mjs`, `lib/pipeline-state-plan-approval-core.mjs` (candidate 33, PS second cut: the accepted-delivery-contract reader, the plan-approval observer for calibration and the critic accepted-contract implementation, moved out of `scripts/pipeline-state.mjs` and `lib/critic-accepted-contract.mjs`, which import and re-export them; they hold no state write),
+   `lib/pipeline-start-preflight-core.mjs` (candidate 33, layering hooks: the plugin-manifest version resolver and the bootstrap scratch lifecycle moved out of `scripts/pipeline-start-preflight.mjs`, which imports and re-exports them; the kernel hook `hooks/staleness-check.mjs` imports it, so a window must not cover it),
++  `lib/ruleset-update-policy-core.mjs`, `lib/pipeline-update-channel-core.mjs`, `lib/ruleset-freshness-core.mjs` (candidate 33, layering hooks rest: the update-policy code, the update-channel selection and writer and the update-availability observation moved out of `scripts/ruleset-update-policy.mjs`, `scripts/pipeline-update-channel.mjs` and `scripts/ruleset-freshness.mjs`, which import and re-export them; the kernel hook `hooks/staleness-check.mjs` imports the availability core, so a window must not cover any of the three),
+   `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+diff --git a/plugins/pipeline-core/hooks/staleness-check.mjs b/plugins/pipeline-core/hooks/staleness-check.mjs
+index 5d420bda0bb19f7da98fb17927f3053e8c6aa148..36199ee2d423369d41a228fd1e9f48aa98b054b8 100644
+--- a/plugins/pipeline-core/hooks/staleness-check.mjs
++++ b/plugins/pipeline-core/hooks/staleness-check.mjs
+@@ -15,7 +15,7 @@ import { join } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ // NVA-STALENESSTLA-1: statically imported so this session-start hook needs no top-level
+ // await at all -- see inspectSessionStartUpdateAvailabilitySync below for why that matters.
+-import { inspectPipelineUpdateAvailability } from "../scripts/ruleset-freshness.mjs";
++import { inspectPipelineUpdateAvailability } from "../lib/ruleset-freshness-core.mjs";
+ // NVA-W1-SCRATCHBIND: the scratch-descriptor bind/sweep bootstrap already exists
+ // (pipeline-start-preflight.mjs) but nothing in production ever supplied it a session
+ // identity -- see runScratchLifecycleForSessionStart below for the full wiring rationale.
+@@ -29,7 +29,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
+ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+-export const PLUGIN_ID = "pipeline-core@agent-pipeline";
++export { PLUGIN_ID, resolveMarketplaceUrl } from "../lib/ruleset-freshness-core.mjs";
+ export const BOOTSTRAP_LINE = "Agent-Pipeline: run /pipeline-core:pipeline-start before any work";
+ export const UPDATE_TIMEOUT_MS = 5_000;
+ export const PIPELINE_UPDATE_AVAILABILITY_SCHEMA =
+@@ -43,29 +43,6 @@ const UPDATE_STATUSES = new Set([
+ ]);
+ const CHANNELS = new Set(["alpha", "beta", "stable"]);
+ 
+-/** Marketplace URL resolver retained as the shared, read-only source boundary. */
+-export function resolveMarketplaceUrl({ settingsPath, pluginId = PLUGIN_ID }) {
+-  let settings;
+-  try {
+-    settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+-  } catch {
+-    return null;
+-  }
+-  const marketplaceName = pluginId.split("@")[1];
+-  if (!marketplaceName) return null;
+-  const source = settings?.extraKnownMarketplaces?.[marketplaceName]?.source;
+-  if (source?.source === "github" && typeof source.repo === "string" && source.repo !== "") {
+-    return `https://github.com/${source.repo}.git`;
+-  }
+-  if (source?.source === "gitlab" && typeof source.repo === "string" && source.repo !== "") {
+-    const host = typeof source.host === "string" && source.host !== ""
+-      ? source.host
+-      : "gitlab.com";
+-    return `https://${host}/${source.repo}.git`;
+-  }
+-  return null;
+-}
+-
+ function unavailable(reason = "update-observation-unavailable") {
+   return {
+     schema: PIPELINE_UPDATE_AVAILABILITY_SCHEMA,
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index b6b92a530ac7a69064049dc54a774fcac34b2294..1513209987fd442c74ecdd93d20adece43098092 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -464,6 +464,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/role-dispatch-preflight.mjs",
+   "plugins/pipeline-core/scripts/pipeline-start-preflight.mjs",
+   "plugins/pipeline-core/lib/pipeline-start-preflight-core.mjs",
++  "plugins/pipeline-core/lib/ruleset-update-policy-core.mjs",
++  "plugins/pipeline-core/lib/pipeline-update-channel-core.mjs",
++  "plugins/pipeline-core/lib/ruleset-freshness-core.mjs",
+   "plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs",
+   "plugins/pipeline-core/scripts/pipeline-update-channel.mjs",
+   "plugins/pipeline-core/scripts/po-approval-request.mjs",
+diff --git a/plugins/pipeline-core/lib/pipeline-update-channel-core.mjs b/plugins/pipeline-core/lib/pipeline-update-channel-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..66c37cefdd1459a6f158d3a4e5d3ed4b3b6e1d9a
+--- /dev/null
++++ b/plugins/pipeline-core/lib/pipeline-update-channel-core.mjs
+@@ -0,0 +1,845 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/**
++ * Closed Pipeline distribution-channel selection and its sole portable
++ * per-repository writer. Distribution source selection and Git authority do
++ * not cross this boundary. The code lives in lib so a hook reaches it without
++ * importing scripts/ (candidate 33 layer order); scripts/pipeline-update-channel.mjs
++ * re-exports it and keeps only the command-line entry point.
++ */
++import { createHash, randomBytes } from "node:crypto";
++import {
++  closeSync,
++  constants,
++  fchmodSync,
++  fstatSync,
++  fsyncSync,
++  lstatSync,
++  openSync,
++  readFileSync,
++  realpathSync,
++  renameSync,
++  unlinkSync,
++  writeFileSync,
++} from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++import {
++  NEUTRAL_CALIBRATION,
++  readProjectAuthority,
++} from "../lib/project-authority.mjs";
++
++export const PIPELINE_UPDATE_CHANNELS = Object.freeze(["alpha", "beta", "stable"]);
++export const PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA =
++  "pipeline.pipeline-update-channel-plan.v1";
++export const PIPELINE_UPDATE_ALPHA_REF_PLAN_SCHEMA =
++  "pipeline.pipeline-update-alpha-ref-plan.v1";
++
++const SHA256 = /^[a-f0-9]{64}$/u;
++const TOPOLOGIES = new Set(["local-self-development", "installed-consumer"]);
++const SCRIPT_PATH = resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts", "pipeline-update-channel.mjs");
++
++function filesystem(deps = {}) {
++  return {
++    close: deps.close ?? closeSync,
++    constants: deps.constants ?? constants,
++    fchmod: deps.fchmod ?? fchmodSync,
++    fstat: deps.fstat ?? fstatSync,
++    fsync: deps.fsync ?? fsyncSync,
++    lstat: deps.lstat ?? lstatSync,
++    open: deps.open ?? openSync,
++    read: deps.read ?? readFileSync,
++    realpath: deps.realpath ?? realpathSync,
++    rename: deps.rename ?? renameSync,
++    unlink: deps.unlink ?? unlinkSync,
++    write: deps.write ?? writeFileSync,
++  };
++}
++
++function identity(info) {
++  return info && info.isFile() && !info.isSymbolicLink() && info.nlink === 1
++    ? {
++      dev: String(info.dev),
++      ino: String(info.ino),
++      mode: info.mode & 0o777,
++      size: info.size,
++      mtimeMs: info.mtimeMs,
++      ctimeMs: info.ctimeMs,
++    }
++    : null;
++}
++
++function sameObject(left, right) {
++  return left !== null && right !== null
++    && left.dev === right.dev
++    && left.ino === right.ino;
++}
++
++function sameEvidence(left, right) {
++  return sameObject(left, right)
++    && left.size === right.size
++    && left.mtimeMs === right.mtimeMs
++    && left.ctimeMs === right.ctimeMs;
++}
++
++function physicalDirectoryIdentity(path, fs) {
++  const info = fs.lstat(path);
++  return info.isDirectory() && !info.isSymbolicLink() && fs.realpath(path) === path
++    ? { dev: String(info.dev), ino: String(info.ino) }
++    : null;
++}
++
++function syncDirectory(path, fs) {
++  let fd;
++  try {
++    fd = fs.open(path, fs.constants.O_RDONLY);
++    fs.fsync(fd);
++    return { ok: true, supported: true };
++  } catch (error) {
++    if (process.platform === "win32"
++      && ["EPERM", "EINVAL", "EISDIR", "EACCES", "ENOTSUP"].includes(error?.code)) {
++      return { ok: true, supported: false };
++    }
++    return { ok: false, supported: true };
++  } finally {
++    if (fd !== undefined) {
++      try { fs.close(fd); } catch { /* the caller receives the sync disposition */ }
++    }
++  }
++}
++
++function unlinkOwned(path, expected, fs) {
++  try {
++    const current = identity(fs.lstat(path));
++    if (!sameObject(expected, current)) return false;
++    fs.unlink(path);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++function unsafePhysicalFile(reason) {
++  const error = new Error(reason);
++  error.code = "PIPELINE_UNSAFE_FILE";
++  return error;
++}
++
++function readPhysicalFile(path, fs) {
++  if (!physicalDirectoryIdentity(dirname(path), fs)) throw unsafePhysicalFile("unsafe-parent");
++  let fd;
++  try {
++    fd = fs.open(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
++    const descriptorBefore = identity(fs.fstat(fd));
++    const pathBefore = identity(fs.lstat(path));
++    if (!sameObject(descriptorBefore, pathBefore)) throw unsafePhysicalFile("unsafe-file");
++    const bytes = fs.read(fd);
++    const descriptorAfter = identity(fs.fstat(fd));
++    const pathAfter = identity(fs.lstat(path));
++    if (!sameEvidence(descriptorBefore, descriptorAfter)
++      || !sameEvidence(descriptorAfter, pathAfter)) throw unsafePhysicalFile("changed-file");
++    return { bytes: Buffer.from(bytes), identity: descriptorAfter };
++  } finally {
++    if (fd !== undefined) fs.close(fd);
++  }
++}
++
++function sha256(value) {
++  return createHash("sha256").update(value).digest("hex");
++}
++
++function canonicalJson(value) {
++  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
++  if (value !== null && typeof value === "object") {
++    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
++  }
++  return JSON.stringify(value);
++}
++
++function isObject(value) {
++  return value !== null && typeof value === "object" && !Array.isArray(value);
++}
++
++export function isPipelineUpdateChannel(value) {
++  return typeof value === "string" && PIPELINE_UPDATE_CHANNELS.includes(value);
++}
++
++// Defensive subset of `git check-ref-format --branch`, not a reimplementation
++// of it: rejects control characters, whitespace, glob/special git ref
++// characters, path traversal, the reflog `@{` form, and the `.lock` suffix.
++// Good enough to keep a malformed value from ever reaching a `git ls-remote`
++// argv, without claiming to be the authority on ref-name validity.
++const ALPHA_REF_UNSAFE = /[\x00-\x1F\x7F ~^:?*[\\]/u;
++
++export function isPipelineUpdateAlphaRef(value) {
++  if (typeof value !== "string" || value.length === 0 || value.length > 255) return false;
++  if (ALPHA_REF_UNSAFE.test(value)) return false;
++  if (value.startsWith("/") || value.endsWith("/") || value.includes("//")) return false;
++  if (value.startsWith(".") || value.endsWith(".") || value.includes("..")) return false;
++  if (value.includes("@{")) return false;
++  if (value.endsWith(".lock")) return false;
++  if (value.startsWith("-")) return false;
++  return true;
++}
++
++// Per-channel ref override (PO decision #25, 2026-10-16): a fully qualified
++// `refs/heads/<name>` only -- no `..`, no wildcard, no whitespace/control
++// character, at most 200 characters. Anything else is a typed diagnostic and
++// the built-in default applies; it is never an exception at session start.
++const CHANNEL_REF_UNSAFE = /[\x00-\x20\x7F~^:?*[\\]/u;
++
++export function isPipelineUpdateChannelRef(value) {
++  if (typeof value !== "string" || value.length > 200) return false;
++  if (!value.startsWith("refs/heads/")) return false;
++  if (CHANNEL_REF_UNSAFE.test(value)) return false;
++  return isPipelineUpdateAlphaRef(value.slice("refs/heads/".length));
++}
++
++function neutralCalibrationAuthority(repoPath, readAuthority) {
++  const root = resolve(repoPath);
++  const path = join(root, NEUTRAL_CALIBRATION);
++  let authority;
++  try {
++    authority = readAuthority({ rootDir: root });
++  } catch {
++    return { status: "unknown", path, reason: "project-authority-unavailable" };
++  }
++  if (authority.status === "ready" && authority.source === "neutral") {
++    if (authority.calibration === NEUTRAL_CALIBRATION) {
++      return { status: "ready", path, reason: null };
++    }
++    if (authority.calibration === null) {
++      return { status: "absent", path, reason: "calibration-unavailable" };
++    }
++    return { status: "unknown", path, reason: "project-authority-unavailable" };
++  }
++  // Legacy-only and authority-free consumers have no portable override.  The
++  // caller may therefore choose the consumer default, but this writer still
++  // has no sanctioned mutation target.
++  if (authority.status === "missing"
++    || (authority.status === "ready" && authority.source === "legacy")) {
++    return { status: "absent", path, reason: "calibration-unavailable" };
++  }
++  return { status: "unknown", path, reason: "project-authority-unavailable" };
++}
++
++function readCalibration(repoPath, {
++  readProjectAuthority: readAuthority = readProjectAuthority,
++  ...deps
++} = {}) {
++  const fs = filesystem(deps);
++  const selected = neutralCalibrationAuthority(repoPath, readAuthority);
++  const { path } = selected;
++  if (selected.status !== "ready") {
++    return {
++      status: selected.status,
++      path,
++      raw: null,
++      value: null,
++      rawSha256: null,
++      reason: selected.reason,
++    };
++  }
++  try {
++    const physical = readPhysicalFile(path, fs);
++    const raw = physical.bytes.toString("utf8");
++    const value = JSON.parse(raw);
++    if (!isObject(value)) {
++      return { status: "unknown", path, raw: null, value: null, rawSha256: null, reason: "malformed-configuration" };
++    }
++    const layout = topLevelLayout(raw);
++    // Field-agnostic on purpose: readCalibration is shared by both fields'
++    // read/plan/apply paths, so it must never gate on one field's value or
++    // duplicate-key state -- that is exactly the coupling this function used
++    // to carry (a broken pipelineUpdateChannel value or duplicate key used to
++    // fail the whole read here, silently refusing an unrelated
++    // pipelineUpdateAlphaRef operation with a reason naming the wrong field).
++    // Each field's own value validity and duplicate-key check now live next
++    // to that field's own readers/planners/appliers (duplicateFieldKey,
++    // below), so validation of one field gates only operations on that field.
++    return {
++      status: "ready",
++      path,
++      raw,
++      value,
++      layout,
++      identity: physical.identity,
++      rawSha256: sha256(raw),
++      reason: null,
++    };
++  } catch (error) {
++    if (error?.code === "ENOENT") {
++      return {
++        status: "absent",
++        path,
++        raw: null,
++        value: null,
++        rawSha256: null,
++        reason: "calibration-unavailable",
++      };
++    }
++    if (error?.code === "ELOOP" || error?.code === "PIPELINE_UNSAFE_FILE") {
++      return {
++        status: "unknown",
++        path,
++        raw: null,
++        value: null,
++        rawSha256: null,
++        reason: "calibration-unavailable",
++      };
++    }
++    return {
++      status: "unknown",
++      path,
++      raw: null,
++      value: null,
++      rawSha256: null,
++      reason: "malformed-configuration",
++    };
++  }
++}
++
++function skipWhitespace(raw, start) {
++  let index = start;
++  while (/\s/u.test(raw[index] ?? "")) index += 1;
++  return index;
++}
++
++function stringEnd(raw, start) {
++  let escaped = false;
++  for (let index = start + 1; index < raw.length; index += 1) {
++    if (escaped) escaped = false;
++    else if (raw[index] === "\\") escaped = true;
++    else if (raw[index] === "\"") return index + 1;
++  }
++  throw new Error("unterminated JSON string");
++}
++
++function valueEnd(raw, start) {
++  if (raw[start] === "\"") return stringEnd(raw, start);
++  if (raw[start] === "{" || raw[start] === "[") {
++    const opening = raw[start];
++    const closing = opening === "{" ? "}" : "]";
++    let depth = 0;
++    for (let index = start; index < raw.length; index += 1) {
++      if (raw[index] === "\"") {
++        index = stringEnd(raw, index) - 1;
++      } else if (raw[index] === opening) {
++        depth += 1;
++      } else if (raw[index] === closing) {
++        depth -= 1;
++        if (depth === 0) return index + 1;
++      }
++    }
++    throw new Error("unterminated JSON value");
++  }
++  let index = start;
++  while (index < raw.length && raw[index] !== "," && raw[index] !== "}") index += 1;
++  while (index > start && /\s/u.test(raw[index - 1])) index -= 1;
++  return index;
++}
++
++function topLevelLayout(raw) {
++  let index = skipWhitespace(raw, 0);
++  if (raw[index] !== "{") throw new Error("calibration is not an object");
++  index = skipWhitespace(raw, index + 1);
++  const properties = [];
++  while (raw[index] !== "}") {
++    if (raw[index] !== "\"") throw new Error("invalid top-level key");
++    const keyStart = index;
++    const keyEnd = stringEnd(raw, keyStart);
++    const key = JSON.parse(raw.slice(keyStart, keyEnd));
++    index = skipWhitespace(raw, keyEnd);
++    if (raw[index] !== ":") throw new Error("invalid top-level property");
++    const start = skipWhitespace(raw, index + 1);
++    const end = valueEnd(raw, start);
++    properties.push({ key, keyStart, keyEnd, valueStart: start, valueEnd: end });
++    index = skipWhitespace(raw, end);
++    if (raw[index] === ",") index = skipWhitespace(raw, index + 1);
++    else if (raw[index] !== "}") throw new Error("invalid top-level separator");
++  }
++  return { properties, close: index };
++}
++
++// Field-agnostic byte-surgical postimage: replaces or appends exactly one
++// top-level `key` without reserializing or reordering anything else. Shared
++// by the channel writer -- the channel wrapper below produces
++// byte-identical output to the pre-refactor implementation (verified by the
++// unchanged channel-writer test suite), so this is a pure extraction, not a
++// behaviour change.
++function fieldPostimage(observation, key, value) {
++  const raw = observation.raw;
++  const jsonKey = JSON.stringify(key);
++  const jsonValue = JSON.stringify(value);
++  const existing = observation.layout.properties.find((entry) => entry.key === key);
++  if (existing) {
++    return `${raw.slice(0, existing.valueStart)}${jsonValue}${raw.slice(existing.valueEnd)}`;
++  }
++  const last = observation.layout.properties.at(-1);
++  const newline = raw.includes("\r\n") ? "\r\n" : "\n";
++  if (last) {
++    const lineStart = raw.lastIndexOf("\n", last.keyStart - 1) + 1;
++    const indent = raw.slice(lineStart, last.keyStart);
++    const multiline = raw.slice(last.valueEnd, observation.layout.close).includes("\n");
++    const addition = multiline
++      ? `,${newline}${indent}${jsonKey}: ${jsonValue}`
++      : `,${jsonKey}:${jsonValue}`;
++    return `${raw.slice(0, last.valueEnd)}${addition}${raw.slice(last.valueEnd)}`;
++  }
++  const inside = raw.slice(skipWhitespace(raw, 0) + 1, observation.layout.close);
++  const addition = inside.includes("\n")
++    ? `  ${jsonKey}: ${jsonValue}${newline}`
++    : `${jsonKey}:${jsonValue}`;
++  return `${raw.slice(0, observation.layout.close)}${addition}${raw.slice(observation.layout.close)}`;
++}
++
++function channelPostimage(observation, channel) {
++  return fieldPostimage(observation, "pipelineUpdateChannel", channel);
++}
++
++// Shared duplicate-top-level-key check, applied symmetrically to both
++// fields by their own readers/planners/appliers rather than centrally in
++// `readCalibration` (which stays field-agnostic; see the comment there). A
++// duplicated key reaches the writer undetected without this check:
++// `fieldPostimage` resolves its write target via `.find()` (the FIRST
++// occurrence) while `JSON.parse` -- and therefore every value comparison --
++// resolves to the LAST occurrence, so the byte edit and the value check
++// would silently address two different properties (finding F1, originally
++// caught for `pipelineUpdateAlphaRef`; the same failure mode applies
++// identically to `pipelineUpdateChannel`).
++function duplicateFieldKey(observed, key) {
++  return observed.layout.properties.filter((entry) => entry.key === key).length > 1;
++}
++
++/** Read back only the closed portable channel field. */
++export function readProjectPipelineUpdateChannel(repoPath, deps = {}) {
++  const observed = readCalibration(repoPath, deps);
++  if (observed.status === "absent") {
++    return { status: "absent", updateChannel: null, source: null, reason: null };
++  }
++  if (observed.status !== "ready") {
++    return { status: "unknown", updateChannel: null, source: "project-config", reason: "channel-unavailable" };
++  }
++  if (duplicateFieldKey(observed, "pipelineUpdateChannel")) {
++    return { status: "unknown", updateChannel: null, source: "project-config", reason: "malformed-configuration" };
++  }
++  if (!Object.hasOwn(observed.value, "pipelineUpdateChannel")) {
++    return { status: "absent", updateChannel: null, source: null, reason: null };
++  }
++  if (!isPipelineUpdateChannel(observed.value.pipelineUpdateChannel)) {
++    return { status: "unknown", updateChannel: null, source: "project-config", reason: "invalid-channel" };
++  }
++  return {
++    status: "ready",
++    updateChannel: observed.value.pipelineUpdateChannel,
++    source: "project-config",
++    reason: null,
++  };
++}
++
++/**
++ * Read back the closed portable alpha-ref field (ADR-0078 D3). Same
++ * read/validate/default shape as `readProjectPipelineUpdateChannel`: only
++ * this persisted project field may name the branch alpha follows -- no
++ * caller-provided ref is ever accepted here or downstream.
++ */
++export function readProjectPipelineUpdateAlphaRef(repoPath, deps = {}) {
++  const observed = readCalibration(repoPath, deps);
++  if (observed.status === "absent") {
++    return { status: "absent", alphaRef: null, source: null, reason: null };
++  }
++  if (observed.status !== "ready") {
++    return { status: "unknown", alphaRef: null, source: "project-config", reason: "channel-unavailable" };
++  }
++  if (duplicateFieldKey(observed, "pipelineUpdateAlphaRef")) {
++    return { status: "unknown", alphaRef: null, source: "project-config", reason: "malformed-configuration" };
++  }
++  if (!Object.hasOwn(observed.value, "pipelineUpdateAlphaRef")) {
++    return { status: "absent", alphaRef: null, source: null, reason: null };
++  }
++  const raw = observed.value.pipelineUpdateAlphaRef;
++  if (!isPipelineUpdateAlphaRef(raw)) {
++    return { status: "unknown", alphaRef: null, source: "project-config", reason: "invalid-alpha-ref" };
++  }
++  return { status: "ready", alphaRef: raw, source: "project-config", reason: null };
++}
++
++/**
++ * Read back the optional per-channel ref override from the same neutral
++ * calibration file as the channel: `pipelineUpdateRefs`, an object keyed by
++ * channel name (`{"alpha": "refs/heads/feat/x"}`). Read-only here; the value is
++ * validated per requested channel, so a bad entry for one channel never
++ * affects another. Absent -> `{status:"absent"}`; invalid -> typed `unknown`.
++ */
++export function readProjectPipelineUpdateRef(repoPath, channel, deps = {}) {
++  const observed = readCalibration(repoPath, deps);
++  if (observed.status === "absent") {
++    return { status: "absent", ref: null, source: null, reason: null };
++  }
++  if (observed.status !== "ready") {
++    return { status: "unknown", ref: null, source: "project-config", reason: "channel-unavailable" };
++  }
++  if (duplicateFieldKey(observed, "pipelineUpdateRefs")) {
++    return { status: "unknown", ref: null, source: "project-config", reason: "malformed-configuration" };
++  }
++  if (!Object.hasOwn(observed.value, "pipelineUpdateRefs")) {
++    return { status: "absent", ref: null, source: null, reason: null };
++  }
++  const map = observed.value.pipelineUpdateRefs;
++  if (!isObject(map)) {
++    return { status: "unknown", ref: null, source: "project-config", reason: "invalid-channel-ref" };
++  }
++  if (!isPipelineUpdateChannel(channel) || !Object.hasOwn(map, channel)) {
++    return { status: "absent", ref: null, source: null, reason: null };
++  }
++  if (!isPipelineUpdateChannelRef(map[channel])) {
++    return { status: "unknown", ref: null, source: "project-config", reason: "invalid-channel-ref" };
++  }
++  return { status: "ready", ref: map[channel], source: "project-config", reason: null };
++}
++
++function trustedTopology({ distributionTopology, selfApplication }) {
++  if (distributionTopology !== undefined) {
++    return TOPOLOGIES.has(distributionTopology) ? distributionTopology : null;
++  }
++  // Only explicit lifecycle/project authority may establish self-application.
++  // The loaded host selector (including local development) is irrelevant.
++  return selfApplication === true ? "local-self-development" : "installed-consumer";
++}
++
++/**
++ * Resolve project override or the trusted per-project default. Preserve the
++ * legacy alphaRef readback for migration diagnostics; channel resolution no
++ * longer consumes it, because Alpha follows published main.
++ */
++export function resolvePipelineUpdateChannel(options = {}) {
++  const resolved = resolvePipelineUpdateChannelBase(options);
++  const refConfig = options.refConfig;
++  // Additive: the key exists only when an override read was supplied, so every
++  // pre-existing resolution shape is byte-identical.
++  if (refConfig === undefined || refConfig === null || resolved.status !== "ready") return resolved;
++  return {
++    ...resolved,
++    refOverride: refConfig.status === "ready" && isPipelineUpdateChannelRef(refConfig.ref)
++      ? { status: "ready", ref: refConfig.ref, reason: null }
++      : refConfig.status === "absent"
++        ? { status: "absent", ref: null, reason: null }
++        : { status: "unknown", ref: null, reason: refConfig.reason ?? "invalid-channel-ref" },
++  };
++}
++
++function resolvePipelineUpdateChannelBase(options = {}) {
++  const projectConfig = options.projectConfig;
++  const alphaRefConfig = options.alphaRefConfig;
++  const alphaRef = alphaRefConfig?.status === "ready" ? alphaRefConfig.alphaRef : null;
++  // Report the legacy field's distinct diagnostic without letting it select
++  // a branch or change the status of the active channel.
++  const alphaRefReason = alphaRefConfig?.status === "unknown" ? alphaRefConfig.reason : null;
++  if (projectConfig?.status === "unknown") {
++    return { status: "unknown", channel: null, source: "project-config", topology: null, alphaRef, alphaRefReason, reason: "channel-unavailable" };
++  }
++  if (projectConfig?.status === "ready") {
++    return isPipelineUpdateChannel(projectConfig.updateChannel)
++      ? { status: "ready", channel: projectConfig.updateChannel, source: "project-config", topology: null, alphaRef, alphaRefReason, reason: null }
++      : { status: "unknown", channel: null, source: "project-config", topology: null, alphaRef, alphaRefReason, reason: "channel-unavailable" };
++  }
++  const topology = trustedTopology(options);
++  if (!topology) {
++    return { status: "unknown", channel: null, source: null, topology: null, alphaRef, alphaRefReason, reason: "channel-unavailable" };
++  }
++  return {
++    status: "ready",
++    channel: topology === "local-self-development" ? "alpha" : "stable",
++    source: "distribution-default",
++    topology,
++    alphaRef,
++    alphaRefReason,
++    reason: null,
++  };
++}
++
++function planBinding(repoPath, channel, preimageSha256, postimageSha256) {
++  return {
++    schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA,
++    repo: resolve(repoPath),
++    calibrationPath: NEUTRAL_CALIBRATION,
++    channel,
++    preimageSha256,
++    postimageSha256,
++  };
++}
++
++export function planPipelineUpdateChannel(repoPath, channel, deps = {}) {
++  if (!isPipelineUpdateChannel(channel)) {
++    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: "invalid-channel" };
++  }
++  const observed = readCalibration(repoPath, deps);
++  if (observed.status !== "ready") {
++    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: observed.reason };
++  }
++  // Refuse an ambiguous or invalid existing channel before digest binding.
++  if (duplicateFieldKey(observed, "pipelineUpdateChannel")) {
++    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: "malformed-configuration" };
++  }
++  if (Object.hasOwn(observed.value, "pipelineUpdateChannel")
++    && !isPipelineUpdateChannel(observed.value.pipelineUpdateChannel)) {
++    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: "invalid-channel" };
++  }
++  const postimage = channelPostimage(observed, channel);
++  const binding = planBinding(repoPath, channel, observed.rawSha256, sha256(postimage));
++  const planSha256 = sha256(canonicalJson(binding));
++  const current = observed.raw === postimage;
++  return {
++    ...binding,
++    status: current ? "current" : "ready",
++    planSha256,
++    applyAction: {
++      kind: "command",
++      executable: "node",
++      mutation: !current,
++      requiresConfirmation: !current,
++      executionBoundary: "host-authorized-wsl",
++      argv: [
++        SCRIPT_PATH, "apply", "--repo", binding.repo, "--channel", channel,
++        "--expected-calibration-sha256", binding.preimageSha256,
++        "--expected-postimage-sha256", binding.postimageSha256,
++        "--plan-sha256", planSha256, "--activate",
++      ],
++      expected: {
++        schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA,
++        statuses: current ? ["replayed"] : ["applied", "replayed"],
++      },
++    },
++  };
++}
++
++/** Kept for callers with old imports; Alpha now follows main. */
++export function planPipelineUpdateAlphaRef() {
++  return { schema: PIPELINE_UPDATE_ALPHA_REF_PLAN_SCHEMA, status: "unknown", reason: "alpha-ref-retired" };
++}
++
++function transactionFailure(reason, committed = false) {
++  const error = new Error(reason);
++  error.transactionReason = reason;
++  error.committed = committed;
++  return error;
++}
++
++function lockOwned(lock, fs) {
++  try {
++    return sameObject(lock.identity, identity(fs.fstat(lock.fd)))
++      && sameObject(lock.identity, identity(fs.lstat(lock.path)))
++      && sameObject(lock.directoryIdentity, physicalDirectoryIdentity(lock.directory, fs));
++  } catch {
++    return false;
++  }
++}
++
++function acquireWriterLock(observation, planSha256, deps) {
++  const fs = filesystem(deps);
++  const directory = dirname(observation.path);
++  const path = `${observation.path}.pipeline-update-channel.lock`;
++  let directoryIdentity;
++  try { directoryIdentity = physicalDirectoryIdentity(directory, fs); } catch { directoryIdentity = null; }
++  if (!directoryIdentity) {
++    return { ok: false, reason: "writer-path-unsafe", committed: false };
++  }
++  const nonce = (deps.nonce ?? (() => randomBytes(16).toString("hex")))();
++  if (!/^[a-f0-9]{32}$/u.test(nonce)) {
++    return { ok: false, reason: "write-unavailable", committed: false };
++  }
++  const owner = `${JSON.stringify({
++    schema: "pipeline.pipeline-update-channel-lock.v1",
++    nonce,
++    planSha256,
++  })}\n`;
++  let fd;
++  let lockIdentity = null;
++  try {
++    fd = fs.open(
++      path,
++      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
++        | (fs.constants.O_NOFOLLOW ?? 0),
++      0o600,
++    );
++    lockIdentity = identity(fs.fstat(fd));
++    if (!lockIdentity || !sameObject(lockIdentity, identity(fs.lstat(path)))) {
++      throw transactionFailure("writer-lock-unsafe");
++    }
++    if (!sameObject(directoryIdentity, physicalDirectoryIdentity(directory, fs))) {
++      throw transactionFailure("writer-path-unsafe");
++    }
++    fs.write(fd, owner);
++    fs.fsync(fd);
++    if (!syncDirectory(directory, fs).ok) throw transactionFailure("writer-lock-durability-unknown");
++    return {
++      ok: true,
++      path,
++      fd,
++      identity: lockIdentity,
++      nonce,
++      directory,
++      directoryIdentity,
++      fs,
++    };
++  } catch (error) {
++    if (fd !== undefined) {
++      try { fs.close(fd); } catch { /* cleanup continues by identity */ }
++    }
++    if (lockIdentity) unlinkOwned(path, lockIdentity, fs);
++    return {
++      ok: false,
++      reason: error?.code === "EEXIST"
++        ? "writer-locked"
++        : error?.transactionReason ?? "write-unavailable",
++      committed: false,
++    };
++  }
++}
++
++function releaseWriterLock(lock) {
++  const owned = lockOwned(lock, lock.fs);
++  try { lock.fs.close(lock.fd); } catch { return false; }
++  if (!owned || !unlinkOwned(lock.path, lock.identity, lock.fs)) return false;
++  return syncDirectory(lock.directory, lock.fs).ok;
++}
++
++function atomicReplaceCalibration(repoPath, observation, postimage, options, deps) {
++  const lock = acquireWriterLock(observation, options.planSha256, deps);
++  if (!lock.ok) return lock;
++  const { fs } = lock;
++  const temporary = `${observation.path}.pipeline-update-channel.${lock.nonce}.tmp`;
++  let temporaryFd;
++  let temporaryIdentity = null;
++  let renamed = false;
++  let outcome;
++  try {
++    if (!lockOwned(lock, fs)) throw transactionFailure("writer-lock-lost");
++    temporaryFd = fs.open(
++      temporary,
++      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
++        | (fs.constants.O_NOFOLLOW ?? 0),
++      observation.identity.mode,
++    );
++    temporaryIdentity = identity(fs.fstat(temporaryFd));
++    if (!temporaryIdentity
++      || !sameObject(temporaryIdentity, identity(fs.lstat(temporary)))) {
++      throw transactionFailure("temporary-file-unsafe");
++    }
++    fs.write(temporaryFd, postimage);
++    fs.fchmod(temporaryFd, observation.identity.mode);
++    fs.fsync(temporaryFd);
++    fs.close(temporaryFd);
++    temporaryFd = undefined;
++    const prepared = readPhysicalFile(temporary, fs);
++    if (!sameObject(temporaryIdentity, prepared.identity)
++      || sha256(prepared.bytes) !== options.expectedPostimageSha256) {
++      throw transactionFailure("temporary-file-invalid");
++    }
++    if (!lockOwned(lock, fs)) throw transactionFailure("writer-lock-lost");
++    deps.beforeCommitValidation?.({ target: observation.path, temporary });
++    const current = readCalibration(repoPath, deps);
++    if (current.status !== "ready"
++      || !sameObject(observation.identity, current.identity)
++      || current.rawSha256 !== options.expectedCalibrationSha256) {
++      throw transactionFailure("calibration-drift");
++    }
++    if (!lockOwned(lock, fs)) throw transactionFailure("writer-lock-lost");
++    const commitPreimage = readPhysicalFile(observation.path, fs);
++    if (!sameObject(observation.identity, commitPreimage.identity)
++      || sha256(commitPreimage.bytes) !== options.expectedCalibrationSha256) {
++      throw transactionFailure("calibration-drift");
++    }
++    fs.rename(temporary, observation.path);
++    renamed = true;
++    if (!syncDirectory(dirname(observation.path), fs).ok) {
++      throw transactionFailure("commit-durability-unknown", true);
++    }
++    const committed = readPhysicalFile(observation.path, fs);
++    if (!sameObject(temporaryIdentity, committed.identity)
++      || sha256(committed.bytes) !== options.expectedPostimageSha256) {
++      throw transactionFailure("commit-readback-failed", true);
++    }
++    outcome = { ok: true, committed: true, reason: null };
++  } catch (error) {
++    if (renamed && error?.committed !== true) {
++      try {
++        const committed = readPhysicalFile(observation.path, fs);
++        if (sameObject(temporaryIdentity, committed.identity)
++          && sha256(committed.bytes) === options.expectedPostimageSha256) {
++          error.committed = true;
++        }
++      } catch { /* commit disposition remains indeterminate */ }
++    }
++    outcome = {
++      ok: false,
++      committed: error?.committed ?? (renamed ? null : false),
++      reason: error?.transactionReason
++        ?? (renamed ? "commit-indeterminate" : "write-unavailable"),
++    };
++  } finally {
++    if (temporaryFd !== undefined) {
++      try { fs.close(temporaryFd); } catch { /* cleanup continues by identity */ }
++    }
++    if (!renamed && temporaryIdentity) unlinkOwned(temporary, temporaryIdentity, fs);
++    const released = releaseWriterLock(lock);
++    if (!released && outcome?.ok) {
++      outcome = { ok: false, committed: true, reason: "writer-lock-release-failed" };
++    }
++  }
++  return outcome;
++}
++
++export function applyPipelineUpdateChannel(repoPath, options = {}, deps = {}) {
++  const unknown = (reason, committed) => ({
++    schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA,
++    status: "unknown",
++    channel: isPipelineUpdateChannel(options.channel) ? options.channel : null,
++    reason,
++    ...(committed === undefined ? {} : { committed }),
++  });
++  if (options.activate !== true) return unknown("activation-required");
++  if (!isPipelineUpdateChannel(options.channel)) return unknown("invalid-channel");
++  if (![options.expectedCalibrationSha256, options.expectedPostimageSha256, options.planSha256].every((value) => SHA256.test(value ?? ""))) {
++    return unknown("invalid-plan");
++  }
++  const binding = planBinding(
++    repoPath,
++    options.channel,
++    options.expectedCalibrationSha256,
++    options.expectedPostimageSha256,
++  );
++  if (sha256(canonicalJson(binding)) !== options.planSha256) return unknown("invalid-plan");
++  const observed = readCalibration(repoPath, deps);
++  if (observed.status !== "ready") return unknown(observed.reason);
++  // Check the channel field before the replay shortcut or digest comparison.
++  if (duplicateFieldKey(observed, "pipelineUpdateChannel")) return unknown("malformed-configuration");
++  if (Object.hasOwn(observed.value, "pipelineUpdateChannel")
++    && !isPipelineUpdateChannel(observed.value.pipelineUpdateChannel)) return unknown("invalid-channel");
++  if (observed.rawSha256 === options.expectedPostimageSha256
++    && observed.value.pipelineUpdateChannel === options.channel) {
++    return { ...binding, status: "replayed", planSha256: options.planSha256, reason: null };
++  }
++  if (observed.rawSha256 !== options.expectedCalibrationSha256) return unknown("calibration-drift");
++  const postimage = channelPostimage(observed, options.channel);
++  if (sha256(postimage) !== options.expectedPostimageSha256) return unknown("plan-drift");
++  const transaction = atomicReplaceCalibration(repoPath, observed, postimage, options, deps);
++  if (!transaction.ok) return unknown(transaction.reason, transaction.committed);
++  const readback = readCalibration(repoPath, deps);
++  if (readback.status !== "ready"
++    || readback.rawSha256 !== options.expectedPostimageSha256
++    || readback.value.pipelineUpdateChannel !== options.channel) {
++    return unknown("readback-failed", true);
++  }
++  return { ...binding, status: "applied", planSha256: options.planSha256, reason: null };
++}
++
++export function applyPipelineUpdateAlphaRef(_repoPath, options = {}) {
++  return {
++    schema: PIPELINE_UPDATE_ALPHA_REF_PLAN_SCHEMA,
++    status: "unknown",
++    alphaRef: isPipelineUpdateAlphaRef(options.alphaRef) ? options.alphaRef : null,
++    reason: "alpha-ref-retired",
++  };
++}
+diff --git a/plugins/pipeline-core/lib/ruleset-freshness-core.mjs b/plugins/pipeline-core/lib/ruleset-freshness-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..2cb01810385e0463dfe55ab48bcd33781fd286ec
+--- /dev/null
++++ b/plugins/pipeline-core/lib/ruleset-freshness-core.mjs
+@@ -0,0 +1,499 @@
++// SPDX-License-Identifier: SUL-1.0
++
++/**
++ * Observe loaded Pipeline update availability independently of repository
++ * branch/upstream freshness. Remote objects land only in a disposable bare
++ * repository; this helper never mutates project or loaded-plugin refs, config,
++ * index, or worktree. The code lives in lib so a hook reaches it without importing
++ * scripts/ (candidate 33 layer order); scripts/ruleset-freshness.mjs and
++ * hooks/staleness-check.mjs import and re-export the same names.
++ */
++import { mkdtempSync, readFileSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, isAbsolute, join, resolve } from "node:path";
++import { spawnSync } from "node:child_process";
++import { fileURLToPath } from "node:url";
++
++import {
++  comparePipelineVersions,
++  evaluateRulesetUpdatePolicy,
++  readRulesetUpdatePolicy,
++} from "./ruleset-update-policy-core.mjs";
++import {
++  readProjectPipelineUpdateAlphaRef,
++  readProjectPipelineUpdateChannel,
++  readProjectPipelineUpdateRef,
++  resolvePipelineUpdateChannel,
++} from "./pipeline-update-channel-core.mjs";
++
++export const PLUGIN_ID = "pipeline-core@agent-pipeline";
++export const PIPELINE_UPDATE_AVAILABILITY_SCHEMA =
++  "pipeline.pipeline-update-availability.v1";
++
++/** Marketplace URL resolver retained as the shared, read-only source boundary. */
++export function resolveMarketplaceUrl({ settingsPath, pluginId = PLUGIN_ID }) {
++  let settings;
++  try {
++    settings = JSON.parse(readFileSync(settingsPath, "utf8"));
++  } catch {
++    return null;
++  }
++  const marketplaceName = pluginId.split("@")[1];
++  if (!marketplaceName) return null;
++  const source = settings?.extraKnownMarketplaces?.[marketplaceName]?.source;
++  if (source?.source === "github" && typeof source.repo === "string" && source.repo !== "") {
++    return `https://github.com/${source.repo}.git`;
++  }
++  if (source?.source === "gitlab" && typeof source.repo === "string" && source.repo !== "") {
++    const host = typeof source.host === "string" && source.host !== ""
++      ? source.host
++      : "gitlab.com";
++    return `https://${host}/${source.repo}.git`;
++  }
++  return null;
++}
++
++export const OID = /^[0-9a-f]{40}$/iu;
++export const DEFAULT_TIMEOUT_MS = 30_000;
++const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
++const MANIFEST_RELATIVE_PATH = "plugins/pipeline-core/.codex-plugin/plugin.json";
++
++export function run(command, args, options = {}) {
++  return (options.spawn ?? spawnSync)(command, args, {
++    cwd: options.cwd,
++    encoding: "utf8",
++    timeout: options.timeout ?? 5_000,
++    // spawnSync's default killSignal (SIGTERM) can be trapped or otherwise
++    // ignored by a stuck child (observed with `git` against a hung remote),
++    // in which case spawnSync blocks until the child actually exits instead
++    // of settling near `timeout` -- the "unsettled top-level await" hang.
++    // SIGKILL cannot be trapped, so it guarantees the call settles.
++    killSignal: options.killSignal ?? "SIGKILL",
++    shell: false,
++    env: options.env ?? process.env,
++  });
++}
++
++export function git(repo, args, options = {}) {
++  return run("git", ["-C", repo, ...args], { ...options, cwd: undefined });
++}
++
++function manifestIdentity(text) {
++  try {
++    const value = JSON.parse(text);
++    return {
++      version: typeof value?.version === "string" && value.version.trim() !== ""
++        ? value.version
++        : null,
++      commit: OID.test(value?.gitCommitSha ?? "")
++        ? value.gitCommitSha.toLowerCase()
++        : null,
++    };
++  } catch {
++    return { version: null, commit: null };
++  }
++}
++
++function loadedIdentity(options = {}) {
++  const pluginRoot = resolve(options.pluginRoot ?? PLUGIN_ROOT);
++  let manifest = { version: null, commit: null };
++  try {
++    manifest = manifestIdentity(readFileSync(join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"));
++  } catch {
++    manifest = { version: null, commit: null };
++  }
++  const version = options.loadedVersion ?? manifest.version;
++  let commit = options.loadedCommit ?? options.loadedSha ?? manifest.commit;
++  let commitSource = options.loadedCommit || options.loadedSha
++    ? "explicit"
++    : manifest.commit
++      ? "loaded-plugin-manifest"
++      : null;
++  if (!commit) {
++    const observed = git(pluginRoot, ["rev-parse", "--verify", "HEAD"], options);
++    const candidate = String(observed.stdout ?? "").trim().toLowerCase();
++    if (observed.status === 0 && OID.test(candidate)) {
++      commit = candidate;
++      commitSource = "loaded-plugin-git";
++    }
++  }
++  if (!OID.test(commit ?? "")) {
++    commit = null;
++    commitSource = null;
++  }
++  return { version, commit, commitSource, pluginRoot };
++}
++
++export function result(status, fields = {}) {
++  const updateAvailable = status === "update-available";
++  const policyDisposition = fields.policyDisposition
++    ?? evaluateRulesetUpdatePolicy(null, fields.loaded);
++  return {
++    schema: PIPELINE_UPDATE_AVAILABILITY_SCHEMA,
++    status,
++    pipelineUpdateAvailability: status,
++    channel: fields.channel?.channel ?? null,
++    channelSource: fields.channel?.source ?? null,
++    // On a failed ls-remote (timeout / remote-unavailable) nothing was selected,
++    // but the effective ref was the one asked for, so it is reported.
++    ref: fields.selected?.ref
++      ?? (["timeout", "remote-unavailable"].includes(fields.reason) ? fields.refInfo?.ref ?? null : null),
++    refSource: fields.refInfo?.refSource ?? null,
++    refDiagnostic: fields.refInfo?.refDiagnostic ?? null,
++    version: fields.selected?.version ?? null,
++    commit: fields.selected?.commit ?? null,
++    loaded: {
++      version: fields.loaded?.version ?? null,
++      commit: fields.loaded?.commit ?? null,
++      commitSource: fields.loaded?.commitSource ?? null,
++    },
++    marketplace: {
++      version: fields.marketplace?.version ?? null,
++      commit: fields.marketplace?.commit ?? null,
++    },
++    updateAvailable,
++    updateRecommended: updateAvailable || policyDisposition.blocking,
++    policyDisposition,
++    blocking: policyDisposition.blocking,
++    reason: fields.reason ?? null,
++  };
++}
++
++function validTag(ref) {
++  const numeric = "(?:0|[1-9]\\d*)";
++  const match = String(ref).match(new RegExp(`^refs/tags/v(${numeric}\\.${numeric}\\.${numeric})(?:-beta\\.(${numeric}))?$`, "u"));
++  if (!match) return null;
++  return {
++    core: match[1],
++    beta: match[2] === undefined ? null : Number(match[2]),
++    version: `${match[1]}${match[2] === undefined ? "" : `-beta.${match[2]}`}`,
++  };
++}
++
++function selectedTagFromRemote(output, channel) {
++  const tags = new Map();
++  let ambiguous = false;
++  for (const line of String(output ?? "").trim().split("\n")) {
++    const match = line.match(/^([0-9a-f]{40})\s+(refs\/tags\/[^\s^]+)(\^\{\})?$/iu);
++    if (!match) continue;
++    const [, commit, ref, peeled] = match;
++    const parsed = validTag(ref);
++    if (!parsed) continue;
++    const current = tags.get(ref) ?? { ref, ...parsed, commit: null, peeled: null };
++    const field = peeled ? "peeled" : "commit";
++    const oid = commit.toLowerCase();
++    if (current[field] !== null && current[field] !== oid) ambiguous = true;
++    current[field] = oid;
++    tags.set(ref, current);
++  }
++  if (ambiguous) return { selected: null, reason: "channel-ambiguous" };
++  const candidates = [...tags.values()]
++    .map((tag) => ({ ref: tag.ref, version: tag.version, commit: tag.peeled ?? tag.commit }))
++    .filter((tag) => OID.test(tag.commit ?? ""));
++  const descending = (left, right) => {
++    const compared = comparePipelineVersions(left.version, right.version);
++    return compared === null ? 0 : -compared;
++  };
++  if (channel === "stable") {
++    const finals = candidates.filter((tag) => validTag(tag.ref)?.beta === null);
++    finals.sort(descending);
++    return finals[0]
++      ? { selected: finals[0], reason: null }
++      : { selected: null, reason: "channel-unavailable" };
++  }
++
++  const betas = candidates.filter((tag) => validTag(tag.ref)?.beta !== null);
++  betas.sort(descending);
++  return betas[0]
++    ? { selected: betas[0], reason: null }
++    : { selected: null, reason: "channel-unavailable" };
++}
++
++const DEFAULT_CHANNEL_REF = "refs/heads/main";
++// Module-level handle so inspect can shadow `result` locally.
++const resultBase = (status, fields) => result(status, fields);
++
++/**
++ * Effective branch ref for a resolved channel (PO decision #25): the built-in
++ * default (`refs/heads/main`, unchanged for every channel) unless the persisted
++ * per-channel override is valid. An invalid override never throws; it yields a
++ * typed diagnostic and the default. Returns null when the channel is not ready.
++ */
++function effectiveChannelRef(channel) {
++  if (channel?.status !== "ready") return null;
++  const override = channel.refOverride;
++  if (override?.status === "ready") {
++    return { ref: override.ref, refSource: "configured", refDiagnostic: null };
++  }
++  return {
++    ref: DEFAULT_CHANNEL_REF,
++    refSource: "default",
++    refDiagnostic: override?.status === "unknown" ? override.reason ?? "invalid-channel-ref" : null,
++  };
++}
++
++/**
++ * `channel` is the full resolved channel-config object. Alpha follows main,
++ * beta selects a prerelease tag on main, and stable selects a final tag.
++ */
++function selectedChannelTarget(remoteUrl, channel, options) {
++  const branchRef = effectiveChannelRef(channel)?.ref ?? DEFAULT_CHANNEL_REF;
++  const escapedRef = branchRef.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
++  const selectors = channel.channel === "alpha"
++    ? [branchRef]
++    : [branchRef, "refs/tags/*"];
++  const remote = run("git", ["ls-remote", remoteUrl, ...selectors], {
++    ...options,
++    timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
++    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
++  });
++  if (remote.status !== 0) {
++    return { selected: null, reason: remote.error?.code === "ETIMEDOUT" || remote.signal ? "timeout" : "remote-unavailable" };
++  }
++  if (channel.channel === "alpha") {
++    const ref = branchRef;
++    const line = String(remote.stdout ?? "").trim().match(new RegExp(`^([0-9a-f]{40})\\s+${escapedRef}$`, "imu"));
++    return line
++      ? { selected: { ref, version: null, commit: line[1].toLowerCase() }, reason: null }
++      : { selected: null, reason: "channel-unavailable" };
++  }
++  if (channel.channel === "beta" || channel.channel === "stable") {
++    const prefix = channel.channel;
++    const mainLines = String(remote.stdout ?? "").trim().split("\n")
++      .filter((line) => line.endsWith(`\t${branchRef}`));
++    if (mainLines.length !== 1) {
++      return { selected: null, reason: mainLines.length ? `${prefix}-main-ambiguous` : `${prefix}-main-unavailable` };
++    }
++    const main = mainLines[0].match(new RegExp(`^([0-9a-f]{40})\\s+${escapedRef}$`, "iu"));
++    if (!main) return { selected: null, reason: `${prefix}-main-ambiguous` };
++    const tag = selectedTagFromRemote(remote.stdout, channel.channel);
++    if (!tag.selected) {
++      const reason = channel.channel === "beta"
++        ? tag.reason === "channel-ambiguous" ? "beta-tag-ambiguous" : "beta-tag-unavailable"
++        : tag.reason;
++      return { selected: null, reason };
++    }
++    return {
++      selected: tag.selected,
++      baseline: { ref: branchRef, version: null, commit: main[1].toLowerCase() },
++      reason: null,
++    };
++  }
++}
++
++/**
++ * Bridge lifecycle-owned distribution topology into the closed channel
++ * resolver. Only the persisted project field may override the trusted
++ * distribution default; no caller-provided channel, URL, or Git ref crosses
++ * this boundary.
++ */
++export function resolvePipelineUpdateChannelConfig(repoPath, options = {}) {
++  const base = {
++    projectConfig: options.projectConfig ?? readProjectPipelineUpdateChannel(repoPath),
++    alphaRefConfig: options.alphaRefConfig ?? readProjectPipelineUpdateAlphaRef(repoPath),
++    distributionTopology: options.distributionTopology,
++    selfApplication: options.selfApplication === true,
++  };
++  const first = resolvePipelineUpdateChannel(base);
++  if (first.status !== "ready") return first;
++  // PO decision #25: the optional per-channel ref override comes only from the
++  // same persisted project configuration as the channel -- never from the
++  // user's working-repository branch or any caller-provided Git ref string.
++  let refConfig;
++  try {
++    refConfig = options.refConfig ?? readProjectPipelineUpdateRef(repoPath, first.channel);
++  } catch {
++    refConfig = { status: "unknown", ref: null, reason: "channel-unavailable" };
++  }
++  return resolvePipelineUpdateChannel({ ...base, refConfig });
++}
++
++function statusFromVersions(loadedVersion, marketplaceVersion) {
++  const compared = comparePipelineVersions(loadedVersion, marketplaceVersion);
++  if (compared === null) return null;
++  if (compared < 0) return "update-available";
++  if (compared > 0) return "local-ahead";
++  return "current";
++}
++
++function relation(counts) {
++  const match = String(counts.stdout ?? "").trim().match(/^(\d+)\s+(\d+)$/u);
++  if (counts.status !== 0 || !match) return null;
++  const ahead = Number(match[1]);
++  const behind = Number(match[2]);
++  if (ahead === 0 && behind === 0) return "current";
++  if (ahead === 0) return "update-available";
++  if (behind === 0) return "local-ahead";
++  return null;
++}
++
++function pluginObjectPath(pluginRoot, options) {
++  const observed = git(pluginRoot, ["rev-parse", "--git-path", "objects"], options);
++  const raw = String(observed.stdout ?? "").trim();
++  if (observed.status !== 0 || raw === "") return null;
++  return isAbsolute(raw) ? raw : resolve(pluginRoot, raw);
++}
++
++function readMarketplaceVersion(temporary, env, options) {
++  const path = options.marketplaceManifestPath ?? MANIFEST_RELATIVE_PATH;
++  const observed = run("git", [
++    "--git-dir",
++    temporary,
++    "show",
++    `refs/pipeline/marketplace:${path}`,
++  ], { ...options, env });
++  return observed.status === 0 ? manifestIdentity(observed.stdout).version : null;
++}
++
++function compareLoadedToMarketplace(temporary, env, loaded, marketplace, options) {
++  if (loaded.commit) {
++    const localRef = run("git", [
++      "--git-dir",
++      temporary,
++      "update-ref",
++      "refs/pipeline/loaded",
++      loaded.commit,
++    ], { ...options, env });
++    if (localRef.status === 0) {
++      const status = relation(run("git", [
++        "--git-dir",
++        temporary,
++        "rev-list",
++        "--left-right",
++        "--count",
++        "refs/pipeline/loaded...refs/pipeline/marketplace",
++      ], { ...options, env }));
++      if (status) return { status, reason: null };
++      return { status: "unknown", reason: "loaded-marketplace-diverged" };
++    }
++  }
++  const versionStatus = statusFromVersions(loaded.version, marketplace.version);
++  return versionStatus
++    ? { status: versionStatus, reason: loaded.commit ? "loaded-commit-unavailable" : "version-comparison" }
++    : { status: "unknown", reason: "loaded-comparison-unavailable" };
++}
++
++function tagMainRelation(temporary, env, channel, options) {
++  const counts = run("git", [
++    "--git-dir", temporary, "rev-list", "--left-right", "--count",
++    "refs/pipeline/marketplace...refs/pipeline/channel-main",
++  ], { ...options, env });
++  const match = String(counts.stdout ?? "").trim().match(/^(\d+)\s+(\d+)$/u);
++  if (counts.status !== 0 || !match) return `${channel}-ancestry-unavailable`;
++  return Number(match[1]) === 0 ? null : `${channel}-tag-outside-main`;
++}
++
++export function inspectPipelineUpdateAvailability(repoPath, options = {}) {
++  const repo = resolve(repoPath);
++  const loaded = loadedIdentity(options);
++  const channel = resolvePipelineUpdateChannelConfig(repo, {
++    ...options,
++    pluginRoot: loaded.pluginRoot,
++  });
++  const refInfo = effectiveChannelRef(channel);
++  // Every result below carries the effective ref and its source.
++  const result = (status, fields = {}) => resultBase(status, { ...fields, refInfo });
++  const settingsPath = options.settingsPath ?? join(repo, ".claude", "settings.json");
++  const remoteUrl = options.remoteUrl ?? resolveMarketplaceUrl({ settingsPath });
++  const policy = options.policy !== undefined
++    ? options.policy
++    : readRulesetUpdatePolicy(options.policyPath ?? join(loaded.pluginRoot, "config", "ruleset-update-policy.v1.json"));
++  if (channel.status !== "ready") {
++    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
++    return result("unknown", { loaded, channel, policyDisposition, reason: "channel-unavailable" });
++  }
++  if (!remoteUrl) {
++    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
++    return result("unknown", { loaded, channel, policyDisposition, reason: "channel-unavailable" });
++  }
++  const target = selectedChannelTarget(remoteUrl, channel, options);
++  if (!target.selected) {
++    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
++    return result("unknown", {
++      loaded,
++      channel,
++      policyDisposition,
++      reason: target.reason,
++    });
++  }
++  const selected = target.selected;
++
++  const temporary = mkdtempSync(join(tmpdir(), "pipeline-update-availability-"));
++  try {
++    const init = run("git", ["init", "--bare", "--quiet", temporary], options);
++    if (init.status !== 0) {
++      return result("unknown", {
++        loaded,
++        channel,
++        selected,
++        marketplace: { version: selected.version, commit: selected.commit },
++        policyDisposition: evaluateRulesetUpdatePolicy(policy, loaded),
++        reason: "comparison-init-failed",
++      });
++    }
++    const alternate = pluginObjectPath(loaded.pluginRoot, options);
++    const env = {
++      ...process.env,
++      ...(alternate ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate } : {}),
++      GIT_TERMINAL_PROMPT: "0",
++      GIT_CONFIG_NOSYSTEM: "1",
++    };
++    const fetch = run("git", [
++      "--git-dir",
++      temporary,
++      "-c",
++      "maintenance.auto=false",
++      "fetch",
++      "--quiet",
++      "--no-tags",
++      "--no-recurse-submodules",
++      "--no-write-fetch-head",
++      remoteUrl,
++      `${selected.commit}:refs/pipeline/marketplace`,
++      ...(target.baseline ? [`${target.baseline.commit}:refs/pipeline/channel-main`] : []),
++    ], {
++      ...options,
++      timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
++      env,
++    });
++    if (fetch.status !== 0) {
++      return result("unknown", {
++        loaded,
++        channel,
++        selected,
++        marketplace: { version: selected.version, commit: selected.commit },
++        policyDisposition: evaluateRulesetUpdatePolicy(policy, loaded),
++        reason: fetch.error?.code === "ETIMEDOUT" || fetch.signal
++          ? "timeout"
++          : "remote-object-unavailable",
++      });
++    }
++    const marketplace = {
++      version: options.marketplaceVersion ?? selected.version ?? readMarketplaceVersion(temporary, env, options),
++      commit: selected.commit,
++    };
++    if (target.baseline) {
++      const ancestryReason = tagMainRelation(temporary, env, channel.channel, options);
++      if (ancestryReason) {
++        return result("unknown", {
++          loaded, marketplace, channel,
++          selected: { ...selected, version: marketplace.version },
++          policyDisposition: evaluateRulesetUpdatePolicy(policy, loaded),
++          reason: ancestryReason,
++        });
++      }
++    }
++    const compared = compareLoadedToMarketplace(temporary, env, loaded, marketplace, options);
++    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
++    return result(compared.status, {
++      loaded,
++      marketplace,
++      channel,
++      selected: { ...selected, version: marketplace.version },
++      policyDisposition,
++      reason: compared.reason,
++    });
++  } finally {
++    rmSync(temporary, { recursive: true, force: true });
++  }
++}
+diff --git a/plugins/pipeline-core/lib/ruleset-update-policy-core.mjs b/plugins/pipeline-core/lib/ruleset-update-policy-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..a1f96be7136fc6f6ce7fa2c7e0f6ca431a8fae5f
+--- /dev/null
++++ b/plugins/pipeline-core/lib/ruleset-update-policy-core.mjs
+@@ -0,0 +1,195 @@
++// SPDX-License-Identifier: SUL-1.0
++
++import { createHash } from "node:crypto";
++import { readFileSync } from "node:fs";
++
++export const RULESET_UPDATE_POLICY_SCHEMA = "pipeline.ruleset-update-policy.v1";
++export const RULESET_UPDATE_POLICY_DISPOSITION_SCHEMA =
++  "pipeline.ruleset-update-policy-disposition.v1";
++
++const OID = /^[a-f0-9]{40}$/u;
++const IDENTIFIER = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/u;
++const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
++
++function exactKeys(value, keys) {
++  return value !== null
++    && typeof value === "object"
++    && !Array.isArray(value)
++    && Object.keys(value).sort().join("\n") === [...keys].sort().join("\n");
++}
++
++function canonicalJson(value) {
++  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
++  if (value !== null && typeof value === "object") {
++    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
++  }
++  return JSON.stringify(value);
++}
++
++export function rulesetUpdatePolicyDigest(policy) {
++  return createHash("sha256").update(canonicalJson(policy)).digest("hex");
++}
++
++function validVersion(value) {
++  return typeof value === "string" && VERSION.test(value);
++}
++
++function validateMatch(match, label) {
++  const errors = [];
++  if (match?.type === "exact-loaded-builds") {
++    if (!exactKeys(match, ["type", "builds"])) return [`${label}.match must contain only type and builds`];
++    if (!Array.isArray(match.builds) || match.builds.length === 0) return [`${label}.match.builds must be non-empty`];
++    for (const [index, build] of match.builds.entries()) {
++      if (!exactKeys(build, ["version", "commit"])) errors.push(`${label}.match.builds[${index}] must contain version and commit`);
++      else {
++        if (!validVersion(build.version)) errors.push(`${label}.match.builds[${index}].version is invalid`);
++        if (!OID.test(build.commit ?? "")) errors.push(`${label}.match.builds[${index}].commit is invalid`);
++      }
++    }
++    return errors;
++  }
++  if (match?.type === "minimum-safe-version") {
++    if (!exactKeys(match, ["type", "version"])) return [`${label}.match must contain only type and version`];
++    if (!validVersion(match.version)) errors.push(`${label}.match.version is invalid`);
++    return errors;
++  }
++  return [`${label}.match.type is invalid`];
++}
++
++export function validateRulesetUpdatePolicy(policy) {
++  const errors = [];
++  if (!exactKeys(policy, ["schema", "policyId", "policyVersion", "entries"])) {
++    return ["policy must contain exactly schema, policyId, policyVersion, and entries"];
++  }
++  if (policy.schema !== RULESET_UPDATE_POLICY_SCHEMA) errors.push(`schema must equal ${RULESET_UPDATE_POLICY_SCHEMA}`);
++  if (!IDENTIFIER.test(policy.policyId ?? "")) errors.push("policyId is invalid");
++  if (!Number.isSafeInteger(policy.policyVersion) || policy.policyVersion < 1) errors.push("policyVersion must be a positive integer");
++  if (!Array.isArray(policy.entries)) errors.push("entries must be an array");
++  if (!Array.isArray(policy.entries)) return errors;
++  const ids = new Set();
++  for (const [index, entry] of policy.entries.entries()) {
++    const label = `entries[${index}]`;
++    if (!exactKeys(entry, ["id", "disposition", "publicSecurityReason", "match"])) {
++      errors.push(`${label} must contain exactly id, disposition, publicSecurityReason, and match`);
++      continue;
++    }
++    if (!IDENTIFIER.test(entry.id ?? "")) errors.push(`${label}.id is invalid`);
++    else if (ids.has(entry.id)) errors.push(`${label}.id is duplicated`);
++    else ids.add(entry.id);
++    if (entry.disposition !== "blocking") errors.push(`${label}.disposition must equal blocking`);
++    if (typeof entry.publicSecurityReason !== "string" || entry.publicSecurityReason.trim().length < 12) {
++      errors.push(`${label}.publicSecurityReason must be a non-empty public explanation`);
++    }
++    errors.push(...validateMatch(entry.match, label));
++  }
++  return errors;
++}
++
++function numericCore(version) {
++  const match = String(version ?? "").match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/u);
++  if (!match) return null;
++  return {
++    numbers: match.slice(1, 4).map(Number),
++    prerelease: match[4] === undefined ? [] : match[4].split("."),
++    build: match[5] === undefined ? [] : match[5].split("."),
++  };
++}
++
++function compareIdentifiers(left, right, { absentIsNewer }) {
++  if (left.length === 0 || right.length === 0) {
++    if (left.length === right.length) return 0;
++    return left.length === 0 ? (absentIsNewer ? 1 : -1) : (absentIsNewer ? -1 : 1);
++  }
++  const length = Math.max(left.length, right.length);
++  for (let index = 0; index < length; index += 1) {
++    const av = left[index];
++    const bv = right[index];
++    if (av === undefined || bv === undefined) return av === bv ? 0 : av === undefined ? -1 : 1;
++    if (av === bv) continue;
++    const an = /^\d+$/u.test(av);
++    const bn = /^\d+$/u.test(bv);
++    if (an && bn) return Number(av) < Number(bv) ? -1 : 1;
++    if (an !== bn) return an ? -1 : 1;
++    return av < bv ? -1 : 1;
++  }
++  return 0;
++}
++
++/**
++ * Compare Pipeline distribution versions. SemVer precedence comes first; the
++ * Pipeline cache-buster build identifiers are then a deterministic tie-breaker.
++ */
++export function comparePipelineVersions(left, right) {
++  const a = numericCore(left);
++  const b = numericCore(right);
++  if (!a || !b) return null;
++  for (let index = 0; index < 3; index += 1) {
++    if (a.numbers[index] !== b.numbers[index]) return a.numbers[index] < b.numbers[index] ? -1 : 1;
++  }
++  const prerelease = compareIdentifiers(a.prerelease, b.prerelease, { absentIsNewer: true });
++  if (prerelease !== 0) return prerelease;
++  return compareIdentifiers(a.build, b.build, { absentIsNewer: false });
++}
++
++function disposition(fields = {}) {
++  return {
++    schema: RULESET_UPDATE_POLICY_DISPOSITION_SCHEMA,
++    status: fields.status ?? "not-configured",
++    policyId: fields.policyId ?? null,
++    policyVersion: fields.policyVersion ?? null,
++    policySha256: fields.policySha256 ?? null,
++    entryId: fields.entryId ?? null,
++    disposition: fields.blocking ? "blocking" : "advisory",
++    blocking: fields.blocking ?? false,
++    publicSecurityReason: fields.publicSecurityReason ?? null,
++    reason: fields.reason ?? null,
++  };
++}
++
++export function evaluateRulesetUpdatePolicy(policy, loaded = {}) {
++  if (policy === null || policy === undefined) return disposition();
++  const errors = validateRulesetUpdatePolicy(policy);
++  if (errors.length > 0) {
++    return disposition({ status: "invalid", reason: "invalid-plugin-shipped-policy" });
++  }
++  const base = {
++    policyId: policy.policyId,
++    policyVersion: policy.policyVersion,
++    policySha256: rulesetUpdatePolicyDigest(policy),
++  };
++  for (const entry of policy.entries) {
++    let matched = false;
++    if (entry.match.type === "exact-loaded-builds") {
++      matched = entry.match.builds.some((build) =>
++        build.version === loaded.version && build.commit === loaded.commit);
++    } else {
++      const compared = comparePipelineVersions(loaded.version, entry.match.version);
++      matched = compared !== null && compared < 0;
++    }
++    if (matched) {
++      return disposition({
++        ...base,
++        status: "matched",
++        entryId: entry.id,
++        blocking: true,
++        publicSecurityReason: entry.publicSecurityReason,
++        reason: "exact-security-policy-match",
++      });
++    }
++  }
++  return disposition({ ...base, status: "not-matched", reason: "no-security-policy-match" });
++}
++
++export function readRulesetUpdatePolicy(path, { read = readFileSync } = {}) {
++  let raw;
++  try {
++    raw = read(path, "utf8");
++  } catch {
++    return null;
++  }
++  try {
++    return JSON.parse(raw);
++  } catch {
++    return {};
++  }
++}
+diff --git a/plugins/pipeline-core/scripts/pipeline-update-channel.mjs b/plugins/pipeline-core/scripts/pipeline-update-channel.mjs
+index 54bbcffe9bbd66841cac88b8b56f750d1ee8f47e..e713b9207381688f12aa019ecd21186cdae69dbe 100644
+--- a/plugins/pipeline-core/scripts/pipeline-update-channel.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-update-channel.mjs
+@@ -6,21 +6,6 @@
+  * per-repository writer. Distribution source selection and Git authority do
+  * not cross this boundary.
+  */
+-import { createHash, randomBytes } from "node:crypto";
+-import {
+-  closeSync,
+-  constants,
+-  fchmodSync,
+-  fstatSync,
+-  fsyncSync,
+-  lstatSync,
+-  openSync,
+-  readFileSync,
+-  realpathSync,
+-  renameSync,
+-  unlinkSync,
+-  writeFileSync,
+-} from "node:fs";
+ import { spawnSync } from "node:child_process";
+ import { homedir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+@@ -29,824 +14,16 @@ import { fileURLToPath } from "node:url";
+ import { applyAgyCentralSnapshotAfterUpdate } from "../lib/agy-central-refresh.mjs";
+ import { resolveAntigravityCliPath } from "../lib/antigravity-topology-refresh-host.mjs";
+ import {
+-  NEUTRAL_CALIBRATION,
+-  readProjectAuthority,
+-} from "../lib/project-authority.mjs";
++  applyPipelineUpdateChannel,
++  planPipelineUpdateChannel,
++  readProjectPipelineUpdateAlphaRef,
++  readProjectPipelineUpdateChannel,
++} from "../lib/pipeline-update-channel-core.mjs";
+ 
+-export const PIPELINE_UPDATE_CHANNELS = Object.freeze(["alpha", "beta", "stable"]);
+-export const PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA =
+-  "pipeline.pipeline-update-channel-plan.v1";
+-export const PIPELINE_UPDATE_ALPHA_REF_PLAN_SCHEMA =
+-  "pipeline.pipeline-update-alpha-ref-plan.v1";
++export * from "../lib/pipeline-update-channel-core.mjs";
+ 
+-const SHA256 = /^[a-f0-9]{64}$/u;
+-const TOPOLOGIES = new Set(["local-self-development", "installed-consumer"]);
+ const SCRIPT_PATH = fileURLToPath(import.meta.url);
+ 
+-function filesystem(deps = {}) {
+-  return {
+-    close: deps.close ?? closeSync,
+-    constants: deps.constants ?? constants,
+-    fchmod: deps.fchmod ?? fchmodSync,
+-    fstat: deps.fstat ?? fstatSync,
+-    fsync: deps.fsync ?? fsyncSync,
+-    lstat: deps.lstat ?? lstatSync,
+-    open: deps.open ?? openSync,
+-    read: deps.read ?? readFileSync,
+-    realpath: deps.realpath ?? realpathSync,
+-    rename: deps.rename ?? renameSync,
+-    unlink: deps.unlink ?? unlinkSync,
+-    write: deps.write ?? writeFileSync,
+-  };
+-}
+-
+-function identity(info) {
+-  return info && info.isFile() && !info.isSymbolicLink() && info.nlink === 1
+-    ? {
+-      dev: String(info.dev),
+-      ino: String(info.ino),
+-      mode: info.mode & 0o777,
+-      size: info.size,
+-      mtimeMs: info.mtimeMs,
+-      ctimeMs: info.ctimeMs,
+-    }
+-    : null;
+-}
+-
+-function sameObject(left, right) {
+-  return left !== null && right !== null
+-    && left.dev === right.dev
+-    && left.ino === right.ino;
+-}
+-
+-function sameEvidence(left, right) {
+-  return sameObject(left, right)
+-    && left.size === right.size
+-    && left.mtimeMs === right.mtimeMs
+-    && left.ctimeMs === right.ctimeMs;
+-}
+-
+-function physicalDirectoryIdentity(path, fs) {
+-  const info = fs.lstat(path);
+-  return info.isDirectory() && !info.isSymbolicLink() && fs.realpath(path) === path
+-    ? { dev: String(info.dev), ino: String(info.ino) }
+-    : null;
+-}
+-
+-function syncDirectory(path, fs) {
+-  let fd;
+-  try {
+-    fd = fs.open(path, fs.constants.O_RDONLY);
+-    fs.fsync(fd);
+-    return { ok: true, supported: true };
+-  } catch (error) {
+-    if (process.platform === "win32"
+-      && ["EPERM", "EINVAL", "EISDIR", "EACCES", "ENOTSUP"].includes(error?.code)) {
+-      return { ok: true, supported: false };
+-    }
+-    return { ok: false, supported: true };
+-  } finally {
+-    if (fd !== undefined) {
+-      try { fs.close(fd); } catch { /* the caller receives the sync disposition */ }
+-    }
+-  }
+-}
+-
+-function unlinkOwned(path, expected, fs) {
+-  try {
+-    const current = identity(fs.lstat(path));
+-    if (!sameObject(expected, current)) return false;
+-    fs.unlink(path);
+-    return true;
+-  } catch {
+-    return false;
+-  }
+-}
+-
+-function unsafePhysicalFile(reason) {
+-  const error = new Error(reason);
+-  error.code = "PIPELINE_UNSAFE_FILE";
+-  return error;
+-}
+-
+-function readPhysicalFile(path, fs) {
+-  if (!physicalDirectoryIdentity(dirname(path), fs)) throw unsafePhysicalFile("unsafe-parent");
+-  let fd;
+-  try {
+-    fd = fs.open(path, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+-    const descriptorBefore = identity(fs.fstat(fd));
+-    const pathBefore = identity(fs.lstat(path));
+-    if (!sameObject(descriptorBefore, pathBefore)) throw unsafePhysicalFile("unsafe-file");
+-    const bytes = fs.read(fd);
+-    const descriptorAfter = identity(fs.fstat(fd));
+-    const pathAfter = identity(fs.lstat(path));
+-    if (!sameEvidence(descriptorBefore, descriptorAfter)
+-      || !sameEvidence(descriptorAfter, pathAfter)) throw unsafePhysicalFile("changed-file");
+-    return { bytes: Buffer.from(bytes), identity: descriptorAfter };
+-  } finally {
+-    if (fd !== undefined) fs.close(fd);
+-  }
+-}
+-
+-function sha256(value) {
+-  return createHash("sha256").update(value).digest("hex");
+-}
+-
+-function canonicalJson(value) {
+-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+-  if (value !== null && typeof value === "object") {
+-    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+-  }
+-  return JSON.stringify(value);
+-}
+-
+-function isObject(value) {
+-  return value !== null && typeof value === "object" && !Array.isArray(value);
+-}
+-
+-export function isPipelineUpdateChannel(value) {
+-  return typeof value === "string" && PIPELINE_UPDATE_CHANNELS.includes(value);
+-}
+-
+-// Defensive subset of `git check-ref-format --branch`, not a reimplementation
+-// of it: rejects control characters, whitespace, glob/special git ref
+-// characters, path traversal, the reflog `@{` form, and the `.lock` suffix.
+-// Good enough to keep a malformed value from ever reaching a `git ls-remote`
+-// argv, without claiming to be the authority on ref-name validity.
+-const ALPHA_REF_UNSAFE = /[\x00-\x1F\x7F ~^:?*[\\]/u;
+-
+-export function isPipelineUpdateAlphaRef(value) {
+-  if (typeof value !== "string" || value.length === 0 || value.length > 255) return false;
+-  if (ALPHA_REF_UNSAFE.test(value)) return false;
+-  if (value.startsWith("/") || value.endsWith("/") || value.includes("//")) return false;
+-  if (value.startsWith(".") || value.endsWith(".") || value.includes("..")) return false;
+-  if (value.includes("@{")) return false;
+-  if (value.endsWith(".lock")) return false;
+-  if (value.startsWith("-")) return false;
+-  return true;
+-}
+-
+-// Per-channel ref override (PO decision #25, 2026-10-16): a fully qualified
+-// `refs/heads/<name>` only -- no `..`, no wildcard, no whitespace/control
+-// character, at most 200 characters. Anything else is a typed diagnostic and
+-// the built-in default applies; it is never an exception at session start.
+-const CHANNEL_REF_UNSAFE = /[\x00-\x20\x7F~^:?*[\\]/u;
+-
+-export function isPipelineUpdateChannelRef(value) {
+-  if (typeof value !== "string" || value.length > 200) return false;
+-  if (!value.startsWith("refs/heads/")) return false;
+-  if (CHANNEL_REF_UNSAFE.test(value)) return false;
+-  return isPipelineUpdateAlphaRef(value.slice("refs/heads/".length));
+-}
+-
+-function neutralCalibrationAuthority(repoPath, readAuthority) {
+-  const root = resolve(repoPath);
+-  const path = join(root, NEUTRAL_CALIBRATION);
+-  let authority;
+-  try {
+-    authority = readAuthority({ rootDir: root });
+-  } catch {
+-    return { status: "unknown", path, reason: "project-authority-unavailable" };
+-  }
+-  if (authority.status === "ready" && authority.source === "neutral") {
+-    if (authority.calibration === NEUTRAL_CALIBRATION) {
+-      return { status: "ready", path, reason: null };
+-    }
+-    if (authority.calibration === null) {
+-      return { status: "absent", path, reason: "calibration-unavailable" };
+-    }
+-    return { status: "unknown", path, reason: "project-authority-unavailable" };
+-  }
+-  // Legacy-only and authority-free consumers have no portable override.  The
+-  // caller may therefore choose the consumer default, but this writer still
+-  // has no sanctioned mutation target.
+-  if (authority.status === "missing"
+-    || (authority.status === "ready" && authority.source === "legacy")) {
+-    return { status: "absent", path, reason: "calibration-unavailable" };
+-  }
+-  return { status: "unknown", path, reason: "project-authority-unavailable" };
+-}
+-
+-function readCalibration(repoPath, {
+-  readProjectAuthority: readAuthority = readProjectAuthority,
+-  ...deps
+-} = {}) {
+-  const fs = filesystem(deps);
+-  const selected = neutralCalibrationAuthority(repoPath, readAuthority);
+-  const { path } = selected;
+-  if (selected.status !== "ready") {
+-    return {
+-      status: selected.status,
+-      path,
+-      raw: null,
+-      value: null,
+-      rawSha256: null,
+-      reason: selected.reason,
+-    };
+-  }
+-  try {
+-    const physical = readPhysicalFile(path, fs);
+-    const raw = physical.bytes.toString("utf8");
+-    const value = JSON.parse(raw);
+-    if (!isObject(value)) {
+-      return { status: "unknown", path, raw: null, value: null, rawSha256: null, reason: "malformed-configuration" };
+-    }
+-    const layout = topLevelLayout(raw);
+-    // Field-agnostic on purpose: readCalibration is shared by both fields'
+-    // read/plan/apply paths, so it must never gate on one field's value or
+-    // duplicate-key state -- that is exactly the coupling this function used
+-    // to carry (a broken pipelineUpdateChannel value or duplicate key used to
+-    // fail the whole read here, silently refusing an unrelated
+-    // pipelineUpdateAlphaRef operation with a reason naming the wrong field).
+-    // Each field's own value validity and duplicate-key check now live next
+-    // to that field's own readers/planners/appliers (duplicateFieldKey,
+-    // below), so validation of one field gates only operations on that field.
+-    return {
+-      status: "ready",
+-      path,
+-      raw,
+-      value,
+-      layout,
+-      identity: physical.identity,
+-      rawSha256: sha256(raw),
+-      reason: null,
+-    };
+-  } catch (error) {
+-    if (error?.code === "ENOENT") {
+-      return {
+-        status: "absent",
+-        path,
+-        raw: null,
+-        value: null,
+-        rawSha256: null,
+-        reason: "calibration-unavailable",
+-      };
+-    }
+-    if (error?.code === "ELOOP" || error?.code === "PIPELINE_UNSAFE_FILE") {
+-      return {
+-        status: "unknown",
+-        path,
+-        raw: null,
+-        value: null,
+-        rawSha256: null,
+-        reason: "calibration-unavailable",
+-      };
+-    }
+-    return {
+-      status: "unknown",
+-      path,
+-      raw: null,
+-      value: null,
+-      rawSha256: null,
+-      reason: "malformed-configuration",
+-    };
+-  }
+-}
+-
+-function skipWhitespace(raw, start) {
+-  let index = start;
+-  while (/\s/u.test(raw[index] ?? "")) index += 1;
+-  return index;
+-}
+-
+-function stringEnd(raw, start) {
+-  let escaped = false;
+-  for (let index = start + 1; index < raw.length; index += 1) {
+-    if (escaped) escaped = false;
+-    else if (raw[index] === "\\") escaped = true;
+-    else if (raw[index] === "\"") return index + 1;
+-  }
+-  throw new Error("unterminated JSON string");
+-}
+-
+-function valueEnd(raw, start) {
+-  if (raw[start] === "\"") return stringEnd(raw, start);
+-  if (raw[start] === "{" || raw[start] === "[") {
+-    const opening = raw[start];
+-    const closing = opening === "{" ? "}" : "]";
+-    let depth = 0;
+-    for (let index = start; index < raw.length; index += 1) {
+-      if (raw[index] === "\"") {
+-        index = stringEnd(raw, index) - 1;
+-      } else if (raw[index] === opening) {
+-        depth += 1;
+-      } else if (raw[index] === closing) {
+-        depth -= 1;
+-        if (depth === 0) return index + 1;
+-      }
+-    }
+-    throw new Error("unterminated JSON value");
+-  }
+-  let index = start;
+-  while (index < raw.length && raw[index] !== "," && raw[index] !== "}") index += 1;
+-  while (index > start && /\s/u.test(raw[index - 1])) index -= 1;
+-  return index;
+-}
+-
+-function topLevelLayout(raw) {
+-  let index = skipWhitespace(raw, 0);
+-  if (raw[index] !== "{") throw new Error("calibration is not an object");
+-  index = skipWhitespace(raw, index + 1);
+-  const properties = [];
+-  while (raw[index] !== "}") {
+-    if (raw[index] !== "\"") throw new Error("invalid top-level key");
+-    const keyStart = index;
+-    const keyEnd = stringEnd(raw, keyStart);
+-    const key = JSON.parse(raw.slice(keyStart, keyEnd));
+-    index = skipWhitespace(raw, keyEnd);
+-    if (raw[index] !== ":") throw new Error("invalid top-level property");
+-    const start = skipWhitespace(raw, index + 1);
+-    const end = valueEnd(raw, start);
+-    properties.push({ key, keyStart, keyEnd, valueStart: start, valueEnd: end });
+-    index = skipWhitespace(raw, end);
+-    if (raw[index] === ",") index = skipWhitespace(raw, index + 1);
+-    else if (raw[index] !== "}") throw new Error("invalid top-level separator");
+-  }
+-  return { properties, close: index };
+-}
+-
+-// Field-agnostic byte-surgical postimage: replaces or appends exactly one
+-// top-level `key` without reserializing or reordering anything else. Shared
+-// by the channel writer -- the channel wrapper below produces
+-// byte-identical output to the pre-refactor implementation (verified by the
+-// unchanged channel-writer test suite), so this is a pure extraction, not a
+-// behaviour change.
+-function fieldPostimage(observation, key, value) {
+-  const raw = observation.raw;
+-  const jsonKey = JSON.stringify(key);
+-  const jsonValue = JSON.stringify(value);
+-  const existing = observation.layout.properties.find((entry) => entry.key === key);
+-  if (existing) {
+-    return `${raw.slice(0, existing.valueStart)}${jsonValue}${raw.slice(existing.valueEnd)}`;
+-  }
+-  const last = observation.layout.properties.at(-1);
+-  const newline = raw.includes("\r\n") ? "\r\n" : "\n";
+-  if (last) {
+-    const lineStart = raw.lastIndexOf("\n", last.keyStart - 1) + 1;
+-    const indent = raw.slice(lineStart, last.keyStart);
+-    const multiline = raw.slice(last.valueEnd, observation.layout.close).includes("\n");
+-    const addition = multiline
+-      ? `,${newline}${indent}${jsonKey}: ${jsonValue}`
+-      : `,${jsonKey}:${jsonValue}`;
+-    return `${raw.slice(0, last.valueEnd)}${addition}${raw.slice(last.valueEnd)}`;
+-  }
+-  const inside = raw.slice(skipWhitespace(raw, 0) + 1, observation.layout.close);
+-  const addition = inside.includes("\n")
+-    ? `  ${jsonKey}: ${jsonValue}${newline}`
+-    : `${jsonKey}:${jsonValue}`;
+-  return `${raw.slice(0, observation.layout.close)}${addition}${raw.slice(observation.layout.close)}`;
+-}
+-
+-function channelPostimage(observation, channel) {
+-  return fieldPostimage(observation, "pipelineUpdateChannel", channel);
+-}
+-
+-// Shared duplicate-top-level-key check, applied symmetrically to both
+-// fields by their own readers/planners/appliers rather than centrally in
+-// `readCalibration` (which stays field-agnostic; see the comment there). A
+-// duplicated key reaches the writer undetected without this check:
+-// `fieldPostimage` resolves its write target via `.find()` (the FIRST
+-// occurrence) while `JSON.parse` -- and therefore every value comparison --
+-// resolves to the LAST occurrence, so the byte edit and the value check
+-// would silently address two different properties (finding F1, originally
+-// caught for `pipelineUpdateAlphaRef`; the same failure mode applies
+-// identically to `pipelineUpdateChannel`).
+-function duplicateFieldKey(observed, key) {
+-  return observed.layout.properties.filter((entry) => entry.key === key).length > 1;
+-}
+-
+-/** Read back only the closed portable channel field. */
+-export function readProjectPipelineUpdateChannel(repoPath, deps = {}) {
+-  const observed = readCalibration(repoPath, deps);
+-  if (observed.status === "absent") {
+-    return { status: "absent", updateChannel: null, source: null, reason: null };
+-  }
+-  if (observed.status !== "ready") {
+-    return { status: "unknown", updateChannel: null, source: "project-config", reason: "channel-unavailable" };
+-  }
+-  if (duplicateFieldKey(observed, "pipelineUpdateChannel")) {
+-    return { status: "unknown", updateChannel: null, source: "project-config", reason: "malformed-configuration" };
+-  }
+-  if (!Object.hasOwn(observed.value, "pipelineUpdateChannel")) {
+-    return { status: "absent", updateChannel: null, source: null, reason: null };
+-  }
+-  if (!isPipelineUpdateChannel(observed.value.pipelineUpdateChannel)) {
+-    return { status: "unknown", updateChannel: null, source: "project-config", reason: "invalid-channel" };
+-  }
+-  return {
+-    status: "ready",
+-    updateChannel: observed.value.pipelineUpdateChannel,
+-    source: "project-config",
+-    reason: null,
+-  };
+-}
+-
+-/**
+- * Read back the closed portable alpha-ref field (ADR-0078 D3). Same
+- * read/validate/default shape as `readProjectPipelineUpdateChannel`: only
+- * this persisted project field may name the branch alpha follows -- no
+- * caller-provided ref is ever accepted here or downstream.
+- */
+-export function readProjectPipelineUpdateAlphaRef(repoPath, deps = {}) {
+-  const observed = readCalibration(repoPath, deps);
+-  if (observed.status === "absent") {
+-    return { status: "absent", alphaRef: null, source: null, reason: null };
+-  }
+-  if (observed.status !== "ready") {
+-    return { status: "unknown", alphaRef: null, source: "project-config", reason: "channel-unavailable" };
+-  }
+-  if (duplicateFieldKey(observed, "pipelineUpdateAlphaRef")) {
+-    return { status: "unknown", alphaRef: null, source: "project-config", reason: "malformed-configuration" };
+-  }
+-  if (!Object.hasOwn(observed.value, "pipelineUpdateAlphaRef")) {
+-    return { status: "absent", alphaRef: null, source: null, reason: null };
+-  }
+-  const raw = observed.value.pipelineUpdateAlphaRef;
+-  if (!isPipelineUpdateAlphaRef(raw)) {
+-    return { status: "unknown", alphaRef: null, source: "project-config", reason: "invalid-alpha-ref" };
+-  }
+-  return { status: "ready", alphaRef: raw, source: "project-config", reason: null };
+-}
+-
+-/**
+- * Read back the optional per-channel ref override from the same neutral
+- * calibration file as the channel: `pipelineUpdateRefs`, an object keyed by
+- * channel name (`{"alpha": "refs/heads/feat/x"}`). Read-only here; the value is
+- * validated per requested channel, so a bad entry for one channel never
+- * affects another. Absent -> `{status:"absent"}`; invalid -> typed `unknown`.
+- */
+-export function readProjectPipelineUpdateRef(repoPath, channel, deps = {}) {
+-  const observed = readCalibration(repoPath, deps);
+-  if (observed.status === "absent") {
+-    return { status: "absent", ref: null, source: null, reason: null };
+-  }
+-  if (observed.status !== "ready") {
+-    return { status: "unknown", ref: null, source: "project-config", reason: "channel-unavailable" };
+-  }
+-  if (duplicateFieldKey(observed, "pipelineUpdateRefs")) {
+-    return { status: "unknown", ref: null, source: "project-config", reason: "malformed-configuration" };
+-  }
+-  if (!Object.hasOwn(observed.value, "pipelineUpdateRefs")) {
+-    return { status: "absent", ref: null, source: null, reason: null };
+-  }
+-  const map = observed.value.pipelineUpdateRefs;
+-  if (!isObject(map)) {
+-    return { status: "unknown", ref: null, source: "project-config", reason: "invalid-channel-ref" };
+-  }
+-  if (!isPipelineUpdateChannel(channel) || !Object.hasOwn(map, channel)) {
+-    return { status: "absent", ref: null, source: null, reason: null };
+-  }
+-  if (!isPipelineUpdateChannelRef(map[channel])) {
+-    return { status: "unknown", ref: null, source: "project-config", reason: "invalid-channel-ref" };
+-  }
+-  return { status: "ready", ref: map[channel], source: "project-config", reason: null };
+-}
+-
+-function trustedTopology({ distributionTopology, selfApplication }) {
+-  if (distributionTopology !== undefined) {
+-    return TOPOLOGIES.has(distributionTopology) ? distributionTopology : null;
+-  }
+-  // Only explicit lifecycle/project authority may establish self-application.
+-  // The loaded host selector (including local development) is irrelevant.
+-  return selfApplication === true ? "local-self-development" : "installed-consumer";
+-}
+-
+-/**
+- * Resolve project override or the trusted per-project default. Preserve the
+- * legacy alphaRef readback for migration diagnostics; channel resolution no
+- * longer consumes it, because Alpha follows published main.
+- */
+-export function resolvePipelineUpdateChannel(options = {}) {
+-  const resolved = resolvePipelineUpdateChannelBase(options);
+-  const refConfig = options.refConfig;
+-  // Additive: the key exists only when an override read was supplied, so every
+-  // pre-existing resolution shape is byte-identical.
+-  if (refConfig === undefined || refConfig === null || resolved.status !== "ready") return resolved;
+-  return {
+-    ...resolved,
+-    refOverride: refConfig.status === "ready" && isPipelineUpdateChannelRef(refConfig.ref)
+-      ? { status: "ready", ref: refConfig.ref, reason: null }
+-      : refConfig.status === "absent"
+-        ? { status: "absent", ref: null, reason: null }
+-        : { status: "unknown", ref: null, reason: refConfig.reason ?? "invalid-channel-ref" },
+-  };
+-}
+-
+-function resolvePipelineUpdateChannelBase(options = {}) {
+-  const projectConfig = options.projectConfig;
+-  const alphaRefConfig = options.alphaRefConfig;
+-  const alphaRef = alphaRefConfig?.status === "ready" ? alphaRefConfig.alphaRef : null;
+-  // Report the legacy field's distinct diagnostic without letting it select
+-  // a branch or change the status of the active channel.
+-  const alphaRefReason = alphaRefConfig?.status === "unknown" ? alphaRefConfig.reason : null;
+-  if (projectConfig?.status === "unknown") {
+-    return { status: "unknown", channel: null, source: "project-config", topology: null, alphaRef, alphaRefReason, reason: "channel-unavailable" };
+-  }
+-  if (projectConfig?.status === "ready") {
+-    return isPipelineUpdateChannel(projectConfig.updateChannel)
+-      ? { status: "ready", channel: projectConfig.updateChannel, source: "project-config", topology: null, alphaRef, alphaRefReason, reason: null }
+-      : { status: "unknown", channel: null, source: "project-config", topology: null, alphaRef, alphaRefReason, reason: "channel-unavailable" };
+-  }
+-  const topology = trustedTopology(options);
+-  if (!topology) {
+-    return { status: "unknown", channel: null, source: null, topology: null, alphaRef, alphaRefReason, reason: "channel-unavailable" };
+-  }
+-  return {
+-    status: "ready",
+-    channel: topology === "local-self-development" ? "alpha" : "stable",
+-    source: "distribution-default",
+-    topology,
+-    alphaRef,
+-    alphaRefReason,
+-    reason: null,
+-  };
+-}
+-
+-function planBinding(repoPath, channel, preimageSha256, postimageSha256) {
+-  return {
+-    schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA,
+-    repo: resolve(repoPath),
+-    calibrationPath: NEUTRAL_CALIBRATION,
+-    channel,
+-    preimageSha256,
+-    postimageSha256,
+-  };
+-}
+-
+-export function planPipelineUpdateChannel(repoPath, channel, deps = {}) {
+-  if (!isPipelineUpdateChannel(channel)) {
+-    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: "invalid-channel" };
+-  }
+-  const observed = readCalibration(repoPath, deps);
+-  if (observed.status !== "ready") {
+-    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: observed.reason };
+-  }
+-  // Refuse an ambiguous or invalid existing channel before digest binding.
+-  if (duplicateFieldKey(observed, "pipelineUpdateChannel")) {
+-    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: "malformed-configuration" };
+-  }
+-  if (Object.hasOwn(observed.value, "pipelineUpdateChannel")
+-    && !isPipelineUpdateChannel(observed.value.pipelineUpdateChannel)) {
+-    return { schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA, status: "unknown", reason: "invalid-channel" };
+-  }
+-  const postimage = channelPostimage(observed, channel);
+-  const binding = planBinding(repoPath, channel, observed.rawSha256, sha256(postimage));
+-  const planSha256 = sha256(canonicalJson(binding));
+-  const current = observed.raw === postimage;
+-  return {
+-    ...binding,
+-    status: current ? "current" : "ready",
+-    planSha256,
+-    applyAction: {
+-      kind: "command",
+-      executable: "node",
+-      mutation: !current,
+-      requiresConfirmation: !current,
+-      executionBoundary: "host-authorized-wsl",
+-      argv: [
+-        SCRIPT_PATH, "apply", "--repo", binding.repo, "--channel", channel,
+-        "--expected-calibration-sha256", binding.preimageSha256,
+-        "--expected-postimage-sha256", binding.postimageSha256,
+-        "--plan-sha256", planSha256, "--activate",
+-      ],
+-      expected: {
+-        schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA,
+-        statuses: current ? ["replayed"] : ["applied", "replayed"],
+-      },
+-    },
+-  };
+-}
+-
+-/** Kept for callers with old imports; Alpha now follows main. */
+-export function planPipelineUpdateAlphaRef() {
+-  return { schema: PIPELINE_UPDATE_ALPHA_REF_PLAN_SCHEMA, status: "unknown", reason: "alpha-ref-retired" };
+-}
+-
+-function transactionFailure(reason, committed = false) {
+-  const error = new Error(reason);
+-  error.transactionReason = reason;
+-  error.committed = committed;
+-  return error;
+-}
+-
+-function lockOwned(lock, fs) {
+-  try {
+-    return sameObject(lock.identity, identity(fs.fstat(lock.fd)))
+-      && sameObject(lock.identity, identity(fs.lstat(lock.path)))
+-      && sameObject(lock.directoryIdentity, physicalDirectoryIdentity(lock.directory, fs));
+-  } catch {
+-    return false;
+-  }
+-}
+-
+-function acquireWriterLock(observation, planSha256, deps) {
+-  const fs = filesystem(deps);
+-  const directory = dirname(observation.path);
+-  const path = `${observation.path}.pipeline-update-channel.lock`;
+-  let directoryIdentity;
+-  try { directoryIdentity = physicalDirectoryIdentity(directory, fs); } catch { directoryIdentity = null; }
+-  if (!directoryIdentity) {
+-    return { ok: false, reason: "writer-path-unsafe", committed: false };
+-  }
+-  const nonce = (deps.nonce ?? (() => randomBytes(16).toString("hex")))();
+-  if (!/^[a-f0-9]{32}$/u.test(nonce)) {
+-    return { ok: false, reason: "write-unavailable", committed: false };
+-  }
+-  const owner = `${JSON.stringify({
+-    schema: "pipeline.pipeline-update-channel-lock.v1",
+-    nonce,
+-    planSha256,
+-  })}\n`;
+-  let fd;
+-  let lockIdentity = null;
+-  try {
+-    fd = fs.open(
+-      path,
+-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+-        | (fs.constants.O_NOFOLLOW ?? 0),
+-      0o600,
+-    );
+-    lockIdentity = identity(fs.fstat(fd));
+-    if (!lockIdentity || !sameObject(lockIdentity, identity(fs.lstat(path)))) {
+-      throw transactionFailure("writer-lock-unsafe");
+-    }
+-    if (!sameObject(directoryIdentity, physicalDirectoryIdentity(directory, fs))) {
+-      throw transactionFailure("writer-path-unsafe");
+-    }
+-    fs.write(fd, owner);
+-    fs.fsync(fd);
+-    if (!syncDirectory(directory, fs).ok) throw transactionFailure("writer-lock-durability-unknown");
+-    return {
+-      ok: true,
+-      path,
+-      fd,
+-      identity: lockIdentity,
+-      nonce,
+-      directory,
+-      directoryIdentity,
+-      fs,
+-    };
+-  } catch (error) {
+-    if (fd !== undefined) {
+-      try { fs.close(fd); } catch { /* cleanup continues by identity */ }
+-    }
+-    if (lockIdentity) unlinkOwned(path, lockIdentity, fs);
+-    return {
+-      ok: false,
+-      reason: error?.code === "EEXIST"
+-        ? "writer-locked"
+-        : error?.transactionReason ?? "write-unavailable",
+-      committed: false,
+-    };
+-  }
+-}
+-
+-function releaseWriterLock(lock) {
+-  const owned = lockOwned(lock, lock.fs);
+-  try { lock.fs.close(lock.fd); } catch { return false; }
+-  if (!owned || !unlinkOwned(lock.path, lock.identity, lock.fs)) return false;
+-  return syncDirectory(lock.directory, lock.fs).ok;
+-}
+-
+-function atomicReplaceCalibration(repoPath, observation, postimage, options, deps) {
+-  const lock = acquireWriterLock(observation, options.planSha256, deps);
+-  if (!lock.ok) return lock;
+-  const { fs } = lock;
+-  const temporary = `${observation.path}.pipeline-update-channel.${lock.nonce}.tmp`;
+-  let temporaryFd;
+-  let temporaryIdentity = null;
+-  let renamed = false;
+-  let outcome;
+-  try {
+-    if (!lockOwned(lock, fs)) throw transactionFailure("writer-lock-lost");
+-    temporaryFd = fs.open(
+-      temporary,
+-      fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+-        | (fs.constants.O_NOFOLLOW ?? 0),
+-      observation.identity.mode,
+-    );
+-    temporaryIdentity = identity(fs.fstat(temporaryFd));
+-    if (!temporaryIdentity
+-      || !sameObject(temporaryIdentity, identity(fs.lstat(temporary)))) {
+-      throw transactionFailure("temporary-file-unsafe");
+-    }
+-    fs.write(temporaryFd, postimage);
+-    fs.fchmod(temporaryFd, observation.identity.mode);
+-    fs.fsync(temporaryFd);
+-    fs.close(temporaryFd);
+-    temporaryFd = undefined;
+-    const prepared = readPhysicalFile(temporary, fs);
+-    if (!sameObject(temporaryIdentity, prepared.identity)
+-      || sha256(prepared.bytes) !== options.expectedPostimageSha256) {
+-      throw transactionFailure("temporary-file-invalid");
+-    }
+-    if (!lockOwned(lock, fs)) throw transactionFailure("writer-lock-lost");
+-    deps.beforeCommitValidation?.({ target: observation.path, temporary });
+-    const current = readCalibration(repoPath, deps);
+-    if (current.status !== "ready"
+-      || !sameObject(observation.identity, current.identity)
+-      || current.rawSha256 !== options.expectedCalibrationSha256) {
+-      throw transactionFailure("calibration-drift");
+-    }
+-    if (!lockOwned(lock, fs)) throw transactionFailure("writer-lock-lost");
+-    const commitPreimage = readPhysicalFile(observation.path, fs);
+-    if (!sameObject(observation.identity, commitPreimage.identity)
+-      || sha256(commitPreimage.bytes) !== options.expectedCalibrationSha256) {
+-      throw transactionFailure("calibration-drift");
+-    }
+-    fs.rename(temporary, observation.path);
+-    renamed = true;
+-    if (!syncDirectory(dirname(observation.path), fs).ok) {
+-      throw transactionFailure("commit-durability-unknown", true);
+-    }
+-    const committed = readPhysicalFile(observation.path, fs);
+-    if (!sameObject(temporaryIdentity, committed.identity)
+-      || sha256(committed.bytes) !== options.expectedPostimageSha256) {
+-      throw transactionFailure("commit-readback-failed", true);
+-    }
+-    outcome = { ok: true, committed: true, reason: null };
+-  } catch (error) {
+-    if (renamed && error?.committed !== true) {
+-      try {
+-        const committed = readPhysicalFile(observation.path, fs);
+-        if (sameObject(temporaryIdentity, committed.identity)
+-          && sha256(committed.bytes) === options.expectedPostimageSha256) {
+-          error.committed = true;
+-        }
+-      } catch { /* commit disposition remains indeterminate */ }
+-    }
+-    outcome = {
+-      ok: false,
+-      committed: error?.committed ?? (renamed ? null : false),
+-      reason: error?.transactionReason
+-        ?? (renamed ? "commit-indeterminate" : "write-unavailable"),
+-    };
+-  } finally {
+-    if (temporaryFd !== undefined) {
+-      try { fs.close(temporaryFd); } catch { /* cleanup continues by identity */ }
+-    }
+-    if (!renamed && temporaryIdentity) unlinkOwned(temporary, temporaryIdentity, fs);
+-    const released = releaseWriterLock(lock);
+-    if (!released && outcome?.ok) {
+-      outcome = { ok: false, committed: true, reason: "writer-lock-release-failed" };
+-    }
+-  }
+-  return outcome;
+-}
+-
+-export function applyPipelineUpdateChannel(repoPath, options = {}, deps = {}) {
+-  const unknown = (reason, committed) => ({
+-    schema: PIPELINE_UPDATE_CHANNEL_PLAN_SCHEMA,
+-    status: "unknown",
+-    channel: isPipelineUpdateChannel(options.channel) ? options.channel : null,
+-    reason,
+-    ...(committed === undefined ? {} : { committed }),
+-  });
+-  if (options.activate !== true) return unknown("activation-required");
+-  if (!isPipelineUpdateChannel(options.channel)) return unknown("invalid-channel");
+-  if (![options.expectedCalibrationSha256, options.expectedPostimageSha256, options.planSha256].every((value) => SHA256.test(value ?? ""))) {
+-    return unknown("invalid-plan");
+-  }
+-  const binding = planBinding(
+-    repoPath,
+-    options.channel,
+-    options.expectedCalibrationSha256,
+-    options.expectedPostimageSha256,
+-  );
+-  if (sha256(canonicalJson(binding)) !== options.planSha256) return unknown("invalid-plan");
+-  const observed = readCalibration(repoPath, deps);
+-  if (observed.status !== "ready") return unknown(observed.reason);
+-  // Check the channel field before the replay shortcut or digest comparison.
+-  if (duplicateFieldKey(observed, "pipelineUpdateChannel")) return unknown("malformed-configuration");
+-  if (Object.hasOwn(observed.value, "pipelineUpdateChannel")
+-    && !isPipelineUpdateChannel(observed.value.pipelineUpdateChannel)) return unknown("invalid-channel");
+-  if (observed.rawSha256 === options.expectedPostimageSha256
+-    && observed.value.pipelineUpdateChannel === options.channel) {
+-    return { ...binding, status: "replayed", planSha256: options.planSha256, reason: null };
+-  }
+-  if (observed.rawSha256 !== options.expectedCalibrationSha256) return unknown("calibration-drift");
+-  const postimage = channelPostimage(observed, options.channel);
+-  if (sha256(postimage) !== options.expectedPostimageSha256) return unknown("plan-drift");
+-  const transaction = atomicReplaceCalibration(repoPath, observed, postimage, options, deps);
+-  if (!transaction.ok) return unknown(transaction.reason, transaction.committed);
+-  const readback = readCalibration(repoPath, deps);
+-  if (readback.status !== "ready"
+-    || readback.rawSha256 !== options.expectedPostimageSha256
+-    || readback.value.pipelineUpdateChannel !== options.channel) {
+-    return unknown("readback-failed", true);
+-  }
+-  return { ...binding, status: "applied", planSha256: options.planSha256, reason: null };
+-}
+-
+-export function applyPipelineUpdateAlphaRef(_repoPath, options = {}) {
+-  return {
+-    schema: PIPELINE_UPDATE_ALPHA_REF_PLAN_SCHEMA,
+-    status: "unknown",
+-    alphaRef: isPipelineUpdateAlphaRef(options.alphaRef) ? options.alphaRef : null,
+-    reason: "alpha-ref-retired",
+-  };
+-}
+-
+ function parseCli(argv) {
+   const operation = argv[0];
+   if (!["plan", "apply", "readback"].includes(operation)) return null;
+diff --git a/plugins/pipeline-core/scripts/ruleset-freshness.mjs b/plugins/pipeline-core/scripts/ruleset-freshness.mjs
+index 11d852bd96696af8443e1854062172c2d0c42795..92ac8acd0b88e5db8b7e6f1d7a930a01841a06f5 100644
+--- a/plugins/pipeline-core/scripts/ruleset-freshness.mjs
++++ b/plugins/pipeline-core/scripts/ruleset-freshness.mjs
+@@ -8,478 +8,33 @@
+  * index, or worktree.
+  */
+ import { createHash } from "node:crypto";
+-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
++import { mkdtempSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+-import { dirname, isAbsolute, join, resolve } from "node:path";
++import { isAbsolute, join, resolve } from "node:path";
+ import { spawnSync } from "node:child_process";
+-import { fileURLToPath } from "node:url";
+ 
+-import { resolveMarketplaceUrl } from "../hooks/staleness-check.mjs";
+ import { compareLoadedRulesetIdentity, normalizeRulesetSource } from "../lib/ruleset-source.mjs";
+ import { PUBLIC_MARKETPLACE_URL } from "../lib/public-core-origin-allowlist.mjs";
+ import {
+-  comparePipelineVersions,
+-  evaluateRulesetUpdatePolicy,
+-  readRulesetUpdatePolicy,
+-} from "./ruleset-update-policy.mjs";
+-import {
+-  readProjectPipelineUpdateAlphaRef,
+-  readProjectPipelineUpdateChannel,
+-  readProjectPipelineUpdateRef,
+-  resolvePipelineUpdateChannel,
+-} from "./pipeline-update-channel.mjs";
++  DEFAULT_TIMEOUT_MS,
++  OID,
++  PIPELINE_UPDATE_AVAILABILITY_SCHEMA,
++  git,
++  inspectPipelineUpdateAvailability,
++  resolveMarketplaceUrl,
++  result,
++  run,
++} from "../lib/ruleset-freshness-core.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ 
+-export const PIPELINE_UPDATE_AVAILABILITY_SCHEMA =
+-  "pipeline.pipeline-update-availability.v1";
++export {
++  PIPELINE_UPDATE_AVAILABILITY_SCHEMA,
++  inspectPipelineUpdateAvailability,
++  resolvePipelineUpdateChannelConfig,
++} from "../lib/ruleset-freshness-core.mjs";
+ /** @deprecated Kept as an import alias while readers migrate to the new schema. */
+ export const RULESET_FRESHNESS_SCHEMA = PIPELINE_UPDATE_AVAILABILITY_SCHEMA;
+ 
+-const OID = /^[0-9a-f]{40}$/iu;
+-const DEFAULT_TIMEOUT_MS = 30_000;
+-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+-const MANIFEST_RELATIVE_PATH = "plugins/pipeline-core/.codex-plugin/plugin.json";
+-
+-function run(command, args, options = {}) {
+-  return (options.spawn ?? spawnSync)(command, args, {
+-    cwd: options.cwd,
+-    encoding: "utf8",
+-    timeout: options.timeout ?? 5_000,
+-    // spawnSync's default killSignal (SIGTERM) can be trapped or otherwise
+-    // ignored by a stuck child (observed with `git` against a hung remote),
+-    // in which case spawnSync blocks until the child actually exits instead
+-    // of settling near `timeout` -- the "unsettled top-level await" hang.
+-    // SIGKILL cannot be trapped, so it guarantees the call settles.
+-    killSignal: options.killSignal ?? "SIGKILL",
+-    shell: false,
+-    env: options.env ?? process.env,
+-  });
+-}
+-
+-function git(repo, args, options = {}) {
+-  return run("git", ["-C", repo, ...args], { ...options, cwd: undefined });
+-}
+-
+-function manifestIdentity(text) {
+-  try {
+-    const value = JSON.parse(text);
+-    return {
+-      version: typeof value?.version === "string" && value.version.trim() !== ""
+-        ? value.version
+-        : null,
+-      commit: OID.test(value?.gitCommitSha ?? "")
+-        ? value.gitCommitSha.toLowerCase()
+-        : null,
+-    };
+-  } catch {
+-    return { version: null, commit: null };
+-  }
+-}
+-
+-function loadedIdentity(options = {}) {
+-  const pluginRoot = resolve(options.pluginRoot ?? PLUGIN_ROOT);
+-  let manifest = { version: null, commit: null };
+-  try {
+-    manifest = manifestIdentity(readFileSync(join(pluginRoot, ".codex-plugin", "plugin.json"), "utf8"));
+-  } catch {
+-    manifest = { version: null, commit: null };
+-  }
+-  const version = options.loadedVersion ?? manifest.version;
+-  let commit = options.loadedCommit ?? options.loadedSha ?? manifest.commit;
+-  let commitSource = options.loadedCommit || options.loadedSha
+-    ? "explicit"
+-    : manifest.commit
+-      ? "loaded-plugin-manifest"
+-      : null;
+-  if (!commit) {
+-    const observed = git(pluginRoot, ["rev-parse", "--verify", "HEAD"], options);
+-    const candidate = String(observed.stdout ?? "").trim().toLowerCase();
+-    if (observed.status === 0 && OID.test(candidate)) {
+-      commit = candidate;
+-      commitSource = "loaded-plugin-git";
+-    }
+-  }
+-  if (!OID.test(commit ?? "")) {
+-    commit = null;
+-    commitSource = null;
+-  }
+-  return { version, commit, commitSource, pluginRoot };
+-}
+-
+-function result(status, fields = {}) {
+-  const updateAvailable = status === "update-available";
+-  const policyDisposition = fields.policyDisposition
+-    ?? evaluateRulesetUpdatePolicy(null, fields.loaded);
+-  return {
+-    schema: PIPELINE_UPDATE_AVAILABILITY_SCHEMA,
+-    status,
+-    pipelineUpdateAvailability: status,
+-    channel: fields.channel?.channel ?? null,
+-    channelSource: fields.channel?.source ?? null,
+-    // On a failed ls-remote (timeout / remote-unavailable) nothing was selected,
+-    // but the effective ref was the one asked for, so it is reported.
+-    ref: fields.selected?.ref
+-      ?? (["timeout", "remote-unavailable"].includes(fields.reason) ? fields.refInfo?.ref ?? null : null),
+-    refSource: fields.refInfo?.refSource ?? null,
+-    refDiagnostic: fields.refInfo?.refDiagnostic ?? null,
+-    version: fields.selected?.version ?? null,
+-    commit: fields.selected?.commit ?? null,
+-    loaded: {
+-      version: fields.loaded?.version ?? null,
+-      commit: fields.loaded?.commit ?? null,
+-      commitSource: fields.loaded?.commitSource ?? null,
+-    },
+-    marketplace: {
+-      version: fields.marketplace?.version ?? null,
+-      commit: fields.marketplace?.commit ?? null,
+-    },
+-    updateAvailable,
+-    updateRecommended: updateAvailable || policyDisposition.blocking,
+-    policyDisposition,
+-    blocking: policyDisposition.blocking,
+-    reason: fields.reason ?? null,
+-  };
+-}
+-
+-function validTag(ref) {
+-  const numeric = "(?:0|[1-9]\\d*)";
+-  const match = String(ref).match(new RegExp(`^refs/tags/v(${numeric}\\.${numeric}\\.${numeric})(?:-beta\\.(${numeric}))?$`, "u"));
+-  if (!match) return null;
+-  return {
+-    core: match[1],
+-    beta: match[2] === undefined ? null : Number(match[2]),
+-    version: `${match[1]}${match[2] === undefined ? "" : `-beta.${match[2]}`}`,
+-  };
+-}
+-
+-function selectedTagFromRemote(output, channel) {
+-  const tags = new Map();
+-  let ambiguous = false;
+-  for (const line of String(output ?? "").trim().split("\n")) {
+-    const match = line.match(/^([0-9a-f]{40})\s+(refs\/tags\/[^\s^]+)(\^\{\})?$/iu);
+-    if (!match) continue;
+-    const [, commit, ref, peeled] = match;
+-    const parsed = validTag(ref);
+-    if (!parsed) continue;
+-    const current = tags.get(ref) ?? { ref, ...parsed, commit: null, peeled: null };
+-    const field = peeled ? "peeled" : "commit";
+-    const oid = commit.toLowerCase();
+-    if (current[field] !== null && current[field] !== oid) ambiguous = true;
+-    current[field] = oid;
+-    tags.set(ref, current);
+-  }
+-  if (ambiguous) return { selected: null, reason: "channel-ambiguous" };
+-  const candidates = [...tags.values()]
+-    .map((tag) => ({ ref: tag.ref, version: tag.version, commit: tag.peeled ?? tag.commit }))
+-    .filter((tag) => OID.test(tag.commit ?? ""));
+-  const descending = (left, right) => {
+-    const compared = comparePipelineVersions(left.version, right.version);
+-    return compared === null ? 0 : -compared;
+-  };
+-  if (channel === "stable") {
+-    const finals = candidates.filter((tag) => validTag(tag.ref)?.beta === null);
+-    finals.sort(descending);
+-    return finals[0]
+-      ? { selected: finals[0], reason: null }
+-      : { selected: null, reason: "channel-unavailable" };
+-  }
+-
+-  const betas = candidates.filter((tag) => validTag(tag.ref)?.beta !== null);
+-  betas.sort(descending);
+-  return betas[0]
+-    ? { selected: betas[0], reason: null }
+-    : { selected: null, reason: "channel-unavailable" };
+-}
+-
+-const DEFAULT_CHANNEL_REF = "refs/heads/main";
+-// Module-level handle so inspect can shadow `result` locally.
+-const resultBase = (status, fields) => result(status, fields);
+-
+-/**
+- * Effective branch ref for a resolved channel (PO decision #25): the built-in
+- * default (`refs/heads/main`, unchanged for every channel) unless the persisted
+- * per-channel override is valid. An invalid override never throws; it yields a
+- * typed diagnostic and the default. Returns null when the channel is not ready.
+- */
+-function effectiveChannelRef(channel) {
+-  if (channel?.status !== "ready") return null;
+-  const override = channel.refOverride;
+-  if (override?.status === "ready") {
+-    return { ref: override.ref, refSource: "configured", refDiagnostic: null };
+-  }
+-  return {
+-    ref: DEFAULT_CHANNEL_REF,
+-    refSource: "default",
+-    refDiagnostic: override?.status === "unknown" ? override.reason ?? "invalid-channel-ref" : null,
+-  };
+-}
+-
+-/**
+- * `channel` is the full resolved channel-config object. Alpha follows main,
+- * beta selects a prerelease tag on main, and stable selects a final tag.
+- */
+-function selectedChannelTarget(remoteUrl, channel, options) {
+-  const branchRef = effectiveChannelRef(channel)?.ref ?? DEFAULT_CHANNEL_REF;
+-  const escapedRef = branchRef.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+-  const selectors = channel.channel === "alpha"
+-    ? [branchRef]
+-    : [branchRef, "refs/tags/*"];
+-  const remote = run("git", ["ls-remote", remoteUrl, ...selectors], {
+-    ...options,
+-    timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+-    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+-  });
+-  if (remote.status !== 0) {
+-    return { selected: null, reason: remote.error?.code === "ETIMEDOUT" || remote.signal ? "timeout" : "remote-unavailable" };
+-  }
+-  if (channel.channel === "alpha") {
+-    const ref = branchRef;
+-    const line = String(remote.stdout ?? "").trim().match(new RegExp(`^([0-9a-f]{40})\\s+${escapedRef}$`, "imu"));
+-    return line
+-      ? { selected: { ref, version: null, commit: line[1].toLowerCase() }, reason: null }
+-      : { selected: null, reason: "channel-unavailable" };
+-  }
+-  if (channel.channel === "beta" || channel.channel === "stable") {
+-    const prefix = channel.channel;
+-    const mainLines = String(remote.stdout ?? "").trim().split("\n")
+-      .filter((line) => line.endsWith(`\t${branchRef}`));
+-    if (mainLines.length !== 1) {
+-      return { selected: null, reason: mainLines.length ? `${prefix}-main-ambiguous` : `${prefix}-main-unavailable` };
+-    }
+-    const main = mainLines[0].match(new RegExp(`^([0-9a-f]{40})\\s+${escapedRef}$`, "iu"));
+-    if (!main) return { selected: null, reason: `${prefix}-main-ambiguous` };
+-    const tag = selectedTagFromRemote(remote.stdout, channel.channel);
+-    if (!tag.selected) {
+-      const reason = channel.channel === "beta"
+-        ? tag.reason === "channel-ambiguous" ? "beta-tag-ambiguous" : "beta-tag-unavailable"
+-        : tag.reason;
+-      return { selected: null, reason };
+-    }
+-    return {
+-      selected: tag.selected,
+-      baseline: { ref: branchRef, version: null, commit: main[1].toLowerCase() },
+-      reason: null,
+-    };
+-  }
+-}
+-
+-/**
+- * Bridge lifecycle-owned distribution topology into the closed channel
+- * resolver. Only the persisted project field may override the trusted
+- * distribution default; no caller-provided channel, URL, or Git ref crosses
+- * this boundary.
+- */
+-export function resolvePipelineUpdateChannelConfig(repoPath, options = {}) {
+-  const base = {
+-    projectConfig: options.projectConfig ?? readProjectPipelineUpdateChannel(repoPath),
+-    alphaRefConfig: options.alphaRefConfig ?? readProjectPipelineUpdateAlphaRef(repoPath),
+-    distributionTopology: options.distributionTopology,
+-    selfApplication: options.selfApplication === true,
+-  };
+-  const first = resolvePipelineUpdateChannel(base);
+-  if (first.status !== "ready") return first;
+-  // PO decision #25: the optional per-channel ref override comes only from the
+-  // same persisted project configuration as the channel -- never from the
+-  // user's working-repository branch or any caller-provided Git ref string.
+-  let refConfig;
+-  try {
+-    refConfig = options.refConfig ?? readProjectPipelineUpdateRef(repoPath, first.channel);
+-  } catch {
+-    refConfig = { status: "unknown", ref: null, reason: "channel-unavailable" };
+-  }
+-  return resolvePipelineUpdateChannel({ ...base, refConfig });
+-}
+-
+-function statusFromVersions(loadedVersion, marketplaceVersion) {
+-  const compared = comparePipelineVersions(loadedVersion, marketplaceVersion);
+-  if (compared === null) return null;
+-  if (compared < 0) return "update-available";
+-  if (compared > 0) return "local-ahead";
+-  return "current";
+-}
+-
+-function relation(counts) {
+-  const match = String(counts.stdout ?? "").trim().match(/^(\d+)\s+(\d+)$/u);
+-  if (counts.status !== 0 || !match) return null;
+-  const ahead = Number(match[1]);
+-  const behind = Number(match[2]);
+-  if (ahead === 0 && behind === 0) return "current";
+-  if (ahead === 0) return "update-available";
+-  if (behind === 0) return "local-ahead";
+-  return null;
+-}
+-
+-function pluginObjectPath(pluginRoot, options) {
+-  const observed = git(pluginRoot, ["rev-parse", "--git-path", "objects"], options);
+-  const raw = String(observed.stdout ?? "").trim();
+-  if (observed.status !== 0 || raw === "") return null;
+-  return isAbsolute(raw) ? raw : resolve(pluginRoot, raw);
+-}
+-
+-function readMarketplaceVersion(temporary, env, options) {
+-  const path = options.marketplaceManifestPath ?? MANIFEST_RELATIVE_PATH;
+-  const observed = run("git", [
+-    "--git-dir",
+-    temporary,
+-    "show",
+-    `refs/pipeline/marketplace:${path}`,
+-  ], { ...options, env });
+-  return observed.status === 0 ? manifestIdentity(observed.stdout).version : null;
+-}
+-
+-function compareLoadedToMarketplace(temporary, env, loaded, marketplace, options) {
+-  if (loaded.commit) {
+-    const localRef = run("git", [
+-      "--git-dir",
+-      temporary,
+-      "update-ref",
+-      "refs/pipeline/loaded",
+-      loaded.commit,
+-    ], { ...options, env });
+-    if (localRef.status === 0) {
+-      const status = relation(run("git", [
+-        "--git-dir",
+-        temporary,
+-        "rev-list",
+-        "--left-right",
+-        "--count",
+-        "refs/pipeline/loaded...refs/pipeline/marketplace",
+-      ], { ...options, env }));
+-      if (status) return { status, reason: null };
+-      return { status: "unknown", reason: "loaded-marketplace-diverged" };
+-    }
+-  }
+-  const versionStatus = statusFromVersions(loaded.version, marketplace.version);
+-  return versionStatus
+-    ? { status: versionStatus, reason: loaded.commit ? "loaded-commit-unavailable" : "version-comparison" }
+-    : { status: "unknown", reason: "loaded-comparison-unavailable" };
+-}
+-
+-function tagMainRelation(temporary, env, channel, options) {
+-  const counts = run("git", [
+-    "--git-dir", temporary, "rev-list", "--left-right", "--count",
+-    "refs/pipeline/marketplace...refs/pipeline/channel-main",
+-  ], { ...options, env });
+-  const match = String(counts.stdout ?? "").trim().match(/^(\d+)\s+(\d+)$/u);
+-  if (counts.status !== 0 || !match) return `${channel}-ancestry-unavailable`;
+-  return Number(match[1]) === 0 ? null : `${channel}-tag-outside-main`;
+-}
+-
+-export function inspectPipelineUpdateAvailability(repoPath, options = {}) {
+-  const repo = resolve(repoPath);
+-  const loaded = loadedIdentity(options);
+-  const channel = resolvePipelineUpdateChannelConfig(repo, {
+-    ...options,
+-    pluginRoot: loaded.pluginRoot,
+-  });
+-  const refInfo = effectiveChannelRef(channel);
+-  // Every result below carries the effective ref and its source.
+-  const result = (status, fields = {}) => resultBase(status, { ...fields, refInfo });
+-  const settingsPath = options.settingsPath ?? join(repo, ".claude", "settings.json");
+-  const remoteUrl = options.remoteUrl ?? resolveMarketplaceUrl({ settingsPath });
+-  const policy = options.policy !== undefined
+-    ? options.policy
+-    : readRulesetUpdatePolicy(options.policyPath ?? join(loaded.pluginRoot, "config", "ruleset-update-policy.v1.json"));
+-  if (channel.status !== "ready") {
+-    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
+-    return result("unknown", { loaded, channel, policyDisposition, reason: "channel-unavailable" });
+-  }
+-  if (!remoteUrl) {
+-    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
+-    return result("unknown", { loaded, channel, policyDisposition, reason: "channel-unavailable" });
+-  }
+-  const target = selectedChannelTarget(remoteUrl, channel, options);
+-  if (!target.selected) {
+-    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
+-    return result("unknown", {
+-      loaded,
+-      channel,
+-      policyDisposition,
+-      reason: target.reason,
+-    });
+-  }
+-  const selected = target.selected;
+-
+-  const temporary = mkdtempSync(join(tmpdir(), "pipeline-update-availability-"));
+-  try {
+-    const init = run("git", ["init", "--bare", "--quiet", temporary], options);
+-    if (init.status !== 0) {
+-      return result("unknown", {
+-        loaded,
+-        channel,
+-        selected,
+-        marketplace: { version: selected.version, commit: selected.commit },
+-        policyDisposition: evaluateRulesetUpdatePolicy(policy, loaded),
+-        reason: "comparison-init-failed",
+-      });
+-    }
+-    const alternate = pluginObjectPath(loaded.pluginRoot, options);
+-    const env = {
+-      ...process.env,
+-      ...(alternate ? { GIT_ALTERNATE_OBJECT_DIRECTORIES: alternate } : {}),
+-      GIT_TERMINAL_PROMPT: "0",
+-      GIT_CONFIG_NOSYSTEM: "1",
+-    };
+-    const fetch = run("git", [
+-      "--git-dir",
+-      temporary,
+-      "-c",
+-      "maintenance.auto=false",
+-      "fetch",
+-      "--quiet",
+-      "--no-tags",
+-      "--no-recurse-submodules",
+-      "--no-write-fetch-head",
+-      remoteUrl,
+-      `${selected.commit}:refs/pipeline/marketplace`,
+-      ...(target.baseline ? [`${target.baseline.commit}:refs/pipeline/channel-main`] : []),
+-    ], {
+-      ...options,
+-      timeout: options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
+-      env,
+-    });
+-    if (fetch.status !== 0) {
+-      return result("unknown", {
+-        loaded,
+-        channel,
+-        selected,
+-        marketplace: { version: selected.version, commit: selected.commit },
+-        policyDisposition: evaluateRulesetUpdatePolicy(policy, loaded),
+-        reason: fetch.error?.code === "ETIMEDOUT" || fetch.signal
+-          ? "timeout"
+-          : "remote-object-unavailable",
+-      });
+-    }
+-    const marketplace = {
+-      version: options.marketplaceVersion ?? selected.version ?? readMarketplaceVersion(temporary, env, options),
+-      commit: selected.commit,
+-    };
+-    if (target.baseline) {
+-      const ancestryReason = tagMainRelation(temporary, env, channel.channel, options);
+-      if (ancestryReason) {
+-        return result("unknown", {
+-          loaded, marketplace, channel,
+-          selected: { ...selected, version: marketplace.version },
+-          policyDisposition: evaluateRulesetUpdatePolicy(policy, loaded),
+-          reason: ancestryReason,
+-        });
+-      }
+-    }
+-    const compared = compareLoadedToMarketplace(temporary, env, loaded, marketplace, options);
+-    const policyDisposition = evaluateRulesetUpdatePolicy(policy, loaded);
+-    return result(compared.status, {
+-      loaded,
+-      marketplace,
+-      channel,
+-      selected: { ...selected, version: marketplace.version },
+-      policyDisposition,
+-      reason: compared.reason,
+-    });
+-  } finally {
+-    rmSync(temporary, { recursive: true, force: true });
+-  }
+-}
+-
+ /** @deprecated Use inspectPipelineUpdateAvailability. */
+ export const inspectRulesetFreshness = inspectPipelineUpdateAvailability;
+ 
+diff --git a/plugins/pipeline-core/scripts/ruleset-update-policy.mjs b/plugins/pipeline-core/scripts/ruleset-update-policy.mjs
+index a1f96be7136fc6f6ce7fa2c7e0f6ca431a8fae5f..1c252ec3743e6db1432f73648f79bd8992c2d016 100644
+--- a/plugins/pipeline-core/scripts/ruleset-update-policy.mjs
++++ b/plugins/pipeline-core/scripts/ruleset-update-policy.mjs
+@@ -1,195 +1,4 @@
+ // SPDX-License-Identifier: SUL-1.0
+ 
+-import { createHash } from "node:crypto";
+-import { readFileSync } from "node:fs";
+-
+-export const RULESET_UPDATE_POLICY_SCHEMA = "pipeline.ruleset-update-policy.v1";
+-export const RULESET_UPDATE_POLICY_DISPOSITION_SCHEMA =
+-  "pipeline.ruleset-update-policy-disposition.v1";
+-
+-const OID = /^[a-f0-9]{40}$/u;
+-const IDENTIFIER = /^[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*$/u;
+-const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/u;
+-
+-function exactKeys(value, keys) {
+-  return value !== null
+-    && typeof value === "object"
+-    && !Array.isArray(value)
+-    && Object.keys(value).sort().join("\n") === [...keys].sort().join("\n");
+-}
+-
+-function canonicalJson(value) {
+-  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+-  if (value !== null && typeof value === "object") {
+-    return `{${Object.keys(value).sort().map((key) => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(",")}}`;
+-  }
+-  return JSON.stringify(value);
+-}
+-
+-export function rulesetUpdatePolicyDigest(policy) {
+-  return createHash("sha256").update(canonicalJson(policy)).digest("hex");
+-}
+-
+-function validVersion(value) {
+-  return typeof value === "string" && VERSION.test(value);
+-}
+-
+-function validateMatch(match, label) {
+-  const errors = [];
+-  if (match?.type === "exact-loaded-builds") {
+-    if (!exactKeys(match, ["type", "builds"])) return [`${label}.match must contain only type and builds`];
+-    if (!Array.isArray(match.builds) || match.builds.length === 0) return [`${label}.match.builds must be non-empty`];
+-    for (const [index, build] of match.builds.entries()) {
+-      if (!exactKeys(build, ["version", "commit"])) errors.push(`${label}.match.builds[${index}] must contain version and commit`);
+-      else {
+-        if (!validVersion(build.version)) errors.push(`${label}.match.builds[${index}].version is invalid`);
+-        if (!OID.test(build.commit ?? "")) errors.push(`${label}.match.builds[${index}].commit is invalid`);
+-      }
+-    }
+-    return errors;
+-  }
+-  if (match?.type === "minimum-safe-version") {
+-    if (!exactKeys(match, ["type", "version"])) return [`${label}.match must contain only type and version`];
+-    if (!validVersion(match.version)) errors.push(`${label}.match.version is invalid`);
+-    return errors;
+-  }
+-  return [`${label}.match.type is invalid`];
+-}
+-
+-export function validateRulesetUpdatePolicy(policy) {
+-  const errors = [];
+-  if (!exactKeys(policy, ["schema", "policyId", "policyVersion", "entries"])) {
+-    return ["policy must contain exactly schema, policyId, policyVersion, and entries"];
+-  }
+-  if (policy.schema !== RULESET_UPDATE_POLICY_SCHEMA) errors.push(`schema must equal ${RULESET_UPDATE_POLICY_SCHEMA}`);
+-  if (!IDENTIFIER.test(policy.policyId ?? "")) errors.push("policyId is invalid");
+-  if (!Number.isSafeInteger(policy.policyVersion) || policy.policyVersion < 1) errors.push("policyVersion must be a positive integer");
+-  if (!Array.isArray(policy.entries)) errors.push("entries must be an array");
+-  if (!Array.isArray(policy.entries)) return errors;
+-  const ids = new Set();
+-  for (const [index, entry] of policy.entries.entries()) {
+-    const label = `entries[${index}]`;
+-    if (!exactKeys(entry, ["id", "disposition", "publicSecurityReason", "match"])) {
+-      errors.push(`${label} must contain exactly id, disposition, publicSecurityReason, and match`);
+-      continue;
+-    }
+-    if (!IDENTIFIER.test(entry.id ?? "")) errors.push(`${label}.id is invalid`);
+-    else if (ids.has(entry.id)) errors.push(`${label}.id is duplicated`);
+-    else ids.add(entry.id);
+-    if (entry.disposition !== "blocking") errors.push(`${label}.disposition must equal blocking`);
+-    if (typeof entry.publicSecurityReason !== "string" || entry.publicSecurityReason.trim().length < 12) {
+-      errors.push(`${label}.publicSecurityReason must be a non-empty public explanation`);
+-    }
+-    errors.push(...validateMatch(entry.match, label));
+-  }
+-  return errors;
+-}
+-
+-function numericCore(version) {
+-  const match = String(version ?? "").match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?$/u);
+-  if (!match) return null;
+-  return {
+-    numbers: match.slice(1, 4).map(Number),
+-    prerelease: match[4] === undefined ? [] : match[4].split("."),
+-    build: match[5] === undefined ? [] : match[5].split("."),
+-  };
+-}
+-
+-function compareIdentifiers(left, right, { absentIsNewer }) {
+-  if (left.length === 0 || right.length === 0) {
+-    if (left.length === right.length) return 0;
+-    return left.length === 0 ? (absentIsNewer ? 1 : -1) : (absentIsNewer ? -1 : 1);
+-  }
+-  const length = Math.max(left.length, right.length);
+-  for (let index = 0; index < length; index += 1) {
+-    const av = left[index];
+-    const bv = right[index];
+-    if (av === undefined || bv === undefined) return av === bv ? 0 : av === undefined ? -1 : 1;
+-    if (av === bv) continue;
+-    const an = /^\d+$/u.test(av);
+-    const bn = /^\d+$/u.test(bv);
+-    if (an && bn) return Number(av) < Number(bv) ? -1 : 1;
+-    if (an !== bn) return an ? -1 : 1;
+-    return av < bv ? -1 : 1;
+-  }
+-  return 0;
+-}
+-
+-/**
+- * Compare Pipeline distribution versions. SemVer precedence comes first; the
+- * Pipeline cache-buster build identifiers are then a deterministic tie-breaker.
+- */
+-export function comparePipelineVersions(left, right) {
+-  const a = numericCore(left);
+-  const b = numericCore(right);
+-  if (!a || !b) return null;
+-  for (let index = 0; index < 3; index += 1) {
+-    if (a.numbers[index] !== b.numbers[index]) return a.numbers[index] < b.numbers[index] ? -1 : 1;
+-  }
+-  const prerelease = compareIdentifiers(a.prerelease, b.prerelease, { absentIsNewer: true });
+-  if (prerelease !== 0) return prerelease;
+-  return compareIdentifiers(a.build, b.build, { absentIsNewer: false });
+-}
+-
+-function disposition(fields = {}) {
+-  return {
+-    schema: RULESET_UPDATE_POLICY_DISPOSITION_SCHEMA,
+-    status: fields.status ?? "not-configured",
+-    policyId: fields.policyId ?? null,
+-    policyVersion: fields.policyVersion ?? null,
+-    policySha256: fields.policySha256 ?? null,
+-    entryId: fields.entryId ?? null,
+-    disposition: fields.blocking ? "blocking" : "advisory",
+-    blocking: fields.blocking ?? false,
+-    publicSecurityReason: fields.publicSecurityReason ?? null,
+-    reason: fields.reason ?? null,
+-  };
+-}
+-
+-export function evaluateRulesetUpdatePolicy(policy, loaded = {}) {
+-  if (policy === null || policy === undefined) return disposition();
+-  const errors = validateRulesetUpdatePolicy(policy);
+-  if (errors.length > 0) {
+-    return disposition({ status: "invalid", reason: "invalid-plugin-shipped-policy" });
+-  }
+-  const base = {
+-    policyId: policy.policyId,
+-    policyVersion: policy.policyVersion,
+-    policySha256: rulesetUpdatePolicyDigest(policy),
+-  };
+-  for (const entry of policy.entries) {
+-    let matched = false;
+-    if (entry.match.type === "exact-loaded-builds") {
+-      matched = entry.match.builds.some((build) =>
+-        build.version === loaded.version && build.commit === loaded.commit);
+-    } else {
+-      const compared = comparePipelineVersions(loaded.version, entry.match.version);
+-      matched = compared !== null && compared < 0;
+-    }
+-    if (matched) {
+-      return disposition({
+-        ...base,
+-        status: "matched",
+-        entryId: entry.id,
+-        blocking: true,
+-        publicSecurityReason: entry.publicSecurityReason,
+-        reason: "exact-security-policy-match",
+-      });
+-    }
+-  }
+-  return disposition({ ...base, status: "not-matched", reason: "no-security-policy-match" });
+-}
+-
+-export function readRulesetUpdatePolicy(path, { read = readFileSync } = {}) {
+-  let raw;
+-  try {
+-    raw = read(path, "utf8");
+-  } catch {
+-    return null;
+-  }
+-  try {
+-    return JSON.parse(raw);
+-  } catch {
+-    return {};
+-  }
+-}
++// Facade: the update-policy code lives in lib so a hook reaches it without importing scripts/ (candidate 33 layer order).
++export * from "../lib/ruleset-update-policy-core.mjs";

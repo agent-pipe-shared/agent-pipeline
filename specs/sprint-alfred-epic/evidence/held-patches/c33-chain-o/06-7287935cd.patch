@@ -1,0 +1,265 @@
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 06f340a859d8beb5849fc74517731bfbf5c5ea95..0df44f53052f15604360c30e00e8c91ac0d45a40 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -166,6 +166,7 @@ below assumes it holds and is written to catch a change that would break it.
+   `lib/pipeline-start-preflight-core.mjs` (candidate 33, layering hooks: the plugin-manifest version resolver and the bootstrap scratch lifecycle moved out of `scripts/pipeline-start-preflight.mjs`, which imports and re-exports them; the kernel hook `hooks/staleness-check.mjs` imports it, so a window must not cover it),
+   `lib/ruleset-update-policy-core.mjs`, `lib/pipeline-update-channel-core.mjs`, `lib/ruleset-freshness-core.mjs` (candidate 33, layering hooks rest: the update-policy code, the update-channel selection and writer and the update-availability observation moved out of `scripts/ruleset-update-policy.mjs`, `scripts/pipeline-update-channel.mjs` and `scripts/ruleset-freshness.mjs`, which import and re-export them; the kernel hook `hooks/staleness-check.mjs` imports the availability core, so a window must not cover any of the three),
+   `lib/po-human-approval-ceremony-core.mjs` (candidate 33, L3-rest edge 3: the ceremony-owner seam of `scripts/po-human-approval.mjs`, the operation map and the owned-operation functions; the script registers its executor once through a set-once port that refuses a second different executor, a non-function and a call before registration),
++  `lib/po-human-approval-commands-core.mjs` (candidate 33, layering guard imports: the frozen list of attended human signing subcommands, moved out of `scripts/po-human-approval.mjs`, which re-exports it; the kernel-listed guard file `lib/guard/po-commands.mjs` imports it, so a window must not cover it),
+   `scripts/codex-app-server-model-probe.mjs` (candidate 33: spawned by the kernel script `scripts/codex-app-server-health.mjs` through a process shape the closure suite's spawn scanner does not model; it imports only `node:` builtins; modelling the other spawn shapes in the scanner is a separate follow-up),
+   `lib/pre-commit-hook-install-core.mjs` (candidate 33, L3-rest edge 2: the pre-commit hook installer code, whose script `scripts/pre-commit-hook-install.mjs` re-exports it; the file is 1,192 lines, accepted under the 1,300-line bound),
+   `lib/push-prepare-core.mjs`, `lib/pipeline-state-core.mjs` (candidate 33: the remote-commit reader and the state read port moved out of the kernel scripts `scripts/push-prepare.mjs` and `scripts/pipeline-state.mjs`, which import and re-export them),
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 1513209987fd442c74ecdd93d20adece43098092..02337ed6f8b667e99adf4e94a776078ca1eb1240 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1048,6 +1048,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
+   // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
+   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
++  // Candidate 33 (layering guard imports): the attended-human signing command list the guard reads lives in lib/ and the kernel-listed script re-exports it.
++  "plugins/pipeline-core/lib/po-human-approval-commands-core.mjs",
+   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
+   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
+   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",
+diff --git a/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs b/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs
+index a73a25efcd5c43ffa4f420497393534f6b25666d..b025434ae63522cd1f1e9c2f5f19ce5bcac51d84 100644
+--- a/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/dispatch-record-lane.mjs
+@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
+ import { createHash, randomBytes } from "node:crypto";
+ import { inspectSignedDescriptorCustodyRepository } from "../worktree-lifecycle.mjs";
+ import { createControlledMethodRuntimeFixture, inspectSourceOwnedCurrentAuthorityContext } from "../session-requester-bridge.mjs";
+-import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
++import { findResidualHostPath } from "../capture-evidence-core.mjs";
+ import { join } from "node:path";
+ import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA, isTerminalOutcome } from "../dispatch-record.mjs";
+ import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/entry-gates.mjs b/plugins/pipeline-core/lib/guard/entry-gates.mjs
+index cf13d2f47bf3174903538f40993f2af21d7cd088..7a0d6ccdee5064e0af589aec11191f7102d9a76f 100644
+--- a/plugins/pipeline-core/lib/guard/entry-gates.mjs
++++ b/plugins/pipeline-core/lib/guard/entry-gates.mjs
+@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
+ import { checkPlanningAdoptionDisposition } from "../architecture-adoption-state.mjs";
+ import { evaluateArchitectureFitness, inspectFitnessModelMaterialization, runFitnessQualification } from "../architecture-fitness-core.mjs";
+ import { architectureTouchedContracts, greenfieldPendingFitnessAllowance, inspectArchitectureEntryReadiness, planningFitnessBlockingStatus } from "../architecture-entry-readiness.mjs";
+-import { deriveMinimumRigor, inferInputsFromRepo, isContractPath, isProtectedPath, loadPolicy } from "../../scripts/rigor-floor.mjs";
+-import { classifyVerifyCommand } from "../../scripts/pipeline-state.mjs";
++import { deriveMinimumRigor, inferInputsFromRepo, isContractPath, isProtectedPath, loadPolicy } from "../rigor-floor-core.mjs";
++import { classifyVerifyCommand } from "../pipeline-state-core.mjs";
+ import { ARCHITECTURE_ADOPTION_DENIAL_CODE, ARCHITECTURE_ADOPTION_MIGRATION_DENIAL_CODE, ARCHITECTURE_FITNESS_DENIAL_CODE, MINIMUM_RIGOR_ADVISORY_CODE, PIPELINE_STATE_SCRIPT } from "./constants.mjs";
+ import { verdict } from "./verdict.mjs";
+ import { resolveSanctionedScriptInvocation } from "./sanctioned-args-scripts.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/evaluate.mjs b/plugins/pipeline-core/lib/guard/evaluate.mjs
+index cbc1811b0633162491cf05feba6abe9a2377a30e..eb0137bc7dd933dcee31d7640ee141c67196c0c0 100644
+--- a/plugins/pipeline-core/lib/guard/evaluate.mjs
++++ b/plugins/pipeline-core/lib/guard/evaluate.mjs
+@@ -5,7 +5,7 @@ import { lstatSync, realpathSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
+ import { basename, join, relative, resolve } from "node:path";
+ import { inspectProjectOnboardingV3 } from "../project-onboarding-v3.mjs";
+-import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
++import { findResidualHostPath } from "../capture-evidence-core.mjs";
+ import { isBootstrapAcknowledgementMarkerMutation } from "../onboarding-staging-authoring.mjs";
+ import { DEVPLAN_SHELL_DENIAL_CODE, hooksDisableSettingsWriteFinding, rebaseAuthorityAdmissionNotice, rebaseAuthorityDisclosure } from "../guard-devplan-policy.mjs";
+ import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../rebase-authority.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index 9fbd0e901102937f6b5719ae05e74fb4f4e5250a..7b818b8b9fc5ecc445ff952271f8ddecc0620a5b 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { basename, isAbsolute, join, resolve } from "node:path";
+ import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+-import { HUMAN_PO_SIGNING_COMMANDS } from "../../scripts/po-human-approval.mjs";
++import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
+ import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT } from "./constants.mjs";
+ import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-onboarding.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-onboarding.mjs
+index 5dd47917cf96adf21e78ae30242ee357df024151..db3488ddfec45a5883a1ea7e395fa7815c60f245 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-onboarding.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-onboarding.mjs
+@@ -3,7 +3,7 @@
+ 
+ import { realpathSync } from "node:fs";
+ import { resolve } from "node:path";
+-import { MUTATING_ONBOARDING_ARGV_SHAPES } from "../../scripts/project-onboarding-v3.mjs";
++import { MUTATING_ONBOARDING_ARGV_SHAPES } from "../onboarding-argv-shapes.mjs";
+ import { repositoryPathIdentityOrSelf } from "../repository-path-identity.mjs";
+ import { AUTOMATED_LIFECYCLE_ARGV_COMMANDS, HEX, ONBOARDING_SCRIPT } from "./constants.mjs";
+ import { matchFlagSpec } from "./shell-grammar.mjs";
+diff --git a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+index 7a31feeffc3d11c0b41e1cdb16e148cede2ed8a9..7ca8965183056d1ae6c2bb59ea5c377e3f5d68d1 100644
+--- a/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
++++ b/plugins/pipeline-core/lib/guard/sanctioned-args-scripts.mjs
+@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
+ import { isPhysicalScratchTarget } from "../physical-scratch-boundary.mjs";
+ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { basename, isAbsolute, join, resolve, sep } from "node:path";
+-import { classifyVerifyCommand } from "../../scripts/pipeline-state.mjs";
++import { classifyVerifyCommand } from "../pipeline-state-core.mjs";
+ import { observeReaderPlanScope } from "../doc-reader-plan-scope.mjs";
+ import { USER_SOURCE_PATH, readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
+ import { GOVERNANCE_SCOPE_DIAGNOSE_SCRIPT, HEX, START_PREFLIGHT_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index d415fbc21a4b4d26ef608af8b4489aefb81c27a5..ad698a672fdf572a0571bb972f6ca8dbf7d1f30a 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -22,7 +22,7 @@ import { resolveProjectAuthorityPaths } from "./project-authority.mjs";
+ import { parseStrictJson } from "./governance-event.mjs";
+ import { captureAgyHostCommitBaseline, captureSourceOwnedNativeHostCommitBaseline, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
+ import { resolveGitCommonDir } from "./po-key-directory.mjs";
+-import { observeCurrentPlanApprovalForCalibration } from "../scripts/pipeline-state.mjs";
++import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
+ import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
+ import { createModelFamilyRuntimeHost } from "./model-family-runtime-host.mjs";
+ import { parseAcceptedCriticCriterion } from "./critic-accepted-contract.mjs";
+diff --git a/plugins/pipeline-core/lib/po-human-approval-commands-core.mjs b/plugins/pipeline-core/lib/po-human-approval-commands-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4a24a173318617c7a2b2fab6b7393bac72d7d09b
+--- /dev/null
++++ b/plugins/pipeline-core/lib/po-human-approval-commands-core.mjs
+@@ -0,0 +1,13 @@
++// SPDX-License-Identifier: SUL-1.0
++// The lifecycle guard imports this semantic subset rather than restating it.
++// Keep it distinct from KNOWN_COMMANDS: prepare/verify commands are deliberately
++// agent work, while these commands cross the attended human signing boundary.
++export const HUMAN_PO_SIGNING_COMMANDS = Object.freeze([
++  "setup",
++  "approve",
++  "approve-all",
++  "approve-critical",
++  "authorize-critical",
++  "sign-intent",
++  "approve-fork-disposition",
++]);
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index e2f500667cdb64dadbb809e47478f569a3459311..167ee721b2edd944570d73105554235182c1fb6e 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -1054,7 +1054,7 @@ function authoritySources(ctx){
+   if(!bound.ok||bound.value?.repositoryFingerprint!==ctx.repositoryFingerprint)fail('HFR-PLAN-AUTHORITY-UNAVAILABLE');
+   const mode=readHumanApprovalMode(ctx.root);
+   if(!['signature','chat'].includes(mode.mode)||!['default','pipeline.user.yaml'].includes(mode.source))fail('HFR-MODE-UNAVAILABLE');
+-  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','./critic-skip-coverage-range.mjs','./critic-runner-manifest-parity.mjs','../scripts/critic-packet-preflight.mjs','./critic-packet-checkout.mjs','../scripts/po-human-approval.mjs','./po-human-approval-ceremony-core.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
++  const sourceComposition=['./historical-fresh-review-admission.mjs','./po-approval-proof.mjs','./chat-gate-ceremony.mjs','./critical-human-proof-policy.mjs','./po-gate-authority.mjs','../scripts/check-critic-skip-coverage.mjs','./critic-skip-coverage-range.mjs','./critic-runner-manifest-parity.mjs','../scripts/critic-packet-preflight.mjs','./critic-packet-checkout.mjs','../scripts/po-human-approval.mjs','./po-human-approval-ceremony-core.mjs','./po-human-approval-commands-core.mjs','./review-admission-read.mjs','./po-human-approval-read.mjs','./critical-human-proof-policy-read.mjs','./po-gate-authority-read.mjs'].map(path=>({path,sha256:sha(readFileSync(fileURLToPath(new URL(path,import.meta.url))))}));
+   return {featureId,plan:plan.fact,spec:spec.fact,state:stateFile.fact,authority:bound.value,mode,sourceCompositionSha256:hfrDigest(sourceComposition),policyRevision:'m4-'+hfrDigest({authority:bound.value,mode}).slice(0,24)};
+ }
+ export function observe(ctx){
+diff --git a/plugins/pipeline-core/lib/rigor-floor-core.mjs b/plugins/pipeline-core/lib/rigor-floor-core.mjs
+index 9eaff82b35bcfccde06c9feae524a76658b8733e..80d7a67dfcc60669cd6b5857bec5a5853e63ac75 100644
+--- a/plugins/pipeline-core/lib/rigor-floor-core.mjs
++++ b/plugins/pipeline-core/lib/rigor-floor-core.mjs
+@@ -643,3 +643,26 @@ export function deriveLifecycleRigorObservation({ boundary, featureId, candidate
+     promotionAuthority: "unavailable-no-threshold-promotion-granted",
+   });
+ }
++
++/**
++ * Load policy file from path or root directory.
++ */
++export function loadPolicy(rootOrPath) {
++  let candidate = rootOrPath;
++  if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
++    candidate = path.join(candidate, "policies", "rigor-derivation.v1.json");
++  }
++  if (!fs.existsSync(candidate)) {
++    // Fallback relative to import.meta.url
++    const fallback = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../policies/rigor-derivation.v1.json");
++    if (fs.existsSync(fallback)) candidate = fallback;
++  }
++  if (fs.existsSync(candidate)) {
++    try {
++      return JSON.parse(fs.readFileSync(candidate, "utf8"));
++    } catch {
++      // ignore parse error, return null
++    }
++  }
++  return null;
++}
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index e8e9f60d3b4c85d0b03ae9bdb74b1225bd7072a5..d35e0a0e90fe1a9afe2ea90371eb253802326e85 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -57,7 +57,7 @@ const rules = (result) => result.violations.map((violation) => [violation.rule,
+ // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
+ const LIB_INVERSION_OFFENDERS = Object.freeze([
+   "calibration-verify-commit-transition.mjs",
+-  "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
++  "onboarding-continuity.mjs",
+   "session-authority-observers.mjs", "session-authority-registry.mjs",
+ ]);
+ 
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index a86a40caf09aa57107b269a8b16753774a07930a..0837373d16f68bf8c590aef9da7182b275f51c0f 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -982,25 +982,15 @@ export const HUMAN_SIGNING_COMMANDS = Object.freeze([
+   "approve-fork-disposition",
+ ]);
+ 
++// HUMAN_PO_SIGNING_COMMANDS (the attended human signing boundary subset) lives in lib/po-human-approval-commands-core.mjs; this script re-exports it.
++export { HUMAN_PO_SIGNING_COMMANDS } from "../lib/po-human-approval-commands-core.mjs";
++
+ // NVA-CLI-FEEDBACK-1 (backlog/items/2026-08-09-critical-push-signing-
+ // ceremony-gives-no-path-feedback.md): the fixed set of recognised
+ // subcommands, named once and reused both for validation (below) and for the
+ // "did you mean" suggestion on an unrecognised one -- a single list, never
+ // two that could drift apart. Includes the fork-disposition trio (ADR-0072)
+ // so an unrecognised fork-disposition subcommand also gets a suggestion.
+-// The lifecycle guard imports this semantic subset rather than restating it.
+-// Keep it distinct from KNOWN_COMMANDS: prepare/verify commands are deliberately
+-// agent work, while these commands cross the attended human signing boundary.
+-export const HUMAN_PO_SIGNING_COMMANDS = Object.freeze([
+-  "setup",
+-  "approve",
+-  "approve-all",
+-  "approve-critical",
+-  "authorize-critical",
+-  "sign-intent",
+-  "approve-fork-disposition",
+-]);
+-
+ const KNOWN_COMMANDS = ["setup", "prepare", "prepare-all", "approve", "approve-all", "verify", "verify-all", "prepare-critical", "approve-critical", "verify-critical", "authorize-critical", "sign-intent", ...FORK_DISPOSITION_COMMANDS];
+ 
+ // NVA-CLI-FEEDBACK-1: standard O(len(a)*len(b)) Levenshtein edit distance
+diff --git a/plugins/pipeline-core/scripts/rigor-floor.mjs b/plugins/pipeline-core/scripts/rigor-floor.mjs
+index 74fc14fe1028479602fdaa8c72ec8b96ebd64fae..6e14371284544259990ce959a23c3994498c9a66 100644
+--- a/plugins/pipeline-core/scripts/rigor-floor.mjs
++++ b/plugins/pipeline-core/scripts/rigor-floor.mjs
+@@ -8,31 +8,8 @@
+ 
+ import fs from "node:fs";
+ import path from "node:path";
+-import { deriveMinimumRigor, inferInputsFromRepo } from "../lib/rigor-floor-core.mjs";
+-export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation } from "../lib/rigor-floor-core.mjs";
+-
+-/**
+- * Load policy file from path or root directory.
+- */
+-export function loadPolicy(rootOrPath) {
+-  let candidate = rootOrPath;
+-  if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+-    candidate = path.join(candidate, "policies", "rigor-derivation.v1.json");
+-  }
+-  if (!fs.existsSync(candidate)) {
+-    // Fallback relative to import.meta.url
+-    const fallback = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../policies/rigor-derivation.v1.json");
+-    if (fs.existsSync(fallback)) candidate = fallback;
+-  }
+-  if (fs.existsSync(candidate)) {
+-    try {
+-      return JSON.parse(fs.readFileSync(candidate, "utf8"));
+-    } catch {
+-      // ignore parse error, return null
+-    }
+-  }
+-  return null;
+-}
++import { deriveMinimumRigor, inferInputsFromRepo, loadPolicy } from "../lib/rigor-floor-core.mjs";
++export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation, loadPolicy } from "../lib/rigor-floor-core.mjs";
+ 
+ /**
+  * CGR-16: the readout of a derivation. An escalation caused by an input nobody could observe is a precaution, not a finding about

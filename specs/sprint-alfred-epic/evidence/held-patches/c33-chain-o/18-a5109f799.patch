@@ -1,0 +1,14 @@
+diff --git a/plugins/pipeline-core/scripts/continuity-owner-route.mjs b/plugins/pipeline-core/scripts/continuity-owner-route.mjs
+index 58c1ec41068d705b617e1cf7c13f557434bdc01d..db60a374a7a2a6a7f33be0ddf17e50ba69b27653 100644
+--- a/plugins/pipeline-core/scripts/continuity-owner-route.mjs
++++ b/plugins/pipeline-core/scripts/continuity-owner-route.mjs
+@@ -21,6 +21,9 @@ import { inspectSignedDescriptorCustodyRepository } from '../lib/worktree-lifecy
+ import { createSourceOwnedContinuityOwnerRouteRequesterRuntime, inspectSourceOwnedContinuityOwnerRouteCourse } from '../lib/session-requester-bridge.mjs';
+ import { bindOnboardingSessionCleanup, observeSessionCleanupState, releaseOnboardingSessionCleanup,
+   executeOnboardingContinuityOwnerRouteEntry, releaseDeadContinuityOwnerRouteBinding, retireFinishedContinuityOwnerRouteDescriptors } from '../lib/onboarding-continuity.mjs';
++// Trust-anchor slice 6 entry-point audit (ADR-0108): `run` starts the sanctioned State run through onboarding-continuity, which no longer
++// imports the facade; this bare import loads the facade so its load-time owner claim registers before any entry runs.
++import './pipeline-state.mjs';
+ 
+ const SELF = fileURLToPath(import.meta.url);
+ const ROUTINE_REPAIR = fileURLToPath(new URL('./routine-repair.mjs', import.meta.url));

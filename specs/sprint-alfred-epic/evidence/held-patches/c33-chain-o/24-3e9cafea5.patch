@@ -1,0 +1,84 @@
+diff --git a/harness/scripts/shell-grammar-capability-placement.test.mjs b/harness/scripts/shell-grammar-capability-placement.test.mjs
+index e1f4834b547b62e9952d24928cabb29476b1f03b..0f6e095ce8c97586d155c2c2f7c28281f74e7eee 100644
+--- a/harness/scripts/shell-grammar-capability-placement.test.mjs
++++ b/harness/scripts/shell-grammar-capability-placement.test.mjs
+@@ -17,8 +17,11 @@ function fixture() {
+   return { inventory: json('docs/product-capability-inventory.json'),
+     split: json('harness/guard-split-map.json'),
+     registry: json('harness/verify-suites.json'),
+-    map: readFileSync(new URL('../../architecture/map/pipeline-core.md', import.meta.url), 'utf8') };
++    // Map transaction T2 (ADR-0107): the grammar and its split test are owned by the guard layer module, the kernel-closure test (under lib/) by the lib layer module.
++    map: readFileSync(new URL('../../architecture/map/pipeline-core-guard.md', import.meta.url), 'utf8'),
++    libMap: readFileSync(new URL('../../architecture/map/pipeline-core-lib.md', import.meta.url), 'utf8') };
+ }
++const entryPoints = (map) => map.split('\n---\n')[0].split('verificationEntryPoints:\n')[1]?.split('\nadrReferences:')[0] ?? '';
+ function assertPlacement(value) {
+   const owners = value.inventory.capabilities.filter(capability => capability.productionEvidence.includes(grammar));
+   assert.equal(owners.length, 1, 'RGGRAM has one concrete capability evidence placement');
+@@ -26,9 +29,9 @@ function assertPlacement(value) {
+   for (const path of [splitTest, closureTest, ownTest]) assert(owners[0].testEvidence.includes(path), `missing placement test evidence: ${path}`);
+   const front = value.map.split('\n---\n')[0];
+   const contracts = front.split('publicContracts:\n')[1]?.split('\nallowedDependencies:')[0] ?? '';
+-  const checks = front.split('verificationEntryPoints:\n')[1]?.split('\nadrReferences:')[0] ?? '';
+-  assert(contracts.split('\n').includes(`  - ${grammar}`), 'grammar is a declared pipeline-core contract');
+-  for (const path of [splitTest, closureTest]) assert(checks.split('\n').includes(`  - ${path}`), 'module evidence maps to existing real verification entry');
++  assert(contracts.split('\n').includes(`  - ${grammar}`), 'grammar is a declared pipeline-core-guard contract');
++  assert(entryPoints(value.map).split('\n').includes(`  - ${splitTest}`), 'module evidence maps to existing real verification entry');
++  assert(entryPoints(value.libMap).split('\n').includes(`  - ${closureTest}`), 'module evidence maps to existing real verification entry');
+   assert.equal(value.split.moduleDir, 'plugins/pipeline-core/lib/guard');
+   assert.equal(value.split.modules['shell-grammar'].layer, 1, 'existing measured layer1 is conserved');
+   for (const name of ['isReadOnlyDiagnosticCommand', 'isReadOnlySimpleWords', 'simpleWords']) assert.equal(value.split.declarations[name], 'shell-grammar', 'source fixture must point to the real grammar owner');
+@@ -60,7 +63,7 @@ const cases = [
+     const source = fixture(); source.split.declarations.isReadOnlyDiagnosticCommand = 'read-scope';
+     assert.throws(() => assertPlacement(source), /real grammar owner/);
+     const contract = fixture(); contract.map = contract.map.replace(`  - ${grammar}\n`, '');
+-    assert.throws(() => assertPlacement(contract), /declared pipeline-core contract/);
++    assert.throws(() => assertPlacement(contract), /declared pipeline-core-guard contract/);
+     const registered = fixture(); registered.registry.suites.find(s => s.name === suiteName).file = 'harness/scripts/foreign-placement.test.mjs';
+     assert.throws(() => assertPlacement(registered));
+   } },
+diff --git a/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs b/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs
+index 256bb2e0647ff6e692f9d7b4238bf5a67a858a15..4fc271489b8a1bb35f96a38faac63a24e0b2a91d 100644
+--- a/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs
++++ b/plugins/pipeline-core/lib/architecture-entry-readiness.test.mjs
+@@ -517,7 +517,7 @@ test("planning decisions are projected only for owned task modules", () => {
+           findings: [{ code: "legacy-decision-without-sidecar" }] };
+       },
+     });
+-  assert.deepEqual(calls.map((item) => item.area), ["harness", "pipeline-core"]);
++  assert.deepEqual(calls.map((item) => item.area), ["harness", "pipeline-core-lib"]);
+   assert.deepEqual(result.unresolvedPaths, ["docs/unowned-note.md"]);
+   assert.equal(result.status, "advisory");
+   assert.deepEqual(summarizePlanningDecisionApplicability(result), {
+@@ -525,7 +525,7 @@ test("planning decisions are projected only for owned task modules", () => {
+     status: "advisory",
+     areas: [
+       { area: "harness", status: "advisory", decisions: [], findingCount: 1 },
+-      { area: "pipeline-core", status: "advisory", decisions: [], findingCount: 1 },
++      { area: "pipeline-core-lib", status: "advisory", decisions: [], findingCount: 1 },
+     ],
+     unresolvedPaths: ["docs/unowned-note.md"],
+   });
+diff --git a/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs b/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs
+index baf1afbb8b04eba9ba75f5a5d484042d416f5355..f305a97ea4dedec890e14a2071e6cdf3e55e45fb 100644
+--- a/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs
++++ b/plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs
+@@ -6,7 +6,7 @@
+  *   P1. The shell grammar file is a never-liftable kernel path.
+  *   P2. Exactly one product-capability-inventory capability owns it (claude-hook-safety) and lists the
+  *       three placement test paths as testEvidence.
+- *   P3. architecture/map/pipeline-core.md declares it a public contract and harness/guard-split-map.json
++ *   P3. architecture/map/pipeline-core-guard.md declares it a public contract and harness/guard-split-map.json
+  *       maps simpleWords / isReadOnlyDiagnosticCommand / isReadOnlySimpleWords to it.
+  *   P4. harness/verify-suites.json registers suite shell-grammar-capability-placement-tests exactly once
+  *       with caseIds RGCP001-RGCP004.
+@@ -39,7 +39,8 @@ const live = () => ({
+   inventory: readJson("docs/product-capability-inventory.json"),
+   split: readJson("harness/guard-split-map.json"),
+   registry: readJson("harness/verify-suites.json"),
+-  map: readText("architecture/map/pipeline-core.md"),
++  // Map transaction T2 (ADR-0107): the grammar is a contract of the guard layer module.
++  map: readText("architecture/map/pipeline-core-guard.md"),
+ });
+ 
+ // Both halves read their input: `paths` is the declared list, `target` the path under test. The predicate

@@ -1,0 +1,189 @@
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 685f2850625ac42e0242629807f82b981e16f2e5..d27f7de17c4c37a9fb6495bce90db50a134a8de2 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -1,13 +1,14 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ /** Claude/Codex native hook bridge for the explicitly marked Goldfish host-commit route. */
+-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { describeGrantRecord, isValidGrantAgentId } from "../lib/dispatch-budget-core.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { integrateNativeGoldfishItemDelivery, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
+-import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
++import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
++export { readNativeGoldfishStopFailure };
+ import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
+ import { designReviewObservationNotice, recordDesignReviewObservation } from "../lib/design-review-observation.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+@@ -15,7 +16,7 @@ import { enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ import { admissionProgress } from "../lib/admission-progress.mjs";
+ import { observeEffectiveEffort } from "../lib/dispatch-model-enforcement.mjs";
+-import { hostCommitWaitCommand, readNativeGoldfishStopOutcome, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { hostCommitWaitCommand, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { fileURLToPath } from "node:url";
+ 
+ /**
+@@ -101,49 +102,6 @@ export function codexUnpreparedStartNotice({ root, input } = {}) {
+   } catch { return null; }
+ }
+ 
+-const STOP_FAILURE_SCHEMA ="pipeline.native-goldfish-host-stop-failure.v1";
+-
+-/**
+- * The stop-failure diagnostic to show (PF-61), or null. Diagnostic only: any fault reads as none. With a dispatchId the record of THAT
+- * dispatch (its newest) wins over a newer record of another dispatch; without one, or without a match, the newest record wins. `others`
+- * lists up to 3 further records, newest first (dispatch id, code, stage), so a second unresolved failure is never invisible.
+- */
+-export function readNativeGoldfishStopFailure({ commonDir, dispatchId = null, strict = false } = {}) {
+-  try {
+-    if (typeof commonDir !== "string" || commonDir.length === 0) return null;
+-    // C28 (PO decision 2026-11-10): a hint attached to a PostToolUse is bound to its own dispatch. `strict` never falls back to the newest record of another
+-    // dispatch (a stale hint of one dispatch reached three unrelated read-only dispatches 1.5 hours later) and lists no other dispatch's failure.
+-    if (strict && (typeof dispatchId !== "string" || dispatchId === "")) return null;
+-    const directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+-    const records = [];
+-    for (const name of readdirSync(directory)) {
+-      if (!/^stop-failure-[0-9a-f]+\.json$/u.test(name) && !/^stop-failure-[A-Za-z0-9_-]+\.json$/u.test(name)) continue;
+-      let entry;
+-      try { entry = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { continue; }
+-      if (entry?.schema !== STOP_FAILURE_SCHEMA || typeof entry.code !== "string") continue;
+-      const observedAt = typeof entry.observedAt === "string" ? entry.observedAt : "";
+-      {
+-        records.push({ code: entry.code, dispatchId: typeof entry.dispatchId === "string" ? entry.dispatchId : null, observedAt,
+-          commit: typeof entry.commit === "string" ? entry.commit : null,
+-          stage: typeof entry.stage === "string" ? entry.stage : null, reason: typeof entry.reason === "string" ? entry.reason : null,
+-          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock) });
+-      }
+-    }
+-    records.sort((a, b) => (a.observedAt < b.observedAt ? 1 : a.observedAt > b.observedAt ? -1 : 0));
+-    if (strict) {
+-      const own = records.find((r) => r.dispatchId === dispatchId) ?? null;
+-      if (!own) return null;
+-      // Bound to its status as well: once the dispatch's stop later ended with a recorded host commit, the failure is history, not a hint.
+-      const later = readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: own.observedAt });
+-      return later?.status === "authored-commit-recorded" ? null : own;
+-    }
+-    const chosen = (typeof dispatchId === "string" && dispatchId !== "" ? records.find((r) => r.dispatchId === dispatchId) : null) ?? records[0] ?? null;
+-    if (!chosen) return null;
+-    const others = records.filter((r) => r !== chosen).slice(0, 3).map((r) => ({ dispatchId: r.dispatchId, code: r.code, stage: r.stage }));
+-    return others.length > 0 ? { ...chosen, others } : chosen;
+-  } catch { return null; }
+-}
+-
+ /** AC-164: one short human sentence derived from a bounded failure detail, or "" when there is none. */
+ function describeFailureDetail(detail) {
+   const parts = failureDetailParts(detail);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index b9f4948f90af837efe2117ccdc162a5ed3441e75..b04537ef2da6907ee0b0dac7c884c5720833ba5d 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -21,6 +21,7 @@ import { bindNativeCodexStart, readNativeCodexPending, readNativeGoldfishPending
+ import { draftNativeGoldfishHostObservation, nativeAuthoredRecordBytes,
+   persistNativeGoldfishHostObservation } from "./native-goldfish-host-observation.mjs";
+ import { observeClaudeGoldfishReturn, observeCodexGoldfishReturn } from "./native-goldfish-host-return.mjs";
++import { readNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
+ import { resolveGitCommonDir } from "./po-key-directory.mjs";
+ import { inspectNativeGoldfishDispatchAttempt, bindNativeGoldfishDispatchAttempt, writeNativeGoldfishAttemptTerminalAssociation, writeHostObservedNativeGoldfishDispatchRecord } from "./dispatch-record-write-core.mjs";
+ 
+@@ -318,6 +319,47 @@ export function sanitizeStopFailureLock(lock) {
+   if (["live", "dead", "unknown"].includes(lock.owner)) out.owner = lock.owner;
+   return Object.keys(out).length > 0 ? out : null;
+ }
++
++/**
++ * The stop-failure diagnostic to show (PF-61), or null. Diagnostic only: any fault reads as none. With a dispatchId the record of THAT
++ * dispatch (its newest) wins over a newer record of another dispatch; without one, or without a match, the newest record wins. `others`
++ * lists up to 3 further records, newest first (dispatch id, code, stage), so a second unresolved failure is never invisible.
++ */
++export function readNativeGoldfishStopFailure({ commonDir, dispatchId = null, strict = false } = {}) {
++  try {
++    if (typeof commonDir !== "string" || commonDir.length === 0) return null;
++    // C28 (PO decision 2026-11-10): a hint attached to a PostToolUse is bound to its own dispatch. `strict` never falls back to the newest record of another
++    // dispatch (a stale hint of one dispatch reached three unrelated read-only dispatches 1.5 hours later) and lists no other dispatch's failure.
++    if (strict && (typeof dispatchId !== "string" || dispatchId === "")) return null;
++    const directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++    const records = [];
++    for (const name of readdirSync(directory)) {
++      if (!/^stop-failure-[0-9a-f]+\.json$/u.test(name) && !/^stop-failure-[A-Za-z0-9_-]+\.json$/u.test(name)) continue;
++      let entry;
++      try { entry = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { continue; }
++      if (entry?.schema !== SUBAGENT_STOP_FAILURE_SCHEMA || typeof entry.code !== "string") continue;
++      const observedAt = typeof entry.observedAt === "string" ? entry.observedAt : "";
++      {
++        records.push({ code: entry.code, dispatchId: typeof entry.dispatchId === "string" ? entry.dispatchId : null, observedAt,
++          commit: typeof entry.commit === "string" ? entry.commit : null,
++          stage: typeof entry.stage === "string" ? entry.stage : null, reason: typeof entry.reason === "string" ? entry.reason : null,
++          detail: sanitizeStopFailureDetail(entry.detail), lock: sanitizeStopFailureLock(entry.lock) });
++      }
++    }
++    records.sort((a, b) => (a.observedAt < b.observedAt ? 1 : a.observedAt > b.observedAt ? -1 : 0));
++    if (strict) {
++      const own = records.find((r) => r.dispatchId === dispatchId) ?? null;
++      if (!own) return null;
++      // Bound to its status as well: once the dispatch's stop later ended with a recorded host commit, the failure is history, not a hint.
++      const later = readNativeGoldfishStopOutcome({ commonDir, dispatchId, after: own.observedAt });
++      return later?.status === "authored-commit-recorded" ? null : own;
++    }
++    const chosen = (typeof dispatchId === "string" && dispatchId !== "" ? records.find((r) => r.dispatchId === dispatchId) : null) ?? records[0] ?? null;
++    if (!chosen) return null;
++    const others = records.filter((r) => r !== chosen).slice(0, 3).map((r) => ({ dispatchId: r.dispatchId, code: r.code, stage: r.stage }));
++    return others.length > 0 ? { ...chosen, others } : chosen;
++  } catch { return null; }
++}
+ const withDetail = (result, detail) => { const clean = sanitizeStopFailureDetail(detail); return clean ? { ...result, detail: clean } : result; };
+ 
+ // AC-164: a SubagentStop whose pending state cannot be resolved is a MARKED Goldfish's only when the child itself carries the
+diff --git a/plugins/pipeline-core/scripts/check-protected-path-integrity.mjs b/plugins/pipeline-core/scripts/check-protected-path-integrity.mjs
+index 6376965cfc7dceaf47bc19cf128616ca930e662a..5f5008affe091a9b038b297d3464ab51dbb8c314 100644
+--- a/plugins/pipeline-core/scripts/check-protected-path-integrity.mjs
++++ b/plugins/pipeline-core/scripts/check-protected-path-integrity.mjs
+@@ -22,7 +22,7 @@
+  * PROTECTED-PATH SOURCE OF TRUTH (never a second hand-maintained list, per the item's own
+  * acceptance bar)
+  *   - Gate-strength paths: `GATE_STRENGTH_PATHS`, imported directly from
+- *     `../hooks/guard-gate-strength.mjs` -- the same array that guard already enforces against.
++ *     `../lib/guard-gate-strength-core.mjs` -- the same array that guard already enforces against.
+  *   - Test-path patterns: `loadProtectedTestPathRules()`, imported from
+  *     `../lib/protected-test-paths.mjs` -- the same parser `guard-testpath.mjs` and the shell
+  *     lane in `guard-lifecycle-ready.mjs` both already share.
+@@ -87,7 +87,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
+ import { dirname, join, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+-import { GATE_STRENGTH_PATHS } from "../hooks/guard-gate-strength.mjs";
++import { GATE_STRENGTH_PATHS } from "../lib/guard-gate-strength-core.mjs";
+ import { loadProtectedTestPathRules, protectedTestPathRuleFor } from "../lib/protected-test-paths.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ 
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index c4bc38d752822e8a3b5d5d122cf88a746f3e16cf..5718c6bed8261032cb69c4bfe4a472c6ba45a256 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -28,8 +28,7 @@ import { mkdirSync, readFileSync, readdirSync, realpathSync, statSync, writeFile
+ import { isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+-import { readNativeGoldfishStopFailure } from "../hooks/native-goldfish-host.mjs";
+-import { clearNativeGoldfishStopFailures } from "../lib/native-goldfish-host-finalizer.mjs";
++import { clearNativeGoldfishStopFailures, readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
+ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-scope.mjs";
+ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
+diff --git a/plugins/pipeline-core/scripts/guard-maintenance-window.mjs b/plugins/pipeline-core/scripts/guard-maintenance-window.mjs
+index a974b78f7be992f53eb2a4224539832fbe3e96f7..7d309309f4ec3e9491325fb3635eddad577a97cb 100644
+--- a/plugins/pipeline-core/scripts/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/scripts/guard-maintenance-window.mjs
+@@ -83,7 +83,7 @@ import { join, resolve } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { readPublicRepositoryFile } from "../lib/threat-model-approval-request.mjs";
+ import { USER_SOURCE_PATH, readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+-import { livePluginRoots } from "../hooks/guard-gate-strength.mjs";
++import { livePluginRoots } from "../lib/guard-gate-strength-core.mjs";
+ import {
+   closeGuardMaintenanceWindow,
+   currentGuardMaintenanceWindow,

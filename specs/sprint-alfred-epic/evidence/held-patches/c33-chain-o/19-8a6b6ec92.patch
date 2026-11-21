@@ -1,0 +1,266 @@
+diff --git a/docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md b/docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..31a9fce12b0e91ff7c659bf3a4b9fef4bf8789d7
+--- /dev/null
++++ b/docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md
+@@ -0,0 +1,31 @@
++# ADR-0109: the boundary check implements the test-import rule (option O1, ADR-0107 Decision 4)
++
++> Agent-Pipeline · Sprint Alfred · 2026-11-21
++
++**Status:** accepted (2026-11-21, PO decisions D-2 and D-4 of the architecture remediation plan). It implements [ADR-0107](0107-layer-order-facade-policy-and-test-import-rule.md) Decision 4 and delivers the check change that Decision 5 names as a prerequisite of the layer-module transaction T2. It changes no other decision of ADR-0107.
++
++**Context source:** [`specs/sprint-alfred-epic/plans/architecture-remediation-plan-2026-11-20.md`](../../specs/sprint-alfred-epic/plans/architecture-remediation-plan-2026-11-20.md), sections B.2, B.3 (question Q-TEST), B.5 and the compatibility table (row "Q-TEST option O1").
++
++## Context
++
++ADR-0107 Decision 4 fixed option O1: a test file's relative imports are not edges against the declared dependency set of the module that owns the test; they are checked only against that module plus an explicitly declared test surface. Decision 5 left the code change to a later delivery, because the plan forbids a new key in `architecture/boundary-policy.json` (its key set is closed: an older plugin returns `policy-invalid` on an unknown key) and a new field in the concept front matter (an older plugin would refuse the map). The boundary check therefore needed a reading of "the declared test surface" that needs no new declaration.
++
++## Decision
++
++1. **The declared test surface is the empty declaration, and a test's imports are not checked against `allowedDependencies` at all.** The plan's own compatibility table admits this reading ("or does not check test imports at all"), and it is the simplest one that is default-compatible: it needs no key, no field and no new status. The test surface of a module is thus "whatever the test imports"; the test's owning module (own module, plus the declared dependencies) is not a limit for a test.
++2. **What a test import still counts for.** The ownership of the test (declared entry point, name, directory, mirrored source file, unchanged), the size reports and the report-only classes, the count of source files and lines of its module, the `reaches` list of the contract-bypass report, and the module edge graph (`measuredDependencies` of the fitness measurement, as before) are unchanged: a test's import of another module is still an edge of the graph (unmarked: a marker would add a field to the measurement, which this ADR does not do; `measuredDependencies` is only reported, no rule reads it). Only the finding `forbidden-dependency` against `allowedDependencies` is not raised for a test file. An import that leaves the project (`../` past the root) stays a `forbidden-dependency` finding for a test exactly as for a source file.
++3. **Test-support files count as test files for this rule and for the hard line bound, and for nothing else.** A file named `*.fixture.<ext>` or `test-*-fixture.<ext>` is a test-support file. It is a test file for exactly two purposes: the import rule of this ADR and the exemption from the hard line bound (as a test file already has). It does not take part in the ownership derivation of tests (an unowned one stays an `unowned-path` finding; an owned one still counts as a source file for the stem a test of the same name mirrors), and the size reports read it as before (hand-written source). The exact test is `/\.fixture\.[^./]+$/` or `/(?:^|\/)test-[^/]+-fixture\.[^./]+$/` on the repository-relative path. A name that only resembles it (`fixture.mjs`, `fixtures.mjs`, `my-fixture.mjs`, `test-fixture.mjs`, `test-y.mjs`) stays a source file. No non-test product file imports one of the seven measured test-support files of this repository (`architecture-prospective-materialization.fixture.mjs`, `po-discard-fixture-isolation.fixture.mjs`, `project-uninstall.fixture.mjs`, `test-design-bootstrap-verify-fixture.mjs`, `test-generated-goldfish-briefing-fixture.mjs`, `test-item-approved-course-fixture.mjs`, `test-session-cleanup-requester-fixture.mjs`): only test files and other test-support files import them. Nine more files match the names (`test-design-workflow-fixture.mjs`, `test-hgo-cli-pty-fixture.mjs`, `codex-advisor-host.fixture.mjs`, `codex-readiness-finalization.fixture.mjs` and five `signing-disclosure-sweep/*.fixture.mjs`); the importers of the first four are test files, and the five sweep fixtures are imported by the `*-cases.mjs` files of the same folder, which only `signing-disclosure-sweep.test.mjs` imports (checked by search at the time of this ADR). That is a test-only chain, not product code; such a file stays a source file by its own name, and its imports into its own module are no finding either way.
++4. **Unchanged.** Ownership derivation, ambiguity, unowned paths, sizes, the generated-artifact rule, the exceptions and their staleness, and every finding of a non-test file keep their reading. The release-numbers script (`scripts/arch-release-numbers.mjs`) leaves the same test-support names out of row 5 (folder pairs without test files) as it already does in row 4, so the `lib` and `scripts` pair is measured honestly.
++
++## Compatibility (loosening only)
++
++- **No new key** in `architecture/boundary-policy.json`, **no new field** in the concept front matter, no new schema, no new status value, no new rule. A project's map and policy read the same under both plugins.
++- **The direction is loosening only.** A tree that passes under an older plugin passes under this one: findings are removed (a test's and a test-support file's `forbidden-dependency`, and the `over-line-bound` of a test-support file) and none is added or changes its rule: ownership, ambiguity and unowned paths read exactly as before. An accepted exception that no longer matches a finding is reported as stale, never as a failure.
++- **An older plugin is stricter and is never refused for it.** It may report a test's upward import that this plugin passes; it cannot report a new finding on a file this plugin passes. A tree adopted under the older reading passes under this one. A tree without test files reports exactly what it reported before.
++- There is deliberately no switch back to the strict reading: the plan allows no key, and a project that wants the strict reading stays on an older plugin.
++
++## Consequences
++
++- The layer-module transaction T2 no longer waits for this check change; it still waits for the layering to reach zero non-test violations (ADR-0107 Decision 5), which row 4 of the release numbers measures.
++- A future reader must not read this ADR as "tests are unchecked": tests stay owned, size-reported, counted in the edge graph, and an import that leaves the project stays a finding.
++- A test-support file is bounded only by the report-only size classes, as a test file already is.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 2bb64b6a7fa7e23d3ef91e681c416cc582e8ac0c..9f25a3bd8222452e11dbc67fc3454ef95deb4ad1 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -115,6 +115,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0106](0106-product-acceptance-in-signature-mode-is-a-signed-proof.md) | Product acceptance in signature mode is a signed proof (stage 1, local; stage 2 needs PO decisions) | accepted | 2026-11-20 |
+ | [0107](0107-layer-order-facade-policy-and-test-import-rule.md) | The layer order, the facade policy, no file moves, and the test-import rule (option O1; the check change that implements it is a prerequisite of the layer-module transaction, not part of this ADR) | accepted | 2026-11-20 |
+ | [0108](0108-state-authority-write-seam-between-facade-and-cores.md) | State-authority write seam between facade and cores (PO decision D-B: a leaf owner slot with a call-site-checked, set-once claim; an owner core and a lock core below the script; an owner port opened with the key; interim until the dispatcher lives in `lib/`) | accepted | 2026-11-20 |
++| [0109](0109-the-boundary-check-implements-the-test-import-rule.md) | The boundary check implements the test-import rule (option O1 of ADR-0107 Decision 4: a test's relative imports are not held to `allowedDependencies`; test-support names count as test files; loosening only, no new key, no new field) | accepted | 2026-11-21 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+index b3a7d5e0cc1efd67c88efa76cd24792f62d2534b..b010c6d9b66b28a84ce12f6bc9e365360bf33e13 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.mjs
+@@ -12,6 +12,8 @@
+  *     ambiguous); a test file in no module's `ownedPaths` counts to the module it tests (derived on read, see `testOwners`);
+  *   - `forbidden-dependency`: a relative import (`./`, `../`) stays inside its module or reaches a
+  *     module listed in `allowedDependencies`; package and `node:` imports are not the map's concern;
++ *     a TEST file's imports are not checked against `allowedDependencies` (ADR-0109, implementing ADR-0107 Decision 4),
++ *     only an import that leaves the project is a finding for a test;
+  *   - `over-line-bound`: the file has at most `lineBound` lines.
+  * Each violation names the file, the module and the rule.
+  *
+@@ -162,9 +164,14 @@ const order = (a, b) => a.file.localeCompare(b.file) || a.rule.localeCompare(b.r
+ const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec"]);
+ const isTestFile = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file) || /(?:^|\/)test_[^/]+$/u.test(file)
+   || file.split("/").slice(0, -1).some((segment) => TEST_DIRECTORIES.has(segment));
++// C33-O1 (ADR-0107 Decision 4, ADR-0109): a test file's relative imports are not checked against `allowedDependencies` (see `observe`), and a test-support file (`*.fixture.<ext>`, `test-*-fixture.<ext>`) is a test file for that
++// import rule and for the hard line bound ONLY: ownership derivation, the mirrored-stem table and the size reports keep reading `isTestFile`, so nothing else about such a file changes. The imports of a test still count
++// for ownership, the size reports and the edge graph; an import that leaves the project stays a finding for a test as for any file.
++const TEST_SUPPORT_NAME = /\.fixture\.[^./]+$|(?:^|\/)test-[^/]+-fixture\.[^./]+$/u;
++const isTestOrSupportFile = (file) => isTestFile(file) || TEST_SUPPORT_NAME.test(file);
+ // C32 (second Antigravity greenfield report, PO 2026-11-19): a generated file is not project source. A single-file offline bundle of 3375 lines forced a compaction dispatch that squeezed it to 166 lines to pass the bound, and a test
+ // file that grew past the bound after a Critic's regression test forced a whole extra correction and review round. A bundle (`*.bundle.js`), a minified file (`*.min.js`) and everything under `dist/` are generated output and
+-// belong to no module's size, ownership or import checks; the bound applies to hand-written code, and a test file is exempt from the hard line bound (its ownership and imports are still checked, and the report-only size
++// belong to no module's size, ownership or import checks; the bound applies to hand-written code, and a test file is exempt from the hard line bound (its ownership and imports leaving the project are still checked, and the report-only size
+ // budgets of the fitness model still list it).
+ const GENERATED_ARTIFACT = /\.(?:bundle|min)\.[cm]?jsx?$/u;
+ const isGeneratedArtifact = (file) => GENERATED_ARTIFACT.test(file) || file.split("/").slice(0, -1).includes("dist");
+@@ -224,7 +231,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       const row = usage.get(owners[0].id) ?? { files: 0, lines: 0 };
+       usage.set(owners[0].id, { files: row.files + 1, lines: row.lines + lines });
+     }
+-    if (lines > policy.lineBound && !isTestFile(file)) {
++    if (lines > policy.lineBound && !isTestOrSupportFile(file)) {
+       violations.push({ file, module: owners.length === 1 ? owners[0].id : null, rule: "over-line-bound", lines,
+         detail: `${file} has ${lines} lines, over the bound of ${policy.lineBound}` });
+     }
+@@ -243,6 +250,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
+       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
+       edges.get(caller.id).add(targetOwners[0].id);
+       if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
++      if (isTestOrSupportFile(file)) continue; // C33-O1: a test's import of another module is an edge of the graph (recorded above), not a dependency finding
+       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
+         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
+     }
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index ea19b73289934e002911f11527eade6dc8cf0883..e06caf75e06f847cb8c5ec34b9ca892241aa9809 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -370,11 +370,15 @@ test("M3-02 a test that maps to two modules stays ambiguous-ownership, a test th
+   assert.equal(result.violations.find((violation) => violation.file === "tests/shared.test.mjs").module, "app, lib");
+ });
+ 
+-test("M3-03 a derived-owned test is held to its module's allowedDependencies like any owned file", () => {
++test("M3-03 a derived-owned test counts to its module and its import is an edge; since C33-O1 (ADR-0109) it is no dependency finding, while the same import from a source file is", () => {
+   const files = { "src/app/main.mjs": "export {};\n", "src/lib/x.mjs": "export {};\n", "tests/app.test.mjs": 'import "../src/lib/x.mjs";\n' };
+   assert.equal(checkArchitectureBoundaries({ rootDir: fixture({ files }) }).status, "pass");
+-  const refused = checkArchitectureBoundaries({ rootDir: fixture({ deps: { app: [] }, files }) });
+-  assert.deepEqual(rules(refused), [["forbidden-dependency", "tests/app.test.mjs", "src/lib/x.mjs"]]);
++  const loosened = checkArchitectureBoundaries({ rootDir: fixture({ deps: { app: [] }, files }) });
++  assert.deepEqual(rules(loosened), [], "the test's import of a module its owner does not declare is not a finding (ADR-0107 Decision 4)");
++  assert.deepEqual([...loosened._measured.edges.get("app") ?? []], ["lib"], "the owned test still contributes its edge to the graph");
++  assert.equal(loosened._measured.usage.get("app").files, 2, "the derived owner counts the test");
++  const source = checkArchitectureBoundaries({ rootDir: fixture({ deps: { app: [] }, files: { "src/app/main.mjs": 'import "../lib/x.mjs";\n', "src/lib/x.mjs": "export {};\n" } }) });
++  assert.deepEqual(rules(source), [["forbidden-dependency", "src/app/main.mjs", "src/lib/x.mjs"]], "the same import from a source file is still refused");
+ });
+ 
+ // C31c (cloud review of candidate 31): a policy written before the derivation accepted these tests as `unowned-path`. It must keep covering them: no new forbidden-dependency, no new
+@@ -389,7 +393,8 @@ test("M3-04 an accepted unowned-path exception keeps covering a test the derivat
+   assert.equal(accepted.counts.excepted, 1);
+   assert.deepEqual([...accepted._measured.usage].map(([id, row]) => [id, row.files]).sort(), [["app", 1], ["lib", 1]], "an accepted unowned file is not counted to a module, as before");
+   const dropped = checkArchitectureBoundaries({ rootDir: fixture({ deps: { app: [] }, files, policy: unownedPolicy() }) });
+-  assert.deepEqual(rules(dropped), [["forbidden-dependency", "tests/app.test.mjs", "src/lib/x.mjs"]], "without the exception the derivation applies");
++  assert.equal(dropped.status, "pass", "without the exception the derivation applies: the test is owned by app, and since C33-O1 (ADR-0109) its import is no finding");
++  assert.equal(dropped._measured.usage.get("app").files, 2, "the derived owner counts the test once the exception is dropped");
+ });
+ 
+ test("M3-05 an accepted unowned-path exception also covers a test that maps to two modules, and only the paths it names", () => {
+@@ -490,10 +495,72 @@ test("ABC19 a test file has no hard line bound, but its ownership and imports ar
+   const unowned = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "tests/misc.test.mjs": big } }) });
+   assert.deepEqual(rules(unowned), [["unowned-path", "tests/misc.test.mjs", null]], "an unowned test is still unowned, but is not also over the bound");
+   const importing = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "src/lib/y.test.mjs": `import "../app/m.mjs";\n${big}`, "src/app/m.mjs": "export {};\n" } }) });
+-  assert.deepEqual(rules(importing), [["forbidden-dependency", "src/lib/y.test.mjs", "src/app/m.mjs"]], "the import rule still applies to a long test");
++  assert.deepEqual(rules(importing), [], "since C33-O1 (ADR-0109) a long test's upward import is no finding either, and the long test is not over the bound");
++  const leaving = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "src/lib/y.test.mjs": `import "../../../outside.mjs";\n${big}` } }) });
++  assert.deepEqual(rules(leaving), [["forbidden-dependency", "src/lib/y.test.mjs", "../outside.mjs"]], "an import that leaves the project is still a finding for a long test");
+   assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/big.mjs": big } }) })), [["over-line-bound", "src/lib/big.mjs", null]], "a source file keeps the bound");
+ });
+ 
++// C33-O1 (AC-108, ADR-0107 Decision 4 / ADR-0109): a test file's relative imports are not checked against `allowedDependencies`; they still count for ownership, size reports and the edge graph.
++// An import that leaves the project stays a finding, and test-support names (*.fixture.<ext>, test-*-fixture.<ext>) are test files for this rule and for the line-bound exemption.
++const UP = { "src/app/m.mjs": "export {};\n", "src/lib/x.mjs": "export {};\n" }; // lib has no allowedDependencies, so an import from lib to app is an upward edge
++
++test("O1-01 an upward import from a test file is no finding; the same import from a non-test file still is", () => {
++  const test = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...UP, "src/lib/x.test.mjs": 'import "../app/m.mjs";\n' } }) });
++  assert.equal(test.status, "pass", JSON.stringify(test.violations));
++  assert.deepEqual(rules(test), []);
++  assert.deepEqual([...test._measured.edges.get("lib") ?? []], ["app"], "the test import still counts as an edge of the graph");
++  assert.equal(test.counts.sourceFiles, 3, "the test still counts as a source of its module");
++  assert.deepEqual(test._measured.rows.filter((row) => row.test).map((row) => [row.file, row.module]), [["src/lib/x.test.mjs", "lib"]], "the test is still owned and size-reported");
++  const source = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...UP, "src/lib/y.mjs": 'import "../app/m.mjs";\n' } }) });
++  assert.deepEqual(rules(source), [["forbidden-dependency", "src/lib/y.mjs", "src/app/m.mjs"]], "a non-test file is held to allowedDependencies as before");
++});
++
++test("O1-02 test-support names are test files: no dependency finding, no hard line bound, still owned and size-reported", () => {
++  const big = lines(DEFAULT_LINE_BOUND + 7);
++  const supports = ["src/lib/x.fixture.mjs", "src/lib/test-y-fixture.mjs"];
++  const result = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...UP, ...Object.fromEntries(supports.map((name) => [name, `import "../app/m.mjs";\n${big}`])) } }) });
++  assert.equal(result.status, "pass", JSON.stringify(result.violations));
++  assert.deepEqual(result._measured.rows.filter((row) => supports.includes(row.file)).map((row) => [row.file, row.module, row.test]).sort(), supports.map((name) => [name, "lib", false]).sort(), "still owned and counted; the size reports read them as before (the briefing keeps sizes identical)");
++  const others = ["src/lib/my-fixture.mjs", "src/lib/fixture.mjs", "src/lib/fixtures.mjs", "src/lib/test-y.mjs", "src/lib/test-fixture.mjs", "src/lib/y.fixture.d/z.mjs"];
++  const kept = checkArchitectureBoundaries({ rootDir: fixture({ files: { ...UP, ...Object.fromEntries(others.map((name) => [name, `import "${name.split("/").length > 3 ? "../../app/m.mjs" : "../app/m.mjs"}";\n${big}`])) } }) });
++  assert.deepEqual(rules(kept).map(([rule, file]) => `${rule} ${file}`).sort(), others.flatMap((name) => [`forbidden-dependency ${name}`, `over-line-bound ${name}`]).sort(), "a name that only resembles a test-support name stays a source file");
++});
++
++test("O1-03 a test import that leaves the project is still a finding, for a test file and a test-support file", () => {
++  const files = { ...UP, "src/lib/x.test.mjs": 'import "../../../elsewhere.mjs";\n', "src/lib/x.fixture.mjs": 'import "../../../elsewhere.mjs";\n' };
++  const result = checkArchitectureBoundaries({ rootDir: fixture({ files }) });
++  assert.deepEqual(rules(result), [["forbidden-dependency", "src/lib/x.fixture.mjs", "../elsewhere.mjs"], ["forbidden-dependency", "src/lib/x.test.mjs", "../elsewhere.mjs"]]);
++  assert.match(result.violations[0].detail, /outside the project/u);
++});
++
++test("O1-04 a derived-owned test and a test of two modules: the import is not a finding, the ownership rules are unchanged", () => {
++  const files = { ...UP, "tests/lib.test.mjs": 'import "../src/app/m.mjs";\n', "tests/shared.test.mjs": 'import "../src/app/m.mjs";\n', "src/app/shared.mjs": "export {};\n", "src/lib/shared.mjs": "export {};\n" };
++  assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files }) })), [["ambiguous-ownership", "tests/shared.test.mjs", null]], "only the ambiguity of the two-module test is reported");
++});
++
++test("O1-06 a test-support name changes nothing else: an owned one still mirrors its stem for a test, an unowned one is still unowned", () => {
++  const mirrored = checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.fixture.mjs": "export {};\n", "tests/x.fixture.test.mjs": "export {};\n" } }) });
++  assert.equal(mirrored.status, "pass", JSON.stringify(mirrored.violations));
++  assert.equal(mirrored._measured.usage.get("lib").files, 2, "the test of the fixture-named source still derives its owner from the mirrored stem");
++  assert.deepEqual(rules(checkArchitectureBoundaries({ rootDir: fixture({ files: { "src/lib/x.mjs": "export {};\n", "tools/y.fixture.mjs": "export {};\n" } }) })), [["unowned-path", "tools/y.fixture.mjs", null]], "an unowned test-support file stays an unowned-path finding");
++});
++
++test("O1-05 a consumer tree without test files reports exactly what it reported before", () => {
++  const root = fixture({ deps: { app: [] }, files: { "src/app/main.mjs": 'import "../lib/x.mjs";\n', "src/lib/x.mjs": lines(DEFAULT_LINE_BOUND + 2), "loose.mjs": "x\n" } });
++  const result = checkArchitectureBoundaries({ rootDir: root }, { readCandidate: () => null, now: () => new Date(0) });
++  const suffix = "; fix it, or accept it in architecture/boundary-policy.json exceptions with a reason";
++  assert.deepEqual(result.violations, [
++    { file: "loose.mjs", module: null, rule: "unowned-path", detail: `loose.mjs is in no module's ownedPaths${suffix}` },
++    { file: "src/app/main.mjs", module: "app", rule: "forbidden-dependency", target: "src/lib/x.mjs", detail: `module app imports src/lib/x.mjs of module lib, which is not in its allowedDependencies []${suffix}` },
++    { file: "src/lib/x.mjs", module: "lib", rule: "over-line-bound", lines: DEFAULT_LINE_BOUND + 2, detail: `src/lib/x.mjs has ${DEFAULT_LINE_BOUND + 2} lines, over the bound of ${DEFAULT_LINE_BOUND}${suffix}` },
++  ]);
++  assert.equal(result.status, "findings");
++  assert.deepEqual(result.counts, { sourceFiles: 3, modules: 2, violations: 3, excepted: 0 });
++  assert.deepEqual([...result._measured.edges].map(([id, to]) => [id, [...to]]), [["app", ["lib"]]]);
++  assert.deepEqual(result._measured.rows.map((row) => row.test), [false, false, false]);
++});
++
+ // C33-AFA (AC-108, architecture-bounds-verification-2026-11-19.md sections D and F, changes 1, 2, 4 and 9): bytes beside lines, percentiles, the report-only
+ // `context-cost` class, the module report and summary-first text. Everything here only REPORTS: no case below may change a status or an exit code.
+ const KIB = 1024;
+diff --git a/scripts/arch-release-numbers.mjs b/scripts/arch-release-numbers.mjs
+index 43d1f85b0ddbeef251e44d261d5eb053e4caa023..73ab8cadcece14236765ef7fbf861fc5bb3eb9b0 100644
+--- a/scripts/arch-release-numbers.mjs
++++ b/scripts/arch-release-numbers.mjs
+@@ -60,9 +60,11 @@ const overObserved = measured ? result._observed.filter((violation) => violation
+ const policy = measured ? readBoundaryPolicy(root) : null;
+ const byRule = (rule) => (measured ? result.violations.filter((violation) => violation.rule === rule).length : 0);
+ 
++const isTestSupportName = (file) => { const name = path.posix.basename(file); return name.includes(".test.") || name.includes("fixture") || name.startsWith("test-"); }; // the name rule of case R1, rows 4 and 5
++
+ function inversion() {
+   const counted = rows.filter((entry) => !entry.test && [LIB, LIB_GUARD].includes(path.posix.dirname(entry.file)))
+-    .filter((entry) => { const name = path.posix.basename(entry.file); return !name.includes(".test.") && !name.includes("fixture") && !name.startsWith("test-"); }); // the name rule of case R1
++    .filter((entry) => !isTestSupportName(entry.file));
+   const part = (folder) => {
+     const edges = counted.filter((entry) => path.posix.dirname(entry.file) === folder).flatMap((entry) => importTargets(entry.file).filter((target) => INVERTED_TARGETS.some((prefix) => target.startsWith(prefix))).map((target) => [entry.file, target]));
+     return { edges: edges.length, files: new Set(edges.map(([file]) => file)).size };
+@@ -75,9 +77,9 @@ function inversion() {
+ function folderPairs(withTests) {
+   const edges = new Map();
+   for (const entry of rows) {
+-    if (!withTests && entry.test) continue;
++    if (!withTests && (entry.test || isTestSupportName(entry.file))) continue;
+     for (const target of importTargets(entry.file)) {
+-      if (!sources.has(target) || (!withTests && sources.get(target).test)) continue;
++      if (!sources.has(target) || (!withTests && (sources.get(target).test || isTestSupportName(target)))) continue;
+       const from = path.posix.dirname(entry.file);
+       const to = path.posix.dirname(target);
+       if (from !== to) edges.set(from, (edges.get(from) ?? new Set()).add(to));
+@@ -116,7 +118,7 @@ const table = [
+     const values = inversion();
+     return { values, text: `${values.edges} edges from ${values.files} files (lib ${values.lib.edges} / ${values.lib.files}, lib/guard ${values.libGuard.edges} / ${values.libGuard.files})` };
+   }),
+-  row(5, "mutually importing folder pairs (without / with test files)", PRODUCER, "plan A.4 (folder pairs that import each other): the directory of each source file, edges as defined in the header of this script (A.1); a pair counts once when each folder has a file edge to the other", () => {
++  row(5, "mutually importing folder pairs (without / with test files)", PRODUCER, "plan A.4 (folder pairs that import each other): the directory of each source file, edges as defined in the header of this script (A.1); a pair counts once when each folder has a file edge to the other; without test files, test-support names (fixture and test-helper names, as in row 4) are left out too", () => {
+     const values = { pairs: folderPairs(false).length, pairsWithTests: folderPairs(true).length };
+     return { values, text: `${values.pairs} (${values.pairsWithTests} with test files)` };
+   }),
+diff --git a/scripts/arch-release-numbers.test.mjs b/scripts/arch-release-numbers.test.mjs
+index e6afed5df58827bbd9d3e4e393be1495852775cd..69cb74e462ae3442115ad816a5a51b77f60cfd82 100644
+--- a/scripts/arch-release-numbers.test.mjs
++++ b/scripts/arch-release-numbers.test.mjs
+@@ -87,6 +87,21 @@ test("REL1-01 the output has all eight rows of D.6, each with the command that p
+   assert.match(row(report, 8).note, /no check compares/u);
+ });
+ 
++test("REL1-06 row 5 leaves out the test-support names the way row 4 does, so a pair held only by fixture files is not counted (C33-O1)", () => {
++  const files = {
++    ...BASE_FILES,
++    // a pair lib <-> extra-folder that exists only through test-support files of lib: a *.fixture.<ext> file and a test-*-fixture.<ext> file
++    [`${P}/lib/p.fixture.mjs`]: `${imp("../tools/t.mjs")}export {};\n`,
++    [`${P}/lib/test-q-fixture.mjs`]: `${imp("../tools/u.mjs")}export {};\n`,
++    [`${P}/tools/t.mjs`]: `${imp("../lib/p.fixture.mjs")}export {};\n`,
++    [`${P}/tools/u.mjs`]: `${imp("../lib/test-q-fixture.mjs")}export {};\n`,
++  };
++  const report = json(fixture({ files, exceptions: EXCEPTIONS }));
++  assert.deepEqual(row(report, 5).values, { pairs: 1, pairsWithTests: 3 }, "the lib <-> tools pair is held only by test-support files: counted with test files, not without");
++  assert.equal(row(report, 4).values.edges, 2, "row 4 is unchanged");
++  assert.deepEqual(row(json(fixture({ files: BASE_FILES, exceptions: EXCEPTIONS })), 5).values, { pairs: 1, pairsWithTests: 2 }, "a tree without test-support names reads as before");
++});
++
+ test("REL1-02 the markdown output lists the eight rows and the wording lines, and reading changes nothing", () => {
+   const root = fixture({ files: BASE_FILES, exceptions: EXCEPTIONS });
+   const before = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout;

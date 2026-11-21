@@ -1,0 +1,14 @@
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index 0a0cfa5a4f84b985a1293a281d2bc07d3653f9d0..43c35602a8355c8a52210371ec5c4fb4b79a0f99 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -311,6 +311,9 @@
+           "docs/adr/0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md",
+           "docs/adr/0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md",
+           "docs/adr/0106-product-acceptance-in-signature-mode-is-a-signed-proof.md",
++          "docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md",
++          "docs/adr/0108-state-authority-write-seam-between-facade-and-cores.md",
++          "docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md",
+           "docs/adr/README.md"
+         ]
+       },
