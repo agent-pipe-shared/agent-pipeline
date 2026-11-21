@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
 import { canonical } from "../../plugins/pipeline-core/lib/po-approval-proof.mjs";
 import { checkVerifySuiteAppend, evaluateCaseListExtension, evaluateDuplicateRepair, evaluateSignedHistoryRestoration, integrationTrailerWitness } from "./check-verify-suite-append.mjs";
 import { evaluateVerifySuiteAppend } from "../../plugins/pipeline-core/lib/verify-suite-append-policy.mjs";
+import * as check from "./check-verify-suite-append.mjs";
 
 function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), "verify-suite-append-history-"));
@@ -366,6 +367,153 @@ test("full history traversal refuses a rewrite when recovery is missing or inval
     if (recoveryContents !== null) {
       writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), recoveryContents);
     }
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
+  });
+});
+
+// Recorded test-file move (candidate 33, Full Verify red): one commit changes only the `file` of one existing
+// row because the test moved with its code. The exception names that commit and its parent, both registry
+// digests, the row name and the old and new path; the witness re-derives the rest from bytes and tree state.
+const MOVE_SCHEMA = "pipeline.verify-suite-test-file-move-entry.v1";
+const moveRow = (name, extra = {}) => ({ name, file: `old/${name}.test.mjs`, invariantPinned: `${name} pin`, ...extra });
+const movedRow = (name, extra = {}) => ({ ...moveRow(name, extra), file: `new/${name}.test.mjs` });
+const moveEntry = (before, after, over = {}) => ({
+  schema: MOVE_SCHEMA, commit: "b".repeat(40), parent: "a".repeat(40),
+  preimageSha256: sha256(before), postimageSha256: sha256(after), name: "b",
+  oldFile: "old/b.test.mjs", newFile: "new/b.test.mjs", owner: "Elephant", signed: false,
+  reason: "Historical, unsigned exception recorded by the Elephant for a test of a recorded test-file move.", ...over,
+});
+const moveRun = (entryValue, before, after, over = {}) => check.evaluateTestFileMove({
+  entry: entryValue, commit: "b".repeat(40), parent: "a".repeat(40), beforeBytes: before, afterBytes: after,
+  oldFilePresent: false, newFilePresent: true, ...over,
+});
+
+test("evaluateTestFileMove admits exactly one row whose only changed field is the moved file", () => {
+  const before = registryText([moveRow("a"), moveRow("b"), moveRow("c")]);
+  const after = registryText([moveRow("a"), movedRow("b"), moveRow("c")]);
+  const result = moveRun(moveEntry(before, after), before, after);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.code, "VSA-MOVE-VERIFIED");
+});
+
+test("evaluateTestFileMove refuses a second changed field, a changed name, two rows, a wrong commit, a wrong digest and a present old file", () => {
+  const before = registryText([moveRow("a"), moveRow("b"), moveRow("c")]);
+  const after = registryText([moveRow("a"), movedRow("b"), moveRow("c")]);
+  const good = moveEntry(before, after);
+  const secondField = registryText([moveRow("a"), movedRow("b", { invariantPinned: "weakened" }), moveRow("c")]);
+  assert.equal(moveRun(moveEntry(before, secondField), before, secondField).code, "VSA-MOVE-ROW-CHANGED");
+  const added = registryText([moveRow("a"), movedRow("b", { nonOverlapNote: "x" }), moveRow("c")]);
+  assert.equal(moveRun(moveEntry(before, added), before, added).code, "VSA-MOVE-ROW-CHANGED");
+  const renamed = registryText([moveRow("a"), { ...movedRow("b"), name: "b2" }, moveRow("c")]);
+  assert.equal(moveRun(moveEntry(before, renamed), before, renamed).code, "VSA-MOVE-ROW-CHANGED");
+  const twoRows = registryText([movedRow("a"), movedRow("b"), moveRow("c")]);
+  assert.equal(moveRun(moveEntry(before, twoRows), before, twoRows).code, "VSA-MOVE-ROWS");
+  const inserted = registryText([moveRow("a"), movedRow("b"), moveRow("c"), moveRow("d")]);
+  assert.equal(moveRun(moveEntry(before, inserted), before, inserted).code, "VSA-MOVE-SHAPE");
+  const otherPath = registryText([moveRow("a"), { ...moveRow("b"), file: "elsewhere/b.test.mjs" }, moveRow("c")]);
+  assert.equal(moveRun(moveEntry(before, otherPath), before, otherPath).code, "VSA-MOVE-ROW-CHANGED");
+  assert.equal(moveRun(good, before, after, { commit: "c".repeat(40) }).code, "VSA-MOVE-AUTHORIZATION");
+  assert.equal(moveRun(good, before, after, { parent: "c".repeat(40) }).code, "VSA-MOVE-AUTHORIZATION");
+  assert.equal(moveRun({ ...good, postimageSha256: "0".repeat(64) }, before, after).code, "VSA-MOVE-AUTHORIZATION");
+  assert.equal(moveRun({ ...good, preimageSha256: "0".repeat(64) }, before, after).code, "VSA-MOVE-AUTHORIZATION");
+  assert.equal(moveRun(good, before, after, { oldFilePresent: true }).code, "VSA-MOVE-FILES");
+  assert.equal(moveRun(good, before, after, { newFilePresent: false }).code, "VSA-MOVE-FILES");
+  assert.equal(moveRun({ ...good, signed: true }, before, after).code, "VSA-MOVE-SHAPE");
+  assert.equal(moveRun({ ...good, extra: 1 }, before, after).code, "VSA-MOVE-SHAPE");
+  assert.equal(moveRun({ ...good, newFile: good.oldFile }, before, after).code, "VSA-MOVE-SHAPE");
+  assert.equal(moveRun({ ...good, newFile: "../escape.test.mjs" }, before, after).code, "VSA-MOVE-SHAPE");
+  const duplicateFile = registryText([moveRow("a"), movedRow("b"), moveRow("c", { file: "new/b.test.mjs" })]);
+  const duplicateBefore = registryText([moveRow("a"), moveRow("b"), moveRow("c", { file: "new/b.test.mjs" })]);
+  assert.equal(moveRun(moveEntry(duplicateBefore, duplicateFile), duplicateBefore, duplicateFile).code, "VSA-MOVE-ENTRY");
+});
+
+/** Registry history with real tracked files: `files` moves with the code in the commit under test. */
+function moveHistory(f, { second = false, keepOld = false, skipNew = false, mutateEntry = (e) => e, commitRecovery = true, recordMove = true } = {}) {
+  const write = (rows) => writeFileSync(join(f.root, "harness", "verify-suites.json"), registryText(rows));
+  const sha = (rev) => f.git("rev-parse", rev).trim();
+  const bytes = (rev) => f.git("show", rev + ":harness/verify-suites.json");
+  const put = (path) => { mkdirSync(join(f.root, path, ".."), { recursive: true }); writeFileSync(join(f.root, path), "// test\n"); };
+  f.writeConfig([f.tp13]);
+  const keep = { name: "a", file: "a.test.mjs" }; // the row the shared fixture starts with
+  for (const name of ["b", "c"]) put(`old/${name}.test.mjs`);
+  write([keep, moveRow("b"), moveRow("c")]);
+  f.commit("introduce protected registry");
+  if (!skipNew) put("new/b.test.mjs");
+  if (!keepOld) rmSync(join(f.root, "old", "b.test.mjs"));
+  write([keep, movedRow("b"), moveRow("c")]);
+  f.commit("move one test file with its code");
+  const moveCommit = sha("HEAD");
+  const move = mutateEntry({
+    schema: MOVE_SCHEMA, commit: moveCommit, parent: sha(moveCommit + "^"),
+    preimageSha256: sha256(bytes(moveCommit + "^")), postimageSha256: sha256(bytes(moveCommit)), name: "b",
+    oldFile: "old/b.test.mjs", newFile: "new/b.test.mjs", owner: "Elephant", signed: false,
+    reason: "Historical, unsigned exception recorded by the Elephant: one test file moved with its code, bound to this commit.",
+  });
+  if (second) {
+    put("new/c.test.mjs"); rmSync(join(f.root, "old", "c.test.mjs"));
+    write([keep, movedRow("b"), movedRow("c")]);
+    f.commit("move a second test file, not recorded");
+  }
+  writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
+    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], ...(recordMove ? { testFileMoves: [move] } : {}),
+  }, null, 2) + "\n");
+  if (commitRecovery) f.commit("record recovery");
+  return { move, moveCommit };
+}
+
+test("full history traversal admits the one recorded test-file move and nothing else", () => {
+  fixture((f) => {
+    moveHistory(f);
+    const result = checkVerifySuiteAppend({ rootDir: f.root });
+    assert.equal(result.ok, true, JSON.stringify(result));
+  });
+  fixture((f) => {
+    moveHistory(f, { recordMove: false });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "an unrecorded move stays refused");
+  });
+  fixture((f) => {
+    moveHistory(f, { second: true });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "a second, unrecorded move stays refused");
+  });
+});
+
+test("a recorded test-file move is refused when the old file is still tracked, the new file is absent, an entry value is wrong or the recording is uncommitted", () => {
+  fixture((f) => {
+    moveHistory(f, { keepOld: true });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
+  });
+  fixture((f) => {
+    moveHistory(f, { skipNew: true });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
+  });
+  fixture((f) => {
+    moveHistory(f, { commitRecovery: false });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
+  });
+  for (const mutate of [
+    (e) => ({ ...e, commit: "f".repeat(40) }),
+    (e) => ({ ...e, parent: "f".repeat(40) }),
+    (e) => ({ ...e, postimageSha256: "0".repeat(64) }),
+    (e) => ({ ...e, preimageSha256: "0".repeat(64) }),
+    (e) => ({ ...e, name: "c" }),
+    (e) => ({ ...e, newFile: "new/other.test.mjs" }),
+    (e) => ({ ...e, signed: true }),
+    (e) => ({ ...e, extra: 1 }),
+  ]) fixture((f) => {
+    moveHistory(f, { mutateEntry: mutate });
+    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", mutate.toString());
+  });
+});
+
+test("a malformed test-file-move list voids the recovery file (fail closed as before)", () => {
+  const lists = [(move) => [], (move) => "x", (move) => [null], (move) => [move, { ...move, commit: "e".repeat(40) }],
+    (move) => [move, { schema: MOVE_SCHEMA, commit: "0".repeat(40) }]];
+  for (const make of lists) fixture((f) => {
+    const { move } = moveHistory(f);
+    writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
+      schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], testFileMoves: make(move),
+    }));
+    f.commit("malformed recording");
     assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
   });
 });

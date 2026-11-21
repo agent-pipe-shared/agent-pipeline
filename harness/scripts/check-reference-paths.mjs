@@ -161,7 +161,7 @@ export const ALLOWLIST = Object.freeze([
       "entry for the identical string.",
   },
   {
-    file: "plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs",
+    file: "plugins/pipeline-core/lib/gitleaks-core.mjs",
     match: "harness/scripts/security-adapters/gitleaks" +
       ".mjs",
     reason:

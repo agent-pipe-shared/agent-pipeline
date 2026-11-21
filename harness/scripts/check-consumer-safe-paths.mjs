@@ -487,7 +487,7 @@ export const ALLOWLIST = Object.freeze([
       "Class B: doc comment example of the elephant-generated trailer form naming this repository's own generator script, self-application-only (the closed ELEPHANT_GENERATOR_ALLOWLIST below only ever names scripts that exist in THIS repo's harness/, never a consumer path assumption).",
   },
   {
-    file: "plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs",
+    file: "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs",
     match: "\"harness/scripts/generate-agent-obligations.mjs\",",
     reason:
       "Class B: ELEPHANT_GENERATOR_ALLOWLIST's Map key and scriptPath field both end in this exact substring, this repository's own generator script -- same self-application-only reasoning as the doc comment entry above.",
@@ -540,7 +540,7 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B: source comment, not an operator-facing message.",
   },
   {
-    file: "plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs",
+    file: "plugins/pipeline-core/lib/gitleaks-core.mjs",
     match: "harness/scripts/security-adapters/gitleaks.mjs`, also three directories deep",
     reason: "Class B: source comment (VFX-SECURITY, 2026-08-26) citing this file's pre-merge Phoenix-branch location for the arithmetic-correction explanation, not an operator-facing message.",
   },

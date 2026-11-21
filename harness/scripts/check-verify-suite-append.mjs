@@ -193,11 +193,67 @@ export function evaluateCaseListExtension({ entry, commit, parent, beforeBytes, 
   return { ok: true, code: "VSA-REWRITE-VERIFIED", extendedRows: extended };
 }
 
+// Candidate 33 (Full Verify red, PO decision 2026-11-21 "new exception kind"): the fifth narrow, historical, unsigned
+// exception kind, a recorded TEST-FILE MOVE. One commit changed only the `file` of one existing row because the test
+// moved with its code. The entry names that commit and its parent, both registry digests, the row name and the old
+// and new path; the witness re-derives from bytes that exactly one row differs, that its name and every other field
+// are identical, and that the old file is absent and the new file present in that commit's tree.
+const MOVE_ENTRY_SCHEMA = "pipeline.verify-suite-test-file-move-entry.v1";
+const MOVE_ENTRY_KEYS = ["commit", "name", "newFile", "oldFile", "owner", "parent", "postimageSha256",
+  "preimageSha256", "reason", "schema", "signed"].sort().join("\0");
+const movePath = (value) => typeof value === "string" && /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/u.test(value)
+  && !value.split("/").some((part) => part === "" || part === "." || part === "..");
+
+function exactMoveShape(entry) {
+  return entry !== null && typeof entry === "object" && !Array.isArray(entry)
+    && Object.keys(entry).sort().join("\0") === MOVE_ENTRY_KEYS
+    && entry.schema === MOVE_ENTRY_SCHEMA
+    && fullOid(entry.commit) && fullOid(entry.parent) && entry.commit !== entry.parent
+    && SHA256.test(entry.preimageSha256 ?? "") && SHA256.test(entry.postimageSha256 ?? "")
+    && typeof entry.name === "string" && entry.name.length > 0
+    && movePath(entry.oldFile) && movePath(entry.newFile) && entry.oldFile !== entry.newFile
+    && entry.owner === "Elephant" && entry.signed === false
+    && typeof entry.reason === "string" && /unsigned/u.test(entry.reason)
+    && /historical/iu.test(entry.reason) && entry.reason.length >= 40;
+}
+
+/** Pure witness: `after` is `before` with exactly one row's `file` moved from oldFile to newFile, the old file gone and the new one present. */
+export function evaluateTestFileMove({ entry, commit, parent, beforeBytes, afterBytes, oldFilePresent, newFilePresent } = {}) {
+  if (!exactMoveShape(entry)) return fail("VSA-MOVE-SHAPE");
+  if (commit !== entry.commit || parent !== entry.parent
+    || sha256Hex(beforeBytes) !== entry.preimageSha256 || sha256Hex(afterBytes) !== entry.postimageSha256) {
+    return fail("VSA-MOVE-AUTHORIZATION");
+  }
+  const before = parseRegistry(beforeBytes);
+  const after = parseRegistry(afterBytes);
+  if (!before || !after || before.suites.length !== after.suites.length) return fail("VSA-MOVE-SHAPE");
+  const changed = before.suites.map((row, index) => (canonical(row) === canonical(after.suites[index]) ? -1 : index))
+    .filter((index) => index >= 0);
+  if (changed.length !== 1) return fail("VSA-MOVE-ROWS");
+  const prior = before.suites[changed[0]];
+  const moved = after.suites[changed[0]];
+  if (prior?.name !== entry.name || moved?.name !== entry.name || prior?.file !== entry.oldFile
+    || moved?.file !== entry.newFile || canonical({ ...prior, file: entry.newFile }) !== canonical(moved)) {
+    return fail("VSA-MOVE-ROW-CHANGED");
+  }
+  const names = new Set();
+  const files = new Set();
+  for (const row of after.suites) {
+    if (!validIdentity(row) || names.has(row.name) || files.has(row.file)) return fail("VSA-MOVE-ENTRY");
+    names.add(row.name);
+    files.add(row.file);
+  }
+  if (oldFilePresent !== false || newFilePresent !== true) return fail("VSA-MOVE-FILES");
+  return { ok: true, code: "VSA-MOVE-VERIFIED" };
+}
+
 function exactRecoveryShape(value) {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const keys = Object.keys(value).sort().join("\0");
-  if (!["entries\0schema", "duplicateRepairs\0entries\0schema", "entries\0rewrites\0schema",
-    "duplicateRepairs\0entries\0rewrites\0schema"].includes(keys)) return false;
+  const keys = Object.keys(value);
+  if (!keys.includes("entries") || !keys.includes("schema")
+    || !keys.every((key) => ["duplicateRepairs", "entries", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
+  if (Object.hasOwn(value, "testFileMoves")
+    && !(Array.isArray(value.testFileMoves) && value.testFileMoves.length === 1 && exactMoveShape(value.testFileMoves[0]))) return false;
   if (Object.hasOwn(value, "duplicateRepairs")
     && !(Array.isArray(value.duplicateRepairs) && value.duplicateRepairs.length === 1
       && exactDuplicateRepairShape(value.duplicateRepairs[0]))) return false;
@@ -369,6 +425,32 @@ function bindRewrite({ root, run, read, entry }) {
   } catch { return null; }
 }
 
+function readMoves(root, read) {
+  try {
+    const value = parseStrictJson(read(resolve(root, RECOVERY), "utf8"));
+    return exactRecoveryShape(value) && Object.hasOwn(value, "testFileMoves") ? value.testFileMoves : [];
+  } catch { return []; }
+}
+
+function bindMove({ root, run, read, entry }) {
+  if (!entry) return null;
+  try {
+    // The entry must be committed and unmodified: a worktree-only edit never unlocks it.
+    if (run(["show", "HEAD:" + RECOVERY]) !== read(resolve(root, RECOVERY), "utf8")) return null;
+    const line = run(["rev-list", "--parents", "-n", "1", entry.commit]).trim().split(/\s+/u);
+    if (line.length !== 2 || line[0] !== entry.commit || line[1] !== entry.parent) return null;
+    // A regular file entry of exactly that path in the move commit's own tree.
+    const isFile = (path) => /^100(?:644|755) blob [a-f0-9]{40,64}\t/u.test(run(["ls-tree", entry.commit, "--", path]))
+      && run(["ls-tree", "--name-only", entry.commit, "--", path]).trim() === path;
+    const result = evaluateTestFileMove({
+      entry, commit: entry.commit, parent: entry.parent,
+      beforeBytes: run(["show", entry.parent + ":" + REGISTRY]), afterBytes: run(["show", entry.commit + ":" + REGISTRY]),
+      oldFilePresent: isFile(entry.oldFile), newFilePresent: isFile(entry.newFile),
+    });
+    return result.ok ? { entry } : null;
+  } catch { return null; }
+}
+
 function bindDuplicateRepair({ root, run, read, entry }) {
   if (!entry) return null;
   try {
@@ -448,6 +530,7 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
     const worktree = read(resolve(root, REGISTRY), "utf8");
     const entry = readRecovery(root, read);
     const rewrites = readRewrites(root, read).map((item) => bindRewrite({ root, run, read, entry: item })).filter(Boolean);
+    const moves = readMoves(root, read).map((item) => bindMove({ root, run, read, entry: item })).filter(Boolean);
     // The b7 restoration is proven against the registry state just before the FIRST (oldest) recorded in-place
     // case-list extension when one is recorded; every commit after it is checked by the walk below.
     const recovery = bindRecovery({ root, run, read, candidateBytes: rewrites.length > 0 ? rewrites[0].beforeBytes : worktree, entry });
@@ -494,6 +577,9 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
         } else if (rewrites.some((item) => commit === item.entry.commit
           && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
           // A recorded in-place case-list extension (bound to this commit and its bytes).
+        } else if (moves.some((item) => commit === item.entry.commit
+          && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
+          // A recorded test-file move: one row's file moved with its code (bound to this commit, its bytes and its tree).
         } else if (dup && !dupAddSeen && commit === dup.entry.addCommit
           && sha256Hex(before) === dup.entry.addPreimageSha256 && sha256Hex(after) === dup.entry.addPostimageSha256) {
           dupAddSeen = true;

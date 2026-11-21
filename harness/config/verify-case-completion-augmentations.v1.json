@@ -3011,7 +3011,8 @@
           "AHE12",
           "AHE13",
           "AHE14",
-          "AHE15"
+          "AHE15",
+          "AHE16"
         ],
         "maxBytes": 65536
       },
@@ -3388,6 +3389,76 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "c2b85a98ae4ea51d705ccc296a66ed2541c61146a442608fe9a614411afb8cf8"
+    },
+    {
+      "name": "dispatch-provenance-tests",
+      "file": "harness/scripts/check-dispatch-provenance.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "CDP001",
+          "CDP002",
+          "CDP003",
+          "CDP004",
+          "CDP005",
+          "CDP006",
+          "CDP007",
+          "CDP008",
+          "CDP009",
+          "CDP010",
+          "CDP011",
+          "CDP012",
+          "CDP013",
+          "CDP014",
+          "CDP015",
+          "CDP016",
+          "CDP017",
+          "CDP018",
+          "CDP019",
+          "CDP020",
+          "CDP021",
+          "CDP022",
+          "CDP023",
+          "CDP024",
+          "CDP025",
+          "CDP026",
+          "CDP027",
+          "CDP028",
+          "CDP029",
+          "CDP030",
+          "CDP031",
+          "CDP032",
+          "CDP033",
+          "CDP034",
+          "CDP035",
+          "CDP036",
+          "CDP037",
+          "CDP038",
+          "CDP039"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "b7c5155ce48092b4f1113435a782acb70e00e2c8b0ceb70c8b03102e739d723d"
+    },
+    {
+      "name": "po-only-discard-boundary-tests",
+      "file": "plugins/pipeline-core/lib/guard/po-only-discard-boundary.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "PODB001",
+          "PODB002",
+          "PODB003",
+          "PODB004",
+          "PODB005",
+          "PODB006",
+          "PODB007",
+          "PODB008",
+          "PODB009"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "27b7b3e54c6a459d103a20cf75ef3b8b588c0e698edaaa0dec634a8a478d2229"
     }
   ]
 }
