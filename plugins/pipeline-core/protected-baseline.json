@@ -45,6 +45,12 @@
       "rationale": "The sanctioned lifecycle state writer can alter protected policy bindings."
     },
     {
+      "id": "PB-SANCTIONED-WRITER-CORES",
+      "pathPattern": "plugins/pipeline-core/lib/pipeline-state-authority-[a-z0-9-]+\\.mjs$",
+      "class": "sanctioned-writer",
+      "rationale": "The state-authority owner slot, owner core and lock core hold the writes that the sanctioned lifecycle state writer delegates to (ADR-0108)."
+    },
+    {
       "id": "PB-ALFRED-E3-HOST",
       "pathPattern": "plugins/pipeline-core/scripts/goldfish-antigravity-host\\.mjs$",
       "class": "loader",

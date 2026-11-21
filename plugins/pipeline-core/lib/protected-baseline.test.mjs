@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {spawnSync} from "node:child_process";
 import {classifyOnboardingContinuity} from "./onboarding-continuity.mjs";
 import {planProjectOnboardingV3,applyProjectOnboardingV3} from "./project-onboarding-v3.mjs";
-import { cpSync, mkdtempSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -176,6 +176,24 @@ test("A3 collapses doubled-backslash spellings to the same rule as forward slash
     assert.equal(protectedBaselineRuleFor(baseline.entries, doubled)?.id, expected.id, doubled);
   }
   assert.equal(canonicalProjectPath(fixture(), "a\\\\b\\\\c.txt"), "a/b/c.txt");
+});
+
+// Trust-anchor slice 7 (ADR-0108): the state-authority owner files are sanctioned-writer protected source, exactly three files and no other.
+test("A3 protects exactly the three state-authority owner files as sanctioned-writer source", () => {
+  const baseline = resolveProtectedBaseline({ rootDir: fixture() });
+  const libDir = join(dirname(fileURLToPath(import.meta.url)));
+  const ownerFiles = ["pipeline-state-authority-core.mjs", "pipeline-state-authority-lock-core.mjs", "pipeline-state-authority-owner-slot.mjs"];
+  const listed = readdirSync(libDir).filter((name) => /^pipeline-state-authority-/u.test(name) && !name.includes(".test.")).sort();
+  assert.deepEqual(listed, ownerFiles, "the tree holds exactly these owner files");
+  for (const name of ownerFiles) {
+    const rule = protectedBaselineRuleFor(baseline.entries, `plugins/pipeline-core/lib/${name}`);
+    assert.equal(rule?.id, "PB-SANCTIONED-WRITER-CORES", name);
+    assert.equal(rule.class, "sanctioned-writer", name);
+  }
+  assert.equal(protectedBaselineRuleFor(baseline.entries, "plugins/pipeline-core/scripts/pipeline-state.mjs")?.id, "PB-SANCTIONED-WRITER", "the facade keeps its entry");
+  for (const other of ["plugins/pipeline-core/lib/pipeline-state-authority-core.test.mjs", "plugins/pipeline-core/lib/pipeline-state-core.mjs", "plugins/pipeline-core/lib/pipeline-state-authority.mjs","plugins/pipeline-core/lib/guard/pipeline-state-authority-x.mjs"]) {
+    assert.notEqual(protectedBaselineRuleFor(baseline.entries, other)?.id, "PB-SANCTIONED-WRITER-CORES", other);
+  }
 });
 
 test("A3 refuses all writes when the shipped baseline cannot be loaded", () => {
