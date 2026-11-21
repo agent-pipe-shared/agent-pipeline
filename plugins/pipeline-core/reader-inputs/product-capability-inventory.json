@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "5dbeb096ab781d8370528d35cb35bcadaa08903a",
-    "tree": "d438104329bd0f7b1d314b018b3c1ccb6c6b48ab"
+    "commit": "ee8eb41e4193852d3cae32b7f4ae2a5ad01e0bfa",
+    "tree": "418fec5933f89add449bd371d47e0a7c858f7abc"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -400,6 +400,7 @@
         "verify-phase:harness/scripts/verify.mjs:critic-route-v3-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-skip-coverage-check",
         "verify-phase:harness/scripts/verify.mjs:critic-skip-decision-tests",
+        "verify-phase:harness/scripts/verify.mjs:critic-split-merge-repair-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-split-weight-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-t1-po-override-tests",
         "verify-phase:harness/scripts/verify.mjs:critic-verify-lifecycle-route-tests",
