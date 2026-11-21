@@ -597,7 +597,8 @@ export const MODEL_EXCEPTION_REFUSAL_CODE = "DISPATCH-MODEL-EXCEPTION-ORCHESTRAT
 function touchesModelExceptionStore(input) {
   const toolInput = input?.tool_input;
   if (toolInput === null || typeof toolInput !== "object") return false;
-  const text = ["command", "CommandLine", "file_path", "path", "pattern", "notebook_path", "glob"].map((key) => (typeof toolInput[key] === "string" ? toolInput[key] : "")).join("\n");
+  // The notebook target is read through the shared write-target reader (NB08), exactly as the NotebookEdit tool names it.
+  const text = [...["command", "CommandLine", "file_path", "path", "pattern"].map((key) => (typeof toolInput[key] === "string" ? toolInput[key] : "")), writeTargetPath(toolInput, "NotebookEdit"), typeof toolInput.glob === "string" ? toolInput.glob : ""].join("\n");
   const normalized = text.replaceAll("\\", "/").toLowerCase();
   return /(?:^|[\s"'=]|scripts\/)dispatch-model-exception\.mjs(?![a-z0-9._-])/mu.test(normalized) || /dispatch-model-exception(?:\/|$|[\s"'])/mu.test(normalized);
 }
