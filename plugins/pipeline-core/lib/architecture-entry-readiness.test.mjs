@@ -517,7 +517,7 @@ test("planning decisions are projected only for owned task modules", () => {
           findings: [{ code: "legacy-decision-without-sidecar" }] };
       },
     });
-  assert.deepEqual(calls.map((item) => item.area), ["harness", "pipeline-core"]);
+  assert.deepEqual(calls.map((item) => item.area), ["harness", "pipeline-core-lib"]);
   assert.deepEqual(result.unresolvedPaths, ["docs/unowned-note.md"]);
   assert.equal(result.status, "advisory");
   assert.deepEqual(summarizePlanningDecisionApplicability(result), {
@@ -525,7 +525,7 @@ test("planning decisions are projected only for owned task modules", () => {
     status: "advisory",
     areas: [
       { area: "harness", status: "advisory", decisions: [], findingCount: 1 },
-      { area: "pipeline-core", status: "advisory", decisions: [], findingCount: 1 },
+      { area: "pipeline-core-lib", status: "advisory", decisions: [], findingCount: 1 },
     ],
     unresolvedPaths: ["docs/unowned-note.md"],
   });

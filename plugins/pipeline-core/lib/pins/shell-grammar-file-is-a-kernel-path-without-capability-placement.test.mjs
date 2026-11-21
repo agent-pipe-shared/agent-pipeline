@@ -6,7 +6,7 @@
  *   P1. The shell grammar file is a never-liftable kernel path.
  *   P2. Exactly one product-capability-inventory capability owns it (claude-hook-safety) and lists the
  *       three placement test paths as testEvidence.
- *   P3. architecture/map/pipeline-core.md declares it a public contract and harness/guard-split-map.json
+ *   P3. architecture/map/pipeline-core-guard.md declares it a public contract and harness/guard-split-map.json
  *       maps simpleWords / isReadOnlyDiagnosticCommand / isReadOnlySimpleWords to it.
  *   P4. harness/verify-suites.json registers suite shell-grammar-capability-placement-tests exactly once
  *       with caseIds RGCP001-RGCP004.
@@ -39,7 +39,8 @@ const live = () => ({
   inventory: readJson("docs/product-capability-inventory.json"),
   split: readJson("harness/guard-split-map.json"),
   registry: readJson("harness/verify-suites.json"),
-  map: readText("architecture/map/pipeline-core.md"),
+  // Map transaction T2 (ADR-0107): the grammar is a contract of the guard layer module.
+  map: readText("architecture/map/pipeline-core-guard.md"),
 });
 
 // Both halves read their input: `paths` is the declared list, `target` the path under test. The predicate

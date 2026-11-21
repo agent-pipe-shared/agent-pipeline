@@ -17,8 +17,11 @@ function fixture() {
   return { inventory: json('docs/product-capability-inventory.json'),
     split: json('harness/guard-split-map.json'),
     registry: json('harness/verify-suites.json'),
-    map: readFileSync(new URL('../../architecture/map/pipeline-core.md', import.meta.url), 'utf8') };
+    // Map transaction T2 (ADR-0107): the grammar and its split test are owned by the guard layer module, the kernel-closure test (under lib/) by the lib layer module.
+    map: readFileSync(new URL('../../architecture/map/pipeline-core-guard.md', import.meta.url), 'utf8'),
+    libMap: readFileSync(new URL('../../architecture/map/pipeline-core-lib.md', import.meta.url), 'utf8') };
 }
+const entryPoints = (map) => map.split('\n---\n')[0].split('verificationEntryPoints:\n')[1]?.split('\nadrReferences:')[0] ?? '';
 function assertPlacement(value) {
   const owners = value.inventory.capabilities.filter(capability => capability.productionEvidence.includes(grammar));
   assert.equal(owners.length, 1, 'RGGRAM has one concrete capability evidence placement');
@@ -26,9 +29,9 @@ function assertPlacement(value) {
   for (const path of [splitTest, closureTest, ownTest]) assert(owners[0].testEvidence.includes(path), `missing placement test evidence: ${path}`);
   const front = value.map.split('\n---\n')[0];
   const contracts = front.split('publicContracts:\n')[1]?.split('\nallowedDependencies:')[0] ?? '';
-  const checks = front.split('verificationEntryPoints:\n')[1]?.split('\nadrReferences:')[0] ?? '';
-  assert(contracts.split('\n').includes(`  - ${grammar}`), 'grammar is a declared pipeline-core contract');
-  for (const path of [splitTest, closureTest]) assert(checks.split('\n').includes(`  - ${path}`), 'module evidence maps to existing real verification entry');
+  assert(contracts.split('\n').includes(`  - ${grammar}`), 'grammar is a declared pipeline-core-guard contract');
+  assert(entryPoints(value.map).split('\n').includes(`  - ${splitTest}`), 'module evidence maps to existing real verification entry');
+  assert(entryPoints(value.libMap).split('\n').includes(`  - ${closureTest}`), 'module evidence maps to existing real verification entry');
   assert.equal(value.split.moduleDir, 'plugins/pipeline-core/lib/guard');
   assert.equal(value.split.modules['shell-grammar'].layer, 1, 'existing measured layer1 is conserved');
   for (const name of ['isReadOnlyDiagnosticCommand', 'isReadOnlySimpleWords', 'simpleWords']) assert.equal(value.split.declarations[name], 'shell-grammar', 'source fixture must point to the real grammar owner');
@@ -60,7 +63,7 @@ const cases = [
     const source = fixture(); source.split.declarations.isReadOnlyDiagnosticCommand = 'read-scope';
     assert.throws(() => assertPlacement(source), /real grammar owner/);
     const contract = fixture(); contract.map = contract.map.replace(`  - ${grammar}\n`, '');
-    assert.throws(() => assertPlacement(contract), /declared pipeline-core contract/);
+    assert.throws(() => assertPlacement(contract), /declared pipeline-core-guard contract/);
     const registered = fixture(); registered.registry.suites.find(s => s.name === suiteName).file = 'harness/scripts/foreign-placement.test.mjs';
     assert.throws(() => assertPlacement(registered));
   } },
