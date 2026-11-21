@@ -1308,6 +1308,10 @@ function runSigningOpenssl(args, cwd, dependencies, passphraseKey) {
 
 /** C30I-S6: the one printed failure line of a ceremony, plus the repair a refusal carries (a registry or ceremony refusal sets `repair`; before, it was dropped). */
 export function formatHumanApprovalFailure(error) {
+  // The PO ceremony owner refusals (lib/po-human-approval-ceremony-core.mjs) are typed refusals: the code, the cause and the repair. The wording repeats stateAuthorityOwnerRefusalCauseAndRepair (scripts/pipeline-state.mjs); the layers do not import each other.
+  if (error?.name === "PoCeremonyOwnerError" && /^PO-CEREMONY-EXECUTOR-(?:UNREGISTERED|INVALID|CONFLICT)$/u.test(String(error.code))) {
+    return `PO-HUMAN-APPROVAL-FAILED: ${error.code}: ${error.message}, so this plugin installation or runtime loaded the PO ceremony in an unsupported way (a second copy, a custom loader or preload) and no ceremony runs.\nRepair: refresh the plugin installation with \`claude plugin update pipeline-core@agent-pipeline-local --scope user\` (the Claude local-marketplace install; other installs and the steps: docs/claude-local-plugin-development.md, "Update an existing local build"), restart the session, and run the same command again. Nothing was signed or written.\n`;
+  }
   return `PO-HUMAN-APPROVAL-FAILED: ${error.message}\n${typeof error?.repair === "string" && error.repair !== "" ? `Repair: ${error.repair}\n` : ""}`;
 }
 
@@ -2734,7 +2738,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
         invalidRequest = "the SBOM override request does not bind its exact feature, findings, candidate and intent digest"; break;
       case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
         record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
-        invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest"; break;
+        invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
       default:

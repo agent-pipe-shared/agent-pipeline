@@ -1571,6 +1571,36 @@ test("C33-ACC-S3: signature mode: an untrusted key, a wrong signature and an unr
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+test("C33-ACCEPT-HEAL2 (AC-108 closest): an untrusted signing key names both heals: the key directory command, and a human reviewed edit of the anchor; the code and stop are unchanged", () => {
+  const f = signatureFixture();
+  try {
+    const asked = oneShotClose(f.input, { runCommand: f.runner }); const requestPath = requestPathOf(asked.stop);
+    const stranger = generateKeyPairSync("ed25519");
+    const signed = signAcceptance(f, requestPath, { key: stranger.privateKey, reference: "other-key", pem: stranger.publicKey.export({ type: "spki", format: "pem" }) });
+    const refused = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: f.runner });
+    assert.equal(refused.status, "stopped"); assert.equal(refused.stop.code, "ACCEPTANCE-PROOF-KEY-UNTRUSTED");
+    assert.match(refused.stop.repair, /project\/critical-human-proof\.json/u);
+    assert.match(refused.stop.repair, /po-human-approval\.mjs set-po-key-directory --directory <directory that holds the anchored key>/u);
+    assert.match(refused.stop.repair, /\[--replace <current value>\]/u);
+    assert.match(refused.stop.repair, /lost key or an intended key change: the trust anchor in project\/critical-human-proof\.json is changed only by a human, as a reviewed and committed edit/iu);
+    assert.match(refused.stop.repair, /no command (?:rotates|does)/u);
+    nothingRecorded(f);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C33-ACCEPT-HEAL2 (AC-108 closest): ONESHOT-HEAD-UNREADABLE names the read-only diagnosis, in the signature stop and in the candidate read; code and stop unchanged", () => {
+  const f = signatureFixture();
+  try {
+    for (const spec of [["HEAD^{tree}"], ["HEAD"]]) {
+      const runner = (executable, argv) => (executable === "git" && argv[0] === "rev-parse" && argv.length === 2 && argv[1] === spec[0] ? { status: 128, stdout: "", stderr: "fatal" } : f.runner(executable, argv));
+      const refused = oneShotClose(f.input, { runCommand: runner });
+      assert.equal(refused.status, "stopped", spec[0]); assert.equal(refused.stop.code, "ONESHOT-HEAD-UNREADABLE", spec[0]);
+      assert.ok(refused.stop.repair.includes("git rev-parse --verify HEAD^{tree}") && refused.stop.repair.includes("git fsck --no-dangling"), refused.stop.repair);
+      assert.match(refused.stop.repair, /then rerun the identical command/u);
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("C33-ACC-S3: signature mode without a trust anchor in the project: the signed proof cannot pass (ACCEPTANCE-NO-TRUST-ANCHOR) and the repair names the one-time key setup", () => {
   const f = signatureFixture({ anchor: false });
   try {

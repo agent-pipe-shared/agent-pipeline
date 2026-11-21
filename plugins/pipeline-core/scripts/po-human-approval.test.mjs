@@ -1530,6 +1530,23 @@ test("a feature-acceptance proof is refused for another candidate, course, open 
   }
 });
 
+test("C33-ACCEPT-HEAL2 (AC-108 closest): the refusal of a feature-acceptance request that does not bind names its heal: delete the request and rerun the identical finish-feature command; nothing is signed", () => {
+  const dirs = fixtureDirs();
+  try {
+    keyFixture(dirs.directory);
+    const request = faRecord.createFeatureAcceptanceRequest(faInput());
+    const name = faWriteRequest(dirs, { ...request, startedNote: "another note", intentSha256: request.intentSha256 });
+    let asked = 0;
+    assert.throws(() => runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], { readConfirmation: () => { asked += 1; return "approve"; } }),
+      (error) => /feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest/u.test(error.message)
+        && /changed after it was written/u.test(error.message) && /delete it/u.test(error.message) && /rerun the identical finish-feature\.mjs command/u.test(error.message) && /writes a fresh request/u.test(error.message));
+    assert.equal(asked, 0);
+    assert.equal(existsSync(join(dirs.repoRoot, "scratch", name.replace("request", "proof"))), false, "nothing was signed");
+  } finally {
+    cleanup(dirs);
+  }
+});
+
 test("sign-intent refuses a feature-acceptance request whose bound parts no longer match its intent digest before any passphrase prompt", () => {
   const dirs = fixtureDirs();
   try {
@@ -7272,6 +7289,23 @@ test("C30I-S6 (2)+(4): three refused passphrases end the run cleanly with one li
     assert.deepEqual(inspectSessionAuthorityRegistryRead({ repository }), { status: "readable" });
     assert.equal(c30i6Confirming(dirs, state, confirmations).ok, true, "the same command, run again, signs at once");
   } finally { cleanup(dirs); }
+});
+
+test("C33-ACCEPT-HEAL2 (AC-108 closest): a PO-CEREMONY-EXECUTOR refusal prints as a typed refusal with cause and plugin-refresh repair, never a raw stack", async () => {
+  const { formatHumanApprovalFailure } = await import("./po-human-approval.mjs");
+  const { registerPoHumanApprovalCeremonyExecutor } = await import("../lib/po-human-approval-ceremony-core.mjs");
+  let thrown = null;
+  try { registerPoHumanApprovalCeremonyExecutor("not a function"); } catch (error) { thrown = error; }
+  assert.equal(thrown?.code, "PO-CEREMONY-EXECUTOR-INVALID");
+  for (const code of ["PO-CEREMONY-EXECUTOR-UNREGISTERED", "PO-CEREMONY-EXECUTOR-INVALID", "PO-CEREMONY-EXECUTOR-CONFLICT"]) {
+    const error = Object.assign(new Error("owner refusal"), { name: "PoCeremonyOwnerError", code });
+    const printed = formatHumanApprovalFailure(error);
+    assert.match(printed, new RegExp(`^PO-HUMAN-APPROVAL-FAILED: ${code}: `, "u"));
+    assert.match(printed, /\nRepair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user`/u);
+    assert.match(printed, /docs\/claude-local-plugin-development\.md/u); assert.match(printed, /restart the session, and run the same command again/u); assert.match(printed, /Nothing was signed or written/u);
+    assert.doesNotMatch(printed, /\n\s+at /u);
+  }
+  assert.match(formatHumanApprovalFailure(thrown), /PO-CEREMONY-EXECUTOR-INVALID/u);
 });
 
 test("C30I-S6: the printed failure of a ceremony carries the repair a refusal names, on its own line, and stays one line when there is none", async () => {
