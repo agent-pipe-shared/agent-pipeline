@@ -58,6 +58,21 @@ test("C33-CRR1 an invalid or self-contradicting child names the repair route wit
   });
 });
 
+// PO 2026-11-20 (Glossover round 2): one child whose finding cites only paths of another entry made the merge fail, the round was released and never consumed, and the next round was full
+// again. The out-of-scope refusal names the same generated repair route first, with its own code, and keeps the library repair (release and a new round) as the last resort.
+test("C33-CRR1 an out-of-scope child names the repair route with its own code and keeps the release route as the last resort", () => {
+  withRoot((root, write) => {
+    const verdict = (entryId, findings) => ({ findings, deliberately_not_flagged: [`reviewed ${entryId}`], trajectory_verdict: "consistent", trajectory_evidence: `scope:${entryId} read the diff of ${entryId}`, briefing_violations: [], pass: findings.length === 0 });
+    const finding = (evidence) => ({ gap: "a gap", risk: "a risk", severity: "major", evidence, spec_ref: "AC-1" });
+    // The api child cites only a path of the core entry; the core child is clean.
+    const result = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${write("api.json", verdict("api", [finding("src/core/m.mjs:1")]))}`, "--child", `core=${write("core.json", verdict("core", []))}`]));
+    assert.equal(result.code, "CSM-CHILD-OUT-OF-SCOPE", JSON.stringify(result));
+    assert.ok(result.message.includes('--extra 3 --reason "CSM-CHILD-OUT-OF-SCOPE"'), result.message);
+    assert.ok(result.message.indexOf("dispatch-budget-grant.mjs") < result.message.indexOf("SendMessage"));
+    assert.match(result.message, /CSM-CHILD-DUPLICATE/u, "the library repair (release and a new round) stays");
+  });
+});
+
 // Constraint 6 of the design: the merge reads the CORRECTED final message as the child's Source return. A first return that failed the schema issues no record at all (the corrected
 // return is then the only one); a child whose first return did issue a record and that returns again after a resume is settled to its LATER record (CGR-09); two different children stay duplicates.
 test("C33-CRR1 a later return of the same recorded child replaces its earlier one for the merge; a different child does not", () => {

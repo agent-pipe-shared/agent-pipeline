@@ -89,7 +89,7 @@ function readJsonFile(root, path, label) {
 /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
 function mergeRepairSuffix(code, input, root) {
   if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
-  if (code === "CSM-CHILD-INVALID") return repairRoute(code, root);
+  if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
   return "";
 }
 

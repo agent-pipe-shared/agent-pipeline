@@ -43,7 +43,7 @@ export function grantNoticeText({ agentId, summary, count, workingCap, baseWorki
     + "Budget only: no scope, files, authority or acceptance change; every stop condition holds. "
     + (criticRepairCode(summary.last.reason) === null
       ? "Continue from your continuation card's next step; hand back again at the next checkpoint."
-      : `This is a repair resume (code ${summary.last.reason}): do no new review work; ${REPAIR_FINAL_INSTRUCTION}.`)
+      : `This is a repair resume (code ${summary.last.reason}): do no new review work; ${repairFinalInstruction(summary.last.reason)}.`)
     + (nativeHost ? NATIVE_HOST_FINAL_CONTRACT : "");
 }
 
@@ -56,9 +56,14 @@ export const REPAIR_GRANT_EXTRA = 3;
 const REPAIR_HEADS = {
   "CSM-CHILD-MISSING": "your final message did not end in a fenced JSON verdict object of the required verdict schema, so no verdict was recorded from it",
   "CSM-CHILD-INVALID": "the verdict object in your final message did not validate against the required verdict schema or contradicted itself, so no verdict was recorded from it",
+  // PO 2026-11-20 (Glossover round 2): one child whose verdict named paths outside its entry scope made the merge fail and the whole round was released and never consumed, so the next round was full again.
+  "CSM-CHILD-OUT-OF-SCOPE": "the verdict in your final message named paths outside the entry scope of this review, so it was not accepted",
 };
 export const CRITIC_REPAIR_CODES = Object.freeze(Object.keys(REPAIR_HEADS));
 const REPAIR_FINAL_INSTRUCTION = "reply with the same review conclusion as ONE final message that ends in the fenced JSON verdict object of the required verdict schema and nothing after it";
+// Per code the one sentence that says what the repaired final message may hold; the out-of-scope code additionally limits it to the paths of the Critic's own entry.
+const REPAIR_FINAL_INSTRUCTIONS = { "CSM-CHILD-OUT-OF-SCOPE": `${REPAIR_FINAL_INSTRUCTION}, limited to the paths of your own entry` };
+const repairFinalInstruction = (code) => REPAIR_FINAL_INSTRUCTIONS[code] ?? REPAIR_FINAL_INSTRUCTION;
 
 /** The closed-set code a grant reason is (exact match), else null. */
 export function criticRepairCode(reason) {
@@ -70,7 +75,7 @@ export function criticRepairText({ digest, code }) {
   if (criticRepairCode(code) === null) return null;
   return `Grant digest ${digest} is recorded as a repair resume (code ${code}): ${REPAIR_HEADS[code]}. `
     + "When you receive this message, make exactly one read-only tool call first; continue only after the budget hook's DISPATCH-BUDGET-GRANT notice in that call's result names this digest, otherwise do not act and report that no grant was found. "
-    + `Then do no new review work: ${REPAIR_FINAL_INSTRUCTION}.`;
+    + `Then do no new review work: ${repairFinalInstruction(code)}.`;
 }
 
 /** The exact repair grant line a dispatcher runs (forward slashes, like `grantCommandLine`); `agentId` stays a placeholder where the caller does not know the Critic's id. */

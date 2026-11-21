@@ -622,7 +622,7 @@ register("GDBC19", "hook: a Critic's read of a path its correction-input binding
 
 // C33-CRR1 (AC-108, po-topics T20 (1) / T23 (1) / T27 (1d)): a Critic whose FINAL message failed the verdict schema is resumed once with a generated REPAIR text. The text is derived from the
 // grant that already exists (digest plus the recorded reason, which is one of a closed set of CSM-CHILD-* codes); the guard still admits only generated text. Written before the change.
-const REPAIR_CODES = ["CSM-CHILD-INVALID", "CSM-CHILD-MISSING"];
+const REPAIR_CODES = ["CSM-CHILD-INVALID", "CSM-CHILD-MISSING", "CSM-CHILD-OUT-OF-SCOPE"];
 const seedCritic = (root, agentId) => seed(root, { agentId, agentType: CRITIC, maxTurns: CRITIC_MAX_TURNS, baseCalls: 40, count: 10 });
 const repairGrant = (root, agentId, code = "CSM-CHILD-MISSING", extra = "3") => grantDispatchBudget(["--agent-id", agentId, "--extra", extra, "--reason", code, "--root", root]);
 const sendResume = (root, to, message) => callGuard(root, { session_id: "s", transcript_path: join(root, "top.jsonl"), tool_name: "SendMessage", tool_input: { to, message } });
@@ -636,7 +636,9 @@ register("GDBC20", "notice: the closed repair set, the fixed repair text per cod
   }
   const digest = "d".repeat(64);
   const texts = REPAIR_CODES.map((code) => repairNotice.criticRepairText({ digest, code }));
-  assert.equal(new Set(texts).size, 2, "one fixed template per code");
+  assert.equal(new Set(texts).size, 3, "one fixed template per code");
+  assert.match(texts[2], /limited to the paths of your own entry/u, "the out-of-scope text limits the repaired message to the Critic's own entry");
+  assert.doesNotMatch(texts[0], /own entry/u);
   texts.forEach((text, index) => {
     assert.ok(text.includes(digest) && text.includes(REPAIR_CODES[index]), text);
     assert.match(text, /make exactly one read-only tool call first/u);
