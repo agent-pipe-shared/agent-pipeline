@@ -49,12 +49,43 @@ function lastJsonFenceBody(text) {
   }
   return null;
 }
-/** The verdict a Critic returned: its whole message, else the content of the LAST JSON or plain fenced block, as a schema-shaped object; otherwise null. */
+const VERDICT_HEADING = /^[ \t]*#{1,6}[ \t]*Verdict JSON[ \t]*:?[ \t]*$/gimu;
+/**
+ * C33A (consumer round 2b, 2026-11-21: a complete review was lost and a third 80-call run loomed because its verdict stood under the heading
+ * "## Verdict JSON" without a code fence and with text after it): the one balanced JSON object that starts at the first "{" after the LAST
+ * such heading, or null. The scan honours JSON strings and escapes, so a brace inside a string never ends the object; the text after the
+ * object is ignored. The object still has to validate against the verdict schema like any other candidate.
+ */
+function headedVerdictBody(text) {
+  let start = -1;
+  for (const match of text.matchAll(VERDICT_HEADING)) start = match.index + match[0].length;
+  if (start < 0) return null;
+  const open = text.indexOf("{", start);
+  if (open < 0) return null;
+  let depth = 0;
+  let inString = false;
+  for (let index = open; index < text.length; index += 1) {
+    const char = text[index];
+    if (inString) {
+      if (char === "\\") index += 1;
+      else if (char === "\"") inString = false;
+    } else if (char === "\"") inString = true;
+    else if (char === "{") depth += 1;
+    else if (char === "}" && (depth -= 1) === 0) return text.slice(open, index + 1);
+  }
+  return null;
+}
+/**
+ * The verdict a Critic returned: its whole message, else the content of the LAST JSON or plain fenced block, else (C33A) the one JSON object
+ * under the last "## Verdict JSON" heading, as a schema-shaped object; otherwise null.
+ */
 export function extractCriticVerdict(text) {
   if (typeof text !== "string" || text.length === 0 || text.length > 4 * 1024 * 1024) return null;
   const candidates = [text.trim()];
   const body = lastJsonFenceBody(text);
   if (body !== null) candidates.push(body);
+  const headed = headedVerdictBody(text);
+  if (headed !== null) candidates.push(headed);
   for (const candidate of candidates) {
     let value;
     try { value = JSON.parse(candidate); } catch { continue; }

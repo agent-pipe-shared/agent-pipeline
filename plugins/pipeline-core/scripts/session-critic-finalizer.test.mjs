@@ -1936,6 +1936,24 @@ test("C27 F26: a report quoting a tagged code snippet before its verdict still i
   } finally { cleanup(fx); }
 });
 
+test("C33A a verdict under a '## Verdict JSON' heading without a code fence and with text after it is still the verdict; the schema still decides", async () => {
+  const { extractCriticVerdict, issueCriticSourceReturn } = await import("../lib/critic-source-return.mjs");
+  const tricky = { ...verdict(), trajectory_evidence: `${verdict().trajectory_evidence ?? ""} a brace } and a quote \\" inside a string` };
+  const headed = (value, tail = "") => `# Critic review\n\nFindings above.\n\n## Verdict JSON\n\n${JSON.stringify(value, null, 2)}\n${tail}`;
+  assert.deepEqual(extractCriticVerdict(headed(verdict())), verdict(), "the object under the heading is the verdict");
+  assert.deepEqual(extractCriticVerdict(headed(verdict(), "\nThe review is complete; two majors need a fix.\n")), verdict(), "text after the object changes nothing");
+  assert.deepEqual(extractCriticVerdict(headed(tricky)), tricky, "a brace or an escaped quote inside a string does not end the object");
+  assert.deepEqual(extractCriticVerdict(`## Verdict JSON\n{"pass":false}\n\n### verdict json\n${JSON.stringify(verdict())}\n`), verdict(), "the LAST heading counts");
+  assert.equal(extractCriticVerdict("## Verdict JSON\n\n{\"pass\":true}\n"), null, "the schema still decides");
+  assert.equal(extractCriticVerdict(`## Verdict JSON\n\n${JSON.stringify(verdict()).slice(0, -1)}\n`), null, "an unbalanced object is no verdict");
+  const fx = fixture();
+  try {
+    admitViaCli(fx);
+    const issued = issueCriticSourceReturn({ commonDir: join(fx.root, ".git"), runner: "codex", input: stopInput("", {}), readHandbackFn: () => ({ ok: true, message: headed(verdict(), "\nDone.\n") }) });
+    assert.equal(issued.status, "issued", JSON.stringify(issued));
+  } finally { cleanup(fx); }
+});
+
 test("G20-39 (c) the Critic stop hook issues the record bound to the claimed packet and to the returned verdict; finalize then reads it", async () => {
   const { issueCriticSourceReturn } = await import("../lib/critic-source-return.mjs");
   const fx = fixture();
