@@ -2301,7 +2301,7 @@ report(out);`);
   for (const [verb, route] of Object.entries(result.routes)) {
     assert.equal(route.returned, 2, `${verb}: refused with exit 2, not thrown: ${JSON.stringify(route)}`);
     assert.equal(route.printed.length, 1, `${verb}: one refusal line`);
-    assert.match(route.printed[0], /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported\. Repair: /u, `${verb}: the typed print names code and reason`);
+    assert.match(route.printed[0], /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported, nothing was written\. Cause: PS-AUTHORITY-OWNER-[A-Z]+: [^]* Repair: /u, `${verb}: the typed print names code, reason, cause and repair (the cause and repair text is pinned by OR1 and OR2)`);
   }
   assert.equal(result.read, true, "a read verb of that facade instance still needs no owner port");
   assert.equal(result.wrote, false, "no refused route wrote a State file");
@@ -2309,6 +2309,74 @@ report(out);`);
   assert.equal(facade.split('throw Object.assign(new Error("state-authority-owner-unregistered", { cause: stateAuthorityOwnerClaim.refusal }),').length - 1, 1, "the refusal still carries the remembered refusal of the claim as its cause");
   assert.match(facade, /\n {2}let previous;\n {2}let owningFailureFrame = null;\n {2}try \{\n {4}previous = stateAuthorityPort\(\)\.current\(\);\n/u, "the dispatcher reads the cell inside its try");
   assert.match(facade, /finally \{\n[^{}]*\n {4}if \(previous !== undefined\) stateAuthorityPort\(\)\.install\(previous\);\n/u, "and it puts a frame back only when that read answered");
+});
+
+// C33-OWNER-REPAIR (PO tile 2026-11-21, "strict + typed repair", closest accepted criterion AC-108): a refused owner claim stays as strict
+// as above (exit 2, nothing written, read routes untouched), and its typed print now names the cause of the refusal and one runnable next
+// step. The cause is the code of the remembered claim refusal, or "not-loaded" when the facade never loaded in that process.
+const OWNER_REFRESH_COMMAND = "claude plugin update pipeline-core@agent-pipeline-local --scope user";
+
+test("OR1 a refused claim names its cause and the plugin refresh, still exits 2 for every State route, leaves the State file byte-identical and keeps the read routes", () => {
+  const { result } = seamChild(`
+const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { dirname } = await import("node:path");
+const facade = await import(url.facade);
+const twin = await import(url.facade + "?instance=refused");
+const printed = [];
+const captured = (fn) => { const saved = { log: console.log, error: console.error, warn: console.warn }; console.log = console.warn = () => {}; console.error = (...args) => { printed.push(args.map(String).join(" ")); }; try { return fn(); } finally { Object.assign(console, saved); } };
+const out = { routes: {} };
+const root = await gitFixture("seam-repair-");
+try {
+  const stateFile = twin.statePath(root);
+  mkdirSync(dirname(stateFile), { recursive: true });
+  writeFileSync(stateFile, "owner-repair-fixture-bytes");
+  const before = readFileSync(stateFile).toString("base64");
+  for (const argv of [["set-feature", "--id", "seam-repair"], ["set-phase", "implementation"], ["approve-push"]]) {
+    printed.length = 0;
+    out.routes[argv[0]] = { ...refusal(() => captured(() => twin.run(argv, { dir: root }))), printed: [...printed], unchanged: readFileSync(stateFile).toString("base64") === before };
+  }
+  out.read = quiet(() => twin.run(["--help"])) === quiet(() => facade.run(["--help"]));
+} finally { rmSync(root, { recursive: true, force: true }); }
+report(out);`);
+  assert.deepEqual(Object.keys(result.routes), ["set-feature", "set-phase", "approve-push"]);
+  for (const [verb, route] of Object.entries(result.routes)) {
+    assert.equal(route.returned, 2, `${verb}: refused with exit 2, not thrown: ${JSON.stringify(route)}`);
+    assert.equal(route.unchanged, true, `${verb}: the State file is byte-identical`);
+    assert.equal(route.printed.length, 1, `${verb}: one refusal line`);
+    const line = route.printed[0];
+    assert.match(line, /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported, nothing was written\. Cause: PS-AUTHORITY-OWNER-FOREIGN\b/u, `${verb}: code, reason and the cause of the refused claim`);
+    assert.match(line, /\bRepair: [^]*refresh the plugin installation/u, `${verb}: the repair names the plugin refresh: ${line}`);
+    assert.ok(line.includes(OWNER_REFRESH_COMMAND), `${verb}: the repair names the exact refresh command`);
+  }
+  assert.equal(result.read, true, "a read verb of that facade instance still needs no owner port");
+});
+
+test("OR2 one repair per cause of the owner refusal print: each of the three claim refusals and the never-loaded case names its own cause code, the next step and that nothing was written", () => {
+  const { result } = seamChild(`
+const facade = await import(url.facade);
+const typed = (code, reason, cause) => Object.assign(new Error(reason, cause === undefined ? undefined : { cause }), { name: "StateAuthorityOwnerError", code, reason });
+const unregistered = (cause) => typed("PS-AUTHORITY-OWNER-UNREGISTERED", "state-authority-owner-unregistered", cause);
+const claimRefusals = { invalid: ["PS-AUTHORITY-OWNER-INVALID", "state-authority-owner-shape"], foreign: ["PS-AUTHORITY-OWNER-FOREIGN", "state-authority-owner-foreign-caller"], conflict: ["PS-AUTHORITY-OWNER-CONFLICT", "state-authority-owner-already-claimed"] };
+const out = { text: {} };
+for (const [name, [code, reason]] of Object.entries(claimRefusals)) out.text[name] = facade.describeStateAuthorityRefusal(unregistered(typed(code, reason)), { dir: "/repo", sub: "set-phase", elapsedMs: 7 });
+out.text.notLoaded = facade.describeStateAuthorityRefusal(unregistered(), { dir: "/repo", sub: "set-phase", elapsedMs: 7 });
+out.text.direct = facade.describeStateAuthorityRefusal(typed("PS-AUTHORITY-OWNER-CONFLICT", "state-authority-owner-already-claimed"), { dir: "/repo", sub: "set-phase", elapsedMs: 7 });
+out.text.other = facade.describeStateAuthorityRefusal({ code: "SDC-AUTHORITY-HELD", reason: "state-operation-in-flight" }, { dir: "/repo", elapsedMs: 7 });
+report(out);`);
+  for (const [name, code] of [["invalid", OWNER_REFUSAL.invalid], ["foreign", OWNER_REFUSAL.foreign], ["conflict", OWNER_REFUSAL.conflict]]) {
+    const line = result.text[name];
+    assert.match(line, new RegExp(`^Error: State authority route unavailable \\(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\\); no success is reported, nothing was written\\. Cause: ${code}\\b`, "u"), `${name}: ${line}`);
+    assert.ok(line.includes(OWNER_REFRESH_COMMAND), `${name}: the exact plugin refresh command`);
+    assert.match(line, /\bRepair: [^]*restart the session[^]*second copy[^]*custom loader or preload\. Nothing was written\./u, `${name}: the restart, the unsupported load and the zero write: ${line}`);
+    assert.match(line, /Cause: PS-AUTHORITY-OWNER-[A-Z]+: [^]*unsupported way \(a second copy, a custom loader or preload\)/u, `${name}: the cause names the unsupported load`);
+    assert.ok(!line.includes("never loaded"), `${name}: not the never-loaded repair`);
+  }
+  const notLoaded = result.text.notLoaded;
+  assert.match(notLoaded, /Cause: not-loaded\b/u, "no remembered claim refusal: the facade never loaded in that process");
+  assert.match(notLoaded, /\bRepair: [^]*node \S*pipeline-state\.mjs <command> \[flags\][^]*--help[^]*Nothing was written\./u, `the sanctioned entry: ${notLoaded}`);
+  assert.ok(!notLoaded.includes(OWNER_REFRESH_COMMAND), "the never-loaded cause is not a plugin refresh");
+  assert.match(result.text.direct, /Cause: PS-AUTHORITY-OWNER-CONFLICT\b[^]*Repair: [^]*Nothing was written\./u, "a refusal of the open itself carries its own code as the cause");
+  assert.ok(!result.text.other.includes("Cause: PS-AUTHORITY-OWNER"), "a refusal of another class is printed as before");
 });
 
 // Carried from control slice C3: the first hand-kept source list (the controlled AFK exercise) names the lock core too, because that

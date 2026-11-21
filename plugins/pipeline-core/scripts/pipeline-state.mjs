@@ -13979,7 +13979,28 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
   if (error?.reason === "WIN-AUTH-OPEN") {
     return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: run ${repairInspect}. When its next list is empty this was a short file-access conflict: repeat the same command once. If it is refused again, the windowsAuthorityReadiness.causes field of the preflight names the folder.${elapsedText}`;
   }
+  // ADR-0108 (candidate 33, PO tile 2026-11-21 "strict + typed repair"): a refused owner claim stays a refusal; the line names why and what to run.
+  // `inspect` reports a healthy registry for it, so the general sentence below would point at a command that clears nothing.
+  if (/^PS-AUTHORITY-OWNER-(?:INVALID|FOREIGN|CONFLICT|UNREGISTERED)$/u.test(code)) {
+    return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
+  }
   return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it.${elapsedText}`;
+}
+const STATE_AUTHORITY_OWNER_CLAIM_WHY = Object.freeze({
+  "PS-AUTHORITY-OWNER-INVALID": "the claim of the State writer's owner slot had the wrong shape",
+  "PS-AUTHORITY-OWNER-FOREIGN": "the claim of the State writer's owner slot came from another file than this plugin's State writer",
+  "PS-AUTHORITY-OWNER-CONFLICT": "a different State writer had already claimed the owner slot in this process",
+});
+/** The `Cause: ... Repair: ...` text of a refused owner claim. The cause is the code of the remembered claim refusal ("not-loaded" when none is remembered: the State writer never loaded in this process). */
+function stateAuthorityOwnerRefusalCauseAndRepair(error) {
+  const cause = error.code === "PS-AUTHORITY-OWNER-UNREGISTERED" ? (typeof error.cause?.code === "string" ? error.cause.code : "not-loaded") : error.code;
+  const entry = fileURLToPath(import.meta.url);
+  if (!Object.hasOwn(STATE_AUTHORITY_OWNER_CLAIM_WHY, cause)) {
+    return `Cause: ${cause}: the State writer (scripts/pipeline-state.mjs) never loaded in this process, so no owner is registered for a State route. ` +
+      `Repair: run the State route through its sanctioned entry, \`node ${entry} <command> [flags]\` (\`node ${entry} --help\` lists the commands), or through the owner route the command belongs to; do not call the lib/ modules of the State writer directly. Nothing was written.`;
+  }
+  return `Cause: ${cause}: ${STATE_AUTHORITY_OWNER_CLAIM_WHY[cause]}, so this plugin installation or runtime loaded the State writer in an unsupported way (a second copy, a custom loader or preload) and it takes no State route. ` +
+    "Repair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user` (the steps are in docs/claude-local-plugin-development.md, \"Update an existing local build\"), restart the session, and run the command again without a second copy, a custom loader or preload. Nothing was written.";
 }
 
 // G20-66: the sanctioned writers whose protected output (State, lifecycle, audit bundle, result) their own commit must be able
