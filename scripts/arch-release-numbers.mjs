@@ -60,9 +60,11 @@ const overObserved = measured ? result._observed.filter((violation) => violation
 const policy = measured ? readBoundaryPolicy(root) : null;
 const byRule = (rule) => (measured ? result.violations.filter((violation) => violation.rule === rule).length : 0);
 
+const isTestSupportName = (file) => { const name = path.posix.basename(file); return name.includes(".test.") || name.includes("fixture") || name.startsWith("test-"); }; // the name rule of case R1, rows 4 and 5
+
 function inversion() {
   const counted = rows.filter((entry) => !entry.test && [LIB, LIB_GUARD].includes(path.posix.dirname(entry.file)))
-    .filter((entry) => { const name = path.posix.basename(entry.file); return !name.includes(".test.") && !name.includes("fixture") && !name.startsWith("test-"); }); // the name rule of case R1
+    .filter((entry) => !isTestSupportName(entry.file));
   const part = (folder) => {
     const edges = counted.filter((entry) => path.posix.dirname(entry.file) === folder).flatMap((entry) => importTargets(entry.file).filter((target) => INVERTED_TARGETS.some((prefix) => target.startsWith(prefix))).map((target) => [entry.file, target]));
     return { edges: edges.length, files: new Set(edges.map(([file]) => file)).size };
@@ -75,9 +77,9 @@ function inversion() {
 function folderPairs(withTests) {
   const edges = new Map();
   for (const entry of rows) {
-    if (!withTests && entry.test) continue;
+    if (!withTests && (entry.test || isTestSupportName(entry.file))) continue;
     for (const target of importTargets(entry.file)) {
-      if (!sources.has(target) || (!withTests && sources.get(target).test)) continue;
+      if (!sources.has(target) || (!withTests && (sources.get(target).test || isTestSupportName(target)))) continue;
       const from = path.posix.dirname(entry.file);
       const to = path.posix.dirname(target);
       if (from !== to) edges.set(from, (edges.get(from) ?? new Set()).add(to));
@@ -116,7 +118,7 @@ const table = [
     const values = inversion();
     return { values, text: `${values.edges} edges from ${values.files} files (lib ${values.lib.edges} / ${values.lib.files}, lib/guard ${values.libGuard.edges} / ${values.libGuard.files})` };
   }),
-  row(5, "mutually importing folder pairs (without / with test files)", PRODUCER, "plan A.4 (folder pairs that import each other): the directory of each source file, edges as defined in the header of this script (A.1); a pair counts once when each folder has a file edge to the other", () => {
+  row(5, "mutually importing folder pairs (without / with test files)", PRODUCER, "plan A.4 (folder pairs that import each other): the directory of each source file, edges as defined in the header of this script (A.1); a pair counts once when each folder has a file edge to the other; without test files, test-support names (fixture and test-helper names, as in row 4) are left out too", () => {
     const values = { pairs: folderPairs(false).length, pairsWithTests: folderPairs(true).length };
     return { values, text: `${values.pairs} (${values.pairsWithTests} with test files)` };
   }),

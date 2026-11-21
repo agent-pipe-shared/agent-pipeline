@@ -87,6 +87,21 @@ test("REL1-01 the output has all eight rows of D.6, each with the command that p
   assert.match(row(report, 8).note, /no check compares/u);
 });
 
+test("REL1-06 row 5 leaves out the test-support names the way row 4 does, so a pair held only by fixture files is not counted (C33-O1)", () => {
+  const files = {
+    ...BASE_FILES,
+    // a pair lib <-> extra-folder that exists only through test-support files of lib: a *.fixture.<ext> file and a test-*-fixture.<ext> file
+    [`${P}/lib/p.fixture.mjs`]: `${imp("../tools/t.mjs")}export {};\n`,
+    [`${P}/lib/test-q-fixture.mjs`]: `${imp("../tools/u.mjs")}export {};\n`,
+    [`${P}/tools/t.mjs`]: `${imp("../lib/p.fixture.mjs")}export {};\n`,
+    [`${P}/tools/u.mjs`]: `${imp("../lib/test-q-fixture.mjs")}export {};\n`,
+  };
+  const report = json(fixture({ files, exceptions: EXCEPTIONS }));
+  assert.deepEqual(row(report, 5).values, { pairs: 1, pairsWithTests: 3 }, "the lib <-> tools pair is held only by test-support files: counted with test files, not without");
+  assert.equal(row(report, 4).values.edges, 2, "row 4 is unchanged");
+  assert.deepEqual(row(json(fixture({ files: BASE_FILES, exceptions: EXCEPTIONS })), 5).values, { pairs: 1, pairsWithTests: 2 }, "a tree without test-support names reads as before");
+});
+
 test("REL1-02 the markdown output lists the eight rows and the wording lines, and reading changes nothing", () => {
   const root = fixture({ files: BASE_FILES, exceptions: EXCEPTIONS });
   const before = spawnSync("git", ["status", "--porcelain"], { cwd: root, encoding: "utf8" }).stdout;

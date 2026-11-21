@@ -12,6 +12,8 @@
  *     ambiguous); a test file in no module's `ownedPaths` counts to the module it tests (derived on read, see `testOwners`);
  *   - `forbidden-dependency`: a relative import (`./`, `../`) stays inside its module or reaches a
  *     module listed in `allowedDependencies`; package and `node:` imports are not the map's concern;
+ *     a TEST file's imports are not checked against `allowedDependencies` (ADR-0109, implementing ADR-0107 Decision 4),
+ *     only an import that leaves the project is a finding for a test;
  *   - `over-line-bound`: the file has at most `lineBound` lines.
  * Each violation names the file, the module and the rule.
  *
@@ -162,9 +164,14 @@ const order = (a, b) => a.file.localeCompare(b.file) || a.rule.localeCompare(b.r
 const TEST_DIRECTORIES = new Set(["test", "tests", "__tests__", "spec"]);
 const isTestFile = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file) || /(?:^|\/)test_[^/]+$/u.test(file)
   || file.split("/").slice(0, -1).some((segment) => TEST_DIRECTORIES.has(segment));
+// C33-O1 (ADR-0107 Decision 4, ADR-0109): a test file's relative imports are not checked against `allowedDependencies` (see `observe`), and a test-support file (`*.fixture.<ext>`, `test-*-fixture.<ext>`) is a test file for that
+// import rule and for the hard line bound ONLY: ownership derivation, the mirrored-stem table and the size reports keep reading `isTestFile`, so nothing else about such a file changes. The imports of a test still count
+// for ownership, the size reports and the edge graph; an import that leaves the project stays a finding for a test as for any file.
+const TEST_SUPPORT_NAME = /\.fixture\.[^./]+$|(?:^|\/)test-[^/]+-fixture\.[^./]+$/u;
+const isTestOrSupportFile = (file) => isTestFile(file) || TEST_SUPPORT_NAME.test(file);
 // C32 (second Antigravity greenfield report, PO 2026-11-19): a generated file is not project source. A single-file offline bundle of 3375 lines forced a compaction dispatch that squeezed it to 166 lines to pass the bound, and a test
 // file that grew past the bound after a Critic's regression test forced a whole extra correction and review round. A bundle (`*.bundle.js`), a minified file (`*.min.js`) and everything under `dist/` are generated output and
-// belong to no module's size, ownership or import checks; the bound applies to hand-written code, and a test file is exempt from the hard line bound (its ownership and imports are still checked, and the report-only size
+// belong to no module's size, ownership or import checks; the bound applies to hand-written code, and a test file is exempt from the hard line bound (its ownership and imports leaving the project are still checked, and the report-only size
 // budgets of the fitness model still list it).
 const GENERATED_ARTIFACT = /\.(?:bundle|min)\.[cm]?jsx?$/u;
 const isGeneratedArtifact = (file) => GENERATED_ARTIFACT.test(file) || file.split("/").slice(0, -1).includes("dist");
@@ -224,7 +231,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       const row = usage.get(owners[0].id) ?? { files: 0, lines: 0 };
       usage.set(owners[0].id, { files: row.files + 1, lines: row.lines + lines });
     }
-    if (lines > policy.lineBound && !isTestFile(file)) {
+    if (lines > policy.lineBound && !isTestOrSupportFile(file)) {
       violations.push({ file, module: owners.length === 1 ? owners[0].id : null, rule: "over-line-bound", lines,
         detail: `${file} has ${lines} lines, over the bound of ${policy.lineBound}` });
     }
@@ -243,6 +250,7 @@ function observe(root, modules, policy, listed, readFile, extensions, keepUnowne
       if (!edges.has(caller.id)) edges.set(caller.id, new Set());
       edges.get(caller.id).add(targetOwners[0].id);
       if (allowed.includes(targetOwners[0].id)) { reaches.push({ file, module: caller.id, target, targetModule: targetOwners[0].id }); continue; }
+      if (isTestOrSupportFile(file)) continue; // C33-O1: a test's import of another module is an edge of the graph (recorded above), not a dependency finding
       violations.push({ file, module: caller.id, rule: "forbidden-dependency", target,
         detail: `module ${caller.id} imports ${target} of module ${targetOwners[0].id}, which is not in its allowedDependencies [${allowed.join(", ")}]` });
     }
