@@ -1,0 +1,188 @@
+diff --git a/docs/adr/0108-state-authority-write-seam-between-facade-and-cores.md b/docs/adr/0108-state-authority-write-seam-between-facade-and-cores.md
+index d2934803c0..310bdf321a 100644
+--- a/docs/adr/0108-state-authority-write-seam-between-facade-and-cores.md
++++ b/docs/adr/0108-state-authority-write-seam-between-facade-and-cores.md
+@@ -18,7 +18,7 @@ The block is not a movable unit. It calls the script's `writeState`, `runStateSo
+ 2. **The owner slot is a leaf and is claimed once, by the script only.** The slot imports nothing from the plugin. `claimStateAuthorityOwner({ run })` admits one caller: the frame that calls it must belong to the script's own module file. It is set-once and returns a key. The script claims in one statement at module load and never throws from it. Because the slot has no imports, this one load-time call is safe in every import order.
+ 3. **The owner port is opened with the key and is never exported.** `openStateAuthorityOwnerPort(key, { writeState, runStateSource, syncNextActionDocs })` is set-once and returns a frozen port with a closed method list: `current`, `install`, `mintWrite`, `mintCompanion`, `ownedCompanion`, `sealCompanion`, `bindCalibrationWitness`, `dropCalibrationWitness`, `runPushSource`. The script opens it at first use, not at load. The list is pinned by a case; a method is added only in the slice that moves the code behind it, and none is ever handed out temporarily.
+ 4. **Four callbacks, no more.** `run` in the slot; `writeState`, `runStateSource` and `syncNextActionDocs` at the port. A pure parser or reader that moved code needs is moved into an existing core; it is never registered.
+-5. **Typed refusals.** `PS-AUTHORITY-OWNER-INVALID` (wrong shape), `PS-AUTHORITY-OWNER-FOREIGN` (another caller, or not the key), `PS-AUTHORITY-OWNER-CONFLICT` (a second, different registration), `PS-AUTHORITY-OWNER-UNREGISTERED` (use before registration). Each is an error named `StateAuthorityOwnerError` with a fixed `reason`.
++5. **Typed refusals.** `PS-AUTHORITY-OWNER-INVALID` (wrong shape), `PS-AUTHORITY-OWNER-FOREIGN` (another caller, or not the key), `PS-AUTHORITY-OWNER-CONFLICT` (a second, different registration), `PS-AUTHORITY-OWNER-UNREGISTERED` (use before registration). Each is an error named `StateAuthorityOwnerError` with a fixed `reason`. A refused claim stays strict (every non-read route refuses before any side effect, exit 2, read routes unchanged); its typed print names the cause and one runnable next step (PO tile 2026-11-21). The cause is the code of the remembered claim refusal (`INVALID`, `FOREIGN`, `CONFLICT`), or `not-loaded` when the script never loaded in the process. For the three claim refusals the repair is the plugin refresh (`claude plugin update pipeline-core@agent-pipeline-local --scope user`, then a session restart); for `not-loaded` it is the sanctioned entry `node <plugin-root>/scripts/pipeline-state.mjs <command>`. Both end with the fact that nothing was written. The text lives in the script (`describeStateAuthorityRefusal`), never in the slot, which stays a leaf.
+ 6. **The dispatcher and the frames do not change.** The script keeps building the same frame objects in the same places and assigns the cell through `install`.
+ 7. **Every binding follows the code.** Each file with the prefix is named in the `state-push-challenge` row of the registry from the slice that creates it, is a kernel path with its threat-model clause from its first day, and is covered by a sanctioned-writer baseline entry before the candidate is accepted. No file joins the human-guard override identity: that identity binds named files, and none of them changes.
+ 8. **A process that never loads the script.** The push port's read methods work. Nothing can register and no handle can exist. A route that needs the script refuses with a typed code and writes nothing. A script entry that starts such a route imports the facade; a hook never does, and a hook that needs such a route needs its own decision first.
+diff --git a/plugins/pipeline-core/lib/pipeline-state-authority-core.mjs b/plugins/pipeline-core/lib/pipeline-state-authority-core.mjs
+index a2683fb35a..1a3852d8d2 100644
+--- a/plugins/pipeline-core/lib/pipeline-state-authority-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-state-authority-core.mjs
+@@ -616,7 +616,8 @@ export function isOwnedStatePushChallengeAuthorityProducerPort(port,{repository}
+ function statePushRun(data,operationHandle,memberHandle,expectedMemberRef,effect) {
+   const operation=statePushOperation(data,operationHandle),previous=stateAuthorityInvocation;
+   // The command source this run calls is the function the facade registered at its first open. A process without one is refused here, before anything changes.
+-  if(stateAuthorityOwnerCallbacks===null) throw ownerRefusal("PS-AUTHORITY-OWNER-UNREGISTERED","state-authority-owner-unregistered");
++  if(stateAuthorityOwnerCallbacks===null) throw ownerRefusal("PS-AUTHORITY-OWNER-UNREGISTERED","state-authority-owner-unregistered",
++    "state-authority-owner-unregistered (not-loaded): the State writer never loaded in this process, so no owner is registered for the push run. Run the State route through its sanctioned entry, node <plugin-root>/scripts/pipeline-state.mjs <command> [flags] (--help lists the commands). Nothing was written.");
+   const context=readSourceOwnedAuthorityContext({repository:data.repository});
+   if(context.status!=="bound" || context.requesterHandle!==operation.requesterHandle) stateAuthorityFailure("SDC-AUTHORITY-CAS","state-push-execution-requester");
+   if(effect==="confirmation" && operation.confirmationAttempted) stateAuthorityFailure("SDC-AUTHORITY-HELD","state-push-confirmation-already-attempted");
+@@ -772,8 +773,8 @@ let stateAuthorityOwnerPort = null;
+ let stateAuthorityOwnerCallbacks = null;
+ 
+ /** A typed refusal of the open: an Error named StateAuthorityOwnerError with a `code` and the fixed `reason` the owner slot gives that code. */
+-function ownerRefusal(code, reason) {
+-  return Object.assign(new Error(reason), { name: "StateAuthorityOwnerError", code, reason });
++function ownerRefusal(code, reason, message = reason) {
++  return Object.assign(new Error(message), { name: "StateAuthorityOwnerError", code, reason });
+ }
+ 
+ const OWNER_CALLBACK_NAMES = Object.freeze(["runStateSource", "syncNextActionDocs", "writeState"]);
+diff --git a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+index c21bcaa705..dc9512b665 100644
+--- a/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
++++ b/plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs
+@@ -2301,7 +2301,7 @@ report(out);`);
+   for (const [verb, route] of Object.entries(result.routes)) {
+     assert.equal(route.returned, 2, `${verb}: refused with exit 2, not thrown: ${JSON.stringify(route)}`);
+     assert.equal(route.printed.length, 1, `${verb}: one refusal line`);
+-    assert.match(route.printed[0], /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported\. Repair: /u, `${verb}: the typed print names code and reason`);
++    assert.match(route.printed[0], /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported, nothing was written\. Cause: PS-AUTHORITY-OWNER-[A-Z]+: [^]* Repair: /u, `${verb}: the typed print names code, reason, cause and repair (the cause and repair text is pinned by OR1 and OR2)`);
+   }
+   assert.equal(result.read, true, "a read verb of that facade instance still needs no owner port");
+   assert.equal(result.wrote, false, "no refused route wrote a State file");
+@@ -2311,6 +2311,102 @@ report(out);`);
+   assert.match(facade, /finally \{\n[^{}]*\n {4}if \(previous !== undefined\) stateAuthorityPort\(\)\.install\(previous\);\n/u, "and it puts a frame back only when that read answered");
+ });
+ 
++// C33-OWNER-REPAIR (PO tile 2026-11-21, "strict + typed repair", closest accepted criterion AC-108): a refused owner claim stays as strict
++// as above (exit 2, nothing written, read routes untouched), and its typed print now names the cause of the refusal and one runnable next
++// step. The cause is the code of the remembered claim refusal, or "not-loaded" when the facade never loaded in that process.
++const OWNER_REFRESH_COMMAND = "claude plugin update pipeline-core@agent-pipeline-local --scope user";
++
++/** One live run of a State writer whose claim was refused for `cause`: three State routes and a read route, the State file compared before and after. `setup` is child code that binds `refused`, the loaded facade module. */
++function liveOwnerRefusal(setup, cause) {
++  const { result } = seamChild(`
++const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
++const { dirname } = await import("node:path");
++${setup}
++const printed = [];
++const captured = (fn) => { const saved = { log: console.log, error: console.error, warn: console.warn }; console.log = console.warn = () => {}; console.error = (...args) => { printed.push(args.map(String).join(" ")); }; try { return fn(); } finally { Object.assign(console, saved); } };
++const out = { routes: {} };
++const root = await gitFixture("seam-repair-");
++try {
++  const stateFile = refused.statePath(root);
++  mkdirSync(dirname(stateFile), { recursive: true });
++  writeFileSync(stateFile, "owner-repair-fixture-bytes");
++  const before = readFileSync(stateFile).toString("base64");
++  for (const argv of [["set-feature", "--id", "seam-repair"], ["set-phase", "implementation"], ["approve-push"]]) {
++    printed.length = 0;
++    out.routes[argv[0]] = { ...refusal(() => captured(() => refused.run(argv, { dir: root }))), printed: [...printed], unchanged: readFileSync(stateFile).toString("base64") === before };
++  }
++  out.read = quiet(() => refused.run(["--help"]));
++} finally { rmSync(root, { recursive: true, force: true }); }
++report(out);`);
++  assert.deepEqual(Object.keys(result.routes), ["set-feature", "set-phase", "approve-push"]);
++  for (const [verb, route] of Object.entries(result.routes)) {
++    assert.equal(route.returned, 2, `${verb}: refused with exit 2, not thrown: ${JSON.stringify(route)}`);
++    assert.equal(route.unchanged, true, `${verb}: the State file is byte-identical`);
++    assert.equal(route.printed.length, 1, `${verb}: one refusal line`);
++    const line = route.printed[0];
++    assert.match(line, /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported, nothing was written\. Cause: /u, `${verb}: code, reason and a cause`);
++    assert.ok(line.includes(`Cause: ${cause}: `), `${verb}: the cause of the refused claim is ${cause}: ${line}`);
++    assert.match(line, /\bRepair: [^]*refresh the plugin installation/u, `${verb}: the repair names the plugin refresh: ${line}`);
++    assert.ok(line.includes(OWNER_REFRESH_COMMAND), `${verb}: the repair names the exact refresh command`);
++    assert.ok(line.endsWith(" ms.") && line.includes(" Nothing was written. Elapsed: "), `${verb}: the repair ends with the zero write`);
++  }
++  assert.equal(result.read, 0, "a read verb of that facade still needs no owner port and answers");
++}
++
++test("OR1 FOREIGN (live): a second instance of the script, whose frame is not the sanctioned file, names its cause and the plugin refresh, exits 2 on every State route, leaves the State file byte-identical and keeps the read route", () => {
++  liveOwnerRefusal(`const first = await import(url.facade);
++const refused = await import(url.facade + "?instance=refused");`, OWNER_REFUSAL.foreign);
++});
++
++test("OR1 CONFLICT (live): another registration already holds the owner slot when the script loads, the claim is refused as a conflict, and the same strict refusal prints with that cause", () => {
++  liveOwnerRefusal(`// A fabricated calling frame (the slot header names this limit): a different run is registered before the script loads.
++const slot = await import(url.slot);
++const realCapture = Error.captureStackTrace;
++Error.captureStackTrace = (holder) => { holder.stack = [{ getFileName: () => url.facade }]; };
++try { slot.claimStateAuthorityOwner({ run() { return 0; } }); } finally { Error.captureStackTrace = realCapture; }
++const refused = await import(url.facade);`, OWNER_REFUSAL.conflict);
++});
++
++test("OR1 INVALID (live): a claim the slot reads as the wrong shape is refused as invalid, and the same strict refusal prints with that cause", () => {
++  liveOwnerRefusal(`// Only while the script loads, a one-key object { run } reads as having no own key.
++const realOwnKeys = Reflect.ownKeys;
++Reflect.ownKeys = (target) => (target !== null && typeof target === "object" && Object.keys(target).join() === "run" ? [] : realOwnKeys(target));
++let refused;
++try { refused = await import(url.facade); } finally { Reflect.ownKeys = realOwnKeys; }`, OWNER_REFUSAL.invalid);
++});
++
++test("OR2 one repair per cause of the owner refusal print: each of the three claim refusals and the never-loaded case names its own cause code, the next step and that nothing was written", () => {
++  const { result } = seamChild(`
++const facade = await import(url.facade);
++const typed = (code, reason, cause) => Object.assign(new Error(reason, cause === undefined ? undefined : { cause }), { name: "StateAuthorityOwnerError", code, reason });
++const unregistered = (cause) => typed("PS-AUTHORITY-OWNER-UNREGISTERED", "state-authority-owner-unregistered", cause);
++const claimRefusals = { invalid: ["PS-AUTHORITY-OWNER-INVALID", "state-authority-owner-shape"], foreign: ["PS-AUTHORITY-OWNER-FOREIGN", "state-authority-owner-foreign-caller"], conflict: ["PS-AUTHORITY-OWNER-CONFLICT", "state-authority-owner-already-claimed"] };
++const out = { text: {} };
++for (const [name, [code, reason]] of Object.entries(claimRefusals)) out.text[name] = facade.describeStateAuthorityRefusal(unregistered(typed(code, reason)), { dir: "/repo", sub: "set-phase", elapsedMs: 7 });
++out.text.notLoaded = facade.describeStateAuthorityRefusal(unregistered(), { dir: "/repo", sub: "set-phase", elapsedMs: 7 });
++out.text.direct = facade.describeStateAuthorityRefusal(typed("PS-AUTHORITY-OWNER-CONFLICT", "state-authority-owner-already-claimed"), { dir: "/repo", sub: "set-phase", elapsedMs: 7 });
++out.text.other = facade.describeStateAuthorityRefusal({ code: "SDC-AUTHORITY-HELD", reason: "state-operation-in-flight" }, { dir: "/repo", elapsedMs: 7 });
++report(out);`);
++  for (const [name, code] of [["invalid", OWNER_REFUSAL.invalid], ["foreign", OWNER_REFUSAL.foreign], ["conflict", OWNER_REFUSAL.conflict]]) {
++    const line = result.text[name];
++    assert.match(line, new RegExp(`^Error: State authority route unavailable \\(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\\); no success is reported, nothing was written\\. Cause: ${code}\\b`, "u"), `${name}: ${line}`);
++    assert.ok(line.includes(OWNER_REFRESH_COMMAND), `${name}: the exact plugin refresh command`);
++    assert.match(line, /\bRepair: [^]*restart the session[^]*second copy[^]*custom loader or preload\. Nothing was written\./u, `${name}: the restart, the unsupported load and the zero write: ${line}`);
++    assert.match(line, /Cause: PS-AUTHORITY-OWNER-[A-Z]+: [^]*unsupported way \(a second copy, a custom loader or preload\)/u, `${name}: the cause names the unsupported load`);
++    assert.ok(!line.includes("never loaded"), `${name}: not the never-loaded repair`);
++  }
++  const notLoaded = result.text.notLoaded;
++  assert.match(notLoaded, /Cause: not-loaded\b/u, "no remembered claim refusal: the facade never loaded in that process");
++  assert.match(notLoaded, /\bRepair: [^]*node \S*pipeline-state\.mjs <command> \[flags\][^]*--help[^]*Nothing was written\./u, `the sanctioned entry: ${notLoaded}`);
++  assert.ok(!notLoaded.includes(OWNER_REFRESH_COMMAND), "the never-loaded cause is not a plugin refresh");
++  assert.match(result.text.direct, /Cause: PS-AUTHORITY-OWNER-CONFLICT\b[^]*Repair: [^]*Nothing was written\./u, "a refusal of the open itself carries its own code as the cause");
++  assert.ok(!result.text.other.includes("Cause: PS-AUTHORITY-OWNER"), "a refusal of another class is printed as before");
++  // The owner core throws the same code for a push run without registered callbacks (a lib caller that never loaded the script); its message carries the same next step. That throw needs a bound push operation, so it is pinned as source text.
++  const core = readFileSync(seamPath("core"), "utf8");
++  assert.equal(core.split('throw ownerRefusal("PS-AUTHORITY-OWNER-UNREGISTERED","state-authority-owner-unregistered",\n    "state-authority-owner-unregistered (not-loaded): the State writer never loaded in this process').length - 1, 1, "the push run of the owner core refuses with the never-loaded cause");
++  assert.match(core, /sanctioned entry, node <plugin-root>\/scripts\/pipeline-state\.mjs <command> \[flags\] \(--help lists the commands\)\. Nothing was written\."\);/u, "and names the sanctioned entry and the zero write");
++});
++
+ // Carried from control slice C3: the first hand-kept source list (the controlled AFK exercise) names the lock core too, because that
+ // exercise calls the lock inspector. Both lists name the facade and the three owner files.
+ test("both hand-kept source lists of the continuity owner name the facade and the three owner files", () => {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index e47664e51a..866a5be2cd 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -13979,8 +13979,29 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
+   if (error?.reason === "WIN-AUTH-OPEN") {
+     return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: run ${repairInspect}. When its next list is empty this was a short file-access conflict: repeat the same command once. If it is refused again, the windowsAuthorityReadiness.causes field of the preflight names the folder.${elapsedText}`;
+   }
++  // ADR-0108 (candidate 33, PO tile 2026-11-21 "strict + typed repair"): a refused owner claim stays a refusal; the line names why and what to run.
++  // `inspect` reports a healthy registry for it, so the general sentence below would point at a command that clears nothing.
++  if (/^PS-AUTHORITY-OWNER-(?:INVALID|FOREIGN|CONFLICT|UNREGISTERED)$/u.test(code)) {
++    return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
++  }
+   return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it.${elapsedText}`;
+ }
++const STATE_AUTHORITY_OWNER_CLAIM_WHY = Object.freeze({
++  "PS-AUTHORITY-OWNER-INVALID": "the claim of the State writer's owner slot had the wrong shape",
++  "PS-AUTHORITY-OWNER-FOREIGN": "the claim of the State writer's owner slot came from another file than this plugin's State writer",
++  "PS-AUTHORITY-OWNER-CONFLICT": "a different State writer had already claimed the owner slot in this process",
++});
++/** The `Cause: ... Repair: ...` text of a refused owner claim. The cause is the code of the remembered claim refusal ("not-loaded" when none is remembered: the State writer never loaded in this process). */
++function stateAuthorityOwnerRefusalCauseAndRepair(error) {
++  const cause = error.code === "PS-AUTHORITY-OWNER-UNREGISTERED" ? (typeof error.cause?.code === "string" ? error.cause.code : "not-loaded") : error.code;
++  const entry = fileURLToPath(import.meta.url);
++  if (!Object.hasOwn(STATE_AUTHORITY_OWNER_CLAIM_WHY, cause)) {
++    return `Cause: ${cause}: the State writer (scripts/pipeline-state.mjs) never loaded in this process, so no owner is registered for a State route. ` +
++      `Repair: run the State route through its sanctioned entry, \`node ${entry} <command> [flags]\` (\`node ${entry} --help\` lists the commands), or through the owner route the command belongs to; do not call the lib/ modules of the State writer directly. Nothing was written.`;
++  }
++  return `Cause: ${cause}: ${STATE_AUTHORITY_OWNER_CLAIM_WHY[cause]}, so this plugin installation or runtime loaded the State writer in an unsupported way (a second copy, a custom loader or preload) and it takes no State route. ` +
++    "Repair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user` (the Claude local-marketplace install; other installs and the steps: docs/claude-local-plugin-development.md, \"Update an existing local build\"), restart the session, and run the command again without a second copy, a custom loader or preload. Nothing was written.";
++}
+ 
+ // G20-66: the sanctioned writers whose protected output (State, lifecycle, audit bundle, result) their own commit must be able
+ // to publish without a human-guard-override signature. After a successful run each arms the commit of exactly the files it
