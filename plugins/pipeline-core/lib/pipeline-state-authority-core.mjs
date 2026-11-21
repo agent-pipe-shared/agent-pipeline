@@ -616,7 +616,8 @@ export function isOwnedStatePushChallengeAuthorityProducerPort(port,{repository}
 function statePushRun(data,operationHandle,memberHandle,expectedMemberRef,effect) {
   const operation=statePushOperation(data,operationHandle),previous=stateAuthorityInvocation;
   // The command source this run calls is the function the facade registered at its first open. A process without one is refused here, before anything changes.
-  if(stateAuthorityOwnerCallbacks===null) throw ownerRefusal("PS-AUTHORITY-OWNER-UNREGISTERED","state-authority-owner-unregistered");
+  if(stateAuthorityOwnerCallbacks===null) throw ownerRefusal("PS-AUTHORITY-OWNER-UNREGISTERED","state-authority-owner-unregistered",
+    "state-authority-owner-unregistered (not-loaded): the State writer never loaded in this process, so no owner is registered for the push run. Run the State route through its sanctioned entry, node <plugin-root>/scripts/pipeline-state.mjs <command> [flags] (--help lists the commands). Nothing was written.");
   const context=readSourceOwnedAuthorityContext({repository:data.repository});
   if(context.status!=="bound" || context.requesterHandle!==operation.requesterHandle) stateAuthorityFailure("SDC-AUTHORITY-CAS","state-push-execution-requester");
   if(effect==="confirmation" && operation.confirmationAttempted) stateAuthorityFailure("SDC-AUTHORITY-HELD","state-push-confirmation-already-attempted");
@@ -772,8 +773,8 @@ let stateAuthorityOwnerPort = null;
 let stateAuthorityOwnerCallbacks = null;
 
 /** A typed refusal of the open: an Error named StateAuthorityOwnerError with a `code` and the fixed `reason` the owner slot gives that code. */
-function ownerRefusal(code, reason) {
-  return Object.assign(new Error(reason), { name: "StateAuthorityOwnerError", code, reason });
+function ownerRefusal(code, reason, message = reason) {
+  return Object.assign(new Error(message), { name: "StateAuthorityOwnerError", code, reason });
 }
 
 const OWNER_CALLBACK_NAMES = Object.freeze(["runStateSource", "syncNextActionDocs", "writeState"]);

@@ -14000,7 +14000,7 @@ function stateAuthorityOwnerRefusalCauseAndRepair(error) {
       `Repair: run the State route through its sanctioned entry, \`node ${entry} <command> [flags]\` (\`node ${entry} --help\` lists the commands), or through the owner route the command belongs to; do not call the lib/ modules of the State writer directly. Nothing was written.`;
   }
   return `Cause: ${cause}: ${STATE_AUTHORITY_OWNER_CLAIM_WHY[cause]}, so this plugin installation or runtime loaded the State writer in an unsupported way (a second copy, a custom loader or preload) and it takes no State route. ` +
-    "Repair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user` (the steps are in docs/claude-local-plugin-development.md, \"Update an existing local build\"), restart the session, and run the command again without a second copy, a custom loader or preload. Nothing was written.";
+    "Repair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user` (the Claude local-marketplace install; other installs and the steps: docs/claude-local-plugin-development.md, \"Update an existing local build\"), restart the session, and run the command again without a second copy, a custom loader or preload. Nothing was written.";
 }
 
 // G20-66: the sanctioned writers whose protected output (State, lifecycle, audit bundle, result) their own commit must be able

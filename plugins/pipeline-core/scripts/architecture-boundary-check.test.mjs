@@ -2316,26 +2316,26 @@ report(out);`);
 // step. The cause is the code of the remembered claim refusal, or "not-loaded" when the facade never loaded in that process.
 const OWNER_REFRESH_COMMAND = "claude plugin update pipeline-core@agent-pipeline-local --scope user";
 
-test("OR1 a refused claim names its cause and the plugin refresh, still exits 2 for every State route, leaves the State file byte-identical and keeps the read routes", () => {
+/** One live run of a State writer whose claim was refused for `cause`: three State routes and a read route, the State file compared before and after. `setup` is child code that binds `refused`, the loaded facade module. */
+function liveOwnerRefusal(setup, cause) {
   const { result } = seamChild(`
-const { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
+const { mkdirSync, readFileSync, rmSync, writeFileSync } = await import("node:fs");
 const { dirname } = await import("node:path");
-const facade = await import(url.facade);
-const twin = await import(url.facade + "?instance=refused");
+${setup}
 const printed = [];
 const captured = (fn) => { const saved = { log: console.log, error: console.error, warn: console.warn }; console.log = console.warn = () => {}; console.error = (...args) => { printed.push(args.map(String).join(" ")); }; try { return fn(); } finally { Object.assign(console, saved); } };
 const out = { routes: {} };
 const root = await gitFixture("seam-repair-");
 try {
-  const stateFile = twin.statePath(root);
+  const stateFile = refused.statePath(root);
   mkdirSync(dirname(stateFile), { recursive: true });
   writeFileSync(stateFile, "owner-repair-fixture-bytes");
   const before = readFileSync(stateFile).toString("base64");
   for (const argv of [["set-feature", "--id", "seam-repair"], ["set-phase", "implementation"], ["approve-push"]]) {
     printed.length = 0;
-    out.routes[argv[0]] = { ...refusal(() => captured(() => twin.run(argv, { dir: root }))), printed: [...printed], unchanged: readFileSync(stateFile).toString("base64") === before };
+    out.routes[argv[0]] = { ...refusal(() => captured(() => refused.run(argv, { dir: root }))), printed: [...printed], unchanged: readFileSync(stateFile).toString("base64") === before };
   }
-  out.read = quiet(() => twin.run(["--help"])) === quiet(() => facade.run(["--help"]));
+  out.read = quiet(() => refused.run(["--help"]));
 } finally { rmSync(root, { recursive: true, force: true }); }
 report(out);`);
   assert.deepEqual(Object.keys(result.routes), ["set-feature", "set-phase", "approve-push"]);
@@ -2344,11 +2344,35 @@ report(out);`);
     assert.equal(route.unchanged, true, `${verb}: the State file is byte-identical`);
     assert.equal(route.printed.length, 1, `${verb}: one refusal line`);
     const line = route.printed[0];
-    assert.match(line, /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported, nothing was written\. Cause: PS-AUTHORITY-OWNER-FOREIGN\b/u, `${verb}: code, reason and the cause of the refused claim`);
+    assert.match(line, /^Error: State authority route unavailable \(PS-AUTHORITY-OWNER-UNREGISTERED: state-authority-owner-unregistered\); no success is reported, nothing was written\. Cause: /u, `${verb}: code, reason and a cause`);
+    assert.ok(line.includes(`Cause: ${cause}: `), `${verb}: the cause of the refused claim is ${cause}: ${line}`);
     assert.match(line, /\bRepair: [^]*refresh the plugin installation/u, `${verb}: the repair names the plugin refresh: ${line}`);
     assert.ok(line.includes(OWNER_REFRESH_COMMAND), `${verb}: the repair names the exact refresh command`);
+    assert.ok(line.endsWith(" ms.") && line.includes(" Nothing was written. Elapsed: "), `${verb}: the repair ends with the zero write`);
   }
-  assert.equal(result.read, true, "a read verb of that facade instance still needs no owner port");
+  assert.equal(result.read, 0, "a read verb of that facade still needs no owner port and answers");
+}
+
+test("OR1 FOREIGN (live): a second instance of the script, whose frame is not the sanctioned file, names its cause and the plugin refresh, exits 2 on every State route, leaves the State file byte-identical and keeps the read route", () => {
+  liveOwnerRefusal(`const first = await import(url.facade);
+const refused = await import(url.facade + "?instance=refused");`, OWNER_REFUSAL.foreign);
+});
+
+test("OR1 CONFLICT (live): another registration already holds the owner slot when the script loads, the claim is refused as a conflict, and the same strict refusal prints with that cause", () => {
+  liveOwnerRefusal(`// A fabricated calling frame (the slot header names this limit): a different run is registered before the script loads.
+const slot = await import(url.slot);
+const realCapture = Error.captureStackTrace;
+Error.captureStackTrace = (holder) => { holder.stack = [{ getFileName: () => url.facade }]; };
+try { slot.claimStateAuthorityOwner({ run() { return 0; } }); } finally { Error.captureStackTrace = realCapture; }
+const refused = await import(url.facade);`, OWNER_REFUSAL.conflict);
+});
+
+test("OR1 INVALID (live): a claim the slot reads as the wrong shape is refused as invalid, and the same strict refusal prints with that cause", () => {
+  liveOwnerRefusal(`// Only while the script loads, a one-key object { run } reads as having no own key.
+const realOwnKeys = Reflect.ownKeys;
+Reflect.ownKeys = (target) => (target !== null && typeof target === "object" && Object.keys(target).join() === "run" ? [] : realOwnKeys(target));
+let refused;
+try { refused = await import(url.facade); } finally { Reflect.ownKeys = realOwnKeys; }`, OWNER_REFUSAL.invalid);
 });
 
 test("OR2 one repair per cause of the owner refusal print: each of the three claim refusals and the never-loaded case names its own cause code, the next step and that nothing was written", () => {
@@ -2377,6 +2401,10 @@ report(out);`);
   assert.ok(!notLoaded.includes(OWNER_REFRESH_COMMAND), "the never-loaded cause is not a plugin refresh");
   assert.match(result.text.direct, /Cause: PS-AUTHORITY-OWNER-CONFLICT\b[^]*Repair: [^]*Nothing was written\./u, "a refusal of the open itself carries its own code as the cause");
   assert.ok(!result.text.other.includes("Cause: PS-AUTHORITY-OWNER"), "a refusal of another class is printed as before");
+  // The owner core throws the same code for a push run without registered callbacks (a lib caller that never loaded the script); its message carries the same next step. That throw needs a bound push operation, so it is pinned as source text.
+  const core = readFileSync(seamPath("core"), "utf8");
+  assert.equal(core.split('throw ownerRefusal("PS-AUTHORITY-OWNER-UNREGISTERED","state-authority-owner-unregistered",\n    "state-authority-owner-unregistered (not-loaded): the State writer never loaded in this process').length - 1, 1, "the push run of the owner core refuses with the never-loaded cause");
+  assert.match(core, /sanctioned entry, node <plugin-root>\/scripts\/pipeline-state\.mjs <command> \[flags\] \(--help lists the commands\)\. Nothing was written\."\);/u, "and names the sanctioned entry and the zero write");
 });
 
 // Carried from control slice C3: the first hand-kept source list (the controlled AFK exercise) names the lock core too, because that
