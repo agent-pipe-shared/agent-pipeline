@@ -40,7 +40,8 @@ function receiptFor(candidate, receipt, receiptSha256) {
     || receipt.reviewRange.commit !== candidate.commit || receipt.reviewRange.diffSha256 !== candidate.diffSha256) {
     return failure("critic-receipt-stale");
   }
-  return { ok: true, pass: receipt.reviewPass, receiptSha256 };
+  // C33A: a receipt with the PO exception fragment is never a plain Critic pass; its basis travels with the admission (the approval itself is verified where the receipt is read from the journal).
+  return { ok: true, pass: receipt.reviewPass, receiptSha256, ...(receipt.poException === undefined ? {} : { basis: "po-exception" }) };
 }
 
 function verifyReceiptFor(candidate, value) {
@@ -96,8 +97,9 @@ export function evaluateCriticLifecycleAdmission(input) {
   }
 
   return {
-    ok: true, code: "admitted",
+    ok: true, code: current.basis === undefined ? "admitted" : "admitted-po-exception",
     criticRequired: false,
     verifyRequired: false,
+    ...(current.basis === undefined ? {} : { basis: current.basis }),
   };
 }

@@ -351,9 +351,11 @@ export function readConsumedCriticCourseResult(input) {
       || packet.candidate.tree !== input.expectedCandidate.tree
       || canonicalCourseJson(result.reviewRange) !== canonicalCourseJson(input.expectedRange)) fail("CVL-COURSE-BINDING", "Consumed packet/result/receipt binding differs.");
     const receiptSha256 = sha256Canonical(receipt), resultSha256 = sha256Canonical(result);
-    const findings = projectConsumedCriticFindings({ packetId: input.packetId, findings: result.verdict.findings });
+    // C33A: a round-scope PO exception result has no verdict (no Critic ran) and retains no course record; the fragment travels with the value and is never a Critic pass.
+    const findings = projectConsumedCriticFindings({ packetId: input.packetId, findings: result.verdict?.findings ?? [] });
     let recordSha256 = null;
     if (input.expectedRecord !== null) {
+      if (result.verdict === undefined) fail("CVL-COURSE-RECORD", "A PO exception round has no verdict and retains no course record.");
       const retained = courseRecordAt(repository, input.expectedRecord);
       if (retained.request.packetId !== input.packetId || retained.candidate.commit !== packet.candidate.commit
         || retained.candidate.tree !== packet.candidate.tree || retained.diff.base !== packet.diff.base
@@ -387,7 +389,7 @@ export function readConsumedCriticCourseResult(input) {
       recordSha256 = retained.recordSha256;
     }
     return Object.freeze({ ok: true, value: Object.freeze({ packet, receipt, result,
-      receiptSha256, resultSha256, recordSha256, findings }) });
+      receiptSha256, resultSha256, recordSha256, findings, ...(result.poException === undefined ? {} : { poException: result.poException }) }) });
   } catch (error) {
     return Object.freeze({ ok: false, status: /UNAVAILABLE/u.test(error?.code ?? "") ? "unavailable" : "refused",
       code: typeof error?.code === "string" && /^(?:CVL|SCF)-/u.test(error.code) ? error.code : "CVL-COURSE-INVALID" });

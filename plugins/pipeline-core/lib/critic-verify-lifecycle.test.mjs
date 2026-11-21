@@ -1050,3 +1050,29 @@ test("17 a malformed Critic evidence binding in the addendum names the closed fi
     (error) => error instanceof TypeError
       && /^critic addendum evidence binding is invalid: criticEvidence must be exactly \{ schema: "pipeline\.critic-evidence-reference\.v1", taskId \(equal to the addendum taskId\), candidateCommit \(equal to the addendum candidateCommit\), path \(repository-relative, under evidence\/\), sha256 \(64 hex of that file\) \}$/u.test(error.message));
 });
+
+// C33A (AC-108): a receipt with the PO exception fragment goes through the Verify lifecycle only while its bound approval verifies, and keeps its own digests.
+test("C33A a po-exception receipt records and reads through the Verify lifecycle only while its approval verifies, and binds the request digest as its verdict digest", async t => {
+  const po = await import("./critic-po-exception.mjs");
+  const { writeCriticalApproval } = await import("./critical-action-authorization.mjs");
+  const common = fixture(t);
+  const built = po.createCriticPoExceptionRequest({ featureId: "alfred-epic", packetId: "d".repeat(32), base: oid("f"), candidate: { ...candidate }, scope: { kind: "round" },
+    reason: "The PO accepts the skipped round.", openFindings: [{ severity: "minor", title: "a title", source: "a source" }], expiresAt: "2099-01-01T00:00:00.000Z" });
+  assert.equal(built.ok, true);
+  const cleared = po.clearCriticPoException({ request: built.request, mode: "chat", now: new Date("2026-11-21T10:00:00.000Z") });
+  const source = critic({ ...po.criticPoExceptionResultFields({ request: built.request, approval: cleared.approval }), verdictSha256: po.criticPoExceptionRequestSha256(built.request), findingCount: 1 });
+  const deps = { readConsumedCandidateReceiptFn: () => consumed(source), now: new Date("2026-11-21T11:00:00.000Z") };
+  const input = { gitCommonDir: common, criticPacketId: source.packetId, candidate, evidencePath: "evidence/verify.json", evidence };
+  assert.throws(() => recordCriticVerifyLifecycle(input, deps), error => error.code === "CVL-CPE-APPROVAL-MISSING");
+  assert.deepEqual(writeCriticalApproval({ gitCommonDir: common, kind: "critic-po-exception", approval: cleared.approval }), { ok: true });
+  const recorded = recordCriticVerifyLifecycle(input, deps);
+  assert.equal(recorded.receipt.critic.verdictSha256, po.criticPoExceptionRequestSha256(built.request));
+  assert.equal(recorded.receipt.critic.receiptSha256, sha256(canonicalJson(source)), "the lifecycle receipt binds the receipt including its fragment");
+  const read = readCriticVerifyLifecycle({ gitCommonDir: common, id: recorded.receipt.id, candidate, evidencePath: "evidence/verify.json", evidence }, deps);
+  assert.equal(read.receiptSha256, recorded.receiptSha256);
+  assert.throws(() => readCriticVerifyLifecycle({ gitCommonDir: common, id: recorded.receipt.id, candidate, evidencePath: "evidence/verify.json", evidence }, { ...deps, now: new Date("2100-01-01T00:00:00.000Z") }),
+    error => error.code === "CVL-CPE-APPROVAL-EXPIRED");
+  rmSync(join(common, "agent-pipeline", "critical-approvals"), { recursive: true, force: true });
+  assert.throws(() => readCriticVerifyLifecycle({ gitCommonDir: common, id: recorded.receipt.id, candidate, evidencePath: "evidence/verify.json", evidence }, deps),
+    error => error.code === "CVL-CPE-APPROVAL-MISSING");
+});

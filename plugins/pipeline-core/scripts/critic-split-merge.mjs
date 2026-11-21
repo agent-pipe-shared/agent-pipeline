@@ -22,7 +22,9 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { repairGrantCommandLine } from "../lib/dispatch-budget-notice.mjs";
-import { mergeSplitVerdicts } from "../lib/critic-split.mjs";
+import { criticSplitDigest, mergeSplitVerdicts } from "../lib/critic-split.mjs";
+import { CRITIC_PO_EXCEPTION_KIND, verifyClearedCriticPoException } from "../lib/critic-po-exception.mjs";
+import { readPrivateApprovals, resolveCriticalApprovalCommonDir } from "../lib/critical-action-authorization.mjs";
 import { describeCriticStopNote, readAdmittedSplit, readCriticReturnProblems, readCriticSplitSourceReturns, readCriticStopNote, settleSplitReturns } from "../lib/critic-source-return.mjs";
 
 export const CRITIC_SPLIT_MERGE_RESULT_SCHEMA = "pipeline.critic-split-merge-result.v1";
@@ -102,7 +104,7 @@ export function runCriticSplitMergeCli(argv) {
     const flags = { child: [] };
     for (let index = 0; index < argv.length; index += 2) {
       const flag = argv[index], value = argv[index + 1];
-      if (!["--root", "--packet", "--split", "--child", "--out"].includes(flag) || typeof value !== "string") throw new MergeUsageError(`unknown or valueless argument ${JSON.stringify(String(flag).slice(0, 40))}; repair: ${USAGE}`);
+      if (!["--root", "--packet", "--split", "--child", "--out", "--po-exception"].includes(flag) || typeof value !== "string") throw new MergeUsageError(`unknown or valueless argument ${JSON.stringify(String(flag).slice(0, 40))}; repair: ${USAGE}`);
       if (flag === "--child") flags.child.push(value);
       else if (Object.hasOwn(flags, flag.slice(2))) throw new MergeUsageError(`${flag} was given twice; repair: ${USAGE}`);
       else flags[flag.slice(2)] = value;
@@ -120,7 +122,17 @@ export function runCriticSplitMergeCli(argv) {
       });
       return { split, children };
     })();
-    const merged = mergeSplitVerdicts(input.split, input.children);
+    // C33A: `--po-exception <request file>` (with --packet only) takes the PO's verified exception for the named entries in place of their missing child verdicts.
+    let exception = null;
+    if (flags["po-exception"] !== undefined) {
+      if (flags.packet === undefined) throw new MergeUsageError(`--po-exception needs --packet; repair: ${USAGE}`, "CPE-USAGE");
+      const request = readJsonFile(root, flags["po-exception"], "--po-exception");
+      const cleared = verifyClearedCriticPoException({ intentSha256: request?.intentSha256, packetId: flags.packet, envelopes: readPrivateApprovals(resolveCriticalApprovalCommonDir(root), CRITIC_PO_EXCEPTION_KIND) });
+      if (!cleared.ok) throw new MergeUsageError(`${cleared.code}: ${cleared.message}; repair: the PO clears the exception request again (session-critic-finalizer.mjs po-exception-finalize), or run a Critic for the entries`, cleared.code);
+      if (cleared.request.scope.kind !== "entries" || cleared.request.scope.splitSha256 !== criticSplitDigest(input.split)) throw new MergeUsageError("the PO exception does not name entries of this packet's admitted split; repair: write the exception request for scope entries of this packet", "CPE-SCOPE");
+      exception = { entries: cleared.request.scope.entries };
+    }
+    const merged = mergeSplitVerdicts(input.split, input.children, exception);
     if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root)}` })}\n` };
     if (flags.out !== undefined) {
       const out = repoFile(root, flags.out, "--out");

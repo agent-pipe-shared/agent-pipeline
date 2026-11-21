@@ -25,6 +25,9 @@ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs"
 import { createLocalDispatchEvidenceBinding, evaluateSignedQualityImportReviewAdmission } from "./check-critic-skip-coverage.mjs";
 import { registerGenericCriticBatch, appendGenericCriticBatchCorrection, reserveGenericCriticBatchAdmission, readReservedGenericCriticBatchAdmission, SESSION_PACKET_BINDING_SCHEMA, canonicalJson, claimCandidatePacket, cleanupCandidatePacket, consumeCandidatePacket, inspectClaimedSessionAdmission, inspectClaimedCandidatePacket, inspectCandidatePacket, packetDigestMatches, prepareCandidatePacket, publishClaimedSessionAdmission, readConsumedCandidateReceipt, recordCandidateResult, sha256 } from "./critic-packet-preflight.mjs";
 import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, validateSessionCriticReceipt, independenceFlagsConsistent, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "../lib/session-critic-finalizer-read.mjs";
+import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionDisplay, criticPoExceptionResultFields, runCriticPoExceptionVerb } from "../lib/critic-po-exception.mjs";
+import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
+import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
 export { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SessionCriticFinalizerError, validateSessionCriticReceipt } from "../lib/session-critic-finalizer-read.mjs";
 import { SESSION_CRITIC_RESULT_SCHEMA, assertVerdict, validateResult, receiptFor, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
 export { SESSION_CRITIC_RESULT_SCHEMA, validateSessionCriticResult, sessionCriticReceiptForResult } from "../lib/critic-session-result.mjs";
@@ -182,13 +185,15 @@ function splitOriginGate(query, context, deps, controlRoot) {
     if (byEntry.has(record.entryId)) fail("SCF-SPLIT-DUPLICATE-ENTRY", `two Source return records exist for split entry ${record.entryId}; repair: a fresh Critic replaces an earlier return only if that return is unusable; else ${SPLIT_NEXT_ROUND_REPAIR}`);
     byEntry.set(record.entryId, record.verdict);
   }
-  const missing = context.split.entries.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+  // C33A: the entries a verified PO exception names need no return (mergeSplitVerdicts refuses a named entry that has a usable one); every other entry still does.
+  const excepted = context.poExceptionEntries ?? [];
+  const missing = context.split.entries.filter((entry) => !byEntry.has(entry.id) && !excepted.includes(entry.id)).map((entry) => entry.id);
   if (missing.length > 0) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
-  const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })));
+  const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })), excepted.length === 0 ? null : { entries: excepted });
   // C33-T29: an unusable child names the fresh-Critic route first (the CLI keeps only the first 200 characters of the first line); the library message follows in full.
   if (!merged.ok) fail("SCF-SPLIT-MERGE", typeof merged.entryId === "string" ? `${merged.code}; repair: ${splitFreshCriticRoute(merged.entryId)}; ${merged.message}` : `${merged.code}: ${merged.message}`);
   if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", "the verdict is not the merge of exactly the returned child verdicts; repair: finalize the output of critic-split-merge.mjs unchanged");
-  return Object.freeze({ independence: "source-issued-origin", origin: "source", nativeAttestation: false });
+  return Object.freeze({ independence: excepted.length === 0 ? "source-issued-origin" : "po-exception", origin: excepted.length === 0 ? "source" : "po-exception", nativeAttestation: false });
 }
 function originGate(query, options, deps, controlRoot, splitContext = null) {
   if (splitContext !== null) return splitOriginGate(query, splitContext, deps, controlRoot);
@@ -574,20 +579,22 @@ export function admitSessionCriticReview(options, deps = {}) {
     status: "admitted", packetId, packetDigest: prepared.packetDigest,
     admissionSha256: sha256(canonicalJson(admission.admission)) });
 }
-function buildResult({ packet, packetDigest, session, verdict, independence, splitSha256 = undefined }) {
+function buildResult({ packet, packetDigest, session, verdict, independence, splitSha256 = undefined, poException = undefined }) {
   const fallback = independence === "caller-authored-fallback";
   return Object.freeze({
     ...(splitSha256 === undefined ? {} : { splitSha256 }),
     schema: SESSION_CRITIC_RESULT_SCHEMA,
     packetId: packet.packetId,
     packetDigest,
-    session: { id: session, freshContext: !fallback, historyInherited: fallback, mayDelegate: false },
+    session: poException === undefined ? { id: session, freshContext: !fallback, historyInherited: fallback, mayDelegate: false } : poException.session,
     independence,
     candidate: { base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree },
     reviewRange: { base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 },
     rulesetSha: packet.ruleset.oid,
     assurance: SESSION_CRITIC_ASSURANCE,
-    verdict: assertVerdict(verdict),
+    // C33A: a round-scope PO exception has no verdict; the fragment says what it is (lib/critic-po-exception.mjs).
+    ...(poException === undefined ? {} : { poException: poException.poException }),
+    ...(poException?.poException.scope.kind === "round" ? {} : { verdict: assertVerdict(verdict) }),
   });
 }
 
@@ -628,7 +635,10 @@ export function finalizeSessionCriticReview(options, deps = {}) {
   if (preflight?.status !== "packet-ready" || preflight.dispatch?.requiredNextGate !== "session-critic-dispatch") fail("SCF-PREFLIGHT");
   const root = realpathSync(resolve(options.preflightInput.root));
   const id = sessionId(options.sessionId);
-  assertVerdict(options.verdict);
+  // C33A: `options.poException` is `{ request, approval }` of a cleared PO exception (lib/critic-po-exception.mjs); a round-scope one has no verdict.
+  const exception = options.poException ?? null;
+  const poRound = exception?.request.scope.kind === "round";
+  if (!poRound) assertVerdict(options.verdict);
   const preflightSha256 = sha256(canonicalJson(preflight));
   const packetId = options.packetId;
   if (!PACKET_ID.test(packetId)) fail("SCF-PACKET-ID");
@@ -637,7 +647,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     (deps.preflightGovernanceReviewActionOutputFn ?? preflightGovernanceReviewActionOutput)({ rootDir: root, eventOutPath: options.eventOutPath });
     const featureId = options.featureId ?? { state: "not-applicable" };
     if (!actionIdentity(featureId)) fail("SCF-EVENT-FEATURE");
-    if (!options.verdict.pass && options.verdict.findings.length === 0) fail("SCF-EVENT-VERDICT");
+    if (!poRound && !options.verdict.pass && options.verdict.findings.length === 0) fail("SCF-EVENT-VERDICT");
   }
   const controlRoot = controlRootFor(root);
   let admitted;
@@ -701,19 +711,27 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     const split = readAdmittedSplit(join(controlRoot, packetId), admitted.admission.splitSha256);
     const rebuilt = buildCriticSplit({ root, result: preflight });
     if (split === undefined || rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256) fail("SCF-PRELAUNCH-BINDING");
-    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: options.verdict };
+    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: options.verdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
   }
-  const independence = originGate({ packetId, packetDigest: prepared.packetDigest,
-    claimant: { runner: options.route?.runner, adapter: options.route?.adapter },
-    sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(options.verdict))) }, options, deps, controlRoot, splitContext);
+  // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
+  const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
+    : originGate({ packetId, packetDigest: prepared.packetDigest,
+      claimant: { runner: options.route?.runner, adapter: options.route?.adapter },
+      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(options.verdict))) }, options, deps, controlRoot, splitContext);
+  if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
   const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: options.verdict, independence: independence.independence,
-    splitSha256: splitContext?.splitSha256 });
+    splitSha256: splitContext?.splitSha256, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
   validateResult(result, prepared.packet, prepared.packetDigest);
   const expectedReceipt = validateSessionCriticReceipt(receiptFor(result));
   const recorded = (deps.recordCandidateResultFn ?? recordCandidateResult)({ controlRoot: controlRootFor(root), packetId, result }, deps.packetDependencies);
   const receipt = validateSessionCriticReceipt(receiptFor(recorded.record.body));
   if (canonicalJson(receipt) !== canonicalJson(expectedReceipt)) fail("SCF-RECEIPT-BINDING");
-  const consumed = (deps.consumeCandidatePacketFn ?? consumeCandidatePacket)({ controlRoot: controlRootFor(root), packetId, receipt }, deps.packetDependencies);
+  const display = exception === null ? criticRoundDisplay(options.verdict)
+    : criticPoExceptionDisplay(receipt.poException, receipt.reviewPass, poRound ? null : criticRoundDisplay(options.verdict));
+  // A PO exception round registers no course lineage (its receipt digest is the request digest, not that of a verdict).
+  const lineageOf = () => (exception === null ? writeCriticRoundLineage({ root, packetId }, deps)
+    : Object.freeze({ status: "not-written", code: "SCF-PO-EXCEPTION-NO-LINEAGE", detail: "a PO exception round registers no review lineage; the receipt and its approval are the record", packetId }));
+  const consumed =(deps.consumeCandidatePacketFn ?? consumeCandidatePacket)({ controlRoot: controlRootFor(root), packetId, receipt }, deps.packetDependencies);
   if (consumed.replay === true) fail("SCF-FIRST-CONSUME-REPLAY");
   const readback = (deps.consumeCandidatePacketFn ?? consumeCandidatePacket)({ controlRoot: controlRootFor(root), packetId, receipt }, deps.packetDependencies);
   if (readback.replay !== true || canonicalJson(readback.record.body) !== canonicalJson(receipt)) fail("SCF-RECEIPT-READBACK");
@@ -737,11 +755,11 @@ export function finalizeSessionCriticReview(options, deps = {}) {
         schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA,
         status: "source-complete/event-unavailable",
         receipt,
-        display: criticRoundDisplay(options.verdict),
+        display,
         ...independence,
         code: error?.code ?? "GRA-OUTPUT-UNAVAILABLE",
         retry: buildGovernanceReviewRetry({ eventOutPath: options.eventOutPath, event }),
-        lineage: writeCriticRoundLineage({ root, packetId }, deps),
+        lineage: lineageOf(),
       });
     }
   }
@@ -752,10 +770,10 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA,
     status: "completed",
     receipt,
-    display: criticRoundDisplay(options.verdict),
+    display,
     ...independence,
     ...(event === null ? {} : { event }),
-    lineage: writeCriticRoundLineage({ root, packetId }, deps),
+    lineage: lineageOf(),
   });
 }
 
@@ -1013,7 +1031,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
       if (!exact(rawRelease, ["schema", "packetId", "reason"]) || rawRelease.schema !== SESSION_CRITIC_RELEASE_REQUEST_SCHEMA) fail("SCF-RELEASE-REQUEST");
       return Object.freeze({ exitCode: 0, output: releaseCriticPacket({ controlRoot: controlRootFor(releaseRoot), packetId: rawRelease.packetId, reason: rawRelease.reason }) });
     }
-    if (!Array.isArray(argv) || (argv.length !== 5 && !optIn) || !["admit", "finalize", "register-batch", "append-correction"].includes(argv[0]) || argv[1] !== "--root" || argv[3] !== "--request") fail("SCF-USAGE", "usage: session-critic-finalizer.mjs <admit|finalize|register-batch|append-correction> --root <repo> --request <request file under scratch> (the export verb has its own usage)");
+    if (!Array.isArray(argv) || (argv.length !== 5 && !optIn) || !["admit", "finalize", "register-batch", "append-correction", "po-exception-request", "po-exception-finalize"].includes(argv[0]) || argv[1] !== "--root" || argv[3] !== "--request") fail("SCF-USAGE", "usage: session-critic-finalizer.mjs <admit|finalize|register-batch|append-correction> --root <repo> --request <request file under scratch> (the export verb has its own usage)");
     const root = realpathSync(resolve(argv[2]));
     const raw = readPhysicalRequest(root, argv[4]);
     if (argv[0] === "register-batch") {
@@ -1024,7 +1042,9 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
       if (!exact(raw, ["schema", "batchRef", "parent", "correction"]) || raw.schema !== GENERIC_BATCH_CORRECTION_REQUEST_SCHEMA) fail("SCF-REVIEW-UNIT-REQUEST");
       return Object.freeze({ exitCode: 0, output: appendGenericCriticBatchCorrection({ repoRoot: root, controlRoot: controlRootFor(root), batchRef: raw.batchRef, parent: raw.parent, correction: raw.correction }) });
     }
-    const request = validateCliRequest(raw);
+    // C33A: the two PO exception verbs take one spec file whose `finalize` member is the ordinary finalize request (lib/critic-po-exception.mjs).
+    const poSpec = argv[0].startsWith("po-exception-") ? raw : null;
+    const request = validateCliRequest(poSpec === null ? raw : poSpec?.finalize);
     const common = {
       preflightInput: {
         root,
@@ -1052,6 +1072,24 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
     };
     if (argv[0] === "admit") {
       return Object.freeze({ exitCode: 0, output: admitSessionCriticReview(common, deps) });
+    }
+    if (poSpec !== null) {
+      const admitted = inspectClaimedSessionAdmission({ controlRoot: controlRootFor(root), packetId: request.packetId }, deps.packetDependencies);
+      const gitCommonDirectory = resolveCriticalApprovalCommonDir(root);
+      const outcome = runCriticPoExceptionVerb({ verb: argv[0], spec: poSpec, packet: admitted.packet, admission: admitted.admission,
+        mode: (deps.readApprovalModeFn ?? readHumanApprovalMode)(root, { legacyKind: "push" }).mode,
+        trustAnchors: (() => { const policy = readCriticalHumanProofPolicy(root); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; })(),
+        readProof: (path) => { try { return readBoundedJson(root, path, "SCF-PO-EXCEPTION-PROOF"); } catch { return undefined; } },
+        writeRequestFile: (path, value) => { // exclusive under scratch/; the same bytes already there (a rerun) stay, other bytes refuse
+          const target = join(root, ...path.split("/")), bytes = `${JSON.stringify(value, null, 2)}\n`;
+          mkdirSync(dirname(target), { recursive: true });
+          try { writeFileSync(target, bytes, { flag: "wx", mode: 0o600 }); } catch (error) { if (error?.code !== "EEXIST" || readFileSync(target, "utf8") !== bytes) throw error; }
+        },
+        writeApproval: (approval) => writeCriticalApproval({ gitCommonDir: gitCommonDirectory, kind: CRITIC_PO_EXCEPTION_KIND, approval }),
+        readEnvelopes: () => readPrivateApprovals(gitCommonDirectory, CRITIC_PO_EXCEPTION_KIND),
+        finalize: (exception) => finalizeSessionCriticReview({ ...common, ...(exception.request.scope.kind === "round" ? {} : { verdict: (() => { try { return readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE"); } catch { fail("SCF-PO-EXCEPTION-MERGE-FIRST", "the exception is cleared and recorded; merge with critic-split-merge.mjs --packet <id> --po-exception <request file> --out <verdict file>, then run this verb again"); } })() }), poException: exception }, deps) });
+      return Object.freeze({ exitCode: outcome.ok === true && (outcome.finalization === undefined || outcome.finalization.status === "completed") ? 0 : 2,
+        output: outcome.ok === true ? { schema: SESSION_CRITIC_FINALIZE_RESULT_SCHEMA, ...outcome } : { schema: SESSION_CRITIC_CLI_ERROR_SCHEMA, status: "rejected", code: outcome.code, detail: outcome.message } });
     }
     const verdict = readBoundedJson(root, request.verdictPath, "SCF-VERDICT-FILE");
     const result = finalizeSessionCriticReview({ ...common, verdict, ...(optIn ? { allowCallerAuthoredFallback: true } : {}) }, deps);

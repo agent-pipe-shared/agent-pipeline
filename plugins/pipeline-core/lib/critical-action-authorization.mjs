@@ -199,6 +199,8 @@ export const CRITICAL_APPROVAL_CONSUMPTION_SCHEMA = "pipeline.critical-approval-
 const CRITICAL_APPROVAL_SLOTS = Object.freeze({ push: "pushApproval", "feature-package-reconcile": "featurePackageReconcileApproval",
   // G20-39: the PO acknowledgement of a caller-authored Critic (lib/critic-acknowledgement.mjs); read per packet, not through the slot overlay.
   "acknowledge-caller-authored-critic": "criticAcknowledgement",
+  // C33A (ADR draft: a Critic round or entry skipped by a PO exception): the PO exception of one packet (lib/critic-po-exception.mjs); read per packet, not through the slot overlay.
+  "critic-po-exception": "criticPoException",
   // ADR-0095: the PO approval of one Spec addendum (lib/spec-addendum.mjs); read per addendum, not through the slot overlay.
   "spec-addendum": "specAddendumApproval",
   // ADR-0096: the PO acknowledgement of a range's unproven gate-definition changes; read per feature by the close walk.

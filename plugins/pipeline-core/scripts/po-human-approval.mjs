@@ -62,6 +62,7 @@ import { MODEL_FAMILY_APPROVAL_REQUEST_SCHEMA, describeModelFamilyApprovalReques
 import { canonical as canonicalProofJson } from "../lib/po-approval-proof.mjs";
 import { SBOM_OVERRIDE_REQUEST_SCHEMA, describeSbomOverrideRequest } from "../lib/sbom-override-authority.mjs";
 import { FEATURE_ACCEPTANCE_REQUEST_SCHEMA, describeFeatureAcceptanceRequest } from "../lib/close-acceptance-record.mjs";
+import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest } from "../lib/critic-po-exception.mjs";
 import { resolveTrustedSystemExecutable, trustedToolRepairHint } from "../lib/trusted-tool-resolution.mjs";
 import { PO_APPROVAL_DIRECTORY_ENV, own, text, resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
 export { resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
@@ -2739,6 +2740,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
         record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
+      case CRITIC_PO_EXCEPTION_REQUEST_SCHEMA:
+        record = describeCriticPoExceptionRequest(scratchRequestRecord, intentSha256);
+        invalidRequest = "the Critic PO exception request does not bind its exact feature, packet, range, scope, reason, open findings and intent digest: the request file was changed after it was written; delete it and rerun session-critic-finalizer.mjs po-exception-request with the same spec, which writes a fresh request. Nothing was signed"; break;
       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
       default:

@@ -27,6 +27,7 @@ import { resolvePoKeyDirectory } from "./po-human-approval-read.mjs";
 import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
 import { canonicalJson, sha256, packetDigestMatches, readConsumedCandidateResult, readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
 import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
+import { readCriticPoExceptionEnvelopes, requireCriticPoException } from "./critic-po-exception.mjs";
 import { AGY_HOST_OBSERVED_TRAILER, agyAuthoredRecordBytes } from "./agy-host-observed-receipt.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1237,6 +1238,9 @@ export function readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, c
     || packet.diff?.commit !== critic.reviewRange.commit || packet.diff?.sha256 !== critic.reviewRange.diffSha256) {
     cvlFail("CVL-CRITIC-PACKET-MISMATCH", "Private Critic receipt is not bound to its consumed packet.");
   }
+  // C33A: a receipt with the PO exception fragment passes only while its bound approval verifies (present, unaltered, for this packet and range, unexpired); it is never read as a Critic pass.
+  const poException = critic.poException === undefined ? null
+    : requireCriticPoException({ receipt: critic, packetId: criticPacketId, envelopes: readCriticPoExceptionEnvelopes(common), now: deps.now, featureId: deps.featureId });
   const failedReceipt = critic.reviewPass !== true;
   if (failedReceipt && (deps.residualAcceptance === undefined || deps.residualAcceptance === null)) {
     cvlFail("CVL-CRITIC-FAILED", "Critic findings remain unresolved; Verify cannot attest this candidate. Correct them through a dispatch and run a Critic delta round on the new candidate; only minor findings, or a major no commit can correct, can instead get a PO residual acceptance (pipeline-state.mjs approve-residual-acceptance, the PO's own attended step), and a statement in chat is not one.");
@@ -1256,7 +1260,7 @@ export function readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, c
     }
   }
   const roleRoute = criticRouteVerdict({ gitCommonDir: common, criticPacketId, critic, criticReceiptSha256 }, deps);
-  return Object.freeze({ packet, critic, criticReceiptSha256, roleRoute, residual });
+  return Object.freeze({ packet, critic, criticReceiptSha256, roleRoute, residual, poException });
 }
 
 const CRITIC_HOST_OBSERVATION_SCHEMA = "pipeline.critic-host-observation.v1";

@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 import { criticRoundPassed } from "./critic-round-pass.mjs";
 import { SESSION_PACKET_BINDING_SCHEMA, canonicalJson, packetDigestMatches, sha256 } from "./critic-packet-preflight-read.mjs";
-import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SHA256, exact, fail, independenceFlagsConsistent } from "./session-critic-finalizer-read.mjs";
+import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SHA256, PO_EXCEPTION_SESSION_ID, exact, fail, independenceFlagsConsistent, validPoExceptionFragment } from "./session-critic-finalizer-read.mjs";
 
 export const SESSION_CRITIC_RESULT_SCHEMA = "pipeline.session-critic-result.v1";
 const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdict.schema.json", import.meta.url), "utf8"));
@@ -25,24 +25,29 @@ export function assertVerdict(verdict) {
 
 export function validateResult(result, packet, packetDigest = sha256(canonicalJson(packet))) {
   const sessionBinding = packet.request.sessionBinding;
-  if (!exact(result, [...RESULT_KEYS, ...["independence", "splitSha256"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
+  // C33A: a PO exception result carries the optional fragment; a round-scope one has no verdict at all (no Critic ran), an entries-scope one keeps the merged verdict of the returned entries.
+  const exception = result?.poException;
+  const verdictless = exception?.scope?.kind === "round";
+  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
     || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
     || !exact(sessionBinding, Object.hasOwn(sessionBinding ?? {}, "modelRole")
       ? ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate", "modelRole"]
       : ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate"])
     || sessionBinding.schema !== SESSION_PACKET_BINDING_SCHEMA
     || !exact(result.session, ["id", "freshContext", "historyInherited", "mayDelegate"])
-    || result.session.id !== sessionBinding.sessionId || !independenceFlagsConsistent(result.independence, result.session)
+    || (exception === undefined ? result.session.id !== sessionBinding.sessionId : !validPoExceptionFragment(exception) || !PO_EXCEPTION_SESSION_ID.test(result.session.id))
+    || !independenceFlagsConsistent(result.independence, result.session, exception !== undefined)
     || result.session.mayDelegate !== false
     || packet.route.projectionDigest !== sessionBinding.preflightSha256
     || packet.route.assurance !== sessionBinding.assurance
     || canonicalJson(result.candidate) !== canonicalJson({ base: packet.candidate.base, commit: packet.candidate.commit, tree: packet.candidate.tree })
     || canonicalJson(result.reviewRange) !== canonicalJson({ base: packet.diff.base, commit: packet.diff.commit, diffSha256: packet.diff.sha256 })
     || result.rulesetSha !== packet.ruleset.oid || result.assurance !== SESSION_CRITIC_ASSURANCE) fail("SCF-RESULT-BINDING");
-  assertVerdict(result.verdict);
+  if (!verdictless) assertVerdict(result.verdict);
   return result;
 }
 export function receiptFor(result) {
+  const exception = result.poException;
   return Object.freeze({
     schema: SESSION_CRITIC_RECEIPT_SCHEMA,
     packetId: result.packetId,
@@ -52,11 +57,13 @@ export function receiptFor(result) {
     reviewRange: result.reviewRange,
     rulesetSha: result.rulesetSha,
     assurance: result.assurance,
-    verdictSha256: sha256(canonicalJson(result.verdict)),
-    findingCount: result.verdict.findings.length,
-    reviewPass: criticRoundPassed(result.verdict),
+    // C33A: a PO exception receipt binds the digest of the exception request as its verdict digest; the exception never overrules the real verdict of the entries that did return.
+    verdictSha256: exception === undefined ? sha256(canonicalJson(result.verdict)) : exception.requestSha256,
+    findingCount: (result.verdict?.findings.length ?? 0) + (exception?.openFindings.length ?? 0),
+    reviewPass: exception?.scope.kind === "round" ? true : criticRoundPassed(result.verdict),
     ...(Object.hasOwn(result, "independence") ? { independence: result.independence } : {}),
     ...(Object.hasOwn(result, "splitSha256") ? { splitSha256: result.splitSha256 } : {}),
+    ...(exception === undefined ? {} : { poException: exception }),
   });
 }
 

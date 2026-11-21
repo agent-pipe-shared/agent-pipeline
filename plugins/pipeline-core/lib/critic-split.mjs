@@ -420,21 +420,33 @@ export function splitChildUnusable(split, entryId, verdict) {
  * findings cite only paths of another entry, and a finding id that appears twice. Never throws.
  * @returns `{ ok: true, verdict, findingIds }` or `{ ok: false, code, message }`
  */
-export function mergeSplitVerdicts(split, children) {
+export function mergeSplitVerdicts(split, children, exception = null) {
   try {
     const problem = criticSplitProblem(split);
     if (problem !== null) return fail("CSM-SPLIT-INVALID", problem, "pass the split object exactly as the Critic preflight printed it");
+    // C33A (PO exception, scope entries): `exception` is `{ entries }` of a VERIFIED exception (the caller checked its approval). The named entries take no child verdict: an entry whose
+    // return is usable cannot be named, an unusable return of a named entry is dropped; every other entry still needs its own valid return, and the merge covers those entries only.
+    const excepted = exception === null || exception === undefined ? [] : exception.entries;
+    if (!Array.isArray(excepted)) return fail("CPE-ENTRY-UNKNOWN", "the exception names no entries", "name the entries of the admitted split");
+    const unknown = excepted.find((id) => !split.entries.some((entry) => entry.id === id));
+    if (unknown !== undefined) return fail("CPE-ENTRY-UNKNOWN", `the exception names entry ${JSON.stringify(String(unknown).slice(0, 40))}, which is not an entry of the split`, "name only entries of the admitted split");
+    if (excepted.length > 0 && split.entries.every((entry) => excepted.includes(entry.id))) return fail("CPE-ENTRIES-ALL", "the exception names every entry of the split", "use the scope round, or let at least one entry be reviewed by its own Critic");
     if (!Array.isArray(children)) return fail("CSM-CHILD-MISSING", "no child verdicts were given", "pass one --child <entryId>=<verdict file> per split entry");
     const byEntry = new Map();
     for (const { entryId, verdict } of children) {
+      if (excepted.includes(entryId)) {
+        if (splitChildUnusable(split, entryId, verdict) === null) return fail("CPE-ENTRY-HAS-RETURN", `entry ${entryId} already has a valid return and cannot be named by a PO exception`, "name only entries without a usable return, or drop the exception for this entry");
+        continue;
+      }
       if (!split.entries.some((entry) => entry.id === entryId)) return fail("CSM-CHILD-UNKNOWN", `entry ${JSON.stringify(String(entryId).slice(0, 40))} is not an entry of the split (${split.entries.map((entry) => entry.id).join(", ")})`, "use only the entry ids of the printed split");
       if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
       byEntry.set(entryId, verdict);
     }
-    const missing = split.entries.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+    const reviewed = split.entries.filter((entry) => !excepted.includes(entry.id));
+    const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
     if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing)`);
     const seen = new Map();
-    for (const entry of split.entries) {
+    for (const entry of reviewed) {
       const verdict = byEntry.get(entry.id);
       const formProblem = childFormProblem(entry, verdict);
       if (formProblem !== null) return formProblem;
@@ -447,10 +459,10 @@ export function mergeSplitVerdicts(split, children) {
         seen.set(id, entry.id);
       }
     }
-    const ordered = split.entries.map((entry) => byEntry.get(entry.id));
+    const ordered = reviewed.map((entry) => byEntry.get(entry.id));
     const findings = ordered.flatMap((verdict) => verdict.findings).map((finding, index) => ({ finding, index }))
       .sort((left, right) => SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity] || left.index - right.index).map(({ finding }) => finding);
-    return { ok: true, findingIds: [...seen.keys()], verdict: {
+    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), verdict: {
       findings,
       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
       trajectory_verdict: ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0],

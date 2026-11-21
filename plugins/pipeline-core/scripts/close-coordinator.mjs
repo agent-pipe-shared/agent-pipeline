@@ -29,6 +29,8 @@ import { CRITIC_EVIDENCE_SCHEMA } from "../lib/critic-skip-decision.mjs";
 import { CRITIC_DISPOSITION_ADDENDUM_SCHEMA, criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
 import { canonicalJson as criticPacketCanonicalJson, readConsumedCandidateReceipt, readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
 import { findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
+import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionReportLines, requireCriticPoException } from "../lib/critic-po-exception.mjs";
+import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
 import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
 import { classifyCourseAuthorship } from "../lib/close-authorship-record.mjs";
 import { featurePackageDigestRoute, validateFeaturePackage } from "../lib/feature-package-topology.mjs";
@@ -342,6 +344,12 @@ function assertCriticIndependenceForClose({ root, common, lifecycle }) {
   let receipt;
   try { receipt = readConsumedCandidateReceipt({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId }).receipt; independence = receipt?.independence; }
   catch (error) { fail("CLOSE-CRITIC-CALLER-AUTHORED", `the consumed Critic receipt of packet ${packetId} could not be read to classify its independence (${error?.code ?? "unreadable"}); repair: restore the consumed receipt or run the Critic review as a fresh native session and finalize without the fallback`); }
+  // C33A: a Critic skipped by a PO exception is reported as such (never as a Critic pass); its bound approval must still verify at the close.
+  if (receipt?.poException !== undefined) {
+    try { requireCriticPoException({ receipt, packetId, envelopes: readPrivateApprovals(common, CRITIC_PO_EXCEPTION_KIND) }); }
+    catch (error) { fail("CLOSE-CRITIC-PO-EXCEPTION", `the PO exception behind the Critic receipt of packet ${packetId} does not verify (${error?.code ?? "unreadable"}); repair: the PO clears a new exception request for this packet (session-critic-finalizer.mjs po-exception-request), or a Critic round runs`); }
+    return Object.freeze({ independence, acknowledgement: null, poException: criticPoExceptionReportLines(receipt.poException) });
+  }
   if (independence !== "caller-authored-fallback") return Object.freeze({ independence: independence ?? null, acknowledgement: null });
   let rigor = null;
   try {
@@ -1464,7 +1472,11 @@ try {
       try { lapsed = readLapsedCriticFindings({ repoRoot: standingRoot, featureId: activeFeature(stateSnapshot(standingRoot).state).id, candidateCommit: git(standingRoot, ["rev-parse", "HEAD"]), gitCommonDir: standingCommon, projectDir: standingRoot, boundPacketId: parsed.values.packet }); } catch { lapsed = null; }
       const earlier = lapsed?.status === "open" ? { earlierOpen: lapsed.open, earlierRepair: lapsedFindingsRepair({ open: lapsed.open }) } : {};
       const settled = lapsed?.settled?.length > 0 ? { settled: lapsed.settled } : {};
-      if (receipt?.reviewPass === true) {
+      if (receipt?.poException !== undefined) {
+        // C33A: the Critic was skipped by a PO exception: its own status and report line, never "passed"; an approval that does not verify is named, not hidden.
+        try { requireCriticPoException({ receipt, packetId: parsed.values.packet, envelopes: readPrivateApprovals(standingCommon, CRITIC_PO_EXCEPTION_KIND) }); emit({ schema: "pipeline.close-critic-standing.v1", status: "po-exception", report: criticPoExceptionReportLines(receipt.poException), ...settled }); }
+        catch (error) { emit({ schema: "pipeline.close-critic-standing.v1", status: "po-exception-refused", code: typeof error?.code === "string" ? error.code : "CVL-CPE-APPROVAL-ALTERED" }); }
+      } else if (receipt?.reviewPass === true) {
         if (lapsed?.status === "open") emit({ schema: "pipeline.close-critic-standing.v1", status: "earlier-findings-open", open: lapsed.open, ...settled, repair: earlier.earlierRepair });
         else emit({ schema: "pipeline.close-critic-standing.v1", status: "passed", ...settled });
       } else {

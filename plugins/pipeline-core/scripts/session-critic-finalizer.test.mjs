@@ -1014,6 +1014,47 @@ test("closed CLI admits before verdict and finalizes only that durable packet", 
   } finally { cleanup(fx); }
 });
 
+// C33A (AC-108): a Critic round skipped by a PO exception, through the real verbs: request, clearing, finalize without any Critic verdict.
+test("C33A scope round: po-exception-request writes the request, signature mode refuses without a proof, chat mode clears and finalizes a po-exception receipt, never a Critic pass", async () => {
+  const fx = fixture({ taskId: "ALF-CPE-ROUND-01" });
+  try {
+    const finalizeRequest = cliBatchRequest(fx, { event: null });
+    const requestPath = writeScratchRequest(fx, "finalize-request.json", finalizeRequest);
+    assert.equal(runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", requestPath]).exitCode, 0);
+    const spec = { schema: "pipeline.critic-po-exception-spec.v1", featureId: "alfred-epic", finalize: finalizeRequest, scope: { kind: "round" },
+      reason: "The PO accepts this round without a Critic because it costs too much.", openFindings: [{ severity: "minor", title: "A readable minor of a skipped part", source: "entry core return 2" }],
+      expiresAt: "2099-01-01T00:00:00.000Z" };
+    const specPath = writeScratchRequest(fx, "po-exception-spec.json", spec);
+    const written = runSessionCriticFinalizerCli(["po-exception-request", "--root", fx.root, "--request", specPath]);
+    assert.equal(written.exitCode, 0, JSON.stringify(written.output));
+    assert.equal(written.output.status, "request-written");
+    assert.equal(written.output.mode, "signature", "unset mode is signature");
+    assert.match(written.output.requestPath, /^scratch\/critic-po-exception-request-[a-f0-9]{16}\.json$/u);
+    assert.equal(JSON.parse(readFileSync(join(fx.root, written.output.requestPath), "utf8")).scope.kind, "round");
+    // Signature mode needs the PO's proof; the agent cannot supply one, and nothing is consumed by the refusal.
+    const refused = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath]);
+    assert.equal(refused.exitCode, 2);
+    assert.equal(refused.output.code, "CPE-PROOF-REQUIRED");
+    // Chat mode: the attributed record clears it and the finalizer consumes the admitted packet with no verdict file.
+    const done = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath], { readApprovalModeFn: () => ({ mode: "chat" }) });
+    assert.equal(done.exitCode, 0, JSON.stringify(done.output));
+    const finalization = done.output.finalization;
+    assert.equal(finalization.status, "completed");
+    assert.equal(finalization.receipt.independence, "po-exception");
+    assert.equal(finalization.receipt.reviewPass, true);
+    assert.equal(finalization.receipt.session.freshContext, false);
+    assert.match(finalization.receipt.session.id, /^po-exception-[a-f0-9]{16}$/u);
+    assert.equal(finalization.receipt.poException.mode, "chat-attributed-unattested");
+    assert.equal(finalization.display.poException.report[0], "Critic skipped by PO exception (chat-attributed-unattested): 1 open findings");
+    assert.equal(finalization.independence, "po-exception");
+    const { readBoundConsumedCriticReceipt } = await import("../lib/review-admission-read.mjs");
+    const bound = readBoundConsumedCriticReceipt({ gitCommonDir: join(fx.root, ".git"), criticPacketId: "6".repeat(32),
+      candidate: { commit: finalization.receipt.candidate.commit, tree: finalization.receipt.candidate.tree } });
+    assert.equal(bound.poException.openFindings.length, 1);
+    assert.equal(bound.critic.reviewPass, true);
+  } finally { cleanup(fx); }
+});
+
 test("CLI refuses a valid returned verdict when no prelaunch admission exists", () => {
   const fx = fixture();
   try {
@@ -3208,6 +3249,43 @@ test("C30J-J20 a split round that lacks one child names that child and the step 
     const rerun = runSessionCriticFinalizerCli(finalizeArgv);
     assert.equal(rerun.exitCode, 0, JSON.stringify(rerun.output));
     assert.equal(rerun.output.independence, "source-issued-origin");
+  } finally { cleanup(fx); }
+});
+
+test("C33A scope entries: the exception is cleared first, the merge takes it for the named entry only, and finalize yields a po-exception receipt; without it the missing entry still refuses", async () => {
+  const kids = ["api", "core"].map((id) => [id, g2072Child(id)]);
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    for (const [, value] of kids) g2072Hook(fx, criticReturn(value));
+    assert.equal(g2072Records(admitted).length, 2);
+    const spec = { schema: "pipeline.critic-po-exception-spec.v1", featureId: "alfred-epic", finalize: JSON.parse(readFileSync(join(fx.root, admitted.requestPath), "utf8")),
+      scope: { kind: "entries", entries: ["shared"] }, reason: "The shared entry cost two full runs and the PO accepts the risk for it.",
+      openFindings: [{ severity: "major", title: "The shared entry has a readable verdict with a major", source: "entry shared return 2" }], expiresAt: "2099-01-01T00:00:00.000Z" };
+    const specPath = writeScratchRequest(fx, "g2072-po-spec.json", spec);
+    const chat = { readApprovalModeFn: () => ({ mode: "chat" }) };
+    const written = runSessionCriticFinalizerCli(["po-exception-request", "--root", fx.root, "--request", specPath], chat);
+    assert.equal(written.exitCode, 0, JSON.stringify(written.output));
+    assert.equal(written.output.mode, "chat");
+    const mergeArgs = [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId];
+    // Nothing is cleared yet: the plain merge and the exception merge both refuse, the missing entry still needs a return or a verified exception.
+    assert.match(spawnSync(process.execPath, mergeArgs, { encoding: "utf8" }).stderr, /CSM-CHILD-MISSING/u);
+    assert.match(spawnSync(process.execPath, [...mergeArgs, "--po-exception", written.output.requestPath], { encoding: "utf8" }).stderr, /CPE-APPROVAL-MISSING/u);
+    // The first finalize clears and records the approval, then names the merge as the next step (there is no verdict file yet).
+    const first = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath], chat);
+    assert.equal(first.exitCode, 2);
+    assert.equal(first.output.code, "SCF-PO-EXCEPTION-MERGE-FIRST");
+    const merged = spawnSync(process.execPath, [...mergeArgs, "--po-exception", written.output.requestPath, "--out", "evidence/critic-verdict.json"], { encoding: "utf8" });
+    assert.equal(merged.status, 0, merged.stderr);
+    assert.equal(JSON.parse(merged.stdout).verdict.pass, true);
+    const done = runSessionCriticFinalizerCli(["po-exception-finalize", "--root", fx.root, "--request", specPath], chat);
+    assert.equal(done.exitCode, 0, JSON.stringify(done.output));
+    const receipt = done.output.finalization.receipt;
+    assert.equal(receipt.independence, "po-exception");
+    assert.deepEqual(receipt.poException.scope.entries, ["shared"]);
+    assert.equal(receipt.findingCount, 1);
+    assert.equal(receipt.reviewPass, true, "the returned entries passed; the exception covers only the named entry");
+    assert.equal(done.output.finalization.display.poException.report[0], "Critic skipped by PO exception (chat-attributed-unattested): 1 open findings");
   } finally { cleanup(fx); }
 });
 

@@ -46,19 +46,51 @@ export function describeOpenPlaceholders(paths) {
   return [...groups].map(([key, members]) => (members.length > 1 ? `${key}.*` : members[0])).join(", ");
 }
 // D2a: the session flags of a result/receipt must agree with its independence label; no label is the legacy true/false pair.
-export function independenceFlagsConsistent(independence, session) {
+// C33A (PO exception, ADR 4a): `po-exception` is never fresh and always inherits history, and it is admitted only together with the `poException` fragment.
+export function independenceFlagsConsistent(independence, session, hasPoException = false) {
+  if (independence === "po-exception") return hasPoException === true && session.freshContext === false && session.historyInherited === true;
+  if (hasPoException === true) return false;
   if (independence === "caller-authored-fallback") return session.freshContext === false && session.historyInherited === true;
   if (independence === undefined || independence === "source-issued-origin") return session.freshContext === true && session.historyInherited === false;
   return false;
 }
+export const PO_EXCEPTION_SESSION_ID = /^po-exception-[a-f0-9]{16}$/u;
+export const PO_EXCEPTION_MODES = Object.freeze(["signature", "chat-attributed-unattested"]);
+const PO_EXCEPTION_ENTRY_ID = /^[a-z][a-z0-9-]*$/u;
+// At most 500 characters, one line, no control character, no path: the reason is shown to the signer and kept in the record.
+const PO_EXCEPTION_PATH = /(?:^|[\s"'(=])(?:\/[^\s/]+\/|~\/|[A-Za-z]:[\\/]|\\\\)/u;
+export const validPoExceptionReason = (reason) => typeof reason === "string" && reason.length >= 3 && reason.length <= 500 && reason === reason.trim()
+  && !/[\u0000-\u001f\u007f]/u.test(reason) && !PO_EXCEPTION_PATH.test(reason);
+export function validPoExceptionScope(scope) {
+  if (exact(scope, ["kind"])) return scope.kind === "round";
+  return exact(scope, ["kind", "entries", "splitSha256"]) && scope.kind === "entries" && SHA256.test(scope.splitSha256)
+    && Array.isArray(scope.entries) && scope.entries.length >= 1 && scope.entries.length <= 256
+    && scope.entries.every((id) => typeof id === "string" && PO_EXCEPTION_ENTRY_ID.test(id)) && new Set(scope.entries).size === scope.entries.length;
+}
+const shortText = (value) => typeof value === "string" && value.length >= 1 && value.length <= 200 && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
+/** The open findings of a skipped part: severity, title and source each. A blocker is never part of an exception (CPE-BLOCKER at the request). */
+export const validPoExceptionFindings = (findings) => Array.isArray(findings) && findings.length <= 64
+  && findings.every((finding) => exact(finding, ["severity", "title", "source"]) && (finding.severity === "major" || finding.severity === "minor") && shortText(finding.title) && shortText(finding.source));
+/** The one optional fragment of a PO-exception receipt (ADR 4a): the approval digest, the request digest, the mode, the reason, the scope and the open findings. */
+export function validPoExceptionFragment(fragment) {
+  return exact(fragment, ["approvalSha256", "requestSha256", "mode", "reason", "scope", "openFindings"])
+    && SHA256.test(fragment.approvalSha256) && SHA256.test(fragment.requestSha256) && PO_EXCEPTION_MODES.includes(fragment.mode)
+    && validPoExceptionReason(fragment.reason) && validPoExceptionScope(fragment.scope) && validPoExceptionFindings(fragment.openFindings);
+}
 export function validateSessionCriticReceipt(receipt) {
   // G20-72: a split round's receipt also carries the digest of the split its admission bound; a receipt without it verifies exactly as before.
-  const optionalKeys = ["independence", "splitSha256"].filter((key) => Object.hasOwn(receipt ?? {}, key));
+  const optionalKeys = ["independence", "splitSha256", "poException"].filter((key) => Object.hasOwn(receipt ?? {}, key));
+  const exception = receipt?.poException;
   if (!exact(receipt, [...RECEIPT_KEYS, ...optionalKeys]) || receipt.schema !== SESSION_CRITIC_RECEIPT_SCHEMA
     || !(receipt.splitSha256 === undefined || SHA256.test(receipt.splitSha256))
+    // C33A: the fragment, the independence value and the session id come together; a round-scope exception is graded PASS and counts its open findings, no more.
+    || (exception !== undefined && (!validPoExceptionFragment(exception) || !PO_EXCEPTION_SESSION_ID.test(receipt.session?.id ?? "")
+      || receipt.verdictSha256 !== exception.requestSha256 || !Number.isSafeInteger(receipt.findingCount) || receipt.findingCount < exception.openFindings.length
+      || (exception.scope.kind === "round" && (receipt.reviewPass !== true || receipt.findingCount !== exception.openFindings.length))))
+    || (exception === undefined && receipt.independence === "po-exception")
     || !PACKET_ID.test(receipt.packetId) || !SHA256.test(receipt.packetDigest)
     || !exact(receipt.session, ["id", "freshContext", "historyInherited", "mayDelegate"])
-    || !SAFE_ID.test(receipt.session.id) || !independenceFlagsConsistent(receipt.independence, receipt.session)
+    || !SAFE_ID.test(receipt.session.id) || !independenceFlagsConsistent(receipt.independence, receipt.session, exception !== undefined)
     || receipt.session.mayDelegate !== false
     || !OID.test(receipt.rulesetSha)
     || receipt.assurance !== SESSION_CRITIC_ASSURANCE || !SHA256.test(receipt.verdictSha256)
