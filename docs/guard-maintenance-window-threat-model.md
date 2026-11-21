@@ -159,6 +159,7 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/continuity-status-core.mjs`, `lib/session-power-controller-core.mjs`, `lib/check-spec-retention-core.mjs`, `lib/rigor-floor-core.mjs`,
   `lib/report-interruptions-core.mjs`, `lib/gitleaks-core.mjs` (candidate 33, L3-pub group 2: the code of the hook-installer, settings, bootstrap-authority, sandbox, health and helper scripts),
   `lib/guard-command-grammar-core.mjs` (candidate 33, L2-grammar: the implementation of the command grammar, whose hook file `hooks/guard-command-grammar.mjs` is now its facade),
+  `lib/guard-dispatch-core.mjs`, `lib/guard-dispatch-budget-core.mjs` (candidate 33, L2-dispatch: the briefing route binding and the launch-observation pieces moved out of the two dispatch hooks, which import them),
   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
   `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,

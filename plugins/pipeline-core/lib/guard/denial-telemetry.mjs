@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
 import { observeReturnedActionDenial, resetLifecycleDenial } from "../lifecycle-denial-loop.mjs";
 import { readOnboardingIntakeCheckpoint } from "../onboarding-continuity.mjs";
-import { resolveGitCommonDir } from "../../hooks/guard-dispatch-budget.mjs";
+import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
 import { ensureAgentPipelineRoot, ensureHardenedPrivateDirectory } from "../hardened-private-directory.mjs";
 import { REPAIR_MAP_SCRIPT } from "./constants.mjs";
 import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE } from "./grammar-denials.mjs";

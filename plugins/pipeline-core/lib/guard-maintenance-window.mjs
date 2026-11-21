@@ -1024,6 +1024,9 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/scripts/owning-verification-controller-controls.mjs",
   // closure repair ALF-F1 (GMWKC01): modules imported by kernel files that had drifted out of the list.
   "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+  // Candidate 33 (L2-dispatch): the briefing route binding of guard-dispatch.mjs and the launch-observation pieces of guard-dispatch-budget.mjs live in lib/ and the hooks import them.
+  "plugins/pipeline-core/lib/guard-dispatch-core.mjs",
+  "plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs",
   "plugins/pipeline-core/lib/advisor-prohibition-binding.mjs",
   "plugins/pipeline-core/lib/dispatch-briefing-route-record.mjs",
   "plugins/pipeline-core/lib/fanout-ledger.mjs",

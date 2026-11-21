@@ -10,7 +10,7 @@ import { createControlledMethodRuntimeFixture, inspectSourceOwnedCurrentAuthorit
 import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
 import { join } from "node:path";
 import { isTerminalOutcome } from "../dispatch-record.mjs";
-import { resolveGitCommonDir } from "../../hooks/guard-dispatch-budget.mjs";
+import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
 import { verdict } from "./verdict.mjs";
 import { lifecycleSubagentIdentity } from "./bootstrap-receipt.mjs";
 import { assessWindowsPrivatePath } from "../windows-private-state.mjs";

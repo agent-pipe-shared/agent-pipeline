@@ -27,7 +27,7 @@ import { randomBytes } from "node:crypto";
 import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-import { briefingRoutePath, buildBriefingRoute, evaluateBriefingRoute } from "../hooks/guard-dispatch.mjs";
+import { briefingRoutePath, buildBriefingRoute, evaluateBriefingRoute } from "./guard-dispatch-core.mjs";
 import { parseDispatchSlice } from "./dispatch-policy.mjs";
 
 export const DISPATCH_BRIEFING_ROUTE_RESULT_SCHEMA = "pipeline.dispatch-briefing-route-record-result.v1";
