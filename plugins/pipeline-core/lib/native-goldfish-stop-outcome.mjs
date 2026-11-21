@@ -13,11 +13,23 @@ const SCHEMA = "pipeline.native-goldfish-stop-outcome.v1";
 const MESSAGE_LIMIT = 2_000;
 const pathOf = (commonDir, dispatchId) => join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics", `stop-outcome-${createHash("sha256").update(dispatchId).digest("hex").slice(0, 32)}.json`);
 
+// Candidate 33 (T28): a replayed SubagentStop finds the pending state consumed (NGHF-PENDING-UNAVAILABLE) or the receipt present (NGHF-RECEIPT-EXISTS). Neither is a
+// second delivery, so neither may replace the record of the stop that committed: the waiter would answer stop-failed for a delivery that is committed.
+const REPLAY_CODES = new Set(["NGHF-PENDING-UNAVAILABLE", "NGHF-RECEIPT-EXISTS"]);
+function replayOfCommittedStop(path, result) {
+  if (!REPLAY_CODES.has(result?.code) || typeof result?.commit === "string") return false;
+  try {
+    const earlier = JSON.parse(readFileSync(path, "utf8"));
+    return earlier?.schema === SCHEMA && typeof earlier.commit === "string" && earlier.code === "NGHF-AUTHORED-RECORD-VERIFIED";
+  } catch { return false; }
+}
+
 /** Never throws: a record that cannot be written leaves the waiter on its timeout, and the stop itself is not affected. */
 export function writeNativeGoldfishStopOutcome({ commonDir, dispatchId, result, message, now = () => new Date() } = {}) {
   try {
     if (typeof commonDir !== "string" || typeof dispatchId !== "string" || dispatchId === "") return false;
     const path = pathOf(commonDir, dispatchId), temporary = `${path}.tmp`;
+    if (replayOfCommittedStop(path, result)) return true;
     mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
     writeFileSync(temporary, `${JSON.stringify({ schema: SCHEMA, dispatchId, status: result?.status ?? null, code: result?.code ?? null, commit: typeof result?.commit === "string" ? result.commit : null,
       integration: result?.integration?.status ?? null,

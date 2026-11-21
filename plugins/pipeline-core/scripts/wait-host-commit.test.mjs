@@ -26,6 +26,26 @@ test("a finished stop answers at once with its commit and tells the agent to go 
   assert.match(result.message, /same turn/u);
 }));
 
+// Candidate 33 (T28, case (i) of the background-Goldfish pin): a replayed SubagentStop finds the pending state consumed and the receipt present; it must not
+// replace the record of the stop that committed, or the waiter answers stop-failed for a delivery that is committed.
+test("T28: a replayed stop that finds no pending state or an existing receipt leaves the committed outcome in place", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "not-applicable", code: "NGHF-PENDING-UNAVAILABLE", commit: null }, message: "replay", now: at("2026-11-10T08:00:40.000Z") });
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "not-applicable", code: "NGHF-RECEIPT-EXISTS", commit: null }, message: "replay", now: at("2026-11-10T08:00:41.000Z") });
+  const { exitCode, result } = waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "committed");
+  assert.equal(result.commit, COMMITTED.commit);
+}));
+
+test("T28: a stop that really failed after an earlier committed record still replaces it, and a first failure is written as before", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "recovery-required", code: "NGHF-COMMIT-EXCEPTION", commit: null }, message: "inspect", now: at("2026-11-10T08:00:40.000Z") });
+  assert.equal(waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() }).result.status, "stop-failed");
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-2", result: { status: "not-applicable", code: "NGHF-PENDING-UNAVAILABLE", commit: null }, message: "no pending", now: at("2026-11-10T08:00:40.000Z") });
+  assert.equal(waitForHostCommit({ root: "unused", dispatch: "fix-2", after: AFTER }, { commonDir, ...clock() }).result.status, "stop-failed");
+}));
+
 // C29 K-38 (Glossover): "integration":"refused" came back without a reason, and the Elephant could not tell whether a step was needed.
 test("C29 K-38: a refused Main integration names its code and reason and says the delivery is committed and not re-dispatched", () => inside((commonDir) => {
   const refused = { ...COMMITTED, integration: { status: "refused", code: "SDC-AUTHORITY-CAS", reason: "reference-preimage-changed" } };
