@@ -46,8 +46,17 @@ export const SPLIT_MAX_CHANGED_FILES = Math.floor((dispatchCheckpointThreshold(C
  * failing part (1,000 lines and more); the figure is that weight, so the failing part is cut and a part of ordinary small files, which is far below it, is not. One observation, not a
  * distribution: change the figure here and nowhere else. A single file above it stays alone in its entry (a file is never cut). The split object gets no new field: the bound is
  * applied when the parts are built and every reader rebuilds the identical object.
+ * PO decision 2026-11-21 (the same consumer, a later range): a weight bound alone cut every healthy part too (135 entries where 26 were enough; only the one failing part had
+ * many files AND many lines). So weight cuts a part only together with the file count: a part is overloaded when it has more than SPLIT_MAX_CHANGED_FILES files, or at least
+ * SPLIT_HEAVY_PART_FILES files AND more than SPLIT_MAX_PART_LINES lines. A part of fewer files stays whole whatever it weighs.
  */
-export const SPLIT_MAX_PART_LINES = 1000;
+export const SPLIT_MAX_PART_LINES = 3000;
+/** The file count from which the weight bound applies (the failing part had 28 files and more than 6,000 lines). */
+export const SPLIT_HEAVY_PART_FILES = 20;
+/** The one overload rule every cut and every packing step uses. */
+export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
+  return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);
+}
 
 /** The base tool budget a Critic part of `files` paths is briefed with: the smallest base cap whose checkpoint comes after the estimated review, never above the working cap. */
 export function criticToolBudget(files) {
@@ -149,7 +158,7 @@ const isDeliveryRecord = (file) => DELIVERY_RECORD_PATH.test(file) && !SCRIPT_EX
  * are chunked. Neighbouring pieces are then packed together while they fit, so a range does not turn into many tiny Critics. Disjoint, covers every path, deterministic.
  */
 function cutByDirectory(paths, max, weigh) {
-  const fits = (items) => items.length <= max && weigh(items) <= SPLIT_MAX_PART_LINES;
+  const fits = (items) => !splitPartOverloaded(items.length, weigh(items), max);
   const pieces = (items, depth) => {
     if (items.length === 1 || fits(items)) return [items];
     const byDirectory = new Map();
@@ -164,7 +173,7 @@ function cutByDirectory(paths, max, weigh) {
       let current = [], weight = 0;
       for (const path of group) {
         const own = weigh([path]);
-        if (current.length > 0 && (current.length + 1 > max || weight + own > SPLIT_MAX_PART_LINES)) { chunks.push(current); current = []; weight = 0; }
+        if (current.length > 0 && splitPartOverloaded(current.length + 1, weight + own, max)) { chunks.push(current); current = []; weight = 0; }
         current.push(path);
         weight += own;
       }
@@ -190,7 +199,7 @@ function packSmallGroups(parts, max, taken, weigh) {
   const position = new Map(parts.map((part, index) => [part.id, index]));
   for (const part of [...parts].sort((left, right) => right.paths.length - left.paths.length || position.get(left.id) - position.get(right.id))) {
     const lines = weigh(part.paths);
-    const bin = bins.find((candidate) => candidate.size + part.paths.length <= max && candidate.lines + lines <= SPLIT_MAX_PART_LINES);
+    const bin = bins.find((candidate) => !splitPartOverloaded(candidate.size + part.paths.length, candidate.lines + lines, max));
     if (bin === undefined) bins.push({ size: part.paths.length, lines, first: position.get(part.id), members: [part] });
     else { bin.size += part.paths.length; bin.lines += lines; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
   }
@@ -260,7 +269,7 @@ export function criticReviewPaths({ root, result }) {
  * One entry per module of the approved architecture plan that owns a changed path (disjoint scopes: a path goes to the module whose owned-path pattern matches it most
  * specifically, ties by module id), plus ONE shared entry for every changed path no module owns, which is never dropped. Without exactly one approved plan every path is in
  * the shared group and `plan.status` says why. A group above the bound (the shared group without a plan, or one very large module) is cut along directories into entries
- * `<group>-part-<n>`, so no entry is larger than one Critic can read: no more than SPLIT_MAX_CHANGED_FILES files and, unless it is one file, no more than SPLIT_MAX_PART_LINES lines (C33-FR3). Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
+ * `<group>-part-<n>`, so no entry is larger than one Critic can read: no part is overloaded in the sense of splitPartOverloaded unless it is one file (C33-FR3, PO decision 2026-11-21). Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
  * @param {{ root: string, result: object }} input `result` is the library preflight result (status packet-ready, exact range).
  */
 export function buildCriticSplit({ root, result }) {
@@ -287,7 +296,7 @@ export function buildCriticSplit({ root, result }) {
   const lines = pathLines(root, candidate, reviewable);
   const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
   const cut = groups.flatMap((group) => {
-    if (group.paths.length === 1 || (group.paths.length <= SPLIT_MAX_CHANGED_FILES && weigh(group.paths) <= SPLIT_MAX_PART_LINES)) return [group];
+    if (group.paths.length === 1 || !splitPartOverloaded(group.paths.length, weigh(group.paths))) return [group];
     let suffix = 0;
     return cutByDirectory(group.paths, SPLIT_MAX_CHANGED_FILES, weigh).map((paths) => {
       do suffix += 1; while (moduleIds.has(`${group.id}-part-${suffix}`));

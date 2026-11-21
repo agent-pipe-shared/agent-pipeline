@@ -44,8 +44,8 @@ test("C33-FR3 the weight bound is one exported figure next to the file-count bou
   assert.ok(Number.isSafeInteger(splitLib.SPLIT_MAX_PART_LINES) && splitLib.SPLIT_MAX_PART_LINES > 0, `SPLIT_MAX_PART_LINES is ${splitLib.SPLIT_MAX_PART_LINES}`);
 });
 
-test("C33-FR3 a part of few files but many lines is cut further: no entry exceeds the weight bound unless it is one file, every path stays in exactly one entry, and the split is deterministic", () => {
-  const files = many(40, 80);
+test("C33-FR3 a part of many files and many lines is cut further: no entry is overloaded unless it is one file, every path stays in exactly one entry, and the split is deterministic", () => {
+  const files = many(40, 200);
   const fx = rangeFixture(files);
   try {
     const first = buildCriticSplit({ root: fx.root, result: fx.result });
@@ -55,7 +55,7 @@ test("C33-FR3 a part of few files but many lines is cut further: no entry exceed
     assert.ok(Object.values(files).reduce((sum, count) => sum + count, 0) > 2 * bound, "the fixture is heavy enough to need several parts");
     for (const entry of first.entries) {
       assert.ok(entry.paths.length <= SPLIT_MAX_CHANGED_FILES, `${entry.id}: ${entry.paths.length} files`);
-      assert.ok(entry.paths.length === 1 || weightOf(fx, entry.paths) <= bound, `${entry.id}: ${weightOf(fx, entry.paths)} lines above ${bound}`);
+      assert.ok(entry.paths.length === 1 || !splitLib.splitPartOverloaded(entry.paths.length, weightOf(fx, entry.paths)), `${entry.id}: ${entry.paths.length} files, ${weightOf(fx, entry.paths)} lines is overloaded`);
     }
     assert.deepEqual(first.entries.flatMap((entry) => entry.paths).sort(), Object.keys(files).sort(), "disjoint and covering");
     assert.deepEqual(buildCriticSplit({ root: fx.root, result: fx.result }), first, "admit rebuilds the identical object");
@@ -70,13 +70,37 @@ test("C33-FR3 a light range is cut exactly as the file-count bound alone cuts it
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
-test("C33-FR3 one file above the weight bound stays alone in its own entry and nothing is dropped; a deleted path weighs nothing and stays covered", () => {
+test("C33-FR3 one file above the weight bound is never cut and nothing is dropped: it shares an entry only with fewer files than the heavy-part count; a deleted path weighs nothing and stays covered", () => {
   const files = { ...many(30, 4), "src/a/huge.mjs": splitLib.SPLIT_MAX_PART_LINES + 500 };
   const fx = rangeFixture(files, ["src/a/old.mjs"]);
   try {
     const split = buildCriticSplit({ root: fx.root, result: fx.result });
     const holder = split.entries.find((entry) => entry.paths.includes("src/a/huge.mjs"));
-    assert.deepEqual(holder.paths, ["src/a/huge.mjs"], "the heavy file shares its entry with nothing else");
+    assert.ok(holder.paths.length === 1 || holder.paths.length < splitLib.SPLIT_HEAVY_PART_FILES, `the heavy file shares its entry with ${holder.paths.length - 1} paths`);
+    for (const entry of split.entries) assert.ok(entry.paths.length === 1 || !splitLib.splitPartOverloaded(entry.paths.length, weightOf(fx, entry.paths)), `${entry.id} is overloaded`);
     assert.deepEqual(split.entries.flatMap((entry) => entry.paths).sort(), [...Object.keys(files), "src/a/old.mjs"].sort());
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C33-FR3b (PO decision 2026-11-21) a part of few files stays whole however heavy it is: weight alone never cuts a healthy part", () => {
+  const fx = rangeFixture({ ...many(splitLib.SPLIT_HEAVY_PART_FILES - 5, 400, "src/a"), ...many(20, 5, "src/b") });
+  try {
+    const split = buildCriticSplit({ root: fx.root, result: fx.result });
+    assert.ok(split !== null, "35 files are above the file bound, so the range is split");
+    const holders = split.entries.filter((entry) => entry.paths.some((path) => path.startsWith("src/a/")));
+    assert.equal(holders.length, 1, "the 15 files of 6,000 lines in all stay in one entry");
+    assert.equal(holders[0].paths.filter((path) => path.startsWith("src/a/")).length, 15);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C33-FR3b (PO decision 2026-11-21) the measured failing shape, many files AND many lines in one module, is still cut; a light neighbour of the same file count is not", () => {
+  const fx = rangeFixture({ ...many(SPLIT_MAX_CHANGED_FILES, 230, "src/heavy"), ...many(SPLIT_MAX_CHANGED_FILES, 20, "src/light") });
+  try {
+    const split = buildCriticSplit({ root: fx.root, result: fx.result });
+    const heavy = split.entries.filter((entry) => entry.paths.some((path) => path.startsWith("src/heavy/")));
+    const light = split.entries.filter((entry) => entry.paths.some((path) => path.startsWith("src/light/")));
+    assert.ok(heavy.length >= 2, `28 files of 6,440 lines are cut (${heavy.length} entries)`);
+    assert.equal(light.length, 1, "28 files of 560 lines stay one entry");
+    for (const entry of split.entries) assert.ok(!splitLib.splitPartOverloaded(entry.paths.length, weightOf(fx, entry.paths)), `${entry.id} is overloaded`);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
