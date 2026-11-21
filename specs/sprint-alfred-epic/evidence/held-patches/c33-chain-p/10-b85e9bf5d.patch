@@ -1,0 +1,14 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+index 5ab6fe3ba52729a66d0abd44d5bf6fe5d3aabb3a..d3e06a43a43314b57efd892c53249784d465de7b 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+@@ -597,7 +597,8 @@ export const MODEL_EXCEPTION_REFUSAL_CODE = "DISPATCH-MODEL-EXCEPTION-ORCHESTRAT
+ function touchesModelExceptionStore(input) {
+   const toolInput = input?.tool_input;
+   if (toolInput === null || typeof toolInput !== "object") return false;
+-  const text = ["command", "CommandLine", "file_path", "path", "pattern", "notebook_path", "glob"].map((key) => (typeof toolInput[key] === "string" ? toolInput[key] : "")).join("\n");
++  // The notebook target is read through the shared write-target reader (NB08), exactly as the NotebookEdit tool names it.
++  const text = [...["command", "CommandLine", "file_path", "path", "pattern"].map((key) => (typeof toolInput[key] === "string" ? toolInput[key] : "")), writeTargetPath(toolInput, "NotebookEdit"), typeof toolInput.glob === "string" ? toolInput.glob : ""].join("\n");
+   const normalized = text.replaceAll("\\", "/").toLowerCase();
+   return /(?:^|[\s"'=]|scripts\/)dispatch-model-exception\.mjs(?![a-z0-9._-])/mu.test(normalized) || /dispatch-model-exception(?:\/|$|[\s"'])/mu.test(normalized);
+ }

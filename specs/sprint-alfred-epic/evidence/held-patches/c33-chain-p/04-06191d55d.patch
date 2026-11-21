@@ -1,0 +1,148 @@
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 0380f4cccb3f779514f787da43c815ce672a6ffe..06b1073acd1eef41b3d8f98f5692a46481b0e349 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -630,7 +630,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // this branch, so it never asks twice and a close already running is not broken. An acceptance recorded for this very candidate (committed or still uncommitted) is kept; a changed candidate asks again.
+       // Nothing is signed: the answer is an attribution record in the feature's acceptance.md.
+       const candidateHead = rawGit(["rev-parse", "HEAD"]);
+-      if (candidateHead === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate commit (HEAD) could not be read, so the acceptance cannot be bound to it.", `repair the repository, then rerun the identical command: ${rerun(again)}`);
++      if (candidateHead === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate commit (HEAD) could not be read, so the acceptance cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}`);
+       // C28 (AC-108, PO decision 2026-11-10 'Ablehnung im Close'): one fixed yes form. An answer that is not exactly that form is never an acceptance and no keyword is searched in it; the way out is the decline.
+       const yesForm = acceptanceYesForm(state.continuity?.runtime?.humanFacingLanguage);
+       const named = openChecks === null ? "" : ` --open-checks ${JSON.stringify(openChecks.join("; "))}`;
+@@ -748,7 +748,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+             else {
+               const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, proof, trustAnchors: trustAnchorsOf(root) });
+               if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof } };
+-              else Object.assign(signaturePending, { code: verified.code, refused: `The signed proof was refused (${verified.code}).${verified.code === FEATURE_ACCEPTANCE_CODES.noAnchor ? ` The project's trust anchors (project/critical-human-proof.json) hold no key, so no signature can pass yet: the PO runs the one-time key setup first: node ${PO_HUMAN_APPROVAL} setup --repo-root ${root} --directory <an external directory outside the repository>.` : verified.code === FEATURE_ACCEPTANCE_CODES.untrusted ? " The project's trust anchors (project/critical-human-proof.json) do not name the signing key." : ""}` });
++              else Object.assign(signaturePending, { code: verified.code, refused: `The signed proof was refused (${verified.code}).${verified.code === FEATURE_ACCEPTANCE_CODES.noAnchor ? ` The project's trust anchors (project/critical-human-proof.json) hold no key, so no signature can pass yet: the PO runs the one-time key setup first: node ${PO_HUMAN_APPROVAL} setup --repo-root ${root} --directory <an external directory outside the repository>.` : verified.code === FEATURE_ACCEPTANCE_CODES.untrusted ? ` The project's trust anchors (project/critical-human-proof.json) do not name the signing key. Normal case, the proof was signed from the wrong key directory: node ${PO_HUMAN_APPROVAL} set-po-key-directory --directory <directory that holds the anchored key> [--replace <current value>], then sign the request again and rerun the identical command with the new proof. Lost key or an intended key change: the trust anchor in project/critical-human-proof.json is changed only by a human, as a reviewed and committed edit; no command rotates it yet.` : ""}` });
+             }
+           }
+         }
+@@ -794,7 +794,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // Verify never reaches the human. This stop is AFTER writes and says so: the rerun with the answer discards those uncommitted outputs (discard-own-leftovers) and runs the Verify again on the same candidate.
+       if (accepted === null && signatureMode) {
+         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.
+-        if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `repair the repository, then rerun the identical command: ${rerun(again)}${named}`);
++        if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}${named}`);
+         const { request, requestPath, proofPath, code, refused } = signaturePending;
+         writeRepoJson(root, requestPath, request);
+         const noteArg = startedNote === null ? "" : ` --started-note ${JSON.stringify(startedNote)}`;
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index d79c8a2469d95bb3d2951cb996b50a437a31aa2e..c5063083890e3be882ab575330a131c039029866 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1571,6 +1571,36 @@ test("C33-ACC-S3: signature mode: an untrusted key, a wrong signature and an unr
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++test("C33-ACCEPT-HEAL2 (AC-108 closest): an untrusted signing key names both heals: the key directory command, and a human reviewed edit of the anchor; the code and stop are unchanged", () => {
++  const f = signatureFixture();
++  try {
++    const asked = oneShotClose(f.input, { runCommand: f.runner }); const requestPath = requestPathOf(asked.stop);
++    const stranger = generateKeyPairSync("ed25519");
++    const signed = signAcceptance(f, requestPath, { key: stranger.privateKey, reference: "other-key", pem: stranger.publicKey.export({ type: "spki", format: "pem" }) });
++    const refused = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, { runCommand: f.runner });
++    assert.equal(refused.status, "stopped"); assert.equal(refused.stop.code, "ACCEPTANCE-PROOF-KEY-UNTRUSTED");
++    assert.match(refused.stop.repair, /project\/critical-human-proof\.json/u);
++    assert.match(refused.stop.repair, /po-human-approval\.mjs set-po-key-directory --directory <directory that holds the anchored key>/u);
++    assert.match(refused.stop.repair, /\[--replace <current value>\]/u);
++    assert.match(refused.stop.repair, /lost key or an intended key change: the trust anchor in project\/critical-human-proof\.json is changed only by a human, as a reviewed and committed edit/iu);
++    assert.match(refused.stop.repair, /no command (?:rotates|does)/u);
++    nothingRecorded(f);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C33-ACCEPT-HEAL2 (AC-108 closest): ONESHOT-HEAD-UNREADABLE names the read-only diagnosis, in the signature stop and in the candidate read; code and stop unchanged", () => {
++  const f = signatureFixture();
++  try {
++    for (const spec of [["HEAD^{tree}"], ["HEAD"]]) {
++      const runner = (executable, argv) => (executable === "git" && argv[0] === "rev-parse" && argv.length === 2 && argv[1] === spec[0] ? { status: 128, stdout: "", stderr: "fatal" } : f.runner(executable, argv));
++      const refused = oneShotClose(f.input, { runCommand: runner });
++      assert.equal(refused.status, "stopped", spec[0]); assert.equal(refused.stop.code, "ONESHOT-HEAD-UNREADABLE", spec[0]);
++      assert.ok(refused.stop.repair.includes("git rev-parse --verify HEAD^{tree}") && refused.stop.repair.includes("git fsck --no-dangling"), refused.stop.repair);
++      assert.match(refused.stop.repair, /then rerun the identical command/u);
++    }
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("C33-ACC-S3: signature mode without a trust anchor in the project: the signed proof cannot pass (ACCEPTANCE-NO-TRUST-ANCHOR) and the repair names the one-time key setup", () => {
+   const f = signatureFixture({ anchor: false });
+   try {
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index 0837373d16f68bf8c590aef9da7182b275f51c0f..ec6dc8462746faea961b1f9707c700d389a14493 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -1308,6 +1308,10 @@ function runSigningOpenssl(args, cwd, dependencies, passphraseKey) {
+ 
+ /** C30I-S6: the one printed failure line of a ceremony, plus the repair a refusal carries (a registry or ceremony refusal sets `repair`; before, it was dropped). */
+ export function formatHumanApprovalFailure(error) {
++  // The PO ceremony owner refusals (lib/po-human-approval-ceremony-core.mjs) are typed refusals: the code, the cause and the repair. The wording repeats stateAuthorityOwnerRefusalCauseAndRepair (scripts/pipeline-state.mjs); the layers do not import each other.
++  if (error?.name === "PoCeremonyOwnerError" && /^PO-CEREMONY-EXECUTOR-(?:UNREGISTERED|INVALID|CONFLICT)$/u.test(String(error.code))) {
++    return `PO-HUMAN-APPROVAL-FAILED: ${error.code}: ${error.message}, so this plugin installation or runtime loaded the PO ceremony in an unsupported way (a second copy, a custom loader or preload) and no ceremony runs.\nRepair: refresh the plugin installation with \`claude plugin update pipeline-core@agent-pipeline-local --scope user\` (the Claude local-marketplace install; other installs and the steps: docs/claude-local-plugin-development.md, "Update an existing local build"), restart the session, and run the same command again. Nothing was signed or written.\n`;
++  }
+   return `PO-HUMAN-APPROVAL-FAILED: ${error.message}\n${typeof error?.repair === "string" && error.repair !== "" ? `Repair: ${error.repair}\n` : ""}`;
+ }
+ 
+@@ -2734,7 +2738,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
+         invalidRequest = "the SBOM override request does not bind its exact feature, findings, candidate and intent digest"; break;
+       case FEATURE_ACCEPTANCE_REQUEST_SCHEMA:
+         record = describeFeatureAcceptanceRequest(scratchRequestRecord, intentSha256);
+-        invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest"; break;
++        invalidRequest = "the feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest: the request file was changed after it was written; delete it and rerun the identical finish-feature.mjs command, which writes a fresh request. Nothing was signed"; break;
+       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
+         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
+       default:
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 83d5f6709436b86c5f78d6f670f40492a6212bca..d1424e486265d2223c0d30d7d73f5dda19cb0756 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -1530,6 +1530,23 @@ test("a feature-acceptance proof is refused for another candidate, course, open
+   }
+ });
+ 
++test("C33-ACCEPT-HEAL2 (AC-108 closest): the refusal of a feature-acceptance request that does not bind names its heal: delete the request and rerun the identical finish-feature command; nothing is signed", () => {
++  const dirs = fixtureDirs();
++  try {
++    keyFixture(dirs.directory);
++    const request = faRecord.createFeatureAcceptanceRequest(faInput());
++    const name = faWriteRequest(dirs, { ...request, startedNote: "another note", intentSha256: request.intentSha256 });
++    let asked = 0;
++    assert.throws(() => runHumanApproval(["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", `scratch/${name}`], { readConfirmation: () => { asked += 1; return "approve"; } }),
++      (error) => /feature-acceptance request does not bind its exact feature, candidate, Critic course, open checks and intent digest/u.test(error.message)
++        && /changed after it was written/u.test(error.message) && /delete it/u.test(error.message) && /rerun the identical finish-feature\.mjs command/u.test(error.message) && /writes a fresh request/u.test(error.message));
++    assert.equal(asked, 0);
++    assert.equal(existsSync(join(dirs.repoRoot, "scratch", name.replace("request", "proof"))), false, "nothing was signed");
++  } finally {
++    cleanup(dirs);
++  }
++});
++
+ test("sign-intent refuses a feature-acceptance request whose bound parts no longer match its intent digest before any passphrase prompt", () => {
+   const dirs = fixtureDirs();
+   try {
+@@ -7274,6 +7291,23 @@ test("C30I-S6 (2)+(4): three refused passphrases end the run cleanly with one li
+   } finally { cleanup(dirs); }
+ });
+ 
++test("C33-ACCEPT-HEAL2 (AC-108 closest): a PO-CEREMONY-EXECUTOR refusal prints as a typed refusal with cause and plugin-refresh repair, never a raw stack", async () => {
++  const { formatHumanApprovalFailure } = await import("./po-human-approval.mjs");
++  const { registerPoHumanApprovalCeremonyExecutor } = await import("../lib/po-human-approval-ceremony-core.mjs");
++  let thrown = null;
++  try { registerPoHumanApprovalCeremonyExecutor("not a function"); } catch (error) { thrown = error; }
++  assert.equal(thrown?.code, "PO-CEREMONY-EXECUTOR-INVALID");
++  for (const code of ["PO-CEREMONY-EXECUTOR-UNREGISTERED", "PO-CEREMONY-EXECUTOR-INVALID", "PO-CEREMONY-EXECUTOR-CONFLICT"]) {
++    const error = Object.assign(new Error("owner refusal"), { name: "PoCeremonyOwnerError", code });
++    const printed = formatHumanApprovalFailure(error);
++    assert.match(printed, new RegExp(`^PO-HUMAN-APPROVAL-FAILED: ${code}: `, "u"));
++    assert.match(printed, /\nRepair: refresh the plugin installation with `claude plugin update pipeline-core@agent-pipeline-local --scope user`/u);
++    assert.match(printed, /docs\/claude-local-plugin-development\.md/u); assert.match(printed, /restart the session, and run the same command again/u); assert.match(printed, /Nothing was signed or written/u);
++    assert.doesNotMatch(printed, /\n\s+at /u);
++  }
++  assert.match(formatHumanApprovalFailure(thrown), /PO-CEREMONY-EXECUTOR-INVALID/u);
++});
++
+ test("C30I-S6: the printed failure of a ceremony carries the repair a refusal names, on its own line, and stays one line when there is none", async () => {
+   const { formatHumanApprovalFailure } = await import("./po-human-approval.mjs");
+   assert.equal(formatHumanApprovalFailure(new Error("plain refusal")), "PO-HUMAN-APPROVAL-FAILED: plain refusal\n");

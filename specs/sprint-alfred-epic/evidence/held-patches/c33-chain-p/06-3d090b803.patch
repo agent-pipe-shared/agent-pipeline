@@ -1,0 +1,52 @@
+diff --git a/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md b/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md
+index 3baf20ec235d8317cdfe68800a21b669054eaa9e..ec47b33a72881e1bfa0081ad2ab4bde000eec309 100644
+--- a/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md
++++ b/backlog/items/2026-08-29-dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome.md
+@@ -10,7 +10,7 @@ closure_commit: 01062acb163f01c592922009a4af8e1b5d5c951e
+ closure_evidence: plugins/pipeline-core/scripts/dispatch-authorship-verify.test.mjs
+ created: 2026-08-29
+ sprint: nova
+-done_when: contains plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs pipeline.dispatch-record-briefing-fields-enforced
++done_when: contains plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs pipeline.dispatch-record-briefing-fields-enforced
+ source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md §3.1), cited by scratch/greenfield-triage-2026-08-29.md finding F18, observed during the 2026-08-29 three-runner greenfield test."
+ ---
+ 
+diff --git a/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md b/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md
+index 6cc9f02e8c2af2930e5aa4bd51af5da70759b0eb..e68d787de7b73eaf64d0e173e050219746c1be36 100644
+--- a/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md
++++ b/backlog/items/2026-08-29-identity-attestation-fails-open-on-unresolved-transcript-path.md
+@@ -10,7 +10,7 @@ closure_repository: self
+ closure_commit: 683b8fcc51ec0c32aff82e830717627f520ff401
+ closure_evidence: plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+ sprint: nova
+-done_when: contains plugins/pipeline-core/hooks/guard-dispatch-budget.mjs pipeline.identity-attestation-fail-closed-fallback
++done_when: contains plugins/pipeline-core/lib/subagent-identity-core.mjs pipeline.identity-attestation-fail-closed-fallback
+ source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md, section 3.1), observed during the 2026-08-29 three-runner greenfield test; this is the only one of the three runs that actually shipped code."
+ ---
+ 
+diff --git a/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md b/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md
+index fd31d850f24deadba963275a8bc016e20d38a04c..3360436a87d28e2b47c99ba17371fb01f19d5153 100644
+--- a/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md
++++ b/backlog/items/2026-08-29-prd-binding-precedes-framing-with-no-reopen-path-back.md
+@@ -10,7 +10,7 @@ closure_repository: self
+ closure_commit: eb157d2c859e4d22bbb847742e58ceaa4fe10f92
+ closure_evidence: plugins/pipeline-core/lib/plan-spec-state-v2.test.mjs
+ sprint: nova
+-done_when: contains plugins/pipeline-core/lib/plan-spec-state-v2.mjs pipeline.reopen-bound-unsubmitted-prd
++done_when: contains plugins/pipeline-core/lib/plan-spec-state-v2-schema.mjs pipeline.reopen-bound-unsubmitted-prd
+ source: "Claude/Windows self-audit report (docs/pipeline-audit-claude-session.md, sections 2 and 3.2), observed during the 2026-08-29 three-runner greenfield test. Claude had no way back from this state; Codex succeeded only because it happened to author framing before binding occurred."
+ ---
+ 
+diff --git a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+index 371ca5cdb0973823182174abfeea62e4c6e6362f..b4a6cbc6269e2b3012716f1ca0946e9598213be7 100644
+--- a/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
+@@ -28,7 +28,7 @@
+ //         without origin is a producer record (role-dispatch-preflight) and stays authoritative: a tampered briefing after
+ //         it is refused DISPATCH-BRIEFING-DIGEST-MISMATCH, as are two different briefings of one slice in one call.
+ //         Only a dispatch that is itself recorded (a Goldfish briefing) can supersede an admission record.
+-//         Candidate 33 (L2-dispatch, commit a76ea6462f): the route binding (buildBriefingRoute, evaluateBriefingRoute, briefingSha256) is DEFINED in
++//         Candidate 33 (L2-dispatch, guard half): the route binding (buildBriefingRoute, evaluateBriefingRoute, briefingSha256) is DEFINED in
+ //         lib/guard-dispatch-core.mjs; hooks/guard-dispatch.mjs imports and re-exports it and still holds the admission step
+ //         (recordAdmittedBriefingRoutes). The caller set below is therefore stated against the new defining file: buildBriefingRoute is
+ //         CALLED only by the producer lib/dispatch-briefing-route-record.mjs (which now imports it from the core); the hook's mention is the
