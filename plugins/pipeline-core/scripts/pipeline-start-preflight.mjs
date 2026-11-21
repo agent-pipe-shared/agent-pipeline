@@ -19,7 +19,7 @@ import { observeArchitectureAdoptionOrientation } from "../lib/architecture-adop
 import { inspectArchitectureDecisionContinuity } from "../lib/architecture-decision-continuity.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { projectContinuityAuthorityDrift } from "../lib/continuity-authority-drift.mjs";
-import { readState as readContinuityState } from "./continuity-status.mjs";
+import { readState as readContinuityState } from "../lib/continuity-status-core.mjs";
 // NVA-K-DRIVERREACH (backlog: 2026-08-28-the-guided-driver-is-neither-discoverable-nor-
 // runnable.md): the same typed readiness check the readiness guard itself uses
 // (guard-lifecycle-ready.mjs), reused here read-only to decide whether THIS bootstrap's
@@ -60,8 +60,8 @@ import {
   inspectSignedDescriptorCustodyRepository,
   listActiveSessionDescriptors,
 } from "../lib/worktree-lifecycle.mjs";
-import { planInstall } from "./pre-push-hook-install.mjs";
-import { MANDATORY_HOOK_IDS, applyMandatoryHookGate, assessMandatoryHookReadiness, checkCloneProvisioning } from "./check-clone-provisioning.mjs";
+import { planInstall } from "../lib/pre-push-hook-install-core.mjs";
+import { MANDATORY_HOOK_IDS, applyMandatoryHookGate, assessMandatoryHookReadiness, checkCloneProvisioning } from "../lib/check-clone-provisioning-core.mjs";
 import { WSL_FRESHNESS_BOUNDARY_ID } from "./ruleset-freshness.mjs";
 // The manifest-version resolver and the bootstrap scratch lifecycle live in a lib core so hooks import them without reaching into scripts/.
 // `export ... from` makes no local binding, so the two functions this file calls itself are imported separately.
@@ -77,7 +77,7 @@ import {
   installedPluginAttestationSetupCommand,
   writeClaudeRegistryInstalledPluginReceipt,
   verifyLocalDevelopmentInstalledPluginReceipt,
-} from "./installed-plugin-attestation-host.mjs";
+} from "../lib/installed-plugin-attestation-host-core.mjs";
 
 function collectRelativeFiles(rootDir, subdirs = ["agents", "skills", "templates"]) {
   const files = [];
