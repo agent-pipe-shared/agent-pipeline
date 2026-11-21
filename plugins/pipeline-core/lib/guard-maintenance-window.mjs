@@ -1057,6 +1057,10 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   // Candidate 33 (layering preflight dependencies): the clone-provisioning check and the installed-plugin attestation host code live in lib/ and the kernel-listed preflight and the two facade scripts import or re-export them.
   "plugins/pipeline-core/lib/check-clone-provisioning-core.mjs",
   "plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs",
+  // Candidate 33 (layering preflight observer): the preflight observer and its declaration closure live in lib/ cores; the kernel-listed preflight script imports and re-exports them, and the kernel-listed guard file lib/guard/command-catalogue.mjs imports the observer core.
+  "plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs",
+  "plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs",
+  "plugins/pipeline-core/lib/pipeline-start-preflight-plugin-core.mjs",
   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",

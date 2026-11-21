@@ -117,3 +117,116 @@ export function runBootstrapScratchLifecycle({
   }
   return { schema: SCRATCH_LIFECYCLE_SCHEMA, sweep, binding, faults };
 }
+
+export const PREFLIGHT_ROLE_SCOPE_SCHEMA = "pipeline.preflight-role-scope.v1";
+
+const carriesExecutableAction = (action) => action !== null && typeof action === "object"
+  && (typeof action.executable === "string" || (Array.isArray(action.argv) && action.argv.length > 0));
+
+/** A copy of `entries` with every non-null `repairAction` set to null, and whether any was set. */
+function withoutRepairActions(entries) {
+  if (!Array.isArray(entries)) return { entries, removed: false };
+  let removed = false;
+  const next = entries.map((entry) => {
+    if (entry === null || typeof entry !== "object" || entry.repairAction === null || entry.repairAction === undefined) return entry;
+    removed = true;
+    return { ...entry, repairAction: null };
+  });
+  return { entries: next, removed };
+}
+
+/**
+ * AC-245 / P1-1 (role-dependent preflight). For a Goldfish or Critic the envelope keeps the whole diagnosis
+ * (`status`, reason codes, states, advisory text) but carries no executable Elephant/Coordinator action:
+ * an action with an `executable` or a non-empty `argv` becomes null (a non-executable advisory stays),
+ * `installedPluginAttestation.setupAction`/`terminalTemplate` are dropped, `prePushHook.installCommand` and the
+ * `repairAction` strings of the hook reports become null. `roleScope` names what was withheld and routes
+ * admitted test commands to the declared execution boundary from the first call. Pure: it builds new objects
+ * and never mutates the envelope it is given.
+ */
+export function scopePreflightToRole(envelope, { role }) {
+  const withheld = new Set();
+  const scoped = { ...envelope };
+  if (carriesExecutableAction(scoped.nextAction)) {
+    scoped.nextAction = null;
+    withheld.add("nextAction");
+  }
+  if (scoped.installedPluginAttestation !== null && typeof scoped.installedPluginAttestation === "object") {
+    const { setupAction, terminalTemplate, ...rest } = scoped.installedPluginAttestation;
+    if (setupAction !== undefined) withheld.add("installedPluginAttestation.setupAction");
+    if (terminalTemplate !== undefined) withheld.add("installedPluginAttestation.terminalTemplate");
+    if (setupAction !== undefined || terminalTemplate !== undefined) scoped.installedPluginAttestation = rest;
+  }
+  const prePush = scoped.prePushHook;
+  if (prePush !== null && typeof prePush === "object" && prePush.installCommand !== null && prePush.installCommand !== undefined) {
+    scoped.prePushHook = { ...prePush, installCommand: null };
+    withheld.add("prePushHook.installCommand");
+  }
+  const orientation = scoped.architectureOrientation;
+  if (orientation !== null && typeof orientation === "object" && carriesExecutableAction(orientation.nextAction)) {
+    scoped.architectureOrientation = { ...orientation, nextAction: null };
+    withheld.add("architectureOrientation.nextAction");
+  }
+  if (scoped.cloneProvisioning !== null && typeof scoped.cloneProvisioning === "object") {
+    const checks = withoutRepairActions(scoped.cloneProvisioning.checks);
+    if (checks.removed) {
+      scoped.cloneProvisioning = { ...scoped.cloneProvisioning, checks: checks.entries };
+      withheld.add("cloneProvisioning.repairAction");
+    }
+  }
+  if (scoped.mandatoryHookReadiness !== null && typeof scoped.mandatoryHookReadiness === "object") {
+    for (const key of ["required", "nonGating"]) {
+      const list = withoutRepairActions(scoped.mandatoryHookReadiness[key]);
+      if (list.removed) {
+        scoped.mandatoryHookReadiness = { ...scoped.mandatoryHookReadiness, [key]: list.entries };
+        withheld.add("mandatoryHookReadiness.repairAction");
+      }
+    }
+  }
+  const executionBoundary = scoped.executionBoundary;
+  scoped.roleScope = {
+    schema: PREFLIGHT_ROLE_SCOPE_SCHEMA,
+    role,
+    coordinatorActionsWithheld: [...withheld].sort(),
+    testCommands: {
+      executionBoundary,
+      route: executionBoundary === "default" ? "default" : "host-boundary-from-first-call",
+    },
+  };
+  return scoped;
+}
+
+export const MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE = "MODEL-ROLE-BOOTSTRAP-UNAVAILABLE";
+
+/** The statuses the readback field carries as their own (Ruling 84 F4). A pending human confirmation or a
+ * pending admission is not an outage, so it is reported as itself; everything else folds to `unavailable`. */
+const MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES = new Set(["ready", "confirmation-required", "admission-pending"]);
+
+/** The readback field: only the bootstrap's own `status` and `code`, folded to a closed shape. */
+export function modelRoleBootstrapField(value) {
+  const code = typeof value?.code === "string" ? value.code : MODEL_ROLE_BOOTSTRAP_UNAVAILABLE_CODE;
+  return {
+    status: MODEL_ROLE_BOOTSTRAP_PASSTHROUGH_STATUSES.has(value?.status) ? value.status : "unavailable",
+    code,
+    // W2: a policy-required refusal states how to fix it instead of leaving the session to guess.
+    ...(code === "MODEL-ROLE-BOOTSTRAP-POLICY-REQUIRED"
+      ? { nextAction: "Set the model and effort for this role in pipeline.user.yaml (model routing), or run node scripts/model-role-bootstrap.mjs in the plugin root to see the policy it requires, then rerun the preflight." }
+      : {}),
+  };
+}
+
+/**
+ * Conditional thenable (Ruling 69): a plain bootstrap value attaches synchronously; a thenable makes the
+ * return a Promise of the same envelope. A throw or a rejection becomes a present `unavailable` field --
+ * never an absent one, and never a change of the envelope's own status.
+ */
+export function attachModelRoleBootstrap(envelope, runModelRoleBootstrapFn, args) {
+  const attach = (value) => ({ ...envelope, modelRoleBootstrap: modelRoleBootstrapField(value) });
+  let value;
+  try { value = runModelRoleBootstrapFn(args); }
+  catch { return attach(null); }
+  if (value !== null && typeof value === "object" && typeof value.then === "function") {
+    return value.then(attach, () => attach(null));
+  }
+  return attach(value);
+}

@@ -1130,7 +1130,7 @@ check("CSW-T2 only the concurrent-session warning opts into probable liveness: n
     }
   };
   for (const sub of ["lib", "scripts", "hooks"]) walk(join(pluginRoot, sub));
-  assert.deepEqual(holders.sort(), ["lib/worktree-lifecycle.mjs", "scripts/pipeline-start-preflight.mjs"]);
+  assert.deepEqual(holders.sort(), ["lib/pipeline-start-preflight-hooks-core.mjs", "lib/worktree-lifecycle.mjs"]);
 });
 
 check("D0 session-cleanup CLI accepts descriptor ownership without receiving the nonce", () => {

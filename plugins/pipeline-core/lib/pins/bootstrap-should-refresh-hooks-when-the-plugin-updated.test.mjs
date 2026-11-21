@@ -317,33 +317,46 @@ test("P4: the readback is also present on a non-ready (hook-refresh-required) en
 
 // ===== P5 : RED -- each point can fail (scratch mirrors of production, mutated) ==================================
 /** Load a mutated copy of a production script from scratch/, rewriting relative imports to absolute URLs. */
+// The preflight observer and the code it reaches live in lib cores (candidate 33): a mutation of one of those cores is loaded as a copy, and a
+// copy of the observer core is pointed at it, so the mutant observer really runs the mutated code.
+const libDir = resolve(here, "..");
+const OBSERVE_CORE = "pipeline-start-preflight-observe-core.mjs";
 async function loadMutant(file, mutate) {
-  const original = readFileSync(join(scriptsDir, file), "utf8");
+  const isCore = /^pipeline-start-preflight(?:-[a-z]+)?-core\.mjs$/u.test(file);
+  const baseDir = isCore ? libDir : scriptsDir;
+  const original = readFileSync(join(baseDir, file), "utf8");
   const mutated = mutate(original);
   assert.notEqual(mutated, original, `mutation must change ${file} (otherwise the RED proof is vacuous)`);
-  const rewritten = mutated.replace(/(from\s+|import\s*\(\s*)"(\.{1,2}\/[^"]+)"/gu,
-    (_m, head, spec) => `${head}"${pathToFileURL(resolve(scriptsDir, spec)).href}"`);
-  const out = join(work, `mutant-${++counter}-${file}`);
-  writeFileSync(out, rewritten);
-  return import(pathToFileURL(out).href);
+  const redirects = new Map();
+  const write = (name, text, dir) => {
+    const rewritten = text.replace(/(from\s+|import\s*\(\s*)"(\.{1,2}\/[^"]+)"/gu,
+      (_m, head, spec) => `${head}"${redirects.get(resolve(dir, spec)) ?? pathToFileURL(resolve(dir, spec)).href}"`);
+    const out = join(work, `mutant-${++counter}-${name}`);
+    writeFileSync(out, rewritten);
+    return out;
+  };
+  const out = write(file, mutated, baseDir);
+  if (!isCore || file === OBSERVE_CORE) return import(pathToFileURL(out).href);
+  redirects.set(join(libDir, file), pathToFileURL(out).href);
+  return import(pathToFileURL(write(OBSERVE_CORE, readFileSync(join(libDir, OBSERVE_CORE), "utf8"), libDir)).href);
 }
 
 test("RED P1/P2: advice-only preflight (stale hooks no longer escalate) is caught by the enforcement assertions", async () => {
-  const mutant = await loadMutant("pipeline-start-preflight.mjs", (s) => s.replace("if (!staleReady) return unchanged;", "return unchanged;"));
+  const mutant = await loadMutant("pipeline-start-preflight-hooks-core.mjs", (s) => s.replace("if (!staleReady) return unchanged;", "return unchanged;"));
   const { result } = await runWith(mutant.observePipelineStartPreflight, { role: "elephant", hooks: { preCommit: "refresh", commitMsg: "refresh" } });
   assert.equal(result.status, "ready", "mutant behaves like the 2026-10-08 failure: confirmation line unblocked");
   assert.throws(() => assertStaleHookEnforced(result, [COMMIT_MSG, PRE_COMMIT]), assert.AssertionError);
 });
 
 test("RED P1/P2: a refresh that leaks to Goldfish would be caught by the control", async () => {
-  const mutant = await loadMutant("pipeline-start-preflight.mjs", (s) => s.replace(
+  const mutant = await loadMutant("pipeline-start-preflight-hooks-core.mjs",(s) => s.replace(
     'if (role === "goldfish" || role === "critic" || (baseStatus !== "ready" && !softOffer)) return unchanged;', 'if ((baseStatus !== "ready" && !softOffer)) return unchanged;'));
   const { result } = await runWith(mutant.observePipelineStartPreflight, { role: "goldfish", hooks: { preCommit: "refresh" } });
   assert.notEqual(result.status, "ready", "mutant gates the Goldfish");
 });
 
 test("RED P4: a preflight that drops the model-role readback is caught", async () => {
-  const mutant = await loadMutant("pipeline-start-preflight.mjs", (s) => s.replace(
+  const mutant = await loadMutant("pipeline-start-preflight-core.mjs",(s) => s.replace(
     "return { ...envelope, modelRoleBootstrap: modelRoleBootstrapField(value) }", "return { ...envelope }").replace(
     "const attach = (value) => ({ ...envelope, modelRoleBootstrap: modelRoleBootstrapField(value) });", "const attach = () => ({ ...envelope });"));
   const { result } = await runWith(mutant.observePipelineStartPreflight, { role: "elephant", hooks: {} });
@@ -470,7 +483,7 @@ test("P7 journey: soft version mismatch with stale hooks -> one refresh action -
 });
 
 test("RED P7: a bootstrap that offers the hook refresh whatever the base status was is caught by the soft-advisory boundary", async () => {
-  const mutant = await loadMutant("pipeline-start-preflight.mjs", (s) => s.replace(
+  const mutant = await loadMutant("pipeline-start-preflight-hooks-core.mjs",(s) => s.replace(
     'if (role === "goldfish" || role === "critic" || (baseStatus !== "ready" && !softOffer)) return unchanged;', 'if (role === "goldfish" || role === "critic") return unchanged;'));
   const { result } = await runWith(mutant.observePipelineStartPreflight, { role: "elephant", hooks: { preCommit: "refresh", commitMsg: "refresh" }, installedVersion: "0.4.5+test", observation: rejectedObservation });
   assert.equal(result.status, "hook-refresh-required", "mutant offers the refresh although the soft cause is the failed attestation");
@@ -478,14 +491,14 @@ test("RED P7: a bootstrap that offers the hook refresh whatever the base status 
 });
 
 test("RED P7 keep: a soft refresh that reaches a Goldfish is caught by the role keep case", async () => {
-  const mutant = await loadMutant("pipeline-start-preflight.mjs", (s) => s.replace(
+  const mutant = await loadMutant("pipeline-start-preflight-hooks-core.mjs",(s) => s.replace(
     'if (role === "goldfish" || role === "critic" || (baseStatus !== "ready" && !softOffer)) return unchanged;', 'if ((baseStatus !== "ready" && !softOffer)) return unchanged;'));
   const { result } = await runWith(mutant.observePipelineStartPreflight, { role: "goldfish", hooks: STALE_TWO, installedVersion: "0.4.4+test" });
   assert.notEqual(result.nextAction?.kind, "advisory", "the mutant changes what the Goldfish is given under the soft status");
 });
 
 test("RED P7 keep: offering the refresh for every soft cause is caught (failed attestation, ambiguous registry)", async () => {
-  const mutant = await loadMutant("pipeline-start-preflight.mjs", (s) => s.replace(
+  const mutant = await loadMutant("pipeline-start-preflight-observe-core.mjs",(s) => s.replace(
     "softVersionMismatchOnly: installedIdentity?.ambiguous !== true && !attestationFailed && installedVersion !== null && installedVersion !== version,", "softVersionMismatchOnly: true,"));
   const failed = (await runWith(mutant.observePipelineStartPreflight, { role: "elephant", hooks: STALE_TWO, installedVersion: "0.4.4+test", observation: rejectedObservation })).result;
   assert.equal(failed.nextAction?.kind, "command", "mutant offers the action under a failed attestation");

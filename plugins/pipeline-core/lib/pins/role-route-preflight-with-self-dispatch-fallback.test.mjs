@@ -488,7 +488,8 @@ const readUnix = (rel) => readFileSync(join(repoRoot, rel), "utf8").replace(/\r\
 const flatten = (text) => text.replace(/\s+/g, " ");
 
 test("point 6: the declaration string the briefing names is exactly the one the preflight emits", () => {
-  const source = readFileSync(join(pluginRoot, "scripts", "pipeline-start-preflight.mjs"), "utf8");
+  // The role scope (scopePreflightToRole) lives in the lib core since candidate 33; the script re-exports it.
+  const source = readFileSync(join(pluginRoot, "lib", "pipeline-start-preflight-core.mjs"), "utf8");
   assert.ok(source.includes(`"${ROUTE_DECLARATION}"`), "preflight declares the route string");
 });
 
