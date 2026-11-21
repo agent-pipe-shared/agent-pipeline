@@ -1,0 +1,444 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 1594b92a7f..c4a702fc93 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -3003,7 +3003,8 @@
+           "AHE12",
+           "AHE13",
+           "AHE14",
+-          "AHE15"
++          "AHE15",
++          "AHE16"
+         ],
+         "maxBytes": 65536
+       },
+@@ -3380,6 +3381,76 @@
+         "maxBytes": 65536
+       },
+       "previousPolicySha256": "c2b85a98ae4ea51d705ccc296a66ed2541c61146a442608fe9a614411afb8cf8"
++    },
++    {
++      "name": "dispatch-provenance-tests",
++      "file": "harness/scripts/check-dispatch-provenance.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "CDP001",
++          "CDP002",
++          "CDP003",
++          "CDP004",
++          "CDP005",
++          "CDP006",
++          "CDP007",
++          "CDP008",
++          "CDP009",
++          "CDP010",
++          "CDP011",
++          "CDP012",
++          "CDP013",
++          "CDP014",
++          "CDP015",
++          "CDP016",
++          "CDP017",
++          "CDP018",
++          "CDP019",
++          "CDP020",
++          "CDP021",
++          "CDP022",
++          "CDP023",
++          "CDP024",
++          "CDP025",
++          "CDP026",
++          "CDP027",
++          "CDP028",
++          "CDP029",
++          "CDP030",
++          "CDP031",
++          "CDP032",
++          "CDP033",
++          "CDP034",
++          "CDP035",
++          "CDP036",
++          "CDP037",
++          "CDP038",
++          "CDP039"
++        ],
++        "maxBytes": 65536
++      },
++      "previousPolicySha256": "b7c5155ce48092b4f1113435a782acb70e00e2c8b0ceb70c8b03102e739d723d"
++    },
++    {
++      "name": "po-only-discard-boundary-tests",
++      "file": "plugins/pipeline-core/lib/guard/po-only-discard-boundary.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "PODB001",
++          "PODB002",
++          "PODB003",
++          "PODB004",
++          "PODB005",
++          "PODB006",
++          "PODB007",
++          "PODB008",
++          "PODB009"
++        ],
++        "maxBytes": 65536
++      },
++      "previousPolicySha256": "27b7b3e54c6a459d103a20cf75ef3b8b588c0e698edaaa0dec634a8a478d2229"
+     }
+   ]
+ }
+diff --git a/harness/scripts/check-consumer-safe-paths.mjs b/harness/scripts/check-consumer-safe-paths.mjs
+index f1d45be823..fe17479a28 100644
+--- a/harness/scripts/check-consumer-safe-paths.mjs
++++ b/harness/scripts/check-consumer-safe-paths.mjs
+@@ -487,7 +487,7 @@ export const ALLOWLIST = Object.freeze([
+       "Class B: doc comment example of the elephant-generated trailer form naming this repository's own generator script, self-application-only (the closed ELEPHANT_GENERATOR_ALLOWLIST below only ever names scripts that exist in THIS repo's harness/, never a consumer path assumption).",
+   },
+   {
+-    file: "plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs",
++    file: "plugins/pipeline-core/lib/dispatch-authorship-verify-core.mjs",
+     match: "\"harness/scripts/generate-agent-obligations.mjs\",",
+     reason:
+       "Class B: ELEPHANT_GENERATOR_ALLOWLIST's Map key and scriptPath field both end in this exact substring, this repository's own generator script -- same self-application-only reasoning as the doc comment entry above.",
+@@ -540,7 +540,7 @@ export const ALLOWLIST = Object.freeze([
+     reason: "Class B: source comment, not an operator-facing message.",
+   },
+   {
+-    file: "plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs",
++    file: "plugins/pipeline-core/lib/gitleaks-core.mjs",
+     match: "harness/scripts/security-adapters/gitleaks.mjs`, also three directories deep",
+     reason: "Class B: source comment (VFX-SECURITY, 2026-08-26) citing this file's pre-merge Phoenix-branch location for the arithmetic-correction explanation, not an operator-facing message.",
+   },
+diff --git a/harness/scripts/check-reference-paths.mjs b/harness/scripts/check-reference-paths.mjs
+index c920749c0b..3487e4401b 100644
+--- a/harness/scripts/check-reference-paths.mjs
++++ b/harness/scripts/check-reference-paths.mjs
+@@ -161,7 +161,7 @@ export const ALLOWLIST = Object.freeze([
+       "entry for the identical string.",
+   },
+   {
+-    file: "plugins/pipeline-core/scripts/security-adapters/gitleaks.mjs",
++    file: "plugins/pipeline-core/lib/gitleaks-core.mjs",
+     match: "harness/scripts/security-adapters/gitleaks" +
+       ".mjs",
+     reason:
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index b1d04ba491..9c79ce50d2 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -237,7 +237,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["gitleaks-scratch-clones-exclusion-tests","plugins/pipeline-core/scripts/security-adapters/gitleaks-scratch-clones-exclusion.test.mjs","node-test-single",5],
+     ["governance-scope-win32-acl-tests","plugins/pipeline-core/lib/governance-scope-win32-acl.test.mjs","top-level-assertions",7],
+     ["guard-devplan-design-approval-v7-tests","plugins/pipeline-core/hooks/guard-devplan-design-approval-v7.test.mjs","top-level-assertions",18],
+-    ["guard-dispatch-budget-checkpoint-tests","plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs","top-level-assertions",200], // cand. 28 (QG-04: extension only, measured): 178->199, GDBC18 and GDBC19 and the grant text cases
++    ["guard-dispatch-budget-checkpoint-tests","plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs","top-level-assertions",260], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 200->260; before: cand. 28 (QG-04: extension only, measured): 178->199, GDBC18 and GDBC19 and the grant text cases
+     ["guard-dispatch-model-tests","plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs","top-level-assertions",42], // cand. 30k (QG-04: extension only, measured with the unchanged classifier): 25->42; before: W7-R7 (QG-04): 19->25, the restated GDM04/GDM05 (dc8204a28) carry more assertion sites; classifier unchanged
+     // cand. 21 (QG-04, restated): guard-grep-max-count-read-tests gained the C21 context-flag case (two node:test cases), so the classifier no longer reports it `node-test-single`.
+     ["hardened-private-directory-install-tests","plugins/pipeline-core/lib/hardened-private-directory.install.test.mjs","top-level-assertions",6],
+@@ -276,10 +276,10 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["schema-lite-alternatives-tests","plugins/pipeline-core/lib/schema-lite-alternatives.test.mjs","top-level-assertions",49],
+     ["scratch-package-staging-tests","plugins/pipeline-core/lib/scratch-package-staging.test.mjs","top-level-assertions",42],
+     ["security-scan-large-inventory-tests","plugins/pipeline-core/scripts/security-scan-large-inventory.test.mjs","node-test-single",4],
+-    ["session-authority-repair-tests","plugins/pipeline-core/scripts/session-authority-repair.test.mjs","top-level-assertions",345], // cand. 30k (QG-04: extension only, measured with the unchanged classifier): 329->345, outgrown since cand. 28; before: cand. 28 (QG-04: extension only, measured): 326->329; before: cand. 21 (QG-04: restated, measured): 324->326, two cases added in 20j; cand. 19g (QG-04: extension only): 295->319, the four cross-process memo cases SAS21-SAS24; cand. 19h w235: 319->324, SAS25 (byte-less observations persisted)
++    ["session-authority-repair-tests","plugins/pipeline-core/scripts/session-authority-repair.test.mjs","top-level-assertions",375], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 345->375; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 329->345, outgrown since cand. 28; before: cand. 28 (QG-04: extension only, measured): 326->329; before: cand. 21 (QG-04: restated, measured): 324->326, two cases added in 20j; cand. 19g (QG-04: extension only): 295->319, the four cross-process memo cases SAS21-SAS24; cand. 19h w235: 319->324, SAS25 (byte-less observations persisted)
+     ["shared-pool-bounds-tests","plugins/pipeline-core/lib/shared-pool-bounds.test.mjs","top-level-assertions",4],
+     ["shared-pool-occupancy-tests","plugins/pipeline-core/lib/shared-pool-occupancy.test.mjs","top-level-assertions",19],
+-    ["shell-grammar-capability-placement-tests","harness/scripts/shell-grammar-capability-placement.test.mjs","top-level-assertions",21],
++    ["shell-grammar-capability-placement-tests","harness/scripts/shell-grammar-capability-placement.test.mjs","top-level-assertions",22], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 21->22
+     ["signed-quality-package-single-link-tests","plugins/pipeline-core/lib/signed-quality-package-single-link.test.mjs","top-level-assertions",28],
+     ["signed-spec-descriptor-tests","plugins/pipeline-core/lib/signed-spec-descriptor.test.mjs","top-level-assertions",26],
+     ["slice-queue-cli-tests","plugins/pipeline-core/scripts/slice-queue.test.mjs","top-level-assertions",197], // cand. 33 (QG-04: extension only, measured with the unchanged classifier): 132->197, the `wave` verb cases
+diff --git a/harness/scripts/check-verify-suite-append.mjs b/harness/scripts/check-verify-suite-append.mjs
+index 22226d8db5..1b589ddc8a 100644
+--- a/harness/scripts/check-verify-suite-append.mjs
++++ b/harness/scripts/check-verify-suite-append.mjs
+@@ -193,11 +193,67 @@ export function evaluateCaseListExtension({ entry, commit, parent, beforeBytes,
+   return { ok: true, code: "VSA-REWRITE-VERIFIED", extendedRows: extended };
+ }
+ 
++// Candidate 33 (Full Verify red, PO decision 2026-11-21 "new exception kind"): the fifth narrow, historical, unsigned
++// exception kind, a recorded TEST-FILE MOVE. One commit changed only the `file` of one existing row because the test
++// moved with its code. The entry names that commit and its parent, both registry digests, the row name and the old
++// and new path; the witness re-derives from bytes that exactly one row differs, that its name and every other field
++// are identical, and that the old file is absent and the new file present in that commit's tree.
++const MOVE_ENTRY_SCHEMA = "pipeline.verify-suite-test-file-move-entry.v1";
++const MOVE_ENTRY_KEYS = ["commit", "name", "newFile", "oldFile", "owner", "parent", "postimageSha256",
++  "preimageSha256", "reason", "schema", "signed"].sort().join("\0");
++const movePath = (value) => typeof value === "string" && /^[A-Za-z0-9._][A-Za-z0-9._/-]*$/u.test(value)
++  && !value.split("/").some((part) => part === "" || part === "." || part === "..");
++
++function exactMoveShape(entry) {
++  return entry !== null && typeof entry === "object" && !Array.isArray(entry)
++    && Object.keys(entry).sort().join("\0") === MOVE_ENTRY_KEYS
++    && entry.schema === MOVE_ENTRY_SCHEMA
++    && fullOid(entry.commit) && fullOid(entry.parent) && entry.commit !== entry.parent
++    && SHA256.test(entry.preimageSha256 ?? "") && SHA256.test(entry.postimageSha256 ?? "")
++    && typeof entry.name === "string" && entry.name.length > 0
++    && movePath(entry.oldFile) && movePath(entry.newFile) && entry.oldFile !== entry.newFile
++    && entry.owner === "Elephant" && entry.signed === false
++    && typeof entry.reason === "string" && /unsigned/u.test(entry.reason)
++    && /historical/iu.test(entry.reason) && entry.reason.length >= 40;
++}
++
++/** Pure witness: `after` is `before` with exactly one row's `file` moved from oldFile to newFile, the old file gone and the new one present. */
++export function evaluateTestFileMove({ entry, commit, parent, beforeBytes, afterBytes, oldFilePresent, newFilePresent } = {}) {
++  if (!exactMoveShape(entry)) return fail("VSA-MOVE-SHAPE");
++  if (commit !== entry.commit || parent !== entry.parent
++    || sha256Hex(beforeBytes) !== entry.preimageSha256 || sha256Hex(afterBytes) !== entry.postimageSha256) {
++    return fail("VSA-MOVE-AUTHORIZATION");
++  }
++  const before = parseRegistry(beforeBytes);
++  const after = parseRegistry(afterBytes);
++  if (!before || !after || before.suites.length !== after.suites.length) return fail("VSA-MOVE-SHAPE");
++  const changed = before.suites.map((row, index) => (canonical(row) === canonical(after.suites[index]) ? -1 : index))
++    .filter((index) => index >= 0);
++  if (changed.length !== 1) return fail("VSA-MOVE-ROWS");
++  const prior = before.suites[changed[0]];
++  const moved = after.suites[changed[0]];
++  if (prior?.name !== entry.name || moved?.name !== entry.name || prior?.file !== entry.oldFile
++    || moved?.file !== entry.newFile || canonical({ ...prior, file: entry.newFile }) !== canonical(moved)) {
++    return fail("VSA-MOVE-ROW-CHANGED");
++  }
++  const names = new Set();
++  const files = new Set();
++  for (const row of after.suites) {
++    if (!validIdentity(row) || names.has(row.name) || files.has(row.file)) return fail("VSA-MOVE-ENTRY");
++    names.add(row.name);
++    files.add(row.file);
++  }
++  if (oldFilePresent !== false || newFilePresent !== true) return fail("VSA-MOVE-FILES");
++  return { ok: true, code: "VSA-MOVE-VERIFIED" };
++}
++
+ function exactRecoveryShape(value) {
+   if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+-  const keys = Object.keys(value).sort().join("\0");
+-  if (!["entries\0schema", "duplicateRepairs\0entries\0schema", "entries\0rewrites\0schema",
+-    "duplicateRepairs\0entries\0rewrites\0schema"].includes(keys)) return false;
++  const keys = Object.keys(value);
++  if (!keys.includes("entries") || !keys.includes("schema")
++    || !keys.every((key) => ["duplicateRepairs", "entries", "rewrites", "schema", "testFileMoves"].includes(key))) return false;
++  if (Object.hasOwn(value, "testFileMoves")
++    && !(Array.isArray(value.testFileMoves) && value.testFileMoves.length === 1 && exactMoveShape(value.testFileMoves[0]))) return false;
+   if (Object.hasOwn(value, "duplicateRepairs")
+     && !(Array.isArray(value.duplicateRepairs) && value.duplicateRepairs.length === 1
+       && exactDuplicateRepairShape(value.duplicateRepairs[0]))) return false;
+@@ -369,6 +425,32 @@ function bindRewrite({ root, run, read, entry }) {
+   } catch { return null; }
+ }
+ 
++function readMoves(root, read) {
++  try {
++    const value = parseStrictJson(read(resolve(root, RECOVERY), "utf8"));
++    return exactRecoveryShape(value) && Object.hasOwn(value, "testFileMoves") ? value.testFileMoves : [];
++  } catch { return []; }
++}
++
++function bindMove({ root, run, read, entry }) {
++  if (!entry) return null;
++  try {
++    // The entry must be committed and unmodified: a worktree-only edit never unlocks it.
++    if (run(["show", "HEAD:" + RECOVERY]) !== read(resolve(root, RECOVERY), "utf8")) return null;
++    const line = run(["rev-list", "--parents", "-n", "1", entry.commit]).trim().split(/\s+/u);
++    if (line.length !== 2 || line[0] !== entry.commit || line[1] !== entry.parent) return null;
++    // A regular file entry of exactly that path in the move commit's own tree.
++    const isFile = (path) => /^100(?:644|755) blob [a-f0-9]{40,64}\t/u.test(run(["ls-tree", entry.commit, "--", path]))
++      && run(["ls-tree", "--name-only", entry.commit, "--", path]).trim() === path;
++    const result = evaluateTestFileMove({
++      entry, commit: entry.commit, parent: entry.parent,
++      beforeBytes: run(["show", entry.parent + ":" + REGISTRY]), afterBytes: run(["show", entry.commit + ":" + REGISTRY]),
++      oldFilePresent: isFile(entry.oldFile), newFilePresent: isFile(entry.newFile),
++    });
++    return result.ok ? { entry } : null;
++  } catch { return null; }
++}
++
+ function bindDuplicateRepair({ root, run, read, entry }) {
+   if (!entry) return null;
+   try {
+@@ -448,6 +530,7 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
+     const worktree = read(resolve(root, REGISTRY), "utf8");
+     const entry = readRecovery(root, read);
+     const rewrites = readRewrites(root, read).map((item) => bindRewrite({ root, run, read, entry: item })).filter(Boolean);
++    const moves = readMoves(root, read).map((item) => bindMove({ root, run, read, entry: item })).filter(Boolean);
+     // The b7 restoration is proven against the registry state just before the FIRST (oldest) recorded in-place
+     // case-list extension when one is recorded; every commit after it is checked by the walk below.
+     const recovery = bindRecovery({ root, run, read, candidateBytes: rewrites.length > 0 ? rewrites[0].beforeBytes : worktree, entry });
+@@ -494,6 +577,9 @@ export function checkVerifySuiteAppend({ rootDir, git = null, read = readFileSyn
+         } else if (rewrites.some((item) => commit === item.entry.commit
+           && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
+           // A recorded in-place case-list extension (bound to this commit and its bytes).
++        } else if (moves.some((item) => commit === item.entry.commit
++          && sha256Hex(before) === item.entry.preimageSha256 && sha256Hex(after) === item.entry.postimageSha256)) {
++          // A recorded test-file move: one row's file moved with its code (bound to this commit, its bytes and its tree).
+         } else if (dup && !dupAddSeen && commit === dup.entry.addCommit
+           && sha256Hex(before) === dup.entry.addPreimageSha256 && sha256Hex(after) === dup.entry.addPostimageSha256) {
+           dupAddSeen = true;
+diff --git a/harness/scripts/check-verify-suite-append.test.mjs b/harness/scripts/check-verify-suite-append.test.mjs
+index 63e9808cbc..2d6b8ffcd9 100644
+--- a/harness/scripts/check-verify-suite-append.test.mjs
++++ b/harness/scripts/check-verify-suite-append.test.mjs
+@@ -9,6 +9,7 @@ import { createHash } from "node:crypto";
+ import { canonical } from "../../plugins/pipeline-core/lib/po-approval-proof.mjs";
+ import { checkVerifySuiteAppend, evaluateCaseListExtension, evaluateDuplicateRepair, evaluateSignedHistoryRestoration, integrationTrailerWitness } from "./check-verify-suite-append.mjs";
+ import { evaluateVerifySuiteAppend } from "../../plugins/pipeline-core/lib/verify-suite-append-policy.mjs";
++import * as check from "./check-verify-suite-append.mjs";
+ 
+ function fixture(run) {
+   const root = mkdtempSync(join(tmpdir(), "verify-suite-append-history-"));
+@@ -370,6 +371,153 @@ test("full history traversal refuses a rewrite when recovery is missing or inval
+   });
+ });
+ 
++// Recorded test-file move (candidate 33, Full Verify red): one commit changes only the `file` of one existing
++// row because the test moved with its code. The exception names that commit and its parent, both registry
++// digests, the row name and the old and new path; the witness re-derives the rest from bytes and tree state.
++const MOVE_SCHEMA = "pipeline.verify-suite-test-file-move-entry.v1";
++const moveRow = (name, extra = {}) => ({ name, file: `old/${name}.test.mjs`, invariantPinned: `${name} pin`, ...extra });
++const movedRow = (name, extra = {}) => ({ ...moveRow(name, extra), file: `new/${name}.test.mjs` });
++const moveEntry = (before, after, over = {}) => ({
++  schema: MOVE_SCHEMA, commit: "b".repeat(40), parent: "a".repeat(40),
++  preimageSha256: sha256(before), postimageSha256: sha256(after), name: "b",
++  oldFile: "old/b.test.mjs", newFile: "new/b.test.mjs", owner: "Elephant", signed: false,
++  reason: "Historical, unsigned exception recorded by the Elephant for a test of a recorded test-file move.", ...over,
++});
++const moveRun = (entryValue, before, after, over = {}) => check.evaluateTestFileMove({
++  entry: entryValue, commit: "b".repeat(40), parent: "a".repeat(40), beforeBytes: before, afterBytes: after,
++  oldFilePresent: false, newFilePresent: true, ...over,
++});
++
++test("evaluateTestFileMove admits exactly one row whose only changed field is the moved file", () => {
++  const before = registryText([moveRow("a"), moveRow("b"), moveRow("c")]);
++  const after = registryText([moveRow("a"), movedRow("b"), moveRow("c")]);
++  const result = moveRun(moveEntry(before, after), before, after);
++  assert.equal(result.ok, true, JSON.stringify(result));
++  assert.equal(result.code, "VSA-MOVE-VERIFIED");
++});
++
++test("evaluateTestFileMove refuses a second changed field, a changed name, two rows, a wrong commit, a wrong digest and a present old file", () => {
++  const before = registryText([moveRow("a"), moveRow("b"), moveRow("c")]);
++  const after = registryText([moveRow("a"), movedRow("b"), moveRow("c")]);
++  const good = moveEntry(before, after);
++  const secondField = registryText([moveRow("a"), movedRow("b", { invariantPinned: "weakened" }), moveRow("c")]);
++  assert.equal(moveRun(moveEntry(before, secondField), before, secondField).code, "VSA-MOVE-ROW-CHANGED");
++  const added = registryText([moveRow("a"), movedRow("b", { nonOverlapNote: "x" }), moveRow("c")]);
++  assert.equal(moveRun(moveEntry(before, added), before, added).code, "VSA-MOVE-ROW-CHANGED");
++  const renamed = registryText([moveRow("a"), { ...movedRow("b"), name: "b2" }, moveRow("c")]);
++  assert.equal(moveRun(moveEntry(before, renamed), before, renamed).code, "VSA-MOVE-ROW-CHANGED");
++  const twoRows = registryText([movedRow("a"), movedRow("b"), moveRow("c")]);
++  assert.equal(moveRun(moveEntry(before, twoRows), before, twoRows).code, "VSA-MOVE-ROWS");
++  const inserted = registryText([moveRow("a"), movedRow("b"), moveRow("c"), moveRow("d")]);
++  assert.equal(moveRun(moveEntry(before, inserted), before, inserted).code, "VSA-MOVE-SHAPE");
++  const otherPath = registryText([moveRow("a"), { ...moveRow("b"), file: "elsewhere/b.test.mjs" }, moveRow("c")]);
++  assert.equal(moveRun(moveEntry(before, otherPath), before, otherPath).code, "VSA-MOVE-ROW-CHANGED");
++  assert.equal(moveRun(good, before, after, { commit: "c".repeat(40) }).code, "VSA-MOVE-AUTHORIZATION");
++  assert.equal(moveRun(good, before, after, { parent: "c".repeat(40) }).code, "VSA-MOVE-AUTHORIZATION");
++  assert.equal(moveRun({ ...good, postimageSha256: "0".repeat(64) }, before, after).code, "VSA-MOVE-AUTHORIZATION");
++  assert.equal(moveRun({ ...good, preimageSha256: "0".repeat(64) }, before, after).code, "VSA-MOVE-AUTHORIZATION");
++  assert.equal(moveRun(good, before, after, { oldFilePresent: true }).code, "VSA-MOVE-FILES");
++  assert.equal(moveRun(good, before, after, { newFilePresent: false }).code, "VSA-MOVE-FILES");
++  assert.equal(moveRun({ ...good, signed: true }, before, after).code, "VSA-MOVE-SHAPE");
++  assert.equal(moveRun({ ...good, extra: 1 }, before, after).code, "VSA-MOVE-SHAPE");
++  assert.equal(moveRun({ ...good, newFile: good.oldFile }, before, after).code, "VSA-MOVE-SHAPE");
++  assert.equal(moveRun({ ...good, newFile: "../escape.test.mjs" }, before, after).code, "VSA-MOVE-SHAPE");
++  const duplicateFile = registryText([moveRow("a"), movedRow("b"), moveRow("c", { file: "new/b.test.mjs" })]);
++  const duplicateBefore = registryText([moveRow("a"), moveRow("b"), moveRow("c", { file: "new/b.test.mjs" })]);
++  assert.equal(moveRun(moveEntry(duplicateBefore, duplicateFile), duplicateBefore, duplicateFile).code, "VSA-MOVE-ENTRY");
++});
++
++/** Registry history with real tracked files: `files` moves with the code in the commit under test. */
++function moveHistory(f, { second = false, keepOld = false, skipNew = false, mutateEntry = (e) => e, commitRecovery = true, recordMove = true } = {}) {
++  const write = (rows) => writeFileSync(join(f.root, "harness", "verify-suites.json"), registryText(rows));
++  const sha = (rev) => f.git("rev-parse", rev).trim();
++  const bytes = (rev) => f.git("show", rev + ":harness/verify-suites.json");
++  const put = (path) => { mkdirSync(join(f.root, path, ".."), { recursive: true }); writeFileSync(join(f.root, path), "// test\n"); };
++  f.writeConfig([f.tp13]);
++  const keep = { name: "a", file: "a.test.mjs" }; // the row the shared fixture starts with
++  for (const name of ["b", "c"]) put(`old/${name}.test.mjs`);
++  write([keep, moveRow("b"), moveRow("c")]);
++  f.commit("introduce protected registry");
++  if (!skipNew) put("new/b.test.mjs");
++  if (!keepOld) rmSync(join(f.root, "old", "b.test.mjs"));
++  write([keep, movedRow("b"), moveRow("c")]);
++  f.commit("move one test file with its code");
++  const moveCommit = sha("HEAD");
++  const move = mutateEntry({
++    schema: MOVE_SCHEMA, commit: moveCommit, parent: sha(moveCommit + "^"),
++    preimageSha256: sha256(bytes(moveCommit + "^")), postimageSha256: sha256(bytes(moveCommit)), name: "b",
++    oldFile: "old/b.test.mjs", newFile: "new/b.test.mjs", owner: "Elephant", signed: false,
++    reason: "Historical, unsigned exception recorded by the Elephant: one test file moved with its code, bound to this commit.",
++  });
++  if (second) {
++    put("new/c.test.mjs"); rmSync(join(f.root, "old", "c.test.mjs"));
++    write([keep, movedRow("b"), movedRow("c")]);
++    f.commit("move a second test file, not recorded");
++  }
++  writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
++    schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], ...(recordMove ? { testFileMoves: [move] } : {}),
++  }, null, 2) + "\n");
++  if (commitRecovery) f.commit("record recovery");
++  return { move, moveCommit };
++}
++
++test("full history traversal admits the one recorded test-file move and nothing else", () => {
++  fixture((f) => {
++    moveHistory(f);
++    const result = checkVerifySuiteAppend({ rootDir: f.root });
++    assert.equal(result.ok, true, JSON.stringify(result));
++  });
++  fixture((f) => {
++    moveHistory(f, { recordMove: false });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "an unrecorded move stays refused");
++  });
++  fixture((f) => {
++    moveHistory(f, { second: true });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", "a second, unrecorded move stays refused");
++  });
++});
++
++test("a recorded test-file move is refused when the old file is still tracked, the new file is absent, an entry value is wrong or the recording is uncommitted", () => {
++  fixture((f) => {
++    moveHistory(f, { keepOld: true });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++  fixture((f) => {
++    moveHistory(f, { skipNew: true });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++  fixture((f) => {
++    moveHistory(f, { commitRecovery: false });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++  for (const mutate of [
++    (e) => ({ ...e, commit: "f".repeat(40) }),
++    (e) => ({ ...e, parent: "f".repeat(40) }),
++    (e) => ({ ...e, postimageSha256: "0".repeat(64) }),
++    (e) => ({ ...e, preimageSha256: "0".repeat(64) }),
++    (e) => ({ ...e, name: "c" }),
++    (e) => ({ ...e, newFile: "new/other.test.mjs" }),
++    (e) => ({ ...e, signed: true }),
++    (e) => ({ ...e, extra: 1 }),
++  ]) fixture((f) => {
++    moveHistory(f, { mutateEntry: mutate });
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED", mutate.toString());
++  });
++});
++
++test("a malformed test-file-move list voids the recovery file (fail closed as before)", () => {
++  const lists = [(move) => [], (move) => "x", (move) => [null], (move) => [move, { ...move, commit: "e".repeat(40) }],
++    (move) => [move, { schema: MOVE_SCHEMA, commit: "0".repeat(40) }]];
++  for (const make of lists) fixture((f) => {
++    const { move } = moveHistory(f);
++    writeFileSync(join(f.root, "harness", "verify-suite-history-recovery.json"), JSON.stringify({
++      schema: "pipeline.verify-suite-history-recovery.v1", entries: [entry], testFileMoves: make(move),
++    }));
++    f.commit("malformed recording");
++    assert.equal(checkVerifySuiteAppend({ rootDir: f.root }).code, "VSA-PRIOR-ENTRY-CHANGED");
++  });
++});
++
+ const kPlain = (name) => ({ name, file: `${name}.test.mjs` });
+ const kPolicy = (ids) => ({ schema: "pipeline.verify-case-completion-policy.v1", caseIds: ids, maxBytes: 65536 });
+ const kCased = (name, ids) => ({ ...kPlain(name), caseCompletion: kPolicy(ids) });
