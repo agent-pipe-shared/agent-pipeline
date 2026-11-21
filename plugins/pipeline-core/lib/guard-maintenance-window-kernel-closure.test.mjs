@@ -289,29 +289,32 @@ const DYNAMIC_IMPORT_EDGES = {
   // The generated hook also makes two builtin loads and three human-override loads
   // (override library, override CLI, hardened private directory); builtins count
   // toward call-site parity only.
-  "plugins/pipeline-core/scripts/pre-commit-hook-install.mjs": [
+  // Candidate 33 (L3-rest edge 2): the code of pre-commit-hook-install.mjs (renderImpl and its closure) moved byte-identically into
+  // lib/pre-commit-hook-install-core.mjs; the script re-exports it and holds no dynamic import. The 20 call sites below are unchanged, with
+  // their specifiers restated relative to lib/.
+  "plugins/pipeline-core/lib/pre-commit-hook-install-core.mjs": [
     "node:fs",
     "node:crypto",
-    "../lib/human-guard-override.mjs",
-    "./guard-human-override.mjs",
-    "../lib/hardened-private-directory.mjs",
-    "./check-private-identifiers.mjs",
+    "./human-guard-override.mjs",
+    "../scripts/guard-human-override.mjs",
+    "./hardened-private-directory.mjs",
+    "../scripts/check-private-identifiers.mjs",
     "../hooks/guard-gate-strength.mjs",
-    "../lib/protected-test-paths.mjs",
-    "./check-protected-path-integrity.mjs",
-    "../lib/signed-quality-package.mjs",
-    "../lib/handover-rotation.mjs",
-    "../lib/guard-maintenance-window.mjs",
-    "../lib/plan-spec-state-v2.mjs",
-    "./pipeline-state.mjs",
-    "../lib/staged-observation-doc-classification.mjs",
-    "../lib/calibration-verify-commit-transition.mjs",
+    "./protected-test-paths.mjs",
+    "../scripts/check-protected-path-integrity.mjs",
+    "./signed-quality-package.mjs",
+    "./handover-rotation.mjs",
+    "./guard-maintenance-window.mjs",
+    "./plan-spec-state-v2.mjs",
+    "../scripts/pipeline-state.mjs",
+    "./staged-observation-doc-classification.mjs",
+    "./calibration-verify-commit-transition.mjs",
     // C20b G20-46: the mixed-staged-set repair reads the calibration (one builtin load) and asks the already-declared
     // calibration-verify-commit-transition library whether the transition is ready (a second call site of that edge).
     "node:fs",
-    "../lib/calibration-verify-commit-transition.mjs",
+    "./calibration-verify-commit-transition.mjs",
     // Candidate 22 (CGR-19): the staged repositoryMode promotion is compared with the writer's own byte rule (one edge) and reads the tree (one builtin load).
-    "./repository-mode-promote.mjs",
+    "../scripts/repository-mode-promote.mjs",
     "node:fs",
   ],
   // Candidate 33 (L3-pub group 2): the code of commit-msg-hook-install.mjs moved byte-identically into lib/commit-msg-hook-install-core.mjs (6 call sites, specifiers relative to lib/).

@@ -60,7 +60,6 @@ const LIB_INVERSION_OFFENDERS = Object.freeze([
   "chat-gate-ceremony.mjs",
   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
-  "project-onboarding-v3.mjs",
   "rebind-approval.mjs",
   "session-authority-observers.mjs", "session-authority-registry.mjs",
   "session-requester-bridge-owner-route.mjs",

@@ -168,7 +168,7 @@ test("RED: a commit refused by the git pre-commit hook seeds a human-override re
   // block([...]) at the "staged path(s) are protected" finding, ~line 869) only
   // prints text. A commit-scoped request bound to the staged index tree would have to be
   // seeded there via recordHumanGuardDenial().
-  const src = readFileSync(join(PLUGIN_ROOT, "scripts", "pre-commit-hook-install.mjs"), "utf8");
+  const src = readFileSync(join(PLUGIN_ROOT, "lib", "pre-commit-hook-install-core.mjs"), "utf8");
   assert.match(src, /recordHumanGuardDenial/u);
 });
 

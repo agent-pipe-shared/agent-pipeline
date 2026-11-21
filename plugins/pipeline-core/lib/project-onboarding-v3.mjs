@@ -92,7 +92,7 @@ import {
 import { validateV3BootstrapAuthority } from "./v3-bootstrap-authority-core.mjs";
 import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
 import { applyInstall as applyPrePushHookInstallOnboarding } from "./pre-push-hook-install-core.mjs";
-import { applyInstall as applyPreCommitHookInstallOnboarding } from "../scripts/pre-commit-hook-install.mjs";
+import { applyInstall as applyPreCommitHookInstallOnboarding } from "./pre-commit-hook-install-core.mjs";
 import { applyInstall as applyCommitMsgHookInstallOnboarding } from "./commit-msg-hook-install-core.mjs";
 import {
   pipelineScriptsRunnerAllowlistEntries as registeredPipelineScriptsRunnerAllowlistEntries,
