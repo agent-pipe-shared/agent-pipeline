@@ -16,7 +16,7 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { reserveFeatureCriticReviewUnitOwnership, republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
 import { releaseCriticPacket } from "../lib/critic-packet-release.mjs";
 import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
-import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts } from "../lib/critic-split.mjs";
+import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, buildCriticSplit, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
 import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
 import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
@@ -163,7 +163,8 @@ function splitOriginGate(query, context, deps, controlRoot) {
   let records = [];
   try { records = (deps.readSplitSourceReturnsFn ?? ((q) => readCriticSplitSourceReturns({ controlRoot, packetId: q.packetId })))(query) ?? []; } catch { records = []; }
   // CGR-09: a resumed child (same recorded child identity) that returned again is a resumption; only its latest return stands. Anything else stays a duplicate below.
-  records = settleSplitReturns(records);
+  // C33-T29: the same shared rule as the merge script: a fresh Critic's later return also replaces earlier UNUSABLE returns of its entry (never a usable one).
+  records = settleSplitReturns(records, context.split);
   if (records.length === 0) return Object.freeze({ independence: "caller-authored-fallback", origin: "caller-authored", nativeAttestation: false });
   const now = (deps.originNowMsFn ?? Date.now)();
   const byEntry = new Map();
@@ -178,13 +179,14 @@ function splitOriginGate(query, context, deps, controlRoot) {
     if (!context.split.entries.some((entry) => entry.id === record.entryId) || attributeVerdict(context.split, record.verdict) !== record.entryId) {
       fail("SCF-SPLIT-RECORD-STRAY", `a Source return record names entry ${JSON.stringify(record.entryId.slice(0, 40))}, which is no entry of the split or does not match its verdict; repair: ${SPLIT_NEXT_ROUND_REPAIR}`);
     }
-    if (byEntry.has(record.entryId)) fail("SCF-SPLIT-DUPLICATE-ENTRY", `two Source return records exist for split entry ${record.entryId}; repair: ${SPLIT_NEXT_ROUND_REPAIR}`);
+    if (byEntry.has(record.entryId)) fail("SCF-SPLIT-DUPLICATE-ENTRY", `two Source return records exist for split entry ${record.entryId}; repair: a fresh Critic replaces an earlier return only if that return is unusable; else ${SPLIT_NEXT_ROUND_REPAIR}`);
     byEntry.set(record.entryId, record.verdict);
   }
   const missing = context.split.entries.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
   if (missing.length > 0) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
   const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })));
-  if (!merged.ok) fail("SCF-SPLIT-MERGE", `${merged.code}: ${merged.message}`);
+  // C33-T29: an unusable child names the fresh-Critic route first (the CLI keeps only the first 200 characters of the first line); the library message follows in full.
+  if (!merged.ok) fail("SCF-SPLIT-MERGE", typeof merged.entryId === "string" ? `${merged.code}; repair: ${splitFreshCriticRoute(merged.entryId)}; ${merged.message}` : `${merged.code}: ${merged.message}`);
   if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", "the verdict is not the merge of exactly the returned child verdicts; repair: finalize the output of critic-split-merge.mjs unchanged");
   return Object.freeze({ independence: "source-issued-origin", origin: "source", nativeAttestation: false });
 }

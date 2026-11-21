@@ -18,7 +18,7 @@
 import { closeSync, existsSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { PACKET_ID, SESSION_REVIEW_TTL_SECONDS, SPLIT_FILE, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
-import { attributeVerdict, criticSplitDigest, criticSplitProblem, verdictPassContradiction } from "./critic-split.mjs";
+import { attributeVerdict, criticSplitDigest, criticSplitProblem, splitChildUnusable, verdictPassContradiction } from "./critic-split.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
 
 export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return.v1";
@@ -213,9 +213,10 @@ const childDigest = (id) => (typeof id === "string" && id !== "" && id.length <=
 /**
  * CGR-09: the split records that count for the round. A child that was RESUMED (same recorded child identity) and returned again is a resumption, not a second run: its
  * later return stands for its entry (the later issuedAtMs). Two different children, a child whose identity is not recorded, or equal timestamps stay duplicates, so the
- * caller still refuses verdict shopping (SCF-SPLIT-DUPLICATE-ENTRY, CSM-CHILD-DUPLICATE). Pure.
+ * caller still refuses verdict shopping (SCF-SPLIT-DUPLICATE-ENTRY, CSM-CHILD-DUPLICATE). Pure. With the admitted `split` as the second argument (C33-T29) a fresh Critic's later
+ * return also replaces earlier UNUSABLE returns of its entry (`replaceUnusableReturns`); without it nothing but the resumption above is settled.
  */
-export function settleSplitReturns(records) {
+export function settleSplitReturns(records, split = null) {
   const byEntry = new Map();
   for (const record of records) {
     const key = typeof record?.entryId === "string" ? record.entryId : null;
@@ -226,9 +227,27 @@ export function settleSplitReturns(records) {
     const child = list[0]?.childSha256;
     const resumed = key !== null && list.length > 1 && typeof child === "string" && list.every((record) => record.childSha256 === child)
       && list.every((record) => Number.isSafeInteger(record.issuedAtMs)) && new Set(list.map((record) => record.issuedAtMs)).size === list.length;
-    settled.push(...(resumed ? [list.reduce((latest, record) => (record.issuedAtMs > latest.issuedAtMs ? record : latest))] : list));
+    if (resumed) settled.push(list.reduce((latest, record) => (record.issuedAtMs > latest.issuedAtMs ? record : latest)));
+    else settled.push(...(split !== null && key !== null && list.length > 1 ? replaceUnusableReturns(split, key, list) : list));
   }
   return settled;
+}
+
+/**
+ * C33-T29: a fresh Critic's return replaces the earlier returns of its entry ONLY when every earlier one is unusable by the closed definition (`splitChildUnusable`), the fresh one is
+ * itself usable, comes from a child identity none of the earlier ones came from, and was issued later; every record needs a recorded child identity and its own `issuedAtMs`, otherwise
+ * the list is returned unchanged (the shopping ban: the merge and the finalizer then refuse the duplicate). A later return that is unusable too replaces nothing: the earliest
+ * unusable return stays alone, so the entry is refused as unusable (with the fresh-Critic route), not as a duplicate. The unusable returns are never read as a verdict. Pure.
+ */
+function replaceUnusableReturns(split, entryId, list) {
+  const identified = list.every((record) => typeof record?.childSha256 === "string" && Number.isSafeInteger(record.issuedAtMs)) && new Set(list.map((record) => record.issuedAtMs)).size === list.length;
+  if (!identified) return list;
+  const ordered = [...list].sort((left, right) => left.issuedAtMs - right.issuedAtMs);
+  const latest = ordered.at(-1);
+  const earlier = ordered.slice(0, -1);
+  if (!earlier.every((record) => splitChildUnusable(split, entryId, record.verdict) !== null)) return list;
+  if (splitChildUnusable(split, entryId, latest.verdict) !== null) return [earlier[0]];
+  return earlier.some((record) => record.childSha256 === latest.childSha256) ? list : [latest];
 }
 
 /**

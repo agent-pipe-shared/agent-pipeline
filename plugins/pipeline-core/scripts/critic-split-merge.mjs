@@ -43,8 +43,9 @@ function childrenFromPacket(root, packetId) {
   const digests = new Set(records.map((record) => record?.splitSha256));
   const split = digests.size === 1 ? readAdmittedSplit(join(packetsRoot, packetId), [...digests][0]) : undefined;
   if (split === undefined) throw new MergeUsageError(`the Source returns of packet ${packetId} do not bind one admitted split; repair: pass --split <split file> and one --child <entryId>=<verdict file> per entry`, "CSM-PACKET-SPLIT");
-  // CGR-09: a resumed child's later return replaces its earlier one; two different children for one entry still reach the merge as duplicates and are refused there.
-  return { split, problems, children: settleSplitReturns(records).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
+  // CGR-09: a resumed child's later return replaces its earlier one; C33-T29: so does a fresh Critic's return an earlier UNUSABLE one (the same shared function the finalizer calls);
+  // two different children for one entry, the earlier one usable, still reach the merge as duplicates and are refused there.
+  return { split, problems, children: settleSplitReturns(records, split).map((record) => ({ entryId: record.entryId, verdict: record.verdict })) };
 }
 
 /** C23: the recorded reasons as one clause of a refusal; empty when no Critic left one. The step they call for is `missingChildRoute`. */

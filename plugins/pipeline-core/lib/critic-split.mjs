@@ -357,6 +357,44 @@ const cites = (text, path) => {
   return false;
 };
 
+// C33-T29: the route that runs first for an UNUSABLE child return of one entry (a fresh Critic of that entry replaces it, see `splitChildUnusable` and `settleSplitReturns`);
+// the release of the packet and a new round of the batch is the last resort.
+export const splitFreshCriticRoute = (entryId) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again`;
+// An unusable-child refusal also carries the entry id (a plain return property, nothing stored), so the finalizer can name the route first in its short detail line.
+const unusableFail = (entry, code, what, repair) => ({ ...fail(code, what, repair), entryId: entry.id });
+
+/** The two shapes of a child verdict that no merge can use, shared by the merge and by `splitChildUnusable`; each returns a refusal result or null. */
+function childFormProblem(entry, verdict) {
+  if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${splitFreshCriticRoute(entry.id)} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
+  const contradiction = verdictPassContradiction(verdict);
+  if (contradiction !== null) {
+    return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
+  }
+  return null;
+}
+function childScopeProblem(split, entry, verdict) {
+  const others = split.entries.filter((other) => other.id !== entry.id);
+  for (const finding of verdict.findings) {
+    if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
+      return unusableFail(entry, "CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `${splitFreshCriticRoute(entry.id)} (its return replaces this unusable one; the Critic of the entry that owns the path takes the finding in the next round); a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE) when the earlier return is usable; the last resort is to ${NEXT_ROUND}`);
+    }
+  }
+  return null;
+}
+
+/**
+ * C33-T29: the CLOSED, machine-checked definition of an unusable child return of an entry: the verdict schema fails, or `pass: true` contradicts the verdict itself (both
+ * `CSM-CHILD-INVALID`), or a finding cites only paths of another entry (`CSM-CHILD-OUT-OF-SCOPE`). Nothing else (a wrong scope marker, a duplicate finding id) is unusable here. Returns the
+ * code or null (also null for an entry the split does not have or when it cannot be decided, so the shopping ban stands). Pure, never throws. The merge refuses with the same checks.
+ */
+export function splitChildUnusable(split, entryId, verdict) {
+  try {
+    const entry = split?.entries?.find((candidate) => candidate.id === entryId);
+    if (entry === undefined) return null;
+    return (childFormProblem(entry, verdict) ?? childScopeProblem(split, entry, verdict))?.code ?? null;
+  } catch { return null; }
+}
+
 /**
  * The merge. Pure: `children` are `{ entryId, verdict }`. Refuses (typed code, repair in the message) a child for an entry the split does not have, two children for one entry
  * (a caller must never run a child twice and keep the better verdict), a missing child, a child that is not a valid verdict, whose scope marker is not its own entry, or whose
@@ -371,7 +409,7 @@ export function mergeSplitVerdicts(split, children) {
     const byEntry = new Map();
     for (const { entryId, verdict } of children) {
       if (!split.entries.some((entry) => entry.id === entryId)) return fail("CSM-CHILD-UNKNOWN", `entry ${JSON.stringify(String(entryId).slice(0, 40))} is not an entry of the split (${split.entries.map((entry) => entry.id).join(", ")})`, "use only the entry ids of the printed split");
-      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides; ${NEXT_ROUND}`);
+      if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
       byEntry.set(entryId, verdict);
     }
     const missing = split.entries.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
@@ -379,17 +417,12 @@ export function mergeSplitVerdicts(split, children) {
     const seen = new Map();
     for (const entry of split.entries) {
       const verdict = byEntry.get(entry.id);
-      if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return fail("CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, "pass the Critic's returned JSON verbatim");
-      const contradiction = verdictPassContradiction(verdict);
-      if (contradiction !== null) {
-        return fail("CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, "resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return");
-      }
+      const formProblem = childFormProblem(entry, verdict);
+      if (formProblem !== null) return formProblem;
       if (attributeVerdict(split, verdict) !== entry.id) return fail("CSM-CHILD-UNATTRIBUTED", `the child verdict given for entry ${entry.id} does not start its trajectory_evidence with ${entry.scopeMarker}`, `dispatch the entry's Critic with the instruction to begin trajectory_evidence with "${entry.scopeMarker} " and run that entry again`);
-      const others = split.entries.filter((other) => other.id !== entry.id);
+      const scopeProblem = childScopeProblem(split, entry, verdict);
+      if (scopeProblem !== null) return scopeProblem;
       for (const finding of verdict.findings) {
-        if (!entry.paths.some((path) => cites(finding.evidence, path)) && others.some((other) => other.paths.some((path) => cites(finding.evidence, path)))) {
-          return fail("CSM-CHILD-OUT-OF-SCOPE", `a finding of entry ${entry.id} cites only paths of another entry (${JSON.stringify(finding.evidence.slice(0, 80))})`, `a child reviews only its own entry's paths, and a repeat inside this packet is a duplicate (CSM-CHILD-DUPLICATE), so ${NEXT_ROUND}; the Critic of the entry that owns the path takes the finding in that new round`);
-        }
         const id = splitFindingId(finding);
         if (seen.has(id)) return fail("CSM-FINDING-DUPLICATE", `the same finding (spec_ref and evidence) is in entry ${seen.get(id)} and entry ${entry.id}`, "report a finding in exactly one entry");
         seen.set(id, entry.id);

@@ -3240,6 +3240,94 @@ test("CGR-09 a resumed child's second return replaces its first for the entry, a
   } finally { cleanup(other); }
 });
 
+// C33-T29 (AC-108, po-topics T29): a split round whose merge failed keeps its good records. A child return that is UNUSABLE by the closed definition (here: a finding that cites only
+// the paths of another entry, the one kind the producer records) is replaced by the return of a FRESH Critic (another child identity, issued later) for the same entry, in the merge
+// script and in the finalizer alike; a usable return is never replaced (verdict shopping stays refused). Cases written before the change.
+const t29Unusable = (id, tag = "x") => g2072Child(id, { pass: false, deliberately_not_flagged: [`unusable ${tag}`], findings: [g2072Finding({ evidence: id === "api" ? "src/core/m0.mjs:1" : "src/api/m0.mjs:1" })] });
+const t29Issue = (fx, steps) => { for (const [agent, value] of steps) g2072Hook(fx, criticReturn(value), { agent_id: agent }); };
+const t29Merge = (fx, admitted, ...argv) => spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId, ...argv], { encoding: "utf8" });
+const t29Finalize = (fx, admitted) => runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]);
+const T29_FRESH = "start a fresh Critic for exactly entry api with its unchanged briefing";
+
+test("C33-T29 an unusable child return plus a fresh Critic's return of the same entry merges with the fresh one, in the merge script and in the finalizer", () => {
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    t29Issue(fx, [["agent-api-1", t29Unusable("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")]]);
+    const refused = t29Merge(fx, admitted);
+    assert.equal(JSON.parse(refused.stderr).code, "CSM-CHILD-OUT-OF-SCOPE", refused.stderr);
+    assert.ok(JSON.parse(refused.stderr).message.includes(T29_FRESH), refused.stderr);
+    t29Issue(fx, [["agent-api-2", g2072Child("api", { deliberately_not_flagged: ["reviewed api fresh"] })]]);
+    assert.equal(g2072Records(admitted).length, 4, "the unusable return stays recorded; nothing is deleted");
+    const merged = t29Merge(fx, admitted, "--out", "evidence/critic-verdict.json");
+    assert.equal(merged.status, 0, merged.stderr);
+    const text = readFileSync(join(fx.root, "evidence", "critic-verdict.json"), "utf8");
+    assert.ok(text.includes("reviewed api fresh"), "the fresh child's return is the one merged");
+    assert.equal(text.includes("unusable"), false, "the unusable return is never read into the merged verdict");
+    const result = t29Finalize(fx, admitted);
+    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
+    assert.equal(result.output.independence, "source-issued-origin");
+  } finally { cleanup(fx); }
+});
+
+test("C33-T29 the finalizer re-derives the merge from the settled returns: a verdict that differs from the fresh child's merge is refused", () => {
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    t29Issue(fx, [["agent-api-1", t29Unusable("api")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", g2072Child("api")]]);
+    const merged = t29Merge(fx, admitted);
+    assert.equal(merged.status, 0, merged.stderr);
+    const verdictOut = JSON.parse(merged.stdout).verdict;
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify({ ...verdictOut, deliberately_not_flagged: [...verdictOut.deliberately_not_flagged, "a hand-added line"] })}\n`);
+    const result = t29Finalize(fx, admitted);
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.output.code, "SCF-SPLIT-MERGE-MISMATCH");
+  } finally { cleanup(fx); }
+});
+
+test("C33-T29 a USABLE first return plus a second child for the same entry is still refused as a duplicate (merge script and finalizer)", async () => {
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    const kids = [["api", g2072Child("api")], ["core", g2072Child("core")], ["shared", g2072Child("shared")]];
+    t29Issue(fx, [["agent-api-1", kids[0][1]], ["agent-core", kids[1][1]], ["agent-shared", kids[2][1]], ["agent-api-2", g2072Child("api", { deliberately_not_flagged: ["a better second run"] })]]);
+    assert.equal(JSON.parse(t29Merge(fx, admitted).stderr).code, "CSM-CHILD-DUPLICATE");
+    const merged = await g2072Merge(admitted, kids);
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(merged.verdict)}\n`);
+    const result = t29Finalize(fx, admitted);
+    assert.equal(result.exitCode, 2);
+    assert.equal(result.output.code, "SCF-SPLIT-DUPLICATE-ENTRY");
+    assert.match(result.output.detail, /repair:[\s\S]*release/u, "the release route stays");
+    assert.match(result.output.detail, /fresh Critic replaces an earlier return only if that return is unusable/u);
+  } finally { cleanup(fx); }
+});
+
+test("C33-T29 two unusable returns plus a later fresh usable one merge; a later unusable return replaces nothing and the entry stays unusable", () => {
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    t29Issue(fx, [["agent-api-1", t29Unusable("api", "a")], ["agent-core", g2072Child("core")], ["agent-shared", g2072Child("shared")], ["agent-api-2", t29Unusable("api", "b")]]);
+    const still = t29Merge(fx, admitted);
+    assert.equal(JSON.parse(still.stderr).code, "CSM-CHILD-OUT-OF-SCOPE", "the later unusable return does not make the entry a duplicate, and it replaces nothing");
+    assert.ok(JSON.parse(still.stderr).message.includes(T29_FRESH));
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(g2072Child("api"))}\n`);
+    const refused = t29Finalize(fx, admitted);
+    assert.equal(refused.exitCode, 2);
+    assert.equal(refused.output.code, "SCF-SPLIT-MERGE");
+    assert.ok(refused.output.detail.includes(T29_FRESH), `the finalizer names the fresh-Critic route inside its short detail line: ${refused.output.detail}`);
+    t29Issue(fx, [["agent-api-3", g2072Child("api", { deliberately_not_flagged: ["reviewed api third"] })]]);
+    const merged = t29Merge(fx, admitted);
+    assert.equal(merged.status, 0, merged.stderr);
+    const verdictOut = JSON.parse(merged.stdout).verdict;
+    assert.ok(JSON.stringify(verdictOut).includes("reviewed api third"));
+    assert.equal(JSON.stringify(verdictOut).includes("unusable"), false);
+    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdictOut)}\n`);
+    const result = t29Finalize(fx, admitted);
+    assert.equal(result.exitCode, 0, JSON.stringify(result.output));
+    assert.equal(result.output.independence, "source-issued-origin");
+  } finally { cleanup(fx); }
+});
+
 // C30F-G4C (AC-108): the finalizer request carries the optional sixth course key `successorOf` and forwards it. Criterion-bound cases, written before the change.
 function g4cV2Request(fx, courseContext) {
   return cliRequest(fx, { schema: SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, review: { ...cliRequest(fx).review, courseContext } });

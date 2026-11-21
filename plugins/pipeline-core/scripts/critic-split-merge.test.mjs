@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 import { CRITIC_SPLIT_SCHEMA } from "../lib/critic-split.mjs";
+import * as splitLib from "../lib/critic-split.mjs";
 import { settleSplitReturns } from "../lib/critic-source-return.mjs";
 import { runCriticSplitMergeCli } from "./critic-split-merge.mjs";
 
@@ -82,4 +83,84 @@ test("C33-CRR1 a later return of the same recorded child replaces its earlier on
   const two = settleSplitReturns([record("core", "c1", 10, "first"), record("core", "c3", 20, "other child")]);
   assert.equal(two.length, 2, "two different children for one entry are still refused later as duplicates");
   assert.equal(settleSplitReturns([record("core", null, 10, "first"), record("core", null, 20, "again")]).length, 2, "an unrecorded child identity is never a resumption");
+});
+
+// C33-T29 (AC-108, po-topics T29): a split round whose merge failed keeps its good records; a fresh Critic of a DIFFERENT child identity replaces an UNUSABLE return of the same entry (closed,
+// machine-checked definition), and never a usable one (the shopping ban). Written before the change; `splitLib` is a namespace import so a missing export is a per-case failure.
+const t29Verdict = (entryId, overrides = {}) => ({ findings: [], deliberately_not_flagged: [`reviewed ${entryId}`], trajectory_verdict: "consistent", trajectory_evidence: `scope:${entryId} read the diff of ${entryId}`, briefing_violations: [], pass: true, ...overrides });
+const t29Finding = (evidence) => ({ gap: "a gap", risk: "a risk", severity: "major", evidence, spec_ref: "AC-1" });
+const t29Usable = (entryId, tag = "x") => t29Verdict(entryId, { deliberately_not_flagged: [`usable ${tag}`] });
+const t29OutOfScope = (entryId, tag = "x") => t29Verdict(entryId, { pass: false, deliberately_not_flagged: [`unusable ${tag}`], findings: [t29Finding(entryId === "api" ? "src/core/m.mjs:1" : "src/api/m.mjs:1")] });
+const t29Record = (entryId, childSha256, issuedAtMs, verdict) => ({ entryId, childSha256, issuedAtMs, verdict });
+const t29Settle = (records) => settleSplitReturns(records, SPLIT);
+
+test("C33-T29 the closed definition of an unusable child return: schema failure, pass-versus-findings contradiction, out-of-scope finding; nothing else", () => {
+  assert.equal(typeof splitLib.splitChildUnusable, "function", "the shared pure function exists");
+  const unusable = (entryId, verdict) => splitLib.splitChildUnusable(SPLIT, entryId, verdict);
+  assert.equal(unusable("api", { not: "a verdict" }), "CSM-CHILD-INVALID");
+  assert.equal(unusable("api", t29Verdict("api", { findings: [t29Finding("src/api/m.mjs:1")] })), "CSM-CHILD-INVALID", "pass true against its own major finding");
+  assert.equal(unusable("api", t29OutOfScope("api")), "CSM-CHILD-OUT-OF-SCOPE");
+  assert.equal(unusable("api", t29Usable("api")), null);
+  assert.equal(unusable("api", t29Verdict("api", { pass: false, findings: [t29Finding("src/api/m.mjs:1 and src/core/m.mjs:2")] })), null, "a finding that also cites an own path is in scope");
+  assert.equal(unusable("api", t29Verdict("core")), null, "a wrong scope marker keeps its own refusal; it is not part of the closed definition");
+  assert.equal(unusable("ghost", t29Usable("api")), null, "an entry the split does not have is never defined unusable");
+});
+
+test("C33-T29 an unusable first return plus a later return of a different child settles to the later one; the unusable one is not kept", () => {
+  const settled = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("core", "c9", 11, t29Usable("core")), t29Record("api", "c2", 20, t29Usable("api"))]);
+  assert.deepEqual(settled.map((item) => `${item.entryId}:${item.childSha256}`).sort(), ["api:c2", "core:c9"]);
+  const merged = splitLib.mergeSplitVerdicts(SPLIT, settled.map((item) => ({ entryId: item.entryId, verdict: item.verdict })));
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.equal(JSON.stringify(merged.verdict).includes("unusable"), false, "the unusable return is never copied into the merged verdict");
+});
+
+test("C33-T29 the shopping ban stays for every usable return", () => {
+  const settle = (...records) => t29Settle(records).length;
+  assert.equal(settle(t29Record("api", "c1", 10, t29Usable("api")), t29Record("api", "c2", 20, t29Usable("api", "better"))), 2, "usable then usable: both stay, so the merge refuses a duplicate");
+  assert.equal(settle(t29Record("api", "c1", 10, t29Usable("api")), t29Record("api", "c2", 20, t29OutOfScope("api"))), 2, "usable then unusable: both stay");
+  assert.equal(settle(t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 20, t29Usable("api")), t29Record("api", "c3", 30, t29Usable("api", "again"))), 3, "a usable return in the middle: the later one is a second child");
+  assert.equal(settle(t29Record("api", null, 10, t29OutOfScope("api")), t29Record("api", null, 20, t29Usable("api"))), 2, "an unrecorded child identity is never replaced");
+  assert.equal(settle(t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 10, t29Usable("api"))), 2, "equal timestamps stay duplicates");
+  assert.equal(settle(t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 20, t29OutOfScope("api", "b")), t29Record("api", "c2", 30, t29Usable("api"))), 3, "the replacing child must be new: a return of an earlier child identity is not a fresh Critic");
+  assert.equal(settleSplitReturns([t29Record("api", "c1", 10, t29OutOfScope("api")), t29Record("api", "c2", 20, t29Usable("api"))]).length, 2, "without the split nothing is replaced (callers that pass none keep the old behaviour)");
+  const refused = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29Usable("api") }, { entryId: "api", verdict: t29Usable("api") }]);
+  assert.equal(refused.code, "CSM-CHILD-DUPLICATE");
+});
+
+test("C33-T29 two unusable returns plus a later usable one settle to the usable one; a later unusable one replaces nothing and the entry stays unusable", () => {
+  const two = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c2", 20, t29OutOfScope("api", "b")), t29Record("api", "c3", 30, t29Usable("api"))]);
+  assert.deepEqual(two.map((item) => item.childSha256), ["c3"]);
+  // The headline case: the same child returned unusable twice (its repair resume did not help), then a fresh child returned a usable verdict.
+  const repaired = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c1", 15, t29OutOfScope("api", "b")), t29Record("api", "c2", 30, t29Usable("api"))]);
+  assert.deepEqual(repaired.map((item) => item.childSha256), ["c2"]);
+  const twice = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c2", 20, t29OutOfScope("api", "b")), t29Record("api", "c2", 30, t29OutOfScope("api", "c"))]);
+  assert.deepEqual(twice.map((item) => item.childSha256), ["c1"], "a later unusable return, whatever child it came from, replaces nothing");
+  const later = t29Settle([t29Record("api", "c1", 10, t29OutOfScope("api", "a")), t29Record("api", "c2", 20, t29OutOfScope("api", "b"))]);
+  assert.deepEqual(later.map((item) => item.childSha256), ["c1"], "the earliest unusable return stays alone: the merge refuses it as unusable, not as a duplicate");
+  const merged = splitLib.mergeSplitVerdicts(SPLIT, [...later.map((item) => ({ entryId: item.entryId, verdict: item.verdict })), { entryId: "core", verdict: t29Usable("core") }]);
+  assert.equal(merged.code, "CSM-CHILD-OUT-OF-SCOPE");
+});
+
+test("C33-T29 the refusals of an unusable child name the fresh-Critic route for exactly that entry first and keep the release route as the last resort", () => {
+  const scope = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29OutOfScope("api") }, { entryId: "core", verdict: t29Usable("core") }]);
+  assert.equal(scope.code, "CSM-CHILD-OUT-OF-SCOPE");
+  const fresh = scope.message.indexOf("start a fresh Critic for exactly entry api with its unchanged briefing");
+  assert.ok(fresh > 0, scope.message);
+  assert.ok(scope.message.indexOf("release this packet") > fresh, "the release route comes last");
+  assert.match(scope.message, /CSM-CHILD-DUPLICATE/u);
+  const contradiction = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29Verdict("api", { findings: [t29Finding("src/api/m.mjs:1")] }) }, { entryId: "core", verdict: t29Usable("core") }]);
+  assert.equal(contradiction.code, "CSM-CHILD-INVALID");
+  assert.ok(contradiction.message.indexOf("start a fresh Critic for exactly entry api with its unchanged briefing") > 0, contradiction.message);
+  const dup = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict: t29Usable("api") }, { entryId: "api", verdict: t29Usable("api") }]);
+  assert.match(dup.message, /release this packet/u, "a usable duplicate keeps the release route");
+});
+
+test("C33-T29 the merge script names the fresh-Critic route before the repair-resume route for an unusable child", () => {
+  withRoot((root, write) => {
+    const result = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${write("api.json", t29OutOfScope("api"))}`, "--child", `core=${write("core.json", t29Usable("core"))}`]));
+    assert.equal(result.code, "CSM-CHILD-OUT-OF-SCOPE");
+    const fresh = result.message.indexOf("start a fresh Critic for exactly entry api with its unchanged briefing");
+    assert.ok(fresh > 0, result.message);
+    assert.ok(result.message.indexOf("dispatch-budget-grant.mjs") > fresh, "the new route is named first");
+  });
 });
