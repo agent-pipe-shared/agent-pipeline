@@ -872,6 +872,8 @@ function pluginIdentity(pluginRoot, provider = "codex") {
   const agyManifestPath = join(root, "plugin.json");
   const adapterPath = join(root, "hooks", "codex-pretool-guard.mjs");
   const grammarPath = join(root, "hooks", "guard-command-grammar.mjs");
+  // Candidate 33 (L2-grammar): the grammar implementation lives in lib/ and the hook file is its facade, so the identity binds BOTH files.
+  const grammarCorePath = join(root, "lib", "guard-command-grammar-core.mjs");
   const policyPath = join(root, "lib", "human-guard-override.mjs");
   const windowsPrivatePath = join(root, "lib", "windows-private-state.mjs");
   const cliPath = join(root, "scripts", "guard-human-override.mjs");
@@ -880,6 +882,7 @@ function pluginIdentity(pluginRoot, provider = "codex") {
     agyManifestPath,
     adapterPath,
     grammarPath,
+    grammarCorePath,
     policyPath,
     windowsPrivatePath,
     cliPath,
@@ -910,7 +913,7 @@ function pluginIdentity(pluginRoot, provider = "codex") {
     version: manifest.version || "0.0.0",
     manifestSha256: sha(readFileSync(activeManifestPath)),
     adapterSha256: sha(readFileSync(adapterPath)),
-    grammarSha256: sha(readFileSync(grammarPath)),
+    grammarSha256: sha(Buffer.concat([readFileSync(grammarPath), readFileSync(grammarCorePath)])),
     policySha256: sha(readFileSync(policyPath)),
     windowsPrivateSha256: sha(readFileSync(windowsPrivatePath)),
     cliSha256: sha(readFileSync(cliPath)),

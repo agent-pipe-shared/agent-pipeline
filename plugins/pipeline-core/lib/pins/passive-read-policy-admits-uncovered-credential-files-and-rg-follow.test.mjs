@@ -232,9 +232,10 @@ test("RED mirror: with -L added to the rg boolean set it is admitted (pin can fa
   withoutRipgrepConfig(t);
   const { fx, root } = makeFixture(t);
   const mirrorPath = join(fx, "guard-command-grammar.mirror.mjs");
-  writeFileSync(mirrorPath, mirrorSource(join(hooksDir, "guard-command-grammar.mjs"), [
-    ['"../lib/git-cmd.mjs"', JSON.stringify(pathToFileURL(join(libDir, "git-cmd.mjs")).href)],
-    ['"../lib/passive-read-policy.mjs"', JSON.stringify(pathToFileURL(join(libDir, "passive-read-policy.mjs")).href)],
+  // Candidate 33 (L2-grammar): the implementation lives in lib/guard-command-grammar-core.mjs and imports its siblings with "./".
+  writeFileSync(mirrorPath, mirrorSource(join(libDir, "guard-command-grammar-core.mjs"), [
+    ['"./git-cmd.mjs"', JSON.stringify(pathToFileURL(join(libDir, "git-cmd.mjs")).href)],
+    ['"./passive-read-policy.mjs"', JSON.stringify(pathToFileURL(join(libDir, "passive-read-policy.mjs")).href)],
     ['"-n", "--line-number",', '"-L", "--follow", "-n", "--line-number",'],
   ]));
   const mirror = await import(pathToFileURL(mirrorPath).href);

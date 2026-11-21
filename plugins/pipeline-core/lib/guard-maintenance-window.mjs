@@ -127,6 +127,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/hooks/hooks.json",
   "plugins/pipeline-core/lib/tool-write-target.mjs",
   "plugins/pipeline-core/hooks/guard-command-grammar.mjs",
+  // Candidate 33 (L2-grammar): the implementation of the command grammar lives in lib/ and the hook file above is its facade.
+  "plugins/pipeline-core/lib/guard-command-grammar-core.mjs",
   "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs",
   "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
   "project/critical-human-proof.json",

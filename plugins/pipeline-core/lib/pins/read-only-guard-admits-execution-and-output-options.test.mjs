@@ -433,12 +433,13 @@ test("A3 directory mode-bit variants of a credential root", (t) => {
 
 // ------------------- mutation proof: the rg option check is what makes the cases meaningful
 test("meaningful: weakening the rg option check in a scratch mirror admits --pre (RED mirror)", async () => {
-  const sourcePath = join(pluginRoot, "hooks", "guard-command-grammar.mjs");
+  // Candidate 33 (L2-grammar): the implementation lives in lib/guard-command-grammar-core.mjs; the hook file is a facade that re-exports it.
+  const sourcePath = join(pluginRoot, "lib", "guard-command-grammar-core.mjs");
   const source = readFileSync(sourcePath, "utf8");
   const needle = 'arg.includes("=") || (!booleans.has(arg) && !values.has(arg))';
   assert.ok(source.includes(needle), "production anchor for the mirror mutation must exist");
   const libUrl = pathToFileURL(join(pluginRoot, "lib") + "/").href;
-  const mirrorSource = source.replaceAll('from "../lib/', `from "${libUrl}`).replace(needle, "false");
+  const mirrorSource = source.replaceAll('from "./', `from "${libUrl}`).replace(needle, "false");
   const mirrorPath = join(fixture, "grammar-mirror.mjs");
   writeFileSync(mirrorPath, mirrorSource);
   const mirror = await import(pathToFileURL(mirrorPath).href);
