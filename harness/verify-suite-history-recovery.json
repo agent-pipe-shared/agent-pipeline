@@ -82,5 +82,20 @@
       "signed": false,
       "reason": "An unsigned, historical record: commit 4c37267c1 extended case lists of existing registry rows in place, found by the candidate 27 Full Verify; the witness re-derives the extension from the bytes."
     }
+  ],
+  "testFileMoves": [
+    {
+      "schema": "pipeline.verify-suite-test-file-move-entry.v1",
+      "commit": "751a94f18df858859216f05efd631dc7adb2c9e5",
+      "parent": "bbc5cbe220a15c1f0c1d6ad577ca7ffff0e1b3ce",
+      "preimageSha256": "59fe8cbd05e1603ea210509087fdc09311fbf020eb4208c90895810dc95bc691",
+      "postimageSha256": "a9201e2ae1f8bf53a171cb22dea23f7139ebb4304938fef640e40e6bde2e71b7",
+      "name": "read-command-diagnosis-tests",
+      "oldFile": "plugins/pipeline-core/lib/read-command-diagnosis.test.mjs",
+      "newFile": "plugins/pipeline-core/lib/guard/read-command-diagnosis.test.mjs",
+      "owner": "Elephant",
+      "signed": false,
+      "reason": "Historical, unsigned exception recorded by the Elephant (PO decision 2026-11-21): this one commit moved one test file with its code and changed only the file of the existing read-command-diagnosis-tests row. Narrow and not extendable: bound to this commit, its parent and their registry bytes."
+    }
   ]
 }
