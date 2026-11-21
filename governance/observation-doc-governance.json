@@ -339,6 +339,7 @@
         "paths": [
           "docs/adr/0083-governance-action-events.md",
           "docs/adr/0085-one-review-one-signature-design-approval.md",
+          "docs/adr/draft-a-critic-round-or-entry-may-be-skipped-by-a-po-exception.md",
           "docs/adr/draft-agy-e3-lower-assurance-admission.json",
           "docs/adr/draft-agy-e3-lower-assurance-admission.md",
           "docs/adr/draft-agy-host-observed-authorship.json",
