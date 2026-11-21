@@ -630,6 +630,8 @@ export { checkPoGateAuthority, readAcceptedDeliveryContract } from "../lib/pipel
 import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, PLAN_PRESENTATION_SCHEMA, SHA256_RE, calibrationApprovalFile, defaultGitCandidate, defaultGitHead, designWorkflowGitCandidate, hasExactBriefingKeys, isLateVerifyRecoveryLifecycle, observeDesignApprovalRequest, readDesignApprovalInputs, readPhysicalScratchJson, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 export { isLateVerifyRecoveryLifecycle, observeCurrentPlanApprovalForCalibration } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { claimStateAuthorityOwner } from "../lib/pipeline-state-authority-owner-slot.mjs";
+import { openStateAuthorityOwnerPort } from "../lib/pipeline-state-authority-core.mjs";
+export { inspectValidatedCalibrationSourceWitness } from "../lib/pipeline-state-authority-core.mjs";
 // ADR-0108 (candidate 33, trust-anchor slice 1): the one load-time claim of the state-authority owner slot. The slot admits this file
 // alone (it checks the calling frame), keeps `run` for the callers in lib/ and hands the owner key to this constant. A refusal is
 // remembered here and never thrown at load; no other statement of this file may name the slot (architecture-boundary-check.test.mjs, N2).
@@ -637,6 +639,15 @@ const stateAuthorityOwnerClaim = (() => {
   try { return Object.freeze({ key: claimStateAuthorityOwner({ run }), refusal: null }); }
   catch (error) { return Object.freeze({ key: null, refusal: error }); }
 })();
+// ADR-0108 (candidate 33, trust-anchor slice 2): the invocation cell and the calibration witness live in
+// lib/pipeline-state-authority-core.mjs, and this file reaches both through that module's owner port alone. The port is opened with the
+// claimed key at each use, never at load, and is neither kept nor passed on here: every call of this function is followed at once by one
+// of the four port methods. After a refused claim this file reaches no owner state: the call refuses with that refusal as its cause.
+function stateAuthorityPort() {
+  if (stateAuthorityOwnerClaim.key !== null) return openStateAuthorityOwnerPort(stateAuthorityOwnerClaim.key);
+  throw Object.assign(new Error("state-authority-owner-unregistered", { cause: stateAuthorityOwnerClaim.refusal }),
+    { name: "StateAuthorityOwnerError", code: "PS-AUTHORITY-OWNER-UNREGISTERED", reason: "state-authority-owner-unregistered" });
+}
 /** C30J-J1: the one list of the two phases an active feature can be in. */
 const ACTIVE_FEATURE_PHASES = new Set(["design", "implementation"]);
 export const CONTINUITY_LOCK_SCHEMA_ID = "pipeline.continuity-lock.v0";
@@ -988,7 +999,7 @@ function stateDirectory(dir) {
 }
 
 function writeState(dir, state, expectedState, options = {}) {
-  const frame = stateAuthorityInvocation;
+  const frame = stateAuthorityPort().current();
   if(frame?.deferredCompanion && !frame.validatingCompanion) {
     if(!frame.sourceDefaults || options.reuseLock || options.afterCommit) return {ok:false,committed:false,code:"SDC-AUTHORITY-UNAVAILABLE"};
     return withSessionAuthorityBoundary({repository:frame.repository},boundary=>{
@@ -1083,10 +1094,10 @@ function writeState(dir, state, expectedState, options = {}) {
       // durable; callers must report that disposition truthfully.
       if (options.afterValidation) {
         const sourceWitness = Object.freeze({});
-        const sourceWrite = stateAuthorityInvocation?.executingWrite;
+        const sourceWrite = stateAuthorityPort().current()?.executingWrite;
         if (sourceWrite?.entry === "state.set-phase-with-calibration") {
           const postState = options.preserveGateEstimate === true ? nextState : clearGateEstimateForMutation(nextState);
-          validatedCalibrationSourceWitnesses.set(sourceWitness, {
+          stateAuthorityPort().bindCalibrationWitness(sourceWitness, {
             sourceWrite, rootDir:dir, statePreSha256:sha256Bytes(sourceWrite.preBytes),
             statePostSha256:sha256Bytes(Buffer.from(`${JSON.stringify(postState, null, 2)}\n`)),
           });
@@ -1096,7 +1107,7 @@ function writeState(dir, state, expectedState, options = {}) {
           gate = options.afterValidation({ state: clearGateEstimateForMutation(nextState), sourceWitness });
         } catch {
           return { ok: false, committed: false, code: "PS-AFTER-VALIDATION" };
-        } finally { validatedCalibrationSourceWitnesses.delete(sourceWitness); }
+        } finally { stateAuthorityPort().dropCalibrationWitness(sourceWitness); }
         if (!gate?.ok) return {
           ok: false,
           committed: false,
@@ -1106,11 +1117,12 @@ function writeState(dir, state, expectedState, options = {}) {
         externalMutation = gate.externalMutation === true;
       }
       if (transition?.replay) {
-        if (stateAuthorityInvocation?.executingWrite) stateAuthorityInvocation.executingWrite.sealedBytes = stateAuthorityInvocation.executingWrite.preBytes;
+        const replayed = stateAuthorityPort().current()?.executingWrite;
+        if (replayed) replayed.sealedBytes = replayed.preBytes;
         return { ok: true, committed: true, code: "PS-STATE-REPLAY", replay: true, transition };
       }
-      if (stateAuthorityInvocation?.executingWrite) {
-        const handle = stateAuthorityInvocation.executingWrite;
+      const handle = stateAuthorityPort().current()?.executingWrite;
+      if (handle) {
         const postState = options.preserveGateEstimate === true ? nextState : clearGateEstimateForMutation(nextState);
         handle.sealedBytes = Buffer.from(`${JSON.stringify(postState, null, 2)}\n`);
       }
@@ -1301,7 +1313,7 @@ function syncStatePhaseMarker(dir, state) {
  * exit 0 by the time this runs.
  */
 function syncNextActionDocs(dir, state) {
-  if(stateAuthorityInvocation?.completedCompanionProjection === sha256CanonicalJson(state)) return;
+  if(stateAuthorityPort().current()?.completedCompanionProjection === sha256CanonicalJson(state)) return;
   // State is canonical. Git-backed projects keep this advisory projection in
   // private metadata so a lifecycle transition cannot dirty tracked docs.
   const projected = publishRuntimeNextAction({ rootDir: dir, state,
@@ -1604,7 +1616,7 @@ export function atomicWriteContinuityState(dir, state, lock, deps = {}) {
     if (!assertContinuityLockOwned(lock)) return { ok: false, code: "PS-CONTINUITY-LOCK-OWNERSHIP" };
     (deps.renameSync ?? renameSync)(tmp, target);
     renamed = true;
-    const frame=stateAuthorityInvocation;
+    const frame=stateAuthorityPort().current();
     if(frame?.sub === "afk-project" && frame.sourceDefaults && frame.executingCompanion
         && !Object.hasOwn(deps,"renameSync") && !Object.hasOwn(deps,"replaceStateFdContents")
         && !Object.hasOwn(deps,"syncDirectory"))
@@ -11255,7 +11267,7 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
       const parsed=parseAllowedOptionalFlags(rest,new Set(["activation-id","ledger-head-sha256"]));
       const activationId=parsed.ok?parsed.value["activation-id"]:null;
       const ledgerHeadSha256=parsed.ok?parsed.value["ledger-head-sha256"]:null;
-      const frame=stateAuthorityInvocation;
+      const frame=stateAuthorityPort().current();
       if(!parsed.ok||Object.keys(parsed.value).length!==2||! /^[a-f0-9]{32}$/u.test(activationId??'')
           ||! /^[a-f0-9]{64}$/u.test(ledgerHeadSha256??'')||!frame||frame.sub!=="afk-project"
           ||!frame.boundary||!frame.sourceDefaults||!frame.executingCompanion)
@@ -11438,7 +11450,7 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
         // A stopped phase writer may have committed State already. Re-enter the
         // current configured-command Source route; no old journal supplies State.
         return runStateSource(["configure-verify","--verify-command",flags["verify-command"]],
-          {...deps,sourceBoundary:stateAuthorityInvocation?.boundary});
+          {...deps,sourceBoundary:stateAuthorityPort().current()?.boundary});
       }
       // NVA-CF-VERIFYDEADLOCK: a requested command uses the guarded calibration
       // transition under the State writer's validated, lock-held companion step.
@@ -14184,16 +14196,6 @@ const STATE_AUTHORITY_ENTRIES = new Map([
   ["set-phase", "state.set-phase-no-calibration"],
 ]);
 const stateAuthorityWriteBrands = new WeakMap();
-const validatedCalibrationSourceWitnesses = new WeakMap();
-let stateAuthorityInvocation = null;
-export function inspectValidatedCalibrationSourceWitness(witness) {
-  const fact = validatedCalibrationSourceWitnesses.get(witness);
-  if (!fact || fact.sourceWrite !== stateAuthorityInvocation?.executingWrite
-    || fact.sourceWrite.entry !== "state.set-phase-with-calibration"
-    || !fact.sourceWrite.frame?.boundary) return null;
-  return Object.freeze({rootDir:fact.rootDir,statePreSha256:fact.statePreSha256,
-    statePostSha256:fact.statePostSha256,sourceBoundary:fact.sourceWrite.frame.boundary});
-}
 const stateOwnedCompanionFailureFrames = new WeakSet();
 function stateAuthorityFailure(code, reason) {
   const error = new Error(reason);
@@ -14269,7 +14271,7 @@ function stateAuthorityImage(repository) {
   };
 }
 function prepareStateAuthorityWrite(frame, entry, dir, state, expectedState, options) {
-  if (frame !== stateAuthorityInvocation || !frame.boundary
+  if (frame !== stateAuthorityPort().current() || !frame.boundary
     || (!frame.cataloguePresent && entry !== "state.set-phase-with-calibration")
     || !frame.sourceDefaults || resolve(dir) !== frame.repository.primaryRoot
     || (frame.push ? frame.sub !== "approve-push" || entry !== `state.approve-push.${frame.push.effect}`
@@ -14290,14 +14292,14 @@ function prepareStateAuthorityWrite(frame, entry, dir, state, expectedState, opt
 }
 function ownedStateAuthorityWrite(handle) {
   const data = stateAuthorityWriteBrands.get(handle);
-  if (!data || data.frame !== stateAuthorityInvocation || !data.frame.boundary) {
+  if (!data || data.frame !== stateAuthorityPort().current() || !data.frame.boundary) {
     stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "state-write-handle-unavailable");
   }
   return data;
 }
 export function isOwnedStateAuthorityWriteHandle(handle, {repository}) {
   const data = stateAuthorityWriteBrands.get(handle);
-  return !!data && data.frame === stateAuthorityInvocation
+  return !!data && data.frame === stateAuthorityPort().current()
     && sha256CanonicalJson(data.repository) === sha256CanonicalJson(repository)
     && sha256CanonicalJson(inspectSignedDescriptorCustodyRepository(repository.primaryRoot)) === sha256CanonicalJson(repository);
 }
@@ -14434,7 +14436,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
   // Read-only and the State-read-only P16 twin writer retain their exact routes.
   if (["inspect","help","-h","--help"].includes(sub)) return runStateSource(argv,deps);
   const dir = deps.dir ?? projectDir();
-  const previous = stateAuthorityInvocation;
+  const previous = stateAuthorityPort().current();
   let owningFailureFrame = null;
   try {
     const repository = inspectSignedDescriptorCustodyRepository(dir);
@@ -14471,14 +14473,14 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
         if(!frame.sourceDefaults) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-injected-approval-route");
         const contextHandle=readSourceOwnedOnboardingContinuityCompanionContext({repository,entry:sub});
         if(!contextHandle || !isOwnedOnboardingContinuityCompanionContextHandle(contextHandle,{repository,entry:sub})) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-approval-owning-context-required");
-        frame.approvalContextHandle=contextHandle;stateAuthorityInvocation=frame;
+        frame.approvalContextHandle=contextHandle;stateAuthorityPort().install(frame);
         stateOwnedCompanionFailureFrames.add(frame);owningFailureFrame=frame;
         return runStateSource(argv,deps);
       }
       return withSessionAuthorityBoundary({repository}, boundary => {
         if(!stateCataloguePresent(repository)) stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-catalogue-disappeared");
         const frame={repository,boundary,cataloguePresent,sub,deps,sourceDefaults:Object.keys(deps).every(key=>key === "dir" || key === "now"),executingWrite:null,executingCompanion:null};
-        stateAuthorityInvocation=frame;
+        stateAuthorityPort().install(frame);
         const handle=prepareStateCompanion(frame,argv);
         if(sub === "afk-project") {
           if(!isOwnedStateAuthorityCompanionWriteHandle(handle,{repository})
@@ -14527,12 +14529,12 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
         entry:sub === "set-phase" && argv.includes("--verify-command")
           ? "state.set-phase-with-calibration" : STATE_AUTHORITY_ENTRIES.get(sub),
         sourceDefaults:Object.keys(deps).every(key => key === "dir" || key === "now"),executingWrite:null};
-      stateAuthorityInvocation = frame;
+      stateAuthorityPort().install(frame);
       return runStateSource(argv,deps);
     });
   } catch (error) {
     traceOutcome = "refused";
-    if(owningFailureFrame!==null&&stateAuthorityInvocation===owningFailureFrame
+    if(owningFailureFrame!==null&&stateAuthorityPort().current()===owningFailureFrame
         &&stateOwnedCompanionFailureFrames.has(owningFailureFrame)
         &&(error?.name==="SessionAuthorityError"||error instanceof OnboardingContinuityKickoffError))throw error;
     // D52 (2): the refusal names its reason and the general repair, never only a code.
@@ -14540,7 +14542,7 @@ All commands: ${PIPELINE_STATE_COMMANDS.join(", ")}.`);
     return 2;
   } finally {
     if(owningFailureFrame!==null)stateOwnedCompanionFailureFrames.delete(owningFailureFrame);
-    stateAuthorityInvocation = previous;
+    stateAuthorityPort().install(previous);
     if (process.env.PIPELINE_AUTHORITY_TRACE === "1") writeAuthorityTrace(Date.now() - runStartedAt, traceOutcome);
   }
 }
@@ -14804,7 +14806,7 @@ export function isOwnedStatePushChallengeAuthorityProducerPort(port,{repository}
     && statePushEqual(repository,inspectSignedDescriptorCustodyRepository(repository.primaryRoot));
 }
 function statePushRun(data,operationHandle,memberHandle,expectedMemberRef,effect) {
-  const operation=statePushOperation(data,operationHandle),previous=stateAuthorityInvocation;
+  const operation=statePushOperation(data,operationHandle),previous=stateAuthorityPort().current();
   const context=readSourceOwnedAuthorityContext({repository:data.repository});
   if(context.status!=="bound" || context.requesterHandle!==operation.requesterHandle) stateAuthorityFailure("SDC-AUTHORITY-CAS","state-push-execution-requester");
   if(effect==="confirmation" && operation.confirmationAttempted) stateAuthorityFailure("SDC-AUTHORITY-HELD","state-push-confirmation-already-attempted");
@@ -14818,10 +14820,10 @@ function statePushRun(data,operationHandle,memberHandle,expectedMemberRef,effect
   if(!status) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","state-push-catalogue-required");
   const frame={repository:data.repository,boundary:null,cataloguePresent:true,sub:"approve-push",sourceDefaults:true,
     executingWrite:null,push:{producerPort:data.port,operationHandle,memberHandle,expectedMemberRef,effect}};
-  stateAuthorityInvocation=frame;operation.attempted=true;
+  stateAuthorityPort().install(frame);operation.attempted=true;
   if(effect==="confirmation") operation.confirmationAttempted=true;
   let result;try { result=runStateSource(operation.argv,{dir:data.repository.primaryRoot}); }
-  finally { stateAuthorityInvocation=previous; }
+  finally { stateAuthorityPort().install(previous); }
   if(effect==="challenge") {
     if(result!==1 || operation.phase!=="armed") stateAuthorityFailure("SDC-AUTHORITY-HELD","state-push-challenge-not-armed");
     const executionHandle=statePushOpaque(statePushExecutions,{operationHandle});
@@ -15015,14 +15017,14 @@ function stateCompanionImage(repository, effect) {
 }
 function ownedStateCompanion(handle) {
   const data = stateCompanionBrands.get(handle);
-  if (!data || data.frame !== stateAuthorityInvocation || !data.frame.boundary
+  if (!data || data.frame !== stateAuthorityPort().current() || !data.frame.boundary
     || !isOwnedOnboardingContinuityCompanionContextHandle(data.contextHandle,{repository:data.repository,entry:data.entry})) {
     stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE", "companion-source-context-unavailable");
   }
   return data;
 }
 function retainOwnedLiveDiscardBinding(dir, base) {
-  const frame = stateAuthorityInvocation;
+  const frame = stateAuthorityPort().current();
   if (!frame?.executingCompanion || frame.sub !== "discard-feature") return false;
   const data = frame.executingCompanion;
   if (data.entry !== "discard-feature" || data.frame !== frame
@@ -15135,7 +15137,7 @@ function prepareStateCompanion(frame, argv) {
 }
 export function isOwnedStateAuthorityCompanionWriteHandle(handle,{repository}) {
   const data = stateCompanionBrands.get(handle);
-  return !!data && data.frame === stateAuthorityInvocation && !!data.frame.boundary
+  return !!data && data.frame === stateAuthorityPort().current() && !!data.frame.boundary
     && statePushEqual(data.repository,repository)
     && statePushEqual(repository,inspectSignedDescriptorCustodyRepository(repository.primaryRoot))
     && isOwnedOnboardingContinuityCompanionContextHandle(data.contextHandle,{repository,entry:data.entry}) === true;
@@ -15151,14 +15153,14 @@ export function observeStateAuthorityCompanionWrite(handle) {
     affectedProducerIds:Object.freeze(data.materialization ? [] : ["onboarding-continuity","state-push-challenge"])});
 }
 function sealStateCompanion(scope,path,bytes) {
-  const data = stateAuthorityInvocation?.executingCompanion;
+  const data = stateAuthorityPort().current()?.executingCompanion;
   if (!data) return;
   const effect = data.effects.find(e => e.scope === scope && e.path === path);
   if (!effect || data.seals.has(scope+"/"+path)) stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-unscoped-or-repeated-publication");
   data.seals.set(scope+"/"+path,Buffer.from(bytes));
 }
 function sealSourceBootstrapPrivatePublication(path,bytes,replace) {
-  const data=stateAuthorityInvocation?.executingCompanion;
+  const data=stateAuthorityPort().current()?.executingCompanion;
   if(!data)return;
   if(data.entry !== "continuity-result-bootstrap-apply" || replace)
     stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-bootstrap-private-source-entry");
@@ -15169,7 +15171,7 @@ function sealSourceBootstrapPrivatePublication(path,bytes,replace) {
   sealStateCompanion("common",relativePath,bytes);
 }
 function sealSourceBootstrapJournalRetirement(paths,deps) {
-  const data=stateAuthorityInvocation?.executingCompanion;
+  const data=stateAuthorityPort().current()?.executingCompanion;
   if(!data)return;
   if(data.entry !== "continuity-result-bootstrap-apply" || paths.root !== data.repository.commonDir
     || paths.journal !== join(data.repository.commonDir,"agent-pipeline","result-bootstrap","journal"))
@@ -15199,7 +15201,7 @@ function sealSourceBootstrapJournalRetirement(paths,deps) {
   data.bootstrapJournalRetired=true;
 }
 function sealSourceBootstrapRepairJournalRetirement(paths) {
-  const data=stateAuthorityInvocation?.executingCompanion;
+  const data=stateAuthorityPort().current()?.executingCompanion;
   if(!data)return;
   if(data.entry!=="continuity-result-bootstrap-apply" || paths.root!==data.repository.commonDir
     || paths.repairJournal!==join(data.repository.commonDir,"agent-pipeline","result-bootstrap","legacy-repair-journal"))
@@ -15256,7 +15258,7 @@ export function observeStateAuthorityCompanionWriteTerminal(handle) {
   return data.terminal;
 }
 function confirmStateCompanionApproval(input) {
-  const frame=stateAuthorityInvocation;
+  const frame=stateAuthorityPort().current();
   if(frame?.deferredCompanion) {
     if(frame.boundary || frame.sub !== "approve-plan") stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-prompt-held-common-lock");
     return runRegisteredAttendedChatGateConfirmation({repository:frame.repository,summaryLines:input.summaryLines,expected:input.expected});
@@ -15264,7 +15266,7 @@ function confirmStateCompanionApproval(input) {
   return requireAttendedChatGateConfirmation(input);
 }
 function executeValidatedStateCompanion(frame,dir,nextState,options,publishValidated) {
-  if(frame !== stateAuthorityInvocation || frame.sub !== "approve-plan" || !frame.validatingCompanion || !frame.boundary
+  if(frame !== stateAuthorityPort().current() || frame.sub !== "approve-plan" || !frame.validatingCompanion || !frame.boundary
     || !frame.sourceDefaults || realpathSync(dir)!==frame.repository.primaryRoot
     || !isOwnedOnboardingContinuityCompanionContextHandle(frame.approvalContextHandle,{repository:frame.repository,entry:frame.sub})) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-validated-approval-context");
   const projectionRootSha256=sha256Bytes(Buffer.from(frame.repository.primaryRoot));
@@ -15311,7 +15313,7 @@ function materializeArchitectureDesign(rootDir,options) {
     const current=readApprovedDesignDecisionBindingsHandle(aggregate.handle);
     if(!current.ok) return {ok:false,status:'refused',code:current.code};
   }
-  const data=stateAuthorityInvocation?.executingCompanion;
+  const data=stateAuthorityPort().current()?.executingCompanion;
   if(data) {
     if(data.entry !== "materialize-architecture" || realpathSync(rootDir)!==data.repository.primaryRoot
       || !data.materialization) stateAuthorityFailure("SDC-AUTHORITY-CAS","companion-materializer-source-entry");
@@ -15320,7 +15322,7 @@ function materializeArchitectureDesign(rootDir,options) {
   return materializeArchitectureDesignSource(rootDir,options);
 }
 function publishRuntimeNextAction(input) {
-  const data = stateAuthorityInvocation?.executingCompanion;
+  const data = stateAuthorityPort().current()?.executingCompanion;
   if (data) {
     if (realpathSync(input.rootDir) !== data.repository.primaryRoot) stateAuthorityFailure("SDC-AUTHORITY-CAS", "companion-projection-root");
     const record = {schema:"pipeline.runtime-next-action-projection.v1",rootSha256:data.projectionRootSha256,

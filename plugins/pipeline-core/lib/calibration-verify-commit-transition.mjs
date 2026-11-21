@@ -11,7 +11,7 @@ import { createHash } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readdirSync, readFileSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
-import { inspectValidatedCalibrationSourceWitness } from "../scripts/pipeline-state.mjs";
+import { inspectValidatedCalibrationSourceWitness } from "./pipeline-state-authority-core.mjs";
 import { classifyVerifyCommand } from "./pipeline-state-core.mjs";
 import { isActiveSourceOwnedSessionAuthorityBoundary } from "./session-authority-registry.mjs";
 import { ensureHardenedPrivateDirectory } from "./hardened-private-directory.mjs";

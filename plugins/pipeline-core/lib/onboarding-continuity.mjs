@@ -8961,7 +8961,7 @@ function controlledAfkExerciseRefuse(error) {
 }
 function controlledAfkExerciseSourceContext() {
   return ['onboarding-continuity.mjs','afk-transaction-host.mjs','afk-ledger.mjs',
-    'session-requester-bridge.mjs','../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs'].map(name=>{
+    'session-requester-bridge.mjs','../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','pipeline-state-authority-core.mjs'].map(name=>{
       const path=fileURLToPath(new URL(name,import.meta.url));
       return continuityAuthorityFact(path,'controlled-afk-exercise-source',{pathSha256:canonicalSha256(path)});
     });
@@ -9488,7 +9488,7 @@ const controlledContinuityTicketCases=new Set(['AFTICKET001','AFTICKET002','AFTI
 const controlledContinuityRequestKeys=new Set(['operationHandle','executionHandle','expectedMemberRef','expectedStateSha256','entry','argv']);
 function controlledContinuityModules() {
   return ['onboarding-continuity.mjs','session-authority-registry.mjs','session-requester-bridge.mjs',
-    '../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','afk-isolated-repository-custody.mjs'].map(name=>{
+    '../scripts/pipeline-state.mjs','pipeline-state-authority-owner-slot.mjs','pipeline-state-authority-core.mjs','afk-isolated-repository-custody.mjs'].map(name=>{
       const path=fileURLToPath(new URL(name,import.meta.url));
       return continuityAuthorityFact(path,'controlled-continuity-exercise-source',{pathSha256:canonicalSha256(path)});
     });
