@@ -9,7 +9,7 @@ import { inspectSignedDescriptorCustodyRepository } from "../worktree-lifecycle.
 import { createControlledMethodRuntimeFixture, inspectSourceOwnedCurrentAuthorityContext } from "../session-requester-bridge.mjs";
 import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
 import { join } from "node:path";
-import { isTerminalOutcome } from "../dispatch-record.mjs";
+import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA, isTerminalOutcome } from "../dispatch-record.mjs";
 import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";
 import { verdict } from "./verdict.mjs";
 import { lifecycleSubagentIdentity } from "./bootstrap-receipt.mjs";
@@ -60,9 +60,9 @@ export const DISPATCH_RECORD_PATH_DENIAL_CODE = "GUARD-DISPATCH-RECORD-PATH";
 //     (a no-op, so a retried finalising write is not mistaken for a failure); an Edit can never prove identity and is refused.
 // An UNCLAIMED record (created by the orchestrator, before this fix, or by a runner whose payload carries no agent identity) keeps the previous
 // logic, plus one PO-decided admission (ALF-K34, see dispatchRecordInterimExtension): the next post-commit checkpoint of an interim record. No identity is ever guessed.
-export const DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v1";
+export { DISPATCH_RECORD_OWNER_SCHEMA };
 
-export const DISPATCH_RECORD_INTERIM_OUTCOME = "committed-pending-report";
+export { DISPATCH_RECORD_INTERIM_OUTCOME };
 
 const DISPATCH_RECORD_PATH = /^evidence\/dispatch-record-([A-Za-z0-9._-]+)\.json$/;
 
@@ -266,7 +266,7 @@ export function checkDispatchRecordCollision({ relPath, requested, payload, root
 }
 
 // A source-owned METHOD creation is distinct from the native PreToolUse v1 attempt.
-export const LANDED_DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v2";
+export { LANDED_DISPATCH_RECORD_OWNER_SCHEMA };
 const creationFaults = new AsyncLocalStorage();
 const CREATION_LIMIT = 16384;
 const FIXTURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{2,79}$/;

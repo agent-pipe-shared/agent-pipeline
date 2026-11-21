@@ -17,6 +17,12 @@ export const MODEL_ASSURANCE_DECLARED_UNOBSERVED = "declared-unobserved";
 const RESERVED_NON_AUTHORING_OUTCOMES = Object.freeze({ "read-only-completed": "read-only", "stopped-without-commit": "stopped-without-commit" });
 export const NON_TERMINAL_OUTCOMES = Object.freeze(["in-progress", "in progress", "started", "pending", "running"]);
 export const NO_DELIVERY_OUTCOME = "completed-no-delivery";
+// The dispatch-record owner-claim schemas and the interim outcome, moved down from lib/guard/dispatch-record-lane.mjs (which re-exports them under the same
+// names) so lib/dispatch-record-liveness.mjs reads them without a lib to guard import (candidate 33 layering, ADR-0107).
+export const DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v1";
+export const DISPATCH_RECORD_INTERIM_OUTCOME = "committed-pending-report";
+// A source-owned METHOD creation is distinct from the native PreToolUse v1 attempt.
+export const LANDED_DISPATCH_RECORD_OWNER_SCHEMA = "pipeline.dispatch-record-owner.v2";
 export const SAFE_TASK_ID = /^[A-Za-z0-9._-]+$/u;
 const FULL_COMMIT = /^[a-f0-9]{40}$/u;
 const SAFE_TOKEN = /^[A-Za-z0-9][A-Za-z0-9._:+/@-]{0,255}$/u;

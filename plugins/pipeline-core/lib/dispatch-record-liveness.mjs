@@ -21,8 +21,7 @@ import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "no
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
-import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA } from "./guard/dispatch-record-lane.mjs";
+import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA, isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
 import { inspectSessionOwnerRuntime, inspectSignedDescriptorCustodyRepository, loadSessionDescriptor } from "./worktree-lifecycle.mjs";
 
 export const DISPATCH_RECORD_LIVENESS_SCHEMA = "pipeline.dispatch-record-liveness.v1";
