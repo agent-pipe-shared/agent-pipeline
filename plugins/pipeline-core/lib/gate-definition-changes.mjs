@@ -32,7 +32,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolveAuthorityArtifactPath } from "./project-authority-read.mjs";
 import { join } from "node:path";
-import { GATE_STRENGTH_FIELD_EXEMPTIONS, GATE_STRENGTH_PATHS, changedGateStrengthDottedPaths } from "../hooks/guard-gate-strength.mjs";
+import { GATE_STRENGTH_FIELD_EXEMPTIONS, GATE_STRENGTH_PATHS, changedGateStrengthDottedPaths } from "./guard-gate-strength-core.mjs";
 import { featureRangeBase } from "./close-commit-split.mjs";
 import { GATE_CHANGE_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
 import { readPrivateApprovals } from "./critical-action-authorization.mjs";

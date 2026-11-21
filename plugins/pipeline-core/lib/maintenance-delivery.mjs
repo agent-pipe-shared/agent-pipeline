@@ -21,7 +21,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeSync, constants } from "node:fs";
 import { join } from "node:path";
-import { GATE_STRENGTH_PATHS } from "../hooks/guard-gate-strength.mjs";
+import { GATE_STRENGTH_PATHS } from "./guard-gate-strength-core.mjs";
 import { MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND } from "./critical-action-approval-request.mjs";
 import { readPrivateApprovals } from "./critical-action-authorization.mjs";
 import { validateVerifySuiteReceipt } from "./verify-resume.mjs";

@@ -6,7 +6,7 @@ import { isBoundedScratchOnlyWords } from "../physical-scratch-boundary.mjs";
 import { realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { loadProtectedTestPathRules, protectedTestPathShellHit, TESTPATH_SHELL_DENIAL_CODE } from "../protected-test-paths.mjs";
-import { GATE_STRENGTH_PATHS } from "../../hooks/guard-gate-strength.mjs";
+import { GATE_STRENGTH_PATHS } from "../guard-gate-strength-core.mjs";
 import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PLUGIN_ROOT } from "./constants.mjs";
 import { isPathWithinRealpathedRoot } from "./path-containment.mjs";
 import { isReadOnlyDiagnosticCommand, simpleWords } from "./shell-grammar.mjs";
