@@ -298,8 +298,8 @@ Ein vollständiges Beispiel ist das
 ## Lizenz und Preis
 
 [`LICENSE`](LICENSE) und [`LICENSE-DOCS`](LICENSE-DOCS) verwenden die
-source-available Sustainable Use License 1.0 (SUL-1.0) mit der Agent-Pipeline
-Additional Permission; siehe [`docs/licensing.md`](docs/licensing.md).
+source-available
+Sustainable Use License 1.0 (SUL-1.0) mit der Agent-Pipeline Additional Permission; siehe [`docs/licensing.md`](docs/licensing.md).
 
 > **Preis heute: 0 EUR.** Das gilt für die private Nutzung und für die interne
 > Nutzung in Unternehmen, auch in einem kommerziellen Unternehmen. Wer

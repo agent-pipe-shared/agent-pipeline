@@ -302,7 +302,8 @@ test("P5: a verified package is recognised pre-commit and post-commit without an
 });
 
 test("P5: the commit-msg hook installer and guard-git both call the pre-commit package verifier", () => {
-  for (const rel of [join("scripts", "commit-msg-hook-install.mjs"), join("hooks", "guard-git.mjs")]) {
+  // The installer's hook body moved from scripts/commit-msg-hook-install.mjs into lib/commit-msg-hook-install-core.mjs; the call lives there now.
+  for (const rel of [join("lib", "commit-msg-hook-install-core.mjs"), join("hooks", "guard-git.mjs")]) {
     assert.match(readFileSync(join(PLUGIN_ROOT, rel), "utf8"), /verifyQualityPackageIntegrationPreCommit\(\{ repoRoot/u, rel);
   }
 });

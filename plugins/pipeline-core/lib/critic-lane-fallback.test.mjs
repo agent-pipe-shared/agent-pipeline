@@ -159,8 +159,9 @@ test("AL-12: an unreadable persisted selection or id mismatch yields CLF-SELECTI
 });
 
 test("AL-13: every terminalCode and failureClass maps to one code or an explicit no-fallback; T1 allowed codes unchanged", async () => {
-  const source = readFileSync(new URL("../scripts/codex-sandbox-select.mjs", import.meta.url), "utf8");
-  const classes = /const FAILURE_CLASSES = new Set\(\[([^\]]+)\]\)/u.exec(source)[1].match(/"[^"]+"/gu).map((s) => s.slice(1, -1));
+  // The failure-class set moved out of the script into its core module (the script now imports it).
+  const source = readFileSync(new URL("./codex-sandbox-select-core.mjs", import.meta.url), "utf8");
+  const classes = /export const FAILURE_CLASSES = new Set\(\[([^\]]+)\]\)/u.exec(source)[1].match(/"[^"]+"/gu).map((s) => s.slice(1, -1));
   const terminals = ["eligible", "child-stdio-error", "profile-unavailable", "network-unavailable", "host-error"];
   const { decideCriticLaneFallback, CLF_CODES } = await loadModule();
   assert.equal(CLF_CODES.length, 6);

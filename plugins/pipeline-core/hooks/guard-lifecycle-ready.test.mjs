@@ -355,16 +355,17 @@ test("a not-ready session admits the help flag of a script that answers it and r
     markGovernedFixture(path);
     const dependencies = { projectDir: path, requireProjectOnboardingReadyFn() { deny(NON_PARTIAL_DENIAL_STATUS); } };
     const scriptPath = (name) => fileURLToPath(new URL(`../scripts/${name}`, import.meta.url));
-    for (const tail of ["onboarding-init.mjs --help", "onboarding-init.mjs -h", "design-review-receipt.mjs --help", "dispatch-briefing.mjs --help", "project-reset.mjs --help"]) {
+    for (const tail of ["onboarding-init.mjs --help", "onboarding-init.mjs -h", "design-review-receipt.mjs --help", "dispatch-briefing.mjs --help", "project-reset.mjs --help", "critic-split-merge.mjs --help", "critic-split-merge.mjs -h"]) {
       const [name, flag] = tail.split(" ");
       assert.deepEqual(evaluateLifecycleReadyGuard(bash(`node ${scriptPath(name)} ${flag}`), dependencies), { exitCode: 0, stderr: "" }, tail);
     }
-    for (const tail of ["critic-split-merge.mjs --help", "close-coordinator.mjs -h", "dispatch-briefing.mjs --help --root x"]) {
+    // Candidate 33: critic-split-merge gained a help branch and is listed as answering it; audit-index.mjs has none (it rejects an unknown flag without a usage text), so it stays refused.
+    for (const tail of ["audit-index.mjs --help", "close-coordinator.mjs -h", "dispatch-briefing.mjs --help --root x"]) {
       const [name, ...rest] = tail.split(" ");
       const refused = evaluateLifecycleReadyGuard(bash(`node ${scriptPath(name)} ${rest.join(" ")}`), dependencies);
       assert.equal(refused.exitCode, 2, tail);
       assert.match(refused.stderr, /GUARD-LIFECYCLE-NOT-READY/u, tail);
-      assert.match(refused.stderr, { "critic-split-merge.mjs --help": /critic-split-merge\.mjs has no usable help: --help would start the script/u, "close-coordinator.mjs -h": /close-coordinator\.mjs answers --help, not -h/u }[tail] ?? /^(?![\s\S]*has no usable help:)/u, tail);
+      assert.match(refused.stderr, { "audit-index.mjs --help": /audit-index\.mjs has no usable help: --help would start the script/u, "close-coordinator.mjs -h": /close-coordinator\.mjs answers --help, not -h/u }[tail] ?? /^(?![\s\S]*has no usable help:)/u, tail);
     }
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
@@ -13907,11 +13908,14 @@ test("C28-GL-4: a refusal that is about a read names the admitted read form and 
   try {
     const scriptsDir = resolve(dirname(fileURLToPath(import.meta.url)), "..", "scripts").replaceAll("\\", "/");
     const spy = [];
+    // Candidate 33: usage-ledger gained a help branch, so its `--help` is admitted.
+    const answered = c28DraftRun(path, `node ${scriptsDir}/usage-ledger.mjs --help`, spy);
+    assert.equal(answered.exitCode, 0, answered.stderr);
     // `--help` on a plugin script that has no help branch would START the script: refused as a command, but the refusal is about the flag, so it points at the read.
-    const help = c28DraftRun(path, `node ${scriptsDir}/usage-ledger.mjs --help`, spy);
+    const help = c28DraftRun(path, `node ${scriptsDir}/audit-index.mjs --help`, spy);
     assert.equal(help.exitCode, 2, help.stderr);
     assert.match(help.stderr, /no usable help/u);
-    assert.match(help.stderr, /head -n \d+ \S*usage-ledger\.mjs/u, "the admitted read form of the script's header is named");
+    assert.match(help.stderr, /head -n \d+ \S*audit-index\.mjs/u, "the admitted read form of the script's header is named");
     assert.doesNotMatch(help.stderr, /guard-human-override/u);
     assert.equal(spy.length, 0, "a signature plan was requested for a flag refusal");
     // Independent read-only diagnostics joined with `;` are refused as a composition, with the separate admitted calls typed as retry actions, and no signature.
