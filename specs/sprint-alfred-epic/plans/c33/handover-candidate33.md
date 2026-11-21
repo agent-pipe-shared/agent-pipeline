@@ -30,7 +30,7 @@ Update 2026-11-21: chains L to O are in the repository as held chains, and chain
 - single suites green on the rehearsed tree: reference-paths, consumer-safe, VCR01, the append suite, AL-13, P5, the Desktop pin, NB08, both restated help cases, architecture-boundary 82/82, the design-trailer pin.
 
 **After the PO's apply:**
-- run `node scripts/record-test-file-move.mjs . --write`, commit `harness/verify-suite-history-recovery.json`, then run `check-verify-suite-append.mjs`. Rehearsed: `VSA-HISTORY-APPEND-ONLY-RECORDED-RESTORATION`, 109 checked. Without this entry the append check is red after the apply.
+- run `node scripts/record-test-file-move.mjs . --write`, commit `harness/verify-suite-history-recovery.json`, then run `check-verify-suite-append.mjs`. Rehearsed: `VSA-HISTORY-APPEND-ONLY-RECORDED-RESTORATION`, 109 checked. Without this entry the append check is red after the apply. In the same post-apply commit, list the script in `docs/operating-tools.md`. A row added before the apply broke a chain N patch context in the rehearsal, so it waits for the apply.
 - The GS-16/GS-17 changes (map commit) need ONE PO acknowledgement at the feature close (`approve-gate-change-acknowledgement`, ADR-0096 Decision 4). The apply itself needs no signature.
 
 **Open (not fixed or not proven):**
