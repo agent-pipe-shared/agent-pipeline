@@ -1432,7 +1432,7 @@ const SIG_REQUEST_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-re
 const SIG_PROOF_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-proof.json";
 const STANDING_CHECK = "any manual or real-device check of the product, which this close does not run";
 const treeOf = (f) => f.git("status", "--porcelain", "--untracked-files=all").trim();
-// A repository on the signature path: `acceptanceMode` null commits no pipeline.user.yaml (the default), a value commits that value; the project's trust anchor names a fixture key; scratch/ is ignored as onboarding seeds it.
+// A repository on the signature path: `acceptanceMode` null commits no pipeline.user.yaml (the default), a value commits that value; the project's trust anchor names a fixture key; scratch/ is ignored, as the anchored /scratch/ rule of onboarding (lib/project-onboarding-v3.mjs) makes it in an onboarded project (the Verify producer lists untracked files, so a project without that rule sees the request file as a dirty path, the same exposure as the SBOM override request).
 function signatureFixture({ anchor = true, mode = null, ...rest } = {}) {
   const f = oneShotFixture({ acceptance: false, acceptanceMode: mode, ...rest });
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
