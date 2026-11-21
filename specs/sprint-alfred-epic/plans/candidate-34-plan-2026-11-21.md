@@ -306,12 +306,25 @@ pattern; C.1 follows as the first protected series; C.4 runs last (guard-adjacen
 | D34-2 | The pipeline-state facade floor (about 1,700 to 2,100 lines) is held by pins in `architecture-boundary-check.test.mjs` (owner claim, port call counts). Re-cut those pins so the owner claim and port calls can live in one `-owner` part (facade under 1,000), or accept one excepted facade | re-cut in a final slice S10: the pins prove "one claim site, fixed port call counts", which a single owner part satisfies equally |
 | D34-3 | Protected-route sessions: one per series, about 9 (C.1) + 10 (C.2) + 6 (C.4) + wave 3 | batch two slices per session where both are pure moves of the same file |
 | D34-4 | Exception batches: one GS-16 commit per wave | yes |
+| D34-6 | Critic model and effort tiered by path class (product code with access, login, media or database on the design tier; pure tests and scaffolds lighter), peer finding PR-6 | decide after PR-2 and PR-3 land: they remove most of the repeated cost; tiering changes the review assurance and needs its own ADR |
 | D34-5 | The HGO policy entry and `architecture/adoption-state.json` both expire on 2026-11-30 (remediation plan D-6) | re-adopt before that date, independent of the splits |
 
 ## G. Greenfield findings (PO tests in parallel, 2026-11-21)
 
 None received yet. Each finding is added here with its class (pipeline behaviour bug / documentation / not a pipeline finding) and is
 scheduled before the wave it touches.
+
+**Peer-project Critic round report (2026-11-21, round 2b: 32 entries, build 700f405, six fresh re-runs and seven grants or repairs).**
+PO demand: exactly one full Critic round per candidate, then diff checks only.
+
+| Id | Finding | Disposition |
+|---|---|---|
+| PR-1 | Briefing contradicts itself: the Rationale (MP-07) line names the registered route effort (max), the EFFORT slot was filled with high; every Critic reports a briefing violation and the merge refuses its pass (CSM-CHILD-MISSING), so a re-run with the same briefing loops | **fixed** `8ce9129ae`: the fill step refuses a mismatching EFFORT (CBB-FILL-EFFORT-MISMATCH) and names the effort to pass or the route to change |
+| PR-2 | A second full round over the same range is possible (four full runs over one range); prepare-dispatch and the preflight each open a new packet | 34, before wave 1: refuse a second full round over an already-reviewed range and route it to `--add-delta-request`; the preflight reuses the open packet of the same range instead of opening a second one |
+| PR-3 | The base tool budget per entry (59 to 84) is not sized by the entry's files and lines; entries ended without a verdict at NO-GRANT-HEADROOM, and a repair grant failed at headroom 0 | 34: size the base budget from the entry's file and line counts (the split already knows both, chain R); a repair grant is reserved outside the headroom; a final verdict present only in the Critic's notes file counts as a repair case, not a fresh run |
+| PR-4 | No command re-prints the promptPointer of an already filled briefing; the peer rebuilt it from the file | 34: a `prepare-dispatch.mjs critic-pointer --briefing <final>` verb that verifies the marker and prints the pointer |
+| PR-5 | A metadata-only effort remark in `briefing_violations` voids `pass: true` | open after PR-1: with the contradiction refused at fill, decide whether a separate verdict field is still needed (no schema change without that evidence) |
+| PR-6 | One model and effort for every entry, including pure test and scaffold parts | PO decision (D34-6): tier by path class only if the route admits it |
 
 **Full Verify of candidate 33 (c33r, 2026-11-21), carried into 34:** `native-goldfish-host-stop-pair-tests` case NGSP9D (simultaneous stop
 pair, second stop ends `recovery-required` with `SDC-AUTHORITY-CAS reference-preimage-changed` at `authority-terminal-release`) failed in the
