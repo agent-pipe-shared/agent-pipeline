@@ -15,7 +15,7 @@ import { join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 // NVA-STALENESSTLA-1: statically imported so this session-start hook needs no top-level
 // await at all -- see inspectSessionStartUpdateAvailabilitySync below for why that matters.
-import { inspectPipelineUpdateAvailability } from "../scripts/ruleset-freshness.mjs";
+import { inspectPipelineUpdateAvailability } from "../lib/ruleset-freshness-core.mjs";
 // NVA-W1-SCRATCHBIND: the scratch-descriptor bind/sweep bootstrap already exists
 // (pipeline-start-preflight.mjs) but nothing in production ever supplied it a session
 // identity -- see runScratchLifecycleForSessionStart below for the full wiring rationale.
@@ -29,7 +29,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
 if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
 
 
-export const PLUGIN_ID = "pipeline-core@agent-pipeline";
+export { PLUGIN_ID, resolveMarketplaceUrl } from "../lib/ruleset-freshness-core.mjs";
 export const BOOTSTRAP_LINE = "Agent-Pipeline: run /pipeline-core:pipeline-start before any work";
 export const UPDATE_TIMEOUT_MS = 5_000;
 export const PIPELINE_UPDATE_AVAILABILITY_SCHEMA =
@@ -42,29 +42,6 @@ const UPDATE_STATUSES = new Set([
   "unknown",
 ]);
 const CHANNELS = new Set(["alpha", "beta", "stable"]);
-
-/** Marketplace URL resolver retained as the shared, read-only source boundary. */
-export function resolveMarketplaceUrl({ settingsPath, pluginId = PLUGIN_ID }) {
-  let settings;
-  try {
-    settings = JSON.parse(readFileSync(settingsPath, "utf8"));
-  } catch {
-    return null;
-  }
-  const marketplaceName = pluginId.split("@")[1];
-  if (!marketplaceName) return null;
-  const source = settings?.extraKnownMarketplaces?.[marketplaceName]?.source;
-  if (source?.source === "github" && typeof source.repo === "string" && source.repo !== "") {
-    return `https://github.com/${source.repo}.git`;
-  }
-  if (source?.source === "gitlab" && typeof source.repo === "string" && source.repo !== "") {
-    const host = typeof source.host === "string" && source.host !== ""
-      ? source.host
-      : "gitlab.com";
-    return `https://${host}/${source.repo}.git`;
-  }
-  return null;
-}
 
 function unavailable(reason = "update-observation-unavailable") {
   return {
