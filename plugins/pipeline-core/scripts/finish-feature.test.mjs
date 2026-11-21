@@ -13,6 +13,7 @@ import { gateChangeAcknowledgementRepair } from "../lib/gate-definition-changes.
 import { canonical } from "../lib/po-approval-proof.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { humanCommandLine } from "../lib/human-command-render.mjs";
+import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
 import { closeSbom } from "../lib/sbom-close.mjs";
 import { applyAcceptanceSection, describeFeatureAcceptanceRequest, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
@@ -707,14 +708,14 @@ test("C30D-G1: a signed SBOM override is bound to the HEAD it was signed at, so 
     writeFileSync(join(f.root, "Podfile.lock"), "PODS:\n"); f.git("add", "Podfile.lock", "project/critical-human-proof.json"); f.git("commit", "-q", "-m", "pods");
     const stopped = oneShotClose({ ...f.input, humanAcceptance: null }, { runCommand: f.runner });
     assert.equal(stopped.stage, "sbom"); assert.deepEqual(f.calls, [], "the SBOM stop comes before the bootstrap: nothing was planned, applied or committed");
-    const requestPath = /--request (scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(stopped.stop.repair)[1];
+    const requestPath = /(scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(stopped.stop.repair)[1];
     const proofPath = requestPath.replace("request", "proof");
     const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
     writeFileSync(join(f.root, proofPath), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "po-key", publicKey: pem, signatureBase64: nodeSign(null, Buffer.from(request.approvalIntent.sha256, "utf8"), privateKey).toString("base64") }));
     const after = oneShotClose({ ...f.input, sbomOverrideProof: proofPath }, { runCommand: f.runner });
     assert.equal(after.status, "stopped", JSON.stringify(after).slice(0, 400)); assert.equal(after.stage, "sbom"); assert.equal(after.stop.code, "SBOM-ADAPTER-UNSUPPORTED");
     assert.match(after.stop.repair, /first ran the Result bootstrap and committed it/u);
-    const newRequest = /--request (scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(after.stop.repair)[1];
+    const newRequest = /(scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(after.stop.repair)[1];
     assert.notEqual(newRequest, requestPath, "the new request names the new HEAD"); assert.equal(existsSync(join(f.root, newRequest)), true, "the request the stop names exists");
     assert.deepEqual(f.calls, [BOOTSTRAP_PLAN, BOOTSTRAP_APPLY, "commit-pipeline-owned.mjs"], "one bootstrap, no Verify bound to a stale HEAD");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
@@ -1428,6 +1429,8 @@ test("C33-ACC-S1: --human-decline is unchanged: the decline record is stored byt
 // Signature mode is the reader's fail-closed answer for everything it cannot prove (no committed file, an invalid value, an uncommitted file); only a committed, valid `chat` takes the chat path.
 // Every case asserts stored state (the request file, the record, the evidence files, the tree) or the exact printed repair, never only that some text changed.
 const PO_SCRIPT = fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url));
+// C34-F1: the PO's signing step as the shared copy-safe block the close hands over (poCommand), never one raw line.
+const poSignBlockOf = (f, requestPath, label) => renderPoTerminalCommand({ label, executable: process.execPath, argv: [PO_SCRIPT, "sign-intent", "--repo-root", f.root, "--request", requestPath] }).text;
 const SIG_REQUEST_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-request.json";
 const SIG_PROOF_EVIDENCE = "specs/feature-abc/evidence/acceptance-signature-proof.json";
 const STANDING_CHECK = "any manual or real-device check of the product, which this close does not run";
@@ -1446,7 +1449,7 @@ function signatureFixture({ anchor = true, mode = null, ...rest } = {}) {
   f.git("add", "--", ...paths); f.git("commit", "-q", "-m", "signature mode fixture");
   return f;
 }
-const requestPathOf = (stop) => /--request (scratch\/acceptance-request-[a-f0-9]{16}\.json)/u.exec(stop.repair)?.[1];
+const requestPathOf = (stop) => /(scratch\/acceptance-request-[a-f0-9]{16}\.json)/u.exec(stop.repair)?.[1];
 // What the signing command writes: the proof mirrored next to the request, signed over the intent digest (the SBOM override cases sign the same way).
 function signAcceptance(f, requestPath, { key = f.privateKey, reference = "po-key", pem = f.pem, message = null } = {}) {
   const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
@@ -1484,7 +1487,10 @@ test("C33-ACC-S3: signature mode, first call: the close stops after the Verify w
     assert.equal(requestPath, `scratch/acceptance-request-${request.intentSha256.slice(0, 16)}.json`);
     assert.notEqual(describeFeatureAcceptanceRequest(request, request.intentSha256), null, "the signing script can describe exactly this request");
     const proofPath = requestPath.replace("request", "proof");
-    assert.ok(asked.stop.repair.includes(humanCommandLine({ argv: [PO_SCRIPT, "sign-intent", "--repo-root", f.root, "--request", requestPath] })), "the one ready command, built with the shared renderer");
+    assert.equal(asked.poCommand, poSignBlockOf(f, requestPath, "PO signs the feature acceptance"), "C34-F1: the one signing step, as the shared copy-safe block");
+    assert.ok(asked.poCommand.split("\n").every((line) => line.length <= 72), `C34-F1: no line of the block is wider than the shared bound, so a terminal cannot wrap it: ${asked.poCommand}`);
+    assert.doesNotMatch(asked.stop.repair, /sign-intent --repo-root/u, "C34-F1: the repair no longer carries the raw one-line command");
+    assert.equal(asked.acceptanceRequest, requestPath);
     assert.ok(asked.stop.repair.includes(`${chatRerun(f)} --acceptance-proof ${proofPath}`), "the rerun names the proof the signing command writes");
     assert.ok(asked.stop.reason.includes(`candidate ${head}`) && asked.stop.reason.includes(STANDING_CHECK), asked.stop.reason);
     assert.deepEqual(f.calls, BEFORE_THE_QUESTION, "the candidate Verify ran before the signature was asked for");
@@ -1566,7 +1572,7 @@ test("C33-ACC-S3: signature mode: an untrusted key, a wrong signature and an unr
     writeFileSync(join(f.root, proofPath), "{ not json");
     const unreadable = run(); assert.equal(unreadable.stop.code, "ACCEPTANCE-PROOF-UNREADABLE");
     rmSync(join(f.root, proofPath)); assert.equal(run().stop.code, "ACCEPTANCE-PROOF-UNREADABLE", "a missing file is unreadable too");
-    for (const stopped of [untrusted, invalid, unreadable]) { assert.ok(stopped.stop.repair.includes(humanCommandLine({ argv: [PO_SCRIPT, "sign-intent", "--repo-root", f.root, "--request", requestPath] })), "each refusal names the signing command again"); assert.ok(stopped.stop.repair.includes(`--acceptance-proof ${proofPath}`)); }
+    for (const stopped of [untrusted, invalid, unreadable]) { assert.equal(stopped.poCommand, poSignBlockOf(f, requestPath, "PO signs the feature acceptance"), "each refusal hands the signing block again"); assert.ok(stopped.stop.repair.includes(`--acceptance-proof ${proofPath}`)); }
     nothingRecorded(f);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
@@ -2214,10 +2220,12 @@ test("C28c: a lockfile format without a reader stops the close with the repair a
     const stopped = oneShotClose({ ...f.input, humanAcceptance: null }, { runCommand: f.runner });
     assert.equal(stopped.status, "stopped"); assert.equal(stopped.stage, "sbom"); assert.equal(stopped.stop.code, "SBOM-ADAPTER-UNSUPPORTED");
     assert.match(stopped.stop.reason, /Podfile\.lock/u); assert.match(stopped.stop.repair, /SBOM_READERS/u);
-    const requestPath = /--request (scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(stopped.stop.repair)?.[1];
+    const requestPath = /(scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(stopped.stop.repair)?.[1];
     assert.ok(requestPath !== undefined, `the stop names the request to sign: ${stopped.stop.repair}`);
     const proofPath = requestPath.replace("request", "proof");
     assert.match(stopped.stop.repair, /sign-intent/u); assert.ok(stopped.stop.repair.includes(`--sbom-override-proof ${proofPath}`)); assert.doesNotMatch(stopped.stop.repair, /literal words/u);
+    assert.equal(stopped.poCommand, poSignBlockOf(f, requestPath, "PO signs the SBOM override"), "C34-F1: the SBOM signing step is the shared copy-safe block too"); assert.equal(stopped.sbomOverrideRequest, requestPath);
+    assert.doesNotMatch(stopped.stop.repair, /sign-intent --repo-root/u, "C34-F1: no raw one-line signing command in the repair");
     assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/audit-request.json")), false); assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/sbom")), false);
     assert.deepEqual(f.calls, [], "no Verify ran and nothing was asked of the human");
     const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
@@ -2245,7 +2253,7 @@ test("C28c: without a trust anchor in the project a signed override cannot pass,
   try {
     writeFileSync(join(f.root, "Podfile.lock"), "PODS:\n"); f.git("add", "Podfile.lock"); f.git("commit", "-q", "-m", "pods");
     const stopped = oneShotClose({ ...f.input, humanAcceptance: null }, { runCommand: f.runner });
-    const requestPath = /--request (scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(stopped.stop.repair)[1];
+    const requestPath = /(scratch\/sbom-override-request-[a-f0-9]{16}\.json)/u.exec(stopped.stop.repair)[1];
     const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
     const { publicKey, privateKey } = generateKeyPairSync("ed25519");
     const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "po-key", publicKey: publicKey.export({ type: "spki", format: "pem" }), signatureBase64: nodeSign(null, Buffer.from(request.approvalIntent.sha256, "utf8"), privateKey).toString("base64") };

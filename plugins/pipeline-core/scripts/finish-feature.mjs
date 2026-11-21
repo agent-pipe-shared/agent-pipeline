@@ -14,6 +14,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { humanCommandLine } from "../lib/human-command-render.mjs";
+import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
 import { armWriterCommitCapability, armWrittenSince, captureWorktree, formatWriterCommitNextStep, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
@@ -46,6 +47,8 @@ const PLUGIN_MANIFEST = fileURLToPath(new URL("../.claude-plugin/plugin.json", H
 const FEATURE = /^[a-z][a-z0-9-]{2,63}$/u;
 const SBOM_OUTPUTS = Object.freeze(["record.json", "cyclonedx.json", "spdx.json", "override-request.json", "override-proof.json"]);
 const PO_HUMAN_APPROVAL = fileURLToPath(new URL("./po-human-approval.mjs", HERE));
+// C34-F1: the PO's signing step is the shared copy-safe block for the PO's own terminal, as at the design and push gates, never one raw line a terminal wraps.
+const poSignBlock = (label, root, requestPath) => renderPoTerminalCommand({ label, executable: process.execPath, argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
 // P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
 const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);
 
@@ -482,18 +485,19 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         const request = head === null || headTree === null ? null : createSbomOverrideRequest({ featureId, blocked: sbom.blocks, candidate: { commit: head, tree: headTree } });
         if (request === null) return stopResult("sbom", sbom.blocks[0].code, blockedText, `${helps.join(" ")} The commit (HEAD) could not be read, so a signed override cannot be prepared: repair the repository, then rerun the identical command: ${rerun(again)}`);
         const requestPath = `scratch/sbom-override-request-${request.intentSha256.slice(0, 16)}.json`; const proofPath = requestPath.replace("request", "proof");
-        const signText = `The PO can accept the gap by signature, in their own terminal (never the agent): ${humanCommandLine({ argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] })} -- it shows the findings and writes the proof to ${proofPath}. Then rerun the identical command with the proof added: ${rerun(again)} --sbom-override-proof ${proofPath}. Do not commit or change the tree in between: the signature names the current commit.`;
+        const poCommand = poSignBlock("PO signs the SBOM override", root, requestPath);
+        const signText = `The PO can accept the gap by signature, in their own terminal (never the agent): hand the PO exactly the sign-intent block in poCommand (printed below this repair), never re-typed or joined into one line -- it signs the request ${requestPath}, shows the findings and writes the proof to ${proofPath}. Then rerun the identical command with the proof added: ${rerun(again)} --sbom-override-proof ${proofPath}. Do not commit or change the tree in between: the signature names the current commit.`;
         if (sbomOverrideProof === null) {
           mkdirSync(resolve(root, "scratch"), { recursive: true }); writeFileSync(resolve(root, requestPath), `${JSON.stringify(request, null, 2)}\n`);
-          return stopResult("sbom", sbom.blocks[0].code, blockedText, `${helps.join(" ")} ${signText}`);
+          return stopResult("sbom", sbom.blocks[0].code, blockedText, `${helps.join(" ")} ${signText}`, { sbomOverrideRequest: requestPath, poCommand });
         }
-        if (sbomOverrideProof !== proofPath) return stopResult("sbom", "SBOM-OVERRIDE-PROOF-STALE", `the proof ${sbomOverrideProof} does not belong to the current findings and commit (${blockedText})`, `${signText}`, { sbomOverrideRequest: requestPath });
+        if (sbomOverrideProof !== proofPath) return stopResult("sbom", "SBOM-OVERRIDE-PROOF-STALE", `the proof ${sbomOverrideProof} does not belong to the current findings and commit (${blockedText})`, `${signText}`, { sbomOverrideRequest: requestPath, poCommand });
         let proof = null;
-        try { proof = JSON.parse(readFileSync(resolve(root, proofPath), "utf8")); } catch { return stopResult("sbom", SBOM_OVERRIDE_CODES.unreadable, `the proof file ${proofPath} could not be read as JSON`, `${signText}`, { sbomOverrideRequest: requestPath }); }
+        try { proof = JSON.parse(readFileSync(resolve(root, proofPath), "utf8")); } catch { return stopResult("sbom", SBOM_OVERRIDE_CODES.unreadable, `the proof file ${proofPath} could not be read as JSON`, `${signText}`, { sbomOverrideRequest: requestPath, poCommand }); }
         const policy = readCriticalHumanProofPolicy(root);
         const trustAnchors = policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : [];
         const verified = verifySbomOverrideProof({ featureId, blocked: sbom.blocks, candidate: { commit: head, tree: headTree }, proof, trustAnchors });
-        if (verified.verified !== true) return stopResult("sbom", verified.code, `the signed override was refused (${verified.code}): ${blockedText}`, `${verified.code === SBOM_OVERRIDE_CODES.noAnchor || verified.code === SBOM_OVERRIDE_CODES.untrusted ? "the project's trust anchors (project/critical-human-proof.json) do not name the signing key; " : ""}${signText}`, { sbomOverrideRequest: requestPath });
+        if (verified.verified !== true) return stopResult("sbom", verified.code, `the signed override was refused (${verified.code}): ${blockedText}`, `${verified.code === SBOM_OVERRIDE_CODES.noAnchor || verified.code === SBOM_OVERRIDE_CODES.untrusted ? "the project's trust anchors (project/critical-human-proof.json) do not name the signing key; " : ""}${signText}`, { sbomOverrideRequest: requestPath, poCommand });
         sbom = closeSbom({ ...sbomInput, override: `The PO accepted the findings listed here by signature (key ${verified.authority.keyReference}).`, authority: verified.authority });
         if (sbom.status === "ready") sbom.files.push({ path: `${evidenceDir}/sbom/override-request.json`, text: `${JSON.stringify(verified.request, null, 2)}\n` }, { path: `${evidenceDir}/sbom/override-proof.json`, text: `${JSON.stringify(proof, null, 2)}\n` });
         else return stopResult("sbom", sbom.blocks[0].code, sbom.blocks.map((block) => `${block.state} ${block.path}: ${block.reason}`).join("; "), `${helps.join(" ")} Then rerun the identical command: ${rerun(again)}`);
@@ -798,11 +802,11 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         const { request, requestPath, proofPath, code, refused } = signaturePending;
         writeRepoJson(root, requestPath, request);
         const noteArg = startedNote === null ? "" : ` --started-note ${JSON.stringify(startedNote)}`;
-        const signLine = humanCommandLine({ argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] });
+        const poCommand = poSignBlock("PO signs the feature acceptance", root, requestPath);
         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
         return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. Checks still open: ${askedChecks.join("; ")}.`,
-          `${refused === null ? "" : `${refused} `}the candidate Verify passed and its evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: hand the PO exactly this one line for their own terminal: ${signLine} -- it shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}. After the PO reports back, rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
-          { acceptanceRequest: requestPath });
+          `${refused === null ? "" : `${refused} `}the candidate Verify passed and its evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: hand the PO exactly the sign-intent block in poCommand (printed below this repair) for their own terminal, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}. After the PO reports back, rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+          { acceptanceRequest: requestPath, poCommand });
       }
       if (accepted === null) {
         return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true }),
@@ -1119,7 +1123,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv.length ==
     const closed = oneShotClose(parsed);
     const result = parsed.stage ? stageOneShotCommit(realpathSync(resolve(parsed.rootDir)), closed) : closed;
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    if (result.status === "stopped") { process.stderr.write(`finish-feature --one-shot: stopped at ${result.stage}: ${result.stop.code}: ${result.stop.reason}\nrepair: ${result.stop.repair}\n`); process.exitCode = 2; }
+    if (result.status === "stopped") { process.stderr.write(`finish-feature --one-shot: stopped at ${result.stage}: ${result.stop.code}: ${result.stop.reason}\nrepair: ${result.stop.repair}\n${typeof result.poCommand === "string" ? `${result.poCommand}\n` : ""}`); process.exitCode = 2; }
     else if (result.status === "commit-required") process.stderr.write(`finish-feature --one-shot: run the commit, then the next command.\n${(result.commit.steps ?? []).join("\n")}\nnext: ${result.next}\n`);
     else if (result.status === "declined") process.stderr.write(`finish-feature --one-shot: the acceptance was declined; the feature returns to a correction round. Next, in order:\n${result.next.map((line, index) => `${index + 1}. ${line}`).join("\n")}\n`);
   } catch (error) { process.stderr.write(`finish-feature: ${error?.code ?? "FINISH-ERROR"}: ${error.message}\n`); process.exitCode = 2; }
