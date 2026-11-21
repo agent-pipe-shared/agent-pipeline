@@ -306,7 +306,7 @@ const DYNAMIC_IMPORT_EDGES = {
     "./handover-rotation.mjs",
     "./guard-maintenance-window.mjs",
     "./plan-spec-state-v2.mjs",
-    "../scripts/pipeline-state.mjs",
+    "./pipeline-state-plan-approval-core.mjs",
     "./staged-observation-doc-classification.mjs",
     "./calibration-verify-commit-transition.mjs",
     // C20b G20-46: the mixed-staged-set repair reads the calibration (one builtin load) and asks the already-declared

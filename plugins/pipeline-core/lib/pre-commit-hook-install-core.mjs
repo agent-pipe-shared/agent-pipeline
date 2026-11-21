@@ -911,7 +911,7 @@ async function main() {
     ({ resolveHandoverConfig } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "handover-rotation.mjs")).href));
     ({ isNeverLiftableKernelPath, windowCoversRule } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "guard-maintenance-window.mjs")).href));
     ({ derivePlanLifecycle } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "plan-spec-state-v2.mjs")).href));
-    ({ isLateVerifyRecoveryLifecycle } = await import(pathToFileURL(resolve(PLUGIN_SCRIPTS_DIR, "pipeline-state.mjs")).href));
+    ({ isLateVerifyRecoveryLifecycle } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "pipeline-state-plan-approval-core.mjs")).href));
   } catch (error) {
     block([\`the pipeline's own protected-path rule modules could not be loaded from the installed plugin copy (\${error?.name ?? "Error"}) -- cannot evaluate protected-path enforcement.\`]);
     return;
