@@ -313,6 +313,11 @@ pattern; C.1 follows as the first protected series; C.4 runs last (guard-adjacen
 None received yet. Each finding is added here with its class (pipeline behaviour bug / documentation / not a pipeline finding) and is
 scheduled before the wave it touches.
 
+**Full Verify of candidate 33 (c33r, 2026-11-21), carried into 34:** `native-goldfish-host-stop-pair-tests` case NGSP9D (simultaneous stop
+pair, second stop ends `recovery-required` with `SDC-AUTHORITY-CAS reference-preimage-changed` at `authority-terminal-release`) failed in the
+run and once alone on the real checkout (97 s), then passed alone (8.7 s). It is the known livelock item NGSP7/NGSP9D (backlog, commit
+`d07c3cc33`, candidate 29d), now also seen without load: fix the livelock in 34 before the native-goldfish-host-state split (target row 9).
+
 ## H. Not checked
 
 - Whether `harness/scripts/project-onboarding-v3.mjs` and `lib/project-onboarding-v3.mjs` are kernel-listed or guard-owned (C.3 S0 precondition).
