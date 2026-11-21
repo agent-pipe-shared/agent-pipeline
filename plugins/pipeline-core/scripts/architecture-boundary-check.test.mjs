@@ -57,7 +57,6 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
   "calibration-verify-commit-transition.mjs",
-  "chat-gate-ceremony.mjs",
   "critic-accepted-contract.mjs", "critic-course-admission.mjs",
   "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
   "rebind-approval.mjs",

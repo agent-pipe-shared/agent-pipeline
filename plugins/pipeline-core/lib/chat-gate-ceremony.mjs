@@ -173,7 +173,7 @@ import { assertPrivateRegularFile, writePrivateFileNoReplaceAtomic } from "./pri
 import { parseStrictJson } from "./governance-event.mjs";
 import { readSourceOwnedAuthorityContext, createSignedCleanupRequesterObserver } from "./session-requester-bridge.mjs";
 import * as ceremonyRegistry from "./session-authority-registry.mjs";
-import * as poCeremonyOwner from "../scripts/po-human-approval.mjs";
+import * as poCeremonyOwner from "./po-human-approval-ceremony-core.mjs";
 
 const ceremonyPorts = new WeakMap(), ceremonyOperations = new WeakMap(), ceremonyTerminals = new WeakMap();
 const ceremonyPortCache = new Map(), ceremonyContext = new AsyncLocalStorage();

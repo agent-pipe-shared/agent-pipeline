@@ -28,6 +28,7 @@ import { fileURLToPath } from "node:url";
 import { isatty as nodeIsatty } from "node:tty";
 import { approvalRequestFromExternalJson, observeCleanCandidate, run as runApprovalRequest } from "./po-approval-request.mjs";
 import { decodeTypedLine, runOwnedPoHumanApprovalCeremony } from "../lib/chat-gate-ceremony.mjs";
+import { registerPoHumanApprovalCeremonyExecutor } from "../lib/po-human-approval-ceremony-core.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "../lib/worktree-lifecycle.mjs";
 import { readPublicRepositoryFile, verifyThreatModelApprovalRequest } from "../lib/threat-model-approval-request.mjs";
 import { criticalActionSubjectSha256, createCriticalActionApprovalRequest, verifyCriticalActionApprovalRequest } from "../lib/critical-action-approval-request.mjs";
@@ -2328,36 +2329,18 @@ export function runHumanApproval(argv = process.argv.slice(2), dependencies = {}
  * away). This split adds neither: every caller outside this module still enters
  * through `runHumanApproval` and its parser.
  */
-const poCeremonyOperations = new WeakMap();
-export function isOwnedPoHumanApprovalCeremonyOperation(handle,{repository}={}) {
-  const data=handle&&poCeremonyOperations.get(handle);
-  if(!data)return false;
-  try{return canonicalProofJson(data.repository)===canonicalProofJson(repository)
-    &&canonicalProofJson(inspectSignedDescriptorCustodyRepository(data.repository.primaryRoot))===canonicalProofJson(repository);}catch{return false;}
-}
-export function observePoHumanApprovalCeremonyOperation(handle) {
-  const data=handle&&poCeremonyOperations.get(handle);
-  if(!data||!isOwnedPoHumanApprovalCeremonyOperation(handle,{repository:data.repository}))fail("PO ceremony operation unavailable");
-  return Object.freeze({entry:"po-human-approval",inputSha256:data.inputSha256});
-}
-export function executeOwnedPoHumanApprovalCeremonyOperation(handle) {
-  const data=handle&&poCeremonyOperations.get(handle);
-  if(!data||data.executed||!isOwnedPoHumanApprovalCeremonyOperation(handle,{repository:data.repository}))fail("PO ceremony operation unavailable or replayed");
-  data.executed=true;
-  return executeHumanApprovalCore(data.args,data.dependencies);
-}
+export { isOwnedPoHumanApprovalCeremonyOperation, observePoHumanApprovalCeremonyOperation, executeOwnedPoHumanApprovalCeremonyOperation } from "../lib/po-human-approval-ceremony-core.mjs";
 function executeHumanApproval(args, dependencies = {}) {
   // Preparations/readbacks create no human ceremony; -all delegates to its
   // original individually parsed children, preserving one signing body.
   if(!new Set(["setup","approve","approve-critical","authorize-critical","sign-intent"]).has(args.command)) {
     return executeHumanApprovalCore(args,dependencies);
   }
+  const openOperation=registerPoHumanApprovalCeremonyExecutor(executeHumanApprovalCore);
   const repository=inspectSignedDescriptorCustodyRepository(resolve(args.repoRoot));
-  const handle=Object.freeze({});
-  poCeremonyOperations.set(handle,{repository,args,dependencies,executed:false,
-    inputSha256:createHash("sha256").update(canonicalProofJson({repository,command:args.command,args})).digest("hex")});
-  try{return runOwnedPoHumanApprovalCeremony({repository,sourceOperationHandle:handle});}
-  finally{poCeremonyOperations.delete(handle);}
+  return openOperation({repository,args,dependencies,
+    inputSha256:createHash("sha256").update(canonicalProofJson({repository,command:args.command,args})).digest("hex")},
+    handle=>runOwnedPoHumanApprovalCeremony({repository,sourceOperationHandle:handle}));
 }
 
 function executeHumanApprovalCore(args, dependencies = {}) {
