@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { existsSync, lstatSync, realpathSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { isAllowedPassiveReadTarget, isCredentialReadTarget, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
+import { isAllowedPassiveReadTarget, isCredentialReadTarget, isSafeScratchLsGlobOperand, PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 // Expose the policy-owned binding; shell decisions continue through the same policy function.
 export { PASSIVE_READ_CREDENTIAL_ROOTS };
 import { expandBooleanShortClusters, gitShowObjectOperand, isBoundedFilenameFilter, isBoundedReadOnlyPipeline, isBoundedSingleRg, isContainedGitObjectSpec, parseGuardCommand } from "../guard-command-grammar-core.mjs";
@@ -1380,7 +1380,7 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     // The single-command sibling of isOutsideRootBoundedDiagnosticRead's containment check --
     // see isOutsideRootSingleCommandRead() below, whose comment carries the item's done_when
     // marker.
-    return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots));
+    return args.every((arg) => isApprovedSingleCommandReadArg(arg, root, extraRoots) || (executable === "ls" && isSafeScratchLsGlobOperand(arg, { rootDir: root })));
   }
   if (executable === "nl") return isNumberedFileReadArgs(args, root, extraRoots);
   if (executable === "sed") {

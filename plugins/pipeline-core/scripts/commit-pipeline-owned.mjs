@@ -50,7 +50,7 @@ function parse(argv) {
     if (argv[index] === "--acknowledge-goldfish" && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u.test(argv[index + 1] ?? "") && !flags.acknowledge.includes(argv[index + 1])) { flags.acknowledge.push(argv[index + 1]); index += 1; continue; }
     if ((argv[index] === "--agent" || argv[index] === "--human") && flags.agent === undefined) { flags.agent = argv[index] === "--agent"; continue; }
     if (argv[index] === "--root" && flags.root === undefined && typeof argv[index + 1] === "string" && !argv[index + 1].startsWith("--")) { flags.root = argv[index + 1]; index += 1; continue; }
-    return { error: usage };
+    return { error: `unexpected argument ${JSON.stringify(argv[index])}: commit-pipeline-owned.mjs takes no file paths (it commits dirty Pipeline-owned state files as a whole); to commit staged registration or specs/<feature>/evidence/* files directly, write scratch/<msg>.txt ending with trailers "AI-Assisted: true" and "Dispatch: stage-0 (elephant)" and run git commit -F scratch/<msg>.txt; ${usage}` };
   }
   if (flags.root === undefined) return { error: "--root <root> is required" };
   return flags.agent === undefined ? { error: `state who runs it: --agent (an agent session) or --human (a PO terminal commit); ${usage}` } : flags;

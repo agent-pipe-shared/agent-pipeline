@@ -342,3 +342,10 @@ test("an unreadable card-digest record is reported via inspect/query, never fata
   assert.equal(queried.status, 0, "a corrupt digest record must not fail query");
   assert.equal(JSON.parse(queried.stdout).outcome, "no-card");
 });
+
+test("C33b S1: usage leads consume and query with the required --session-id <id>", () => {
+  const missing = run([]);
+  assert.notEqual(missing.status, 0);
+  assert.match(missing.stderr, /consume --session-id <id> --root <project>/u);
+  assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
+});

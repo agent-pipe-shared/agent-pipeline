@@ -604,17 +604,24 @@ test("C28-ONBOARDING-QUESTIONS: the push transport is asked once, remembered mac
     assert.ok(asked.transport.applyAction.argv.includes("--transport-reference"));
     assert.equal(asked.transport.applyAction.mutation, true);
     assert.equal(readMachinePlane(transportDeps).status, "absent", "asking writes nothing");
-    const answered = drive({ transport: { kind: "ssh-key", reference: "/home/fixture/.ssh/id_fixture_key" } });
+    const keyFile = join(home, ".ssh", "id_fixture_key");
+    mkdirSync(dirname(keyFile), { recursive: true });
+    writeFileSync(keyFile, "");
+    const answered = drive({ transport: { kind: "ssh-key", reference: keyFile } });
     assert.equal(answered.outcome, "signature-required");
     assert.equal(answered.transport.status, "recorded-now");
-    assert.deepEqual(readMachinePlane(transportDeps).plane.pushTransport.origin, { kind: "ssh-key", reference: "/home/fixture/.ssh/id_fixture_key" });
+    assert.deepEqual(readMachinePlane(transportDeps).plane.pushTransport.origin, { kind: "ssh-key", reference: keyFile });
     const later = drive();
     assert.equal(later.transport.status, "recorded");
     assert.equal(later.transport.kind, "ssh-key");
-    assert.equal(later.transport.reference, "/home/fixture/.ssh/id_fixture_key");
+    assert.equal(later.transport.reference, keyFile);
     assert.equal(Object.hasOwn(later.transport, "question"), false, "asked once, never again");
     assert.equal(drive({ transport: { kind: "ssh-key", reference: "" } }).transport.status, "refused", "a refused answer is typed and writes nothing");
-    assert.equal(readMachinePlane(transportDeps).plane.pushTransport.origin.reference, "/home/fixture/.ssh/id_fixture_key");
+    assert.equal(readMachinePlane(transportDeps).plane.pushTransport.origin.reference, keyFile);
+    const missingKey = drive({ transport: { kind: "ssh-key", reference: join(home, ".ssh", "missing_key") } });
+    assert.equal(missingKey.outcome, "precondition-unmet");
+    assert.equal(missingKey.transport.code, "PUSH-TRANSPORT-KEY-MISSING");
+    assert.equal(readMachinePlane(transportDeps).plane.pushTransport.origin.reference, keyFile, "a missing key path writes nothing");
     // The fixture root has no .git; whatever repository files exist must not carry the transport (it lives only in the machine file).
     const gitConfig = join(root, ".git", "config");
     if (existsSync(gitConfig)) assert.doesNotMatch(readFileSync(gitConfig, "utf8"), /id_fixture_key/u, "nothing about the transport lands in the repository");
@@ -1450,4 +1457,31 @@ test("N27 negative pins: a code commit between the verified candidate and HEAD k
     repo.sh(repo.root, "tag", "rollback/2026-10-30-unpublished", repo.head);
     assert.notEqual(repo.push("refs/tags/rollback/2026-10-30-unpublished").status, 0, "a rollback tag on an unpublished commit stays refused");
   } finally { rmSync(repo.base, { recursive: true, force: true }); }
+});
+
+test("C33b F6: push-init refuses local-only or mismatched-remote v1 security-latest.json before signature preparation and names security-scan.mjs --remote", () => {
+  const root = freshFixtureRoot();
+  try {
+    const driveWithSec = (secObj, remoteIdentity = { ok: true, repositorySha256: "b".repeat(64) }) => drivePushInit({
+      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
+      satisfiabilityDeps: satisfiabilityDepsAllGreen(),
+      prepareDeps: {
+        ...prepareDepsAllGreen(),
+        loadManifest: () => ({ status: "ok", manifest: { gates: { push: { mode: "blocking", type: "human", approval: "required" }, security: { mode: "blocking" } } } }),
+        readFile: (p) => {
+          if (p.endsWith("security-latest.json")) return JSON.stringify(secObj);
+          return prepareDepsAllGreen().readFile(p);
+        },
+        resolveSecurityRemoteIdentity: () => remoteIdentity,
+      },
+    });
+    const localOnly = driveWithSec({ schema: "pipeline.security-evidence.v1", exitCode: 0, commit: HEAD, candidate: { destination: "local-only", repositorySha256: null } });
+    assert.equal(localOnly.outcome, "precondition-unmet");
+    assert.ok(localOnly.checks.some((c) => c.id === "security-evidence-remote" && c.status === "security-local-only" && /--remote origin/u.test(c.remedy)));
+    const mismatch = driveWithSec({ schema: "pipeline.security-evidence.v1", exitCode: 0, commit: HEAD, candidate: { destination: "remote", repositorySha256: "c".repeat(64) } });
+    assert.equal(mismatch.outcome, "precondition-unmet");
+    assert.ok(mismatch.checks.some((c) => c.id === "security-evidence-remote" && c.status === "security-remote-mismatch"));
+    const matching = driveWithSec({ schema: "pipeline.security-evidence.v1", exitCode: 0, commit: HEAD, candidate: { destination: "remote", repositorySha256: "b".repeat(64) } });
+    assert.equal(matching.outcome, "signature-required");
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

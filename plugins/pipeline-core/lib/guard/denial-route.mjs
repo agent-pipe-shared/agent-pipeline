@@ -109,6 +109,12 @@ export function blocked(
             + `path inside it) and any Edit/Write/NotebookEdit write whose resolved path is `
             + `inside it.`,
         ]
+        : typedLifecycleStatus === "bootstrap-binding-required"
+          ? [
+            `Pipeline session readiness is ${typedLifecycleStatus}.`,
+            "Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.",
+            "Before bootstrap-bind-plan / bootstrap-bind-apply can run, complete the preceding step that inspection's nextAction names: author the staging PRD (including its pipeline-architecture-design block) and staging Spec, then complete the policy-selected PO acknowledgement (bootstrap-acknowledge-plan / sign-intent / bootstrap-acknowledge-apply, or chat acknowledgement); staging PRD/Spec edits, scratch/ writes, and local git config user.name/user.email stay admitted while status is bootstrap-binding-required.",
+          ]
         : [
           `Pipeline session readiness is ${typedLifecycleStatus}.`,
           "Re-run the typed project-onboarding-v3 inspection with intent session and use only its returned nextAction.",

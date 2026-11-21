@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Exact host-visible read operands may leave the repository, but credential roots remain private. */
 import { spawnSync } from "node:child_process";
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { lstatSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { declaredSkillDirectories } from "./host-skill-catalog.mjs";
 import { readMachinePlane } from "./machine-plane.mjs";
 import { resolveRepoScopedDirectory } from "./po-key-directory.mjs";
@@ -528,6 +528,44 @@ export function isAllowedPassiveReadTarget(raw, {
     if (observed.isDirectory() && !(allFiles === true
       ? safeAllFilesTree(candidate, protectedRoots, realpath, excludeDirs)
       : safeRecursiveTree(candidate, protectedRoots, realpath, stat))) return false;
+  }
+  return true;
+}
+
+const SCRATCH_LS_GLOB = /^scratch\/(?:[A-Za-z0-9_][A-Za-z0-9._-]*\/)*[A-Za-z0-9_][A-Za-z0-9._-]*\*[A-Za-z0-9._-]*$/u;
+
+/**
+ * C33b (AGY S8): admits a simple single-`*` basename glob strictly under `<rootDir>/scratch/` (e.g. `scratch/acceptance-*`)
+ * for a read-only `ls`, provided no segment is hidden or `..`, no prefix directory is a symlink, and no entry in the target
+ * directory is a credential name or a link escaping `scratch/`.
+ */
+export function isSafeScratchLsGlobOperand(raw, { rootDir, realpath = realpathSync.native ?? realpathSync } = {}) {
+  if (typeof raw !== "string" || typeof rootDir !== "string" || !rootDir || !SCRATCH_LS_GLOB.test(raw)) return false;
+  if ((raw.match(/\*/gu) ?? []).length !== 1) return false;
+  let realRoot;
+  try { realRoot = realpath(rootDir); } catch { return false; }
+  const scratchRoot = join(realRoot, "scratch");
+  const segments = raw.split("/").slice(0, -1);
+  let current = realRoot;
+  for (const segment of segments) {
+    current = resolve(current, segment);
+    let info;
+    try { info = lstatSync(current); }
+    catch (error) { return error?.code === "ENOENT"; }
+    if (info.isSymbolicLink() || !info.isDirectory()) return false;
+    try { if (realpath(current) !== current || !within(scratchRoot, current)) return false; } catch { return false; }
+  }
+  let entries;
+  try { entries = readdirSync(current, { withFileTypes: true }); } catch { return false; }
+  if (entries.length > ALL_FILES_ENTRY_LIMIT) return false;
+  for (const entry of entries) {
+    if (SECRET_BASENAME.test(entry.name)) return false;
+    if (entry.isSymbolicLink()) {
+      try {
+        const target = realpath(resolve(current, entry.name));
+        if (!within(scratchRoot, target) || SECRET_BASENAME.test(basename(target))) return false;
+      } catch { /* a dangling link under scratch exposes no target */ }
+    }
   }
   return true;
 }

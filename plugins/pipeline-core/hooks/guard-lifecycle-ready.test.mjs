@@ -13930,3 +13930,19 @@ test("C28-GL-4: a refusal that is about a read names the admitted read form and 
     assert.ok(spy.length >= 1, "a mutation lost its override route");
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
+
+test("C33b S8 + S9: ls admits a simple glob under scratch/ while refusing globs outside scratch/, and bootstrap-binding-required names the preceding acknowledgement step", () => {
+  const path = c28DraftFixture();
+  try {
+    mkdirSync(join(path, "scratch"), { recursive: true });
+    writeFileSync(join(path, "scratch", "acceptance-1.txt"), "ok\n");
+    assert.equal(c28DraftRun(path, "ls -la scratch/acceptance-*", []).exitCode, 0);
+    assert.equal(c28DraftRun(path, "ls -la src/*", []).exitCode, 2);
+    const notReady = evaluateLifecycleReadyGuard(
+      { tool_name: "Write", tool_input: { file_path: join(path, "src", "app.js"), content: "x\n" } },
+      { projectDir: path, requireProjectOnboardingReadyFn() { deny("bootstrap-binding-required"); } },
+    );
+    assert.equal(notReady.exitCode, 2);
+    assert.match(notReady.stderr, /Before bootstrap-bind-plan \/ bootstrap-bind-apply can run, complete the preceding step/u);
+  } finally { rmSync(path, { recursive: true, force: true }); }
+});

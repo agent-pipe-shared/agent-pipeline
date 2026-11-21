@@ -107,6 +107,7 @@
 
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -124,6 +125,7 @@ import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { PROOF_WAIT_GIVE_UP } from "../lib/signed-proof-wait.mjs";
 import { PUSH_TRANSPORT_KINDS, readPushTransport, recordPushTransport } from "../lib/machine-plane.mjs";
+import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
 import { assessPushGateSatisfiability as realAssessPushGateSatisfiability } from "./push-gate-satisfiability.mjs";
 import { pushPrepareReport as realPushPrepareReport, resolveEvidenceProjectDir } from "./push-prepare.mjs";
 import { buildLateVerifyRecoveryAction } from "./pipeline-state.mjs";
@@ -433,8 +435,45 @@ function inspectPushCriticCoverage({ root, base, remote, destination }) {
  * setup, and remembered in the machine-local file (lib/machine-plane.mjs `pushTransport`), never in a tracked file; every later push-init reads it back. Advice only:
  * it moves neither the outcome nor the checks. A name or path is stored, never a key's content; a refused answer writes nothing.
  */
+function resolveTransportKeyPath(reference, root, home = homedir()) {
+  if (typeof reference !== "string" || reference === "") return null;
+  if (reference === "~") return home;
+  if (reference.startsWith("~/") || (process.platform === "win32" && reference.startsWith("~\\"))) return join(home, reference.slice(2));
+  return isAbsolute(reference) ? reference : resolve(root, reference);
+}
+
+function inspectSecurityRemoteCheck(root, remote, prepareDeps = {}) {
+  const manifestResult = (prepareDeps.loadManifest ?? loadManifest)(root);
+  const securityGate = manifestResult?.status === "ok" ? gateConfig(manifestResult.manifest, "security") : null;
+  if (!securityGate || securityGate.mode === "off") return null;
+  const evidenceDir = resolveEvidenceProjectDir(root);
+  let data;
+  try { data = JSON.parse((prepareDeps.readFile ?? readFileSync)(join(evidenceDir, "evidence/security-latest.json"), "utf8")); } catch { return null; }
+  if (data?.schema !== "pipeline.security-evidence.v1") return null;
+  const scanScript = fileURLToPath(new URL("./security-scan.mjs", import.meta.url));
+  const remedy = `Run node ${JSON.stringify(scanScript)} --root ${JSON.stringify(root)} --remote ${remote} once HEAD is final, then re-run push-init.`;
+  if (data.candidate?.destination === "local-only") {
+    return { id: "security-evidence-remote", ok: false, status: "security-local-only", message: `evidence/security-latest.json was produced for a local-only repository without --remote and will be refused by guard-push for remote "${remote}".`, remedy };
+  }
+  const identity = (prepareDeps.resolveSecurityRemoteIdentity ?? resolveSecurityRemoteIdentity)(evidenceDir, remote);
+  if (!identity.ok) {
+    return { id: "security-evidence-remote", ok: false, status: "security-remote-unavailable", message: `evidence/security-latest.json: push remote "${remote}" identity is unavailable or ambiguous.`, remedy };
+  }
+  if (data.candidate?.repositorySha256 !== identity.repositorySha256) {
+    return { id: "security-evidence-remote", ok: false, status: "security-remote-mismatch", message: `evidence/security-latest.json candidate repository identity does not match push remote "${remote}".`, remedy };
+  }
+  return null;
+}
+
 function pushTransportField({ root, by, remote, destination, base, candidate, recordRef, transport, transportDeps }) {
   if (transport !== null && transport !== undefined) {
+    if (transport.kind === "ssh-key" && typeof transport.reference === "string" && transport.reference !== "") {
+      const home = typeof transportDeps?.homedirFn === "function" ? transportDeps.homedirFn() : homedir();
+      const keyPath = resolveTransportKeyPath(transport.reference, root, home);
+      if (!keyPath || !(transportDeps?.exists ?? existsSync)(keyPath)) {
+        return { status: "refused", remote, code: "PUSH-TRANSPORT-KEY-MISSING", reference: transport.reference, message: `the --transport-reference SSH key path "${transport.reference}" does not exist (checked by existsSync only, never read); pass an existing private key file path or configured-default` };
+      }
+    }
     try { recordPushTransport(remote, transport, transportDeps); } catch { return { status: "refused", remote, code: "PUSH-TRANSPORT-REFUSED" }; }
     return { status: "recorded-now", remote, kind: transport.kind, reference: transport.reference };
   }
@@ -454,9 +493,13 @@ function pushTransportField({ root, by, remote, destination, base, candidate, re
 export function drivePushInit(options = {}) {
   const { inspectCriticCoverage = inspectPushCriticCoverage, transport = null, transportDeps = {}, ...rest } = options;
   const core = drivePushInitCore(rest);
-  const result = rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error" ? core
-    : { ...core, transport: pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps }) };
-  if (rest.checkpoint === true || typeof result?.root !== "string" || result.outcome === "usage-error") return result;
+  if (rest.checkpoint === true || typeof core?.root !== "string" || core.outcome === "usage-error") return core;
+  const transportField = pushTransportField({ root: core.root, by: rest.by, remote: rest.remote, destination: rest.destination, base: rest.base ?? null, candidate: rest.candidate ?? null, recordRef: rest.recordRef ?? null, transport, transportDeps });
+  let result = { ...core, transport: transportField };
+  if (transportField.code === "PUSH-TRANSPORT-KEY-MISSING") {
+    const keyCheck = { id: "push-transport-key", ok: false, status: "PUSH-TRANSPORT-KEY-MISSING", message: transportField.message, remedy: "pass an existing private key path to --transport-reference, or --transport-kind configured-default" };
+    result = { schema: SCHEMA, root: core.root, outcome: "precondition-unmet", steps: core.steps ?? [], checks: [...(core.checks ?? []), keyCheck], transport: transportField };
+  }
   let listing;
   try { listing = inspectCriticCoverage({ root: result.root, base: rest.base ?? null, remote: rest.remote, destination: rest.destination }); }
   catch (error) { listing = { records: [], totalCount: 0, unavailable: `the Critic coverage evaluation could not run (${String(error?.message ?? error).split("\n")[0].slice(0, 200)})` }; }
@@ -630,6 +673,8 @@ function drivePushInitCore({
     return { schema: SCHEMA, root, outcome: "error", steps, error: { faultCode: "usage-error", message: prepare.error } };
   }
   if (!prepare.report.ready) failedChecks.push(...prepare.report.checks.filter((check) => !check.ok));
+  const remoteSecurityCheck = inspectSecurityRemoteCheck(root, remote, prepareDeps);
+  if (remoteSecurityCheck !== null) failedChecks.push(remoteSecurityCheck);
   // Candidate 22 (CGR-19, CGF-19): the prepare report's named notices (a repository mode that does not match the push target, an unchanged
   // threat-model template) reach the result as advice; they move neither the outcome nor the checks.
   const noticeFields = Array.isArray(prepare.report.notices) && prepare.report.notices.length > 0 ? { notices: prepare.report.notices } : {};

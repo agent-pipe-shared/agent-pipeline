@@ -35,7 +35,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, sep } from "node:path";
 
-import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
+import { createDesignReviewReceipt, describeDesignReviewFindingIdRefusal, describeDesignReviewSourcesRefusal, DESIGN_REVIEW_UNOBSERVED_ASSURANCE } from "../lib/design-review-receipt.mjs";
 import { consumeDesignReviewObservation, listUnexportedDesignReviewObservations, markDesignReviewObservationExported, readDesignReviewObservation, readLastUnobservedDesignReview } from "../lib/design-review-observation.mjs";
 import { checkOpenFindingsAgainstReport, designReviewReportLines } from "../lib/design-review-report-sections.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -383,6 +383,10 @@ export function createReceiptFromDisk(input, deps = {}) {
     if (created.code === "DRR-FINDING-IDS") {
       const why = describeDesignReviewFindingIdRefusal(openFindingIds);
       if (why !== null) return refuse(created.code, `design review receipt refused: DRR-FINDING-IDS: ${why}`);
+    }
+    if (created.code === "DRR-SOURCES") {
+      const why = describeDesignReviewSourcesRefusal({ prdPath: request.prdPath, specPath: request.specPath, companionPaths });
+      if (why !== null) return refuse(created.code, `design review receipt refused: DRR-SOURCES: ${why}`);
     }
     // C30-6: one full round and two delta rounds. A fourth is never created; the open findings of round 3 go to the PO, who signs them knowingly.
     if (created.code === "DRR-ROUND-CAP") {

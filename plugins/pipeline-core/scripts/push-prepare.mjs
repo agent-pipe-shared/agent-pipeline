@@ -203,7 +203,7 @@ function readEvidenceInput(path, deps) {
  */
 export function resolveVerifyRemedyPlan(dir, relPath, deps = {}) {
   // C23 (Claude greenfield): "the configured producer" named nothing the run could find, so it reported the producer as not configured and stopped.
-  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("./security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} once HEAD is final: it writes ${relPath} for the current HEAD. Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
+  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("./security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} --remote <push-remote> once HEAD is final: it writes ${relPath} bound to the push remote for the current HEAD (a local-only scan without --remote is refused by guard-push). Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
   const script = fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url));
   const base = typeof deps.verifyBase === "string" && deps.verifyBase.trim() && !deps.verifyBase.startsWith("-") ? deps.verifyBase : null;
   return {

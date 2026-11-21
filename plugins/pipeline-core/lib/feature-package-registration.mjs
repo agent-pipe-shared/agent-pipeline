@@ -1069,8 +1069,8 @@ function manifestCoreUnchanged(root, parent, commit, manifestPath) {
 }
 /** When `true` is factually right, and when it is not (shown with the refusal, the skeleton and the help text). */
 const FULL_ROUND_GUIDANCE = "impactAmbiguous is true only when the changed paths' effect cannot be told even after reading them. A large or risky-looking diff is neither: the diff round exists for it.";
-export function addCriticDeltaRequest({ root: rootInput, inputPath, readAcceptedDeliveryContract, confirmFullRound = false, featureId: selector = null, state = null } = {}) {
-  if (typeof inputPath !== "string" || inputPath === "") return refused("FPR-ARGS", "--add-delta-request needs the repository-relative path of the input file");
+export function addCriticDeltaRequest({ root: rootInput, inputPath, readAcceptedDeliveryContract, confirmFullRound = false, featureId: selector = null, state = null, skeletonOnly = false } = {}) {
+  if (typeof inputPath !== "string" || inputPath === "") return refused("FPR-ARGS", `${skeletonOnly ? "--write-delta-skeleton" : "--add-delta-request"} needs the repository-relative path of the input file`);
   let root;
   try { root = realpathSync(resolve(rootInput)); } catch { return refused("FPR-ARGS", "root does not resolve to a directory"); }
   const head = gitOut(root, ["rev-parse", "HEAD"]);
@@ -1081,6 +1081,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   // D223 (slice 3): an input file that does not exist yet is not a dead end. The checks below that need no input run first (feature, lineage,
   // correction commit); then a PATH SKELETON is written at the expected path and the verb refuses. An existing file is never touched.
   const absent = seen.kind === "absent";
+  if (skeletonOnly && seen.kind === "file") return refused("FPR-DELTA-INPUT-EXISTS", `${inputPath} already exists and is never overwritten; complete it and run --add-delta-request ${inputPath}`, { inputPath });
   if (seen.kind !== "file" && !absent) return refused("FPR-DELTA-INPUT-PATH", `${inputPath} is not a repository-relative path to a regular file; write the input file (${DELTA_INPUT_KEYS.join(", ")}) and pass its repository-relative path`, { inputPath });
   if (!absent) { try { if (realpathSync(join(root, inputPath)) !== join(root, inputPath)) return refused("FPR-DELTA-INPUT-PATH", `${inputPath} resolves through a link`, { inputPath }); } catch { return refused("FPR-DELTA-INPUT-PATH", `${inputPath} does not resolve`, { inputPath }); } }
   let input = null;
@@ -1155,7 +1156,13 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   }
   if (!candidate || candidate === tail.commit) return refused("FPR-DELTA-NO-CORRECTION", `no correction commit exists since the candidate of round ${tail.round} (${tail.commit}); make the correction commit first, produce and register its diagnostic evidence, then rerun this command`, { manifestPath, baseCommit: tail.commit });
   const known = registeredCourseInvariants(root, manifest);
-  if (absent) return writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit: tail.commit, candidate, known });
+  if (absent) {
+    const written = writeDeltaInputSkeleton({ root, featureId, inputPath, baseCommit: tail.commit, candidate, known });
+    if (skeletonOnly && written.skeletonWritten === true) {
+      return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "delta-skeleton-written", manifestPath, inputPath, skeletonWritten: true, baseCommit: tail.commit, candidateCommit: candidate, changedPaths: written.changedPaths, coordinatorJudgment: written.coordinatorJudgment, next: `complete ${inputPath} (fill invariant ids for every behaviour path and set ${DELTA_JUDGMENT_FIELDS.join(", ")}) and run register-feature-package.mjs --root <root> --add-delta-request ${inputPath}` };
+    }
+    return written;
+  }
   // C31-M2: the effective map is the supplied entries (an empty list counts as not given) completed by the ids this course registered for the same paths. A tool never invents an id.
   const rangeNames = gitOut(root, ["diff", "--name-only", "-z", tail.commit, candidate, "--"]);
   if (rangeNames === null) return refused("FPR-DELTA-COMPILE", `the changed paths of ${tail.commit}..${candidate} could not be read`, { manifestPath });
@@ -1221,6 +1228,11 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
     nextRoundReason: input.impactAmbiguous === true ? "impact-ambiguous" : null,
     ...(input.impactAmbiguous === true ? { nextRoundNote: "the next round is an effective FULL round (RE-DELTA-FALLBACK-FULL): it reviews the whole feature range from the course genesis base, because a diff cannot honestly cover this change; run the preflight with --delta-request as usual" } : {}),
     preflight,
-    next: "commit commitPaths in one evidence-only commit (never the input file), then run critic-dispatch-preflight.mjs with the preflight arguments, replacing the registration commit by that commit",
+    next: "commit commitPaths in one evidence-only commit via git commit -F scratch/<msg>.txt with trailers AI-Assisted: true and Dispatch: stage-0 (elephant) (never the input file), then run critic-dispatch-preflight.mjs with the preflight arguments, replacing the registration commit by that commit",
   };
+}
+
+/** C33b (AGY S7): writes the delta input path skeleton and returns status `delta-skeleton-written` (exit 0) instead of refusing. */
+export function writeCriticDeltaSkeleton(options = {}) {
+  return addCriticDeltaRequest({ ...options, skeletonOnly: true });
 }

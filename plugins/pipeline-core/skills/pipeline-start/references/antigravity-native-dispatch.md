@@ -115,13 +115,17 @@ Read-only carriers are named in the `DISPATCH-WRITE-CARRIER-REQUIRED` refusal: `
   "requiredPathSha256": { "input.txt": "<sha256>" }, "resultDestination": { "kind": "return" } }
 ```
 
-The closed request file of one child (flat host arguments around the packet; `Model` is one of `inherit|flash_lite|flash|pro` and is optional: a read-only role inherits, so `"inherit"` or no `Model` at all, never an explicit alias on a Critic):
+The closed request file of one child (flat host arguments around the packet, bare `TypeName` without `pipeline-core:`; `Model` follows the configured Antigravity duty route: **omit `Model`** on `critic` because its duty route is `inherit`, whereas `readiness-reviewer` and `consult-advisor` require their explicit configured native alias — `"flash"` by default for `duty.readiness`, `"pro"` for `duty.advisory`, or whatever `pipeline.user.yaml` selects; omitting `Model` or passing `"inherit"` on them is refused `DISPATCH-MODEL-MISSING` naming the configured selector):
 
 ```json
 { "packets": [ { "schema": "pipeline.role-dispatch-request.v1", "dispatchId": "review-1", "transport": "antigravity",
-                 "role": "pipeline-core:readiness-reviewer", "prompt": "<briefing>" } ],
-  "TypeName": "pipeline-core:readiness-reviewer", "Role": "pipeline-core:readiness-reviewer", "Prompt": "<briefing>",
-  "Workspace": "inherit", "Model": "inherit" }
+                 "role": "readiness-reviewer", "prompt": "<briefing>",
+                 "candidate": { "commit": "<head-sha>", "tree": "<head-tree-sha>" },
+                 "requiredPaths": ["specs/<feature>/prd.md", "specs/<feature>/spec.md"],
+                 "requiredPathSha256": { "specs/<feature>/prd.md": "<sha256>", "specs/<feature>/spec.md": "<sha256>" },
+                 "resultDestination": { "kind": "return" } } ],
+  "TypeName": "readiness-reviewer", "Role": "Readiness Reviewer", "Prompt": "<briefing>",
+  "Workspace": "inherit", "Model": "flash" }
 ```
 
 The Goldfish briefing package for `prepare-dispatch.mjs goldfish --package` / `dispatch-briefing.mjs build|probe` uses exactly these field names (copy and fill; the write scope is `paths`, never `ownedPaths`; unknown keys are refused):

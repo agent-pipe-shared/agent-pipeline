@@ -467,6 +467,13 @@ test("library refusals pass through under their own code and write nothing", wit
   assert.match(twice.message, /a finding id is given twice/u);
   const sameSources = createReceiptFromDisk(request(repo, { specPath: PRD }), { env: CLAUDE, now });
   assert.equal(sameSources.code, "DRR-SOURCES");
+  assert.match(sameSources.message, new RegExp(`--prd and --spec name the same path \\(${PRD}\\)`, "u"));
+  const prdInCompanions = createReceiptFromDisk(request(repo, { companionPaths: [PRD] }), { env: CLAUDE, now });
+  assert.equal(prdInCompanions.code, "DRR-SOURCES");
+  assert.match(prdInCompanions.message, new RegExp(`--companion repeats the --prd path \\(${PRD}\\)`, "u"));
+  const dupCompanions = createReceiptFromDisk(request(repo, { companionPaths: [DESIGN, DESIGN] }), { env: CLAUDE, now });
+  assert.equal(dupCompanions.code, "DRR-SOURCES");
+  assert.match(dupCompanions.message, new RegExp(`--companion names duplicate path\\(s\\): ${DESIGN}`, "u"));
   const badFeature = createReceiptFromDisk(request(repo, { featureId: "Not A Feature" }), { env: CLAUDE, now });
   assert.equal(badFeature.code, "DRR-SHAPE");
   // Glossover G1: the refusal names the field and the shape instead of the bare code.

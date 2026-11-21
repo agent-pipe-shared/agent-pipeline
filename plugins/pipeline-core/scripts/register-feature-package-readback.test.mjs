@@ -946,4 +946,21 @@ test("C31-M12-4: the help no longer says the map must hold exactly the changed p
   assert.doesNotMatch(REGISTER_FEATURE_PACKAGE_HELP, /exactly the changed paths/iu);
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /every behaviou?r path/iu);
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /registered evidence paths? (?:need|needs) no entry/iu);
+  assert.match(REGISTER_FEATURE_PACKAGE_HELP, /--write-delta-skeleton/u);
+  assert.match(REGISTER_FEATURE_PACKAGE_HELP, /AI-Assisted: true.*Dispatch: stage-0 \(elephant\)/u);
+});
+
+test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and refuses to overwrite an existing file", () => {
+  const f = m12Round();
+  put(f.root, ".claude/pipeline-state.json", JSON.stringify({ schema: "pipeline.state.v0", ...DISCARDED_STATE }));
+  const out = [];
+  const code = runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel.json", "--feature", SUCCESSOR], (t) => out.push(t));
+  assert.equal(code, 0, out.join(""));
+  const body = JSON.parse(out.join(""));
+  assert.equal(body.status, "delta-skeleton-written");
+  assert.equal(body.skeletonWritten, true);
+  assert.ok(existsSync(join(f.root, "scratch/skel.json")));
+  const second = [];
+  assert.equal(runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel.json", "--feature", SUCCESSOR], (t) => second.push(t)), 2);
+  assert.equal(JSON.parse(second.join("")).code, "FPR-DELTA-INPUT-EXISTS");
 });

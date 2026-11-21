@@ -244,7 +244,7 @@ function sanctionedRegisterFeaturePackageArgs(allArgs, root) {
   const staged = allArgs.length > 2 && allArgs.at(-1) === "--stage" ? allArgs.slice(0, -1) : allArgs;
   // C30J-J14: the lineage and the delta request forms take ONE trailing `--feature <feature id>` (a lowercase id of the registrar's own shape, never a path), also before `--stage`; no other verb takes it.
   const selected = staged.length >= 6 && staged.at(-2) === "--feature" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(staged.at(-1))
-    && ["--add-review-lineage", "--add-delta-request"].includes(staged[2]);
+    && ["--add-review-lineage", "--add-delta-request", "--write-delta-skeleton"].includes(staged[2]);
   const args = selected ? staged.slice(0, -2) : staged;
   if (!exactRoot(args, root, 0)) return false;
   if (args.length === 2) return true;
@@ -261,7 +261,7 @@ function sanctionedRegisterFeaturePackageArgs(allArgs, root) {
   // D165-CDR: the diagnostic evidence form names one repository-relative path (no dash, no absolute path, no `..`).
   // The Verify evidence form (feature-close audit route) takes the same single repository-relative path.
   // ADR-0095: the Spec addendum form names the approval record; it registers only what a private PO approval already covers.
-  return args.length === 4 && ["--add-diagnostic-evidence", "--add-delta-request", "--add-verify-evidence", "--add-spec-addendum"].includes(args[2]) && relativeInput(args[3]);
+  return args.length === 4 && ["--add-diagnostic-evidence", "--add-delta-request", "--write-delta-skeleton", "--add-verify-evidence", "--add-spec-addendum"].includes(args[2]) && relativeInput(args[3]);
 }
 
 // D247: the observed review text becomes the report under the same design-course paths a receipt's inputs use.

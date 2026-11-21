@@ -354,15 +354,24 @@ test("C29e T5: the Critic template tells a split part to begin trajectory_eviden
 });
 
 test("R14 (Antigravity run 3): on Antigravity the briefing use names the prepare step a read-only Critic call needs", () => {
-  const steps = stub({ "critic-dispatch-preflight.mjs": ok({ ...deltaSplitPreflight(), split: undefined }), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }), "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" } });
+  const steps = stub({ "critic-dispatch-preflight.mjs": ok({ ...deltaSplitPreflight(), split: undefined }), "critic-correction-input-bindings.mjs derive": ok({ digestSha256: "9".repeat(64), path: BINDINGS_FILE }), "git rev-list": { status: 0, stdout: `${MID}\n${HEAD}\n`, stderr: "" }, "git rev-parse": { status: 0, stdout: `${HEAD}\n`, stderr: "" } });
+  const written = new Map();
   const result = prepareCriticDispatch({ root: ROOT, spec: "specs/f/spec.md", base: PREV, candidate: HEAD, evidence: ["specs/f/evidence/suite-2.json"] },
-    { exists: () => false, mkdir: () => {}, writeFile: () => {}, env: { AI_AGENT: "antigravity" }, runCommand: steps.runCommand });
+    { exists: () => false, mkdir: () => {}, writeFile: (p, t) => written.set(p.replace(/\\/gu, "/"), t), readFile: () => Buffer.from("spec-bytes"), env: { AI_AGENT: "antigravity" }, runCommand: steps.runCommand });
   assert.equal(result.status, "ready", JSON.stringify(result.stop ?? null));
   assert.match(result.next.briefingUse, /antigravity-native-dispatch-prepare\.mjs prepare --root <root> --request <file>/u);
   assert.match(result.next.briefingUse, /AGY-NATIVE-ARTIFACT-MISSING/u);
   assert.match(result.next.briefingUse, /TypeName critic, no Model/u);
   // C30d (Antigravity greenfield): the `model:` row takes the concrete id of the session; the word inherit sent the dispatcher round in circles (DISPATCH-NO-MODEL).
   assert.match(result.next.briefingUse, /`model:` row takes the concrete model id this session runs on.*never the word inherit/u);
+  // C33b S4: ready Antigravity native-dispatch request skeleton returned alongside the briefing.
+  assert.match(result.next.agyNativeRequests[0].suggestedRequestPath, /^scratch\/critic-briefing\/.+\/critic\.agy-request\.json$/u);
+  const reqObj = result.next.agyNativeRequests[0].request;
+  assert.equal(reqObj.TypeName, "critic");
+  assert.equal(Object.hasOwn(reqObj, "Model"), false);
+  assert.equal(reqObj.packets[0].schema, "pipeline.role-dispatch-request.v1");
+  assert.deepEqual(reqObj.packets[0].requiredPaths, ["specs/f/evidence/suite-2.json", "specs/f/spec.md"]);
+  assert.equal(reqObj.packets[0].resultDestination.kind, "return");
 });
 
 test("C30d: the Antigravity envelope's model row asks for the session's concrete id, and the policy finding says what to write for it", () => {

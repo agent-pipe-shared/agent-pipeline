@@ -69,7 +69,7 @@ function validValues(values) {
 function main() {
   const [command, ...args] = process.argv.slice(2); const root = value(args, "--root");
   if (!root || !["inspect", "capture", "discard", "consume", "query"].includes(command)) {
-    throw new Error("usage: resume-hint.mjs <inspect|capture|discard|consume|query> --root <project> [--card-file <json>] [--session-id <id>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>");
+    throw new Error("usage: resume-hint.mjs consume --session-id <id> --root <project> | query --session-id <id> --root <project> | <inspect|capture|discard> --root <project> [--card-file <json>] [--feature-id <id> --plan-sha256 <sha256> --spec-sha256 <sha256>]");
   }
   const rootDir = resolve(root); const observedBasis = basis(args);
   // NVA-R4-RESUMERECEIPT: `consume`/`query` are the mechanical consumption-observability

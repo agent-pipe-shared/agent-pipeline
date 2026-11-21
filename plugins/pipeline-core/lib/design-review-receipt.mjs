@@ -212,6 +212,19 @@ export function describeDesignReviewFindingIdRefusal(ids) {
   return `${ids.length} finding ids are given: ${rule}`;
 }
 
+/** C33b (AGY S2): why `sourcesAreAcceptable` refuses, naming the duplicate or overlapping path; null when acceptable. */
+export function describeDesignReviewSourcesRefusal({ prdPath, specPath, companionPaths = [] } = {}) {
+  if (prdPath === specPath) return `--prd and --spec name the same path (${prdPath}); pass two distinct files`;
+  if (!Array.isArray(companionPaths)) return null;
+  if (companionPaths.includes(prdPath)) return `--companion repeats the --prd path (${prdPath}); omit it from --companion`;
+  if (companionPaths.includes(specPath)) return `--companion repeats the --spec path (${specPath}); omit it from --companion`;
+  const seen = new Set(), duplicates = [];
+  for (const path of companionPaths) { if (seen.has(path) && !duplicates.includes(path)) duplicates.push(path); seen.add(path); }
+  if (duplicates.length > 0) return `--companion names duplicate path(s): ${duplicates.join(", ")}; pass each companion once`;
+  if (companionPaths.length > MAX_COMPANIONS) return `${companionPaths.length} companions are given (at most ${MAX_COMPANIONS})`;
+  return null;
+}
+
 /** First failing code of a decoded receipt value, in the contract order, or null. */
 function receiptRefusal(receipt) {
   const hasFallback = isObject(receipt) && Object.hasOwn(receipt, "fallback");

@@ -132,7 +132,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
     return outcome(verb, "ready", { ...common, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
   }
   if (runner === "antigravity") {
-    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
   }
   return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
 }
@@ -221,15 +221,50 @@ export function prepareCriticDispatch(input, deps = {}) {
     (deps.mkdir ?? mkdirSync)(dirname(resolve(root, file.path)), { recursive: true });
     (deps.writeFile ?? writeFileSync)(resolve(root, file.path), file.text, "utf8");
   }
+  const safeGit = (argv) => { try { return gitOutput(run, argv); } catch { return ""; } };
+  const agyHeadCommit = briefing.runner === "antigravity" ? (safeGit(["rev-parse", "--verify", "HEAD"]) || (value.candidate?.commit ?? candidate)) : null;
+  const agyHeadTree = briefing.runner === "antigravity" ? (safeGit(["rev-parse", `${agyHeadCommit}^{tree}`]) || (value.candidate?.tree ?? "0".repeat(40))) : null;
+  const agyRequiredPaths = briefing.runner === "antigravity"
+    ? [...new Set([spec, ...guardrails, ...evidencePaths].map((p) => String(p).replace(/\\/gu, "/")).filter((p) => p !== ""))].sort()
+    : [];
+  const agyRequiredSha256 = briefing.runner === "antigravity"
+    ? Object.fromEntries(agyRequiredPaths.map((p) => {
+        try { return [p, createHash("sha256").update((deps.readFile ?? readFileSync)(resolve(root, p))).digest("hex")]; }
+        catch { return [p, "0".repeat(64)]; }
+      }))
+    : null;
+  const agyNativeRequests = briefing.runner !== "antigravity" ? null : briefing.files.map((file) => {
+    const dispatchId = `critic-${String(value.admitRequest.packetId ?? "round").slice(0, 12)}${file.entryId === null ? "" : `-${file.entryId}`}`.toLowerCase().replace(/[^a-z0-9._-]/gu, "-");
+    return {
+      suggestedRequestPath: file.path.replace(/\.briefing\.md$/u, ".agy-request.json"),
+      request: {
+        packets: [{
+          schema: "pipeline.role-dispatch-request.v1",
+          dispatchId,
+          transport: "antigravity",
+          role: "critic",
+          prompt: file.text,
+          candidate: { commit: agyHeadCommit, tree: agyHeadTree },
+          requiredPaths: agyRequiredPaths,
+          requiredPathSha256: agyRequiredSha256,
+          resultDestination: { kind: "return" },
+        }],
+        TypeName: "critic",
+        Role: "Critic Review",
+        Prompt: file.text,
+      },
+    };
+  });
   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${HERE.replace(/\\/gu, "/")}/`));
   return outcome(verb, "ready", {
     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
     ...(previousRequest === null ? {} : { previousRequest }),
     next: { requestPath: ADMIT_REQUEST_FILE, placeholders: admitRequestPlaceholderPaths(value.admitRequest), admitCommand,
       briefings: briefing.files.map(({ path, entryId, placeholders, limitation }) => ({ path, entryId, placeholders, ...(limitation === undefined ? {} : { limitation }) })),
+      ...(agyNativeRequests === null ? {} : { agyNativeRequests }),
       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
       briefingUse: briefing.runner === "antigravity"
-        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: write one request file with `packets` (one pipeline.role-dispatch-request.v1 packet) and that call's own TypeName, Role and Prompt, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
+        ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
         : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
           + "On Claude hand the briefing over as a pointer instead of retyping it: run `prepare-dispatch.mjs critic-fill --root <root> --briefing <file> --fill MODEL_ID=<concrete model id> --fill EFFORT=<effort>` and pass the printed promptPointer (two lines) as the whole prompt of the Agent call; the dispatch guard verifies the file against its marker and every later check judges the expanded text. The Antigravity and Codex carriers still carry the full text.",
       nextStep: value.nextStep,

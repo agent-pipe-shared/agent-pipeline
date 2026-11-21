@@ -135,6 +135,7 @@ const {
   packageAdvisories,
   renderGoldfishBriefing,
   resolveBriefingCalibration,
+  resolveBriefingLineBound,
   skeletonToolBudget,
   validateBriefingPackage,
 } = cliHelp ? {} : await import("../lib/dispatch-briefing-build.mjs");
@@ -1586,7 +1587,8 @@ export function buildDispatchBriefing(options, deps = {}) {
   const decision = budgetDecision(pkg, budget);
   // D196 (R4): warnings only. An estimate above the base cap with no planned grant, and one far above a single grant step.
   const estimateWarnings = estimateWarningsOf(pkg, budget);
-  const rendered = renderGoldfishBriefing(pkg, generated, calibration, decision, obligationsPathFor(root, deps));
+  const lineBound = resolveBriefingLineBound(root, generated.binding?.allowedPaths ?? [], deps.boundaryPolicy);
+  const rendered = renderGoldfishBriefing(pkg, generated, calibration, decision, obligationsPathFor(root, deps), lineBound);
   if (options.out !== undefined) {
     const target = resolve(root, options.out);
     mkdirSync(dirname(target), { recursive: true });

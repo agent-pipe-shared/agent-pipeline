@@ -204,8 +204,26 @@ export function assertPackagePathsExist(root, pkg, exists = (rel) => existsSync(
   const declaredNew = new Set(pkg.newFiles ?? []);
   const missing = namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
   if (missing.length > 0) {
-    refuse("DBG-PACKAGE-PATH-MISSING", `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it under "newFiles" when the dispatch creates it`);
+    refuse("DBG-PACKAGE-PATH-MISSING", `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`);
   }
+}
+
+const BOUNDARY_POLICY_REL = "architecture/boundary-policy.json";
+const DEFAULT_BOUNDARY_LINE_BOUND = 1000;
+
+/** C33b (AGY F3): reads the project's file-length bound and any ratcheted exceptions for `allowedPaths` when `architecture/boundary-policy.json` exists; null otherwise. */
+export function resolveBriefingLineBound(root, allowedPaths = [], deps = {}) {
+  const exists = deps.exists ?? ((rel) => existsSync(join(root, rel)));
+  const readText = deps.readText ?? ((rel) => readFileSync(join(root, rel), "utf8"));
+  try {
+    if (!exists(BOUNDARY_POLICY_REL)) return null;
+    const parsed = JSON.parse(readText(BOUNDARY_POLICY_REL));
+    const lineBound = Number.isInteger(parsed?.lineBound) && parsed.lineBound > 0 ? parsed.lineBound : DEFAULT_BOUNDARY_LINE_BOUND;
+    const ratchets = (Array.isArray(parsed?.exceptions) ? parsed.exceptions : [])
+      .filter((entry) => entry?.rule === "over-line-bound" && typeof entry.path === "string" && allowedPaths.includes(entry.path) && Number.isInteger(entry.maxLines) && entry.maxLines > 0)
+      .map((entry) => ({ path: entry.path, maxLines: entry.maxLines }));
+    return Object.freeze({ lineBound, ratchets });
+  } catch { return null; }
 }
 
 /** The calibration file, project, handover and Verify command, read from the repository's own resolved calibration. */
@@ -463,7 +481,12 @@ function addedTestCasesSentence(pkg, allowedPaths) {
   return tests.length === 0 ? "" : ` Added test cases: test files named in the write scope are allowed (${tests.join(", ")}); the check named here does not exclude them.`;
 }
 
-export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null) {
+export function antigravityPathRuleParagraph(runner) {
+  if (runner !== "antigravity") return "";
+  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths.\n\n";
+}
+
+export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null, lineBound = null) {
   assertJustificationEffort(pkg.modelWhy, generated.binding?.effort);
   const estimateLines = pkg.estimatedToolCalls === undefined ? "" : [
     `- Estimated tool calls for the whole test-first cycle: ${pkg.estimatedToolCalls}${budget.raised ? ` (above the requested tier's cap, so this dispatch is bound to ${generated.binding.agentType})` : ""}.`,
@@ -475,7 +498,9 @@ export function renderGoldfishBriefing(pkg, generated, calibration, budget = { r
   const verify = calibration.verify === null
     ? "- Final integrated Verify: this project calibrates no Verify command."
     : `- Final integrated Verify — Coordinator owner, after the local candidate exists: \`${calibration.verify}\`; not yours to run.`;
-  const body = `${obligationsReadSentence(obligationsPath)} and follow it: it carries the closed shell grammar, the protected test paths and the commit rules, generated from the guards themselves.
+  const lineBoundCheck = lineBound === null || lineBound === undefined ? ""
+    : `\n- File-length bound (\`architecture/boundary-policy.json\`): keep every owned file at or below ${lineBound.lineBound} lines${lineBound.ratchets.length === 0 ? "" : ` (ratcheted owned exception(s): ${lineBound.ratchets.map((entry) => `\`${entry.path}\` ≤ ${entry.maxLines}`).join(", ")})`}; verify line counts (\`wc -l ${b.allowedPaths.join(" ")}\`) before committing or reporting so no file exceeds the bound.`;
+  const body = `${antigravityPathRuleParagraph(pkg.runner)}${obligationsReadSentence(obligationsPath)} and follow it: it carries the closed shell grammar, the protected test paths and the commit rules, generated from the guards themselves.
 
 ${admittedShellShapesBlock()}
 
@@ -511,7 +536,7 @@ ${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
   Record each printed GREEN line with its counts.
 - Quick check: missing — unknown, no quick PASS.
 - Required broader checks: ${pkg.broader ?? "none named by this package"}.
-${verify}
+${verify}${lineBoundCheck}
 - Test-first, in this order and in this one dispatch (QG-04/QG-07; PO 2026-10-21):
   1. Write the criterion-bound cases from the acceptance criterion and the approved Spec, never from the code you are about to write; run them and record them RED against the original code, before your first production edit.
   2. Implement.

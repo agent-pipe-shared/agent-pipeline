@@ -34,7 +34,7 @@ import { existsSync, realpathSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
-import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
+import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage, writeCriticDeltaSkeleton } from "../lib/feature-package-registration.mjs";
 import { readAcceptedDeliveryContract, readState } from "./pipeline-state.mjs";
 
 function git(root, args) {
@@ -50,7 +50,7 @@ function commitPlan(root, result) {
   const steps = [
     { step: 1, action: forceEnvelope && !trackedEnvelope ? "git add -f -- <envelopePath>" : "git add -- <envelopePath> (skip when already tracked)" },
     { step: 2, action: "git add -- <manifestPath>" + (generatedPaths.length > 0 ? " and every generated path in commitPaths" : "") },
-    { step: 3, action: "commit all of commitPaths in one commit (Conventional Commits, the dispatch trailers your role requires)" },
+    { step: 3, action: "commit all of commitPaths in one commit via git commit -F scratch/<msg>.txt with Conventional Commits subject and both trailers: AI-Assisted: true and Dispatch: stage-0 (elephant)" },
     { step: 4, action: "only then generate the item binding: dispatch-briefing.mjs binding --root <root> ... (a binding generated before this commit carries a stale candidate)" },
   ];
   return { commitPaths: [result.manifestPath, result.envelopePath, ...generatedPaths], envelopeTracked: trackedEnvelope, envelopeIgnored: forceEnvelope, order: steps, pushThreatModel: pushThreatModelReadback(root) };
@@ -75,7 +75,7 @@ export function pushThreatModelReadback(root) {
 }
 
 export const REGISTER_FEATURE_PACKAGE_HELP = [
-  "register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit | --add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>] [--stage]",
+  "register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit | --add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --write-delta-skeleton <input.json> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>] [--stage]",
   "",
   "Several features with a Critic review unit (an active feature and a retained DISCARDED predecessor): the lineage verb picks the feature the consumed packet's course claim binds, and the delta verb leaves out the retained predecessors",
   "  (discarded in the State, or named by a successor's supersedes). Where that does not decide, name the feature with a trailing --feature <feature id> on the lineage or delta command; it is checked, never trusted.",
@@ -86,7 +86,7 @@ export const REGISTER_FEATURE_PACKAGE_HELP = [
   "  so a feature already registered without it names the predecessor at review time with --successor-of <feature id of the discarded predecessor>.",
   "",
   "Add --stage as the LAST argument to stage exactly the paths the result names in commitPaths (the result then carries staged: [...]). It never commits and stages nothing else:",
-  "  your commit stays one `git commit -F <message file>` of what is staged.",
+  "  your commit stays one `git commit -F scratch/<message>.txt` of what is staged, ending with both GIT-03 trailers (`AI-Assisted: true` and `Dispatch: stage-0 (elephant)`). Note: `commit-pipeline-owned.mjs` takes no file path arguments (passing a path under `specs/<feature>/evidence/` refuses CPO-ARGS).",
   "",
   "Feature-close audit route, package side (run in this order, nothing committed in between: the package candidate must equal HEAD):",
   "  1. Produce passing Verify evidence for HEAD: verify-evidence-producer.mjs --root <root> --mode candidate --critic-packet-id <id> --out specs/<feature>/evidence/<name>.json",
@@ -127,9 +127,9 @@ export const REGISTER_FEATURE_PACKAGE_HELP = [
   "     until you rerun it with --confirm-full-round.",
   "     pathInvariantMap needs an entry for every behaviour path (every changed path that is not pipeline evidence); registered evidence paths need no entry (the lineage file, a registered diagnostic or Verify evidence file, the manifest): the verb writes no key for them and the Critic still sees them as changed paths.",
   "     A key of pathInvariantMap that is not a changed path is refused (FPR-DELTA-MAP) with the changed paths printed.",
-  "     If <input.json> does not exist yet, step 5 writes a PATH SKELETON there (the changed paths, the registered ids or an empty list each; never the two confirmations) and refuses (FPR-DELTA-INPUT-PATH); complete it and rerun.",
+  "     If <input.json> does not exist yet, run `register-feature-package.mjs --root <root> --write-delta-skeleton <input.json>` first (writes the path skeleton and exits 0; running `--add-delta-request` on a missing file also writes the skeleton and refuses FPR-DELTA-INPUT-PATH); complete it and run step 5.",
   "  5. Run: register-feature-package.mjs --root <root> --add-delta-request <input.json> [--confirm-full-round, only when a true value is meant]",
-  "  6. Commit the manifest and the request file the verb names (evidence-only commit).",
+  "  6. Commit the manifest and the request file the verb names in one evidence-only commit (`git commit -F scratch/<msg>.txt` with trailers `AI-Assisted: true` and `Dispatch: stage-0 (elephant)`, never the input file).",
   "  7. Rerun critic-dispatch-preflight.mjs with the arguments the verb prints.",
   "  8. If the range contains the handover file or a retained Critic result, first run critic-correction-input-bindings.mjs derive --root <root> --base <base> --head <candidate> --out <file under scratch/> and pass that file as --correction-input-bindings <file> (admit and finalize: review.correctionInputBindings, same value). Optional: the preflight derives the same bindings itself when the flag is omitted (echoed with derived: true); a history-named file in the range is refused early with CDP-HISTORY-IN-RANGE.",
   "",
@@ -183,13 +183,14 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
   // PF-94: `--add-delta-request <input.json>` builds, writes and registers the delta request of the next Critic round.
   // C30d: the optional `--confirm-full-round` is the Coordinator's explicit yes to a delta request whose impactAmbiguous is true (the next round is then a FULL round).
   const addDelta = (argv.length === 4 || (argv.length === 5 && argv[4] === "--confirm-full-round")) && argv[2] === "--add-delta-request" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
+  const writeSkeleton = argv.length === 4 && argv[2] === "--write-delta-skeleton" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
   // ADR-0095: `--add-spec-addendum <approval record>` registers a PO-approved Spec addendum and its approval record.
   const addAddendum = argv.length === 4 && argv[2] === "--add-spec-addendum" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
   // C30I-S3: `--root <root> --supersedes <predecessor feature id>` registers the successor of a DISCARDED feature with its predecessor written into the manifest.
   const withSupersedes = argv.length === 4 && argv[2] === "--supersedes" && typeof argv[3] === "string" && argv[3] !== "" && !argv[3].startsWith("--");
-  if ((argv.length !== 2 && !addReviewUnit && !addDiagnostic && !addVerify && !addLineage && !addDelta && !addAddendum && !withSupersedes) || rootIndex !== 0 || typeof rootValue !== "string" || rootValue === "" || rootValue.startsWith("--")
-    || (featureSelector !== null && (!(addLineage || addDelta) || featureSelector === "" || featureSelector.startsWith("--")))) {
-    out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-ARGS", reason: "usage: register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit |--add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>]" })}\n`);
+  if ((argv.length !== 2 && !addReviewUnit && !addDiagnostic && !addVerify && !addLineage && !addDelta && !writeSkeleton && !addAddendum && !withSupersedes) || rootIndex !== 0 || typeof rootValue !== "string" || rootValue === "" || rootValue.startsWith("--")
+    || (featureSelector !== null && (!(addLineage || addDelta || writeSkeleton) || featureSelector === "" || featureSelector.startsWith("--")))) {
+    out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-ARGS", reason: "usage: register-feature-package.mjs --root <root> [--supersedes <predecessor feature id> | --add-review-unit |--add-diagnostic-evidence <path> | --add-verify-evidence <path> | --add-review-lineage --packet <packetId> [--feature <feature id>] | --write-delta-skeleton <input.json> [--feature <feature id>] | --add-delta-request <input.json> [--confirm-full-round] [--feature <feature id>] | --add-spec-addendum <approval record>]" })}\n`);
     return 2;
   }
   let root;
@@ -203,6 +204,11 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
   if (read?.status !== "ok") {
     out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-NO-APPROVED-PLAN", reason: "the project authority State is unavailable; run set-feature, submit-plan, present-plan and approve-plan first", stateStatus: read?.status ?? null })}\n`);
     return 2;
+  }
+  if (writeSkeleton) {
+    const written = writeCriticDeltaSkeleton({ root, inputPath: argv[3], state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
+    out(emit(written));
+    return written.status === "refused" ? 2 : 0;
   }
   if (addDelta) {
     const added = addCriticDeltaRequest({ root, inputPath: argv[3], readAcceptedDeliveryContract, confirmFullRound: argv[4] === "--confirm-full-round", state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });

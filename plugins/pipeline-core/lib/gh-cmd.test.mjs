@@ -398,3 +398,13 @@ test("D230: the most severe result wins: a rerun beside a pull request create st
   assert.equal(classifyGhCommand("gh run rerun 1 && gh pr merge 1").kind, "refused");
   assert.equal(classifyGhCommand("gh run watch 1 && gh run rerun 1").kind, "ci-rerun");
 });
+
+test("C33b S10: gh auth switch/login/logout stays refused as unclassified and names the PO terminal reason while gh auth status stays read-only", () => {
+  assert.equal(classifyGhCommand("gh auth status").kind, "read-only");
+  for (const cmd of ["gh auth switch -u other", "gh auth login", "gh auth logout"]) {
+    const res = classifyGhCommand(cmd);
+    assert.equal(res.kind, "refused", cmd);
+    assert.equal(res.code, UNCLASSIFIED, cmd);
+    assert.match(res.reason, /mutates the host-wide GitHub CLI account state.*attended terminal/u, cmd);
+  }
+});

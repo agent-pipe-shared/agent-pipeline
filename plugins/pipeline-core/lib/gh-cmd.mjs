@@ -412,6 +412,12 @@ function classifyGhArgs(args) {
   if (top === "pr") return classifyPr(rest);
   if (top === "run") return classifyRun(rest);
   const sub = rest[0];
+  if (top === "auth") {
+    if (sub === "status") return READ_ONLY;
+    return unclassified(
+      "gh auth switch/login/logout mutates the host-wide GitHub CLI account state and is not run by an agent; ask the PO to switch accounts in an attended terminal (use `gh auth status` to inspect accounts read-only)",
+    );
+  }
   if (top === "release") {
     if (sub === "upload") return refused(ARTIFACT_HANDOFF, "gh release upload hands an artifact over");
     if (sub === "view" || sub === "list") return READ_ONLY;

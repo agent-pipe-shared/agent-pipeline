@@ -344,3 +344,13 @@ test("RGC: an owned path outside a running Goldfish's scope commits with the war
     assert.doesNotMatch(git("log", "-1", "--format=%B"), /Concurrent-Goldfish/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C33b S6: passing a file path to commit-pipeline-owned refuses CPO-ARGS and names git commit -F with both GIT-03 trailers", () => {
+  const res = commitPipelineOwned(["--root", "/tmp", "--agent", "specs/feat/evidence/diag.json"]);
+  assert.equal(res.status, "refused");
+  assert.equal(res.code, "CPO-ARGS");
+  assert.match(res.reason, /takes no file paths/u);
+  assert.match(res.reason, /git commit -F/u);
+  assert.match(res.reason, /AI-Assisted: true/u);
+  assert.match(res.reason, /Dispatch: stage-0 \(elephant\)/u);
+});

@@ -3318,3 +3318,26 @@ test("C33-FR2 T23 (5): when the write scope holds a test file other than the che
   const builtPlain = runDispatchBriefing(plain.argv, depsOf(plain.fx));
   assert.doesNotMatch(builtPlain.text, /test files named in the write scope are allowed/u);
 });
+
+test("C33b S3 + F3 + F4b: DBG-PACKAGE-PATH-MISSING states both paths and newFiles, boundary-policy adds the line-bound DoD check, and Antigravity briefings lead with the absolute-path rule", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { registeredFunctionalTaskRoutes } = await import("../lib/model-role-route-source.mjs");
+  const { fx: missFx, argv: missArgv } = packageFixture({ paths: ["plugins/x/created.mjs"] });
+  const miss = runDispatchBriefing(missArgv, depsOf(missFx));
+  assert.equal(miss.code, "DBG-PACKAGE-PATH-MISSING");
+  assert.match(miss.message, /list it in both "paths" and "newFiles"/u);
+
+  const route = registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === "duty.implement");
+  const { fx: agyFx, argv: agyArgv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity" });
+  const agyBuilt = runDispatchBriefing(agyArgv, depsOf(agyFx, {
+    boundaryPolicy: {
+      exists: (rel) => rel === "architecture/boundary-policy.json",
+      readText: () => JSON.stringify({ schema: "pipeline.architecture-boundary-policy.v1", lineBound: 900, exceptions: [{ rule: "over-line-bound", path: PATH_A, maxLines: 1200, reason: "legacy" }] }),
+    },
+  }));
+  assert.equal(agyBuilt.ok, true, JSON.stringify(agyBuilt).slice(0, 400));
+  assert.match(agyBuilt.text, /^Antigravity path rule \(read before your first tool call\): native file tools \(`read_file`/u);
+  const dod = agyBuilt.text.split("### 3. DoD checks")[1].split("### 4. Forbidden")[0];
+  assert.match(dod, /File-length bound \(`architecture\/boundary-policy\.json`\): keep every owned file at or below 900 lines/u);
+  assert.ok(dod.includes(`\`${PATH_A}\` ≤ 1200`), dod);
+});
