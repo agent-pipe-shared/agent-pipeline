@@ -8,31 +8,8 @@
 
 import fs from "node:fs";
 import path from "node:path";
-import { deriveMinimumRigor, inferInputsFromRepo } from "../lib/rigor-floor-core.mjs";
-export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation } from "../lib/rigor-floor-core.mjs";
-
-/**
- * Load policy file from path or root directory.
- */
-export function loadPolicy(rootOrPath) {
-  let candidate = rootOrPath;
-  if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
-    candidate = path.join(candidate, "policies", "rigor-derivation.v1.json");
-  }
-  if (!fs.existsSync(candidate)) {
-    // Fallback relative to import.meta.url
-    const fallback = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../policies/rigor-derivation.v1.json");
-    if (fs.existsSync(fallback)) candidate = fallback;
-  }
-  if (fs.existsSync(candidate)) {
-    try {
-      return JSON.parse(fs.readFileSync(candidate, "utf8"));
-    } catch {
-      // ignore parse error, return null
-    }
-  }
-  return null;
-}
+import { deriveMinimumRigor, inferInputsFromRepo, loadPolicy } from "../lib/rigor-floor-core.mjs";
+export { SCHEMA_RIGOR_DERIVATION, DEFAULT_DERIVATION_REVISION, PROFILES, PROFILE_RANKS, BASE_EVIDENCE_CLASSES, KNOWN_DIMENSIONS, PROTECTED_PATTERNS, CONTRACT_PATTERNS, normalizePath, isProtectedPath, isContractPath, canonicalJson, computeInputDigest, normalizeInputs, deriveMinimumRigor, inferInputsFromRepo, deriveLifecycleRigorObservation, loadPolicy } from "../lib/rigor-floor-core.mjs";
 
 /**
  * CGR-16: the readout of a derivation. An escalation caused by an input nobody could observe is a precaution, not a finding about

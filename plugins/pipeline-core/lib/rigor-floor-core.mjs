@@ -643,3 +643,26 @@ export function deriveLifecycleRigorObservation({ boundary, featureId, candidate
     promotionAuthority: "unavailable-no-threshold-promotion-granted",
   });
 }
+
+/**
+ * Load policy file from path or root directory.
+ */
+export function loadPolicy(rootOrPath) {
+  let candidate = rootOrPath;
+  if (fs.existsSync(candidate) && fs.statSync(candidate).isDirectory()) {
+    candidate = path.join(candidate, "policies", "rigor-derivation.v1.json");
+  }
+  if (!fs.existsSync(candidate)) {
+    // Fallback relative to import.meta.url
+    const fallback = path.resolve(path.dirname(new URL(import.meta.url).pathname), "../../../policies/rigor-derivation.v1.json");
+    if (fs.existsSync(fallback)) candidate = fallback;
+  }
+  if (fs.existsSync(candidate)) {
+    try {
+      return JSON.parse(fs.readFileSync(candidate, "utf8"));
+    } catch {
+      // ignore parse error, return null
+    }
+  }
+  return null;
+}

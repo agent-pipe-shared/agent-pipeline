@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
-import { HUMAN_PO_SIGNING_COMMANDS } from "../../scripts/po-human-approval.mjs";
+import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT } from "./constants.mjs";
 import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";

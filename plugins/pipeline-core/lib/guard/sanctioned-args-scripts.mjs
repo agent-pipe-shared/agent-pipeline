@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { isPhysicalScratchTarget } from "../physical-scratch-boundary.mjs";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
-import { classifyVerifyCommand } from "../../scripts/pipeline-state.mjs";
+import { classifyVerifyCommand } from "../pipeline-state-core.mjs";
 import { observeReaderPlanScope } from "../doc-reader-plan-scope.mjs";
 import { USER_SOURCE_PATH, readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
 import { GOVERNANCE_SCOPE_DIAGNOSE_SCRIPT, HEX, START_PREFLIGHT_SCRIPT, VALID_RUNNERS } from "./constants.mjs";

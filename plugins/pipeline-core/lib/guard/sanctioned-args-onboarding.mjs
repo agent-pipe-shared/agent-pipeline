@@ -3,7 +3,7 @@
 
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { MUTATING_ONBOARDING_ARGV_SHAPES } from "../../scripts/project-onboarding-v3.mjs";
+import { MUTATING_ONBOARDING_ARGV_SHAPES } from "../onboarding-argv-shapes.mjs";
 import { repositoryPathIdentityOrSelf } from "../repository-path-identity.mjs";
 import { AUTOMATED_LIFECYCLE_ARGV_COMMANDS, HEX, ONBOARDING_SCRIPT } from "./constants.mjs";
 import { matchFlagSpec } from "./shell-grammar.mjs";

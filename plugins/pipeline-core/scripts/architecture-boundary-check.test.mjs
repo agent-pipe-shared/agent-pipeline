@@ -57,7 +57,7 @@ const rules = (result) => result.violations.map((violation) => [violation.rule, 
 // Files directly in lib/ only; tests, fixtures and test helpers are not counted.
 const LIB_INVERSION_OFFENDERS = Object.freeze([
   "calibration-verify-commit-transition.mjs",
-  "native-goldfish-host-state.mjs", "onboarding-continuity.mjs",
+  "onboarding-continuity.mjs",
   "session-authority-observers.mjs", "session-authority-registry.mjs",
 ]);
 

@@ -22,7 +22,7 @@ import { resolveProjectAuthorityPaths } from "./project-authority.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
 import { captureAgyHostCommitBaseline, captureSourceOwnedNativeHostCommitBaseline, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
 import { resolveGitCommonDir } from "./po-key-directory.mjs";
-import { observeCurrentPlanApprovalForCalibration } from "../scripts/pipeline-state.mjs";
+import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
 import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
 import { createModelFamilyRuntimeHost } from "./model-family-runtime-host.mjs";
 import { parseAcceptedCriticCriterion } from "./critic-accepted-contract.mjs";

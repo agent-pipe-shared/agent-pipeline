@@ -7,7 +7,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomBytes } from "node:crypto";
 import { inspectSignedDescriptorCustodyRepository } from "../worktree-lifecycle.mjs";
 import { createControlledMethodRuntimeFixture, inspectSourceOwnedCurrentAuthorityContext } from "../session-requester-bridge.mjs";
-import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
+import { findResidualHostPath } from "../capture-evidence-core.mjs";
 import { join } from "node:path";
 import { DISPATCH_RECORD_INTERIM_OUTCOME, DISPATCH_RECORD_OWNER_SCHEMA, LANDED_DISPATCH_RECORD_OWNER_SCHEMA, isTerminalOutcome } from "../dispatch-record.mjs";
 import { resolveGitCommonDir } from "../guard-dispatch-budget-core.mjs";

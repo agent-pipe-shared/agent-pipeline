@@ -1048,6 +1048,8 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
   // Candidate 33 (L3-rest edge 3): the ceremony-owner seam of po-human-approval.mjs (the operation map and the three owned-operation functions) lives in lib/ and the kernel-listed script registers its executor with it.
   "plugins/pipeline-core/lib/po-human-approval-ceremony-core.mjs",
+  // Candidate 33 (layering guard imports): the attended-human signing command list the guard reads lives in lib/ and the kernel-listed script re-exports it.
+  "plugins/pipeline-core/lib/po-human-approval-commands-core.mjs",
   // Candidate 33 (kernel blind spot, plan T25): the kernel script scripts/codex-app-server-health.mjs spawns this script through a
   // process shape the closure suite's spawn scanner does not model; it imports only node: builtins and is listed so a window cannot lift it.
   "plugins/pipeline-core/scripts/codex-app-server-model-probe.mjs",

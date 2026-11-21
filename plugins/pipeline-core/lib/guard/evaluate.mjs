@@ -5,7 +5,7 @@ import { lstatSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, join, relative, resolve } from "node:path";
 import { inspectProjectOnboardingV3 } from "../project-onboarding-v3.mjs";
-import { findResidualHostPath } from "../../scripts/capture-evidence.mjs";
+import { findResidualHostPath } from "../capture-evidence-core.mjs";
 import { isBootstrapAcknowledgementMarkerMutation } from "../onboarding-staging-authoring.mjs";
 import { DEVPLAN_SHELL_DENIAL_CODE, hooksDisableSettingsWriteFinding, rebaseAuthorityAdmissionNotice, rebaseAuthorityDisclosure } from "../guard-devplan-policy.mjs";
 import { rebaseAuthorityPermitsCommand, rebaseAuthorityPermitsPath } from "../rebase-authority.mjs";
