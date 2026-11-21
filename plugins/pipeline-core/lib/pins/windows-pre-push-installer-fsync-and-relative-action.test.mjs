@@ -95,7 +95,8 @@ test("A1 host fact: fsync on a read-only descriptor is the Windows EPERM defect;
 });
 
 function extractDurableWriter(mutate) {
-  const src = readFileSync(INSTALLER, "utf8");
+  // The writer moved with the installer implementation into lib/pre-push-hook-install-core.mjs (the script is its facade), so the mirror reads it there.
+  const src = readFileSync(join(PLUGIN_LIB_DIR, "pre-push-hook-install-core.mjs"), "utf8");
   const start = src.indexOf("function writeDurableInstallArtifact(");
   const end = src.indexOf("\n}\n", start);
   assert.ok(start > 0 && end > start, "writeDurableInstallArtifact must be extractable");

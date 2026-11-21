@@ -6183,6 +6183,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
     const COPY_MAP = [
       ["../scripts/security-scan.mjs", ["plugins", "pipeline-core", "scripts", "security-scan.mjs"]],
       ["../scripts/tool-identity.mjs", ["plugins", "pipeline-core", "scripts", "tool-identity.mjs"]],
+      // Candidate 33 (layering group 6): scripts/tool-identity.mjs became a facade over lib/tool-identity-core.mjs, so the import closure of this fixture grew by it.
+      ["./tool-identity-core.mjs", ["plugins", "pipeline-core", "lib", "tool-identity-core.mjs"]],
       ["./trusted-tool-resolution.mjs", ["plugins", "pipeline-core", "lib", "trusted-tool-resolution.mjs"]],
       ["./security-scanner-diagnostics.mjs", ["plugins", "pipeline-core", "lib", "security-scanner-diagnostics.mjs"]],
       ["./security-scanner-diagnostics-publication.mjs", ["plugins", "pipeline-core", "lib", "security-scanner-diagnostics-publication.mjs"]],
