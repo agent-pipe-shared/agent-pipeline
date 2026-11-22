@@ -2828,3 +2828,64 @@ test("C31-B10: the printed preflight line carries the notice only for a stale or
     for (const fixture of [stale, equal, absent]) rmSync(fixture.root, { recursive: true, force: true });
   }
 });
+
+test("C34-A1: checkout-invoked Antigravity preflight rebinds to a current registered runner view and never emits a gitless runner-view install-agy.mjs action", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c34-a1-agy-checkout-")));
+  try {
+    const repo = join(base, "repo");
+    const checkoutPluginRoot = join(repo, "plugins", "pipeline-core");
+    const runnerViewRoot = join(base, "agy-runner-view", "view-1234");
+    mkdirSync(join(checkoutPluginRoot, "scripts"), { recursive: true });
+    mkdirSync(join(runnerViewRoot, "scripts"), { recursive: true });
+    writeFileSync(join(checkoutPluginRoot, "scripts", "pipeline-start-preflight.mjs"), "// checkout preflight\n");
+    writeFileSync(join(runnerViewRoot, "scripts", "pipeline-start-preflight.mjs"), "// view preflight\n");
+    execFileSync("git", ["init", "--quiet", repo], { stdio: "ignore" });
+    const checkoutScriptUrl = new URL(`file://${checkoutPluginRoot}/scripts/pipeline-start-preflight.mjs`).href;
+
+    const rebound = preflight({
+      env: { ANTIGRAVITY_AGENT: "1" },
+      cwd: repo,
+      scriptUrl: checkoutScriptUrl,
+      pluginList: () => JSON.stringify({ installed: [{ name: "agent-pipeline-core", version: "0.7.0", source: "local-development" }] }),
+      read: () => JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0" }),
+      observeAntigravityHardEnforcementFn: () => ({ observed: true }),
+      observeAntigravityLoadedTopologyFn: ({ loadedPluginRoot }) => loadedPluginRoot === runnerViewRoot
+        ? { status: "current", loadedKind: "registered-source", loadedPluginRoot: runnerViewRoot, sourcePluginRoot: runnerViewRoot }
+        : { status: "refresh-required", loadedKind: "unknown", loadedPluginRoot, sourcePluginRoot: runnerViewRoot },
+      verifyLocalInstalledPluginReceiptFn: () => ({ schema: "pipeline.installed-plugin-attestation-verification.v1", status: "verified", reasonCodes: [] }),
+    });
+    assert.equal(rebound.status, "ready");
+    assert.equal(rebound.pluginRoot, runnerViewRoot);
+
+    const staleView = preflight({
+      env: { ANTIGRAVITY_AGENT: "1" },
+      cwd: repo,
+      scriptUrl: checkoutScriptUrl,
+      pluginList: () => JSON.stringify({ installed: [{ name: "agent-pipeline-core", version: "0.7.0", source: "local-development" }] }),
+      read: () => JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0" }),
+      observeAntigravityHardEnforcementFn: () => ({ observed: true }),
+      observeAntigravityLoadedTopologyFn: ({ loadedPluginRoot }) => ({
+        status: "refresh-required",
+        loadedKind: loadedPluginRoot === runnerViewRoot ? "registered-source" : "unknown",
+        loadedPluginRoot,
+        sourcePluginRoot: runnerViewRoot,
+      }),
+    });
+    assert.equal(staleView.status, "antigravity-topology-refresh-required");
+    assert.equal(staleView.nextAction.argv[0], join(checkoutPluginRoot, "install-agy.mjs"), "never points at the gitless runner-view install-agy.mjs");
+
+    const hintWhenViewCurrent = await preflightModule.observeAgyStartHintField({
+      cwd: repo,
+      loadedPluginRoot: checkoutPluginRoot,
+      observeHint: async ({ loadedPluginRoot }) => ({
+        governed: true,
+        loaded: loadedPluginRoot === runnerViewRoot
+          ? { status: "current", loadedKind: "registered-source", sourcePluginRoot: runnerViewRoot }
+          : { status: "refresh-required", loadedKind: "unknown", sourcePluginRoot: runnerViewRoot },
+      }),
+    });
+    assert.equal(hintWhenViewCurrent, null);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

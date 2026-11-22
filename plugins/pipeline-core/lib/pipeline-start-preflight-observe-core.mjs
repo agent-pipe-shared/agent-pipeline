@@ -8,7 +8,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { loadManifestSafe, resolveHumanFacingLanguage } from "./manifest.mjs";
 import { onboardingConsentQuestion } from "./onboarding-consent-scope.mjs";
 import { measureBootstrapPayload } from "./bootstrap-payload-budget.mjs";
@@ -110,49 +110,40 @@ function onboardingConsentFields({ rootDir, scriptUrl }) {
   };
 }
 
-export function observePipelineStartPreflight({
-  env = process.env,
-  pluginList,
-  read = readFileSync,
-  scriptUrl = PIPELINE_START_PREFLIGHT_SCRIPT_URL,
-  cwd = process.cwd(),
-  observeGovernanceScopeFn = observeGovernanceScope,
-  knownMarketplaces = readClaudeKnownMarketplaces,
-  observeAntigravityHardEnforcementFn = observeAntigravityHardEnforcement,
-  observeAntigravityLoadedTopologyFn = observeAntigravityLoadedTopology,
-  antigravityConfigRoot = resolve(homedir(), ".gemini"),
-  observePrePushHookInstallationFn = observePrePushHookInstallation,
-  observeUnseenPushToRemoteFn = observeUnseenPushToRemote,
-  requireProjectOnboardingReadyFn = requireProjectOnboardingReady,
-  observeArchitectureAdoptionOrientationFn = observeArchitectureAdoptionOrientation,
-  inspectEffectiveArchitectureDecisionsFn = inspectArchitectureDecisionContinuity,
-  observeContinuityAuthorityDriftFn = observeContinuityAuthorityDrift,
-  checkCloneProvisioningFn = checkCloneProvisioning,
-  assessWindowsAuthorityReadinessFn = assessWindowsAuthorityReadiness,
-  windowsAuthorityPlatform = process.platform,
-  verifyLocalInstalledPluginReceiptFn = verifyLocalDevelopmentInstalledPluginReceipt,
-  resolveCodexAttestationSourceFn = resolveCodexAttestationSourceForPreflight,
-  antigravityPluginRegistries = () => [
-    resolve(cwd, ".agents", "plugins.json"),
-    resolve(homedir(), ".gemini", "config", "plugins.json"),
-  ].flatMap((path) => { try { return [read(path, "utf8")]; } catch { return []; } }),
-  observe,
-  // PHX-WP-AAC01-MULTISESSION: identifies which already-registered session
-  // descriptor (if any) is "this" call's own, so it is excluded from the
-  // concurrent-session scan below. Undefined/null for every production
-  // caller today (ordinary bootstrap does not yet register a descriptor of
-  // its own -- see the module-level open-follow-up note at the bottom of
-  // this file); callers that DO register one may pass its sessionId here.
-  currentSessionId = null,
-  // HOOKREFRESH (Rulings 67, 70): the declared session role. Only "goldfish" and "critic" are
-  // exempt from refresh enforcement; an absent or unrecognised value is the Elephant (strict default).
-  role = "elephant",
-  // HOOKREFRESH (Ruling 69): optional model-role readback seam. When it is a function the preflight
-  // calls it once and carries the outcome as `modelRoleBootstrap`; a thenable result makes the return
-  // value a Promise of the envelope. Without the seam the return value stays a plain object.
-  runModelRoleBootstrapFn,
-  attestationReceiptDirectory = undefined,
-} = {}) {
+export function observePipelineStartPreflight(rawOptions = {}) {
+  const {
+    env = process.env,
+    pluginList,
+    read = readFileSync,
+    scriptUrl = PIPELINE_START_PREFLIGHT_SCRIPT_URL,
+    cwd = process.cwd(),
+    observeGovernanceScopeFn = observeGovernanceScope,
+    knownMarketplaces = readClaudeKnownMarketplaces,
+    observeAntigravityHardEnforcementFn = observeAntigravityHardEnforcement,
+    observeAntigravityLoadedTopologyFn = observeAntigravityLoadedTopology,
+    antigravityConfigRoot = resolve(homedir(), ".gemini"),
+    observePrePushHookInstallationFn = observePrePushHookInstallation,
+    observeUnseenPushToRemoteFn = observeUnseenPushToRemote,
+    requireProjectOnboardingReadyFn = requireProjectOnboardingReady,
+    observeArchitectureAdoptionOrientationFn = observeArchitectureAdoptionOrientation,
+    inspectEffectiveArchitectureDecisionsFn = inspectArchitectureDecisionContinuity,
+    observeContinuityAuthorityDriftFn = observeContinuityAuthorityDrift,
+    checkCloneProvisioningFn = checkCloneProvisioning,
+    assessWindowsAuthorityReadinessFn = assessWindowsAuthorityReadiness,
+    windowsAuthorityPlatform = process.platform,
+    verifyLocalInstalledPluginReceiptFn = verifyLocalDevelopmentInstalledPluginReceipt,
+    resolveCodexAttestationSourceFn = resolveCodexAttestationSourceForPreflight,
+    antigravityPluginRegistries = () => [
+      resolve(cwd, ".agents", "plugins.json"),
+      resolve(homedir(), ".gemini", "config", "plugins.json"),
+    ].flatMap((path) => { try { return [read(path, "utf8")]; } catch { return []; } }),
+    observe,
+    currentSessionId = null,
+    role = "elephant",
+    runModelRoleBootstrapFn,
+    attestationReceiptDirectory = undefined,
+    _reboundToInstalledView = false,
+  } = rawOptions ?? {};
   // Repository enrollment precedes distribution/onboarding/housekeeping work.
   // An installed runner plugin or unrelated AGENTS.md does not opt this root in.
   let governanceScope;
@@ -239,6 +230,18 @@ export function observePipelineStartPreflight({
   const antigravityTopology = version && runner === "antigravity"
     ? observeAntigravityLoadedTopologyFn({ loadedPluginRoot: pluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: cwd })
     : null;
+  if (!_reboundToInstalledView && version && runner === "antigravity" && selfApplicationGit
+    && resolve(pluginRoot) === resolve(cwd, "plugins", "pipeline-core")
+    && antigravityTopology?.status === "refresh-required" && antigravityTopology.loadedKind === "unknown"
+    && typeof antigravityTopology.sourcePluginRoot === "string") {
+    const installedScript = resolve(antigravityTopology.sourcePluginRoot, "scripts/pipeline-start-preflight.mjs");
+    const installedTopology = existsSync(installedScript)
+      ? observeAntigravityLoadedTopologyFn({ loadedPluginRoot: antigravityTopology.sourcePluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: cwd })
+      : null;
+    if (installedTopology?.status === "current") {
+      return observePipelineStartPreflight({ ...(rawOptions ?? {}), _reboundToInstalledView: true, scriptUrl: pathToFileURL(installedScript).href });
+    }
+  }
   const registryInstalledPluginRoot = version && runner === "antigravity" && !pluginRootHasSelfApplicationGit(pluginRoot)
     ? antigravityTopology?.status === "current" && antigravityTopology.loadedPluginRoot === pluginRoot ? pluginRoot : null
     : null;
@@ -817,7 +820,15 @@ export function observePipelineStartPreflight({
       : resultStatus === "hook-provisioning-blocked"
       ? null
       : resultStatus === "antigravity-topology-refresh-required"
-      ? { kind: "command", executable: "node", argv: [resolve(antigravityTopology?.sourcePluginRoot ?? pluginRoot, "install-agy.mjs")], mutation: true, requiresConfirmation: true, executionBoundary: "host", expected: { schema: "pipeline.antigravity-refresh-result.v1", status: "refreshed" } }
+      ? {
+          kind: "command",
+          executable: "node",
+          argv: [resolve(antigravityTopology?.sourcePluginRoot && (pluginRootHasSelfApplicationGit(antigravityTopology.sourcePluginRoot) || !selfApplicationGit) ? antigravityTopology.sourcePluginRoot : pluginRoot, "install-agy.mjs")],
+          mutation: true,
+          requiresConfirmation: true,
+          executionBoundary: "host",
+          expected: { schema: "pipeline.antigravity-refresh-result.v1", status: "refreshed" },
+        }
       : status === "plugin-attestation-required"
       ? installedPluginAttestation.setupAction ?? null
       : status === "ready" || status === "plugin-refresh-required" && projectOnboardingNotReady

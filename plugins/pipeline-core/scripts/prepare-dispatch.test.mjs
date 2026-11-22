@@ -712,3 +712,23 @@ test("C31-C1 B3: an unknown verb has no usage line to show and still names the r
   assert.ok(bytes(result.stop.repair) < REPAIR_LIMIT);
   assert.match(result.stop.repair, /node <plugin-root>\/scripts\/prepare-dispatch\.mjs --help/u);
 });
+
+test("C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and explicit agent_type spawn guidance", () => {
+  const commit = "d".repeat(40);
+  const steps = stub({ "git log": { status: 0, stdout: `${commit}\n`, stderr: "" }, "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
+  const result = prepareCriticDispatch(CRITIC, {
+    mkdir: () => {},
+    writeFile: () => {},
+    exists: (path) => !String(path).endsWith("finalization-request.json"),
+    readFile: (path) => String(path).endsWith("pipeline.user.yaml") ? JSON.stringify({ runner: "codex" }) : SAME_CANDIDATE,
+    runCommand: steps.runCommand,
+    env: { CODEX_THREAD_ID: "codex-thread-1" },
+  });
+  assert.equal(result.status, "ready");
+  assert.ok(result.next.codexCriticLaunch);
+  assert.match(result.next.codexCriticLaunch.preflightOncePerMachine, /codex-sandbox-preflight\.mjs --run --kind intermediate/u);
+  assert.match(result.next.codexCriticLaunch.launchRoute, /codex-critic-launch-route\.mjs --role critic --receipt/u);
+  assert.equal(result.next.codexCriticLaunch.highRiskRole, "critic-high-risk");
+  assert.match(result.next.briefingUse, /agent_type/u);
+  assert.match(result.next.briefingUse, /caller-authored-fallback/u);
+});

@@ -371,7 +371,13 @@ export async function observeAgyStartHintField({
   loadedPluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
 } = {}) {
   try {
-    const hint = await observeHint({ workspaceRoot: cwd, configRoot, loadedPluginRoot });
+    let hint = await observeHint({ workspaceRoot: cwd, configRoot, loadedPluginRoot });
+    // C34-A1: when preflight is invoked from a repository checkout's own plugins/pipeline-core directory, check the registered installed runner view.
+    if (hint?.governed === true && hint.loaded?.status === "refresh-required" && hint.loaded.loadedKind === "unknown"
+      && resolve(loadedPluginRoot) === resolve(cwd, "plugins", "pipeline-core") && typeof hint.loaded.sourcePluginRoot === "string") {
+      const installed = await observeHint({ workspaceRoot: cwd, configRoot, loadedPluginRoot: hint.loaded.sourcePluginRoot });
+      if (installed?.loaded?.status === "current") hint = installed;
+    }
     if (hint?.governed !== true || hint.loaded?.status === "current") return null;
     return hint;
   } catch {
