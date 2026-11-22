@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -110,5 +110,24 @@ try {
     assert.equal(refused.code, "PA-PROVENANCE-REQUIRED");
     assert.equal(refused.nextAction, undefined);
   } finally { rmSync(broken, { recursive: true, force: true }); }
-  console.log("project-authority-cli: 21 passed, 0 failed");
+  const brownfield = mkdtempSync(join(tmpdir(), "project-authority-cli-brownfield-"));
+  try {
+    marketplace(brownfield);
+    rmSync(join(brownfield, ".gitignore"), { force: true });
+    stdout = "";
+    stderr = "";
+    assert.equal(main(["vendor-sync", "--root", brownfield], io), 0);
+    const bfPlan = JSON.parse(stdout);
+    assert.equal(bfPlan.status, "ready", stdout);
+    assert.equal(bfPlan.localExcludeRequired, true);
+    assert.equal(bfPlan.targets.some((t) => t.path === ".git/info/exclude"), true);
+    assert.equal(existsSync(join(brownfield, ".gitignore")), false, "plan must never create .gitignore");
+    stdout = "";
+    stderr = "";
+    assert.equal(main(["vendor-sync", "--root", brownfield, "--plan-sha256", bfPlan.planSha256, "--activate"], io), 0);
+    assert.equal(JSON.parse(stdout).status, "applied", stdout);
+    assert.equal(existsSync(join(brownfield, ".gitignore")), false, "apply must never mutate tracked .gitignore");
+    assert.match(readFileSync(join(brownfield, ".git", "info", "exclude"), "utf8"), /^\/plugins\/pipeline-core\/$/mu);
+  } finally { rmSync(brownfield, { recursive: true, force: true }); }
+  console.log("project-authority-cli: 22 passed, 0 failed");
 } finally { rmSync(root, { recursive: true, force: true }); }

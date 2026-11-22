@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "project-authority-vendor" (layer 1), split out of project-authority.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
@@ -194,8 +194,38 @@ function copyPackage(sourceRoot, destinationRoot, inventory) {
   }
 }
 
+function appendVendoredLocalExclude(root, spawn = spawnSync) {
+  const common = spawn("git", ["rev-parse", "--git-common-dir"], { cwd: root, encoding: "utf8", shell: false, timeout: 5000 });
+  if (!isSuccessfulSpawn(common)) throw new Error("git common dir is unavailable for local exclude");
+  const rawCommon = String(common.stdout ?? "").trim();
+  if (!rawCommon) throw new Error("git common dir is empty");
+  const commonDir = isAbsolute(rawCommon) ? resolve(rawCommon) : resolve(root, rawCommon);
+  const commonStat = lstatSync(commonDir);
+  if (!commonStat.isDirectory() || commonStat.isSymbolicLink()) throw new Error("git common dir is unsafe");
+  const infoDir = join(commonDir, "info");
+  if (!existsSync(infoDir)) mkdirSync(infoDir, { recursive: true, mode: 0o700 });
+  const infoStat = lstatSync(infoDir);
+  if (!infoStat.isDirectory() || infoStat.isSymbolicLink()) throw new Error("git info directory is unsafe");
+  const excludePath = join(infoDir, "exclude");
+  let existing = "";
+  if (existsSync(excludePath)) {
+    const exStat = lstatSync(excludePath);
+    if (!exStat.isFile() || exStat.isSymbolicLink()) throw new Error("git info/exclude is unsafe");
+    existing = readFileSync(excludePath, "utf8");
+  }
+  const rule = `/${VENDORED_PACKAGE_PATH}/`;
+  const lines = existing.split(/\r?\n/u).map((l) => l.trim());
+  if (!lines.includes(rule)) {
+    const prefix = existing.length === 0 || existing.endsWith("\n") ? existing : `${existing}\n`;
+    const next = `${prefix}${rule}\n`;
+    const tmp = `${excludePath}.pipeline-${process.pid}.tmp`;
+    writeFileSync(tmp, next, { mode: 0o600 });
+    renameSync(tmp, excludePath);
+  }
+}
+
 /** Preview the vendored copy `loadedPackageEvidence()` requires; never writes. */
-export function planVendoredPackageSync({ rootDir = process.cwd() } = {}) {
+export function planVendoredPackageSync({ rootDir = process.cwd(), ensureLocalExclude = false } = {}) {
   let root;
   try { root = realRoot(rootDir); } catch (error) { return vendorSyncResult("invalid-root", { diagnostics: [error.message], targets: [] }); }
   let source;
@@ -214,13 +244,19 @@ export function planVendoredPackageSync({ rootDir = process.cwd() } = {}) {
   if (destination.digest === source.digest) return vendorSyncResult("noop", { ...loaded, targets: [] });
   const evidence = vendoredPackageWriteEvidence(root);
   if (evidence.status === "tracked") return vendorSyncResult("tracked-destination", { ...loaded, code: "PA-VENDOR-COPY-TRACKED", diagnostics: [evidence.reason], targets: [] });
-  if (evidence.status === "not-ignored") return vendorSyncResult("gitignore-required", { ...loaded, code: "PA-VENDOR-COPY-NOT-IGNORED", diagnostics: [evidence.reason], targets: [] });
-  if (evidence.status !== "ignored") return vendorSyncResult("ignore-evidence-unavailable", { ...loaded, code: "PA-VENDOR-COPY-IGNORE-EVIDENCE-UNAVAILABLE", diagnostics: [evidence.reason], targets: [] });
+  const localExcludeRequired = evidence.status === "not-ignored" && ensureLocalExclude === true;
+  if (evidence.status === "not-ignored" && !localExcludeRequired) return vendorSyncResult("gitignore-required", { ...loaded, code: "PA-VENDOR-COPY-NOT-IGNORED", diagnostics: [evidence.reason], targets: [] });
+  if (evidence.status !== "ignored" && !localExcludeRequired) return vendorSyncResult("ignore-evidence-unavailable", { ...loaded, code: "PA-VENDOR-COPY-IGNORE-EVIDENCE-UNAVAILABLE", diagnostics: [evidence.reason], targets: [] });
+  const targets = [
+    ...(localExcludeRequired ? [{ path: ".git/info/exclude", kind: "git-local-exclude", action: "append-vendored-ignore" }] : []),
+    { path: VENDORED_PACKAGE_PATH, kind: "vendored-package", action: destination.state === "missing" ? "create-vendored-package" : "replace-vendored-package" },
+  ];
   const plan = vendorSyncResult("ready", {
     ...loaded,
     destinationState: destination.state,
     destinationSha256: destination.digest,
-    targets: [{ path: VENDORED_PACKAGE_PATH, kind: "vendored-package", action: destination.state === "missing" ? "create-vendored-package" : "replace-vendored-package" }],
+    ...(localExcludeRequired ? { localExcludeRequired: true } : {}),
+    targets,
     activation: { required: true, command: "vendor-sync --activate", vendoredCopyReplaced: destination.state === "present" },
   });
   VENDOR_SYNC_PLANS.set(plan, {
@@ -230,6 +266,7 @@ export function planVendoredPackageSync({ rootDir = process.cwd() } = {}) {
     destinationState: destination.state,
     destinationSha256: destination.digest,
     packageSha256: source.digest,
+    localExcludeRequired,
   });
   return plan;
 }
@@ -259,7 +296,11 @@ export function applyVendoredPackageSync(plan, { rootDir = process.cwd(), activa
     if (destination.destinationRoot !== state.destinationRoot) throw new Error("vendored package destination differs from the authenticated plan destination");
     if (destination.state !== state.destinationState || destination.digest !== state.destinationSha256) throw new Error("vendored package destination changed since planning");
     if (destination.state === "present" && isLoadedPackage(destination.destinationRoot)) throw new Error("the loaded package is the destination");
-    const evidence = vendoredPackageWriteEvidence(root);
+    let evidence = vendoredPackageWriteEvidence(root);
+    if (evidence.status === "not-ignored" && state.localExcludeRequired === true) {
+      appendVendoredLocalExclude(root);
+      evidence = vendoredPackageWriteEvidence(root);
+    }
     if (evidence.status !== "ignored") throw new Error(evidence.reason);
     const source = packageInventory(MODULE_PLUGIN_ROOT);
     const manifestVersion = loadedPackageManifest().version;

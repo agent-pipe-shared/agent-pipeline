@@ -130,7 +130,9 @@ export function main(args = process.argv.slice(2), { write = process.stdout.writ
   else if (options.command === "vendor-sync") {
     // The vendored copy is provisioned exactly like every other mutation here:
     // a readable plan first, then a digest-bound, explicitly activated write.
-    const plan = planVendoredPackageSync({ rootDir: options.root });
+    // Brownfield repos that do not yet ignore /plugins/pipeline-core/ get a
+    // planned local .git/info/exclude rule (never mutating tracked .gitignore).
+    const plan = planVendoredPackageSync({ rootDir: options.root, ensureLocalExclude: true });
     if (!options.activate) output = plannedOutput(plan, options.root, "vendor-sync");
     else {
       const currentPlanSha256 = sha256(JSON.stringify(plan));
