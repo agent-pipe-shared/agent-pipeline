@@ -1,8 +1,8 @@
 {
   "schema": "pipeline.product-capability-inventory.v3",
   "sourceBaseline": {
-    "commit": "dda8275f6ee68d5a347558d3457f977ad6494995",
-    "tree": "1cb99db103a677fb0f18e44106fd9d983863e2a3"
+    "commit": "7346d38427a4a4cb52fbf1231edea84e35228780",
+    "tree": "25f850a8370ce3b7daf91e1ce4f058959e383b55"
   },
   "criticReview": {
     "status": "required-before-publication",
@@ -21,11 +21,16 @@
         "guard:plugins/pipeline-core/hooks/guard-apply-patch.mjs:guard-apply-patch",
         "guard:plugins/pipeline-core/hooks/guard-devplan.mjs:guard-devplan",
         "guard:plugins/pipeline-core/hooks/guard-dispatch-budget.mjs:guard-dispatch-budget",
+        "guard:plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs:guard-dispatch-host-support",
         "guard:plugins/pipeline-core/hooks/guard-dispatch.mjs:guard-dispatch",
         "guard:plugins/pipeline-core/hooks/guard-el01-tripwire.mjs:guard-el01-tripwire",
         "guard:plugins/pipeline-core/hooks/guard-gate-strength.mjs:guard-gate-strength",
+        "guard:plugins/pipeline-core/hooks/guard-git-support.mjs:guard-git-support",
         "guard:plugins/pipeline-core/hooks/guard-git.mjs:guard-git",
         "guard:plugins/pipeline-core/hooks/guard-onboarding-consent-lock.mjs:guard-onboarding-consent-lock",
+        "guard:plugins/pipeline-core/hooks/guard-push-part-1.mjs:guard-push-part-1",
+        "guard:plugins/pipeline-core/hooks/guard-push-part-2.mjs:guard-push-part-2",
+        "guard:plugins/pipeline-core/hooks/guard-push-part-3.mjs:guard-push-part-3",
         "guard:plugins/pipeline-core/hooks/guard-push.mjs:guard-push",
         "guard:plugins/pipeline-core/hooks/guard-slicing.mjs:guard-slicing",
         "guard:plugins/pipeline-core/hooks/guard-testpath.mjs:guard-testpath",
