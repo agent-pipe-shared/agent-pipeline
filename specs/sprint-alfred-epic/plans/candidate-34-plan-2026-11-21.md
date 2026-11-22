@@ -298,21 +298,25 @@ pattern; C.1 follows as the first protected series; C.4 runs last (guard-adjacen
    applies. Protected and kernel slices: protected-route PO session per remediation plan D.8. Critics stay suspended until the PO lifts that
    (2026-11-21); the slice report names the review as pending.
 
-## F. Decisions for the PO (with recommendation)
+## F. Decisions for the PO (decided 2026-11-21)
 
-| Id | Decision | Recommendation |
+| Id | Decision | Recommendation / PO Resolution (2026-11-21) |
 |---|---|---|
-| D34-1 | Order of wave 1: C.3 first (unprotected), then C.1, C.2, C.4 | yes; C.3 proves the pin helper without a PO session |
-| D34-2 | The pipeline-state facade floor (about 1,700 to 2,100 lines) is held by pins in `architecture-boundary-check.test.mjs` (owner claim, port call counts). Re-cut those pins so the owner claim and port calls can live in one `-owner` part (facade under 1,000), or accept one excepted facade | re-cut in a final slice S10: the pins prove "one claim site, fixed port call counts", which a single owner part satisfies equally |
-| D34-3 | Protected-route sessions: one per series, about 9 (C.1) + 10 (C.2) + 6 (C.4) + wave 3 | batch two slices per session where both are pure moves of the same file |
-| D34-4 | Exception batches: one GS-16 commit per wave | yes |
-| D34-6 | Critic model and effort tiered by path class (product code with access, login, media or database on the design tier; pure tests and scaffolds lighter), peer finding PR-6 | decide after PR-2 and PR-3 land: they remove most of the repeated cost; tiering changes the review assurance and needs its own ADR |
-| D34-5 | The HGO policy entry and `architecture/adoption-state.json` both expire on 2026-11-30 (remediation plan D-6) | re-adopt before that date, independent of the splits |
+| D34-1 | Order of wave 1: C.3 first (unprotected), then C.1, C.2, C.4 | **Approved (Option A):** C.3 proves the pin helper without a PO session, followed by C.1, C.2 and C.4 |
+| D34-2 | The pipeline-state facade floor (about 1,700 to 2,100 lines) is held by pins in `architecture-boundary-check.test.mjs` (owner claim, port call counts). Re-cut those pins so the owner claim and port calls can live in one `-owner` part (facade under 1,000), or accept one excepted facade | **Approved (Option A):** re-cut in a final slice S10 onto one dedicated `-owner` part so `scripts/pipeline-state.mjs` also finishes under 1,000 lines with 0 remaining exceptions |
+| D34-3 | Protected-route sessions: one per series, about 9 (C.1) + 10 (C.2) + 6 (C.4) + wave 3 | **Approved (Option A):** batch two pure-move slices of the same file per protected-route PO session |
+| D34-4 | Exception batches: one GS-16 commit per wave | **Approved (Option A):** one GS-16 commit per wave lowering or deleting touched `maxLines` entries |
+| D34-6 | Critic model and effort tiered by path class (product code with access, login, media or database on the design tier; pure tests and scaffolds lighter), peer finding PR-6 | **Approved (Option A, deferred):** keep uniform Critic assurance until PR-2 and PR-3 cost effects are measured; any tiering requires a dedicated ADR |
+| D34-5 | The HGO policy entry and `architecture/adoption-state.json` both carry 2026-11-30 review/expiry dates (remediation plan D-6) | **Approved (Option A):** renew `adoption-state.json` review date via `architecture-adoption.mjs` before 2026-11-30 independent of the splits, until C.4 deletes the HGO exception |
 
 ## G. Greenfield findings (PO tests in parallel, 2026-11-21)
 
-None received yet. Each finding is added here with its class (pipeline behaviour bug / documentation / not a pipeline finding) and is
-scheduled before the wave it touches.
+- **Antigravity greenfield run (`backlog/items/2026-11-21-antigravity-greenfield-findings-for-candidate-34.md`):**
+  - Shipped in interim **candidate 33b** (`71b00e842`): `F1`/`F1b` (copy-safe acceptance, SBOM and PO-exception signing blocks), `F3` (line bounds in Goldfish DoD checks), `F4b` (worktree-root absolute path rule in Antigravity Goldfish briefings), `F6` (`push-init` remote v1 security scan check and `existsSync` SSH key check), and `S1`–`S10`.
+  - Scheduled in **candidate 34** before wave 1: `F2` (closed-feature artefacts permanently write-protected; product-code edits with no active feature admitted with a warning), `F4a` (Gemini 4 routing + `tierOf` + registry-pin migration), `F5b` (parallel Correction Goldfish along disjoint modules), raw dispatch evidence in local audit bundles + parallel worktree authorship in `agy-native-integrate.mjs`, signature purpose disclosures across all signing emitters, and sanctioned mid-flight runner handover.
+- **Codex greenfield run & Antigravity bootstrap (`backlog/items/2026-11-21-codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root.md`):**
+  - Shipped in interim **candidate 33b**: `G1` (verified private residual-acceptance reader in `finish-feature.mjs`), `G2` / `ADR-0112` (post-review administration/documentation dispatches covered by Critic carry-forward), `G3` / `ADR-0111` (carried earlier findings resolved under PO-accepted terminal round after reviewed product correction).
+  - Scheduled in **candidate 34** before wave 1: `G4` (explicit Codex Critic launch guidance and `codexCriticLaunch` metadata in `prepare-dispatch.mjs critic`), `A1` (checkout-invoked `pipeline-start-preflight.mjs` on Antigravity never emits a gitless runner-view `install-agy.mjs` repair).
 
 **Peer-project Critic round report (2026-11-21, round 2b: 32 entries, build 700f405, six fresh re-runs and seven grants or repairs).**
 PO demand: exactly one full Critic round per candidate, then diff checks only.
@@ -320,9 +324,9 @@ PO demand: exactly one full Critic round per candidate, then diff checks only.
 | Id | Finding | Disposition |
 |---|---|---|
 | PR-1 | Briefing contradicts itself: the Rationale (MP-07) line names the registered route effort (max), the EFFORT slot was filled with high; every Critic reports a briefing violation and the merge refuses its pass (CSM-CHILD-MISSING), so a re-run with the same briefing loops | **fixed** `8ce9129ae`: the fill step refuses a mismatching EFFORT (CBB-FILL-EFFORT-MISMATCH) and names the effort to pass or the route to change |
-| PR-2 | A second full round over the same range is possible (four full runs over one range); prepare-dispatch and the preflight each open a new packet | 34, before wave 1: refuse a second full round over an already-reviewed range and route it to `--add-delta-request`; the preflight reuses the open packet of the same range instead of opening a second one |
-| PR-3 | The base tool budget per entry (59 to 84) is not sized by the entry's files and lines; entries ended without a verdict at NO-GRANT-HEADROOM, and a repair grant failed at headroom 0 | 34: size the base budget from the entry's file and line counts (the split already knows both, chain R); a repair grant is reserved outside the headroom; a final verdict present only in the Critic's notes file counts as a repair case, not a fresh run |
-| PR-4 | No command re-prints the promptPointer of an already filled briefing; the peer rebuilt it from the file | 34: a `prepare-dispatch.mjs critic-pointer --briefing <final>` verb that verifies the marker and prints the pointer |
+| PR-2 | A second full round over the same range is possible (four full runs over one range); prepare-dispatch and the preflight each open a new packet | **fixed** `1ea5ee542` (33a): admit refuses a second packet over a range an open or released round of the same course holds |
+| PR-3 | The base tool budget per entry (59 to 84) is not sized by the entry's files and lines; entries ended without a verdict at NO-GRANT-HEADROOM, and a repair grant failed at headroom 0 | **fixed** `a7359e4d3`, `26e41fa43`, `7ad12eb2a` (33a): split sizes each part at 3 reads per file, accepts unfenced Verdict JSON headings, and reserves one repair resume above the grant ceiling |
+| PR-4 | No command re-prints the promptPointer of an already filled briefing; the peer rebuilt it from the file | **fixed** `d56569da1` (33a): `prepare-dispatch.mjs critic-pointer --briefing <final>` verifies the marker and re-prints the pointer |
 | PR-5 | A metadata-only effort remark in `briefing_violations` voids `pass: true` | open after PR-1: with the contradiction refused at fill, decide whether a separate verdict field is still needed (no schema change without that evidence) |
 | PR-6 | One model and effort for every entry, including pure test and scaffold parts | PO decision (D34-6): tier by path class only if the route admits it |
 
