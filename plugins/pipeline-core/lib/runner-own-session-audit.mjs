@@ -23,7 +23,7 @@ import { resolveModelRoleHostSessionIdentity } from './model-role-host-identity.
 // record; `segmentBytes` bounds the bytes of all non-current members together and `recordBytes` the one record a page boundary splits.
 const LIMIT = {
   entries: 20_000, directories: 4_096, depth: 8,
-  headBytes: 512 * 1024, headChunk: 16 * 1024, scanBytes: 256 * 1024 * 1024,
+  headBytes: 8 * 1024 * 1024, headChunk: 16 * 1024, scanBytes: 512 * 1024 * 1024,
   windowBytes: 2 * 1024 * 1024, segmentBytes: 1024 * 1024 * 1024, recordBytes: 16 * 1024 * 1024,
   repositorySessions: 2_048, segments: 64, lineageDepth: 16,
 };
@@ -98,6 +98,7 @@ function readAt(fd, start, end) {
 /** The first complete line of a session file; never a clipped or in-progress record. */
 function firstRecord(path, hook, LIM, scan) {
   return withFile(path, hook, (fd, size) => {
+    if (size === 0) return { status: 'empty' };
     const cap = Math.min(size, LIM.headBytes), parts = [];
     for (let have = 0; have < cap;) {
       const end = Math.min(cap, have + LIM.headChunk), chunk = readAt(fd, have, end);
@@ -122,7 +123,7 @@ function parentOf(meta) {
 
 /** Newest-first, repository-filtered enumeration. Foreign sessions are counted and discarded. */
 function enumerate(storage, root, active, LIM, hook) {
-  const scan = { entriesVisited: 0, directoriesVisited: 0, candidateFiles: 0, foreignSessions: 0, repositorySessions: 0,
+  const scan = { entriesVisited: 0, directoriesVisited: 0, candidateFiles: 0, emptyCandidateFiles: 0, foreignSessions: 0, repositorySessions: 0,
     nonSessionFiles: 0, skippedCandidates: 0, bytesRead: 0 };
   const reasons = new Set(), repository = [], activeFiles = [], stack = [{ path: storage, depth: 0 }], cache = new Map(), foreignIds = new Set();
   let firstFailure = null, stop = false;
@@ -155,6 +156,7 @@ function enumerate(storage, root, active, LIM, hook) {
       if (scan.bytesRead >= LIM.scanBytes) { reasons.add('scan-byte-bound-reached'); stop = true; break; }
       scan.candidateFiles += 1;
       const path = join(directory.path, entry.name), head = firstRecord(path, hook, LIM, scan);
+      if (head.status === 'empty') { scan.emptyCandidateFiles += 1; continue; }
       if (head.status === 'oversized') { scan.skippedCandidates += 1; firstFailure ??= 'record-bound-exceeded'; continue; }
       if (head.status === 'incomplete' || !head.text.trim()) { scan.skippedCandidates += 1; continue; }
       let row;
@@ -225,6 +227,72 @@ function eventOf(row) {
 }
 
 const TOOL_CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'local_shell_call']);
+const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/u;
+const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\\?"/u;
+const MAX_FORENSIC_INTERVALS = 256;
+
+function outputTextOf(output) {
+  if (typeof output === 'string') return output;
+  if (!Array.isArray(output)) return output && typeof output === 'object' && typeof output.content === 'string' ? output.content : '';
+  return output.map(block => (typeof block === 'string' ? block : block && typeof block === 'object' && typeof block.text === 'string' ? block.text : '')).join('\n');
+}
+
+function proofWaitMsOf(text) {
+  if (typeof text !== 'string' || !text.includes('pipeline.signed-proof-wait.v1')) return 0;
+  for (const line of text.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith('{')) continue;
+    let value; try { value = JSON.parse(trimmed); } catch { continue; }
+    if (value && typeof value === 'object' && !Array.isArray(value) && value.schema === 'pipeline.signed-proof-wait.v1'
+      && value.waitClass === 'po-wait' && Number.isSafeInteger(value.waitedSeconds) && value.waitedSeconds >= 0) return value.waitedSeconds * 1000;
+  }
+  return 0;
+}
+
+function refusalCodeOf(text) {
+  if (typeof text !== 'string' || text === '') return null;
+  const match = HOOK_DENIAL_RE.exec(text) ?? TYPED_REFUSAL_RE.exec(text);
+  return match && match[1].length <= 64 ? match[1] : null;
+}
+
+function isProvenanceUserMessage(payload) {
+  if (payload?.type !== 'message' || payload?.role !== 'user' || !Array.isArray(payload.content)) return false;
+  const meta = payload.internal_chat_message_metadata_passthrough?.content_item_metadata;
+  return Array.isArray(meta) && meta.some(entry => entry?.provenance?.type === 'user');
+}
+
+function summarizeSegmentForensics(fold) {
+  const rawHuman = fold.provenanceHumanCount > 0 ? fold.provenanceHumanStamps : fold.legacyHumanStamps;
+  const humanTurnCount = fold.provenanceHumanCount > 0 ? fold.provenanceHumanCount : fold.legacyHumanCount;
+  const humanStamps = rawHuman.filter(ms => ms !== null);
+  const intervals = [];
+  for (let i = 1; i < humanStamps.length && intervals.length < MAX_FORENSIC_INTERVALS; i += 1) {
+    if (humanStamps[i] >= humanStamps[i - 1]) intervals.push(humanStamps[i] - humanStamps[i - 1]);
+  }
+  const preFirstTurnMs = fold.startMs !== null && humanStamps.length > 0 && humanStamps[0] >= fold.startMs
+    ? humanStamps[0] - fold.startMs : 'unavailable';
+  let activeSum = 0, activeKnown = humanStamps.length > 0 && rawHuman.length === humanStamps.length;
+  for (let i = 0; activeKnown && i < humanStamps.length; i += 1) {
+    const start = humanStamps[i], nextStart = i + 1 < humanStamps.length ? humanStamps[i + 1] : Infinity;
+    const answers = fold.responseStamps.filter(ms => ms >= start && ms <= nextStart);
+    if (answers.length === 0) { activeKnown = false; break; }
+    activeSum += Math.max(...answers) - start;
+  }
+  const activeTurnMs = activeKnown ? Math.max(0, activeSum - fold.signatureWaitMs) : 'unavailable';
+  return {
+    humanTurnCount,
+    forensics: {
+      preFirstTurnMs,
+      activeTurnMs,
+      signatureWaitMs: fold.signatureWaitMs,
+      humanTurnIntervalsMs: intervals,
+      responseUsageCount: fold.responseUsageCount,
+      summedResponseUsage: fold.responseUsageCount > 0 ? fold.summedResponseUsage : 'unavailable',
+      refusalCounts: fold.refusalCounts,
+      toolNameCounts: fold.toolNameCounts,
+    },
+  };
+}
 
 /** The agent id a Codex spawn result names (`{"agent_id": ...}`, the shape the export reads too), or null. */
 function spawnedAgentId(payload) {
@@ -242,7 +310,10 @@ function spawnedAgentId(payload) {
  */
 function observe(member, root, LIM, hook, budget) {
   const fold = { rows: 0, unparsed: 0, firstRow: undefined, lastRow: undefined, startMs: null, endMs: null, modelIdentity: 'unavailable',
-    first: null, last: null, observations: 0, turns: 0, toolCalls: 0, spawned: new Set(), metaConflict: false };
+    first: null, last: null, observations: 0, turns: 0, toolCalls: 0, assistantResponses: 0, spawned: new Set(), metaConflict: false,
+    provenanceHumanCount: 0, provenanceHumanStamps: [], legacyHumanCount: 0, legacyHumanStamps: [], responseStamps: [],
+    signatureWaitMs: 0, prevTotalKey: null, responseUsageCount: 0,
+    summedResponseUsage: Object.fromEntries(COUNTER_KEYS.map(key => [key, 0])), refusalCounts: {}, toolNameCounts: {} };
   const take = (line) => {
     if (line.length === 0 || !line.toString('utf8').trim()) return;
     if (line.length > LIM.recordBytes) { fold.unparsed += 1; return; }
@@ -260,15 +331,49 @@ function observe(member, root, LIM, hook, budget) {
       fold.turns += 1;
       if (typeof row.payload?.model === 'string' && /^(?:gpt-|codex-|o[1-9])[A-Za-z0-9._-]{1,80}$/u.test(row.payload.model)) fold.modelIdentity = row.payload.model;
     }
-    if (row?.type === 'response_item' && TOOL_CALL_TYPES.has(row.payload?.type)) fold.toolCalls += 1;
-    if (row?.type === 'response_item') { const spawned = spawnedAgentId(row.payload); if (spawned !== null) fold.spawned.add(spawned); }
-    if (row?.type === 'event_msg' && row.payload?.type === 'token_count') {
-      const usage = row.payload.info?.total_token_usage;
-      if (usage && COUNTER_KEYS.every(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)) {
-        fold.last = Object.fromEntries(COUNTER_KEYS.map(key => [key, usage[key]]));
-        fold.first ??= fold.last;
-        fold.observations += 1;
-      } else fold.last = 'unavailable';
+    if (row?.type === 'response_item') {
+      if (isProvenanceUserMessage(row.payload)) {
+        fold.provenanceHumanCount += 1;
+        if (fold.provenanceHumanStamps.length <= MAX_FORENSIC_INTERVALS + 1) fold.provenanceHumanStamps.push(ms);
+      } else if (row.payload?.type === 'message' && row.payload?.role === 'assistant') {
+        fold.assistantResponses += 1;
+        if (ms !== null) fold.responseStamps.push(ms);
+      } else if (TOOL_CALL_TYPES.has(row.payload?.type)) {
+        fold.toolCalls += 1;
+        const toolKey = label(typeof row.payload?.name === 'string' ? row.payload.name.toLowerCase() : row.payload?.type);
+        fold.toolNameCounts[toolKey] = (fold.toolNameCounts[toolKey] ?? 0) + 1;
+      } else if (row.payload?.type === 'function_call_output' || row.payload?.type === 'custom_tool_call_output') {
+        const outText = outputTextOf(row.payload.output);
+        fold.signatureWaitMs += proofWaitMsOf(outText);
+        const refusal = refusalCodeOf(outText);
+        if (refusal !== null) fold.refusalCounts[refusal] = (fold.refusalCounts[refusal] ?? 0) + 1;
+      }
+      const spawned = spawnedAgentId(row.payload);
+      if (spawned !== null) fold.spawned.add(spawned);
+    }
+    if (row?.type === 'event_msg') {
+      if (row.payload?.type === 'user_message') {
+        fold.legacyHumanCount += 1;
+        if (fold.legacyHumanStamps.length <= MAX_FORENSIC_INTERVALS + 1) fold.legacyHumanStamps.push(ms);
+      } else if (row.payload?.type === 'task_complete' && ms !== null) {
+        fold.responseStamps.push(ms);
+      } else if (row.payload?.type === 'token_count') {
+        const usage = row.payload.info?.total_token_usage;
+        if (usage && COUNTER_KEYS.every(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)) {
+          fold.last = Object.fromEntries(COUNTER_KEYS.map(key => [key, usage[key]]));
+          fold.first ??= fold.last;
+          fold.observations += 1;
+        } else fold.last = 'unavailable';
+        const lastUsage = row.payload.info?.last_token_usage;
+        const totalKey = usage && typeof usage === 'object' ? JSON.stringify(usage) : null;
+        if (lastUsage && COUNTER_KEYS.every(key => Number.isSafeInteger(lastUsage[key]) && lastUsage[key] >= 0)
+          && (totalKey === null || totalKey !== fold.prevTotalKey)) {
+          if (totalKey !== null) fold.prevTotalKey = totalKey;
+          if (ms !== null) fold.responseStamps.push(ms);
+          fold.responseUsageCount += 1;
+          for (const key of COUNTER_KEYS) fold.summedResponseUsage[key] += lastUsage[key];
+        }
+      }
     }
   };
   const { value, size, grew } = withFile(member.path, hook, (fd, length) => {
@@ -301,6 +406,7 @@ function observe(member, root, LIM, hook, budget) {
   const tokenCounters = fold.last ?? 'unavailable';
   const delta = fold.observations >= 2 && tokenCounters !== 'unavailable'
     ? Object.fromEntries(COUNTER_KEYS.map(key => [key, tokenCounters[key] - fold.first[key]])) : null;
+  const { humanTurnCount, forensics } = summarizeSegmentForensics(fold);
   return {
     sortMs: fold.startMs, role: member.role, depth: member.depth, sessionSha256: digest(member.id), spawnedIds: fold.spawned,
     ...(member.parentId ? { parentSessionSha256: digest(member.parentId) } : {}),
@@ -309,9 +415,10 @@ function observe(member, root, LIM, hook, budget) {
     recordCount: fold.rows, unparsedRecordCount: fold.unparsed,
     observation: value.read === size ? 'complete' : 'partial', unreadBytes: size - value.read, grewDuringRead: grew,
     snapshotBytes: size, pages: value.pages, contentSha256: value.contentSha256, trailingPartialBytes: value.trailing,
-    turnCount: fold.turns, toolCallCount: fold.toolCalls,
+    turnCount: fold.turns, turnContextCount: fold.turns, humanTurnCount, assistantResponseCount: fold.assistantResponses, toolCallCount: fold.toolCalls,
     modelIdentity: fold.modelIdentity, tokenCounters, tokenObservations: fold.observations,
     tokenDelta: delta && COUNTER_KEYS.every(key => delta[key] >= 0) ? delta : 'unavailable',
+    forensics,
   };
 }
 
@@ -400,7 +507,12 @@ export function auditCurrentRunnerSession(options = {}, internals = undefined) {
       unreadBytes, unreadSegments, unknownChildren, outsideChildren,
       // Sums over the segments that were read. `status` says whether they are the whole lineage: a partial audit gives partial sums.
       totals: { status: completeness, segments: segments.length, records: segments.reduce((sum, segment) => sum + segment.recordCount, 0),
-        turns: segments.reduce((sum, segment) => sum + segment.turnCount, 0), toolCalls: segments.reduce((sum, segment) => sum + segment.toolCallCount, 0),
+        turns: segments.reduce((sum, segment) => sum + segment.turnCount, 0),
+        turnContexts: segments.reduce((sum, segment) => sum + segment.turnContextCount, 0),
+        humanTurns: segments.reduce((sum, segment) => sum + segment.humanTurnCount, 0),
+        assistantResponses: segments.reduce((sum, segment) => sum + segment.assistantResponseCount, 0),
+        toolCalls: segments.reduce((sum, segment) => sum + segment.toolCallCount, 0),
+        signatureWaitMs: segments.reduce((sum, segment) => sum + segment.forensics.signatureWaitMs, 0),
         tokenDelta: tokenTotals },
       limits: LIM, scan: found.scan,
       lineage: { ancestors: distinct('parent'), descendants: distinct('child') },

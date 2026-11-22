@@ -362,10 +362,26 @@ export function buildTimeline(format, records, actor, malformed) {
     at: event.ms === null ? null : new Date(event.ms).toISOString(), actor, model: event.model,
     usage: event.usage && { inputTokens: event.usage.input, outputTokens: event.usage.output, cacheWriteTokens: event.usage.cacheWrite, cacheReadTokens: event.usage.cacheRead },
   }));
+  const firstStamp = stamps.length > 0 ? Math.min(...stamps) : null;
+  const lastStamp = stamps.length > 0 ? Math.max(...stamps) : null;
+  const firstHumanMs = humanIndexes.length > 0 ? events[humanIndexes[0]].ms : null;
+  const lastTurnStartMs = humanIndexes.length > 0 ? events[humanIndexes.at(-1)].ms : null;
+  const lastTurnDurationMs = humanTurns.length > 0 ? humanTurns.at(-1).durationMs : null;
+  const lastTurnEndMs = lastTurnStartMs !== null && lastTurnDurationMs !== null ? lastTurnStartMs + lastTurnDurationMs : null;
+  const turnTiming = observed && humanTurns.length > 0
+    ? {
+      preFirstTurnMs: firstStamp !== null && firstHumanMs !== null && firstHumanMs >= firstStamp ? firstHumanMs - firstStamp : null,
+      activeTurnMs: humanTurns.every((turn) => turn.durationMs !== null)
+        ? Math.max(0, humanTurns.reduce((sum, turn) => sum + turn.durationMs, 0) - signatureWaitMs)
+        : null,
+      postLastTurnMs: lastStamp !== null && lastTurnEndMs !== null && lastStamp >= lastTurnEndMs ? lastStamp - lastTurnEndMs : null,
+    }
+    : null;
   return {
     schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
     toolResults: observed ? summarizeToolResults(events) : null,
+    turnTiming,
     totals: {
       grossMs, humanWaitMs, signatureWaitMs: observed ? signatureWaitMs : null,
       netMs: grossMs !== null && humanWaitMs !== null ? grossMs - humanWaitMs : null,
@@ -398,6 +414,10 @@ export function renderTimeline(timeline) {
   if (timeline.malformedLines > 0) lines.push("", `Malformed lines skipped: ${timeline.malformedLines}`);
   const totals = timeline.totals;
   lines.push("", `TOTAL: run time gross ${secs(totals.grossMs)} | human wait ${secs(totals.humanWaitMs)}${totals.signatureWaitMs ? ` (of it signature wait ${secs(totals.signatureWaitMs)})` : ""} | run time net ${secs(totals.netMs)} | refusals ${na(totals.refusals)} | human turns ${na(totals.humanTurns)}`);
+  if (timeline.turnTiming !== null && timeline.turnTiming !== undefined) {
+    const tt = timeline.turnTiming;
+    lines.push(`Turn timing: pre-first-turn ${secs(tt.preFirstTurnMs)} | active turns ${secs(tt.activeTurnMs)} | post-last-turn ${secs(tt.postLastTurnMs)}`);
+  }
   // C31-B9 (M0): after the existing lines, so those stay as they were.
   const tool = timeline.toolResults;
   if (tool === null) lines.push("", "Tool results: n/a (this format records no tool result)");

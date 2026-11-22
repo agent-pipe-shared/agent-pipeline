@@ -444,6 +444,9 @@ test("usage-ledger --timeline (codex rollout) counts provenance-user messages as
     assert.equal(data.humanTurns.length, 2, "the harness insert is not a human turn");
     assert.equal(data.humanTurns[0].chars, 5);
     assert.deepEqual(data.totals, { grossMs: 30000, humanWaitMs: 20000, signatureWaitMs: 0, netMs: 10000, refusals: 0, humanTurns: 2 });
+    assert.deepEqual(data.turnTiming, { preFirstTurnMs: 1000, activeTurnMs: 9000, postLastTurnMs: 0 });
+    const rendered = run(["--timeline", file]);
+    assert.match(rendered.stdout, /Turn timing: pre-first-turn 1\.0 s \| active turns 9\.0 s \| post-last-turn 0\.0 s/u);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -492,3 +492,60 @@ test("C29-C1 a lineage member over the byte bound is not read and its whole size
     });
   } finally { cleanup(fx); }
 });
+
+test("C35 P0-3 & P2: large foreign session_meta (>512 KiB) and 0-byte rollout files do not degrade completeness, and sanitized forensics stay content-free", { skip: HOST_LIMIT }, () => {
+  const fx = fixture();
+  try {
+    // 1 MiB foreign session_meta (above the former 512 KiB headBytes cap) and a 0-byte file in the store.
+    put(fx, "2026/10", "foreign-huge-meta", fx.foreign, { payload: { pad: "m".repeat(1024 * 1024) } });
+    writeFileSync(join(fx.dir, "empty-rollout.jsonl"), "");
+    const userItem = (text) => ({
+      type: "message", role: "user", content: [{ type: "input_text", text }],
+      internal_chat_message_metadata_passthrough: { content_item_metadata: [{ provenance: { type: "user" } }] },
+    });
+    const waitLine = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "proof-present", proofPath: "scratch/p.json", waitedSeconds: 15, waitClass: "po-wait" });
+    put(fx, "2026/10", SESSION, fx.project, {
+      ts: "2026-10-19T10:00:00.000Z",
+      rows: [
+        at("2026-10-19T10:00:02.000Z", { type: "response_item", payload: userItem("SECRET-PROMPT-ONE") }),
+        at("2026-10-19T10:00:03.000Z", { type: "turn_context", payload: { model: "gpt-5.6-luna" } }),
+        at("2026-10-19T10:00:04.000Z", { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "c1", arguments: "{\"cmd\":\"SECRET-CMD\"}" } }),
+        at("2026-10-19T10:00:05.000Z", { type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: `BLOCKED (guard-git.mjs): GIT-03-MARKER-MISSING: SECRET-REASON\n${waitLine}` } }),
+        at("2026-10-19T10:00:25.000Z", { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "SECRET-ANSWER-ONE" }] } }),
+        at("2026-10-19T10:00:25.500Z", { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: usageOf(2), total_token_usage: usageOf(2) } } }),
+        at("2026-10-19T10:01:02.000Z", { type: "response_item", payload: userItem("SECRET-PROMPT-TWO") }),
+        at("2026-10-19T10:01:03.000Z", { type: "turn_context", payload: { model: "gpt-5.6-luna" } }),
+        at("2026-10-19T10:01:10.000Z", { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "SECRET-ANSWER-TWO" }] } }),
+        at("2026-10-19T10:01:10.500Z", { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: usageOf(3), total_token_usage: usageOf(5) } } }),
+      ],
+    });
+    withEnv(ENV(fx), () => {
+      const out = audit(fx);
+      assert.equal(out.status, "available");
+      assert.equal(out.completeness, "complete", JSON.stringify(out.incompleteReasons));
+      assert.deepEqual(out.incompleteReasons, []);
+      assert.equal(out.scan.skippedCandidates, 0);
+      assert.equal(out.scan.emptyCandidateFiles, 1);
+      const [seg] = out.segments;
+      assert.equal(seg.turnCount, 2);
+      assert.equal(seg.turnContextCount, 2);
+      assert.equal(seg.humanTurnCount, 2);
+      assert.equal(seg.assistantResponseCount, 2);
+      assert.equal(seg.forensics.preFirstTurnMs, 2000);
+      assert.equal(seg.forensics.signatureWaitMs, 15000);
+      assert.equal(seg.forensics.activeTurnMs, (23500 + 8500) - 15000);
+      assert.deepEqual(seg.forensics.humanTurnIntervalsMs, [60000]);
+      assert.equal(seg.forensics.responseUsageCount, 2);
+      assert.deepEqual(seg.forensics.summedResponseUsage, usageOf(5));
+      assert.deepEqual(seg.forensics.refusalCounts, { "GIT-03-MARKER-MISSING": 1 });
+      assert.deepEqual(seg.forensics.toolNameCounts, { exec_command: 1 });
+      assert.equal(out.totals.humanTurns, 2);
+      assert.equal(out.totals.assistantResponses, 2);
+      assert.equal(out.totals.signatureWaitMs, 15000);
+      const text = JSON.stringify(out);
+      for (const secret of ["SECRET-PROMPT-ONE", "SECRET-PROMPT-TWO", "SECRET-CMD", "SECRET-REASON", "SECRET-ANSWER-ONE", "SECRET-ANSWER-TWO", SESSION, fx.project, fx.foreign, fx.codexHome]) {
+        assert.equal(text.includes(secret), false, `must not leak ${secret}`);
+      }
+    });
+  } finally { cleanup(fx); }
+});
