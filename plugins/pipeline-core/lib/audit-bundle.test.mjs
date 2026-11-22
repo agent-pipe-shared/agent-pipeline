@@ -724,3 +724,94 @@ test("C30K-K15 stage 2: the maintainer reference names the close's evidence keys
   const guide = read("audit-bundles.md");
   assert.match(guide, /consistent, not complete/u);
 });
+
+test("C34-AUD part 1: local audit bundle carries git-ignored raw dispatch records and RED evidence, verifies projection against them, and verifies standalone without local-raw/", async () => {
+  const input = fixture();
+  mkdirSync(join(input.root, "evidence"), { recursive: true });
+  const rawRecord = {
+    schema: "pipeline.dispatch-record.v4",
+    runner: "claude",
+    taskId: "D-RAW",
+    agentType: "goldfish-implementor",
+    model: "claude-sonnet-5",
+    effort: "medium",
+    rulesetSha: "r".repeat(64),
+    dispatcher: "Elephant",
+    candidateCommit: CANDIDATE.commit,
+    resultSha256: sha(Buffer.from("Completed D-RAW cleanly.\n", "utf8")),
+    outcome: "succeeded",
+    commits: [CANDIDATE.commit],
+    log: [{ phase: "implement", toolUseCount: 4 }],
+    report: { text: "Completed D-RAW cleanly.\n", changedFiles: ["plugins/pipeline-core/lib/x.mjs"] },
+    outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
+    criticRequired: {
+      schema: "pipeline.critic-required-decision.v1",
+      trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } },
+      appliedRow: "T1",
+    },
+  };
+  const rawRecordBytes = `${JSON.stringify(rawRecord, null, 2)}\n`;
+  const rawRedBytes = "FAIL at file:///home/someone/private-checkout/plugins/pipeline-core/lib/x.test.mjs:14:5\n";
+  writeFileSync(join(input.root, "evidence", "dispatch-record-D-RAW.json"), rawRecordBytes);
+  writeFileSync(join(input.root, "evidence", "D-RAW-red-evidence.txt"), rawRedBytes);
+
+  const closeInputs = readCloseDispatchInputs(input.root);
+  const projection = projectCloseDispatches({ featureId: FEATURE_ID, ...closeInputs });
+  assert.equal(projection.dispatches.length, 1);
+  assert.deepEqual(projection.dispatches[0].recordSource, { path: "evidence/dispatch-record-D-RAW.json", sha256: sha(rawRecordBytes) });
+  assert.deepEqual(projection.dispatches[0].redEvidenceSource, { path: "evidence/D-RAW-red-evidence.txt", sha256: sha(rawRedBytes) });
+  assert.equal(JSON.stringify(projection).includes("/home/someone"), false, "no host path enters the tracked projection");
+
+  const plan = projectionBundle(input, projection);
+  const bundleDir = join(input.root, "audit-bundles", FEATURE_ID, CANDIDATE.commit);
+  mkdirSync(join(input.root, "audit-bundles", FEATURE_ID), { recursive: true });
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: `audit-bundles/${FEATURE_ID}/${CANDIDATE.commit}`, plan });
+
+  // Local raw files exist and are completely ignored by git status so finish-feature never stages or pushes them.
+  assert.equal(readFileSync(join(bundleDir, "local-raw", ".gitignore"), "utf8"), "*\n");
+  assert.equal(readFileSync(join(bundleDir, "local-raw", "dispatch-record-D-RAW.json"), "utf8"), rawRecordBytes);
+  assert.equal(readFileSync(join(bundleDir, "local-raw", "D-RAW-red-evidence.txt"), "utf8"), rawRedBytes);
+  execFileSync("git", ["-C", input.root, "init", "--quiet"], { stdio: "pipe" });
+  const trackedStatus = execFileSync("git", ["-C", input.root, "status", "--porcelain=v1", "--untracked-files=all", "--", `audit-bundles/${FEATURE_ID}`], { encoding: "utf8" });
+  assert.equal(trackedStatus.includes("local-raw"), false, `local-raw must stay ignored by git:\n${trackedStatus}`);
+
+  // Local verification checks both manifest and raw records against projection.
+  assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
+
+  // Tampering raw dispatch record fails verification.
+  writeFileSync(join(bundleDir, "local-raw", "dispatch-record-D-RAW.json"), `${rawRecordBytes} `);
+  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.some((f) => f.startsWith("AB-RAW-DISPATCH-DIGEST")));
+  writeFileSync(join(bundleDir, "local-raw", "dispatch-record-D-RAW.json"), rawRecordBytes);
+
+  // Tampering raw RED evidence fails verification.
+  writeFileSync(join(bundleDir, "local-raw", "D-RAW-red-evidence.txt"), "changed\n");
+  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.some((f) => f.startsWith("AB-RAW-DISPATCH-DIGEST")));
+  writeFileSync(join(bundleDir, "local-raw", "D-RAW-red-evidence.txt"), rawRedBytes);
+
+  // Adding an unindexed file in local-raw fails verification.
+  writeFileSync(join(bundleDir, "local-raw", "stray.txt"), "stray\n");
+  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.includes("AB-RAW-DISPATCH-INDEX"));
+  unlinkSync(join(bundleDir, "local-raw", "stray.txt"));
+
+  // A projection whose record disagrees with the raw record is caught even when manifest + README hashes are recomputed.
+  const manifestPath = join(bundleDir, "manifest.json");
+  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
+  const projBundleRel = manifest.evidence.items.find((entry) => entry.item === "dispatch-projection").bundlePath;
+  const tamperedProj = structuredClone(projection);
+  tamperedProj.dispatches[0].record.outcome = "failed";
+  const tamperedBytes = closeDispatchProjectionBytes(tamperedProj);
+  writeFileSync(join(bundleDir, projBundleRel), tamperedBytes);
+  manifest.artifacts.find((entry) => entry.path === projBundleRel).sha256 = sha(tamperedBytes);
+  delete manifest.readmeSha256;
+  writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.includes("AB-RAW-DISPATCH-PROJECTION-MISMATCH D-RAW"));
+
+  // Restore valid projection & manifest, then remove local-raw/ (simulating a remote clone after push): standalone verification passes.
+  const origBytes = closeDispatchProjectionBytes(projection);
+  writeFileSync(join(bundleDir, projBundleRel), origBytes);
+  manifest.artifacts.find((entry) => entry.path === projBundleRel).sha256 = sha(origBytes);
+  writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
+  assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
+  rmSync(join(bundleDir, "local-raw"), { recursive: true, force: true });
+  assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
+});

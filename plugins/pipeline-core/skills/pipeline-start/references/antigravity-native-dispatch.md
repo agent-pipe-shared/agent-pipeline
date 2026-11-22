@@ -72,12 +72,13 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
   same command as `apply` with the `--expect-sha256` digest it printed. `apply` writes the branch's net change into the working tree,
   uncommitted and unstaged; it refuses a path outside the briefed scope, a path with local changes and a change that no longer applies. The
   commit is then the existing recovery route (`scripts/goldfish-host-commit-recover.mjs plan|apply`). When `plan` reports
-  `fastForward.eligible` (the branch was cut from the current HEAD and every commit carries the briefed `Dispatch: <id> (goldfish)`
-  trailer), run its `fastForward.next` instead: `apply ... --keep-authorship <id>` lands the child's own commits unchanged (ADR-0099), and
-  its `next` names the attested record over exactly those commits. Every other branch, typically the second of two parallel slices whose HEAD a
-  sibling already moved, takes the one-call route that `plan`'s `next` prints: `apply ... --commit-dispatch-id <briefed id> --briefing
-  <generated briefing file> --handback <file holding the child's hand-back text>` takes the change over, commits it with the dispatch trailer
-  and writes the typed orchestrator-attested record in one call (`applyOnly` in the plan is the plain take-over without a commit). The host
+  `replayAuthorship.eligible` (either `fastForward.eligible` for the first branch cut from HEAD, or `mode: "rebased-commits"` for sibling
+  parallel branches whose commits carry `Dispatch: <id> (goldfish)` and `AI-Assisted: true` and apply cleanly onto HEAD), run
+  `replayAuthorship.next` (`apply ... --keep-authorship <id>`): it lands every branch of the wave with the child's own commit metadata
+  and authorship (ADR-0099, C34-AUD), and its `next` names the attested record over the landed commits. Only when `replayAuthorship.eligible`
+  is `false` does a branch take the one-call fallback route that `plan`'s `next` prints: `apply ... --commit-dispatch-id <briefed id> --briefing
+  <generated briefing file> --handback <file holding the child's hand-back text>`, which commits with `Commit-Act: orchestrator` and records
+  the fallback reason in the dispatch record (`applyOnly` in the plan is the plain take-over without a commit). The host
   owns the worktree and the branch; do not remove them. To see what the child committed, stay in the project root: `git log <the child's branch>` and `git show
   <the child's branch>` read the shared object database, so no `git -C <worktree>` is needed. The tool budget is field 6 of the generated
   briefing and `guard-dispatch` reads it from there; nothing else is passed on the call. Neither step needs a look into the guard sources.

@@ -2,9 +2,12 @@
 // SPDX-License-Identifier: SUL-1.0
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
+import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
+import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
 import { parseStrictJson } from "../lib/governance-event.mjs";
 import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
@@ -85,6 +88,27 @@ export function readAttestedBriefingBlock(briefingBytes) {
   return block;
 }
 
+function readAgyBranchIntegrationLog(root, dispatchId, commits) {
+  try {
+    const commonDir = resolveGitCommonDir(root);
+    if (!commonDir) return null;
+    const dir = join(commonDir, "agent-pipeline", "run", "agy-native-integrated");
+    for (const name of readdirSync(dir).filter((entry) => /^[a-f0-9]{40,64}\.json$/u.test(entry)).sort()) {
+      let rec;
+      try { rec = JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { continue; }
+      if (rec?.schema !== "pipeline.agy-native-integrated.v1") continue;
+      if (Array.isArray(rec.landedCommits) && JSON.stringify(rec.landedCommits) === JSON.stringify(commits)) {
+        return { phase: "branch-integration", toolUseCount: 0, note: `worker branch commit metadata preserved (${rec.landedMode === "fast-forward" ? "fast-forward" : "rebased-commits"})` };
+      }
+      if (rec.landedMode === "patch" && rec.dispatchId === dispatchId) {
+        const clean = maskPrivateAbsolutePaths(String(rec.authorshipFallbackReason ?? "branch metadata could not be kept")).replace(/[\u0000-\u001f\u007f]/gu, " ").trim().slice(0, 200);
+        return { phase: "branch-integration", toolUseCount: 0, note: `orchestrator-committed fallback: ${clean}` };
+      }
+    }
+  } catch { /* absent integration directory: no branch-integration note */ }
+  return null;
+}
+
 /**
  * D56 Elephant-side CLI mode. Reconstructs the full orchestrator-attested v4 record from three inputs only: the generated
  * Goldfish briefing, the hand-back text the Elephant received, and the commit chain. Every other field is refused, never defaulted.
@@ -124,13 +148,17 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
   const outside = [...changed].filter((path) => !inAllowedScope(path, block.allowedPaths));
   if (outside.length !== 0) fail("attested-scope", `commit paths outside the briefed allowedPaths: ${outside.join(", ")}. allowedPaths holds exact files (a directory is resolved to the files it held when the briefing was generated, so a file created later is outside). repair: generate a new briefing whose --path list names every one of these files (node <plugin-root>/scripts/dispatch-briefing.mjs binding ... --path <file>), then pass that briefing in the attested request`);
   const report = { text, changedFiles: [...changed].sort() };
+  const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
   const record = {
     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
     rulesetSha: block.rulesetSha, dispatcher: "Elephant", candidateCommit: request.commits[request.commits.length - 1], resultSha256: reportSha256(text),
     outcome: "completed-orchestrator-attested", commits: [...request.commits],
-    log: [{ phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
-      ? "tool-use count and worker model not observed"
-      : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" }], report,
+    log: [
+      { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
+        ? "tool-use count and worker model not observed"
+        : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
+      ...(branchLog === null ? [] : [branchLog]),
+    ], report,
     criticRequired: block.criticDecision,
     outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "orchestrator-attested" },
     // 17 (PO 2026-11-01): for a runner whose model nothing in this repository can observe (only Claude agent frontmatter attests a

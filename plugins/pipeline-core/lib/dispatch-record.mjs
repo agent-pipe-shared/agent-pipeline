@@ -314,3 +314,31 @@ export function dispatchRecordSha256(record) {
   const canonical = `${JSON.stringify(validateDispatchRecord(record), null, 2)}\n`;
   return createHash("sha256").update(canonical).digest("hex");
 }
+
+/** Pure redacted projection of a validated dispatch record, shared by durable-evidence and audit-bundle raw verification. */
+export function projectRedactedDispatchRecord(record) {
+  const kind = record.outcomeClassification?.kind ?? null;
+  const fields = {
+    schema: "pipeline.durable-dispatch-evidence.v1",
+    taskId: record.taskId,
+    recordSchema: record.schema,
+    runner: record.runner ?? null,
+    agentType: record.agentType,
+    model: record.model,
+    effort: record.effort,
+    rulesetSha: record.rulesetSha,
+    dispatcher: record.dispatcher,
+    candidateCommit: record.candidateCommit,
+    commits: [...record.commits],
+    outcome: record.outcome,
+    outcomeKind: kind,
+    assurance: record.schema === "pipeline.dispatch-record.v4" ? (kind === "authored-commit" ? "host-observed" : kind) : "recorded-unlabelled",
+    resultSha256: record.resultSha256 ?? null,
+    changedFiles: [...(record.report?.changedFiles ?? [])],
+    criticDisposition: record.criticRequired ? "required" : record.criticSkip ? "skipped" : null,
+  };
+  const maskDeep = (value) => (typeof value === "string" ? maskPrivateAbsolutePaths(value)
+    : Array.isArray(value) ? value.map(maskDeep)
+      : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, entry]) => [k, maskDeep(entry)])) : value);
+  return maskDeep(fields);
+}

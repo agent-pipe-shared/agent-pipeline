@@ -396,3 +396,102 @@ test("C33-FR1: a dispatch that is not running does not block the landing (dispat
     assert.equal(plan.json.status, "ready");
   } finally { cleanup(root); }
 });
+
+test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with each branch's own authorship, and a fallback branch records why metadata could not be kept", async () => {
+  const integrate = await import("./agy-native-integrate.mjs");
+  const writer = await import("./dispatch-record-write.mjs");
+  const { root } = fixture({ pending: false, stop: false });
+  try {
+    git(root, "checkout", "-q", "--", ".");
+    git(root, "clean", "-fdq");
+    const waveBase = git(root, "rev-parse", "HEAD");
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    mkdirSync(join(root, "scratch"), { recursive: true });
+
+    const makeBriefing = (dispatchId, allowedPath) => {
+      const block = {
+        schema: "pipeline.native-goldfish-host-briefing.v3",
+        dispatchId,
+        candidateCommit: waveBase,
+        runner: "antigravity",
+        role: "pipeline-core:goldfish-implementor",
+        agentType: "goldfish-implementor",
+        model: "flash",
+        effort: "medium",
+        rulesetSha: "r".repeat(64),
+        allowedPaths: [allowedPath],
+        criticDecision: {
+          schema: "pipeline.critic-required-decision.v1",
+          trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } },
+          appliedRow: "T1",
+        },
+      };
+      const rel = `scratch/briefing-${dispatchId}.md`;
+      writeFileSync(join(root, rel), `Read obligations.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDeliver ${dispatchId}.\n`);
+      const hb = `scratch/handback-${dispatchId}.txt`;
+      writeFileSync(join(root, hb), `Delivered ${dispatchId} cleanly.\n`);
+      return { briefingPath: rel, handbackPath: hb };
+    };
+
+    // Cut all three parallel wave branches from the SAME base commit before any branch is integrated.
+    const branches = [
+      { id: "WAVE-1", branch: "subagent-wave-1", file: "allowed/w1.mjs", author: "Child One", email: "c1@example.invalid", date: "2026-11-21T10:01:00Z" },
+      { id: "WAVE-2", branch: "subagent-wave-2", file: "allowed/w2.mjs", author: "Child Two", email: "c2@example.invalid", date: "2026-11-21T10:02:00Z" },
+      { id: "WAVE-3", branch: "subagent-wave-3", file: "allowed/w3.mjs", author: "Child Three", email: "c3@example.invalid", date: "2026-11-21T10:03:00Z" },
+    ];
+    for (const b of branches) {
+      const wtDir = join(root, "scratch", b.branch);
+      git(root, "worktree", "add", "-q", "-b", b.branch, wtDir, waveBase);
+      mkdirSync(join(wtDir, "allowed"), { recursive: true });
+      writeFileSync(join(wtDir, b.file), `export const id = "${b.id}";\n`);
+      const addRes = spawnSync("git", ["-C", wtDir, "add", b.file], { encoding: "utf8" });
+      assert.equal(addRes.status, 0, addRes.stderr);
+      const commitRes = spawnSync("git", [
+        "-C", wtDir, "-c", `user.name=${b.author}`, "-c", `user.email=${b.email}`,
+        "commit", "-q", "-m", `feat: deliver ${b.id}`, "-m", `AI-Assisted: true\nDispatch: ${b.id} (goldfish)`,
+      ], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: b.date, GIT_COMMITTER_DATE: b.date } });
+      assert.equal(commitRes.status, 0, commitRes.stderr);
+      git(root, "worktree", "remove", "--force", wtDir);
+    }
+
+    // Integrate all three branches sequentially onto the advancing HEAD; each keeps its own child authorship!
+    for (let i = 0; i < branches.length; i += 1) {
+      const b = branches[i];
+      const planned = integrate.plan({ root, branch: b.branch, allowed: [b.file], expect: null });
+      assert.equal(planned.status, "ready", JSON.stringify(planned));
+      assert.equal(planned.replayAuthorship.eligible, true, JSON.stringify(planned.replayAuthorship));
+      assert.equal(planned.replayAuthorship.mode, i === 0 ? "fast-forward" : "rebased-commits");
+      if (i > 0) assert.equal(planned.fastForward.eligible, false, "fastForward stays false once HEAD moved");
+      const landed = integrate.apply({ root, branch: b.branch, allowed: [b.file], expect: planned.planSha256, keepAuthorship: b.id });
+      assert.equal(landed.status, "landed", JSON.stringify(landed));
+      assert.equal(landed.landed.mode, i === 0 ? "fast-forward" : "rebased-commits");
+      assert.equal(git(root, "log", "-1", "--format=%an <%ae> @ %aI"), `${b.author} <${b.email}> @ ${b.date}`);
+      assert.doesNotMatch(git(root, "log", "-1", "--format=%B"), /Commit-Act: orchestrator/u);
+
+      const { briefingPath, handbackPath } = makeBriefing(b.id, b.file);
+      const reqRel = `scratch/attested-${b.id}.json`;
+      writeFileSync(join(root, reqRel), JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath, handbackPath, commits: landed.landed.commits }));
+      const recReceipt = writer.runAttestedRequest({ repoRoot: root, attestedRequestPath: reqRel });
+      const persisted = JSON.parse(readFileSync(join(root, recReceipt.target), "utf8"));
+      assert.ok(persisted.log.some((entry) => entry.phase === "branch-integration" && entry.note.includes(`preserved (${i === 0 ? "fast-forward" : "rebased-commits"})`)), JSON.stringify(persisted.log));
+    }
+
+    // Fourth branch without a Dispatch trailer cannot keep metadata and records why in both integrate output and dispatch record.
+    const wt4 = join(root, "scratch", "subagent-wave-4");
+    git(root, "worktree", "add", "-q", "-b", "subagent-wave-4", wt4, waveBase);
+    writeFileSync(join(wt4, "allowed", "w4.mjs"), "export const id = 'WAVE-4';\n");
+    git(wt4, "add", "allowed/w4.mjs");
+    git(wt4, "commit", "-q", "-m", "untrailed child commit");
+    git(root, "worktree", "remove", "--force", wt4);
+
+    const { briefingPath: b4, handbackPath: h4 } = makeBriefing("WAVE-4", "allowed/w4.mjs");
+    const plan4 = integrate.plan({ root, branch: "subagent-wave-4", allowed: ["allowed/w4.mjs"], expect: null });
+    assert.equal(plan4.replayAuthorship.eligible, false);
+    const applied4 = integrate.apply({ root, branch: "subagent-wave-4", allowed: ["allowed/w4.mjs"], expect: plan4.planSha256, commitDispatchId: "WAVE-4", briefing: b4, handback: h4 });
+    assert.equal(applied4.status, "applied", JSON.stringify(applied4));
+    assert.equal(applied4.authorshipPreserved, false);
+    assert.match(applied4.authorshipFallbackReason, /Dispatch: <id> \(goldfish\)/u);
+    const persisted4 = JSON.parse(readFileSync(join(root, "evidence", "dispatch-record-WAVE-4.json"), "utf8"));
+    assert.ok(persisted4.log.some((entry) => entry.phase === "branch-integration" && /orchestrator-committed fallback: .*Dispatch: <id> \(goldfish\)/u.test(entry.note)), JSON.stringify(persisted4.log));
+  } finally { cleanup(root); }
+});

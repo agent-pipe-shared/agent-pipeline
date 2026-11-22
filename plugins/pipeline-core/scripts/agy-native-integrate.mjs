@@ -24,7 +24,8 @@
  */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, posix, resolve, isAbsolute, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
@@ -39,8 +40,12 @@ const SYNTAX = "plan|apply --root <root> --branch <subagent-...> --allowed-path 
 const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u; // the same token the recovery route accepts
 const MAX_COMMITS = 200;
 
-const git = (cwd, args, input) => {
-  const res = spawnSync("git", args, { cwd, encoding: "utf8", shell: false, timeout: 60_000, maxBuffer: 1 << 28, ...(input === undefined ? {} : { input }) });
+const git = (cwd, args, input, extraEnv = null) => {
+  const res = spawnSync("git", args, {
+    cwd, encoding: "utf8", shell: false, timeout: 60_000, maxBuffer: 1 << 28,
+    ...(input === undefined ? {} : { input }),
+    ...(extraEnv === null ? {} : { env: { ...process.env, ...extraEnv } }),
+  });
   return { ok: res.status === 0, out: String(res.stdout ?? ""), err: String(res.stderr ?? "") };
 };
 const sha = (value) => createHash("sha256").update(value).digest("hex");
@@ -141,26 +146,24 @@ export function plan(options) {
   }
   const planSha256 = sha(JSON.stringify({ head: head.out.trim(), tip: tip.out.trim(), base: base.out.trim(), paths, patchSha256: sha(patch.out) }));
   const applyArgv = ["node", SELF, "apply", "--root", root, "--branch", options.branch, ...allowed.flatMap((p) => ["--allowed-path", p]), "--expect-sha256", planSha256];
-  const fastForward = fastForwardFacts(root, head.out.trim(), base.out.trim(), tip.out.trim(), allowed);
+  const authored = validateBranchAuthoredCommits(root, base.out.trim(), tip.out.trim(), allowed);
+  const fastForward = fastForwardFacts(head.out.trim(), base.out.trim(), authored);
   if (fastForward.eligible) fastForward.next = [...applyArgv, "--keep-authorship", fastForward.dispatchId].map(shellWord).join(" ");
+  const replayAuthorship = replayAuthorshipFacts(root, head.out.trim(), base.out.trim(), authored);
+  if (replayAuthorship.eligible) replayAuthorship.next = [...applyArgv, "--keep-authorship", replayAuthorship.dispatchId].map(shellWord).join(" ");
   return { schema: PLAN_SCHEMA, status: "ready", code: "AGYI-READY", root, branch: options.branch, head: head.out.trim(), tip: tip.out.trim(),
-    base: base.out.trim(), commits: Number(commits.out.trim()), paths, planSha256, refusals: [], fastForward,
-    // C30d: the one-call route for a branch that cannot fast-forward (a second parallel slice): take-over, dispatch-trailer commit and the typed attested record. `applyOnly` is the
+    base: base.out.trim(), commits: Number(commits.out.trim()), paths, planSha256, refusals: [], fastForward, replayAuthorship,
+    // C30d: the one-call fallback route when a branch cannot keep its metadata: take-over, dispatch-trailer commit and the typed attested record. `applyOnly` is the
     // plain take-over that leaves the change uncommitted in the working tree.
     next: `${applyArgv.map(shellWord).join(" ")} --commit-dispatch-id <the briefed dispatch id> --briefing <the generated briefing file> --handback <the file holding the child's hand-back text>`,
     applyOnly: applyArgv.map(shellWord).join(" ") };
 }
 
 /**
- * C29 R5 (ADR-0099): whether the child's own commits can land unchanged. Only when the branch was cut from the current HEAD (a fast-forward, no
- * rewrite) and every commit carries exactly one `Dispatch: <id> (goldfish)` trailer, the same id throughout, and `AI-Assisted: true`. A
- * fast-forward runs no commit-msg hook, so the trailers are checked here, per commit. Every commit must also stay inside the briefed scope on its
- * own: the plan's scope check reads only the net diff, and a commit that touched an outside path which a later one removed would land in history
- * unchanged, where nothing may rewrite it and the attested writer refuses it. Anything else keeps the patch route.
+ * Validates that every commit in `base..tip` carries `Dispatch: <id> (goldfish)` (one dispatch id), `AI-Assisted: true`, and touches only `allowed` paths.
  */
-function fastForwardFacts(root, head, base, tip, allowed) {
+function validateBranchAuthoredCommits(root, base, tip, allowed) {
   const no = (reason) => ({ eligible: false, reason });
-  if (base !== head) return no("HEAD moved on since the child's branch was cut, so its commits cannot land unchanged; the patch route below applies");
   const listed = git(root, ["rev-list", "--reverse", `${base}..${tip}`]);
   if (!listed.ok) return no("the branch's commits are not readable");
   const chain = listed.out.split("\n").filter(Boolean);
@@ -183,11 +186,78 @@ function fastForwardFacts(root, head, base, tip, allowed) {
   return { eligible: true, dispatchId, commits: chain };
 }
 
+function fastForwardFacts(head, base, authored) {
+  if (base !== head) return { eligible: false, reason: "HEAD moved on since the child's branch was cut, so its commits cannot land unchanged; use replayAuthorship (--keep-authorship) when eligible, else the patch route below" };
+  return authored.eligible ? { eligible: true, dispatchId: authored.dispatchId, commits: authored.commits } : { eligible: false, reason: authored.reason };
+}
+
+/**
+ * C34-AUD: checks whether a branch's validated commits can keep their original commit metadata when replayed onto HEAD (parallel wave sibling branches).
+ * Uses a temporary GIT_INDEX_FILE so nothing in .git/index, refs or the working tree is touched during `plan`.
+ */
+function replayAuthorshipFacts(root, head, base, authored) {
+  if (!authored.eligible) return { eligible: false, reason: authored.reason };
+  if (base === head) return { eligible: true, mode: "fast-forward", dispatchId: authored.dispatchId, commits: authored.commits };
+  const tempDir = mkdtempSync(join(tmpdir(), "agyi-replay-check-"));
+  const indexEnv = { GIT_INDEX_FILE: join(tempDir, "index") };
+  try {
+    if (!git(root, ["read-tree", head], undefined, indexEnv).ok) {
+      return { eligible: false, reason: "HEAD tree could not be loaded into a temporary index" };
+    }
+    let prev = base;
+    for (const commit of authored.commits) {
+      const diff = git(root, ["diff", "--binary", "--full-index", "--no-renames", prev, commit]);
+      if (!diff.ok) return { eligible: false, reason: `diff of ${commit.slice(0, 12)} could not be read` };
+      if (diff.out !== "" && !git(root, ["apply", "--cached", "-"], diff.out, indexEnv).ok) {
+        return { eligible: false, reason: `commit ${commit.slice(0, 12)} does not apply cleanly onto HEAD individually` };
+      }
+      prev = commit;
+    }
+    return { eligible: true, mode: "rebased-commits", dispatchId: authored.dispatchId, commits: authored.commits };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
+function replayChainOntoHead(root, head, base, chain) {
+  const tempDir = mkdtempSync(join(tmpdir(), "agyi-replay-apply-"));
+  const indexEnv = { GIT_INDEX_FILE: join(tempDir, "index") };
+  try {
+    if (!git(root, ["read-tree", head], undefined, indexEnv).ok) return { ok: false, err: "HEAD tree read-tree failed" };
+    let parent = head;
+    let prev = base;
+    const created = [];
+    for (const commit of chain) {
+      const meta = git(root, ["log", "-1", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI", commit]);
+      const msg = git(root, ["log", "-1", "--format=%B", commit]);
+      const diff = git(root, ["diff", "--binary", "--full-index", "--no-renames", prev, commit]);
+      if (!meta.ok || !msg.ok || !diff.ok) return { ok: false, err: `metadata or diff of ${commit.slice(0, 12)} unreadable` };
+      const [an, ae, ai, cn, ce, ci] = meta.out.trimEnd().split("\0");
+      if (diff.out !== "" && !git(root, ["apply", "--cached", "-"], diff.out, indexEnv).ok) {
+        return { ok: false, err: `commit ${commit.slice(0, 12)} failed to apply onto HEAD` };
+      }
+      const tree = git(root, ["write-tree"], undefined, indexEnv);
+      if (!tree.ok) return { ok: false, err: `write-tree failed for ${commit.slice(0, 12)}` };
+      const built = git(root, ["commit-tree", tree.out.trim(), "-p", parent, "-F", "-"], msg.out, {
+        GIT_AUTHOR_NAME: an, GIT_AUTHOR_EMAIL: ae, GIT_AUTHOR_DATE: ai,
+        GIT_COMMITTER_NAME: cn || an, GIT_COMMITTER_EMAIL: ce || ae, GIT_COMMITTER_DATE: ci || ai,
+      });
+      if (!built.ok) return { ok: false, err: String(built.err).trim() || `commit-tree failed for ${commit.slice(0, 12)}` };
+      parent = built.out.trim();
+      created.push(parent);
+      prev = commit;
+    }
+    return { ok: true, tip: parent, commits: created };
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+}
+
 /**
  * What the child's branch delivered, per path: the blob at its tip, null for a deletion. Written before the working tree changes, so a failed
  * write leaves nothing applied; an apply that fails afterwards leaves a record no working tree matches. The commit route requires a match.
  */
-function recordIntegration(planned) {
+function recordIntegration(planned, extra = {}) {
   const commonDir = resolveGitCommonDir(planned.root);
   if (!commonDir) throw new Error("the git common directory is not resolvable");
   const blobs = {};
@@ -197,7 +267,7 @@ function recordIntegration(planned) {
   }
   const directory = integratedDirectory(commonDir);
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, `${planned.tip}.json`), `${JSON.stringify({ schema: INTEGRATED_SCHEMA, branch: planned.branch, tip: planned.tip, base: planned.base, blobs }, null, 2)}\n`, "utf8");
+  writeFileSync(join(directory, `${planned.tip}.json`), `${JSON.stringify({ schema: INTEGRATED_SCHEMA, branch: planned.branch, tip: planned.tip, base: planned.base, blobs, ...extra }, null, 2)}\n`, "utf8");
 }
 
 /** True when one taken-over child branch delivered exactly the working-tree content of every path. Unreadable records never match. */
@@ -232,7 +302,10 @@ export function apply(options) {
       refusals: [refuse("AGYI-PLAN-DIGEST-MISMATCH", "HEAD, the branch or the change moved since plan", `run plan again and use its new planSha256: ${["node", SELF, "plan", "--root", planned.root, "--branch", planned.branch, ...options.allowed.flatMap((p) => ["--allowed-path", p])].map(shellWord).join(" ")}`)] };
   }
   if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship);
-  try { recordIntegration(planned); } catch (error) {
+  const fallbackReason = planned.replayAuthorship?.eligible === true
+    ? "patch route (--commit-dispatch-id) selected instead of --keep-authorship"
+    : (planned.replayAuthorship?.reason ?? planned.fastForward?.reason ?? "branch metadata could not be kept");
+  try { recordIntegration(planned, { landedMode: "patch", ...(options.commitDispatchId ? { dispatchId: options.commitDispatchId } : {}), authorshipFallbackReason: fallbackReason }); } catch (error) {
     return { ...planned, status: "refused", code: "AGYI-RECORD-FAILED", paths: [],
       refusals: [refuse("AGYI-RECORD-FAILED", `the take-over record could not be written (${error?.code ?? error?.name ?? "Error"})`, "nothing was written to the working tree; repair the git directory's permissions and plan again")] };
   }
@@ -243,35 +316,46 @@ export function apply(options) {
       refusals: [refuse("AGYI-APPLY-FAILED", String(applied.err).trim().split("\n").slice(-2).join(" | "), "nothing was written (git apply is all-or-nothing); plan again")] };
   }
   const next = `the child's change is now in the working tree, uncommitted: commit it with the existing recovery route: node ${shellWord(RECOVER)} plan --root ${shellWord(planned.root)} --dispatch-id <the briefed dispatch id> ${planned.paths.map((p) => `--allowed-path ${shellWord(p)}`).join(" ")}, then the same command as apply with the --expect-sha256 digest it printed`;
-  if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", next };
+  if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, next };
   const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
-  return { ...planned, status: "applied", code: "AGYI-APPLIED", commit,
+  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit,
     next: commit.status !== "committed" ? next
       : commit.record ? "nothing left to do for this child: its change is committed with the dispatch trailer and the typed orchestrator-attested dispatch record is written (not host-observed evidence)"
         : "its change is committed with the dispatch trailer; no dispatch record is written (the briefing and hand-back files were not passed): write it with dispatch-record-write.mjs --attested-request, or pass --briefing and --handback next time" };
 }
 
 /**
- * C29 R5 (ADR-0099): land the child's own commits unchanged (`git merge --ff-only`, atomic: it refuses before touching anything). Authorship,
- * trailers and tree stay the child's, so the D40b scan finds the Goldfish's own `Dispatch:` commit. The take-over record is written first, as
- * on the patch route. No dispatch record is written here: `next` names the attested writer over exactly these commits, which labels the record
- * orchestrator-attested (no host observation), as every take-over of a runner without a host return is.
+ * C29 R5 (ADR-0099) + C34-AUD: land the child's commits keeping their original authorship and trailers — by fast-forward when `base === head`,
+ * or by atomic commit-tree replay onto `HEAD` when a parallel sibling branch already moved `HEAD`.
  */
 function landWithAuthorship(planned, dispatchId) {
   const refused = (code, message, next) => ({ ...planned, status: "refused", code, paths: [], refusals: [refuse(code, message, next)] });
-  if (!planned.fastForward?.eligible) return refused("AGYI-FAST-FORWARD-UNAVAILABLE", planned.fastForward?.reason ?? "the branch cannot land unchanged", `use the patch route instead: ${planned.next}`);
-  if (planned.fastForward.dispatchId !== dispatchId) {
-    return refused("AGYI-FAST-FORWARD-DISPATCH-MISMATCH", `the branch's commits carry Dispatch: ${planned.fastForward.dispatchId}, not the briefed ${dispatchId}`,
+  const replay = planned.replayAuthorship;
+  if (!planned.fastForward?.eligible && !replay?.eligible) {
+    return refused("AGYI-FAST-FORWARD-UNAVAILABLE", replay?.reason ?? planned.fastForward?.reason ?? "the branch cannot land with authorship", `use the patch route instead: ${planned.next}`);
+  }
+  const branchDispatchId = planned.fastForward?.eligible ? planned.fastForward.dispatchId : replay.dispatchId;
+  if (branchDispatchId !== dispatchId) {
+    return refused("AGYI-FAST-FORWARD-DISPATCH-MISMATCH", `the branch's commits carry Dispatch: ${branchDispatchId}, not the briefed ${dispatchId}`,
       "pass the briefed dispatch id; a branch that carries another id is not this dispatch's result");
   }
-  try { recordIntegration(planned); } catch (error) {
+  const mode = planned.fastForward?.eligible ? "fast-forward" : "rebased-commits";
+  let targetTip = planned.tip;
+  let landedCommits = planned.fastForward?.eligible ? planned.fastForward.commits : replay.commits;
+  if (mode === "rebased-commits") {
+    const built = replayChainOntoHead(planned.root, planned.head, planned.base, replay.commits);
+    if (!built.ok) return refused("AGYI-REPLAY-FAILED", built.err, `use the patch route instead: ${planned.next}`);
+    targetTip = built.tip;
+    landedCommits = built.commits;
+  }
+  try { recordIntegration(planned, { landedMode: mode, dispatchId, landedCommits, originalCommits: replay.commits }); } catch (error) {
     return refused("AGYI-RECORD-FAILED", `the take-over record could not be written (${error?.code ?? error?.name ?? "Error"})`, "nothing was landed; repair the git directory's permissions and plan again");
   }
-  const landed = git(planned.root, ["merge", "--ff-only", "--quiet", planned.tip]);
+  const landed = git(planned.root, ["merge", "--ff-only", "--quiet", targetTip]);
   if (!landed.ok) return refused("AGYI-FAST-FORWARD-FAILED", String(landed.err).trim().split("\n").slice(-2).join(" | "), "nothing was landed (a fast-forward is all-or-nothing); plan again");
   const recordWriter = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
-  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { commits: planned.fastForward.commits, dispatchId },
-    next: `the child's commits are on HEAD unchanged. Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(planned.fastForward.commits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --repo-root ${shellWord(planned.root)} --attested-request <that file>` };
+  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId },
+    next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --repo-root ${shellWord(planned.root)} --attested-request <that file>` };
 }
 
 /**

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 /** Candidate-bound, offline-verifiable audit bundle service. */
 import { createHash, verify as cryptoVerify } from "node:crypto";
-import { readFileSync, readdirSync } from "node:fs";
+import { lstatSync, readFileSync, readdirSync } from "node:fs";
 import { copyFile, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
-import { denyPrivateAbsolutePaths } from "./dispatch-record.mjs";
+import { denyPrivateAbsolutePaths, projectRedactedDispatchRecord, validateDispatchRecord } from "./dispatch-record.mjs";
 import { canonicalSha256, canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
 import { validateFeaturePackage } from "./feature-package-topology.mjs";
 import { resolveEffectiveOrganizationPolicy } from "./organization-policy.mjs";
@@ -25,7 +25,7 @@ function evidenceSection(manifest) {
   const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:"));
   // C28: the dispatch projection is its own section, printed after the reports.
   const projections = manifest.evidence.items.filter((entry) => entry.item === "dispatch-projection");
-  const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's text with its digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). A private key or secret-shaped value is never copied.\n\n${projections.map(line).join("\n")}\n`;
+  const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). In the local checkout, the git-ignored \`local-raw/\` subdirectory carries the raw \`evidence/dispatch-record-*.json\` and \`evidence/*-red-evidence.txt\` files so \`audit-bundle.mjs verify\` checks the redacted projection against them; only the redacted projection is pushed, so no host path or private key reaches the remote.\n\n${projections.map(line).join("\n")}\n`;
   // C28c: the software bill of materials is its own section: the close's record, then the two documents it names.
   const sboms = manifest.evidence.items.filter((entry) => entry.item.startsWith("sbom"));
   const sbomText = sboms.length === 0 ? "" : `\n## Software bill of materials\n\nThe close reads the lockfiles pinned in the repository (JavaScript, Python, Go, Rust, JVM, .NET, Ruby, PHP, Dart, Swift, Elixir, C/C++ and committed CycloneDX files) and records the components in CycloneDX 1.6 and SPDX 2.3; the component list carries no dependency edges. \`SBOM-NOT-APPLICABLE\` means no component was found, with the reason in the record. \`SBOM-OVERRIDDEN\` means the PO signed an override of a blocked state; the record names every finding it covered and the signing key, and the signed request and proof travel in the bundle (\`AB-SBOM-OVERRIDE\` is the verifier's finding when the signature or its binding does not hold; whether the key is the project's is decided at the close, so compare the key reference with the project's policy): the SBOM is then incomplete by that decision, not by accident.\n\n${sboms.map(line).join("\n")}\n`;
@@ -221,15 +221,118 @@ const gateChangesCode = (record) => (record.changes.some((change) => typeof chan
 // and no absolute host path or private key is anywhere in the file, so a producer that skipped the redaction is found even when the artifact digest is consistent with the manifest.
 // C28e (Codex test run, PO 2026-11-13): a close now writes `digest-only` (no text, the source digest only); bundles with carried or redacted texts still verify.
 const DISPATCH_PROJECTION_SCHEMA = "pipeline.close-dispatch-projection.v1"; const BRIEFING_STATUSES = new Set(["carried", "redacted", "gap", "digest-only"]);
+export const LOCAL_RAW_DISPATCH_SCHEMA = "pipeline.audit-bundle-local-raw.v1";
+const LOCAL_RAW_DIR = "local-raw";
+function sourceRefShape(ref) {
+  return ref === null || (exact(ref, ["path", "sha256"]) && typeof ref.path === "string" && !isAbsolute(ref.path) && !ref.path.includes("\\") && SHA.test(ref.sha256));
+}
 function dispatchProjectionHolds(bytes) {
   const value = jsonOrNull(bytes);
   if (value === null || typeof value !== "object" || value.schema !== DISPATCH_PROJECTION_SCHEMA || !Array.isArray(value.dispatches) || !Array.isArray(value.gaps)) return false;
   try { denyPrivateAbsolutePaths(value, "projection"); } catch { return false; }
   if (/PRIVATE KEY/u.test(bytes.toString("utf8"))) return false;
   return value.dispatches.every((entry) => entry !== null && typeof entry === "object" && typeof entry.taskId === "string" && entry.record !== null && typeof entry.record === "object" && entry.briefing !== null && typeof entry.briefing === "object"
+    && (entry.recordSource === undefined || sourceRefShape(entry.recordSource))
+    && (entry.redEvidenceSource === undefined || sourceRefShape(entry.redEvidenceSource))
     && BRIEFING_STATUSES.has(entry.briefing.status) && (entry.briefing.status === "gap" ? entry.briefing.text === null && entry.briefing.textSha256 === null
       : entry.briefing.status === "digest-only" ? entry.briefing.text === null && entry.briefing.textSha256 === null && /^[a-f0-9]{64}$/u.test(entry.briefing.sourceSha256 ?? "")
         : typeof entry.briefing.text === "string" && entry.briefing.textSha256 === digest(Buffer.from(entry.briefing.text, "utf8"))));
+}
+
+async function copyLocalRawDispatchEvidence(root, output, plan) {
+  const projItem = plan.evidence?.items?.find((entry) => entry.item === "dispatch-projection" && entry.status === "carried");
+  const projArtifact = projItem ? plan.artifacts.find((entry) => entry.bundlePath === projItem.bundlePath) : null;
+  if (!projArtifact) return;
+  const projection = jsonOrNull(await readFile(rootPath(root, projArtifact.sourcePath, "AB-SOURCE")));
+  if (!projection || !Array.isArray(projection.dispatches)) return;
+  const staged = [];
+  for (const entry of projection.dispatches) {
+    if (!/^[A-Za-z0-9._-]+$/u.test(entry.taskId ?? "")) continue;
+    for (const [kind, ref, localName] of [
+      ["dispatch-record", entry.recordSource ?? null, `dispatch-record-${entry.taskId}.json`],
+      ["red-evidence", entry.redEvidenceSource ?? null, `${entry.taskId}-red-evidence.txt`],
+    ]) {
+      if (!ref || !sourceRefShape(ref)) continue;
+      let source; try { source = rootPath(root, ref.path, "AB-SOURCE"); } catch { continue; }
+      let bytes;
+      try {
+        const info = lstatSync(source);
+        if (!info.isFile() || info.isSymbolicLink()) continue;
+        bytes = await readFile(source);
+      } catch (error) { if (error?.code === "ENOENT") continue; throw error; }
+      if (digest(bytes) !== ref.sha256) fail("AB-SOURCE-DIGEST", `Raw ${kind} at ${ref.path} drifted from dispatch-projection digest.`);
+      staged.push({ taskId: entry.taskId, kind, sourcePath: ref.path, path: `${LOCAL_RAW_DIR}/${localName}`, sha256: ref.sha256, bytes });
+    }
+  }
+  if (staged.length === 0) return;
+  const rawDir = join(output, LOCAL_RAW_DIR);
+  await mkdir(rawDir, { recursive: false });
+  await writeFile(join(rawDir, ".gitignore"), "*\n", { encoding: "utf8", flag: "wx", mode: 0o644 });
+  for (const item of staged) await writeFile(join(output, item.path), item.bytes, { flag: "wx", mode: 0o600 });
+  const index = { schema: LOCAL_RAW_DISPATCH_SCHEMA, candidate: plan.candidate, files: staged.map(({ taskId, kind, sourcePath, path, sha256 }) => ({ taskId, kind, sourcePath, path, sha256 })) };
+  await writeFile(join(rawDir, "index.json"), `${canonicalizeJson(index)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
+}
+
+function localRawDispatchFindings(root, manifest, projectionBytes) {
+  const rawDir = join(root, LOCAL_RAW_DIR);
+  try {
+    const info = lstatSync(rawDir);
+    if (!info.isDirectory() || info.isSymbolicLink()) return ["AB-RAW-DISPATCH-INDEX"];
+  } catch (error) {
+    return error?.code === "ENOENT" ? [] : ["AB-RAW-DISPATCH-INDEX"];
+  }
+  let index;
+  try { index = parseStrictJson(readFileSync(join(rawDir, "index.json"))); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
+  if (!exact(index, ["schema", "candidate", "files"]) || index.schema !== LOCAL_RAW_DISPATCH_SCHEMA
+    || !sameCandidate(index.candidate, manifest.candidate ?? {}) || !Array.isArray(index.files)
+    || !index.files.every((f) => exact(f, ["taskId", "kind", "sourcePath", "path", "sha256"]) && /^[A-Za-z0-9._-]+$/u.test(f.taskId)
+      && (f.kind === "dispatch-record" || f.kind === "red-evidence") && typeof f.sourcePath === "string"
+      && /^local-raw\/[A-Za-z0-9._-]+\.(?:json|txt)$/u.test(f.path) && SHA.test(f.sha256))) {
+    return ["AB-RAW-DISPATCH-INDEX"];
+  }
+  const findings = [];
+  const expectedNames = new Set([".gitignore", "index.json", ...index.files.map((f) => f.path.slice(`${LOCAL_RAW_DIR}/`.length))]);
+  let actualNames = [];
+  try { actualNames = readdirSync(rawDir); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
+  if (actualNames.some((name) => !expectedNames.has(name))) findings.push("AB-RAW-DISPATCH-INDEX");
+  const rawByKey = new Map();
+  for (const file of index.files) {
+    const key = `${file.kind}:${file.taskId}`;
+    if (rawByKey.has(key)) { findings.push("AB-RAW-DISPATCH-INDEX"); continue; }
+    let bytes;
+    try {
+      const target = join(root, file.path);
+      const info = lstatSync(target);
+      if (!info.isFile() || info.isSymbolicLink()) { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
+      bytes = readFileSync(target);
+    } catch { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
+    if (digest(bytes) !== file.sha256) { findings.push(`AB-RAW-DISPATCH-DIGEST ${file.path}`); continue; }
+    rawByKey.set(key, { ...file, bytes });
+  }
+  const projection = jsonOrNull(projectionBytes);
+  if (!projection || !Array.isArray(projection.dispatches)) return findings;
+  for (const dispatch of projection.dispatches) {
+    if (dispatch.recordSource !== null && dispatch.recordSource !== undefined) {
+      const raw = rawByKey.get(`dispatch-record:${dispatch.taskId}`);
+      if (!raw) findings.push(`AB-RAW-DISPATCH-MISSING local-raw/dispatch-record-${dispatch.taskId}.json`);
+      else if (raw.sourcePath !== dispatch.recordSource.path || raw.sha256 !== dispatch.recordSource.sha256) {
+        findings.push(`AB-RAW-DISPATCH-DIGEST ${raw.path}`);
+      } else {
+        let reprojected = null;
+        try { reprojected = projectRedactedDispatchRecord(validateDispatchRecord(parseStrictJson(raw.bytes))); } catch { reprojected = null; }
+        if (reprojected === null || canonicalizeJson(reprojected) !== canonicalizeJson(dispatch.record)) {
+          findings.push(`AB-RAW-DISPATCH-PROJECTION-MISMATCH ${dispatch.taskId}`);
+        }
+      }
+    }
+    if (dispatch.redEvidenceSource !== null && dispatch.redEvidenceSource !== undefined) {
+      const rawRed = rawByKey.get(`red-evidence:${dispatch.taskId}`);
+      if (!rawRed || rawRed.sourcePath !== dispatch.redEvidenceSource.path || rawRed.sha256 !== dispatch.redEvidenceSource.sha256) {
+        findings.push(`AB-RAW-RED-EVIDENCE ${dispatch.taskId}`);
+      }
+    }
+  }
+  return findings;
 }
 const TRACE_SCHEMA = "pipeline.human-approval-trace.v1"; const TRACE_STATUSES = new Set(["traced", "attribution-only", "untraceable"]);
 const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
@@ -384,6 +487,7 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
   for (const artifact of plan.artifacts) { const source = rootPath(root, artifact.sourcePath, "AB-SOURCE"); const bytes = await readFile(source); if (digest(bytes) !== artifact.sha256) fail("AB-SOURCE-DIGEST"); await copyFile(source, join(output, artifact.bundlePath)); }
   const baseManifest = { schema: "pipeline.audit-bundle-manifest.v1", bundleId: plan.bundleId, candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, artifacts: plan.artifacts.map((entry) => ({ path: entry.bundlePath, sourcePath: entry.sourcePath, sha256: entry.sha256 })), ...(hasExportMetadata(plan) ? { exportMetadata: plan.exportMetadata } : {}), ...(Object.hasOwn(plan, "evidence") ? { evidence: plan.evidence } : {}), ...(Object.hasOwn(plan, "proofs") ? { proofs: proofsManifest(plan.proofs) } : {}), ...(Object.hasOwn(plan, "evidenceIndex") ? { evidenceIndex: plan.evidenceIndex } : {}) };
   if (Object.hasOwn(plan, "proofs")) { await mkdir(join(output, "proofs")); for (const entry of plan.proofs) await writeFile(join(output, entry.bundlePath), proofBytes(entry.proof), { flag: "wx", mode: 0o644 }); }
+  await copyLocalRawDispatchEvidence(root, output, plan);
   const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit), "utf8");
   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
@@ -413,6 +517,7 @@ function evidenceFindings(root, manifest) {
     if (item.item === "dispatch-projection" && item.bundlePath !== null) {
       let bytes = null; try { bytes = readFileSync(join(root, item.bundlePath)); } catch { bytes = null; }
       if (bytes === null || !dispatchProjectionHolds(bytes)) findings.push("AB-DISPATCH-PROJECTION");
+      else findings.push(...localRawDispatchFindings(root, manifest, bytes));
     }
     // C28c: the SBOM record must be a valid close record whose carried documents are exactly those it names, by digest; each document must hold its profile.
     if (item.item === "sbom" && item.bundlePath !== null) {

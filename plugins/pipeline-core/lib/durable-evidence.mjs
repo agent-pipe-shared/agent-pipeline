@@ -22,7 +22,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, wr
 import { spawnSync } from "node:child_process";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { denyPrivateAbsolutePaths, isTerminalOutcome, maskPrivateAbsolutePaths, validateDispatchRecord } from "./dispatch-record.mjs";
+import { denyPrivateAbsolutePaths, isTerminalOutcome, maskPrivateAbsolutePaths, projectRedactedDispatchRecord, validateDispatchRecord } from "./dispatch-record.mjs";
 import { traceHumanApprovals } from "./human-approval-trace.mjs";
 import { canonical } from "./po-approval-proof.mjs";
 
@@ -167,26 +167,45 @@ function projectedBriefing(record, hits) {
   // project cannot change and with no review route. The digest of the briefing bytes stays the durable, verifiable reference.
   return { status: "digest-only", code: null, sourceSha256: hit.sha256, textSha256: null, text: null };
 }
-/** `records` are validated terminal dispatch records (`{ record }`), `briefings` the map `scanBriefings` returns. A dispatch whose briefing names another feature's item is not this feature's. */
-export function projectCloseDispatches({ featureId, records = [], briefings = new Map() } = {}) {
+/** `records` are validated terminal dispatch records (`{ record }`), `briefings` the map `scanBriefings` returns, `redEvidence` optional `<taskId>-red-evidence.txt` digests. */
+export function projectCloseDispatches({ featureId, records = [], briefings = new Map(), redEvidence = new Map() } = {}) {
   const dispatches = []; const gaps = []; let omitted = 0;
   for (const { record, source = null } of [...records].sort((left, right) => (left.record.taskId < right.record.taskId ? -1 : left.record.taskId > right.record.taskId ? 1 : 0))) {
     const hits = briefings.get(record.taskId) ?? [];
     if (hits.some((hit) => typeof hit.itemId === "string" && !hit.itemId.startsWith(`${featureId}.`))) continue;
     if (dispatches.length >= PROJECTION_MAX_DISPATCHES) { omitted += 1; continue; }
-    const { briefing: unusedBriefing, source: unusedSource, ...fields } = dispatchEntry(record, null, null);
-    // C29 R13 (AGY run 3; PO tile 2026-11-13 "proofs into the audit bundle"): the record file stays git-ignored under evidence/, so the projection names the digest of
-    // its exact bytes; an auditor holding the local file can check it against the bundle. Null only for a caller that passed no source (never the close's own reader).
     const recordSource = source !== null && typeof source.path === "string" && digest(source.sha256) !== null ? { path: source.path, sha256: source.sha256 } : null;
-    dispatches.push({ taskId: record.taskId, record: maskDeep(fields), recordSource, briefing: projectedBriefing(record, hits) });
+    const red = redEvidence instanceof Map ? redEvidence.get(record.taskId) ?? null : null;
+    const redEvidenceSource = red !== null && typeof red.path === "string" && digest(red.sha256) !== null ? { path: red.path, sha256: red.sha256 } : undefined;
+    dispatches.push({
+      taskId: record.taskId,
+      record: projectRedactedDispatchRecord(record),
+      recordSource,
+      ...(redEvidenceSource === undefined ? {} : { redEvidenceSource }),
+      briefing: projectedBriefing(record, hits),
+    });
   }
   if (omitted > 0) gaps.push({ code: "DISPATCH-LIST-TRUNCATED", count: omitted });
   return { schema: CLOSE_DISPATCH_PROJECTION_SCHEMA, featureId, dispatches, gaps };
 }
 export function closeDispatchProjectionBytes(projection) { return jsonBytes(projection); }
-/** The completed dispatch records and the briefings found in scratch/, for `projectCloseDispatches` (read-only). */
+function readRedEvidenceSources(root) {
+  const found = new Map();
+  for (const name of listNames(join(root, "evidence"), /^[A-Za-z0-9._-]+-red-evidence\.txt$/u)) {
+    const taskId = name.slice(0, -"-red-evidence.txt".length);
+    const path = `evidence/${name}`;
+    try { const bytes = readBounded(join(root, path)); found.set(taskId, { path, sha256: sha(bytes) }); } catch { /* skip unreadable */ }
+  }
+  return found;
+}
+/** The completed dispatch records, RED evidence files and briefings found in scratch/, for `projectCloseDispatches` (read-only). */
 export function readCloseDispatchInputs(root) {
-  return { records: readDispatchSources(resolve(root)).completed.map(({ path, bytes, record }) => ({ record, source: { path, sha256: sha(bytes) } })), briefings: scanBriefings(resolve(root)) };
+  const resolved = resolve(root);
+  return {
+    records: readDispatchSources(resolved).completed.map(({ path, bytes, record }) => ({ record, source: { path, sha256: sha(bytes) } })),
+    briefings: scanBriefings(resolved),
+    redEvidence: readRedEvidenceSources(resolved),
+  };
 }
 function briefingFor(record, scanned) {
   if (digest(record.attestation?.briefingSha256) !== null) return { sha256: record.attestation.briefingSha256, path: null, source: "attestation" };
