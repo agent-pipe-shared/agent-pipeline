@@ -23,6 +23,7 @@ import { consumeModelException } from "../lib/dispatch-model-exception.mjs";
 import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
 import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
 import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+import { evaluateCorrectionWavePolicy } from "../lib/correction-wave-policy.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } from "../lib/windows-authority-readiness.mjs";
 import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
@@ -618,6 +619,24 @@ if (isDirectInvocation(import.meta.url)) {
     if (finding) {
       process.stderr.write(`BLOCKED (guard-dispatch): ${finding.code}: ${finding.message}\n`);
       process.exit(2);
+    }
+    const parsedCorrection = parseAdmissionBriefing(dispatch.prompt);
+    if (parsedCorrection.ok) {
+      const hasMp05 = /\bMP-05\b/u.test(dispatch.prompt);
+      const isParallelCorrection = /Parallel module correction \(ADR-0114\)/u.test(dispatch.prompt);
+      const corrVerdict = evaluateCorrectionWavePolicy({
+        root: routeRoot,
+        commonDir: resolveGitCommonDir(routeRoot),
+        dispatchId: parsedCorrection.binding.dispatchId,
+        agentType: dispatch.subagentType,
+        effortEscalation: hasMp05 ? "MP-05" : undefined,
+        parallelCorrection: isParallelCorrection,
+        allowedPaths: parsedCorrection.binding.allowedPaths ?? [],
+      });
+      if (!corrVerdict.ok) {
+        process.stderr.write(`BLOCKED (guard-dispatch): ${corrVerdict.code}: ${corrVerdict.message}\n`);
+        process.exit(2);
+      }
     }
   }
   let itemGovernanceRequired = false;

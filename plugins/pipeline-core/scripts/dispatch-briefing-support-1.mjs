@@ -129,6 +129,8 @@ export const { deliversModuleSlice, moduleDispatchScope, readPrdModules } = cliH
 
 export const { validateParallelCorrectionScope } = cliHelp ? {} : await import("../lib/correction-module-scope.mjs");
 
+export const { evaluateCorrectionWavePolicy } = cliHelp ? {} : await import("../lib/correction-wave-policy.mjs");
+
 export const { loadMapBundle } = cliHelp ? {} : await import("./module-inventory.mjs");
 
 export const { inspectSpecJourneys } = cliHelp ? {} : await import("../lib/spec-journey-coverage.mjs");

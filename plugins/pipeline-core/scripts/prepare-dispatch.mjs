@@ -133,7 +133,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
   if (runner === "codex") {
     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
-    return outcome(verb, "ready", { ...common, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
+    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
   }
   if (runner === "antigravity") {
     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
@@ -260,6 +260,7 @@ export function prepareCriticDispatch(input, deps = {}) {
     };
   });
   const codexCriticLaunch = briefing.runner !== "codex" ? null : {
+    recommendedWaitTimeoutMs: 240000,
     preflightOncePerMachine: `node ${HERE.replace(/\\/gu, "/")}/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute-codex-path> --receipt <absolute-new-scratch-receipt-path>`,
     launchRoute: `node ${HERE.replace(/\\/gu, "/")}/codex-critic-launch-route.mjs --role critic --receipt <that-absolute-receipt-path>`,
     highRiskRole: "critic-high-risk",

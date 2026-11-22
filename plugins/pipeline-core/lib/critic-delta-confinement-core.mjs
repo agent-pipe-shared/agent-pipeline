@@ -16,9 +16,9 @@ const PARTIAL_REVIEW = /pass\/fail withheld|partial review/iu;
 // Matches repo-relative file citations such as `src/foo.ts:42`, `src/foo.ts:42-50`, or `lib/bar.mjs` (requires a slash or known code/doc extension).
 const FILE_LINE_CITATION = /(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+|[A-Za-z0-9_-]+\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|cs|rb|php|sh|json|ya?ml|toml|md))(?::(\d+)(?:-(\d+))?)?(?![A-Za-z0-9_/-])/gu;
 
-/** Parse `{ path, lineStart, lineEnd }[]` citations from a finding's `evidence` and `gap` strings. */
+/** Parse `{ path, lineStart, lineEnd }[]` citations from a finding's `evidence`, `gap`, or `location` strings. */
 export function extractFindingCitations(finding) {
-  const text = `${String(finding?.evidence ?? "")}\n${String(finding?.gap ?? "")}`;
+  const text = `${String(finding?.evidence ?? "")}\n${String(finding?.gap ?? "")}\n${String(finding?.location ?? "")}`;
   const citations = [];
   for (const match of text.matchAll(FILE_LINE_CITATION)) {
     const path = match[1].replace(/^\.\//u, "");

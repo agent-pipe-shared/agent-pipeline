@@ -3432,3 +3432,55 @@ test("C35 P1-3: contradictory numeric tool-call budgets or checkpoint call numbe
   });
   assert.equal(runDispatchBriefing(matchingCap.argv, depsOf(matchingCap.fx)).ok, true);
 });
+
+test("C37-ENFORCE-PARALLEL-FIXERS: correction waves refuse unjustified goldfish-deep and multi-module monolith fixers while admitting parallel module-scoped goldfish-implementor or shared publicContracts", async () => {
+  const { runDispatchBriefing } = await lib();
+  const mapBundle = (modules) => () => ({ ok: true, indexFileExists: true, modules, errors: [] });
+  const separatedMap = mapBundle([
+    { id: "mod-a", ownedPaths: ["plugins/x/**"], publicContracts: ["plugins/x/public-api.mjs"] },
+    { id: "mod-b", ownedPaths: ["plugins/y/**"], publicContracts: ["plugins/y/public-api.mjs"] },
+  ]);
+
+  const seedOpenCriticPacket = (root) => {
+    const packetDir = join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32));
+    mkdirSync(packetDir, { recursive: true });
+    writeFileSync(join(packetDir, "consumed.json"), JSON.stringify({ reviewPass: false }));
+    writeFileSync(join(packetDir, "result.json"), JSON.stringify({
+      verdict: {
+        findings: [
+          { id: "F-1", severity: "major", evidence: `${PATH_A}:12`, gap: "mod-a defect" },
+          { id: "F-2", severity: "major", evidence: "plugins/y/other.mjs:9", gap: "mod-b defect" },
+        ],
+      },
+    }));
+  };
+
+  // 1. goldfish-deep without effortEscalation: "MP-05" is refused in a correction wave.
+  const deepNoEsc = packageFixture({ agentType: "goldfish-deep", parallelCorrection: true });
+  const refusedDeep = runDispatchBriefing(deepNoEsc.argv, depsOf(deepNoEsc.fx, { loadMapBundle: separatedMap }));
+  assert.equal(refusedDeep.ok, false);
+  assert.equal(refusedDeep.code, "DBG-CORRECTION-DEEP-UNJUSTIFIED");
+
+  // 2. goldfish-deep WITH effortEscalation: "MP-05" is admitted on a single module.
+  const deepWithEsc = packageFixture({ agentType: "goldfish-deep", effortEscalation: "MP-05", parallelCorrection: true });
+  assert.equal(runDispatchBriefing(deepWithEsc.argv, depsOf(deepWithEsc.fx, { loadMapBundle: separatedMap })).ok, true);
+
+  // 3. Even WITHOUT parallelCorrection: true, when open Critic findings span mod-a and mod-b, a single cross-module monolith fixer is refused.
+  const crossPath = "plugins/y/other.mjs";
+  const monolith = packageFixture({ agentType: "goldfish-implementor", paths: [PATH_A, crossPath], newFiles: [crossPath] });
+  seedOpenCriticPacket(monolith.fx.root);
+  const refusedMonolith = runDispatchBriefing(monolith.argv, depsOf(monolith.fx, { loadMapBundle: separatedMap }));
+  assert.equal(refusedMonolith.ok, false);
+  assert.equal(refusedMonolith.code, "DBG-CORRECTION-CROSS-MODULE-MONOLITH");
+  assert.match(refusedMonolith.message, /mod-a, mod-b/u);
+
+  // 4. Touching a declared publicContracts interface file admits cross-module contract repair.
+  const contractPath = "plugins/x/public-api.mjs";
+  const sharedContract = packageFixture({
+    agentType: "goldfish-implementor",
+    paths: [contractPath, crossPath],
+    newFiles: [contractPath, crossPath],
+  });
+  seedOpenCriticPacket(sharedContract.fx.root);
+  assert.equal(runDispatchBriefing(sharedContract.argv, depsOf(sharedContract.fx, { loadMapBundle: separatedMap })).ok, true);
+});
