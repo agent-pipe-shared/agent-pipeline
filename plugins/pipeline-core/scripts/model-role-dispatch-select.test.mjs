@@ -102,14 +102,14 @@ test("a single Claude or Antigravity runner selects its own receipt without anot
     assert.equal(selected.ok, true, JSON.stringify(selected));
     assert.equal(selected.runner, runner);
     assert.equal(selected.taskRoute, "duty.implement");
-    assert.equal(selected.modelId, "approved-worker-medium", JSON.stringify(selected));
+    assert.equal(selected.modelId, runner === "claude" ? "approved-worker-medium" : "approved-worker-high", JSON.stringify(selected));
     const legacy = selectModelRoleForTask({ ...base, runner, env, hostHookSessionId,
       taskRoute: "duty.implement",
       makeStore: () => ({ inspect: () => ({ ok: true, status: "absent" }) }) });
     assert.equal(legacy.status, "legacy-v3");
     assert.deepEqual(legacy.v3Route, runner === "claude"
       ? { selector: { kind: "alias", value: "sonnet" }, effort: "medium" }
-      : { selector: { kind: "model-id", value: "gemini-3.8-flash-medium" }, effort: "medium" });
+      : { selector: { kind: "model-id", value: "gemini-4-hydrogen-high" }, effort: "high" });
     if (runner === "claude") {
       const fallback = selectModelRoleForTask({ ...base, runner, env,
         taskRoute: CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE, makeStore: () => store });

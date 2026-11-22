@@ -126,11 +126,10 @@ Temporary files go only in the repository's `scratch/`, never host temp or
    and `role`, `calibration/handover`, and `Verify availability`; each is
    digest-bound to the machine readback and printed before continuation. With
    `gates.push_approval` configured, note that any push needs a signed or
-   chat-cleared approval (`references/push-approval.md`). Whenever handing any
-   signing command to the PO, first relay its plain-language purpose
-   (`signaturePurpose` / `Purpose:` — what is approved, what it binds, what
-   happens after signing and without signing) in the PO's language, never
-   paraphrased into a different meaning.
+   chat-cleared approval (`references/push-approval.md`). Before handing any
+   signing command to the PO, relay its `signaturePurpose` / `Purpose:`
+   (what it approves, binds, and means signed vs unsigned) in the PO's
+   language without changing its meaning.
 5. **Observation governance:** read `observationGovernance.status` on the
    preflight line before confirmation. `not-applicable` is the successful
    Consumer result; `required` means a source checkout, which runs

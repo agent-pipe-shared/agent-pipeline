@@ -188,13 +188,33 @@ test("C: shipped scanner config has no secret-prefix whitelist, stopwords, globa
       "]",
       "",
     ].join("\n");
+    const SOURCEGRAPH_HELD_PATCH_STANZA = [
+      "[[rules]]",
+      "id = \"sourcegraph-access-token\"",
+      "",
+      "[[rules.allowlists]]",
+      "description = \"git index header lines of held-patch evidence copies\"",
+      "condition = \"AND\"",
+      "regexTarget = \"line\"",
+      "paths = [",
+      "  '''.*/specs/[^/]+/evidence/held-patches/.*\\.patch$'''",
+      "]",
+      "regexes = [",
+      "  '''(?m)^index [0-9a-f]{40}\\.\\.[0-9a-f]{40}(?: [0-7]{6})?\\s*$'''",
+      "]",
+      "",
+    ].join("\n");
     const HELD_PATCH_ONLY_RULES = ["private-key", "github-pat"].map((id) => `[[rules]]\nid = "${id}"\n\n${HELD_PATCH_STANZA}\n`);
     const raw = readFileSync(p, "utf8");
     assert.equal(raw.split(PF99_ALLOWLIST).length, 2, `the course-key exemption is present exactly once, byte-for-byte: ${p}`);
     assert.equal(raw.split(CLOSE_DIGEST_COMMENT + CLOSE_DIGEST_STANZA).length, 2, `the commented close-digest exemption is present exactly once: ${p}`);
     const heldPatchCount = raw.split(HELD_PATCH_STANZA).length - 1;
     assert.equal(heldPatchCount, p === resolveGitleaksConfigPath() ? 4 : 0, `the held-patch exemption is in the repo-root file (private-key, github-pat, generic-api-key, sentry-access-token) and nowhere else: ${p}`);
-    const withoutHeld = HELD_PATCH_ONLY_RULES.reduce((value, block) => value.replace(block, ""), raw).split(`${HELD_PATCH_STANZA}\n`).join("");
+    const sourcegraphHeldCount = raw.split(SOURCEGRAPH_HELD_PATCH_STANZA).length - 1;
+    assert.equal(sourcegraphHeldCount, p === resolveGitleaksConfigPath() ? 1 : 0, `the held-patch git-index-header exemption is in the repo-root file once and nowhere else: ${p}`);
+    const withoutHeld = HELD_PATCH_ONLY_RULES.reduce((value, block) => value.replace(block, ""), raw)
+      .replace(SOURCEGRAPH_HELD_PATCH_STANZA, "")
+      .split(`${HELD_PATCH_STANZA}\n`).join("");
     const withoutFirst = withoutHeld.replace(CLOSE_DIGEST_COMMENT + CLOSE_DIGEST_STANZA, "");
     assert.equal(withoutFirst.split(CLOSE_DIGEST_STANZA).length, 2, `the second close-digest exemption is present exactly once: ${p}`);
     const text = withoutFirst.replace(CLOSE_DIGEST_STANZA, "").replace(K98_ALLOWLIST, "").replace(PF99_ALLOWLIST, "");

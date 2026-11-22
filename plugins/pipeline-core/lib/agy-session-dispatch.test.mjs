@@ -374,8 +374,8 @@ test("an opted-in functional model route rejects a substituted model before laun
 
 test("a missing optional role receipt preserves only the valid consent-bound V3 route", async () => {
   const common = { ...authority, packet: packet(), session,
-    requestedModel: "gemini-3.8-flash-medium", effort: "medium",
-    consent: consent({ model: "gemini-3.8-flash-medium" }),
+    requestedModel: "gemini-4-hydrogen-high", effort: "high",
+    consent: consent({ model: "gemini-4-hydrogen-high" }),
     modelRoleStore: { read: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
     scope: "scope-1", inputSha256: hash("scope-1"), agyPath: "unused", nowEpochMs: 2 };
   const fallback = await dispatchAgySession(common);
@@ -383,7 +383,7 @@ test("a missing optional role receipt preserves only the valid consent-bound V3 
   assert.equal(fallback.modelCalls, 0);
   const mechanicFallback = await dispatchAgySession({ ...common,
     packet: packet({ role: "pipeline-core:goldfish-mechanic" }),
-    consent: consent({ model: "gemini-3.8-flash-medium", role: "pipeline-core:goldfish-mechanic" }) });
+    consent: consent({ model: "gemini-4-hydrogen-high", role: "pipeline-core:goldfish-mechanic" }) });
   assert.equal(mechanicFallback.code, "AGY-SESSION-PREFLIGHT-FAILED", JSON.stringify(mechanicFallback));
   const unapproved = await dispatchAgySession({ ...common, requestedModel: "unapproved-model",
     consent: consent({ model: "unapproved-model" }) });

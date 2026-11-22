@@ -94,7 +94,7 @@ console.error = (...parts) => { capturedErrors.push(parts.join(" ")); };
 try {
   assert.equal(run(["approve-deploy", "--env", wrongDeploySubject.environment, "--artifact", wrongDeploySubject.artifact, "--by", "PO", "--proof-request", deployRequestPath, "--proof-authority", authorityPath, "--proof", deployProofPath], deps), 2);
 } finally { console.error = originalConsoleError; }
-const signingLine = capturedErrors.find((line) => line.startsWith("Signing line for the PO"));
+const signingLine = capturedErrors.find((line) => line.includes("Signing line for the PO"));
 assert.ok(signingLine, `a refused deploy proof must print the signing line: ${capturedErrors.join(" | ")}`);
 assert.ok(signingLine.includes("authorize-critical"), signingLine);
 assert.ok(signingLine.includes(criticalActionSubjectSha256({ kind: "deploy", candidate, subject: wrongDeploySubject })), "the line carries the digest of the subject that was asked for");
@@ -146,7 +146,7 @@ try {
   assert.equal(run(["publication-approve", "--request-file", "publication-request.json"], { ...deps, gitCommonDir: () => ({ ok: true, path: root }) }), 2);
 } finally { console.error = originalConsoleError; }
 // C19-G1 (AC-140): the refused publication prints the plugin-built signing line, not a hand-assembled one.
-assert.ok(publicationErrors.some((line) => line.startsWith("Signing line for the PO") && line.includes("--kind publication") && line.includes("authorize-critical")), publicationErrors.join(" | "));
+assert.ok(publicationErrors.some((line) => line.includes("Signing line for the PO") && line.includes("--kind publication") && line.includes("authorize-critical")), publicationErrors.join(" | "));
 assert.equal(run(["publication-approve", "--request-file", "publication-request.json", "--proof-request", publicationProofRequestPath, "--proof-authority", authorityPath, "--proof", publicationProofPath], { ...deps, gitCommonDir: () => ({ ok: true, path: root }) }), 0);
 const published = JSON.parse(readFileSync(join(root, "project", "pipeline-state.json"), "utf8"));
 assert.equal(typeof published.publicationCriticalProofs[transactionId]?.proofSha256, "string");

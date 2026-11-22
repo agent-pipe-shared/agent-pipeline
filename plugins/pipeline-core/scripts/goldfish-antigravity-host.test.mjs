@@ -61,12 +61,14 @@ if (args[0] === "--pipeline-start-probe") {
   console.log(JSON.stringify({ schema: "pipeline.antigravity-pipeline-start-marker.v1", status: "ready", pluginPath: "plugins/pipeline-core", pluginVersion: version }));
   process.exit(0);
 }
+const modelAt = args.indexOf("--model");
+const echoedModel = modelAt >= 0 ? args[modelAt + 1] : "gemini-3.8-flash-medium";
 const prompt = args.at(-1).slice("--print=".length);
 if (prompt.includes("--malformed")) console.log("not json");
 else if (prompt.includes("--legacy-envelope")) console.log(JSON.stringify({ model: "gemini-3.8-flash-medium", result: "ok" }));
-else if (prompt.includes("--slow")) setTimeout(() => console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: "gemini-3.8-flash-medium" })), 5000);
+else if (prompt.includes("--slow")) setTimeout(() => console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: echoedModel })), 5000);
 else if (prompt.includes("--wrong-model")) console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: "gemini-other" }));
-else console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: "gemini-3.8-flash-medium" }));
+else console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: echoedModel }));
 `;
 
 function fixture() {
@@ -306,7 +308,7 @@ check("a hand-authored current A1 PASS never qualifies the production E3 gate", 
 check("session-bound CLI route keeps the V3 model when an optional role receipt is absent", async () => {
   await withFixture(async (value) => {
     const result = await dispatchGoldfishToAntigravity(
-      request(value, packet(value), { sessionId: "host-session-1" }), {
+      request(value, packet(value), { sessionId: "host-session-1", model: "gemini-4-hydrogen-high", effort: "high" }), {
         readGateState: (input) => readE3GateState(input, { qualifyNativeA1: () => true }),
         modelRoleStore: { read: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
       });
@@ -318,7 +320,7 @@ check("session-bound CLI route keeps the V3 model when an optional role receipt 
     const mechanic = packet(value);
     mechanic.role = "pipeline-core:goldfish-mechanic";
     const result = await dispatchGoldfishToAntigravity(
-      request(value, mechanic, { sessionId: "host-session-1" }), {
+      request(value, mechanic, { sessionId: "host-session-1", model: "gemini-4-hydrogen-high", effort: "high" }), {
         readGateState: (input) => readE3GateState(input, { qualifyNativeA1: () => true }),
         modelRoleStore: { read: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
       });
