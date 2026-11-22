@@ -374,7 +374,7 @@ check("rule 8: a test-heavy slice weighs 2 units; a block that could not start a
 
 // ---------------------------------------------------------------- tier and WSL-test caps
 
-check("tier caps (default critic 1, deep 2) are only counted, never chosen; a capped ready slice waits and is named", () => {
+check("tier caps (default critic 6, deep 2) are only counted, never chosen; a capped ready slice waits and is named", () => {
   const deep = (id) => slice(id, { tier: "deep", tierReason: "SECRET-TIER-REASON" });
   const critic = (id) => slice(id, { tier: "critic", tierReason: "SECRET-TIER-REASON" });
   const queue = q([deep("D1"), deep("D2"), deep("D3"), slice("A1")]);
@@ -390,10 +390,12 @@ check("tier caps (default critic 1, deep 2) are only counted, never chosen; a ca
   const raised = run({ queue, ledger: ledgerOf({ live: liveOf(["D1", "D2"]) }), config: cfg({ tierCaps: { deep: 3 } }) });
   assert.deepEqual(raised.telemetry.plan, ["D3", "A1"]);
   const critics = q([critic("C1"), critic("C2"), slice("A1")]);
-  const oneCritic = run({ queue: critics, ledger: ledgerOf({ live: liveOf(["C1"]) }) });
-  assert.deepEqual(oneCritic.telemetry.plan, ["A1"]);
-  assert.deepEqual(oneCritic.telemetry.deferred, [{ sliceId: "C2", cap: "tier" }]);
-  assert.equal(JSON.stringify(oneCritic).includes("SECRET-TIER-REASON"), false);
+  const parallelCritics = run({ queue: critics, ledger: ledgerOf({ live: liveOf(["C1"]) }) });
+  assert.deepEqual(parallelCritics.telemetry.plan, ["C2", "A1"], "default critic cap 6 admits parallel Critic shards in one wave");
+  const oneCriticExplicit = run({ queue: critics, ledger: ledgerOf({ live: liveOf(["C1"]) }), config: cfg({ tierCaps: { critic: 1 } }) });
+  assert.deepEqual(oneCriticExplicit.telemetry.plan, ["A1"]);
+  assert.deepEqual(oneCriticExplicit.telemetry.deferred, [{ sliceId: "C2", cap: "tier" }]);
+  assert.equal(JSON.stringify(oneCriticExplicit).includes("SECRET-TIER-REASON"), false);
 });
 
 check("the WSL test-slot cap (default 2 on win32/WSL) holds back a third test-heavy slice; it does not apply elsewhere and is tunable", () => {
@@ -498,12 +500,12 @@ check("modes: shadow computes and logs the would-be block but never outputs; adv
   assert.deepEqual([...FANOUT_MODES], ["off", "shadow", "advisory", "enforce"]);
 });
 
-check("the default mode is shadow and never blocks (PO question Q1 is not decided here); an unrecognised mode resolves to shadow", () => {
+check("the default mode is enforce (C37); an unrecognised explicit mode fails safe to shadow", () => {
   const result = run({ config: { requiresEnforcement: true, platform: "linux" } });
-  assert.equal(result.decision, "allow");
-  assert.equal(result.reason, undefined);
+  assert.equal(result.decision, "block");
+  assert.match(result.reason, /^FANOUT-BLOCK:/u);
   assert.equal(result.reasonCode, "FANOUT-BLOCK");
-  assert.equal(result.telemetry.mode, "shadow");
+  assert.equal(result.telemetry.mode, "enforce");
   for (const mode of ["Enforce", "block", "", null, 3]) {
     const typo = run({ config: cfg({ mode }) });
     assert.equal(typo.decision, "allow", `mode ${JSON.stringify(mode)} must not escalate to a block`);
@@ -587,19 +589,19 @@ check("telemetry events use only the ledger vocabulary and shapes (no timestamp,
 });
 
 check("config resolution: documented defaults, every number tunable, anything unusable falls back to the default", () => {
-  assert.equal(DEFAULT_FANOUT_CONFIG.mode, "shadow");
+  assert.equal(DEFAULT_FANOUT_CONFIG.mode, "enforce");
   assert.equal(DEFAULT_FANOUT_CONFIG.target, 4);
   assert.equal(DEFAULT_FANOUT_CONFIG.maxTarget, 6);
   assert.equal(DEFAULT_FANOUT_CONFIG.staleAfterMinutes, 20);
   assert.equal(DEFAULT_FANOUT_CONFIG.staleQueueHours, 48);
   assert.equal(DEFAULT_FANOUT_CONFIG.maxBlocksPerSession, 12);
   assert.equal(DEFAULT_FANOUT_CONFIG.maxPauseMinutes, 240);
-  assert.deepEqual({ ...DEFAULT_FANOUT_CONFIG.tierCaps }, { critic: 1, deep: 2 });
+  assert.deepEqual({ ...DEFAULT_FANOUT_CONFIG.tierCaps }, { critic: 6, deep: 2 });
   assert.deepEqual([...DEFAULT_FANOUT_CONFIG.pauseAuthorities], ["po", "elephant"]);
   assert.equal(DEFAULT_FANOUT_CONFIG.staleAfterMinutes, LEDGER_STALE_MINUTES);
   assert.equal(DEFAULT_FANOUT_CONFIG.staleAfterMinutes, QUEUE_STALE_MINUTES);
   const defaults = resolveFanoutConfig({ platform: "linux" });
-  assert.equal(defaults.mode, "shadow");
+  assert.equal(defaults.mode, "enforce");
   assert.equal(defaults.effectiveTarget, 4);
   assert.equal(defaults.maxLoadUnits, 6);
   assert.equal(defaults.wslTestSlots, null);
@@ -616,7 +618,7 @@ check("config resolution: documented defaults, every number tunable, anything un
   assert.equal(junk.maxBlocksPerSession, 12);
   assert.equal(junk.maxPauseMinutes, 240);
   assert.deepEqual([...junk.pauseAuthorities], ["po", "elephant"]);
-  assert.deepEqual({ ...junk.tierCaps }, { critic: 1, deep: 2 });
+  assert.deepEqual({ ...junk.tierCaps }, { critic: 6, deep: 2 });
   assert.equal(junk.wslTestSlots, null);
   assert.equal(resolveFanoutConfig({ platform: "win32", wslTestSlots: null }).wslTestSlots, null, "null switches the cap off");
   assert.equal(resolveFanoutConfig({ tierCaps: { deep: null } }).tierCaps.deep, null, "null lifts a tier cap");

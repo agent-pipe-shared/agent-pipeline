@@ -77,6 +77,18 @@
             "statusMessage": "Checking Agent-Pipeline write policy"
           }
         ]
+      },
+      {
+        "matcher": "wait_agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
+            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
+            "timeout": 45,
+            "statusMessage": "Checking Agent-Pipeline parallel wave and wait policy"
+          }
+        ]
       }
     ],
     "SubagentStart": [

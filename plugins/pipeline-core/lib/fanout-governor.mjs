@@ -100,13 +100,13 @@ export const PLUGIN_ROOT_PLACEHOLDER = "<plugin-root>";
 /** A pause can never be longer than this, whatever the configuration says. */
 export const HARD_MAX_PAUSE_MINUTES = 240;
 export const DEFAULT_FANOUT_CONFIG = Object.freeze({
-  mode: "shadow",
+  mode: "enforce",
   target: 4,
   maxTarget: 6,
   maxLoadUnitsConstrained: 4,
   maxLoadUnitsOther: 6,
   wslTestSlots: 2,
-  tierCaps: Object.freeze({ critic: 1, deep: 2 }),
+  tierCaps: Object.freeze({ critic: 6, deep: 2 }),
   staleAfterMinutes: DEFAULT_STALE_AFTER_MINUTES,
   staleQueueHours: 48,
   maxBlocksPerSession: 12,
@@ -164,7 +164,9 @@ function resolveNow(now) {
 export function resolveFanoutConfig(config) {
   const source = config === undefined || config === null ? {} : config;
   if (!isObject(source)) throw faultError("CONFIG");
-  const mode = FANOUT_MODES.includes(source.mode) ? source.mode : DEFAULT_FANOUT_CONFIG.mode;
+  // C37-ENFORCE-PARALLEL-FULL-SPLIT: omitted `mode` uses `DEFAULT_FANOUT_CONFIG.mode` ("enforce"); an unrecognised explicit
+  // `mode` value still fails safe to "shadow" (`modeDefaulted: true`) so a malformed config string never escalates unexpectedly.
+  const mode = source.mode === undefined ? DEFAULT_FANOUT_CONFIG.mode : FANOUT_MODES.includes(source.mode) ? source.mode : "shadow";
   const platform = typeof source.platform === "string" && source.platform !== "" ? source.platform : process.platform;
   const isWsl = source.isWsl === true;
   const constrained = platform === "win32" || isWsl;
@@ -220,9 +222,10 @@ function failOpen(mode, fault) {
 }
 function modeHint(config) {
   try {
-    return FANOUT_MODES.includes(config?.mode) ? config.mode : DEFAULT_FANOUT_CONFIG.mode;
+    if (config === undefined || config === null || config.mode === undefined) return DEFAULT_FANOUT_CONFIG.mode;
+    return FANOUT_MODES.includes(config.mode) ? config.mode : "shadow";
   } catch {
-    return DEFAULT_FANOUT_CONFIG.mode;
+    return "shadow";
   }
 }
 function quiet(rule, cfg, extra = {}, reason = undefined) {

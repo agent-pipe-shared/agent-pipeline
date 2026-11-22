@@ -99,11 +99,13 @@ check("shadow mode: an orchestrator Stop is silent, exits 0 and records one stop
   });
 });
 
-check("the default mode (no mode in the config) is shadow: silent", () => {
+check("the default mode (no mode in the config) is enforce: blocks when ready slices and free slots exist", () => {
   withBox({}, (box) => {
     const config = JSON.stringify({ requiresEnforcement: true, platform: "linux", queuePath: box.queuePath, commonDir: box.common });
-    assertSilent(hook(box, stopPayload(box), { config }));
-    assert.deepEqual(ledgerTypes(box), ["stop-eval"]);
+    const result = hook(box, stopPayload(box), { config });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(JSON.parse(result.stdout).decision, "block");
+    assert.deepEqual(ledgerTypes(box), ["stop-eval", "block"]);
   });
 });
 

@@ -557,7 +557,7 @@ check("descriptor uses quoted PLUGIN_ROOT with Windows parity for both routing f
   assert.equal(sessionStart[0].hooks[0].commandWindows, sessionStart[0].hooks[0].command);
   assert.equal(sessionStart[0].hooks[0].timeout, 3);
   const entries = descriptor.hooks.PreToolUse;
-  assert.deepEqual(entries.map((entry) => entry.matcher), ["spawn_agent|update_plan", "spawn_agent", "Bash", "apply_patch|Edit|Write"]);
+  assert.deepEqual(entries.map((entry) => entry.matcher), ["spawn_agent|update_plan", "spawn_agent", "Bash", "apply_patch|Edit|Write", "wait_agent"]);
   const [slicing, dispatch, ...guardEntries] = entries;
   assert.equal(slicing.hooks.length, 1);
   const slicingHook = slicing.hooks[0];

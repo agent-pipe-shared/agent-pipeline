@@ -135,3 +135,78 @@ test("C33-FR3b (PO decision 2026-11-21) the measured failing shape, many files A
     for (const entry of split.entries) assert.ok(!splitLib.splitPartOverloaded(entry.paths.length, weightOf(fx, entry.paths)), `${entry.id} is overloaded`);
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+test("C37-ENFORCE-PARALLEL-FULL-SPLIT: Full Round 1 with <= 18 files and > 3,000 LOC across multiple architecture modules splits deterministically across modules without packing into a > 3,000 LOC monolith", () => {
+  const root = mkdtempSync(join(tmpdir(), "critic-split-c37-"));
+  try {
+    git(root, ["init", "-q"]);
+    writeFileSync(join(root, "README.md"), "base\n");
+    const base = commit(root, "base");
+    mkdirSync(join(root, "specs", "feat"), { recursive: true });
+    const design = {
+      schema: "pipeline.architecture-design.v1",
+      modules: [
+        { id: "engine", ownedPaths: ["src/engine/**"] },
+        { id: "store", ownedPaths: ["src/store/**"] },
+        { id: "ui", ownedPaths: ["src/ui/**"] },
+      ],
+    };
+    writeFileSync(join(root, "specs", "feat", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
+    writeFileSync(join(root, "specs", "feat", "spec.md"), "# Spec\n");
+    // 15 files total (<= 18!), 5,400 LOC across 3 modules (1,800 LOC each)
+    for (const mod of ["engine", "store", "ui"]) {
+      mkdirSync(join(root, "src", mod), { recursive: true });
+      for (let i = 0; i < 5; i += 1) writeFileSync(join(root, "src", mod, `m${i}.mjs`), lines(360));
+    }
+    const candidate = commit(root, "candidate");
+    const fullResult = {
+      status: "packet-ready",
+      base: { commit: base },
+      candidate: { commit: candidate },
+      spec: { path: "specs/feat/spec.md" },
+      dispatch: { reviewerInput: {} },
+    };
+    const split = buildCriticSplit({ root, result: fullResult });
+    assert.ok(split !== null, "17 changed files with > 5,400 LOC across 3 modules must split on Round 1");
+    assert.ok(split.entries.length >= 2, `expected >= 2 parallel shards, got ${split.entries.length}`);
+    for (const entry of split.entries) {
+      const entryLoc = entry.paths.reduce((acc, p) => acc + (p.startsWith("src/") ? 360 : 10), 0);
+      assert.ok(entryLoc <= splitLib.SPLIT_MAX_PART_LINES + 50, `shard ${entry.id} exceeds SPLIT_MAX_PART_LINES (${entryLoc})`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-INCOMPLETE until all split shards launch and CODEX-WAIT-TIMEOUT-TOO-SHORT on short polls", async () => {
+  const { recordSplitWaveLaunches, evaluateParallelWaveGate, evaluateForegroundSplitShard, evaluateCodexWaitTimeout } = await import("./parallel-wave-gate.mjs");
+  const commonDir = mkdtempSync(join(tmpdir(), "critic-wave-gate-"));
+  try {
+    const packetId = "a".repeat(32);
+    const pktDir = join(commonDir, "agent-pipeline", "critic-packets", packetId);
+    mkdirSync(pktDir, { recursive: true });
+    writeFileSync(join(pktDir, "split.json"), JSON.stringify({
+      schema: "pipeline.critic-review-split.v1",
+      base: "1".repeat(40),
+      candidate: "2".repeat(40),
+      entries: [{ id: "engine" }, { id: "store" }, { id: "ui" }],
+    }));
+
+    assert.equal(evaluateParallelWaveGate({ commonDir }).ok, true, "before first shard launches, no incomplete wave");
+    assert.equal(evaluateForegroundSplitShard({ commonDir, prompts: ["Begin with scope:engine "], runInBackground: false }).code, "FANOUT-WAVE-INCOMPLETE");
+
+    recordSplitWaveLaunches({ commonDir, prompts: ["scope-marker: scope:engine"] });
+    const incomplete = evaluateParallelWaveGate({ commonDir });
+    assert.equal(incomplete.ok, false);
+    assert.equal(incomplete.code, "FANOUT-WAVE-INCOMPLETE");
+    assert.deepEqual(incomplete.unlaunched, ["store", "ui"]);
+
+    recordSplitWaveLaunches({ commonDir, prompts: ["scope:store", "scope:ui"] });
+    assert.equal(evaluateParallelWaveGate({ commonDir }).ok, true, "once all 3 shards are launched, waiting is permitted");
+
+    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 25_000 }).code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
+    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 240_000 }).ok, true);
+  } finally {
+    rmSync(commonDir, { recursive: true, force: true });
+  }
+});

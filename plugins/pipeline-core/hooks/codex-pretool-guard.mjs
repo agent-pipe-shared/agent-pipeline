@@ -40,6 +40,8 @@ import { classifyGhCommand } from "../lib/gh-cmd.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { evaluateCodexWaitTimeout, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
 
 
@@ -353,9 +355,18 @@ const lifecycleShouldRun = lifecycleGoverned
   && !isBootstrapReadCommand(command)
   && !isReadOnlyDiagnosticCall
   && ["Bash", "Edit", "Write"].includes(toolName);
-const supportedTools = new Set(["Bash", "apply_patch", "Edit", "Write"]);
+const supportedTools = new Set(["Bash", "apply_patch", "Edit", "Write", "wait_agent"]);
 if (!supportedTools.has(toolName)) {
   deny(`Unsupported or missing Codex tool_name ${JSON.stringify(toolName)}; pipeline guards fail closed.`);
+}
+if (toolName === "wait_agent") {
+  const timeoutVerdict = evaluateCodexWaitTimeout(input?.tool_input ?? {});
+  if (!timeoutVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${timeoutVerdict.reason}`);
+  const commonDir = resolveGitCommonDir(projectRoot);
+  const waveVerdict = evaluateParallelWaveGate({ commonDir });
+  if (!waveVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${waveVerdict.reason}`);
+  completed = true;
+  process.exit(0);
 }
 if (toolName === "Bash" && (typeof input?.tool_input?.command !== "string" || input.tool_input.command.trim() === "")) {
   deny("Bash input has no unambiguous command; pipeline command guards fail closed.");

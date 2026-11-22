@@ -204,12 +204,13 @@ function cutByDirectory(paths, max, weigh) {
  * first and into the first one with room, so the round needs as few Critics as the bound allows. A group that stays alone keeps its id and module; a packed one becomes `group-<n>`,
  * names its members in its scope line and has no single module. A leftover smaller than the bound stays alone: nothing is left to pack it with. Deterministic.
  */
-function packSmallGroups(parts, max, taken, weigh) {
+function packSmallGroups(parts, max, taken, weigh, { maxCombinedLines = Infinity } = {}) {
   const bins = [];
   const position = new Map(parts.map((part, index) => [part.id, index]));
   for (const part of [...parts].sort((left, right) => right.paths.length - left.paths.length || position.get(left.id) - position.get(right.id))) {
     const lines = weigh(part.paths);
-    const bin = bins.find((candidate) => !splitPartOverloaded(candidate.size + part.paths.length, candidate.lines + lines, max));
+    const bin = bins.find((candidate) => !splitPartOverloaded(candidate.size + part.paths.length, candidate.lines + lines, max)
+      && candidate.lines + lines <= maxCombinedLines);
     if (bin === undefined) bins.push({ size: part.paths.length, lines, first: position.get(part.id), members: [part] });
     else { bin.size += part.paths.length; bin.lines += lines; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
   }
@@ -282,13 +283,19 @@ export function criticReviewPaths({ root, result }) {
  * `<group>-part-<n>`, so no entry is larger than one Critic can read: no part is overloaded in the sense of splitPartOverloaded unless it is one file (C33-FR3, PO decision 2026-11-21). Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
  * @param {{ root: string, result: object }} input `result` is the library preflight result (status packet-ready, exact range).
  */
+/** True when `result` is a Round >= 2 correction-diff review (`mode === "delta"`, `impactAmbiguous !== true`). */
+export function isDeltaCriticResult(result) {
+  const course = result?.coordinatorOnly?.courseAdmission;
+  return Number.isInteger(course?.round) && course.round >= 2 && course?.mode !== "full" && course?.impactAmbiguous !== true;
+}
+
 export function buildCriticSplit({ root, result }) {
   const paths = rangePaths(root, result);
   if (paths === null) return null;
   const { base, candidate, changed, remaining } = paths;
-  if (remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
   const reviewable = remaining.filter((file) => !isDeliveryRecord(file));
   if (reviewable.length === 0) return null;
+  const isDelta = isDeltaCriticResult(result);
   const plan = readPlan(root, candidate, result.spec?.path ?? "");
   const owned = new Map(plan.modules.map((module) => [module.id, []]));
   const shared = [];
@@ -302,9 +309,18 @@ export function buildCriticSplit({ root, result }) {
   }
   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
-  const moduleIds = new Set(plan.modules.map((module) => module.id));
   const lines = pathLines(root, candidate, reviewable);
   const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
+  const totalLines = weigh(reviewable);
+  // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
+  // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
+  // `remaining.length >= SPLIT_HEAVY_PART_FILES`.
+  if (remaining.length <= SPLIT_MAX_CHANGED_FILES) {
+    const heavyFullRound = !isDelta && totalLines > SPLIT_MAX_PART_LINES
+      && ((plan.status === "approved" && groups.length >= 2) || remaining.length >= SPLIT_HEAVY_PART_FILES);
+    if (!heavyFullRound) return null;
+  }
+  const moduleIds = new Set(plan.modules.map((module) => module.id));
   const cut = groups.flatMap((group) => {
     if (group.paths.length === 1 || !splitPartOverloaded(group.paths.length, weigh(group.paths))) return [group];
     let suffix = 0;
@@ -314,7 +330,9 @@ export function buildCriticSplit({ root, result }) {
       return { id, moduleId: null, paths, label: `path group ${id} of ${group.label}` };
     });
   });
-  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh);
+  const maxCombinedLines = !isDelta && groups.length >= 2 && totalLines > SPLIT_MAX_PART_LINES ? SPLIT_MAX_PART_LINES : Infinity;
+  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh, { maxCombinedLines });
+  if (parts.length < 2 && remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
   return {
     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,

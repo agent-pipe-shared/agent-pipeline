@@ -22,6 +22,7 @@ import { dispatchModelRefusalText, dispatchModelWarningText, evaluateDispatchMod
 import { consumeModelException } from "../lib/dispatch-model-exception.mjs";
 import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
 import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
+import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } from "../lib/windows-authority-readiness.mjs";
 import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
@@ -662,6 +663,22 @@ if (isDirectInvocation(import.meta.url)) {
     }
   }
   if (blocked.length === 0) {
+    // C37-ENFORCE-PARALLEL-FULL-SPLIT: refuse an explicit foreground single-shard Critic launch on a multi-shard split packet,
+    // and record launched `scope:<entryId>` shards once all checks pass so wait/poll gates enforce full parallel wave launch.
+    const criticPrompts = evaluated.filter(({ policy }) => policy.role === "critic").map(({ dispatch }) => dispatch.prompt);
+    if (criticPrompts.length > 0) {
+      const waveCommonDir = resolveGitCommonDir(routeRoot);
+      if (["Task", "Agent"].includes(input?.tool_name) && dispatches.length === 1) {
+        const fgVerdict = evaluateForegroundSplitShard({ commonDir: waveCommonDir, prompts: criticPrompts, runInBackground: toolInput?.run_in_background });
+        if (!fgVerdict.ok) {
+          process.stderr.write(`BLOCKED (guard-dispatch, plugin pipeline-core): ${fgVerdict.reason}\n`);
+          process.exit(2);
+        }
+      }
+      process.once("exit", (code) => {
+        if (code === 0) recordSplitWaveLaunches({ commonDir: waveCommonDir, prompts: criticPrompts });
+      });
+    }
     // FANOUT slice S7: shadow by default; inactive without PIPELINE_FANOUT_CONFIG. Findings are
     // recorded now; the `launch` events only if every later existing check also admits the dispatch.
     const fanout = observeFanoutDispatches({

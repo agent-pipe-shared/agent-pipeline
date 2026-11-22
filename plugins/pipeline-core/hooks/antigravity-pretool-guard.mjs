@@ -22,6 +22,7 @@ import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispa
 import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
 import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
@@ -211,6 +212,19 @@ export async function runAntigravityPreToolGuard(rawInput) {
     if (String(subagentInput.name ?? "").toLowerCase().includes("critic")
       && subagentInput.enable_write_tools !== false) {
       deny("BLOCKED (Hardening Layer): Critic subagent must be defined with enable_write_tools: false to guarantee read-only isolation (ADR-0014).");
+    }
+  }
+
+  // C37-ENFORCE-PARALLEL-FULL-SPLIT: block `manage_task` status/list polling when an open split Critic wave has unlaunched shards.
+  if (normalized.toolName === "manage_task" && nativeChild.attributed === null) {
+    const action = String(normalized.toolInput?.Action ?? "");
+    if (action === "status" || action === "list") {
+      const pollRoot = (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === "string" && input.workspacePaths[0].trim() !== "")
+        ? input.workspacePaths[0]
+        : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : process.cwd());
+      const commonDir = resolveGitCommonDir(pollRoot);
+      const waveVerdict = evaluateParallelWaveGate({ commonDir });
+      if (!waveVerdict.ok) deny(`BLOCKED (Antigravity parallel wave policy): ${waveVerdict.reason}`);
     }
   }
 
