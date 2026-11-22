@@ -195,7 +195,8 @@ Closure validation does not provide a shipped prelaunch course controller.
 
 ```
 node harness/scripts/check-doc-reader-binding.mjs \
-  --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot]
+  --root <root> --candidate <full40hex> --feature-id <safe-id> \
+  [--snapshot | --delta-snapshot [--previous-round <id>] [--previous-commit <full40hex>]]
 ```
 
 Unknown, duplicate and incomplete arguments fail. The check returns
@@ -203,7 +204,13 @@ Unknown, duplicate and incomplete arguments fail. The check returns
 reviewed identities, final docset digest, findings and
 `committed-state-and-evidence-presence-only` assurance. Exit codes remain 0 for
 pass, 1 for findings, 2 for usage/environment errors. `--snapshot` returns
-`pipeline.doc-reader-docset-snapshot.v1`, never review success.
+`pipeline.doc-reader-docset-snapshot.v1`, never review success. `--delta-snapshot`
+returns `pipeline.doc-reader-delta-snapshot.v1`; when `1..6` covered documents
+changed without heading reordering (`deltaEligible: true`), round two may bind a
+single-stage `delta/<round>.md` + `disposition/<round>.json`
+(`pipeline.doc-reader-delta-binding-record.v1` or terminal v2 `mode:
+"delta-single"`), refusing findings on byte-identical documents with
+`RDB-DELTA-UNCHANGED-DOC` while still sealing the full 16-file `docsetSha256`.
 
 Source release preflight accepts only the exact committed checker result and
 candidate-matching local checker/dependency bytes. It does not launch Reader
