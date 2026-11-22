@@ -212,3 +212,39 @@ test("C19J-W243-6 a move-aside that faults part-way puts every moved entry back"
   assert.deepEqual(walk(repository), before, "every entry is back where it was");
   assert.equal(registry.inspectSessionAuthorityRegistryRead({ repository }).status, "readable");
 }));
+
+test("C34-NGSP9D an advance or release whose producer update faults after publishing the next member revision restores the member preimage instead of stranding reference-preimage-changed", linuxOnly, async () => {
+  const { finalizeNativeGoldfishHostReturn } = await import("./native-goldfish-host-finalizer.mjs");
+  return fixture(({ root, repository, original }) => {
+    const runtime = createControlledMethodRuntimeFixture({ repository, fixtureRoot: join(repository.commonDir, "agent-pipeline/controlled-method-fixtures/ngsp9d-course"), sessionId: "ngsp9d-course-owner" });
+    const itemDelivery = { schema: "pipeline.item-delivery-briefing.v1", sliceId: "ITEM-AC-1", itemId: "AC-1", criterionLocator: original.criterionLocator, checks: [{ id: "criterion-one", path: "src/change.test.mjs", dependencies: ["src/change.mjs", "src/change.test.mjs"] }] };
+    const binding = { schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "DELIVER-AC-1", candidateCommit: original.candidate.commit, candidateTree: original.candidate.tree, runner: "claude", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "sonnet", effort: "medium", rulesetSha: "c".repeat(64), allowedPaths: ["src/change.mjs"], itemDelivery,
+      criticDecision: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } }, appliedRow: "T1" } };
+    const input = { cwd: root, session_id: "native-session-one", tool_name: "Task", tool_use_id: "native-tool-one", tool_input: { subagent_type: "pipeline-core:goldfish-implementor", prompt: hostPrompt(binding), run_in_background: false } };
+    const prepared = runtime.run(() => prepareNativeGoldfishHostState({ root, runner: "claude", input }));
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+
+    writeFileSync(join(root, "src/change.mjs"), "export const value='expected'; // C34-NGSP9D\n");
+    const returned = { ...input, hook_event_name: "PostToolUse", tool_response: { status: "completed", resolvedModel: binding.model, content: [{ type: "text", text: JSON.stringify({
+      schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "DELIVER-AC-1", candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Delivered.", changedPaths: ["src/change.mjs"],
+    }) }] } };
+
+    // Fault producer publication once with domain-membership-race during completeNativeGoldfishAuthority
+    // (after member-<id>.1.json was overwritten on disk with revision 2, before producers/native-goldfish.json saved).
+    // Without preimage rollback, the immediate retry hit SDC-AUTHORITY-CAS reference-preimage-changed and livelocked.
+    let faultCalls = 0;
+    registry.setSessionAuthorityRegistryTestSeam({ rename: (from, to) => {
+      if (faultCalls < 1 && producerAfterMember(repository, to)) {
+        faultCalls += 1;
+        throw Object.assign(new Error("injected sibling race"), { code: "SDC-AUTHORITY-CAS", reason: "domain-membership-race" });
+      }
+      return renameSync(from, to);
+    } });
+    const result = runtime.run(() => finalizeNativeGoldfishHostReturn({ root, runner: "claude", input: returned }));
+    registry.setSessionAuthorityRegistryTestSeam(undefined);
+
+    assert.equal(faultCalls, 1, "the producer update faulted once after overwriting member-<id>.1.json");
+    assert.equal(result.status, "authored-commit-recorded", JSON.stringify(result));
+    assert.equal(registry.inspectSessionAuthorityRegistryRead({ repository: inspectSignedDescriptorCustodyRepository(root) }).status, "readable");
+  });
+});

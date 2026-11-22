@@ -1317,16 +1317,13 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
   // pair still ended in NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION (domain-membership-race, reference-preimage-changed, an unknown sibling entry)
   // after both commits had landed. The whole write boundary is now repeated a bounded number of times on a fresh boundary; what an earlier round
   // already did is not repeated (the terminal file is written once, the member is advanced once and its new reference kept).
-  let terminalWritten=false,advancedRef=null;
+  let terminalWritten=false,advancedRef=null,checkWritten=false;
+  const reread=call=>{for(let attempt=1;;attempt+=1){try{return call();}catch(error){
+    if(attempt>=NATIVE_BOUNDARY_REBIND_LIMIT||!['native-authority-member-drift','domain-membership-race'].includes(error?.reason))throw error;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50*attempt);nativeAuthorityScan(owner);}}};
   const completed=nativeBoundaryRounds(()=>writeBoundary((boundary,repository)=>{
     if(!terminalWritten){writeExclusive(repository.commonDir,`authority-terminal-${terminal.pendingSha256}.json`,{schema:'pipeline.native-goldfish-authority-terminal.v1',pendingSha256:terminal.pendingSha256,bindingSha256:operation.bindingSha256,
       terminalAssociationSha256:terminal.terminalAssociationSha256,observationSha256:terminal.observationSha256,recordSha256:terminal.recordSha256});terminalWritten=true;}
-    // C19K-W246: a sibling stop writing its own post-commit files while this one advances or releases changes the registry domain under the read
-    // (domain-membership-race) or makes this process's view of the sibling's operation stale (native-authority-member-drift). Both are refused before this
-    // call commits anything, so the view is re-read and the call repeated a bounded number of times; a real conflict still ends in the same named refusal.
-    const reread=call=>{for(let attempt=1;;attempt+=1){try{return call();}catch(error){
-      if(attempt>=NATIVE_BOUNDARY_REBIND_LIMIT||!['native-authority-member-drift','domain-membership-race'].includes(error?.reason))throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,50*attempt);nativeAuthorityScan(owner);}}};
     if(advancedRef===null){operation.phase='terminal-observed';const advanced=reread(()=>advanceSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,operationHandle:operation.handle}));operation.memberRef=advanced.memberRef;advancedRef=advanced.memberRef;}
     else operation.memberRef=advancedRef;
     const [inventory]=readNativeManagedInventory(repository,'native-goldfish');
@@ -1341,15 +1338,15 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
   const candidate=deliveryTree?{commit:terminal.commit,tree:deliveryTree}:inspectSignedDescriptorCustodyRepository(repository.primaryRoot).candidate;
   const checks=executeGovernedItemDeliveryChecks({root:repository.primaryRoot,itemDelivery:pending.binding.itemDelivery,candidate,baseCommit:pending.binding.candidateCommit});
   if(checks.status!=='observed')return {...completed,checkStatus:checks};
-  return writeBoundary((boundary,repository)=>{
+  return nativeBoundaryRounds(()=>writeBoundary((boundary,repository)=>{
     const current=nativeManagedCurrentOwner(repository);
     if(nativeManagedDigest(current.association)!==nativeManagedDigest(operation.association)||current.association.state!=='bound')throw ownerFault('native-item-check-owner',{repository,operation,current,sliceId:pending.delivery?.sliceId});
     const evidence=inspectGovernedItemDeliveryChecks({root:repository.primaryRoot,handle:checks.handle,candidate,itemDelivery:pending.binding.itemDelivery});
-    writeExclusive(repository.commonDir,`authority-check-${terminal.pendingSha256}.json`,{schema:'pipeline.native-goldfish-item-check.v1',pendingSha256:terminal.pendingSha256,bindingSha256:operation.bindingSha256,evidence});
-    const refreshed=refreshSourceOwnedDispatchAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,operationHandle:operation.handle});
+    if(!checkWritten){writeExclusive(repository.commonDir,`authority-check-${terminal.pendingSha256}.json`,{schema:'pipeline.native-goldfish-item-check.v1',pendingSha256:terminal.pendingSha256,bindingSha256:operation.bindingSha256,evidence});checkWritten=true;}
+    const refreshed=reread(()=>refreshSourceOwnedDispatchAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,operationHandle:operation.handle}));
     operation.memberRef=refreshed.memberRef;
     return {...completed,memberRef:operation.memberRef,checkStatus:{status:'observed',code:checks.code,verdict:evidence.verdict}};
-  });
+  }),()=>nativeAuthorityScan(owner),{budgetMs:nativeStopWaitBudgetMs()});
 }
 
 /** The re-grounding line for a readback that observed no owners. The first governed dispatch creates the registry (D44), and a plugin update or a repair moves it aside, so its absence blocks nothing. */
