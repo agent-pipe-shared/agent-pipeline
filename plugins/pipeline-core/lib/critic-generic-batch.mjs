@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: SUL-1.0
-/** Persistent accounting for Coordinator-declared generic work. No native semantic attestation. */
-import { randomBytes, createHash } from "node:crypto";
-import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, mkdirSync,
-  openSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+
+import { randomBytes } from "node:crypto";
+import { constants, closeSync, existsSync, mkdirSync, openSync, readdirSync, realpathSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
-import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
-import { admitReviewAttempt, sha256Canonical, CRITIC_DISPATCH_LIMITS } from "./review-economy.mjs";
+import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+import { admitReviewAttempt, sha256Canonical } from "./review-economy.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { createDiagnosticBundle } from "./critic-diagnostic-packet.mjs";
 import { isSafeTaskId } from "./dispatch-record.mjs";
@@ -18,55 +16,12 @@ import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-pa
 import { normalizePacketPath, inspectCandidatePacket, inspectClaimedCandidatePacket } from "./critic-packet-checkout.mjs";
 import { readCriticCourseAdmission } from "./critic-course-admission.mjs";
 import { receiptMatchesVerdict } from "./critic-round-pass.mjs";
+import { CORRECTION, DECLARATION, GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, HELD_LOCK_DETAIL, ID, LEGACY_CORRECTION_KEY, LOCK_OWNER_FILE, MAX_BATCH_DELTA_ORDINAL, MEMBER, OID, REGISTRATION, SHA, assertNamespace, boundIndex, compare, directory, eq, exact, fail, genericCriticBatchIo, hostIdentity, indexPath, indexValue, invoke, lockOwnerRecord, logical, packetConsumed, packetDigest, paths, physicalStep, procStartTicks, readLockOwner, ref, registration, releaseActionsOf, reservationAt, reservationFile, reservations, shape, stableJson, unlocked, writeLockOwner } from "./critic-generic-batch-support.mjs";
 
-export const GENERIC_CRITIC_BATCH_SCHEMA = "pipeline.critic-generic-batch.v1";
-export const GENERIC_CRITIC_BATCH_V2_SCHEMA = "pipeline.critic-generic-batch.v2";
-export const GENERIC_CRITIC_MEMBER_SCHEMA = "pipeline.critic-generic-batch-member.v1";
-export const GENERIC_CRITIC_RESERVATION_SCHEMA = "pipeline.critic-generic-batch-reservation.v1";
-const SHA = /^[a-f0-9]{64}$/u;
-const ID = /^[a-f0-9]{32}$/u;
-const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
-const DECLARATION = ["taskId", "baseCommit", "candidateCommit", "logicalWorkIds", "specPath", "guardrailPaths", "signedQualityImportAnchor"];
-const CORRECTION = [...DECLARATION, "changedBehaviorClaims", "pathInvariantMap", "coordinatorImpactConfirmed", "impactAmbiguous", "evidencePaths"];
-// PO decision 2026-11-17 (AC-108): a correction request no longer supplies trustBoundaryChanged; a request that still carries it (an old one) is accepted and the value is ignored.
-const LEGACY_CORRECTION_KEY = "trustBoundaryChanged";
-const MEMBER = ["schema", "batchId", "registrationSha256", "kind", "logicalWorkIds", "target", "parent", "range", "delta", "recordSha256"];
-const REGISTRATION = ["schema", "batchId", "repositoryFingerprint", "declaredScope", "originTargets", "registrationSha256"];
-const RESERVATION = ["schema", "batchId", "registrationSha256", "ordinal", "mode", "packetId", "packetDigest", "claimSha256", "preflightSha256", "memberSha256", "parent", "candidate", "range", "deltaEvidenceSha256", "sourceSha256", "decisionSha256"];
-const eq = (a, b) => canonicalJson(a) === canonicalJson(b);
-const packetDigest = value => sha256(canonicalJson(value));
+export { GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, GenericCriticBatchError, genericCriticBatchIo } from "./critic-generic-batch-support.mjs";
+
 let activeTransaction = null;
-const exact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v)
-  && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
-const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-export class GenericCriticBatchError extends Error {
-  constructor(code, detail, releaseActions = null) { super(detail ?? "Generic Critic batch is unavailable or refused."); this.name = "GenericCriticBatchError"; this.code = code; this.detail = detail ?? null; this.releaseActions = releaseActions; }
-}
-function fail(code, detail, releaseActions = null) { throw new GenericCriticBatchError(code, detail, releaseActions); }
-function shape(v, keys) { if (!exact(v, keys)) fail("CGB-SHAPE"); }
-function ref(v) { shape(v, ["batchId", "registrationSha256"]); if (!ID.test(v.batchId) || !SHA.test(v.registrationSha256)) fail("CGB-SHAPE"); return v; }
-function paths(v, max = 128) {
-  if (!Array.isArray(v) || v.length < 1 || v.length > max) fail("CGB-BOUND");
-  const values = v.map(x => normalizePacketPath(x));
-  if (new Set(values).size !== values.length) fail("CGB-SHAPE");
-  return values.sort(compare);
-}
-function logical(v) {
-  const values = paths(v);
-  if (values.some(x => x.length > 128 || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(x))) fail("CGB-SHAPE");
-  return values;
-}
-function samePhysical(a, b) {
-  return a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.nlink === b.nlink
-    && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
-}
-function directory(p) {
-  const s = lstatSync(p);
-  if (!s.isDirectory() || s.isSymbolicLink() || realpathSync(p) !== resolve(p)
-    || (process.platform !== "win32" && ((s.mode & 0o777) !== 0o700 || (process.getuid && s.uid !== process.getuid())))
-    || (process.platform === "win32" && assessWindowsPrivatePath(p).status !== "secure")) fail("CGB-PHYSICAL");
-  return s;
-}
+
 function createDirectory(p) {
   if (!existsSync(p)) {
     mkdirSync(p, { mode: 0o700 });
@@ -75,23 +30,7 @@ function createDirectory(p) {
   }
   directory(p);
 }
-function stableJson(p) {
-  directory(dirname(p));
-  const before = lstatSync(p);
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > 8 * 1024 * 1024
-    || (process.platform !== "win32" && ((before.mode & 0o777) !== 0o600 || (process.getuid && before.uid !== process.getuid())))
-    || (process.platform === "win32" && assessWindowsPrivatePath(p).status !== "secure")) fail("CGB-PHYSICAL");
-  const fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
-  try {
-    if (!samePhysical(before, fstatSync(fd))) fail("CGB-PHYSICAL");
-    const bytes = readFileSync(fd);
-    if (!samePhysical(before, fstatSync(fd)) || !samePhysical(before, lstatSync(p))) fail("CGB-STALE");
-    const value = JSON.parse(bytes.toString("utf8"));
-    if (!bytes.equals(Buffer.from(canonicalJson(value)))) fail("CGB-PHYSICAL");
-    return value;
-  } catch (error) { if (error instanceof GenericCriticBatchError) throw error; fail("CGB-PHYSICAL"); }
-  finally { closeSync(fd); }
-}
+
 function durable(p, value) {
   directory(dirname(p));
   const fd = openSync(p, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
@@ -111,19 +50,13 @@ function durable(p, value) {
     if (!(genericCriticBatchIo.platform === "win32" && error?.code === "EPERM")) physicalStep("directory-fsync", error);
   } finally { if (parent !== undefined) closeSync(parent); }
 }
-/** Test seam (mutable, restored by tests): the public functions take exact-shape inputs, so deps cannot ride on them. */
-export const genericCriticBatchIo = { platform: process.platform, fsyncFileFn: fsyncSync, fsyncDirFn: fsyncSync };
-function physicalStep(step, error) {
-  const refusal = new GenericCriticBatchError("CGB-PHYSICAL");
-  refusal.cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
-  refusal.step = step;
-  throw refusal;
-}
+
 function git(root, args) {
   const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000, maxBuffer: 32 * 1024 * 1024 });
   if (!isSuccessfulSpawn(r)) fail("CGB-TARGET");
   return String(r.stdout);
 }
+
 function context(repoRoot, controlRoot, create = false) {
   const repo = discoverRepository(realpathSync(repoRoot));
   const canonical = join(realpathSync(repo.commonDir), "agent-pipeline", "critic-packets");
@@ -137,12 +70,7 @@ function context(repoRoot, controlRoot, create = false) {
   return { root, controlRoot: canonical, fingerprint, repository,
     namespace: [canonical, root].map(p => ({ p, dev: directory(p).dev, ino: directory(p).ino })) };
 }
-function assertNamespace(c) {
-  for (const binding of c.namespace) {
-    const current = directory(binding.p);
-    if (current.dev !== binding.dev || current.ino !== binding.ino) fail("CGB-PHYSICAL");
-  }
-}
+
 function readContext(controlRoot) {
   const p = resolve(controlRoot);
   directory(dirname(p)); directory(p); directory(join(p, "generic-batches"));
@@ -153,6 +81,7 @@ function readContext(controlRoot) {
   if (!eq(stored, c.repository)) fail("CGB-CONTROL");
   return c;
 }
+
 function transaction(c, action) {
   const lock = join(c.root, "transaction.lock");
   try { mkdirSync(lock, { mode: 0o700 }); } catch (error) { if (error.code === "EEXIST") fail("CGB-HELD", HELD_LOCK_DETAIL); throw error; }
@@ -176,55 +105,7 @@ function transaction(c, action) {
     }
   }
 }
-// Owner identity of a held transaction lock. mkdir stays the only exclusion primitive; the record
-// exists so a later recovery can prove the owner is gone on this same host. It mirrors the audit-lock
-// owner semantics of the human-guard override (those helpers are a guard test seam, so not imported).
-const LOCK_OWNER_FILE = "owner.json";
-const LOCK_OWNER_SCHEMA = "pipeline.critic-generic-batch-lock-owner.v1";
-const LOCK_OWNER_KEYS = ["schema", "platform", "hostId", "machineId", "bootId", "pidNamespace", "pid", "processStart", "nonce"];
-const HEX64 = /^[0-9a-f]{64}$/u;
-function digestText(text) { return createHash("sha256").update(text).digest("hex"); }
-function readSmall(path) { try { return readFileSync(path, "utf8").trim(); } catch { return null; } }
-function procStartTicks(pid) {
-  try { const text = readFileSync(`/proc/${pid}/stat`, "utf8"); return text.slice(text.lastIndexOf(")") + 2).trim().split(/\s+/u)[19] ?? null; }
-  catch (error) { return error.code === "ENOENT" ? false : null; }
-}
-function hostIdentity() {
-  const linux = process.platform === "linux";
-  let pidNamespace = null; if (linux) { try { pidNamespace = readlinkSync("/proc/self/ns/pid"); } catch {} }
-  return {
-    platform: process.platform,
-    hostId: digestText(`host:${hostname()}`),
-    machineId: digestText(`machine:${readSmall("/etc/machine-id") ?? "unavailable"}`),
-    bootId: linux ? (readSmall("/proc/sys/kernel/random/boot_id")?.toLowerCase() ?? null) : null,
-    pidNamespace,
-  };
-}
-function lockOwnerRecord() {
-  const start = process.platform === "linux" ? procStartTicks(process.pid) : null;
-  return { schema: LOCK_OWNER_SCHEMA, ...hostIdentity(), pid: process.pid, processStart: typeof start === "string" ? start : null, nonce: randomBytes(32).toString("hex") };
-}
-function writeLockOwner(path, record) {
-  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
-  try { writeFileSync(fd, canonicalJson(record)); fsyncSync(fd); } finally { closeSync(fd); }
-}
-/** Bytes digest plus a validated record; record is null when missing, unreadable or malformed. */
-function readLockOwner(lock) {
-  const path = join(lock, LOCK_OWNER_FILE);
-  let st; try { st = lstatSync(path); } catch { return { sha: null, record: null }; }
-  if (!st.isFile() || st.size > 4096) return { sha: "unreadable", record: null };
-  let text; try { text = readFileSync(path, "utf8"); } catch { return { sha: "unreadable", record: null }; }
-  const sha = digestText(text);
-  let record; try { record = JSON.parse(text); } catch { return { sha, record: null }; }
-  const ok = record !== null && typeof record === "object" && !Array.isArray(record)
-    && eq(Object.keys(record).sort(compare), [...LOCK_OWNER_KEYS].sort(compare))
-    && record.schema === LOCK_OWNER_SCHEMA && canonicalJson(record) === text
-    && typeof record.platform === "string" && HEX64.test(String(record.hostId)) && HEX64.test(String(record.machineId))
-    && (record.bootId === null || typeof record.bootId === "string") && (record.pidNamespace === null || typeof record.pidNamespace === "string")
-    && Number.isSafeInteger(record.pid) && record.pid > 0 && (record.processStart === null || typeof record.processStart === "string")
-    && HEX64.test(String(record.nonce));
-  return { sha, record: ok ? record : null };
-}
+
 /** "gone" only with positive proof on this same host; "live", "foreign" and "unproven" all keep the hold. */
 function judgeLockOwner(record) {
   const here = hostIdentity();
@@ -243,15 +124,14 @@ function judgeLockOwner(record) {
   }
   return "unproven";
 }
-// The refusal of a held transaction lock names the sanctioned recovery verbs (D61), as the packet-held refusal names release.
-const HELD_LOCK_DETAIL = "The generic batch store transaction lock is held; if its owner process is gone, inspect it with the session-critic-finalizer inspect-batch-recovery verb (--root <repo>) and release an abandoned empty-store lock with the recover-batch verb (--root <repo> --request <file> carrying the inspected digestSha256).";
-function unlocked(c) { assertNamespace(c); if (existsSync(join(c.root, "transaction.lock"))) fail("CGB-HELD", HELD_LOCK_DETAIL); }
+
 function ensureStore(c) {
   for (const name of ["logical", "origins"]) createDirectory(join(c.root, name));
   const p = join(c.root, "repository.json");
   if (existsSync(p)) { if (!eq(stableJson(p), c.repository)) fail("CGB-CONTROL"); }
   else durable(p, c.repository);
 }
+
 function reference(root, commit, p, role = "spec") {
   p = normalizePacketPath(p);
   // C20 w252 (G20-10, Codex greenfield): the bare "Generic Critic batch is unavailable or refused" sent the session into the source to
@@ -268,6 +148,7 @@ function reference(root, commit, p, role = "spec") {
   const bytes = git(root, ["show", `${commit}:${p}`]);
   return { path: p, commit, blobOid: match[2], sha256: sha256(bytes) };
 }
+
 function sourceTarget(root, declaration) {
   const anchor = declaration.signedQualityImportAnchor;
   if (anchor === null) {
@@ -281,6 +162,7 @@ function sourceTarget(root, declaration) {
   if (!admitted.ok || admitted.code !== "signed-quality-import-review-admitted") fail("CGB-TARGET");
   return { kind: "signed-quality-import", intentSha256: anchor.intentSha256, integrationCommit: anchor.integrationCommit };
 }
+
 function declarationSource(root, d, correction = false) {
   const keys = correction ? [...CORRECTION, ...(Object.hasOwn(d ?? {}, LEGACY_CORRECTION_KEY) ? [LEGACY_CORRECTION_KEY] : [])] : DECLARATION;
   if (!Object.hasOwn(d ?? {}, "reviewUnitPath")) fail("CGB-REVIEW-UNIT-REQUIRED");
@@ -295,6 +177,7 @@ function declarationSource(root, d, correction = false) {
   const reviewUnit = reviewUnitSource(root, d, work);
   return { target: sourceTarget(root, d), scope: { logicalWorkIds: work, specification: spec, guardrails: guards, reviewUnit }, range: { base: d.baseCommit, commit: d.candidateCommit, tree } };
 }
+
 function reviewUnitSource(root, d, work) {
   // A committed declaration proves ordering and bindings, not semantic coherence.
   const declarationCommit = Object.hasOwn(d, "declarationCommit") ? d.declarationCommit : d.baseCommit;
@@ -333,6 +216,7 @@ function reviewUnitSource(root, d, work) {
   catch { fail("CGB-MAIN-INTEGRATION"); }
   return { reference: before, declaration };
 }
+
 function targetForPacket(packet) {
   const b = packet.coordinatorOnly?.localDispatchEvidence;
   if (b) return { kind: b.assurance === "orchestrator-attested" ? "orchestrator-attested-delivery" : "authored-delivery", taskId: b.taskId, recordPath: b.recordPath, recordSha256: b.recordSha256, sourceCandidateCommit: b.sourceCandidateCommit };
@@ -340,34 +224,13 @@ function targetForPacket(packet) {
   if (a) return { kind: "signed-quality-import", intentSha256: a.intentSha256, integrationCommit: a.integrationCommit };
   fail("CGB-TARGET");
 }
-function indexPath(c, kind, identity) { return join(c.root, kind, `${sha256Canonical(identity)}.json`); }
-function indexValue(batchRef, kind, identity) { return { schema: "pipeline.critic-generic-index.v1", kind, identity, batchRef }; }
-function boundIndex(c, kind, identity, batchRef) {
-  const p = indexPath(c, kind, identity);
-  if (!existsSync(p) || !eq(stableJson(p), indexValue(batchRef, kind, identity))) fail("CGB-MEMBER");
-}
+
 function publishIndex(c, kind, identity, batchRef) {
   const p = indexPath(c, kind, identity), value = indexValue(batchRef, kind, identity);
   if (existsSync(p)) { if (!eq(stableJson(p), value)) fail("CGB-CONFLICT"); }
   else durable(p, value);
 }
-function registration(c, batchRef) {
-  ref(batchRef);
-  const p = join(c.root, batchRef.batchId);
-  directory(p); directory(join(p, "members"));
-  const value = stableJson(join(p, "registration.json"));
-  shape(value, REGISTRATION);
-  const { registrationSha256, ...subject } = value;
-  if (![GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA].includes(value.schema) || !eq(batchRef, { batchId: value.batchId, registrationSha256 })
-    || sha256Canonical(subject) !== registrationSha256 || value.repositoryFingerprint !== c.fingerprint
-    || !exact(value.declaredScope, value.schema === GENERIC_CRITIC_BATCH_SCHEMA ? ["logicalWorkIds", "specification", "guardrails"] : ["logicalWorkIds", "specification", "guardrails", "reviewUnit"])
-    || value.originTargets.length !== 1) fail("CGB-STALE");
-  const complete = stableJson(join(p, "registration-complete.json"));
-  if (!eq(complete, { schema: "pipeline.critic-generic-registration-complete.v1", batchRef })) fail("CGB-HELD");
-  for (const identity of logical(value.declaredScope.logicalWorkIds)) boundIndex(c, "logical", identity, batchRef);
-  for (const target of value.originTargets) boundIndex(c, "origins", target, batchRef);
-  return { dir: p, value };
-}
+
 function member(c, batchRef, memberSha256) {
   if (!SHA.test(memberSha256)) fail("CGB-SHAPE");
   const r = registration(c, batchRef);
@@ -381,6 +244,7 @@ function member(c, batchRef, memberSha256) {
   if (!eq(stableJson(join(r.dir, "members", `${memberSha256}.complete.json`)), { schema: "pipeline.critic-generic-member-complete.v1", memberSha256 })) fail("CGB-HELD");
   return { registration: r.value, dir: r.dir, value: m };
 }
+
 function retainedUnadoptedPacket(c, target, taskId) {
   const rows = readdirSync(c.controlRoot);
   if (rows.length > 4096) fail("CGB-BOUND");
@@ -392,6 +256,7 @@ function retainedUnadoptedPacket(c, target, taskId) {
   }
   return null;
 }
+
 function writeMember(c, batchRef, value) {
   const m = { ...value, recordSha256: sha256Canonical(value) };
   const dir = join(c.root, batchRef.batchId, "members");
@@ -406,6 +271,7 @@ function writeMember(c, batchRef, value) {
   else if (!eq(stableJson(complete), completion)) fail("CGB-STALE");
   return { batchRef, memberSha256: m.recordSha256, replay };
 }
+
 function registerBatch(input) {
   shape(input, ["repoRoot", "controlRoot", "declaration"]);
   const s = declarationSource(input.repoRoot, input.declaration);
@@ -437,33 +303,7 @@ function registerBatch(input) {
     return result;
   });
 }
-// D204: a full round after round 1 (the fallback of a delta request that moves a trust boundary) carries its number, so it never reuses the round-1 file.
-function reservationFile(mode, ordinal) { return (mode === "full" && ordinal === 1) || (mode === "delta" && ordinal === 2) ? `${mode}-admission.json` : `${mode}-${ordinal}-admission.json`; }
-function reservationAt(dir, mode, ordinal = mode === "full" ? 1 : 2) {
-  const p = join(dir, reservationFile(mode, ordinal));
-  if (!existsSync(p)) return null;
-  const r = stableJson(p); shape(r, RESERVATION);
-  if (r.schema !== GENERIC_CRITIC_RESERVATION_SCHEMA || r.mode !== mode || r.ordinal !== ordinal
-    || !ID.test(r.packetId) || !SHA.test(r.packetDigest) || !SHA.test(r.claimSha256) || !SHA.test(r.preflightSha256)
-    || !SHA.test(r.sourceSha256) || !SHA.test(r.decisionSha256)) fail("CGB-RESERVATION");
-  return r;
-}
-// D190: the PO decision removed the round cap for diff rounds; this bound only protects against a corrupt directory.
-const MAX_BATCH_DELTA_ORDINAL = 4096;
-function reservations(dir) {
-  // Round 2 is stored as delta-admission.json (reservationFile); later rounds carry their number.
-  const ordinals = readdirSync(dir).map(name => (name === "delta-admission.json" ? ["", "2"] : /^(?:delta|full)-([0-9]+)-admission\.json$/u.exec(name))).filter(Boolean).map(match => Number(match[1]));
-  if (ordinals.some(ordinal => ordinal > MAX_BATCH_DELTA_ORDINAL)) fail("CGB-BUDGET", `A reservation file of this batch carries a round number above ${MAX_BATCH_DELTA_ORDINAL}; the batch directory is corrupt. Nothing is deleted.`);
-  const full = reservationAt(dir, "full");
-  const rows = full ? [full] : [];
-  for (let ordinal = 2; ordinal <= Math.max(1, ...ordinals); ordinal++) {
-    const asDelta = reservationAt(dir, "delta", ordinal), asFull = reservationAt(dir, "full", ordinal);
-    if (asDelta && asFull) fail("CGB-HELD");
-    const r = asDelta ?? asFull;
-    if (r) { if (rows.length !== ordinal - 1) fail("CGB-HELD"); rows.push(r); }
-  }
-  return rows;
-}
+
 function consumedParent(c, r, requested) {
   if (requested) {
     shape(requested, ["packetId", "packetDigest", "receiptSha256"]);
@@ -479,6 +319,7 @@ function consumedParent(c, r, requested) {
     || typeof p.result?.verdict?.pass !== "boolean" || !receiptMatchesVerdict(p.receipt.reviewPass, p.result.verdict)) fail("CGB-PARENT");
   return { ...p, parent: { packetId: r.packetId, packetDigest: r.packetDigest, receiptSha256 } };
 }
+
 function deltaSource(root, s, correction, parent, round) {
   if (s.range.base !== parent.packet.candidate.commit) fail("CGB-DELTA");
   git(root, ["merge-base", "--is-ancestor", s.range.base, s.range.commit]);
@@ -497,6 +338,7 @@ function deltaSource(root, s, correction, parent, round) {
     || !diagnosticBundle.items.some(i => i.status.fullVerify === "passed" || i.status.targeted === "passed")) fail("CGB-DELTA");
   return { attempt, diagnosticBundle, sourceScope: s.scope };
 }
+
 function appendCorrection(input) {
   shape(input, ["repoRoot", "controlRoot", "batchRef", "parent", "correction"]);
   const c = context(input.repoRoot, input.controlRoot);
@@ -530,6 +372,7 @@ function appendCorrection(input) {
     return result;
   });
 }
+
 function actualPacket(c, packetId, claimed = false) {
   try {
     // PF-93: a packet claimed before the binding carried an assurance field is read back in its stored pre-assurance form.
@@ -538,6 +381,7 @@ function actualPacket(c, packetId, claimed = false) {
     catch { return inspectCandidatePacket({ controlRoot: c.controlRoot, packetId }); }
   } catch { fail("CGB-PHYSICAL"); }
 }
+
 function admission(c, input, packet) {
   const m = member(c, ref(input.batchRef), input.memberSha256);
   if (m.registration.schema !== GENERIC_CRITIC_BATCH_V2_SCHEMA || !m.registration.declaredScope.reviewUnit) fail("CGB-REVIEW-UNIT-REQUIRED");
@@ -573,6 +417,7 @@ function admission(c, input, packet) {
   return { schema: "pipeline.critic-generic-batch-admission.v1", batchRef: input.batchRef, memberSha256: input.memberSha256,
     sourceSha256: sha256Canonical(subject), decisionSha256: sha256Canonical(decision), decision, ordinal, parent: parent?.parent ?? null };
 }
+
 function readAdmission(input) {
   shape(input, ["controlRoot", "packetId", "batchRef", "memberSha256"]);
   const c = readContext(input.controlRoot); unlocked(c);
@@ -581,6 +426,7 @@ function readAdmission(input) {
   if (!eq(before, after)) fail("CGB-STALE");
   return before;
 }
+
 function retainedReservation(c, input, observed) {
   const m = member(c, ref(input.batchRef), input.memberSha256);
   if (m.registration.schema === GENERIC_CRITIC_BATCH_V2_SCHEMA) currentReviewUnit(c, m);
@@ -604,6 +450,7 @@ function retainedReservation(c, input, observed) {
   }
   return null;
 }
+
 function currentReviewUnit(c, m) {
   const scope = m.registration.declaredScope;
   const unit = scope.reviewUnit;
@@ -611,6 +458,7 @@ function currentReviewUnit(c, m) {
     specPath:scope.specification.path, reviewUnitPath:unit.reference.path}, scope.logicalWorkIds);
   if (!eq(unit, current)) fail("CGB-REVIEW-UNIT-BINDING");
 }
+
 function readReservedAdmission(input) {
   shape(input, ["controlRoot", "packetId", "batchRef", "memberSha256", "preflightSha256"]);
   const c = readContext(input.controlRoot); unlocked(c);
@@ -621,6 +469,7 @@ function readReservedAdmission(input) {
   if (!eq(retained, after)) fail("CGB-STALE");
   return retained;
 }
+
 function reserveAdmission(input) {
   shape(input, ["controlRoot", "packetId", "batchRef", "memberSha256", "preflightSha256"]);
   if (!SHA.test(input.preflightSha256)) fail("CGB-SHAPE");
@@ -643,6 +492,7 @@ function reserveAdmission(input) {
     return { reservation: r, replay: false };
   });
 }
+
 // D60 c3: a retained, complete registration whose logical/origins index entries were lost is re-bound to the same batch.
 // publishIndex refuses (CGB-CONFLICT) when another batch already owns an entry, so this never steals a review unit.
 function republishIndex(input) {
@@ -664,23 +514,19 @@ function republishIndex(input) {
     return { batchRef, republished: true };
   });
 }
-function invoke(action) {
-  try { return action(); }
-  catch (error) {
-    if (error instanceof GenericCriticBatchError) throw error;
-    // The returned code stays CGB-PHYSICAL for compatibility; `cause` names the original failure so a
-    // foreign error (fs errno, git, JSON) is not mistaken for a physical-layout refusal.
-    const refusal = new GenericCriticBatchError("CGB-PHYSICAL");
-    refusal.cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
-    throw refusal;
-  }
-}
+
 export function registerGenericCriticBatch(input) { return invoke(() => registerBatch(input)); }
+
 export function appendGenericCriticBatchCorrection(input) { return invoke(() => appendCorrection(input)); }
+
 export function readGenericCriticBatchAdmission(input) { return invoke(() => readAdmission(input)); }
+
 export function republishGenericCriticBatchIndex(input) { return invoke(() => republishIndex(input)); }
+
 export function reserveGenericCriticBatchAdmission(input) { return invoke(() => reserveAdmission(input)); }
+
 export function readReservedGenericCriticBatchAdmission(input) { return invoke(() => readReservedAdmission(input)); }
+
 /** Diagnose a held transaction without treating a partial publication as a disposable lock. */
 export function inspectGenericCriticBatchRecovery({ controlRoot }) {
   return invoke(() => {
@@ -705,6 +551,7 @@ export function inspectGenericCriticBatchRecovery({ controlRoot }) {
     return Object.freeze({ schema: "pipeline.critic-generic-batch-recovery.v1", status: emptyStore ? "empty-store-held" : "partial-held", digestSha256: sha256Canonical(snapshot) });
   });
 }
+
 /**
  * Release an abandoned lock of an otherwise empty store. A digest binds inspection; liveness is judged
  * separately at release time from the owner record the transaction itself wrote, and only positive proof
@@ -738,6 +585,7 @@ export function recoverGenericCriticBatchEmptyStore({ controlRoot, digestSha256 
     return Object.freeze({ schema: "pipeline.critic-generic-batch-recovery.v1", status: "released", digestSha256 });
   });
 }
+
 /** Shared source-bound declaration reader; presence/bindings do not attest semantic coherence. */
 export function readCriticReviewUnit(input) {
   return invoke(() => {
@@ -747,8 +595,10 @@ export function readCriticReviewUnit(input) {
     return reviewUnitSource(input.repoRoot, input, logical(input.logicalWorkIds));
   });
 }
+
 // PF-94: the repair text of a refused feature-course ownership names both takeover verbs.
 const TAKEOVER_DETAIL = "Retire the old batch with the session-critic-finalizer verbs inspect-course-takeover then supersede-course-takeover (nothing is deleted). The review unit's logical work ids are owned by a batch that is not this feature course. If that batch is fully consumed or fully released and the feature course has no registered history, inspect it with the session-critic-finalizer inspect-course-takeover verb (--root <repo> --request <file> with schema pipeline.session-critic-course-takeover-inspect-request.v1 and featureId), then retire its index entries with the supersede-course-takeover verb (--root <repo> --request <file> with schema pipeline.session-critic-course-takeover-supersede-request.v1, featureId, the inspected digestSha256 and a short reason). Nothing is deleted. The batch may belong to an earlier course key of this feature; the takeover verbs retire it when it is fully consumed or fully released and the feature has no registered lineage.";
+
 const TAKEOVER_REPAIR = {
   "CGB-TAKEOVER-NONE": "No batch owns these work ids; there is nothing to take over.",
   "CGB-TAKEOVER-PARTIAL": "Only part of the work ids (or a differently scoped batch) is owned; a takeover never splits a batch. Repair the batch scope first.",
@@ -756,25 +606,11 @@ const TAKEOVER_REPAIR = {
   "CGB-TAKEOVER-HISTORY": "The feature course already has registered history; continue it in delta mode instead of taking over.",
   "CGB-TAKEOVER-OPEN": "The old batch holds a packet that is not consumed, or no packet at all without a released one. Finish that packet, or release it and inspect again: a batch of an earlier course whose packets were all released can be retired. To release an expired or abandoned packet: node ${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs release --root <root> --request <file> with a request of schema pipeline.session-critic-release-request.v1 carrying packetId and reason.",
 };
-// CGR-02: a stale round must be replaceable without first running it to its end. For every packet the old batch still holds unconsumed (and that release accepts:
-// prepared or claimed) the refusal hands over the release as a ready, exact action: the request file, its body, the command, and what it costs.
-const RELEASE_COST = "Cost: that packet reviewed nothing the course keeps; its reservation is freed and the packet is parked, nothing is deleted.";
-function releaseActionsOf(c, packetIds) {
-  const actions = [];
-  for (const packetId of packetIds) {
-    let phase = null;
-    try { phase = JSON.parse(readFileSync(join(c.controlRoot, packetId, "state.json"), "utf8"))?.phase ?? null; } catch { phase = null; }
-    if (phase !== "prepared" && phase !== "claimed") continue;
-    const requestFile = `scratch/release-${packetId.slice(0, 8)}.json`;
-    actions.push(Object.freeze({ packetId, phase, requestFile,
-      request: Object.freeze({ schema: "pipeline.session-critic-release-request.v1", packetId, reason: "replaced by a newer candidate of the same course" }),
-      command: `node \${PIPELINE_PLUGIN_ROOT}/scripts/session-critic-finalizer.mjs release --root <root> --request ${requestFile}`, cost: RELEASE_COST }));
-  }
-  return actions;
-}
+
 function releaseActionsText(actions) {
   return actions.length === 0 ? "" : ` Open packets of that batch, release each (write the request body to its request file, then run the command): ${actions.map(a => `packet ${a.packetId} (${a.phase}): body ${JSON.stringify(a.request)} in ${a.requestFile}; ${a.command}. ${a.cost}`).join(" ")}`;
 }
+
 function ownerReleaseActions(c, batchRefs) {
   try {
     const ids = [];
@@ -784,6 +620,7 @@ function ownerReleaseActions(c, batchRefs) {
     return releaseActionsOf(c, [...new Set(ids)]);
   } catch { return []; }
 }
+
 function featureOwnership(c, courseKey, work) {
   const hits = work.map(id => indexPath(c, "logical", id)).filter(p => existsSync(p)).map(p => stableJson(p));
   const origin=indexPath(c,"origins",{kind:"feature-course",courseKey});
@@ -797,6 +634,7 @@ function featureOwnership(c, courseKey, work) {
     || !eq(registered.value.originTargets, [{kind:"feature-course",courseKey}])) conflict();
   return { ...registered, batchRef };
 }
+
 // PF-95: every origins index entry that belongs to a batch (feature-course origin and the delivery target of each member), read-only.
 function originEntriesOf(c, batchRef) {
   const dir = join(c.root, "origins");
@@ -806,9 +644,7 @@ function originEntriesOf(c, batchRef) {
     .filter(e => eq(e.value.batchRef, batchRef))
     .map(e => ({ kind: e.value.identity.kind, file: e.file }));
 }
-function packetConsumed(c, packetId) {
-  try { readConsumedSessionAdmission({ controlRoot: c.controlRoot, packetId }); return true; } catch { return false; }
-}
+
 function takeoverState(c, courseKey, work, courseHistoryRegistered, registeredRounds = null) {
   const hits = work.map(id => ({ id, p: indexPath(c, "logical", id) })).filter(h => existsSync(h.p)).map(h => ({ id: h.id, value: stableJson(h.p) }));
   const facts = { courseKey, logicalWorkIds: work, ownedWorkIds: hits.map(h => h.id), batchRef: null, registrationSchema: null, originKind: null,
@@ -844,7 +680,9 @@ function takeoverState(c, courseKey, work, courseHistoryRegistered, registeredRo
   if (!facts.allPacketsConsumed) return done("CGB-TAKEOVER-OPEN");
   return done(null);
 }
+
 const TAKEOVER_KEYS = ["repoRoot", "controlRoot", "courseKey", "logicalWorkIds", "courseHistoryRegistered"];
+
 // registeredRounds is optional (absent: the same course key is never retired, as before); when given it is a non-negative integer that agrees with courseHistoryRegistered.
 function takeoverRounds(input, extraKeys = []) {
   const withRounds = Object.hasOwn(input ?? {}, "registeredRounds");
@@ -854,6 +692,7 @@ function takeoverRounds(input, extraKeys = []) {
   if (!Number.isInteger(input.registeredRounds) || input.registeredRounds < 0 || input.courseHistoryRegistered !== (input.registeredRounds > 0)) fail("CGB-SHAPE");
   return input.registeredRounds;
 }
+
 /** PF-94: read-only account of who owns a feature review unit's work ids and whether a takeover is admissible. */
 export function inspectFeatureCourseTakeover(input) {
   return invoke(() => {
@@ -870,6 +709,7 @@ export function inspectFeatureCourseTakeover(input) {
       releaseActions, digestSha256: sha256Canonical(first) });
   });
 }
+
 /** PF-94: audited, append-only retirement of the old batch's index entries; nothing is deleted. */
 export function supersedeFeatureCourseTakeover(input) {
   return invoke(() => {
@@ -934,6 +774,7 @@ export function supersedeFeatureCourseTakeover(input) {
     });
   });
 }
+
 /** Read-only shared work-identity check; absence grants no packet or child authority. */
 export function assertFeatureCriticReviewUnitOwnership(input) {
   return invoke(() => {
@@ -950,6 +791,7 @@ export function assertFeatureCriticReviewUnitOwnership(input) {
     return { claimed:owned !== null, batchRef:owned?.batchRef ?? null };
   });
 }
+
 /** Actual claimed feature packets reserve the same logical/origin namespace and round slots. */
 export function reserveFeatureCriticReviewUnitOwnership(input) {
   return invoke(() => {

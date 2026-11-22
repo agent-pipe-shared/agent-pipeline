@@ -1,48 +1,11 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
-/**
- * push-prepare.mjs -- NVA-PUSH-PREPARE.
- *
- * A single READ-ONLY command that assembles everything a push needs. Prints a
- * machine-readable report of every precondition a push to a gated destination
- * must satisfy (docs/push-release-flow.md), names precisely which ones are
- * unmet and the exact command that fixes each, and -- once every precondition
- * is met -- prints the fully-formed `authorize-critical` command (with a
- * correct `--subject-sha256`) plus the two agent-side commands that follow it.
- *
- * Never writes a file, never mutates pipeline state, never touches the
- * network -- with exactly ONE narrow exception (NVA-PUSHFOLD-1), now LEGACY-ONLY (D206:
- * `approve-push` writes its approval and proof consumption to the private store under the Git
- * common directory, so a new record never dirties the tree and there is nothing to fold):
- * `foldPendingPushApprovalWrite()`, run at the very start of `pushPrepareReport()`,
- * commits a LEGACY, tracked `approve-push` record's still-uncommitted trailing state-file write when (and
- * only when) that file is the SOLE dirty path in the tree, that dirtiness is actually
- * `approve-push`'s own trailing write (`pendingAuditWrite === true`, NVA-CF-PUSHFOLD -- never
- * an operator's own unrelated direct edit to the same file), and the recorded approval is not
- * still outstanding for the current HEAD (NVA-CF-PUSHFOLD -- folding while it is would move
- * HEAD past `forCommit` and void the approval). Every other check below still only prints a
- * report or a command for a HUMAN or a LATER agent call to run; this script runs none of those
- * itself.
- *
- * WHY THIS EXISTS: on 2026-08-12 a valid, already-consumed signature was
- * refused anyway because `evidence/verify-latest.json` carried a non-zero
- * exit code -- a layer with no relationship to the approval. Every failure so
- * far surfaced one layer at a time, discovered only by attempting it. This
- * checks every layer up front, in one call.
- *
- * REUSE, NOT REIMPLEMENTATION: the `--subject-sha256` value is never
- * recomputed here. `preparePushSubject()` below calls the real, exported
- * `run()` from `pipeline-state.mjs` with its `prepare-push-subject`
- * subcommand -- the exact function `approve-push` itself verifies against --
- * and reads its printed JSON back. There is no second hashing routine in this
- * file.
- */
+
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { awaitSignatureFields, isProofSubjectSha256 } from "../lib/signed-proof-wait.mjs";
 import { fileURLToPath } from "node:url";
-
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { attachRunbookLink, runbookLine } from "../lib/runbook-link.mjs";
 import { renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
@@ -51,246 +14,27 @@ import { criticalProofWaiverFor, readCriticalHumanProofPolicy, readHumanApproval
 import { readMachinePlane, resolveLocalOperatorKeyAnchor } from "../lib/machine-plane.mjs";
 import { gateConfig, loadManifestSafe } from "../lib/manifest.mjs";
 import { CHECKPOINT_LANE, PUSH_DESTINATION_POLICY_SCHEMA, classifyPushDestination } from "../lib/push-destination-policy.mjs";
-import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
 import { PUSH_THREAT_MODEL_TEMPLATE_NOTICE, PUSH_THREAT_MODEL_TEMPLATE_STATE, pushThreatModelFileUnchanged, pushThreatModelVerdict } from "../lib/push-threat-model-gate.mjs";
 import { declaredRepositoryMode } from "./repository-freshness.mjs";
-import { CALIBRATION_PATHS, LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
+import { CALIBRATION_PATHS } from "../lib/project-authority.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { exportHandoverQueue, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { authorizeCriticalPushCommand, criticalPushScratchArtifactPaths, parseHumanArgs, resolvePoKeyDirectory } from "./po-human-approval.mjs";
 import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
 import { projectDir, readState, run as pipelineStateRun, statePath } from "./pipeline-state.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
-import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "../lib/evidence-freshness-codes.mjs";
-import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
-import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
 import { checkCurrentCriticBoundVerify } from "./check-critic-bound-verify.mjs";
 import { deriveRegisteredCourseBases } from "../lib/critic-course-admission.mjs";
 import { describeCriticCarry, readCarriedForwardReadback } from "../lib/critic-evidence-carry.mjs";
 import { requiresPublicationReview } from "../lib/publication-review-requirement.mjs";
 import { criticalActionAuthority } from "../lib/critical-action-authorization-read.mjs";
 import { isConsumerReleaseProject } from "../lib/critical-action-authorization.mjs";
-import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
 import { DESTINATION_RE, REMOTE_RE, remoteCommit } from "../lib/push-prepare-core.mjs";
+import { PUSH_THREAT_MODEL_PATH, checkEvidenceFreshness, checkWorkingTreeClean, gitOutput, parseArgs, rawGitStatus, readCandidateSource, readCandidateState, readJson, resolveHeadCommit } from "../lib/push-prepare-cli-support.mjs";
 
-export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
+export { PUSH_THREAT_MODEL_PATH, USAGE, checkEvidenceFreshness, checkWorkingTreeClean, parseArgs, resolveHeadCommit, resolveVerifyRemedy, resolveVerifyRemedyPlan } from "../lib/push-prepare-cli-support.mjs";
+
 export const PIPELINE_STATE_SCRIPT_PATH = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
-export const PUSH_THREAT_MODEL_PATH = "project/push-threat-model.md";
-
-function readCandidateSource(dir, commit, path) {
-  const listed = spawnSync("git", ["-C", dir, "ls-tree", "--name-only", commit, "--", path],
-    { encoding: "utf8", shell: false, timeout: 5000 });
-  if (listed.status !== 0) throw new Error("candidate source tree unavailable");
-  if (String(listed.stdout).trim() === "") return null;
-  const shown = spawnSync("git", ["-C", dir, "show", `${commit}:${path}`],
-    { encoding: null, shell: false, timeout: 5000, maxBuffer: 1048576 });
-  if (shown.status !== 0 || !Buffer.isBuffer(shown.stdout)) throw new Error("candidate source bytes unavailable");
-  return shown.stdout;
-}
-
-function readCandidateState(dir, commit, readSource) {
-  try {
-    const selected = relative(resolve(dir), statePath(dir)).split(sep).join("/");
-    const present = [...new Set([selected, NEUTRAL_STATE, LEGACY_STATE])]
-      .map(path => readSource(path)).filter(bytes => bytes !== null);
-    if (present.length !== 1) return { status: "unavailable" };
-    return { status: "ok", state: JSON.parse(present[0].toString("utf8")) };
-  } catch { return { status: "unavailable" }; }
-}
-
-export function parseArgs(argv) {
-  // A Codex run copied `--close` from the flow document, added the push flags, and got only the usage line back.
-  if (argv.includes("--close")) return { error: "push-prepare.mjs --close takes no other flag: run it alone, after the signed push." };
-  const values = {};
-  let checkpoint = false;
-  for (let index = 0; index < argv.length; index += 2) {
-    const flag = argv[index];
-    // `--checkpoint` is the one value-less flag (slim feature-checkpoint profile).
-    if (flag === "--checkpoint") {
-      checkpoint = true;
-      index -= 1;
-      continue;
-    }
-    const value = argv[index + 1];
-    if (typeof flag !== "string" || !flag.startsWith("--") || typeof value !== "string" || value.startsWith("--")) {
-      return { error: USAGE };
-    }
-    values[flag.slice(2)] = value;
-  }
-  if (typeof values.by !== "string" || values.by.trim() === "") return { error: `${USAGE}\n--by is required and must be non-empty.` };
-  if (!REMOTE_RE.test(values.remote ?? "")) return { error: `${USAGE}\n--remote must be a safe remote name.` };
-  if (!DESTINATION_RE.test(values.destination ?? "")) return { error: `${USAGE}\n--destination must be a full refs/heads/<branch> ref.` };
-  const parsed = { by: values.by, remote: values.remote, destination: values.destination };
-  if (checkpoint) parsed.checkpoint = true;
-  return parsed;
-}
-
-function gitOutput(dir, args, deps) {
-  const spawn = deps.spawn ?? spawnSync;
-  const result = spawn("git", ["-C", dir, ...args], { encoding: "utf8" });
-  if (!isSuccessfulSpawn(result) || typeof result.stdout !== "string") return null;
-  return result.stdout.trim();
-}
-
-/** Untrimmed `git status --porcelain` output (see `foldPendingPushApprovalWrite`'s use). */
-function rawGitStatus(dir, deps) {
-  const spawn = deps.spawn ?? spawnSync;
-  const result = spawn("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" });
-  if (!isSuccessfulSpawn(result) || typeof result.stdout !== "string") return null;
-  return result.stdout;
-}
-
-export function resolveHeadCommit(dir, deps = {}) {
-  if (typeof deps.gitHead === "function") return deps.gitHead(dir);
-  return gitOutput(dir, ["rev-parse", "HEAD"], deps);
-}
-
-export function checkWorkingTreeClean(dir, deps = {}) {
-  const status = typeof deps.gitStatus === "function" ? deps.gitStatus(dir) : gitOutput(dir, ["status", "--porcelain"], deps);
-  if (status === null) {
-    return { id: "working-tree-clean", ok: false, message: "could not determine working-tree status (git status --porcelain failed).", remedy: "git status" };
-  }
-  if (status !== "") {
-    return { id: "working-tree-clean", ok: false, message: "the working tree is not clean.", remedy: pipelineOwnedRemedy(status, dir) ?? "git status  # then commit or stash the listed changes" };
-  }
-  return { id: "working-tree-clean", ok: true, message: "working tree is clean." };
-}
-
-function readJson(path, deps) {
-  try {
-    const raw = (deps.readFile ?? readFileSync)(path, "utf8");
-    return JSON.parse(raw);
-  } catch {
-    return null;
-  }
-}
-
-/** Returns the exact bytes and parsed projection of one consumer input. */
-function readEvidenceInput(path, deps) {
-  try {
-    const raw = (deps.readFile ?? readFileSync)(path, "utf8");
-    return { raw, data: JSON.parse(raw) };
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Matches `checkEvidenceFreshness()` in `guard-push.mjs` (`exitCode === 0` and
- * `commit === sourceCommit`) exactly -- never a looser approximation. This is
- * the ONLY contract this function checks; it does not reproduce the deeper
- * `checkSecurityEvidenceBinding()` policy-completeness checks guard-push.mjs
- * additionally runs for `evidence/security-latest.json` when a security gate
- * is configured, so a green result here is necessary, not sufficient, for
- * that file -- the same freshness floor both evidence files share.
- *
- * NVA-J-PUSHPREPGATE: `pushPrepareReport()` below calls this for
- * `evidence/security-latest.json` ONLY when `isSecurityGateActive()` says the
- * gate is actually configured and not `"off"` -- mirroring guard-push.mjs's
- * own `securityGate && securityGate.mode !== "off"` condition, so
- * `gates.security: "off"` genuinely removes the requirement here too, rather
- * than being demanded unconditionally regardless of the setting.
- */
-/**
- * Resolves the remedy for a stale/missing evidence file to the PROJECT'S OWN
- * calibrated `verify` command -- never a path hardcoded to this repository's
- * own source-only tree layout (AC-11, the consumer-safe-path checker under
- * this repository's own build tooling). Reuses the same calibration-tier
- * resolver `security-scan.mjs` already routes
- * through (`resolveAuthorityArtifactPath`, `../lib/project-authority.mjs`)
- * rather than inventing a second calibration reader. An absent, unreadable, or
- * malformed calibration -- or one with no `verify` key -- degrades honestly:
- * it never invents a command and never falls back to a source-only path.
- */
-export function resolveVerifyRemedyPlan(dir, relPath, deps = {}) {
-  // C23 (Claude greenfield): "the configured producer" named nothing the run could find, so it reported the producer as not configured and stopped.
-  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("./security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} --remote <push-remote> once HEAD is final: it writes ${relPath} bound to the push remote for the current HEAD (a local-only scan without --remote is refused by guard-push). Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
-  const script = fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url));
-  const base = typeof deps.verifyBase === "string" && deps.verifyBase.trim() && !deps.verifyBase.startsWith("-") ? deps.verifyBase : null;
-  return {
-    kind: "verify-evidence-repair",
-    prepare: { executable: "node", argv: [script, "--root", dir, "--prepare"] },
-    prerequisite: "Review and commit the generated consumer adapter before producing evidence at the resulting candidate.",
-    produce: { executable: "node", argv: [script, "--root", dir, "--mode", "push", ...(base ? ["--base", base] : []), "--out", relPath], executableNow: base !== null, unresolvedInputs: base ? [] : ["verified-base"] },
-  };
-}
-
-// N24 (PO tile answer 2026-11-01): when the push needs a Critic-bound Verify, --mode push refuses the Critic carry input (VEP-CRITIC-CARRY-INPUT).
-// The route that worked for a consumer is release mode with the same base and carry inputs and a fresh output file; the producer never overwrites.
-const CRITIC_BOUND_VERIFY_RELEASE_ROUTE = "If the push needs a Critic-bound Verify (--critic-packet-id with --critic-evidence-feature-id), --mode push refuses it (VEP-CRITIC-CARRY-INPUT): run the same command with --mode release and those Critic inputs and --out evidence/verify-latest.json instead. The producer never overwrites, so move an existing evidence/verify-latest.json aside first.";
-
-export function resolveVerifyRemedy(dir, relPath, deps = {}) {
-  const plan = resolveVerifyRemedyPlan(dir, relPath, deps);
-  if (plan.kind === "manual") return plan.reason;
-  const render = action => [action.executable, ...action.argv.map(value => JSON.stringify(value))].join(" ");
-  return `${render(plan.prepare)}\n${plan.prerequisite}\n${plan.produce.executableNow ? render(plan.produce) : "No verified base is known here. A project that was never pushed has none: do not guess one and do not stop for it. Finish the feature close first; its closed-local result names the exact Critic-bound command in its pushEvidence field. Only a push without a Critic-bound Verify invokes verify-evidence-producer.mjs with --root, --mode push, --base and --out; never invoke the product verify command as an evidence writer."}\n${CRITIC_BOUND_VERIFY_RELEASE_ROUTE}`;
-}
-
-export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) {
-  const path = join(dir, relPath);
-  const evidenceInput = readEvidenceInput(path, deps);
-  const data = evidenceInput?.data ?? null;
-  const remedy = resolveVerifyRemedy(dir, relPath, deps);
-  const remedyPlan = resolveVerifyRemedyPlan(dir, relPath, deps);
-  // The verdict (which failure, in which order) comes from the shared function; this function keeps its messages, remedies and I/O.
-  let promotedFrom = null;
-  let promotedVia = "release-promotion-envelope";
-  const promotedByEnvelope = () => {
-    const promotionPath = join(dir, RELEASE_PROMOTION_DEFAULT_PATH);
-    const promotionEnvelope = deps.promotionEnvelope ?? readJson(promotionPath, deps);
-    if (promotionEnvelope === null) return false;
-    const validator = deps.validateReleasePromotionEnvelope ?? validateReleasePromotionEnvelope;
-    const verifyInput = id === "verify-evidence"
-      ? evidenceInput
-      : readEvidenceInput(join(dir, VERIFY_EVIDENCE_DEFAULT_PATH), deps);
-    const securityInput = id === "security-evidence"
-      ? evidenceInput
-      : readEvidenceInput(join(dir, SECURITY_EVIDENCE_DEFAULT_PATH), deps);
-    const validation = verifyInput && securityInput ? validator(promotionEnvelope, {
-      repoDir: dir,
-      targetBoundary: "push",
-      // Re-read and explicitly bind both canonical consumer inputs.
-      verifyEvidence: verifyInput.data,
-      securityEvidence: { path: SECURITY_EVIDENCE_DEFAULT_PATH, raw: securityInput.raw, data: securityInput.data },
-      deps,
-    }) : { ok: false, reason: "promotion-input-missing" };
-    return validation.ok && validation.sourceCommit === data.commit && validation.recordCommit === headCommit;
-  };
-  // Candidate 19 (active by default): a record bound to an earlier commit is also carried across evidence-only commits when the closed
-  // evidence set, the unchanged product tree, the ancestor check and (for Security) a clean secret scan of the passed-over commits all
-  // hold. The readback names the passed-over commits so a reader can re-check them.
-  let passedOver = [];
-  const promoted = () => {
-    if (id !== "verify-evidence" && id !== "security-evidence") return false;
-    if (promotedByEnvelope()) {
-      promotedFrom = data.commit;
-      return true;
-    }
-    const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
-      root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
-    });
-    if (carried.carried === true) {
-      promotedFrom = data.commit;
-      promotedVia = "evidence-only carry-forward";
-      passedOver = Array.isArray(carried.passedOverCommits) ? carried.passedOverCommits : [];
-      return true;
-    }
-    return false;
-  };
-  const [code] = evidenceFreshnessFailureCodes({
-    data, expectedCommit: headCommit, promoted, isVerify: id === "verify-evidence",
-    satisfiesPushBoundary: () => verifyEvidenceSatisfiesBoundary(data, "push"), firstOnly: true,
-  });
-  if (code === EVIDENCE_FRESHNESS_CODES.MISSING) return { id, ok: false, code, message: `${relPath} is missing or unreadable.`, remedy, remedyPlan };
-  if (code === EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO) return { id, ok: false, code, message: `${relPath}: exitCode=${JSON.stringify(data.exitCode)} (expected 0).`, remedy, remedyPlan };
-  if (code === EVIDENCE_FRESHNESS_CODES.STALE_COMMIT) return { id, ok: false, code, message: `${relPath}: commit=${JSON.stringify(data.commit)} is stale (HEAD is ${JSON.stringify(headCommit)}).`, remedy, remedyPlan };
-  if (code === EVIDENCE_FRESHNESS_CODES.NOT_PUSH_BOUNDARY) return { id, ok: false, code, message: `${relPath}: Verify evidence was not produced for the push boundary.`, remedy: `${remedy} --mode push`, remedyPlan };
-  if (promotedFrom !== null) {
-    const passed = passedOver.length > 0 ? `; passed over ${passedOver.map((commit) => String(commit).slice(0, 8)).join(", ")}` : "";
-    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}).` };
-  }
-  return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
-}
 
 /**
  * NVA-J-PUSHPREPGATE: reads the effective `gates.security` mode via the shared
@@ -333,6 +77,7 @@ export function checkCheckpointDestination(dir, { remote, destination, sourceRef
 }
 
 const PUSH_THREAT_MODEL_REMEDY = "node plugins/pipeline-core/scripts/pipeline-state.mjs materialize-push-threat-model  # then review, commit it";
+
 export function checkPushThreatModel(dir, deps = {}) {
   // D4a (candidate 19): while a push approval is active the model must also be usable (non-empty, a document), not merely present.
   // No active push approval: the check below runs exactly as before.
@@ -663,7 +408,6 @@ export function criticalArtifactPaths(dir, deps = {}) {
   const build = deps.criticalPushScratchArtifactPaths ?? criticalPushScratchArtifactPaths;
   return build(dir, gitCommonDir);
 }
-
 
 export { remoteCommit };
 

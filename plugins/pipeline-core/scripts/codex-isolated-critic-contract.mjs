@@ -1,74 +1,29 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
-/**
- * Default-off validators and replay state machine for a future isolated Codex
- * Critic lane. This module deliberately has no child_process import and never
- * starts, signals, or kills a process. Callers inject process observations and
- * persist only the decisions produced here.
- */
-
-import { createHash, randomBytes } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  readdirSync,
-  realpathSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { randomBytes } from "node:crypto";
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-
-import { validateAgainstSchema } from "../lib/schema-lite.mjs";
 import { PrivateBoundaryError, ensurePrivateDirectory } from "../lib/private-boundary.mjs";
 import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
+import { CLAIMS_SCHEMA, CLAIM_EVIDENCE_KINDS, CLAIM_LOCATOR, CLAIM_NAMES, CLAIM_STATES, CLEANUP_STATUSES, FIXED_BUDGETS, HEX32, INPUT_KINDS, IsolatedCriticContractError, JOURNAL_SCHEMA, OID, PHASES, RECEIPT_SCHEMA, REQUIRED_PROOF_KIND, SAFE_ID, SEMANTIC_EVENT_TYPES, SHA256, TERMINAL_CODES, VERDICT_SCHEMA, boundedString, canonicalJson, exactKeys, fail, inputSetSha256, isInside, normalizeArtifactPath, sha256, unsupportedDirectoryDurability, validateLite, walkMaterialization } from "../lib/codex-isolated-critic-contract-cli-support.mjs";
 
-export const REQUEST_SCHEMA = "pipeline.codex-isolated-critic-request.v1";
-export const JOURNAL_SCHEMA = "pipeline.codex-isolated-critic-journal.v1";
-export const RECEIPT_SCHEMA = "pipeline.codex-isolated-critic-receipt.v1";
-export const VERDICT_SCHEMA = "pipeline.codex-isolated-critic-verdict.v1";
-export const CLAIMS_SCHEMA = "pipeline.codex-isolated-critic-claims.v1";
-
-export const FIXED_BUDGETS = Object.freeze({
-  firstEvidenceMs: 60_000,
-  semanticLeaseMs: 180_000,
-  totalMs: 480_000,
-  maxStdoutBytes: 1_048_576,
-  maxStderrBytes: 1_048_576,
-});
-
-export const TERMINAL_CODES = Object.freeze([
-  "verdict-success",
-  "verdict-schema-error",
-  "permission-denial",
-  "sandbox-setup-error",
-  "child-stdio-error",
-  "lifecycle-stall",
-  "timeout",
-  "coordinator-cleanup",
-]);
-
-export const CLEANUP_STATUSES = Object.freeze([
-  "not-needed",
-  "attempted-complete",
-  "attempted-failed",
-  "refused-not-owned",
-]);
+export { CLAIMS_SCHEMA, CLEANUP_STATUSES, FIXED_BUDGETS, IsolatedCriticContractError, JOURNAL_SCHEMA, RECEIPT_SCHEMA, REQUEST_SCHEMA, TERMINAL_CODES, VERDICT_SCHEMA, canonicalJson, inputSetSha256, sha256 } from "../lib/codex-isolated-critic-contract-cli-support.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
+
 const SCHEMA_PATHS = Object.freeze({
   request: join(HERE, "codex-isolated-critic-request.schema.json"),
   journal: join(HERE, "codex-isolated-critic-journal.schema.json"),
   receipt: join(HERE, "codex-isolated-critic-receipt.schema.json"),
   verdict: join(HERE, "codex-isolated-critic-verdict.schema.json"),
 });
+
 const SCHEMAS = Object.freeze(Object.fromEntries(Object.entries(SCHEMA_PATHS).map(([key, path]) => [key, JSON.parse(readFileSync(path, "utf8"))])));
+
 const CLAIMS_SCHEMA_DATA = JSON.parse(readFileSync(join(HERE, "codex-isolated-critic-claims.schema.json"), "utf8"));
+
 // schema-lite intentionally supports bounded local JSON pointers only. The
 // journal's owned request schema is known at module load, so assemble that
 // schema here instead of teaching the validator to load a filename reference.
@@ -79,6 +34,7 @@ const JOURNAL_VALIDATION_SCHEMA = {
     request: SCHEMAS.request,
   },
 };
+
 const RECEIPT_VALIDATION_SCHEMA = {
   ...SCHEMAS.receipt,
   $defs: { ...(SCHEMAS.receipt.$defs ?? {}), ...(CLAIMS_SCHEMA_DATA.$defs ?? {}) },
@@ -87,112 +43,8 @@ const RECEIPT_VALIDATION_SCHEMA = {
     claims: CLAIMS_SCHEMA_DATA,
   },
 };
+
 const VERDICT_SCHEMA_SHA256 = sha256(readFileSync(SCHEMA_PATHS.verdict));
-const HEX32 = /^[0-9a-f]{32}$/;
-const SHA256 = /^[0-9a-f]{64}$/;
-const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const INPUT_KINDS = new Set(["spec", "candidate-diff", "guardrail", "constraint", "evidence"]);
-const PHASES = new Set(["prepared", "sandbox-started", "thread-started", "turn-started", "semantic-progress", "verdict-received", "validated", "cleanup", "complete"]);
-const SEMANTIC_EVENT_TYPES = new Set(["sandbox-started", "thread-started", "turn-started", "semantic-progress", "verdict-received", "validated"]);
-const CLAIM_NAMES = ["briefingBounded", "inputConfined", "technicallyIsolatedReadOnly", "verdictIntegrity"];
-const CLAIM_STATES = new Set(["proven", "disproven", "not-proven"]);
-const CLAIM_EVIDENCE_KINDS = new Set([
-  "briefing",
-  "candidate-diff",
-  "constraint",
-  "guardrail",
-  "input-manifest",
-  "sandbox-preflight",
-  "canary",
-  "lifecycle",
-  "receipt",
-  "verdict",
-]);
-const REQUIRED_PROOF_KIND = Object.freeze({
-  briefingBounded: "briefing",
-  inputConfined: "input-manifest",
-  technicallyIsolatedReadOnly: "sandbox-preflight",
-  verdictIntegrity: "verdict",
-});
-const CLAIM_LOCATOR = /^[A-Za-z0-9][A-Za-z0-9._/:#-]{0,511}$/;
-
-export class IsolatedCriticContractError extends Error {
-  constructor(code, message, details = []) {
-    super(message);
-    this.name = "IsolatedCriticContractError";
-    this.code = code;
-    this.details = details;
-  }
-}
-
-function fail(code, message, details = []) {
-  throw new IsolatedCriticContractError(code, message, details);
-}
-
-export function canonicalJson(value) {
-  function canonicalize(entry) {
-    if (Array.isArray(entry)) return entry.map(canonicalize);
-    if (!entry || typeof entry !== "object") return entry;
-    return Object.fromEntries(Object.keys(entry).sort().map((key) => [key, canonicalize(entry[key])]));
-  }
-  return `${JSON.stringify(canonicalize(value), null, 2)}\n`;
-}
-
-export function sha256(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
-
-function exactKeys(value, expected, label) {
-  if (!value || typeof value !== "object" || Array.isArray(value)) fail("F3-SCHEMA", `${label} must be an object`);
-  const actual = Object.keys(value).sort();
-  const wanted = [...expected].sort();
-  if (JSON.stringify(actual) !== JSON.stringify(wanted)) fail("F3-SCHEMA", `${label} has missing or additional fields`);
-}
-
-function integerSchemaForLite(schema) {
-  if (Array.isArray(schema)) return schema.map(integerSchemaForLite);
-  if (!schema || typeof schema !== "object") return schema;
-  const result = {};
-  for (const [key, value] of Object.entries(schema)) {
-    if (key === "type" && value === "integer") result[key] = "number";
-    else if (key === "type" && Array.isArray(value)) result[key] = value.map((entry) => entry === "integer" ? "number" : entry);
-    else result[key] = integerSchemaForLite(value);
-  }
-  return result;
-}
-
-function validateLite(value, schema, label) {
-  const result = validateAgainstSchema(value, integerSchemaForLite(schema));
-  if (!result.valid) fail("F3-SCHEMA", `${label} does not match its closed schema`, result.errors);
-}
-
-function boundedString(value, label, max = 240) {
-  if (typeof value !== "string" || !value || value.length > max || value.trim() !== value || /[\0\r\n]/.test(value)) {
-    fail("F3-STRING", `${label} is not a bounded single-line string`);
-  }
-  return value;
-}
-
-function normalizeArtifactPath(value) {
-  if (typeof value !== "string" || !value || value.length > 240 || isAbsolute(value) || value.includes("\\") || value.includes("\0")) {
-    fail("F3-INPUT-PATH", "input artifact path must be a bounded slash-relative path");
-  }
-  const parts = value.split("/");
-  const lowered = parts.map((part) => part.toLowerCase());
-  if (parts.some((part) => !part || part === "." || part === "..") || lowered.includes(".git")) {
-    fail("F3-INPUT-PATH", "input artifact path contains a forbidden component");
-  }
-  if (lowered.includes(".ssh") || lowered.includes("credentials") || lowered.includes("known_hosts")
-    || lowered.some((part) => part.includes("credential")) || new Set([".gitconfig", ".gitmodules", "config.toml", "auth.json"]).has(lowered.at(-1))) {
-    fail("F3-INPUT-PATH", "input materialization may not include credential, remote or global configuration");
-  }
-  return parts.join("/");
-}
-
-export function inputSetSha256(inputs) {
-  return sha256(Buffer.from(canonicalJson(inputs)));
-}
 
 export function validateRequestShape(request) {
   validateLite(request, SCHEMAS.request, "request");
@@ -243,35 +95,6 @@ export function validateRequestShape(request) {
   return request;
 }
 
-function isInside(root, path) {
-  const rel = relative(root, path);
-  return rel === "" || (rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
-}
-
-function walkMaterialization(root) {
-  const files = [];
-  const identities = new Set();
-  function visit(directory, prefix) {
-    for (const name of readdirSync(directory).sort()) {
-      const path = join(directory, name);
-      const stat = lstatSync(path);
-      if (stat.isSymbolicLink()) fail("F3-INPUT-SYMLINK", "input materialization contains a symlink");
-      const rel = prefix ? `${prefix}/${name}` : name;
-      normalizeArtifactPath(rel);
-      if (stat.isDirectory()) visit(path, rel);
-      else if (stat.isFile()) {
-        if (stat.nlink !== 1) fail("F3-INPUT-HARDLINK", "input materialization contains a hard-link alias");
-        const identity = `${stat.dev}:${stat.ino}`;
-        if (identities.has(identity)) fail("F3-INPUT-HARDLINK", "two input paths resolve to the same physical file");
-        identities.add(identity);
-        files.push({ path: rel, size: stat.size, rawSha256: sha256(readFileSync(path)) });
-      } else fail("F3-INPUT-TYPE", "input materialization contains an unsupported object");
-    }
-  }
-  visit(root, "");
-  return files;
-}
-
 export function validateRequest(request, { inputRoot } = {}) {
   validateRequestShape(request);
   if (!inputRoot) fail("F3-INPUT-ROOT", "input materialization root is required");
@@ -288,25 +111,6 @@ export function validateRequest(request, { inputRoot } = {}) {
     if (!isInside(root, absolute)) fail("F3-INPUT-PATH", "input escaped materialization root");
   }
   return request;
-}
-
-/**
- * Directory-entry durability is a hard POSIX flush but is not portably
- * available on native Windows, where opening or fsync-ing a directory handle
- * raises EPERM/EINVAL/EISDIR/EACCES/ENOTSUP. The regular-file flush that
- * always precedes a directory-durability step is the hard durability
- * guarantee here; parent-directory durability is therefore best-effort on
- * Windows, and its typed-unavailable outcome is not a failure. A genuinely
- * unexpected error is rethrown (never a blanket EPERM/EACCES catch). Mirrors
- * the identical `unsupportedDirectoryDurability`/`fsyncDirectory` contract in
- * afk-ledger.mjs (not exported there, so reproduced here narrowly with the
- * exact same code set and win32-only gating).
- */
-function unsupportedDirectoryDurability(error, platform) {
-  return platform === "win32"
-    && (error?.code === "EPERM" || error?.code === "EINVAL"
-      || error?.code === "EISDIR" || error?.code === "EACCES"
-      || error?.code === "ENOTSUP");
 }
 
 function openAndFsyncDirectory(path) {

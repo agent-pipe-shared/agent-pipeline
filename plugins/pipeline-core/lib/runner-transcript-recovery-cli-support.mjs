@@ -1,0 +1,580 @@
+// SPDX-License-Identifier: SUL-1.0
+// Guard module "runner-transcript-recovery-cli-support" (layer 0), split out of runner-transcript-recovery.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+
+import { lstatSync, openSync, readFileSync, readdirSync, readSync, realpathSync, closeSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative } from "node:path";
+import { resolveModelRoleHostSessionIdentity } from "./model-role-host-identity.mjs";
+import { repositoryPathIdentityOrSelf, windowsNotationCandidate } from "./repository-path-identity.mjs";
+
+export const SCHEMA = "pipeline.runner-transcript-recovery.v1";
+
+export const CODEX_RUNNER = "codex";
+
+export const MAX_CANDIDATES = 2_000;
+
+// C29 (C1): bound of the Codex name walk (names only, no file opened) that finds segments and children beyond MAX_CANDIDATES.
+export const MAX_NAME_INDEX_FILES = 500_000;
+
+export const MAX_METADATA_LINES = 256;
+
+const MAX_METADATA_BYTES = 512 * 1024;
+
+const MAX_EXCERPT_BYTES = 8 * 1024 * 1024;
+
+const MAX_EXCERPT_ENTRIES = 8;
+
+const MAX_EXCERPT_DETAIL_BYTES = 600;
+
+const PROJECT_PATH_KEYS = new Set(["cwd", "workspace", "workspace_path", "workspacePath", "project_root", "projectRoot"]);
+
+const SESSION_ID_KEYS = new Set(["session_id", "sessionId", "thread_id", "threadId"]);
+
+// An id or label that is safe as a single path component and as an emitted value (no separator, no traversal, bounded).
+export const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/u;
+
+export const SAFE_LABEL = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+
+export function unavailable(runner, reason) {
+  return { schema: SCHEMA, status: "unavailable", runner, reason };
+}
+
+export function pathInside(root, target) {
+  const rel = relative(root, target);
+  return rel === "" || (rel !== ".." && !rel.startsWith("../") && !rel.startsWith("..\\") && !isAbsolute(rel));
+}
+
+export function realDirectory(path) {
+  try {
+    const real = realpathSync(path);
+    return statSync(real).isDirectory() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
+export function resolveCodexSessionsDirectory(env, homeDirectory) {
+  const configured = env?.CODEX_HOME;
+  const codexHome = typeof configured === "string" && isAbsolute(configured)
+    ? configured
+    : join(homeDirectory(), ".codex");
+  return realDirectory(join(codexHome, "sessions"));
+}
+
+export function regularJsonlFiles(sessionsDirectory, maxCandidates = MAX_CANDIDATES, state = {}) {
+  const files = [];
+  const queue = [sessionsDirectory];
+  while (queue.length > 0 && files.length < maxCandidates) {
+    const directory = queue.pop();
+    let entries;
+    try { entries = readdirSync(directory, { withFileTypes: true }); } catch { continue; }
+    // readdir order is the filesystem's. Names are dated (year/month/day/rollout-<time>), so newest-first makes the bound drop the oldest sessions, not arbitrary ones.
+    entries.sort((left, right) => (left.name < right.name ? 1 : left.name > right.name ? -1 : 0));
+    const subdirectories = [];
+    for (const entry of entries) {
+      if (files.length >= maxCandidates) { state.boundReached = true; break; }
+      // Never follow a session-storage symlink: it could point at arbitrary host data.
+      if (entry.isSymbolicLink()) continue;
+      const candidate = join(directory, entry.name);
+      if (entry.isDirectory()) {
+        subdirectories.push(candidate);
+      } else if (entry.isFile() && entry.name.endsWith(".jsonl")) {
+        try {
+          const real = realpathSync(candidate);
+          if (pathInside(sessionsDirectory, real) && lstatSync(real).isFile()) files.push(real);
+        } catch { /* An unreadable candidate is not evidence. */ }
+      }
+    }
+    queue.push(...subdirectories.reverse());
+  }
+  if (queue.length > 0 && files.length >= maxCandidates) state.boundReached = true;
+  return files;
+}
+
+export function parseJsonLines(bytes, lineLimit = Infinity) {
+  const parsed = [];
+  const lines = bytes.toString("utf8").split("\n");
+  for (const line of lines) {
+    if (parsed.length >= lineLimit) break;
+    if (line.trim() === "") continue;
+    try { parsed.push(JSON.parse(line)); } catch { /* A damaged line cannot authenticate a candidate. */ }
+  }
+  return parsed;
+}
+
+function sessionMetaRecord(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  if (value.type === "session_meta") return value;
+  if (value.payload && typeof value.payload === "object" && value.payload.type === "session_meta") return value.payload;
+  return null;
+}
+
+function stringsAtKnownKeys(value, keys, found = [], depth = 0) {
+  if (depth > 6 || value === null || typeof value !== "object") return found;
+  if (Array.isArray(value)) {
+    for (const child of value) stringsAtKnownKeys(child, keys, found, depth + 1);
+    return found;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (keys.has(key) && typeof child === "string" && child.trim() !== "") found.push(child);
+    if (child && typeof child === "object") stringsAtKnownKeys(child, keys, found, depth + 1);
+  }
+  return found;
+}
+
+export function metadataIdentity(path) {
+  if (typeof path !== "string" || path.trim() === "" || path.includes("\0")) return null;
+  if (windowsNotationCandidate(path) !== null) return repositoryPathIdentityOrSelf(path);
+  if (!isAbsolute(path)) return null;
+  try { return repositoryPathIdentityOrSelf(realpathSync(path)); } catch { return null; }
+}
+
+function readTranscriptPrefix(filePath, maximumBytes) {
+  let size;
+  try {
+    size = statSync(filePath).size;
+    if (!Number.isSafeInteger(size) || size < 0) return null;
+  } catch {
+    return null;
+  }
+  const prefix = Buffer.alloc(Math.min(size, maximumBytes));
+  let descriptor;
+  try {
+    descriptor = openSync(filePath, "r");
+    const bytesRead = readSync(descriptor, prefix, 0, prefix.length, 0);
+    return prefix.subarray(0, bytesRead);
+  } catch {
+    return null;
+  } finally {
+    if (descriptor !== undefined) {
+      try { closeSync(descriptor); } catch { /* Best-effort close after a failed read. */ }
+    }
+  }
+}
+
+export function readTranscriptMetadataBytes(filePath) {
+  return readTranscriptPrefix(filePath, MAX_METADATA_BYTES);
+}
+
+export function readTranscriptBytes(filePath) {
+  try {
+    const size = statSync(filePath).size;
+    if (!Number.isSafeInteger(size) || size < 0) return null;
+    return readFileSync(filePath);
+  } catch {
+    return null;
+  }
+}
+
+export function candidateMetadata(filePath, projectIdentity) {
+  const metadataBytes = readTranscriptMetadataBytes(filePath);
+  if (metadataBytes === null) return null;
+  const records = parseJsonLines(metadataBytes, MAX_METADATA_LINES);
+  const metas = records.map(sessionMetaRecord).filter((value) => value !== null);
+  if (metas.length === 0) return null;
+  const projectPaths = metas.flatMap((meta) => stringsAtKnownKeys(meta, PROJECT_PATH_KEYS));
+  // Codex's declared session_meta schema uses payload.id (see runner-own-session-audit).
+  // Only that metadata record's own id is accepted; arbitrary event ids are not selectors.
+  const sessionIds = metas.flatMap((meta) => [
+    ...stringsAtKnownKeys(meta, SESSION_ID_KEYS),
+    ...[meta.id, meta.payload?.id].filter((id) => typeof id === "string" && id.trim() !== ""),
+  ]);
+  if (projectPaths.length === 0 || sessionIds.length === 0) return null;
+  const identities = projectPaths.map(metadataIdentity);
+  if (identities.some((identity) => identity === null) || !identities.every((identity) => identity === projectIdentity)) return null;
+  const uniqueSessionIds = [...new Set(sessionIds)];
+  if (uniqueSessionIds.length !== 1) return null;
+  try { return { filePath, sessionId: uniqueSessionIds[0], mtimeMs: statSync(filePath).mtimeMs, spawn: spawnProvenance(metas) }; } catch { return null; }
+}
+
+/**
+ * The parent a Codex session was SPAWNED from, as its own session_meta records it (`source.subagent.thread_spawn`; the same
+ * spelling lib/runner-own-session-audit.mjs assumes -- not verified against a live store). A fork (`forked_from_id`) copies
+ * history and is not a child. Null unless exactly one valid parent is declared.
+ */
+function spawnProvenance(metas) {
+  const found = metas.map((meta) => {
+    const body = meta.payload !== null && typeof meta.payload === "object" ? meta.payload : meta;
+    const spawn = body?.source?.subagent?.thread_spawn;
+    if (spawn === null || typeof spawn !== "object" || typeof spawn.parent_thread_id !== "string" || !SAFE_ID.test(spawn.parent_thread_id)) return null;
+    const role = [body.agent_role, spawn.agent_role].find((value) => typeof value === "string" && SAFE_LABEL.test(value));
+    return { parentId: spawn.parent_thread_id, depth: Number.isSafeInteger(spawn.depth) && spawn.depth >= 0 ? spawn.depth : null, role: role ?? null };
+  }).filter((entry) => entry !== null);
+  return found.length > 0 && found.every((entry) => entry.parentId === found[0].parentId) ? found[0] : null;
+}
+
+/**
+ * A claimed current session (`--exclude-session`) is only a claim. When the host resolves its own
+ * identity for this runner and it disagrees (or the host's own sources conflict), refuse with the
+ * typed identity code instead of reading a transcript on the strength of a wrong claim. An identity the
+ * host cannot supply is not a conflict: nothing is compared. `hostHookSessionId` is the identity the
+ * Antigravity hook supplied (no environment variable carries it).
+ */
+export function claimedSessionConflict({ runner, excludeSession, env = process.env, hostHookSessionId = null } = {}) {
+  if (typeof excludeSession !== "string" || excludeSession.trim() === "") return null;
+  const host = resolveModelRoleHostSessionIdentity({ runner, env, hostHookSessionId });
+  if (host.code === "MODEL-ROLE-SESSION-IDENTITY-CONFLICT"
+    || (host.ok && host.sessionId !== excludeSession)) {
+    return unavailable(runner ?? "unknown", "MODEL-ROLE-SESSION-IDENTITY-CONFLICT");
+  }
+  return null;
+}
+
+export function priorProjectMatchingCandidates({ rootDir, runner, excludeSession, env = process.env, homedirFn = homedir, limits, allowEmpty = false } = {}) {
+  if (runner !== CODEX_RUNNER) return { unavailable: unavailable(runner ?? "unknown", "runner-transcript-source-unavailable") };
+  if (typeof excludeSession !== "string" || excludeSession.trim() === "") {
+    return { unavailable: unavailable(runner, "current-session-identity-unavailable") };
+  }
+  const root = realDirectory(rootDir);
+  if (root === null) return { unavailable: unavailable(runner, "project-root-unavailable") };
+  const projectIdentity = repositoryPathIdentityOrSelf(root);
+  const sessionsDirectory = resolveCodexSessionsDirectory(env, homedirFn);
+  if (sessionsDirectory === null) return { unavailable: unavailable(runner, "runner-session-storage-unavailable") };
+  const enumeration = {};
+  const candidates = regularJsonlFiles(sessionsDirectory, limits?.maxCandidates ?? MAX_CANDIDATES, enumeration)
+    .map((filePath) => candidateMetadata(filePath, projectIdentity))
+    .filter((candidate) => candidate !== null && candidate.sessionId !== excludeSession)
+    // Recency, then session id and path: a total order, so a pagination cursor stays stable across equal mtimes.
+    .sort((left, right) => right.mtimeMs - left.mtimeMs
+      || (left.sessionId < right.sessionId ? -1 : left.sessionId > right.sessionId ? 1 : 0)
+      || (left.filePath < right.filePath ? -1 : left.filePath > right.filePath ? 1 : 0));
+  // allowEmpty (C29 C1, export only): the name index may still find the session beyond the bound; the caller types the empty case.
+  if (candidates.length === 0 && !allowEmpty) {
+    return { unavailable: unavailable(runner, "no-prior-project-matching-transcript") };
+  }
+  return { candidates, boundReached: enumeration.boundReached === true };
+}
+
+function boundedDetail(value) {
+  if (typeof value !== "string") return null;
+  const normalized = value.replaceAll("\n", " ").replaceAll("\r", " ").trim();
+  return normalized === "" ? null : Buffer.from(normalized).subarray(0, MAX_EXCERPT_DETAIL_BYTES).toString("utf8");
+}
+
+function firstString(value, keys, depth = 0) {
+  if (depth > 5 || value === null || typeof value !== "object") return null;
+  if (Array.isArray(value)) {
+    for (const child of value) {
+      const found = firstString(child, keys, depth + 1);
+      if (found !== null) return found;
+    }
+    return null;
+  }
+  for (const [key, child] of Object.entries(value)) {
+    if (keys.has(key) && typeof child === "string") return child;
+    if (child && typeof child === "object") {
+      const found = firstString(child, keys, depth + 1);
+      if (found !== null) return found;
+    }
+  }
+  return null;
+}
+
+function operationalExcerpt(bytes) {
+  const records = parseJsonLines(bytes);
+  const entries = [];
+  for (const record of records) {
+    const kind = firstString(record, new Set(["type", "event_type", "eventType"]));
+    const serializedKind = kind ?? "";
+    const tool = firstString(record, new Set(["tool_name", "toolName", "name"]));
+    const error = firstString(record, new Set(["error", "error_message", "errorMessage"]));
+    const message = firstString(record, new Set(["message"]));
+    const relevant = /(?:tool|function|error|failure)/iu.test(serializedKind)
+      || error !== null || Boolean(record?.is_error);
+    if (!relevant) continue;
+    const entry = { kind: serializedKind || (error !== null || record?.is_error ? "error" : "tool-event") };
+    if (tool !== null) entry.tool = boundedDetail(tool);
+    if (record?.is_error === true || error !== null) entry.outcome = "error";
+    const detail = boundedDetail(error ?? message ?? "");
+    if (detail !== null) entry.detail = detail;
+    entries.push(entry);
+  }
+  return entries.slice(-MAX_EXCERPT_ENTRIES);
+}
+
+/**
+ * Recover an excerpt for a known runner.  The explicit `excludeSession` is a
+ * required safety proof: without the current session id, this script cannot
+ * distinguish a prior matching transcript from the file the caller is writing.
+ */
+export function recoverRunnerTranscript({ rootDir, runner, excludeSession, env = process.env, homedirFn = homedir } = {}) {
+  const found = priorProjectMatchingCandidates({ rootDir, runner, excludeSession, env, homedirFn });
+  if (found.unavailable) return found.unavailable;
+  const selected = found.candidates[0];
+  const bytes = readTranscriptPrefix(selected.filePath, MAX_EXCERPT_BYTES);
+  const excerpt = bytes === null ? [] : operationalExcerpt(bytes);
+  if (excerpt.length === 0) return unavailable(runner, "prior-project-matching-transcript-has-no-operational-excerpt");
+  return {
+    schema: SCHEMA,
+    status: "available",
+    runner,
+    selectedSessionId: selected.sessionId,
+    excerpt,
+  };
+}
+
+/**
+ * List every metadata-authenticated prior session.  This deliberately exposes
+ * neither storage paths nor transcript bodies; an empty excerpt is meaningful
+ * and does not make an otherwise authenticated session disappear.
+ */
+export function listRunnerTranscripts(options = {}) {
+  const conflict = claimedSessionConflict(options);
+  if (conflict !== null) return conflict;
+  const { pageSize, cursor } = options;
+  const paged = pageSize !== undefined;
+  if (paged && !(Number.isSafeInteger(pageSize) && pageSize >= 1 && pageSize <= MAX_PAGE_SIZE)) {
+    return unavailable(CODEX_RUNNER, "invalid-page-size");
+  }
+  const after = cursor === undefined ? null : decodeListCursor(cursor);
+  if (cursor !== undefined && (after === null || !paged)) return unavailable(CODEX_RUNNER, "invalid-cursor");
+  const found = priorProjectMatchingCandidates(options);
+  if (found.unavailable) return found.unavailable;
+  // The position of each candidate in the total order: (mtime desc, session id, duplicate ordinal of equal segments).
+  const seen = new Map();
+  const keyed = found.candidates.map((candidate) => {
+    const base = `${candidate.mtimeMs}|${candidate.sessionId}`;
+    const ordinal = seen.get(base) ?? 0;
+    seen.set(base, ordinal + 1);
+    return { candidate, key: [candidate.mtimeMs, candidate.sessionId, ordinal] };
+  });
+  const remaining = after === null ? keyed : keyed.filter((entry) => listKeyOrder(entry.key, after) > 0);
+  const slice = paged ? remaining.slice(0, pageSize) : remaining;
+  const more = slice.length < remaining.length;
+  const nextCursor = more ? encodeListCursor(slice[slice.length - 1].key) : null;
+  return {
+    schema: SCHEMA,
+    status: "available",
+    runner: CODEX_RUNNER,
+    // The candidate enumeration is capped; metadata is complete only when that cap did not truncate it.
+    metadataComplete: found.boundReached !== true,
+    page: {
+      pageSize: paged ? pageSize : null,
+      returned: slice.length,
+      total: keyed.length,
+      more,
+      nextCursor,
+      nextCall: more ? { operation: "list", pageSize, cursor: nextCursor } : null,
+      candidateBoundReached: found.boundReached === true,
+    },
+    sessions: slice.map(({ candidate }) => ({
+      sessionId: candidate.sessionId,
+      excerpt: operationalExcerpt(readTranscriptPrefix(candidate.filePath, MAX_EXCERPT_BYTES) ?? Buffer.alloc(0)),
+    })),
+  };
+}
+
+const MAX_PAGE_SIZE = 500;
+
+const MAX_WINDOW_BYTES = 8 * 1024 * 1024;
+
+function encodeListCursor(key) { return Buffer.from(JSON.stringify(key)).toString("base64url"); }
+
+function decodeListCursor(value) {
+  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{1,1024}$/u.test(value)) return null;
+  try {
+    const key = JSON.parse(Buffer.from(value, "base64url").toString("utf8"));
+    return Array.isArray(key) && key.length === 3 && typeof key[0] === "number" && Number.isFinite(key[0])
+      && typeof key[1] === "string" && Number.isSafeInteger(key[2]) && key[2] >= 0 ? key : null;
+  } catch { return null; }
+}
+
+/** Order of two list keys in the list's own order: mtime descending, then session id, then duplicate ordinal. */
+function listKeyOrder(left, right) {
+  if (left[0] !== right[0]) return right[0] - left[0];
+  if (left[1] !== right[1]) return left[1] < right[1] ? -1 : 1;
+  return left[2] - right[2];
+}
+
+/**
+ * Read one bounded window of one session's merged raw events, resumable by cursor. The window holds whole lines only (a
+ * single line longer than the window is returned whole). `eventsComplete` is true only for the window that reaches the end;
+ * `metadataComplete` says the session's segments were authenticated and read as a snapshot. The cursor binds the byte offset
+ * to the session digest, so a session that changed between windows is `cursor-stale`, never a silently shifted read.
+ */
+export function readRunnerTranscriptWindow({ windowBytes, cursor, ...options } = {}) {
+  if (!(Number.isSafeInteger(windowBytes) && windowBytes >= 1 && windowBytes <= MAX_WINDOW_BYTES)) {
+    return unavailable(CODEX_RUNNER, "invalid-window-size");
+  }
+  let offset = 0;
+  let digest = null;
+  if (cursor !== undefined) {
+    const match = typeof cursor === "string" ? /^(\d{1,15})\.([0-9a-f]{16})$/u.exec(cursor) : null;
+    if (match === null) return unavailable(CODEX_RUNNER, "invalid-cursor");
+    offset = Number(match[1]);
+    digest = match[2];
+  }
+  const whole = readRunnerTranscript(options);
+  if (whole.status !== "available") return whole;
+  const all = whole.bytes;
+  const wholeDigest = createHash("sha256").update(all).digest("hex").slice(0, 16);
+  if (digest !== null && (digest !== wholeDigest || offset >= all.length)) return unavailable(CODEX_RUNNER, "cursor-stale");
+  let end = Math.min(all.length, offset + windowBytes);
+  if (end < all.length && all[end - 1] !== 10) {
+    const lastNewline = all.subarray(offset, end).lastIndexOf(10);
+    if (lastNewline >= 0) end = offset + lastNewline + 1;
+    else { const next = all.indexOf(10, end); end = next < 0 ? all.length : next + 1; }
+  }
+  const bytes = all.subarray(offset, end);
+  const done = end >= all.length;
+  const nextCursor = done ? null : `${end}.${wholeDigest}`;
+  return {
+    schema: SCHEMA, status: "available", runner: CODEX_RUNNER,
+    segmentCount: whole.segmentCount, segmentOrder: whole.segmentOrder,
+    metadataComplete: true,
+    eventsComplete: done,
+    startOffset: offset, endOffset: end, totalBytes: all.length,
+    lineCount: bytes.toString("utf8").split("\n").filter((line) => line !== "").length,
+    nextCursor,
+    nextCall: done ? null : { operation: "read", windowBytes, cursor: nextCursor },
+    bytes,
+  };
+}
+
+/**
+ * Read every project-authenticated segment selected by one public session id.
+ * Storage mtime, then pathname, gives a deterministic storage order, not a claim
+ * about event chronology. No unrelated/current session or child session is inferred.
+ * This explicit read has no transcript size cap. Raw `bytes` are only emitted by
+ * the CLI's requested `read` operation; recovery/list stay bounded excerpts.
+ */
+export function readRunnerTranscript({ sessionId, ...options } = {}) {
+  const conflict = claimedSessionConflict(options);
+  if (conflict !== null) return conflict;
+  const found = priorProjectMatchingCandidates(options);
+  if (found.unavailable) return found.unavailable;
+  if (typeof sessionId !== "string" || sessionId.trim() === "") {
+    return unavailable(CODEX_RUNNER, "requested-session-unavailable");
+  }
+  const matches = found.candidates.filter((candidate) => candidate.sessionId === sessionId);
+  if (matches.length === 0) return unavailable(CODEX_RUNNER, "requested-session-unavailable");
+  const currentRoot = realDirectory(options.rootDir);
+  if (currentRoot === null) return unavailable(CODEX_RUNNER, "requested-session-unavailable");
+  const projectIdentity = repositoryPathIdentityOrSelf(currentRoot);
+  const segments = [...matches].sort((left, right) => left.mtimeMs - right.mtimeMs
+    || (left.filePath < right.filePath ? -1 : left.filePath > right.filePath ? 1 : 0));
+  const snapshots = [];
+  try {
+    for (const segment of segments) {
+      const before = lstatSync(segment.filePath);
+      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1) throw new Error("segment-unsafe");
+      const identity = candidateMetadata(segment.filePath, projectIdentity);
+      if (identity?.sessionId !== sessionId) throw new Error("segment-identity-changed");
+      const bytes = readTranscriptBytes(segment.filePath);
+      const after = lstatSync(segment.filePath);
+      if (bytes === null || before.dev !== after.dev || before.ino !== after.ino
+        || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs
+        || bytes.length !== after.size || !after.isFile() || after.nlink !== 1) throw new Error("segment-changed");
+      snapshots.push({ segment, identity: after, bytes });
+    }
+    // Conserved membership and all physical snapshots are rechecked before any output.
+    const fresh = priorProjectMatchingCandidates(options);
+    const selectedPaths = fresh.candidates?.filter((candidate) => candidate.sessionId === sessionId)
+      .map((candidate) => candidate.filePath).sort();
+    if (JSON.stringify(selectedPaths) !== JSON.stringify(segments.map((segment) => segment.filePath).sort())) throw new Error("segments-changed");
+    for (const snapshot of snapshots) {
+      const after = lstatSync(snapshot.segment.filePath), before = snapshot.identity;
+      if (!after.isFile() || after.nlink !== 1 || before.dev !== after.dev || before.ino !== after.ino
+        || before.size !== after.size || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error("segment-changed");
+    }
+  } catch { return unavailable(CODEX_RUNNER, "requested-session-unavailable"); }
+  const chunks = [];
+  for (const snapshot of snapshots) {
+    if (chunks.length > 0 && chunks[chunks.length - 1].at(-1) !== 10) chunks.push(Buffer.from("\n"));
+    chunks.push(snapshot.bytes);
+  }
+  return { schema: SCHEMA, status: "available", runner: CODEX_RUNNER,
+    segmentCount: snapshots.length, segmentOrder: "storage-mtime-then-path", bytes: Buffer.concat(chunks) };
+}
+
+// ---------------------------------------------------------------------------------------------
+// export (ALF-C-N1-02C; item pipeline.forensics-and-audit-evidence-not-reconstructable)
+//
+// A project-bound, data-minimising export of ONE session: its project-authenticated segments are
+// merged and described by counts, per-segment sha256, record counts and first/last timestamps,
+// plus the token usage the host recorded. Neither a storage path nor a transcript body is emitted.
+//
+// Storage adapters (the only runner-specific part):
+//   codex        the existing Codex session collection (same candidate authentication as read).
+//   claude       <CLAUDE_CONFIG_DIR or ~/.claude>/projects/<project path, every non-alphanumeric
+//                character replaced by "-">/<id>.jsonl, direct children only. A file is a segment of
+//                session S when its records declare exactly one sessionId, S, and every cwd they
+//                declare is this project. Child (sub-agent) sessions live beside it, never as segments:
+//                <project directory>/<S>/subagents/agent-<agentId>.jsonl with agent-<agentId>.meta.json
+//                ({agentType, toolUseId, spawnDepth}; the layout guard-dispatch-budget.mjs and
+//                usage-ledger.mjs already rely on). A child is listed only when its own records declare
+//                session S and this project; its turn span in S comes from the meta toolUseId matched to
+//                the parent's tool_use / tool_result blocks.
+//   codex        a child is a project-authenticated session whose own session_meta declares
+//                source.subagent.thread_spawn.parent_thread_id = S (the spelling lib/runner-own-session-audit.mjs
+//                assumes; not verified against a live store). Its turn span comes from the parent's
+//                spawn_agent call/output and the last parent call or output naming the child.
+//   antigravity  the established brain layout (lib/current-session-artifact-export.mjs): the artifact root
+//                <...>/brain/<conversationId> and <artifactRoot>/.system_generated/logs/transcript.jsonl,
+//                resolved ONLY from the host context the Antigravity pretool hook supplies
+//                (`antigravityArtifactHost`, shaped by antigravityArtifactHostContext); no directory is listed or
+//                guessed. The CLI receives it from ONE place: the single-use, expiring handoff file the pretool hook
+//                writes (mode 0600, under the git common dir) for exactly this admitted argv of its own conversation
+//                (AC-175C, `main` -> exportFromCommandLine); no flag, path or environment variable carries it, and a
+//                missing or expired handoff is `antigravity-host-context-unavailable`, any other failure `-invalid`.
+//                The export is of the CURRENT conversation only. Child sessions are not recorded there.
+//
+// Turn model (emitted as `turns.model`): claude = one distinct assistant message.id (usage-ledger.mjs convention);
+// codex = one event_msg task_started record; antigravity = one turn.started record. A child's startTurnIndex is the
+// parent turn that issued it and endTurnIndex the parent turn in progress at the last parent record that names it
+// (Claude: its tool_result; Codex: the last call or output naming it); null where the runner does not record it.
+// ---------------------------------------------------------------------------------------------
+export const CLAUDE_RUNNER = "claude";
+
+export const ANTIGRAVITY_RUNNER = "antigravity";
+
+export const EXPORT_SEGMENT_ORDER = "first-record-timestamp-then-mtime-then-path";
+
+export const CODEX_USAGE_KEYS = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens", "total_tokens"];
+
+export const CLAUDE_USAGE_KEYS = ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"];
+
+export const ANTIGRAVITY_USAGE_KEYS = ["input_tokens", "cached_input_tokens", "output_tokens", "reasoning_output_tokens"];
+
+export const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T/u;
+
+export const noUsage = () => ({ status: "unavailable", reason: "transcript-carries-no-usage" });
+
+export const isCounter = (value) => Number.isSafeInteger(value) && value >= 0;
+
+/** The counters a usage object reports, restricted to `keys`; null unless at least one is present and every present one is valid. */
+export function observedCounters(usage, keys) {
+  if (usage === null || typeof usage !== "object" || Array.isArray(usage)) return null;
+  const counters = {};
+  for (const key of keys) {
+    if (usage[key] === undefined) continue;
+    if (!isCounter(usage[key])) return null;
+    counters[key] = usage[key];
+  }
+  return Object.keys(counters).length === 0 ? null : counters;
+}
+
+export function summedUsage(source, observations) {
+  if (observations.length === 0) return noUsage();
+  const counters = {};
+  for (const observation of observations) {
+    for (const [key, value] of Object.entries(observation)) counters[key] = (counters[key] ?? 0) + value;
+  }
+  return Object.values(counters).every(isCounter)
+    ? { status: "available", source, observations: observations.length, counters }
+    : noUsage();
+}
+
+/** Codex: the last COMPLETE token_count total_token_usage; an invalid one never replaces a valid one. */
+export function codexUsage(records) {
+  let last = null;
+  for (const row of records) {
+    if (row?.type !== "event_msg" || row.payload?.type !== "token_count") continue;
+    const usage = row.payload.info?.total_token_usage;
+    if (usage && typeof usage === "object" && CODEX_USAGE_KEYS.every((key) => isCounter(usage[key]))) {
+      last = Object.fromEntries(CODEX_USAGE_KEYS.map((key) => [key, usage[key]]));
+    }
+  }
+  return last === null ? noUsage() : { status: "available", source: "codex-token-count-total", observations: 1, counters: last };
+}

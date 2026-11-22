@@ -400,7 +400,7 @@ export function extractModule(model, map, moduleName) {
   const chunks = units.map((u) => {
     const { body, sites } = transformedBody(model, u, sourceDir, targetDir);
     importMetaSites += sites;
-    return u.kind === "declaration" ? `${u.lead}${plan.needsExport(u.name) ? "export " : ""}${body}` : `${u.lead}${body}`;
+    return u.kind === "declaration" ? `${u.lead}${u.names.some((nm) => plan.needsExport(nm)) ? "export " : ""}${body}` : `${u.lead}${body}`;
   });
   const imports = moduleImports(model, map, plan, moduleName);
   const reexports = [];
@@ -416,6 +416,9 @@ export function extractModule(model, map, moduleName) {
     for (const [to, names] of [...byModule.entries()].sort(([a], [b]) => (layerOf(map, a) - layerOf(map, b)) || (a < b ? -1 : 1))) {
       const rel = posix.relative(targetDir, moduleFilePath(map, to));
       reexports.push(`export { ${names.sort().join(", ")} } from "${rel.startsWith(".") ? rel : `./${rel}`}";`);
+    }
+    for (const u of model.units) {
+      if (u.kind === "reexport") reexports.push(`${u.lead}${u.body}`);
     }
   }
   const sections = [[...imports.external.map((e) => e.text), ...imports.siblingLines].join("\n"), reexports.join("\n"), chunks.join("\n\n")].filter(Boolean);

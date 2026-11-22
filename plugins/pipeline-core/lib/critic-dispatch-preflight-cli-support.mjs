@@ -1,0 +1,187 @@
+// SPDX-License-Identifier: SUL-1.0
+// Guard module "critic-dispatch-preflight-cli-support" (layer 0), split out of critic-dispatch-preflight.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+
+import { createHash } from "node:crypto";
+import { lstatSync, readFileSync, realpathSync } from "node:fs";
+import { isAbsolute, relative, resolve, sep } from "node:path";
+import { spawnSync } from "node:child_process";
+import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+
+export const CRITIC_DISPATCH_PREFLIGHT_SCHEMA = "pipeline.critic-dispatch-preflight.v1";
+
+export const EVIDENCE_SWEEP_SCHEMA = "pipeline.critic-dispatch-preflight-evidence-sweep.v1";
+
+/**
+ * The directory kinds ADR-0063 names as candidate homes for evidence: the
+ * ignored, machine-regenerated repo-root directory, and the tracked, durable
+ * citation-target directories (`backlog/evidence/` is fixed; `specs/*\/evidence/`
+ * is one instance per feature package and is discovered at sweep time).
+ */
+export const FIXED_EVIDENCE_LOCATIONS = [
+  { dir: "evidence", locationClass: "machine-regenerated (ignored, repo-root evidence/)" },
+  { dir: "backlog/evidence", locationClass: "durable citation target (tracked, backlog/evidence/)" },
+];
+
+export const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+const PATH_MAX = 240;
+
+const EVIDENCE_MAX_BYTES = 1024 * 1024;
+
+const CANDIDATE_SOURCE_MAX_BYTES = 16 * 1024 * 1024;
+
+export class CriticDispatchPreflightError extends Error {
+  constructor(code, message, details = null) {
+    super(message);
+    this.name = "CriticDispatchPreflightError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+// Only failures created at this producer's own branches supply typed source codes.
+// A foreign thrown value is rethrown unchanged and observed as CDP-UNEXPECTED.
+export const sourceFailureCodes = new WeakMap();
+
+export function fail(code, message, details = null) {
+  const error = new CriticDispatchPreflightError(code, message, details);
+  sourceFailureCodes.set(error, code);
+  throw error;
+}
+
+/** Trusted synchronous callback; its return and failures cannot affect admission. */
+export function observeSource(observer, stage, outcome, code, candidate, specSha256) {
+  if (typeof observer !== "function") return;
+  try {
+    observer({
+      schema: "pipeline.critic-preflight-observation.v1",
+      producer: "critic-dispatch-preflight",
+      observationRevision: 1,
+      stage, outcome, code,
+      candidate: candidate === null ? null : { commit: candidate.commit, tree: candidate.tree },
+      specSha256,
+    });
+  } catch {
+    // Observation cannot replace the already chosen producer result/exception.
+  }
+}
+
+export function sha256(bytes) { return createHash("sha256").update(bytes).digest("hex"); }
+
+export function compare(left, right) { return left < right ? -1 : left > right ? 1 : 0; }
+
+export function isObject(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
+
+export function normalizePath(value, label) {
+  if (typeof value !== "string" || value.length === 0 || value.length > PATH_MAX || value.trim() !== value
+    || value.includes("\\") || value.includes("\0") || isAbsolute(value) || value.startsWith("./") || value.endsWith("/")) {
+    fail("CDP-PATH", `${label} must be a bounded normalized repository-relative path: relative to the repository root, no leading "./" or "/", no trailing "/", no backslash, no ".." segment (for example "specs/<feature>/spec.md").`);
+  }
+  if (value.split("/").some((part) => part === "" || part === "." || part === "..")) {
+    fail("CDP-PATH", `${label} must be a bounded normalized repository-relative path: relative to the repository root, no leading "./" or "/", no trailing "/", no backslash, no ".." segment (for example "specs/<feature>/spec.md").`);
+  }
+  return value;
+}
+
+export function uniquePaths(values, label) {
+  if (!Array.isArray(values)) fail("CDP-PATHS", `${label} must be an array.`);
+  const paths = values.map((path) => normalizePath(path, label)).sort(compare);
+  if (new Set(paths).size !== paths.length) fail("CDP-DUPLICATE-PATH", `${label} contains a duplicate path.`);
+  return paths;
+}
+
+export function currentArtifactScope(value) {
+  if (!isObject(value) || JSON.stringify(Object.keys(value).sort()) !== JSON.stringify(["kind", "paths"])) {
+    fail("CDP-SCOPE", "Current-artifact review scope must be closed.");
+  }
+  if (value.kind !== "current-artifacts") fail("CDP-SCOPE", "Unsupported current-artifact review scope.");
+  const paths = uniquePaths(value.paths, "current-artifact path");
+  if (paths.length === 0 || paths.length > 128 || JSON.stringify(paths) !== JSON.stringify(value.paths)) {
+    fail("CDP-SCOPE", "Current-artifact paths must be nonempty lexical unique paths.");
+  }
+  return { kind: "current-artifacts", paths };
+}
+
+export function gitOrNull(root, args) {
+  const result = spawnSync("git", ["-C", root, ...args], {
+    encoding: "utf8",
+    env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" },
+    shell: false,
+    timeout: 10_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (!isSuccessfulSpawn(result)) return null;
+  return String(result.stdout).trim();
+}
+
+export function git(root, args) {
+  const value = gitOrNull(root, args);
+  if (value === null) fail("CDP-GIT", `Git observation failed for ${args[0]}.`);
+  return value;
+}
+
+/**
+ * A root commit has no parent, so the base a caller offers it is the empty
+ * tree -- and `^{commit}` peeling of the empty tree fails, because the empty
+ * tree is not a commit. Diffing a commit against the empty tree is ordinary,
+ * well-defined git; only the commit-peel of that one sentinel value is not.
+ * Every other base ref still resolves exactly as before: this is one more
+ * chance given only to a base that already failed commit-peeling, not a
+ * relaxation of what counts as a valid base.
+ */
+function emptyTreeOid(root) {
+  const result = spawnSync("git", ["-C", root, "hash-object", "-t", "tree", "--stdin"], {
+    input: "",
+    encoding: "utf8",
+    env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" },
+    shell: false,
+    timeout: 10_000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (!isSuccessfulSpawn(result)) fail("CDP-GIT", "Git observation failed for hash-object.");
+  return String(result.stdout).trim();
+}
+
+export function resolveBase(root, base) {
+  const baseCommit = gitOrNull(root, ["rev-parse", "--verify", `${base}^{commit}`]);
+  if (baseCommit !== null) return { commit: baseCommit, tree: git(root, ["rev-parse", `${baseCommit}^{tree}`]) };
+  const baseTree = gitOrNull(root, ["rev-parse", "--verify", `${base}^{tree}`]);
+  if (baseTree !== null && baseTree === emptyTreeOid(root)) return { commit: null, tree: baseTree };
+  fail("CDP-GIT", "Git observation failed for rev-parse.");
+}
+
+export function candidateText(root, candidate, path) {
+  const result = spawnSync("git", ["-C", root, "show", `${candidate}:${path}`], {
+    encoding: "utf8",
+    env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" },
+    shell: false,
+    timeout: 10_000,
+    maxBuffer: CANDIDATE_SOURCE_MAX_BYTES,
+  });
+  if (!isSuccessfulSpawn(result)) fail("CDP-CANDIDATE-READ", `Cannot read candidate path: ${path}`);
+  return String(result.stdout);
+}
+
+export function candidateBytes(root, candidate, path) {
+  const result = spawnSync("git", ["-C", root, "show", `${candidate}:${path}`], {
+    encoding: null,
+    env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" },
+    shell: false,
+    timeout: 10_000,
+    maxBuffer: CANDIDATE_SOURCE_MAX_BYTES,
+  });
+  if (!isSuccessfulSpawn(result)) fail("CDP-CANDIDATE-READ", `Cannot read candidate path: ${path}`);
+  return result.stdout;
+}
+
+export const CCI_COMMAND_HINT = "Run critic-correction-input-bindings.mjs derive --base <base> --head <candidate> and pass its file as correctionInputBindings";
+
+export function localEvidence(root, path) {
+  const realRoot = realpathSync(root);
+  const absolute = resolve(realRoot, path);
+  const rel = relative(realRoot, absolute);
+  if (rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) fail("CDP-EVIDENCE-PATH", "Evidence path escapes the repository root.");
+  const stat = lstatSync(absolute);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > EVIDENCE_MAX_BYTES) fail("CDP-EVIDENCE-FILE", `Evidence is not a bounded regular file: ${path}`);
+  return readFileSync(absolute);
+}

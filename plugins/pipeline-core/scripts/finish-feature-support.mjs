@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: SUL-1.0
+// Guard module "finish-feature-support" (layer 0), split out of finish-feature.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
+import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+
+const HERE = new URL(".", import.meta.url);
+
+export const COORDINATOR = fileURLToPath(new URL("./close-coordinator.mjs", HERE));
+
+export const STATE_WRITER = fileURLToPath(new URL("./pipeline-state.mjs", HERE));
+
+export const OWNER_ROUTE = fileURLToPath(new URL("./continuity-owner-route.mjs", HERE));
+
+export const PREPARE_DISPATCH = fileURLToPath(new URL("./prepare-dispatch.mjs", HERE));
+
+export const VERIFY_PRODUCER = fileURLToPath(new URL("./verify-evidence-producer.mjs", HERE));
+
+export const REGISTER_PACKAGE = fileURLToPath(new URL("./register-feature-package.mjs", HERE));
+
+export const SECURITY_SCAN = fileURLToPath(new URL("./security-scan.mjs", HERE));
+
+export const PLUGIN_MANIFEST = fileURLToPath(new URL("../.claude-plugin/plugin.json", HERE));
+
+export const FEATURE = /^[a-z][a-z0-9-]{2,63}$/u;
+
+export const SBOM_OUTPUTS = Object.freeze(["record.json", "cyclonedx.json", "spdx.json", "override-request.json", "override-proof.json"]);
+
+export const PO_HUMAN_APPROVAL = fileURLToPath(new URL("./po-human-approval.mjs", HERE));
+
+// C34-F1: the PO's signing step is the shared copy-safe block for the PO's own terminal, as at the design and push gates, never one raw line a terminal wraps.
+export const poSignBlock = (label, root, requestPath) => renderPoTerminalCommand({ label, executable: process.execPath, argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
+
+// P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
+export const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);
+
+export function fail(code, message) { const error = new Error(message); error.code = code; throw error; }
+
+function parseJsonOutput(result, code) {
+  if (result?.status !== 0) {
+    // P3: the coordinator and the State writer print a typed refusal as JSON on STDOUT with an empty stderr; the old text was a bare "Command failed."
+    let refusal = null;
+    try { const value = JSON.parse(String(result?.stdout ?? "")); if (value !== null && typeof value === "object" && typeof value.code === "string") refusal = value; } catch { /* plain text */ }
+    const text = String(result?.stderr ?? "").trim() || (refusal === null ? String(result?.stdout ?? "").trim() : "");
+    const error = new Error(refusal === null ? (text || "Command failed.") : `${refusal.code}: ${refusal.message ?? "refused"}${text === "" ? "" : ` (${text})`}`);
+    error.code = code;
+    if (refusal !== null) { error.refusalCode = refusal.code; error.refusalMessage = String(refusal.message ?? ""); }
+    throw error;
+  }
+  try { return JSON.parse(String(result.stdout)); } catch { fail(code, "Command did not return one JSON object."); }
+}
+
+export function statePathFor(root) {
+  try { const authority = resolveProjectAuthorityPaths({ rootDir: root }); if (authority.status === "ready") return authority.state; } catch { /* the conventional paths below */ }
+  return existsSync(resolve(root, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE;
+}
+
+export function readFeatureState(root, deps) {
+  const read = deps.readFileSyncFn ?? readFileSync;
+  let state;
+  try { state = JSON.parse(read(resolve(root, statePathFor(root)), "utf8")); } catch { fail("FINISH-STATE", "Pipeline State is unavailable."); }
+  if (state === null || typeof state !== "object" || Array.isArray(state)) fail("FINISH-STATE", "Pipeline State is invalid.");
+  return state;
+}
+
+// C33-GFS4 (AC-108, greenfield blocker 7): every stage runs through a spawnSync with no timeout (a kill would leave a half stage) and the one JSON line comes
+// last, so a one-shot close in a background shell was silent for its whole length. One stderr line names the stage (the script and its verb, never a path or a
+// digest) and the seconds since this process started, written before the stage runs; the quick git reads are no stage. stdout, exit codes and stages are unchanged.
+const PROCESS_STARTED_AT = Date.now();
+
+export function withStageProgress(inner) {
+  return (executable, argv) => {
+    if (executable !== "git") {
+      const script = String(argv?.[0] ?? executable).split(/[\\/]/u).at(-1);
+      const verb = /^[a-z][a-z0-9-]*$/u.test(String(argv?.[1] ?? "")) ? ` ${argv[1]}` : "";
+      process.stderr.write(`finish-feature: stage ${script}${verb} started, ${Math.round((Date.now() - PROCESS_STARTED_AT) / 1000)} s elapsed\n`);
+    }
+    return inner(executable, argv);
+  };
+}
+
+export function command(runner, executable, argv, code) { return parseJsonOutput(runner(executable, argv), code); }
+
+// C30G-D1: a refused owner-route entry ends its stderr with the one-line result envelope, whose `message` is the entry's own refusal text. The plain lines before it stay; the raw JSON does not.
+export function withEntryRefusalText(message) {
+  const lines = String(message ?? "").trim().split("\n");
+  let envelope = null;
+  try { envelope = JSON.parse(lines.at(-1)); } catch { envelope = null; }
+  if (envelope?.schema !== "pipeline.continuity-owner-route-result.v1") return String(message ?? "");
+  const plain = lines.slice(0, -1).join("\n").trim();
+  const entry = typeof envelope.message === "string" ? envelope.message.trim() : "";
+  return [plain, `${envelope.code ?? "refused"}${entry === "" || plain.includes(entry) ? "" : `: ${entry}`}`].filter(Boolean).join(" ");
+}
+
+export function flagPairs(values) {
+  const argv = [];
+  for (const [name, value] of Object.entries(values)) {
+    if (value === null || value === undefined) continue;
+    if (name === "activate" || name === "apply") {
+      if (value === true) argv.push(`--${name}`);
+      continue;
+    }
+    argv.push(`--${name}`, value);
+  }
+  return argv;
+}
+
+/** Applies exactly the coordinator-returned action bound to `plan` (never a reconstructed one). */
+export function applyBound(runner, plan, values, code, subcommand) {
+  if (!/^[a-f0-9]{64}$/u.test(plan?.planSha256 ?? "")) fail("FINISH-PLAN", "Coordinator plan lacks an exact digest.");
+  const expectedArgv = [COORDINATOR, subcommand, ...flagPairs({ ...values, "plan-sha256": plan.planSha256, activate: true })];
+  if (plan.nextAction?.executable !== process.execPath
+    || JSON.stringify(plan.nextAction?.argv) !== JSON.stringify(expectedArgv)) {
+    fail("FINISH-PLAN-ACTION", "Coordinator plan did not return the exact bound apply action.");
+  }
+  const applied = command(runner, plan.nextAction.executable, plan.nextAction.argv, code);
+  if (!new Set(["applied", "replayed"]).has(applied?.status)) fail(code, "Coordinator did not durably apply its exact plan.");
+  return applied;
+}
+
+/**
+ * C29 (Codex run 3, C2): the secret check of the close's generated files under specs/<feature>/ and audit-bundles/<feature>/,
+ * run before the close's irreversible State transition (security-scan.mjs --close-postimages, exit 2 = must stop). Returns the
+ * blocking scan or null. Only an explicit blocking result stops: the full scan on the frozen candidate stays the binding gate.
+ */
+export function closePostimageScanStop(runner, root, featureId) {
+  if (typeof featureId !== "string" || featureId === "") return null;
+  const out = runner(process.execPath, [SECURITY_SCAN, "--root", root, "--close-postimages", featureId]);
+  let scan = null;
+  try { scan = JSON.parse(String(out?.stdout ?? "").trim().split("\n").at(-1)); } catch { scan = null; }
+  return out?.status === 2 && scan?.blocking === true ? scan : null;
+}
+
+export function closePostimageScanText(scan) {
+  const named = (scan.findings ?? []).slice(0, 10).map((finding) => `${finding.path}:${finding.line} (${finding.rule})`).join(", ");
+  return scan.status === "error" ? `The secret check of the close outputs could not run: ${scan.reason}.` : `The close outputs hold ${scan.findings.length} blocking secret finding(s): ${named}.`;
+}
+
+export const POSTIMAGE_REPAIR = "a real secret: remove it from the source the file was generated from (dispatch briefing, record or evidence) so the regenerated output no longer holds it; a reviewed public value in a generated file: put that exact path and line on the ignore route the close-feature skill names (gitleaks-repair-ignore.mjs --prepare-gate, then --approve-new), and leave the modified .gitleaksignore uncommitted, it travels in the one close commit";
+
+// ---- P3 (C20D-P3-ONE-SHOT-CLOSE, AC-108): one agent command for the whole local close ------------------------------------------------------
+// finish-feature.mjs already owns the stage order (start, checkpoint, prepared, State close) and the G20-66 commit capability of each stage, so the
+// one-shot mode extends THIS driver instead of the coordinator's `drive`, which walks one phase per call and has no stage before the start.
+// It runs only the sanctioned verbs, each through the injectable runner, signs nothing and pushes nothing. Every point that needs a human, or a
+// repair, is a typed stop: { code, reason, repair } with the rerun command; it never guesses an input.
+export const sha256Hex = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+export const EMPTY_SHA256 = sha256Hex("");
+
+export const HEX32 = /^[a-f0-9]{32}$/u;
+
+export function writeRepoJson(root, path, value) { const target = resolve(root, path); mkdirSync(dirname(target), { recursive: true }); writeFileSync(target, `${JSON.stringify(value, null, 2)}\n`); return path; }
+
+// ADR-0106 stage 1 (C33-ACC-S3; PO decision E1): in `signature` mode the product acceptance is the PO's signed proof. Only a committed, valid `chat` takes the chat path; a missing, invalid, unreadable or uncommitted
+// value, a throwing reader and an answer that is not exactly `chat` all take the signature path (the strongest on anything unproven, as every other consumer of the reader). `deps.readApprovalMode` is the injectable reader.
+export function acceptanceBasis(root, deps = {}) {
+  try { return (deps.readApprovalMode ?? ((dir) => readHumanApprovalMode(dir, { legacyKind: "push" })))(root)?.mode === "chat" ? "chat" : "signature"; } catch { return "signature"; }
+}
+
+export const SIGNATURE_EVIDENCE = Object.freeze({ request: "acceptance-signature-request.json", proof: "acceptance-signature-proof.json" });
+
+export const readJsonFile = (root, path) => { try { return JSON.parse(readFileSync(resolve(root, path), "utf8")); } catch { return null; } };
+
+export function trustAnchorsOf(root) { const policy = readCriticalHumanProofPolicy(root); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; }
+
+/**
+ * `--stage` (C28c, PO decision 2026-11-11), the last argument of `--one-shot`: when the result names the commit the close needs (status commit-required, or the commit-pending stop),
+ * stage exactly `commit.paths` with the add form its own first step prescribes (`git add -f --` when it says so), and report them in `staged`. It never commits: the commit
+ * stays the caller's one step (the pre-commit hook admits exactly these bytes), and nothing else in the tree is staged. A path that cannot be staged stops the staging and is named.
+ */
+export function stageOneShotCommit(root, result) {
+  const paths = result?.commit?.paths;
+  if (!Array.isArray(paths) || paths.length === 0 || (result.status !== "commit-required" && result.stop?.code !== "ONESHOT-COMMIT-PENDING")) return result;
+  const force = typeof result.commit.steps?.[0] === "string" && result.commit.steps[0].startsWith("git add -f --");
+  const staged = [];
+  for (const path of paths) {
+    if (typeof path !== "string" || path === "" || isAbsolute(path) || path.split("/").includes("..")) return { ...result, staged, stageRefused: String(path) };
+    const added = spawnSync("git", ["-C", root, "add", ...(force ? ["-f"] : []), "--", path], { encoding: "utf8", shell: false, timeout: 10000 });
+    if (added.status !== 0) return { ...result, staged, stageRefused: path };
+    staged.push(path);
+  }
+  return { ...result, staged };
+}
+
+// Candidate 29 (Codex greenfield run 3, T1): `--one-shot` (and `--stage`) had to be the first (last) argument; the same
+// flags in another order ended in FINISH-USAGE. No flag value may start with `--`, so neither word can be a value: each
+// is taken from any position, at most once, and the remaining words are the flag/value pairs as before.
+export function splitOneShotArgv(argv) {
+  const count = (word) => argv.filter((entry) => entry === word).length;
+  if (count("--one-shot") !== 1) return null;
+  if (count("--stage") > 1) fail("FINISH-USAGE", "--stage may be given at most once");
+  return { stage: count("--stage") === 1, rest: argv.filter((entry) => entry !== "--one-shot" && entry !== "--stage") };
+}
+
+export function parseOneShot(argvWithStage) {
+  const split = splitOneShotArgv(["--one-shot", ...argvWithStage.filter((entry) => entry !== "--one-shot")]);
+  const stage = split.stage;
+  const argv = split.rest;
+  const allowed = ["--root", "--by", "--architecture-impact", "--critic-packet-id", "--resume-lifecycle-id", "--human-acceptance", "--human-decline", "--open-checks", "--sbom-override-proof", "--acceptance-proof", "--started-note"]; const value = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    const flag = argv[i]; const next = argv[i + 1];
+    if (!allowed.includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<exactly the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage] (the first call runs the candidate Verify and, only when it passed, stops once with the acceptance question for the human; a SBOM finding that blocks the close is named with its repair, and only the PO's signed override, written by the signing command next to the request the stop prints, passes it; in signature mode, the default unless a committed gates.human_approval (or, without it, gates.push_approval) says chat, the acceptance is the PO's signature too: the stop ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED prints the request and the one signing command, and the rerun carries --acceptance-proof; --stage, last, stages exactly the paths of the commit the result asks for and never commits)");
+    value[flag] = next;
+  }
+  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], criticPacketId: value["--critic-packet-id"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null, humanAcceptance: value["--human-acceptance"] ?? null, humanDecline: value["--human-decline"] ?? null, openChecks: value["--open-checks"] === undefined ? null : value["--open-checks"].split(";"), sbomOverrideProof: value["--sbom-override-proof"] ?? null, acceptanceProof: value["--acceptance-proof"] ?? null, startedNote: value["--started-note"] ?? null, stage };
+}
+
+export function parse(argv) {
+  const value = {};
+  for (let i = 0; i < argv.length; i += 2) {
+    const flag = argv[i]; const next = argv[i + 1];
+    if (!["--root", "--by", "--architecture-impact", "--audit-request", "--critic-verify-lifecycle", "--continuity-close-request", "--resume-lifecycle-id"].includes(flag) || next === undefined || next.startsWith("--") || Object.hasOwn(value, flag)) fail("FINISH-USAGE", "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] (the normal close on every runner; it collects the evidence itself). With every input already at hand: finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]");
+    value[flag] = next;
+  }
+  return { rootDir: value["--root"] ?? process.cwd(), by: value["--by"], architectureImpact: value["--architecture-impact"], auditRequest: value["--audit-request"], criticVerifyLifecycle: value["--critic-verify-lifecycle"], continuityCloseRequest: value["--continuity-close-request"] ?? null, resumeLifecycleId: value["--resume-lifecycle-id"] ?? null };
+}
+
+// C32 (Codex greenfield report): a lone --help prints the usage and exits zero, like the other scripts of the close.
+export const FINISH_HELP = "Usage: finish-feature.mjs --one-shot --by <name> --architecture-impact <value> [--root <repo>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>] [--open-checks \"<check; check>\"] [--human-acceptance \"<the fixed yes form>\" | --human-decline \"<the human's literal answer>\"] [--sbom-override-proof scratch/sbom-override-proof-<16 hex>.json] [--acceptance-proof scratch/acceptance-proof-<16 hex>.json] [--started-note \"<one line: how you really started the result>\"] [--stage]\n       finish-feature.mjs --root <repo> --by <name> --architecture-impact <value> --audit-request <repo-relative-json> --critic-verify-lifecycle <receipt-id> [--continuity-close-request <repo-relative-json>] [--resume-lifecycle-id <id>]\nThe first form is the normal close on every runner: it collects the evidence itself and stops with the next step; the second takes every input already at hand. Each prints one JSON object on stdout; a stop prints its repair on stderr and exits 2.";

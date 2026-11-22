@@ -1,226 +1,13 @@
 // SPDX-License-Identifier: SUL-1.0
-/**
- * FANOUT slice S1: the slice-queue library.
- *
- * Design: specs/sprint-alfred-epic/design/fanout-enforcement-design.md sections 3.1
- * (queue format), 3.5 (`validateSliceQueue`) and 6 (row "S1 queue lib").
- *
- * PURE: no hook wiring, no CLI, no private state. The only I/O is
- * `loadSliceQueue` reading one file, and that reader is injectable. Protected
- * patterns and any protected-path inventory are INJECTED, never read here.
- *
- * Settled interpretations (Elephant-approved, applied exactly):
- *   - Scopes are repo-relative, backslash-normalised and case-folded on win32/darwin
- *     only. A queue that is valid on linux but collides under folding gets a
- *     `SQ-WARN-CASEFOLD` warning there. Absolute, drive, UNC, home and `..` scopes
- *     are refused (`SQ-SCOPE`). Brace expansion and globstar are supported;
- *     a character class is over-approximated as ONE arbitrary character. A trailing
- *     slash marks a directory; a literal last segment without a dot is a directory
- *     prefix. Overlap is decided by exact language intersection of the segment
- *     patterns, so every doubt resolves toward "overlaps" (the safe direction).
- *   - Terminal slices (caller-supplied `terminalIds`, plus declared `cancelled`)
- *     are ignored by the overlap, monolith, protected and commit rules. They are NOT
- *     ignored by the schema, shared-surface and tier rules, which are properties of
- *     the queue text rather than of what runs concurrently.
- *   - `readyAndLive` takes injected records, ledger-live ids and heartbeats, in
- *     shapes compatible with fanout-ledger.mjs `liveSlices`/`staleSlices`. A
- *     terminal record ends liveness; a silent live slice is NEVER freed (it stays
- *     live and is listed in `silent`). Default attempt cap: 2.
- *
- * Judgement calls where the design is silent (strictest reading chosen):
- *   - The schema is closed: an unknown key is `SQ-SCHEMA`, so a typo such as
- *     `dependson` cannot silently drop an ordering edge.
- *   - A leading dot is not an extension dot: `.claude` is a directory prefix, while
- *     `.eslintrc.json` stays one file. (Literal reading would make `.claude` a file.)
- *   - Un-ordered means "neither reaches the other in the dependency DAG", computed
- *     over ALL slices, so an ordering that runs through a terminal slice still counts.
- *   - "Verify scope" for the test-heavy warning = a test-looking path in writeScope
- *     or readScope (the queue format has no dedicated verify field).
- *   - The default critical-path and shared-surface lists are conservative defaults;
- *     both are overridable (`criticalPathPatterns`, `sharedSurfaces`).
- */
-import { readFileSync, statSync } from "node:fs";
 
+import { readFileSync, statSync } from "node:fs";
 import { readGovernedItemIntegrationReadiness } from "./native-goldfish-host-state.mjs";
 import { validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { isSafeTaskId, isTerminalOutcome } from "./dispatch-record.mjs";
+import { CANCEL_CLASSES, COMMIT_MODES, CONTROL_CHARS, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_KEYS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, FEATURE, GLOB_CHARS, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ISO_UTC, ITEM_QUEUE_SCHEMA, LIMIT_KEYS, LOAD_CLASSES, MAX_QUEUE_BYTES, MAX_SCOPE_LENGTH, MINUTE_MS, SLICE_KEYS, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, TEST_LOOKING, TOP_KEYS, UNCLASSIFIED_CANCEL, bracketsClosed, checkCancelClass, classEnd, expandBraces, foldsCase, isLine, isObject, isSliceId, parseTime, resolveNow, toIdList, validRedProof } from "./slice-queue-support.mjs";
 
-export const SLICE_QUEUE_SCHEMA = "pipeline.slice-queue.v1";
-export const ITEM_QUEUE_SCHEMA = "pipeline.slice-queue.v2";
-export const SLICE_STATES = Object.freeze(["ready", "hold-po", "blocked-external", "deferred", "cancelled"]);
-export const SLICE_TIERS = Object.freeze(["mechanic", "implementor", "deep", "critic"]);
-export const COMMIT_MODES = Object.freeze(["host-commit", "worktree", "diff-only", "self-commit"]);
-export const LOAD_CLASSES = Object.freeze(["light", "test-heavy"]);
-/** D75: why a slice was cancelled. A later re-dispatch is decided from the class, never from the free-text reason. */
-export const CANCEL_CLASSES = Object.freeze(["budget", "wrong-premise", "review-defect", "integrated-elsewhere", "superseded"]);
-/** What a cancelled row without a class (cancelled before D75) is reported as; it is never an accepted input value. */
-export const UNCLASSIFIED_CANCEL = "unclassified";
-/** One line per class: what it asserts and what follows for a re-dispatch. Shown in every refusal so a fresh agent learns the vocabulary from the message alone. */
-export const CANCEL_CLASS_HELP = Object.freeze({
-  budget: "the Goldfish ran out of tool budget; the work itself is sound, so re-dispatch with a continuation card",
-  "wrong-premise": "the briefing rested on a false premise; run recon and rewrite the briefing before any re-dispatch",
-  "review-defect": "an independent review found the delivered work defective; re-dispatch with the review findings in the briefing",
-  "integrated-elsewhere": "the work already landed through another slice or commit; do not re-dispatch it",
-  superseded: "a newer slice or decision replaces it; do not re-dispatch it",
-});
-/** Validates a cancel class. A missing, empty, unknown or non-string value (including the reserved word `unclassified`) is refused SQ-CANCEL-CLASS with a repair. */
-export function checkCancelClass(value) {
-  if (typeof value === "string" && CANCEL_CLASSES.includes(value)) return { ok: true, cancelClass: value };
-  const shown = value === undefined || value === null ? "none" : JSON.stringify(value)?.slice(0, 40);
-  return {
-    ok: false,
-    code: "SQ-CANCEL-CLASS",
-    reason: `a cancel needs a reason class, one of ${CANCEL_CLASSES.join("|")}; got ${shown}`,
-    repair: `give the class that says why the slice ends: ${CANCEL_CLASSES.map((name) => `${name} (${CANCEL_CLASS_HELP[name]})`).join("; ")}`,
-  };
-}
-/** ADR-0097: the closed red-before proof of a maintenance delivery: a pre-approval red Verify receipt, or the PO's labelled acknowledgement. */
-export function validRedProof(value) {
-  if (!isObject(value) || typeof value.ref !== "string" || value.ref === "" || value.ref.length > 200) return false;
-  const keys = Object.keys(value).sort().join(",");
-  if (value.kind === "verify-receipt") return keys === "kind,ref" && /^[a-f0-9]{64}$/u.test(value.ref);
-  if (value.kind === "po-acknowledgement") return keys === "kind,label,mode,ref" && ["signature", "chat-attributed-unattested"].includes(value.mode) && typeof value.label === "string" && value.label !== "";
-  return false;
-}
-export const DEFAULT_MAX_ATTEMPTS = 2;
-/** Same value as fanout-ledger.mjs `DEFAULT_STALE_AFTER_MINUTES` (pinned by a test). */
-export const DEFAULT_STALE_AFTER_MINUTES = 20;
-/** Outcomes (normalised) of a terminal record that did NOT deliver: the slice returns to ready with attempts+1. */
-export const HANDBACK_OUTCOMES = Object.freeze(["partial", "completed-no-delivery", "stopped-without-commit", "failed", "aborted", "error"]);
-export const HANDBACK_CLASSIFICATIONS = Object.freeze(["completed-undelivered", "stopped-without-commit"]);
-/** Files only the Elephant writes after slices land (ADR-0080 PSP-1 denylist, made concrete). */
-export const DEFAULT_SHARED_SURFACES = Object.freeze([
-  "docs/state.md",
-  "docs/state-archive/",
-  "docs/adr/README.md",
-  "backlog/index.json",
-  "backlog/STATUS.md",
-  "backlog/transitions*.ndjson",
-  "docs/*handover*",
-  "specs/*/*handover*",
-  "specs/*/*acceptance-matrix*",
-  "specs/*/*tracking-matrix*",
-]);
-/** Paths whose slice needs a critic follow-up slice (hook / guard / security / architecture). */
-export const DEFAULT_CRITICAL_PATH_PATTERNS = Object.freeze([
-  "(^|/)hooks?/",
-  "(^|/)guard[^/]*",
-  "(^|/)security[^/]*",
-  "(^|/)architecture[^/]*",
-]);
+export { CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMIT_MODES, DEFAULT_CRITICAL_PATH_PATTERNS, DEFAULT_MAX_ATTEMPTS, DEFAULT_SHARED_SURFACES, DEFAULT_STALE_AFTER_MINUTES, HANDBACK_CLASSIFICATIONS, HANDBACK_OUTCOMES, ITEM_QUEUE_SCHEMA, LOAD_CLASSES, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_STATES, SLICE_TIERS, UNCLASSIFIED_CANCEL, checkCancelClass, validRedProof } from "./slice-queue-support.mjs";
 
-const MINUTE_MS = 60_000;
-// One bound for every reader and writer of a delivery course. Each admitted item adds a slice and the
-// queue only grows during a feature, so 1 MiB was reached in practice (583 slices).
-export const SLICE_QUEUE_MAX_BYTES = 16 * 1024 * 1024;
-const MAX_QUEUE_BYTES = SLICE_QUEUE_MAX_BYTES;
-const MAX_SCOPE_LENGTH = 512;
-const MAX_ALTERNATIVES = 64;
-const GLOB_CHARS = /[*?[]/u;
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
-const FEATURE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const ISO_UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
-const TEST_LOOKING = /(^|\/)(tests?|__tests__)\/|\.(test|spec)\.[a-z0-9]+$/iu;
-const TOP_KEYS = new Set(["schema", "feature", "defaults", "limits", "monoliths", "slices"]);
-const DEFAULT_KEYS = new Set(["commitMode", "tier", "loadClass"]);
-const LIMIT_KEYS = new Set(["deadline", "maxAttemptsPerSlice"]);
-const SLICE_KEYS = new Set(["id", "title", "state", "holdReason", "dependsOn", "writeScope", "readScope", "tier", "tierReason", "commitMode", "loadClass", "briefing", "estimatedToolCalls", "cancelClass", "continuationOf"]);
-
-const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
-const isSliceId = (value) => isSafeTaskId(value) && value.length <= 128 && !value.includes("..");
-const isLine = (value) => typeof value === "string" && value.trim() !== "" && value.length <= 300 && !CONTROL_CHARS.test(value);
-const foldsCase = (platform) => platform === "win32" || platform === "darwin";
-const parseTime = (value) => (typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : Number.NaN);
-
-function resolveNow(now) {
-  const value = now === undefined ? Date.now() : typeof now === "function" ? now() : now;
-  if (typeof value !== "number" || !Number.isFinite(value)) throw new TypeError("now must be a finite millisecond timestamp or a function returning one");
-  return value;
-}
-function toIdList(value) {
-  if (typeof value === "string") return [value];
-  if (value === null || value === undefined || typeof value[Symbol.iterator] !== "function") return [];
-  return [...value].filter((item) => typeof item === "string");
-}
-
-// ------------------------------------------------------------------ scopes
-
-function classEnd(chars, index) {
-  let cursor = index + 1;
-  if (chars[cursor] === "!" || chars[cursor] === "^") cursor += 1;
-  if (chars[cursor] === "]") cursor += 1;
-  for (; cursor < chars.length; cursor += 1) if (chars[cursor] === "]") return cursor;
-  return -1;
-}
-function bracketsClosed(segment) {
-  const chars = Array.from(segment);
-  for (let index = 0; index < chars.length; index += 1) {
-    if (chars[index] !== "[") continue;
-    const end = classEnd(chars, index);
-    if (end < 0) return false;
-    index = end;
-  }
-  return true;
-}
-function splitBraceTopLevel(text) {
-  const parts = [];
-  let depth = 0;
-  let start = 0;
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
-    if (ch === "{") depth += 1;
-    else if (ch === "}") depth -= 1;
-    else if (ch === "," && depth === 0) {
-      parts.push(text.slice(start, index));
-      start = index + 1;
-    }
-  }
-  parts.push(text.slice(start));
-  return parts;
-}
-/** `{a,b}` expands, nests, and a group without a top-level comma stays literal. Bounded. */
-function expandBraces(text) {
-  let depth = 0;
-  let open = -1;
-  let close = -1;
-  for (let index = 0; index < text.length; index += 1) {
-    const ch = text[index];
-    if (ch === "{") {
-      if (depth === 0) open = index;
-      depth += 1;
-    } else if (ch === "}") {
-      if (depth === 0) return { error: "unbalanced closing brace" };
-      depth -= 1;
-      if (depth === 0) {
-        close = index;
-        break;
-      }
-    }
-  }
-  if (open === -1) return { values: [text] };
-  if (close === -1) return { error: "unterminated brace group" };
-  const rest = expandBraces(text.slice(close + 1));
-  if (rest.error) return rest;
-  const inner = text.slice(open + 1, close);
-  const parts = splitBraceTopLevel(inner);
-  const middle = [];
-  if (parts.length === 1) {
-    const nested = expandBraces(inner);
-    if (nested.error) return nested;
-    for (const value of nested.values) middle.push(`{${value}}`);
-  } else {
-    for (const part of parts) {
-      const expanded = expandBraces(part);
-      if (expanded.error) return expanded;
-      middle.push(...expanded.values);
-    }
-  }
-  if (middle.length * rest.values.length > MAX_ALTERNATIVES) return { error: `scope expands to more than ${MAX_ALTERNATIVES} alternatives` };
-  const prefix = text.slice(0, open);
-  const values = [];
-  for (const head of middle) for (const tail of rest.values) values.push(`${prefix}${head}${tail}`);
-  return { values };
-}
 function normalizeAlternative(alt) {
   if (alt.trim() === "") return { error: "scope has an empty alternative" };
   if (alt.startsWith("/")) return { error: "absolute scopes are refused (scopes are repo-relative)" };
@@ -262,6 +49,7 @@ export function normalizeScope(raw, options = {}) {
 }
 
 const isDirLike = (last) => !GLOB_CHARS.test(last) && last.indexOf(".", 1) === -1;
+
 function compileAlternative(canonical) {
   if (canonical === "./") return { canonical, segments: ["**"], literal: false, dir: true };
   const parts = canonical.split("/").filter((segment) => segment !== "");
@@ -269,6 +57,7 @@ function compileAlternative(canonical) {
   const dir = canonical.endsWith("/") || isDirLike(last);
   return { canonical, segments: dir && last !== "**" ? [...parts, "**"] : parts, literal: !GLOB_CHARS.test(canonical), dir };
 }
+
 function compileScopes(input, options) {
   const compiled = [];
   for (const raw of Array.isArray(input) ? input : [input]) {
@@ -278,6 +67,7 @@ function compileScopes(input, options) {
   }
   return compiled;
 }
+
 function segmentTokens(segment) {
   const chars = Array.from(segment);
   const tokens = [];
@@ -297,6 +87,7 @@ function segmentTokens(segment) {
   }
   return tokens;
 }
+
 /** Can some single path segment satisfy BOTH patterns? (`*` = any run, `?`/class = one character.) */
 function segmentsIntersect(a, b) {
   if (!GLOB_CHARS.test(a) && !GLOB_CHARS.test(b)) return a === b;
@@ -317,6 +108,7 @@ function segmentsIntersect(a, b) {
   };
   return walk(0, 0);
 }
+
 /** Can some path satisfy BOTH segment sequences? (`**` = zero or more segments.) */
 function sequencesIntersect(a, b) {
   const memo = new Map();
@@ -334,6 +126,7 @@ function sequencesIntersect(a, b) {
   };
   return walk(0, 0);
 }
+
 function findOverlap(left, right) {
   for (const l of left) for (const r of right) if (sequencesIntersect(l.segments, r.segments)) return { left: l.canonical, right: r.canonical };
   return null;
@@ -374,6 +167,7 @@ function splitRegexTopLevel(source) {
   parts.push(source.slice(start));
   return parts;
 }
+
 function matchingParen(source, openIndex) {
   let depth = 0;
   let inClass = false;
@@ -391,6 +185,7 @@ function matchingParen(source, openIndex) {
   }
   return -1;
 }
+
 /** Literal prefixes every match of the regex must start with (one per top-level alternative). `[""]` = unknown. */
 function regexLiteralPrefixes(source) {
   const parts = splitRegexTopLevel(source);
@@ -426,6 +221,7 @@ function regexLiteralPrefixes(source) {
   }
   return [out];
 }
+
 function staticPrefix(alt) {
   if (alt.canonical === "./") return "";
   const glob = alt.canonical.search(GLOB_CHARS);
@@ -895,6 +691,7 @@ export function loadSliceQueue(path, options = {}) {
 // ------------------------------------------------------------------ ready / live
 
 const normalizeOutcome = (outcome) => outcome.trim().toLowerCase();
+
 function isHandBack(record) {
   return HANDBACK_OUTCOMES.includes(normalizeOutcome(record.outcome))
     || HANDBACK_CLASSIFICATIONS.includes(record.outcomeClassification?.kind);
