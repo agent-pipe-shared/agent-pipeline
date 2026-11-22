@@ -1,6 +1,6 @@
 # Candidate 34 plan: architecture split (2026-11-21)
 
-Status: plan, prepared on PO instruction ("mache das bitte fertig als vorbereitung für 34", 2026-11-21). No slice of it is dispatched yet. It builds on
+Status: completed in Candidate 34 build chain (2026-11-22). All 12 pre-wave functional/governance items and all 56 over-bound non-test modules are split at or under the 1,000-line bound (`0` `over-line-bound` files remaining, all 40 `over-line-bound` boundary-policy exceptions retired, `0` `forbidden-dependency` findings). It builds on
 [`architecture-remediation-plan-2026-11-20.md`](architecture-remediation-plan-2026-11-20.md) (the remediation plan), whose rules D.2, the
 corrections T18/T19 (D.3, D.4), the facade policy D-5 and the release wording D.6/D-7 apply unchanged; this plan does not repeat them.
 Findings of the PO's parallel greenfield tests are added to section G as they arrive.

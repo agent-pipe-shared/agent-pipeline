@@ -91,6 +91,8 @@ publicContracts:
   - plugins/pipeline-core/lib/architecture-prospective-materialization.mjs
   - plugins/pipeline-core/lib/architecture-design.mjs
   - plugins/pipeline-core/lib/design-decision-bindings.mjs
+  - plugins/pipeline-core/lib/correction-module-scope.mjs
+  - plugins/pipeline-core/lib/runner-switch.mjs
 allowedDependencies: []
 authorityEffects:
   - read-write-workspace

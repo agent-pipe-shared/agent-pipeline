@@ -53,6 +53,7 @@ publicContracts:
   - plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs
   - plugins/pipeline-core/scripts/elephant-implementation-dispatch.mjs
   - plugins/pipeline-core/scripts/project-activation.mjs
+  - plugins/pipeline-core/scripts/runner-switch.mjs
 allowedDependencies:
   - pipeline-core-lib
   - pipeline-core-guard

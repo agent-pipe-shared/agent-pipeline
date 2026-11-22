@@ -225,12 +225,20 @@ custody, measurement authentication or comparative quality claims.
 
 ## Shell grammar capability placement (RGGRAM)
 
-The existing layer1 `plugins/pipeline-core/lib/guard/shell-grammar.mjs` is the
+The `plugins/pipeline-core/lib/guard/shell-grammar.mjs` facade (layer 3 over
+`shell-grammar-core-1` L1 and `shell-grammar-core-2` L2) is the
 shared closed command/read classifier behind the command/write-path guardrails
 capability (`claude-hook-safety`). Its evidence placement does not create a new
 product hook or a maintenance-window exception. Existing guard-split and kernel
 closure tests retain source graph and never-liftable membership duties. Native
 hook enforcement and the historical unnamed RGGRAM fixture remain unqualified.
+
+## Candidate 34 governance, delta-review and runner-handover contracts
+
+- `plugins/pipeline-core/lib/correction-module-scope.mjs`: Validates module-disjoint parallel Correction Goldfish scopes against the governed OKF ownership map (`ADR-0114`), admitting parallel correction briefings only when every finding maps unambiguously to one module and no two slices overlap.
+- `plugins/pipeline-core/lib/runner-switch.mjs` and `plugins/pipeline-core/scripts/runner-switch.mjs`: Attended mid-flight runner handover (`ADR-0115`) across Claude, Codex and Antigravity. Classifies open Critic packets, approvals, budget grants, dispatch carriers and resume hints up front, and rebinds open split Critic packet entries only under a PO-signed `runner-switch` proof.
+- `plugins/pipeline-core/scripts/prepare-dispatch.mjs` and `plugins/pipeline-core/lib/critic-course-admission.mjs`: Re-Critic delta rounds enforce an explicit diff-only boundary below the copy marker (`ADR-0116`), scope `AC_IDS` to delta-touched criteria and open carried findings, strip tracked authorship dispatch records from the Critic code range, and surface explicit `codexCriticLaunch` guidance (`C34-G4`).
+- `plugins/pipeline-core/lib/critical-action-authorization-read.mjs` and `plugins/pipeline-core/lib/critic-verify-readiness-read.mjs`: Post-close signed residual acceptances re-verify against ancestor `closedFeatures` authority (`C34-RES`) and preserve exact refusal cause codes through `CVL-CRITIC-FAILED`.
 
 ## Source-owned session authority and controlled observations
 
