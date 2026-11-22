@@ -675,6 +675,7 @@ try {
   // D227: `reasonClass` sets both the class the subject was signed with and the class the record carries; `signedClass` /
   // `recordClass` override one side to prove the binding both ways. Absent (undefined) adds no key, so every older case is unchanged.
   const raRecord = ({ key, findings = RA_FINDINGS, receipt = RA_RECEIPT, candidate = { commit: COMMIT, tree: TREE }, signWith = key.privateKey,
+    featureId = "demo-feature", planSha256 = PLAN_SHA, specSha256 = SPEC_SHA,
     reasonClass, signedClass = reasonClass, recordClass = reasonClass }) => {
     const action = {
       kind: RA_KIND,
@@ -682,7 +683,7 @@ try {
       expiresAt: EXPIRES,
     };
     const intent = createPoApprovalIntent({
-      kind: "critical-action", featureId: "demo-feature", planSha256: PLAN_SHA, specSha256: SPEC_SHA, candidate,
+      kind: "critical-action", featureId, planSha256, specSha256, candidate,
       policyRevision: "critical-human-proof-v1", subjectSha256: criticalActionSha256(action), decision: "approved",
     });
     const proof = {
@@ -941,7 +942,83 @@ try {
     const later = { commit: f.git("rev-parse", "HEAD"), tree: f.git("rev-parse", "HEAD^{tree}") };
     const laterRecord = approvalRecord({ key, threatModel: f.threatModel, candidate: later, planSha256: f.planSha256, specSha256: f.specSha256 });
     assert.notEqual(call(f.root, closedState(laterRecord, [closedEntry(f)]), { candidate: later }).authorized, true, "a spec that is not in the candidate tree");
-    assert.equal(criticalActionAuthority({ state: { closedFeatures: [closedEntry(f)] }, kind: "deploy", candidate: f.candidate, projectDir: f.root }).source, "none", "only a push uses a closed feature");
+    assert.equal(criticalActionAuthority({ state: { closedFeatures: [closedEntry(f)] }, kind: "deploy", candidate: f.candidate, projectDir: f.root }).source, "none", "only push and residual acceptance use a closed feature");
+  });
+
+  // C34-RES: post-close verification of an already-signed residual Critic acceptance (`accept-residual-critic-findings`).
+  // After `close-feature` clears `activeFeature` and `planApproval`, release/push Verify re-verifies the private residual record
+  // bound to the reviewed commit R (`R` is an ancestor of `forCommit`). Authority resolves from the closed feature that owned `R`.
+  check("CF3 post-close signed residual acceptance verifies against the closed feature that owned the reviewed commit without re-signing", () => {
+    const { key, root } = raSigRoot();
+    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    git("init", "--quiet");
+    mkdirSync(join(root, "specs", "prior"), { recursive: true });
+    writeFileSync(join(root, "specs", "prior", "prd.md"), "# Prior PRD\n");
+    writeFileSync(join(root, "specs", "prior", "spec.md"), "# Prior Spec\n");
+    git("add", "-A");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "close prior feature");
+    const priorCloseCommit = git("rev-parse", "HEAD");
+
+    const prd = "# Onboarding PRD\n";
+    const spec = "# Onboarding Spec\n";
+    mkdirSync(join(root, "specs", "onboarding"), { recursive: true });
+    writeFileSync(join(root, "specs", "onboarding", "prd.md"), prd);
+    writeFileSync(join(root, "specs", "onboarding", "spec.md"), spec);
+    writeFileSync(join(root, "app.mjs"), "export const v = 1;\n");
+    git("add", "-A");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "reviewed candidate R");
+    const reviewed = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
+    const planSha256 = sha256Of(prd);
+    const specSha256 = sha256Of(spec);
+
+    // Signed while onboarding-f1 was active, over its exact planSha256 + specSha256 + reviewed candidate R.
+    const record = raRecord({ key, candidate: reviewed, featureId: "onboarding-f1", planSha256, specSha256 });
+
+    // Feature closes at descendant commit C, then a post-close handover commit D follows, then a later feature F2 opens and closes at E.
+    mkdirSync(join(root, "docs"), { recursive: true });
+    writeFileSync(join(root, "docs", "close.md"), "closed\n");
+    git("add", "-A");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "close onboarding-f1");
+    const onboardingCloseCommit = git("rev-parse", "HEAD");
+
+    mkdirSync(join(root, "specs", "later"), { recursive: true });
+    writeFileSync(join(root, "specs", "later", "prd.md"), "# Later PRD\n");
+    writeFileSync(join(root, "specs", "later", "spec.md"), "# Later Spec\n");
+    git("add", "-A");
+    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "close later feature");
+    const laterCloseCommit = git("rev-parse", "HEAD");
+
+    const postCloseState = {
+      closedFeatures: [
+        { id: "prior-f0", planPath: "specs/prior/prd.md", closedAt: "2026-10-01T10:00:00.000Z", closedBy: "PO", forCommit: priorCloseCommit },
+        { id: "onboarding-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: onboardingCloseCommit },
+        { id: "later-f2", planPath: "specs/later/prd.md", closedAt: "2026-11-21T22:00:00.000Z", closedBy: "PO", forCommit: laterCloseCommit },
+      ],
+      residualAcceptance: { lastAccepted: record },
+      criticalProofConsumption: [{ proofSha256: record.criticalProof.proofSha256, kind: "accept-residual-critic-findings", consumedAt: NOW }],
+    };
+
+    const verified = raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed });
+    assert.equal(verified.code, "RESIDUAL-PROOF-VERIFIED", JSON.stringify(verified));
+    assert.equal(verified.authorized, true);
+
+    // Negative controls: expired, tampered finding, unconsumed proof, untrusted key, non-ancestor forCommit, or ambiguous closedAt all fail closed.
+    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed, now: "2099-01-01T00:00:00.000Z" }).code, "RESIDUAL-PROOF-EXPIRED");
+    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, { ...postCloseState, criticalProofConsumption: [] }, { candidate: reviewed }).code, "RESIDUAL-PROOF-NOT-CONSUMED");
+    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed, findings: [{ id: "f".repeat(64), severity: "minor" }] }).code, "RESIDUAL-PROOF-BINDING-MISMATCH");
+    const nonAncestorState = {
+      ...postCloseState,
+      closedFeatures: [{ id: "onboarding-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: priorCloseCommit }],
+    };
+    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, nonAncestorState, { candidate: reviewed }).code, "RESIDUAL-PROOF-STATE-AUTHORITY");
+    const ambiguousState = {
+      ...postCloseState,
+      closedFeatures: [
+        { id: "onboarding-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: onboardingCloseCommit },
+        { id: "duplicate-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: onboardingCloseCommit },
+      ],
+    };
+    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, ambiguousState, { candidate: reviewed }).code, "RESIDUAL-PROOF-STATE-AUTHORITY");
   });
 
   process.stdout.write(`\n${checks}/${checks} critical-action authorization checks passed\n`);

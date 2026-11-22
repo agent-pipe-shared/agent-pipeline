@@ -117,24 +117,43 @@ export function criticalActionAuthority({ state, kind, candidate, projectDir, gi
     const gate = state?.planApproval?.poGateAuthority;
     return { source: "active", featureId: state.activeFeature.id, planSha256: gate?.planSha256, specSha256: gate?.specSha256 };
   }
-  if (kind !== "push" || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return NO_AUTHORITY;
+  if ((kind !== "push" && kind !== RESIDUAL_KIND) || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return NO_AUTHORITY;
   try {
     const rows = state.closedFeatures
       .filter((entry) => object(entry) && CLOSED_FEATURE_ID.test(entry.id ?? "") && CLOSED_PLAN_PATH.test(entry.planPath ?? "")
         && !entry.planPath.split("/").some((part) => part === "." || part === "..") && COMMIT_OID.test(entry.forCommit ?? "")
         && Number.isFinite(Date.parse(entry.closedAt)))
       .map((entry) => ({ entry, at: Date.parse(entry.closedAt) }));
-    const latest = Math.max(...rows.map((row) => row.at));
-    const chosen = rows.filter((row) => row.at === latest);
-    if (rows.length === 0 || chosen.length !== 1) return NO_AUTHORITY;
-    const { id, planPath, forCommit } = chosen[0].entry;
+    if (rows.length === 0) return NO_AUTHORITY;
     const git = (args) => gitFn("git", ["-C", projectDir, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, shell: false });
-    if (git(["merge-base", "--is-ancestor", forCommit, candidate.commit]).status !== 0) return NO_AUTHORITY;
     const sha = (path) => {
       const shown = git(["show", `${candidate.commit}:${path}`]);
       return shown.status === 0 && Buffer.isBuffer(shown.stdout) ? createHash("sha256").update(shown.stdout).digest("hex") : undefined;
     };
-    const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
+    const specPathOf = (planPath) => `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
+    if (kind === RESIDUAL_KIND) {
+      // C34-RES: re-verifying a recorded residual acceptance after close-feature cleared activeFeature. `candidate` is the reviewed commit (before or at close),
+      // so it must be an ancestor of `forCommit` and carry that feature's PRD + sibling spec.md; among qualifying closed features the earliest close is the feature that owned it.
+      const qualifying = [];
+      for (const row of rows) {
+        const { id, planPath, forCommit } = row.entry;
+        if (git(["merge-base", "--is-ancestor", candidate.commit, forCommit]).status !== 0) continue;
+        const specPath = specPathOf(planPath);
+        const planSha256 = sha(planPath);
+        const specSha256 = planSha256 ? sha(specPath) : undefined;
+        if (planSha256 && specSha256) qualifying.push({ at: row.at, value: { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } });
+      }
+      if (qualifying.length === 0) return NO_AUTHORITY;
+      const earliest = Math.min(...qualifying.map((row) => row.at));
+      const chosen = qualifying.filter((row) => row.at === earliest);
+      return chosen.length === 1 ? chosen[0].value : NO_AUTHORITY;
+    }
+    const latest = Math.max(...rows.map((row) => row.at));
+    const chosen = rows.filter((row) => row.at === latest);
+    if (chosen.length !== 1) return NO_AUTHORITY;
+    const { id, planPath, forCommit } = chosen[0].entry;
+    if (git(["merge-base", "--is-ancestor", forCommit, candidate.commit]).status !== 0) return NO_AUTHORITY;
+    const specPath = specPathOf(planPath);
     const planSha256 = sha(planPath);
     const specSha256 = sha(specPath);
     return planSha256 && specSha256 ? { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } : NO_AUTHORITY;
@@ -314,7 +333,7 @@ export function authorizeRecordedResidualAcceptance({
   if (recordRefusal !== null) return { authorized: false, code: `${prefix}-${recordRefusal}` };
 
   const verified = verifySignedAction({
-    state, kind: RESIDUAL_KIND, prefix, candidate, recorded, anchors: trust.anchors, now,
+    state, kind: RESIDUAL_KIND, prefix, candidate, recorded, anchors: trust.anchors, now, projectDir,
     subject: { criticReceiptSha256, findings: residualFindingList(findings), ...(approval.reasonClass === undefined ? {} : { reasonClass: approval.reasonClass }) },
   });
   if (!verified.ok) return { authorized: false, code: verified.code };

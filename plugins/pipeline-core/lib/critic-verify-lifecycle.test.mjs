@@ -1076,3 +1076,14 @@ test("C33A a po-exception receipt records and reads through the Verify lifecycle
   assert.throws(() => readCriticVerifyLifecycle({ gitCommonDir: common, id: recorded.receipt.id, candidate, evidencePath: "evidence/verify.json", evidence }, deps),
     error => error.code === "CVL-CPE-APPROVAL-MISSING");
 });
+
+// C34-RES: CVL-CRITIC-FAILED surfaces the exact internal verifier refusal code instead of masking RESIDUAL-PROOF-STATE-AUTHORITY or RESIDUAL-PROOF-EXPIRED.
+test("C34-RES CVL-CRITIC-FAILED surfaces exact residual verifier refusal codes in its message", t => {
+  const { failed, deps } = residualSetup([finding("minor-1", "minor")]);
+  for (const code of ["RESIDUAL-PROOF-STATE-AUTHORITY", "RESIDUAL-PROOF-EXPIRED"]) {
+    assert.throws(
+      () => record(fixture(t), failed, { ...deps, verifyResidualAcceptanceFn: () => ({ authorized: false, code }) }),
+      (err) => err.code === "CVL-CRITIC-FAILED" && err.message.includes(`(cause: ${code})`),
+    );
+  }
+});

@@ -1190,30 +1190,32 @@ export function residualFindingId(finding) {
 
 // A failed receipt qualifies only through a PO acceptance bound to the exact open findings, all minor.
 // Returns the record fragment, or null (the caller keeps CVL-CRITIC-FAILED) on any shortfall.
-function residualAcceptanceFor({ common, criticPacketId, critic, criticReceiptSha256 }, deps) {
+function residualAcceptanceOutcome({ common, criticPacketId, critic, criticReceiptSha256 }, deps) {
   const acceptance = deps.residualAcceptance;
-  if (acceptance === undefined || acceptance === null || typeof deps.verifyResidualAcceptanceFn !== "function") return null;
+  if (acceptance === undefined || acceptance === null || typeof deps.verifyResidualAcceptanceFn !== "function") return { fragment: null, refusalCode: null };
   try {
     const readOpen = deps.readOpenFindingsFn ?? (({ controlRoot, packetId }) => readConsumedCandidateResult({ controlRoot, packetId }).result.verdict.findings);
     const open = readOpen({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId: criticPacketId });
     if (!Array.isArray(open) || open.length === 0 || open.length !== critic.findingCount
-      || !open.every(finding => finding !== null && typeof finding === "object" && (finding.severity === "minor" || finding.severity === "major"))) return null;
-    // D227: a major is accepted only when the acceptance names the reason class; a minor-only list carries none; a blocker never qualifies.
-    if (residualReasonClassRefusal(open, acceptance.reasonClass) !== null) return null;
+      || !open.every(finding => finding !== null && typeof finding === "object" && (finding.severity === "minor" || finding.severity === "major"))) return { fragment: null, refusalCode: "RESIDUAL-OPEN-FINDINGS-INVALID" };
+    const classRefusal = residualReasonClassRefusal(open, acceptance.reasonClass);
+    if (classRefusal !== null) return { fragment: null, refusalCode: `RESIDUAL-PROOF-${classRefusal}` };
     const withMajor = open.some(finding => finding.severity === "major");
     const expected = open.map(finding => ({ id: residualFindingId(finding), severity: finding.severity }))
       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     if (acceptance.candidate?.commit !== critic.candidate.commit || acceptance.candidate?.tree !== critic.candidate.tree
       || acceptance.criticReceiptSha256 !== criticReceiptSha256
-      || canonicalJson(acceptance.findings) !== canonicalJson(expected)) return null;
+      || canonicalJson(acceptance.findings) !== canonicalJson(expected)) return { fragment: null, refusalCode: "RESIDUAL-PROOF-BINDING-MISMATCH" };
     const verdict = deps.verifyResidualAcceptanceFn({ acceptance, candidate: { ...critic.candidate }, criticReceiptSha256, findings: expected,
       ...(acceptance.reasonClass === undefined ? {} : { reasonClass: acceptance.reasonClass }) });
-    if (verdict?.authorized !== true || typeof verdict.mode !== "string" || verdict.mode.length === 0) return null;
-    // A minor-only fragment keeps its exact four keys (it is part of recorded v3 lifecycle receipts); only an accepted major adds the class.
-    return Object.freeze(withMajor
+    if (verdict?.authorized !== true || typeof verdict.mode !== "string" || verdict.mode.length === 0) {
+      return { fragment: null, refusalCode: typeof verdict?.code === "string" && verdict.code.length > 0 ? verdict.code : null };
+    }
+    const fragment = Object.freeze(withMajor
       ? { basis: RESIDUAL_ACCEPTANCE_CLASS_BASIS, mode: verdict.mode, acceptanceSha256: bytesSha256(canonicalJson(acceptance)), findings: expected, reasonClass: acceptance.reasonClass }
       : { basis: RESIDUAL_ACCEPTANCE_BASIS, mode: verdict.mode, acceptanceSha256: bytesSha256(canonicalJson(acceptance)), findings: expected });
-  } catch { return null; }
+    return { fragment, refusalCode: null };
+  } catch { return { fragment: null, refusalCode: "RESIDUAL-READ-FAILED" }; }
 }
 
 /**
@@ -1254,11 +1256,13 @@ export function readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, c
   const criticReceiptSha256 = bytesSha256(canonicalJson(critic));
   let residual = null;
   if (failedReceipt) {
-    residual = residualAcceptanceFor({ common, criticPacketId, critic, criticReceiptSha256 }, deps);
+    const outcome = residualAcceptanceOutcome({ common, criticPacketId, critic, criticReceiptSha256 }, deps);
+    residual = outcome.fragment;
     if (residual === null) {
-      // N36: with an acceptance on record the usual cause is that it no longer verifies (the signature window is short), not that none exists.
+      // N36 + C34-RES: surface the exact verifier refusal code alongside the repair so post-close or expiry causes are never masked.
       if (deps.residualAcceptance !== undefined && deps.residualAcceptance !== null) {
-        cvlFail("CVL-CRITIC-FAILED", `Critic findings remain unresolved and the recorded PO residual acceptance no longer verifies (most often it has expired, the signature window is short, or it does not match the open findings); capture it again with pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet ${criticPacketId} and approve it again, then retry`);
+        const causeClause = outcome.refusalCode ? ` (cause: ${outcome.refusalCode})` : "";
+        cvlFail("CVL-CRITIC-FAILED", `Critic findings remain unresolved and the recorded PO residual acceptance no longer verifies${causeClause} (most often it has expired, the signature window is short, or it does not match the open findings); capture it again with pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet ${criticPacketId} and approve it again, then retry`);
       }
       cvlFail("CVL-CRITIC-FAILED", "Critic findings remain unresolved; Verify cannot attest this candidate. Correct them through a dispatch and run a Critic delta round on the new candidate; only minor findings, or a major no commit can correct, can instead get a PO residual acceptance (pipeline-state.mjs approve-residual-acceptance, the PO's own attended step), and a statement in chat is not one.");
     }
