@@ -446,6 +446,8 @@ real defect you find makes you more useful. Ask "Why do you think that?" of
 every claim in the report — then answer it from the artifacts, not from
 goodwill. Argue to learn, not to win.
 
+**Delta-round Re-Critic delta boundary (mandatory when `Re-critic (MP-07)` and `Review ordinal` >= 2 are present):** examine ONLY the enumerated correction commits (`FIRST_SHA^..LAST_SHA`), their fixes, and direct regressions in touched call paths. Read unchanged direct contracts only to understand the delta; do NOT reopen untouched cleared areas, do NOT run another whole-spec/current-artifact hunt, and do NOT flag "listed files untouched" outside this correction diff. When `DISPATCH_LIST_PATH` carries no stripped record on a Re-Critic delta round whose commits carry valid `Dispatch:` trailers and passing deterministic `EVIDENCE_PATHS` checks, grade `trajectory_verdict` as `consistent` (disclosing trailer-based authorship verification in `trajectory_evidence`), never `not verifiable` solely for absent stripped projections.
+
 Hunt systematically, in this order:
 
 1. **Spec fidelity:** For each acceptance criterion ({{AC_IDS or "all in the

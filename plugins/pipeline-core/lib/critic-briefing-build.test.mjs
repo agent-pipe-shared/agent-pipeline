@@ -134,3 +134,38 @@ test("a template without the hint line is refused with the template-shape code, 
 test("the vendored template copy stays byte-identical to the canonical one", () => {
   assert.equal(readFileSync(fileURLToPath(VENDORED_URL), "utf8"), readFileSync(fileURLToPath(CANONICAL_URL), "utf8"));
 });
+
+test("C34-DELTA: Re-Critic delta rounds (ordinal >= 2) scope AC_IDS to the correction diff, bind stripped dispatch records, and trigger zero contamination findings", () => {
+  const deltaPreflight = {
+    ...preflight(),
+    coordinatorOnly: { courseAdmission: { round: 2 } },
+  };
+  const withStripped = renderCriticBriefings({
+    preflight: deltaPreflight,
+    templateText: readFileSync(fileURLToPath(VENDORED_URL), "utf8"),
+    commits: [BASE, HEAD],
+    strippedDispatchPaths: ["scratch/critic-briefing/aaaaaaaaaaaa-bbbbbbbbbbbb/stripped-dispatch/dispatch-record-FIX1.stripped.json"],
+    runner: "codex",
+    root: null,
+    projectName: "p",
+  }).briefings[0].text;
+  assert.match(withStripped, /Re-critic \(MP-07\):/u);
+  assert.match(withStripped, /Review ordinal: 2/u);
+  assert.match(withStripped, /only criteria touched by this correction diff/u);
+  assert.match(withStripped, /dispatch-record-FIX1\.stripped\.json/u);
+  assert.match(withStripped, /Re-Critic delta boundary \(mandatory when/u);
+  const contam1 = dispatchFindings({ subagentType: "critic", prompt: withStripped }).findings.filter((f) => f.code.startsWith("DISPATCH-CONTAMINATION-"));
+  assert.deepEqual(contam1, []);
+
+  const withoutStripped = renderCriticBriefings({
+    preflight: deltaPreflight,
+    templateText: readFileSync(fileURLToPath(VENDORED_URL), "utf8"),
+    commits: [BASE, HEAD],
+    runner: "claude",
+    root: null,
+    projectName: "p",
+  }).briefings[0].text;
+  assert.match(withoutStripped, /never set trajectory_verdict to 'not verifiable' solely for absent stripped projections/u);
+  const contam2 = dispatchFindings({ subagentType: "critic", prompt: withoutStripped }).findings.filter((f) => f.code.startsWith("DISPATCH-CONTAMINATION-"));
+  assert.deepEqual(contam2, []);
+});

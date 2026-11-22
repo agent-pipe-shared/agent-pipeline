@@ -225,6 +225,8 @@ Architecture Decision Records der Agent-Pipeline. Die ADRs formalisieren das kan
 | [0082](0082-bounded-continuity-self-repair.md) | Beschädigte Kontinuität erhält eine beweiserhaltende, digest-gebundene Selbstreparatur für gemeinsam genutzte Close-Evidence-Pfade | akzeptiert | 2026-09-12 |
 | [0083](0083-governance-action-events.md) | Governance-Aktionen ohne Dispatch verwenden einen eigenen geschlossenen Payload im Lifecycle-Stream | akzeptiert | 2026-09-12 |
 
+| [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic-Delta-Scopegrenze und automatisch gestrippte Authorship-Nachweise | akzeptiert | 2026-11-22 |
+
 ## Wiedervorlagen
 
 | ADR | Termin / Trigger |

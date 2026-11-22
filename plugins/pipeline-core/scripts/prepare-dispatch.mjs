@@ -14,6 +14,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
 import { createHash } from "node:crypto";
 import { fillCriticBriefing, renderCriticBriefings } from "../lib/critic-briefing-build.mjs";
+import { stripDispatchRecordForCritic } from "../lib/dispatch-record-strip-for-critic.mjs";
+import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
 import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
@@ -363,10 +365,33 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
   }
   const listed = gitOutput(run, ["rev-list", "--reverse", `${base}..${head}`]);
   const commits = listed === "" ? [] : listed.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
+  const strippedDispatchPaths = [];
+  if (deps.runCommand === undefined && exists(resolve(root, ".git"))) {
+    try {
+      const commitSet = new Set(commits);
+      const scanned = walkDispatchRecordsForReview(root, []).records ?? [];
+      const matching = scanned.filter(({ record }) => {
+        if (!record || typeof record !== "object") return false;
+        if (typeof record.candidateCommit === "string" && commitSet.has(record.candidateCommit)) return true;
+        if (Array.isArray(record.commits) && record.commits.some((c) => typeof c === "string" && [...commitSet].some((full) => full.startsWith(c) || c.startsWith(full)))) return true;
+        return false;
+      });
+      for (const { path: relRecPath, record } of matching.slice(0, 24)) {
+        try {
+          const stripped = stripDispatchRecordForCritic(record);
+          const safeName = basename(relRecPath).replace(/\.json$/iu, ".stripped.json");
+          const outRel = `${folder}/stripped-dispatch/${safeName}`;
+          (deps.mkdir ?? mkdirSync)(dirname(resolve(root, outRel)), { recursive: true });
+          (deps.writeFile ?? writeFileSync)(resolve(root, outRel), `${JSON.stringify(stripped, null, 2)}\n`, "utf8");
+          strippedDispatchPaths.push(outRel);
+        } catch { /* skip record that lacks strippable safe fields */ }
+      }
+    } catch { /* non-fatal: fall back to trailer-based authorship guidance */ }
+  }
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   let rendered;
   try {
-    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
+    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
   } catch (error) {
     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
   }
