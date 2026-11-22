@@ -13,6 +13,7 @@
  * - Values only the dispatcher knows stay `<FILL NAME: hint>` and are listed, the same way the admit request lists its placeholders.
  * - Antigravity gets the template's paths-only envelope with absolute paths (PO tile 2026-11-10), never the body.
  */
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { isAbsolute, posix, relative, resolve } from "node:path";
 import { criticToolBudget } from "./critic-split.mjs";
@@ -20,6 +21,34 @@ import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
 import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
 
 export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
+export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
+const AGY_CRITIC_ENVELOPE_STAMP_LINE = /^<!-- pipeline-agy-critic-envelope:v1 sha256=([a-f0-9]{64}) -->$/u;
+const envelopeCanonicalText = (text) => String(text ?? "")
+  .replace(/\r\n/gu, "\n")
+  .split("\n")
+  .filter((line) => line.trim() !== "" && !/^model:\s*/u.test(line) && !AGY_CRITIC_ENVELOPE_STAMP_LINE.test(line))
+  .join("\n");
+
+/** Stamps an Antigravity Critic envelope over all non-`model:` lines so filling `<FILL MODEL: ...>` preserves the generator digest. */
+export function stampAgyCriticEnvelope(text) {
+  const normalized = String(text ?? "").replace(/\r\n/gu, "\n").replace(/\n*$/u, "");
+  const digest = createHash("sha256").update(envelopeCanonicalText(normalized), "utf8").digest("hex");
+  return `${normalized}\n${AGY_CRITIC_ENVELOPE_STAMP_PREFIX}${digest} -->\n`;
+}
+
+/** Verifies an Antigravity Critic envelope generator stamp (`{ ok: true }` or `{ ok: false, code }`). */
+export function verifyAgyCriticEnvelope(text) {
+  if (typeof text !== "string") return { ok: false, code: "AGY-CRITIC-ENVELOPE-UNSTAMPED" };
+  const lines = text.replace(/\r\n/gu, "\n").split("\n").filter((line) => line.trim() !== "");
+  const stampLines = lines.filter((line) => line.includes("<!-- pipeline-agy-critic-envelope:"));
+  if (stampLines.length !== 1 || !AGY_CRITIC_ENVELOPE_STAMP_LINE.test(stampLines[0])) {
+    return { ok: false, code: "AGY-CRITIC-ENVELOPE-UNSTAMPED" };
+  }
+  const observed = AGY_CRITIC_ENVELOPE_STAMP_LINE.exec(stampLines[0])[1];
+  const expected = createHash("sha256").update(envelopeCanonicalText(text), "utf8").digest("hex");
+  if (observed !== expected) return { ok: false, code: "AGY-CRITIC-ENVELOPE-UNSTAMPED" };
+  return { ok: true };
+}
 const COPY_MARKER = "COPY EVERYTHING BELOW THIS LINE\n-->\n";
 const COORDINATOR_HEADING = "\n## Generic exact-range batch registration (Coordinator only)";
 const ENVELOPE_START = "<!-- AGY-CRITIC-PROMPT-ENVELOPE:START -->";
@@ -91,7 +120,7 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
     const facts = reviewFacts(preflight, entry);
     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
     const rendered = runner === "antigravity"
-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry })
+      ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal, reviewPaths })
       : renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
@@ -227,19 +256,34 @@ export function fillCriticBriefing({ text, values }) {
   return { text: final, body: verifyCriticBriefing(final).body, slots };
 }
 
-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry }) {
+function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null }) {
   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
+  const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
+  const budgetCap = paths === null ? 30 : criticToolBudget(paths.length);
+  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])];
   const placeholders = [];
   const lines = [];
   for (const line of criticTemplateEnvelope(templateText)) {
     const name = /\{\{([A-Z0-9_]+)\}\}/u.exec(line)?.[1] ?? null;
-    if (name === null) { lines.push(line); continue; }
+    if (name === null) {
+      if (/Tool budget.*≤\d+ tool uses\./u.test(line)) {
+        if (ordinal !== null) {
+          lines.push(`Batch scope (MP-07): ${facts.base}..${facts.candidate}`);
+          lines.push(`re-critic: ${facts.base}..${facts.candidate}`);
+          lines.push(`ordinal: ${ordinal}`);
+        }
+        lines.push(line.replace(/≤\d+ tool uses\./u, `≤${budgetCap} tool uses.`));
+      } else {
+        lines.push(line);
+      }
+      continue;
+    }
     if (name === "SPEC_PATH") lines.push(line.replace(`{{${name}}}`, abs(facts.spec)));
     else if (name === "COMMIT_SHA") for (const sha of commits) lines.push(line.replace(`{{${name}}}`, sha));
     else if (name === "GUARDRAIL_PATH") for (const path of facts.guardrails) lines.push(line.replace(`{{${name}}}`, abs(path)));
-    // The correction input bindings travel as an evidence row: the envelope has no row of its own for them.
-    else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...(bindingsPath === null ? [] : [bindingsPath])]) lines.push(line.replace(`{{${name}}}`, abs(path)));
+    // The correction input bindings (and delta-targets manifest when present) travel as evidence rows: the envelope stays paths-only.
+    else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...extraEvidence]) lines.push(line.replace(`{{${name}}}`, abs(path)));
     else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
     else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, facts.rulesetSha));
     else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
@@ -247,5 +291,5 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
     else if (name === "SCOPE_MARKER") { if (entry) lines.push(line.replace(`{{${name}}}`, entry.scopeMarker)); }
     else refuse("CBB-TEMPLATE-PLACEHOLDER", `the Antigravity envelope holds a placeholder this builder does not know: ${name}`);
   }
-  return { entryId: entry?.id ?? null, text: `${lines.join("\n")}\n`, placeholders };
+  return { entryId: entry?.id ?? null, text: stampAgyCriticEnvelope(lines.join("\n")), placeholders };
 }

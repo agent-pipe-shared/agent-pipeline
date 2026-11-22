@@ -502,6 +502,10 @@ export function classifyAgySnapshot({ observation = {}, deps = {} } = {}) {
 // The table is PO decision D13 (Antigravity model tier mapping): sonnet and haiku run on the flash tier, opus on the pro tier.
 // `inherit` is not a target, and every other `model:` value (inherit, flash, pro, any full model id) is a typed refusal.
 export const AGY_RUNNER_MODEL_MAP = Object.freeze({ sonnet: 'flash', haiku: 'flash', opus: 'pro' });
+// C37-ENFORCE-AGY-PARITY: Antigravity dispatches `critic` with NO Model parameter so it inherits its agent frontmatter model in its
+// read-only sandbox (`commandExecutionPolicy: sandbox`). Mapping `agents/critic.md` (`model: sonnet` for Claude) to `flash` ran
+// Antigravity Critics on Hydrogen/Flash instead of Pro/Carbon/Argon; this closed role override pins `agents/critic.md` to `pro`.
+export const AGY_RUNNER_AGENT_MODEL_OVERRIDES = Object.freeze({ 'agents/critic.md': 'pro' });
 // Candidate 19 (D1, AGY greenfield): the runner's tool registry has no Claude tool names; `invoke_subagent` failed at once with
 // `unknown component: tool "Read" not found in registry`, so no pipeline subagent could start. The frontmatter `tools:` list is rewritten through
 // this second closed table; the names come from the runner's own registry as reported by that run (a real Antigravity smoke run is still open).
@@ -538,7 +542,10 @@ export function transformAgyRunnerAgent(relPath, bytes) {
   if (hits.length === 1) {
     const match = /^model:[ \t]*(.*?)[ \t]*(\r?)$/.exec(lines[hits[0]]);
     if (!match || !Object.hasOwn(AGY_RUNNER_MODEL_MAP, match[1])) throw fail('AGV-AGENT-MODEL-UNMAPPED', relPath);
-    lines[hits[0]] = `model: ${AGY_RUNNER_MODEL_MAP[match[1]]}${match[2]}`;
+    const mappedModel = Object.hasOwn(AGY_RUNNER_AGENT_MODEL_OVERRIDES, relPath)
+      ? AGY_RUNNER_AGENT_MODEL_OVERRIDES[relPath]
+      : AGY_RUNNER_MODEL_MAP[match[1]];
+    lines[hits[0]] = `model: ${mappedModel}${match[2]}`;
   }
   if (toolHits.length === 1) {
     const match = /^tools:[ \t]*\[(.*)\][ \t]*(\r?)$/.exec(lines[toolHits[0]]);

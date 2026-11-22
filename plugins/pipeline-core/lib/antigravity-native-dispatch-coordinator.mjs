@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { performance } from "node:perf_hooks";
 import {
+  existsSync,
   lstatSync,
   linkSync,
   mkdirSync,
@@ -18,6 +19,7 @@ import { dirname, join, resolve } from "node:path";
 import { prepareRoleDispatchBatch } from "./role-dispatch-preflight.mjs";
 import { evaluateDispatchModel } from "./dispatch-model-enforcement.mjs";
 import { isShippedPipelineAgentType } from "./dispatch-policy.mjs";
+import { verifyAgyCriticEnvelope } from "./critic-briefing-build.mjs";
 
 export const AGY_NATIVE_BATCH_ARTIFACT_SCHEMA = "pipeline.antigravity-native-dispatch-batch.v1";
 export const AGY_NATIVE_BATCH_PREPARATION_SCHEMA = "pipeline.antigravity-native-dispatch-preparation.v1";
@@ -190,11 +192,27 @@ function publishReplacingRetirable({ temporary, path, state, nativeSubagents, ca
   }
 }
 
+function criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp = false }) {
+  const activeCriticPackets = existsSync(join(state.commonDir, "agent-pipeline", "critic-packets"));
+  for (const entry of nativeSubagents) {
+    if (bareRole(entry.TypeName) !== "critic") continue;
+    const prompt = String(entry.Prompt ?? "");
+    const carriesStamp = prompt.includes("<!-- pipeline-agy-critic-envelope:");
+    if ((carriesStamp || requireCriticEnvelopeStamp || activeCriticPackets) && !verifyAgyCriticEnvelope(prompt).ok) {
+      return {
+        ...rejected("AGY-CRITIC-ENVELOPE-UNSTAMPED", "nativeSubagents.Prompt"),
+        repair: "build the Antigravity Critic envelope with `node <plugin-root>/scripts/prepare-dispatch.mjs critic`, take `next.agyNativeRequests[i].request` and replace only `<FILL MODEL: ...>` in both `packets[0].prompt` and `Prompt` without editing the tool budget or envelope stamp",
+      };
+    }
+  }
+  return null;
+}
+
 /**
  * Prepare, but never launch, one native Antigravity invoke_subagent batch.
  * The caller passes the returned Subagents array unchanged to the runner's built-in tool.
  */
-export function prepareAntigravityNativeDispatch({ root, packets, nativeSubagents, callShape = "batch", nowEpochMs = Date.now(), ttlMs = DEFAULT_TTL_MS } = {}) {
+export function prepareAntigravityNativeDispatch({ root, packets, nativeSubagents, callShape = "batch", nowEpochMs = Date.now(), ttlMs = DEFAULT_TTL_MS, requireCriticEnvelopeStamp = false } = {}) {
   const prepareDeadlineEpochMs = performance.now() + PREPARE_DEADLINE_MS;
   const state = repositoryState(root, prepareDeadlineEpochMs);
   if (state === null) return rejected("AGY-NATIVE-ROOT", "root");
@@ -203,6 +221,8 @@ export function prepareAntigravityNativeDispatch({ root, packets, nativeSubagent
   if (callShape === "flat" && nativeSubagents.length !== 1) return rejected("AGY-NATIVE-CALL-SHAPE", "nativeSubagents");
   const tierRefusal = nativeTierRefusal(nativeSubagents);
   if (tierRefusal !== null) return rejectedTier(tierRefusal, "nativeSubagents.Model");
+  const envelopeRefusal = criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp });
+  if (envelopeRefusal !== null) return envelopeRefusal;
   if (!Number.isSafeInteger(nowEpochMs) || nowEpochMs < 0 || !Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > DEFAULT_TTL_MS) {
     return rejected("AGY-NATIVE-TTL", "ttlMs");
   }
@@ -263,6 +283,8 @@ export function verifyAntigravityNativeDispatch({ root, nativeSubagents, callSha
   if (callShape === "flat" && nativeSubagents.length !== 1) return rejected("AGY-NATIVE-CALL-SHAPE", "Subagents");
   const tierRefusal = nativeTierRefusal(nativeSubagents);
   if (tierRefusal !== null) return rejectedTier(tierRefusal, "Subagents.Model");
+  const envelopeRefusal = criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp: false });
+  if (envelopeRefusal !== null) return envelopeRefusal;
   const path = artifactPath(state.commonDir, nativeSubagents, state.physicalRoot, callShape);
   const claimedPath = join(dirname(path), `.${randomUUID()}.consume`);
   let raw;

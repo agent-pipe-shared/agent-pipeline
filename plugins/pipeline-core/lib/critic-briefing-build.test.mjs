@@ -169,3 +169,108 @@ test("C34-DELTA: Re-Critic delta rounds (ordinal >= 2) scope AC_IDS to the corre
   const contam2 = dispatchFindings({ subagentType: "critic", prompt: withoutStripped }).findings.filter((f) => f.code.startsWith("DISPATCH-CONTAMINATION-"));
   assert.deepEqual(contam2, []);
 });
+
+test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dynamically, binds delta re-critic rows, stamps generator digest across MODEL fill, and enforces AGY-CRITIC-ENVELOPE-UNSTAMPED / AGY-CRITIC-TIER-DOWNGRADE / DBG-AC-TEST-REQUIRED", async () => {
+  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  const { prepareAntigravityNativeDispatch } = await import("./antigravity-native-dispatch-coordinator.mjs");
+  const { evaluateNativeChildCall } = await import("./agy-native-goldfish.mjs");
+  const { validateBriefingPackage } = await import("./dispatch-briefing-build.mjs");
+  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
+  const { execFileSync } = await import("node:child_process");
+
+  const root = projectRoot("# Spec\n");
+  try {
+    const manyPaths = Array.from({ length: 20 }, (_, i) => `src/mod-${i}.mjs`);
+    const deltaInput = {
+      ...preflight(),
+      coordinatorOnly: { courseAdmission: { round: 2 } },
+      criticReviewPaths: manyPaths,
+    };
+    const rendered = renderCriticBriefings({
+      preflight: deltaInput,
+      templateText: TEMPLATE,
+      commits: [BASE, HEAD],
+      runner: "antigravity",
+      root,
+      projectName: "p",
+      reviewPaths: manyPaths,
+    }).briefings[0].text;
+
+    assert.match(rendered, /≤85 tool uses\./u, "20 paths scale Antigravity Critic envelope to 85 tool uses");
+    assert.match(rendered, new RegExp(`^re-critic: ${BASE}\\.\\.${HEAD}$`, "mu"));
+    assert.match(rendered, /^ordinal: 2$/mu);
+    assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "rendered delta envelope contains zero prose trigger words");
+
+    const filled = rendered.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(filled), { ok: true }, "replacing <FILL MODEL> keeps the envelope stamp valid");
+    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: filled, transport: "antigravity" }).findings, []);
+
+    const tamperedBudget = filled.replace("≤85 tool uses.", "≤30 tool uses.");
+    assert.equal(verifyAgyCriticEnvelope(tamperedBudget).ok, false, "editing the tool budget invalidates the envelope stamp");
+
+    for (const args of [["init", "-q"], ["config", "user.name", "T"], ["config", "user.email", "t@example.invalid"], ["add", SPEC_PATH], ["commit", "-q", "-m", "init"]]) {
+      execFileSync("git", args, { cwd: root, encoding: "utf8" });
+    }
+    const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" }).trim();
+    const specSha = (await import("node:crypto")).createHash("sha256").update("# Spec\n").digest("hex");
+    const unstamped = filled.split("\n").filter((l) => !l.includes("pipeline-agy-critic-envelope:")).join("\n");
+    const rejectedUnstamped = prepareAntigravityNativeDispatch({
+      root,
+      requireCriticEnvelopeStamp: true,
+      nativeSubagents: [{ TypeName: "critic", Role: "Critic", Prompt: unstamped }],
+      packets: [{
+        schema: "pipeline.role-dispatch-request.v1",
+        dispatchId: "critic-test",
+        transport: "antigravity",
+        role: "critic",
+        prompt: unstamped,
+        candidate: { commit, tree },
+        requiredPaths: [SPEC_PATH],
+        requiredPathSha256: { [SPEC_PATH]: specSha },
+        resultDestination: { kind: "return" },
+      }],
+    });
+    assert.equal(rejectedUnstamped.code, "AGY-CRITIC-ENVELOPE-UNSTAMPED");
+
+    const brainRoot = mkdtempSync(join(tmpdir(), "agy-brain-"));
+    try {
+      const parentDir = join(brainRoot, "parent-1", ".system_generated", "subagents");
+      mkdirSync(parentDir, { recursive: true });
+      writeFileSync(join(parentDir, "child-critic.json"), JSON.stringify({
+        conversationId: "child-critic",
+        subagentDescriptor: { typeName: "critic", role: "Critic Review" },
+        state: "SUBAGENT_STATE_ALIVE",
+        spawnStepIndex: 3,
+      }));
+      const proRouteSource = {
+        ok: true,
+        taskRoutes: [{ runner: "antigravity", taskRoute: "duty.critic_normal", selector: { value: "gemini-4-argon" } }],
+      };
+      const downgraded = evaluateNativeChildCall({
+        conversationId: "child-critic",
+        artifactDirectoryPath: join(brainRoot, "child-critic"),
+        modelName: "gemini-4-hydrogen",
+      }, { routeSource: proRouteSource });
+      assert.equal(downgraded.ok, false);
+      assert.equal(downgraded.code, "AGY-CRITIC-TIER-DOWNGRADE");
+
+      const compliant = evaluateNativeChildCall({
+        conversationId: "child-critic",
+        artifactDirectoryPath: join(brainRoot, "child-critic"),
+        modelName: "gemini-4-carbon",
+      }, { routeSource: proRouteSource });
+      assert.equal(compliant.ok, true);
+    } finally {
+      rmSync(brainRoot, { recursive: true, force: true });
+    }
+
+    assert.throws(() => validateBriefingPackage({
+      id: "S1", item: "feat", agentType: "goldfish-implementor", modelId: "gemini-4-hydrogen-high",
+      check: "command:vitest", paths: ["src/app.ts", "src/store.ts"], title: "Build app", ac: "AC-1, AC-2",
+      goal: "Implement features.", context: ["`src/app.ts`"], targeted: ["`npx vitest run`"],
+    }), { code: "DBG-AC-TEST-REQUIRED" });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

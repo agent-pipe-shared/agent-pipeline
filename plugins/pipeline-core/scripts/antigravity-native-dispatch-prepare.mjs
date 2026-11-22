@@ -53,7 +53,7 @@ export function prepareFromRequest(value, root = value?.root, { requestPath = nu
   } else {
     return { status: "rejected", code: hasBatch && hasFlat ? "AGY-NATIVE-SHAPE-MIXED" : "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
   }
-  const prepared = prepareAntigravityNativeDispatch({ root, packets: value.packets, nativeSubagents, callShape });
+  const prepared = prepareAntigravityNativeDispatch({ root, packets: value.packets, nativeSubagents, callShape, requireCriticEnvelopeStamp: true });
   if (prepared.status !== "prepared" || !Array.isArray(nativeSubagents)) return prepared;
   const exceptRelativePath = requestPath === null ? null : relative(root, requestPath).split(sep).join("/");
   const untracked = untrackedBeforeBranch(root, nativeSubagents, exceptRelativePath);

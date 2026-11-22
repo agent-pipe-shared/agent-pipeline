@@ -581,6 +581,7 @@ test('all eight shipped agent files carry the four keys in order, keep their mod
     assert.deepEqual(lines.slice(close - 4, close), PINNED_KEYS, `${name}: four keys in order just before the closing line`);
     const front = lines.slice(1, close - 4).join('\n');
     assert.doesNotMatch(front, /^model: (sonnet|haiku|opus)$/m, `${name}: model rewritten`);
+    if (name === 'critic') assert.match(front, /^model: pro$/m, 'critic: role override maps model to pro on Antigravity');
     assert.doesNotMatch(front, /^tools:.*\b(Read|Write|Edit|Bash|Grep|Glob)\b/m, `${name}: tools rewritten`);
     assert.equal(/^inheritMcp:/m.test(lines.join('\n')), false, `${name}: inheritMcp untouched`);
     assert.ok(source.equals(before), `${name}: the source bytes are unchanged`);

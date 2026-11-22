@@ -143,6 +143,19 @@ export function validateBriefingPackage(pkg) {
   if (pkg.parallelCorrection !== undefined && typeof pkg.parallelCorrection !== "boolean") {
     note("DBG-PACKAGE-FIELD-TYPE", `package field "parallelCorrection" must be a boolean when present; repair: set "parallelCorrection": true for a single-module parallel correction slice (ADR-0114), or omit it when one Correction Goldfish owns the batch`);
   }
+  // C37-ENFORCE-AGY-PARITY: prevent test-light multi-feature / multi-file implementation bundles when `command:<id>` is used as the check:
+  // any `goldfish-implementor` slice that bundles >=2 distinct `AC-*` criteria or >=2 code files under `command:<id>` MUST bind at least
+  // one writable test file in `paths`, `newFiles`, or `check` so the implementor can actually author dedicated tests in its write scope.
+  const distinctAcIds = [...new Set([...String(pkg.ac ?? "").matchAll(/\bAC-\d+\b/gu)].map((m) => m[0]))];
+  const commandChecked = typeof pkg.check === "string" && pkg.check.startsWith("command:");
+  const declaredWritePaths = [...(Array.isArray(pkg.paths) ? pkg.paths : []), ...(Array.isArray(pkg.newFiles) ? pkg.newFiles : []), ...(commandChecked || String(pkg.check ?? "").startsWith("document:") ? [] : [pkg.check])];
+  if (problems.length === 0 && pkg.agentType === "goldfish-implementor" && pkg.parallelCorrection !== true
+    && distinctAcIds.length >= 1 && (distinctAcIds.length >= 2 || (commandChecked && declaredWritePaths.length >= 2))) {
+    const TEST_FILE_PATTERN = /(?:^|[\\/])(?:tests?[\\/]|__tests__[\\/]|[\w.-]+(?:[-_.](?:test|spec))\.[A-Za-z0-9]+|test_[\w.-]+\.[A-Za-z0-9]+)/iu;
+    if (!declaredWritePaths.some((entry) => typeof entry === "string" && TEST_FILE_PATTERN.test(entry))) {
+      refuse("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
+    }
+  }
   if (problems.length === 1) refuse(problems[0].code, problems[0].message);
   if (problems.length > 1) {
     refuse(problems[0].code, `the package has ${problems.length} field problems, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")}`);

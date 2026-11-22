@@ -37,11 +37,16 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
 import { registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
 
 const DUTY_OF = Object.freeze({ "goldfish-implementor": "implement", "goldfish-mechanic": "mechanic", "goldfish-deep": "deep" });
+const CRITIC_DUTY_OF = Object.freeze({ critic: "critic_normal" });
 const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/u;
 
 export const bareNativeType = (value) => (typeof value === "string" && value.startsWith("pipeline-core:") ? value.slice("pipeline-core:".length) : value);
 export const isNativeCodeWriterType = (value) => Object.hasOwn(DUTY_OF, bareNativeType(value) ?? "");
 const normalizeModel = (value) => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9.]+/gu, "-").replace(/^-+|-+$/gu, "");
+const tierOfModel = (value) => {
+  const name = normalizeModel(value);
+  return /flash.?lite/u.test(name) ? "flash-lite" : /(?:flash|neon|hydrogen)/u.test(name) ? "flash" : /(?:^|-)(?:pro|carbon|argon)(?:-|$)/u.test(name) ? "pro" : null;
+};
 
 /** One level of JSON string encoding, as the greenfield transcript shows it (Model as the string `"flash"` with its quotes). */
 export function decodeNativeInvokeArgs(args) {
@@ -96,7 +101,8 @@ export function bindNativeChild(input) {
 
 /** The model the dispatch selection resolved for a role: the registry's Antigravity cell for its duty. Null = no opinion (route source unreadable). */
 export function expectedNativeModel(type, routeSource = registeredFunctionalTaskRoutes()) {
-  const duty = DUTY_OF[bareNativeType(type)];
+  const bare = bareNativeType(type);
+  const duty = DUTY_OF[bare] ?? CRITIC_DUTY_OF[bare];
   if (!duty || !routeSource?.ok || !Array.isArray(routeSource.taskRoutes)) return null;
   const route = routeSource.taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === `duty.${duty}`);
   const value = route?.selector?.value ?? route?.cell?.selector?.value;
@@ -106,8 +112,9 @@ export function expectedNativeModel(type, routeSource = registeredFunctionalTask
 const deny = (code, reason) => ({ ok: false, code, reason: `${code}: ${reason}` });
 
 /**
- * A hook call from a native child: attribute it to its parent and RECORD the model it actually resolved to next to the registry cell
- * (goldfish roles only; G20-43: a model mismatch is reported in `modelCheck` and one `notice` line, never a denial).
+ * A hook call from a native child: attribute it to its parent, enforce review-tier parity on a Critic child (`AGY-CRITIC-TIER-DOWNGRADE`
+ * when a Critic child runs on Flash/Hydrogen while the review route selects Pro/Carbon/Argon), and RECORD the model a Goldfish child
+ * actually resolved to next to the registry cell (G20-43: a Goldfish model mismatch is reported in `modelCheck` and one `notice` line).
  */
 export function evaluateNativeChildCall(input, { routeSource } = {}) {
   const bound = bindNativeChild(input);
@@ -122,6 +129,15 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
     parentConversationId: bound.parentConversationId, childConversationId: bound.childConversationId,
     typeName: bound.typeName, role: bound.role, spawnStepIndex: bound.spawnStepIndex,
   };
+  if (bound.typeName === "critic") {
+    const expected = expectedNativeModel("critic", routeSource);
+    const resolved = input?.modelName ?? null;
+    const resolvedTier = resolved === null ? null : tierOfModel(resolved);
+    if (expected !== null && tierOfModel(expected.value) === "pro" && (resolvedTier === "flash" || resolvedTier === "flash-lite")) {
+      return deny("AGY-CRITIC-TIER-DOWNGRADE", `child critic (parent ${bound.parentConversationId}) resolved to model ${JSON.stringify(resolved)} (${resolvedTier} tier) while duty.${expected.duty} selects ${JSON.stringify(expected.value)} (pro review tier). A Flash-tier Critic under-audits multi-module candidates. Repair: refresh the global Antigravity runner view with node <plugin-root>/install-agy.mjs --refresh --yes, restart Antigravity so agents/critic.md loads model: pro in its sandbox, and dispatch critic with NO Model field on invoke_subagent.`);
+    }
+    return { ok: true, attributed, ...(expected === null ? {} : { modelCheck: { status: resolvedTier === tierOfModel(expected.value) ? "tier-match" : "unobserved", resolved, expected } }) };
+  }
   if (!isNativeCodeWriterType(bound.typeName)) return { ok: true, attributed };
   const expected = expectedNativeModel(bound.typeName, routeSource);
   if (expected === null) return { ok: true, attributed, modelCheck: "no-opinion" };
@@ -130,8 +146,7 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
   const resolved = input?.modelName ?? null;
   // C23 / C34 (Antigravity greenfield F4a): the host names the configured model family with its own alias (e.g. gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high), so a notice
   // on every child call said nothing the reader could act on. Gemini 4 neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
-  const tierOf = (value) => { const name = normalizeModel(value); return /flash.?lite/u.test(name) ? "flash-lite" : /(?:flash|neon|hydrogen)/u.test(name) ? "flash" : /(?:^|-)(?:pro|carbon|argon)(?:-|$)/u.test(name) ? "pro" : null; };
-  const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOf(resolved) !== null && tierOf(resolved) === tierOf(expected.value) ? "tier-match" : "mismatch";
+  const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOfModel(resolved) !== null && tierOfModel(resolved) === tierOfModel(expected.value) ? "tier-match" : "mismatch";
   const modelCheck = { status, resolved, expected };
   if (status !== "mismatch") return { ok: true, attributed, modelCheck };
   return {
