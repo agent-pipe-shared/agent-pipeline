@@ -2,7 +2,8 @@
 // Guard module "guard-dispatch-host-support" (layer 0), split out of guard-dispatch.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
+import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dispatchFindings, isShippedPipelineAgentType, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
@@ -46,10 +47,15 @@ export function refusedDispatchRetrySeen({ sessionId, dispatch, rootDir } = {}) 
   try {
     const commonDir = resolveGitCommonDir(rootDir);
     if (typeof commonDir !== "string" || commonDir === "") return false;
-    const dir = join(commonDir, "agent-pipeline", "refused-dispatch-retry", sha256Hex(sessionId));
+    const privateRoot = join(commonDir, "agent-pipeline");
+    if (!existsSync(privateRoot)) {
+      mkdirSync(privateRoot, { mode: 0o700 });
+      if (process.platform === "win32" && hardenWindowsPrivateDirectory(privateRoot).status !== "secure") return false;
+    }
+    const dir = join(privateRoot, "refused-dispatch-retry", sha256Hex(sessionId));
     const file = join(dir, `${sha256Hex(`${dispatch.subagentType}\0${dispatch.prompt}`)}.json`);
     try { statSync(file); return true; } catch { /* first refusal */ }
-    mkdirSync(dir, { recursive: true });
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
     writeFileSync(file, JSON.stringify({ schema: "pipeline.refused-dispatch-retry.v1", subagentType: dispatch.subagentType }));
     return false;
   } catch { return false; }
@@ -180,7 +186,7 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
   // Refusing the bare name here left no runnable name at all. On that transport only, the bare shipped Goldfish names are
   // the Pipeline carriers (lib/agy-native-goldfish.mjs already treats both spellings alike); Claude and Codex keep the
   // namespaced form, where a bare name could be a project's own agent.
-  if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic"].includes(type)) return null;
+  if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "image-generator"].includes(type)) return null;
   return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor; on Antigravity prepare the call first, references/antigravity-native-dispatch.md), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
 }
 

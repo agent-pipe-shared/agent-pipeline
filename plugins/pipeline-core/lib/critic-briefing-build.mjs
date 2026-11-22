@@ -286,8 +286,13 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
     else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
     else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, facts.rulesetSha));
     else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
-    // C29e T5: one part of a split review names its scope marker; the template tells the Critic to begin trajectory_evidence with it. A whole-range review has no row.
-    else if (name === "SCOPE_MARKER") { if (entry) lines.push(line.replace(`{{${name}}}`, entry.scopeMarker)); }
+    // C29e T5 + C41: one part of a split review names its scope marker and its exact absolute scope paths; the template tells the Critic to begin trajectory_evidence with the marker and review only those paths. A whole-range review has no row.
+    else if (name === "SCOPE_MARKER") {
+      if (entry) {
+        lines.push(line.replace(`{{${name}}}`, entry.scopeMarker));
+        for (const path of paths ?? []) lines.push(`scope-path: ${abs(path)}`);
+      }
+    }
     else refuse("CBB-TEMPLATE-PLACEHOLDER", `the Antigravity envelope holds a placeholder this builder does not know: ${name}`);
   }
   return { entryId: entry?.id ?? null, text: stampAgyCriticEnvelope(lines.join("\n")), placeholders };

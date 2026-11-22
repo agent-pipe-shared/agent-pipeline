@@ -110,7 +110,7 @@ const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
 export const SCRIPTS_ANSWERING_HELP = new Map([
   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
-  ...["antigravity-native-dispatch-prepare", "architecture-baseline", "audit-bundle", "audit-proof-followup", "check-evidence-drift", "critic-bare", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "maintenance-red-check", "onboarding-init",
+  ...["antigravity-native-dispatch-prepare", "architecture-adoption", "architecture-baseline", "audit-bundle", "audit-proof-followup", "check-evidence-drift", "critic-bare", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "maintenance-red-check", "onboarding-init",
     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3",
     "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "settings-allowlist-merge", "usage-ledger", "v3-bootstrap-authority",
     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),

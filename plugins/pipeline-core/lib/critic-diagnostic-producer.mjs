@@ -59,13 +59,44 @@ function dirtyCandidateRefusal(root, bound, afterCapture = false, followerRefusa
 }
 
 /**
+ * C41: resolve the feature package id at `candidateCommit` for `specPath`.
+ * When the approved Spec stayed in an earlier dated folder (e.g. `specs/2026-10-26-feat/spec.md`)
+ * while the registered package lives at `specs/feat/lifecycle.json`, match the unique package
+ * manifest at `candidateCommit` that binds `specPath` as its `spec` artifact (mirroring
+ * `packageFeatureIdForSpec` in `critic-dispatch-preflight.mjs`).
+ */
+const PACKAGE_FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+function resolveFeatureIdForSpec(root, candidateCommit, specPath) {
+  const folder = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\//u.exec(specPath)?.[1];
+  if (folder === undefined) return undefined;
+  const manifest = (id) => {
+    try { return JSON.parse(git(root, ["show", `${candidateCommit}:specs/${id}/lifecycle.json`])); }
+    catch { return null; }
+  };
+  if (manifest(folder) !== null) return folder;
+  let listed = "";
+  try { listed = git(root, ["ls-tree", "-r", "--name-only", candidateCommit, "--", "specs"]); }
+  catch { return folder; }
+  const ids = listed.split("\n")
+    .map((line) => /^specs\/([^/]+)\/lifecycle\.json$/u.exec(line.trim())?.[1])
+    .filter((id) => typeof id === "string" && PACKAGE_FEATURE_ID.test(id) && id !== folder)
+    .slice(0, 512);
+  const bound = ids.filter((id) => {
+    const value = manifest(id);
+    return value?.feature?.id === id && Array.isArray(value.artifacts)
+      && value.artifacts.some((artifact) => artifact?.class === "spec" && artifact.path === specPath);
+  });
+  return bound.length === 1 ? bound[0] : folder;
+}
+
+/**
  * C30F-G2: the HEAD a diagnostic may be produced at is the candidate itself, or a descendant whose every follower commit the course classifier
  * (`classifyEvidenceOnlyFollowers`, critic-course-admission.mjs) calls evidence-only and that leaves the bound spec and guardrails byte-identical.
  * Returns null when HEAD is admitted, otherwise the follower refusal for `dirtyCandidateRefusal`.
  */
 function followerRefusal(root, bound, head, specPath, guardrailPaths) {
   if (head === bound.commit) return null;
-  const featureId = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]*)\//u.exec(specPath)?.[1];
+  const featureId = resolveFeatureIdForSpec(root, bound.commit, specPath);
   if (featureId === undefined) return { reason: "no-feature", specPath };
   const classified = classifyEvidenceOnlyFollowers({ repoRoot: root, featureId, candidateCommit: bound.commit, headCommit: head });
   if (!classified.ok) return { reason: classified.reason, offending: classified.offending };

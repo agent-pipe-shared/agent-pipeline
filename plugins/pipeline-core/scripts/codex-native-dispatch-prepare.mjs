@@ -120,8 +120,10 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   const warnings = stderr.trim() === "" ? [] : [clean(stderr, 1500)];
   const preparedToken = pending.toolUseId;
   return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds,
-    spawn_agent: { agent_type: agentType, message: text }, ...(warnings.length > 0 ? { warnings } : {}),
-    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (the verified briefing bytes) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
+    spawn_agent: { agent_type: agentType, message: text },
+    waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+    ...(warnings.length > 0 ? { warnings } : {}),
+    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (the verified briefing bytes) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
     modelCalls: 0 };
 }
 

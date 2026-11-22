@@ -10,6 +10,7 @@ import { resolvePluginManifestVersion } from '../lib/pipeline-start-preflight-co
 import { nativeHookSessionId } from '../lib/native-hook-failure-memory.mjs';
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
 
 
 const PLUGIN_ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
@@ -148,8 +149,19 @@ function main() {
       }) + '\n');
       return;
     }
-    const sessionDir = join(rootDir, '.git', 'agent-pipeline', 'run', `session-${sessionId}`);
-    mkdirSync(sessionDir, { recursive: true });
+    const privateRoot = join(rootDir, '.git', 'agent-pipeline');
+    if (!existsSync(privateRoot)) {
+      mkdirSync(privateRoot, { mode: 0o700 });
+      if (process.platform === 'win32') {
+        const hardened = hardenWindowsPrivateDirectory(privateRoot);
+        if (hardened.status !== 'secure') {
+          reportFailure('windows-private-root-insecure', new Error(hardened.reason ?? 'ACL hardening failed'));
+          return;
+        }
+      }
+    }
+    const sessionDir = join(privateRoot, 'run', `session-${sessionId}`);
+    mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
     // NVA-ARMEDPROOF-1: bind the lock to the exact plugin build that wrote
     // it, using the SAME manifest-version resolution
     // pipeline-start-preflight.mjs already uses for this runner (Antigravity

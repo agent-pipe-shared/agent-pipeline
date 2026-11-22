@@ -658,6 +658,18 @@ async function main() {
     let bootstrapExempt = false;
     try { bootstrapExempt = isTrustAnchorBootstrapUpgrade(projectRoot, relPath); } catch { bootstrapExempt = false; }
     if (bootstrapExempt) continue; // trust-anchor-only v1/v2/v3(no-anchor) -> v3(one-anchor) upgrade (PO decision, Option A)
+    // C41 (Windows+Agy brownfield first-commit deadlock): when a repository has no committed trust anchor yet
+    // (project/critical-human-proof.json absent at HEAD) and stages it for the first time together with the
+    // byte-equal calibration pair (.claude/pipeline.json === project/pipeline.json), no override could ever be
+    // signed against HEAD. Admit only that exact byte-equal first-onboarding pair; fail closed on any mismatch.
+    if (relPath === ".claude/pipeline.json"
+      && paths.includes(CRITICAL_HUMAN_PROOF_POLICY_PATH)
+      && paths.includes("project/pipeline.json")
+      && git(["cat-file", "-e", "HEAD:" + CRITICAL_HUMAN_PROOF_POLICY_PATH], projectRoot).status !== 0) {
+      const stagedLegacy = gitBlob(projectRoot, ":.claude/pipeline.json");
+      const stagedProject = gitBlob(projectRoot, ":project/pipeline.json");
+      if (stagedLegacy !== null && stagedProject !== null && stagedLegacy.equals(stagedProject)) continue;
+    }
     findings.push({ path: relPath, id: rule.id, reason: rule.reason });
   }
 

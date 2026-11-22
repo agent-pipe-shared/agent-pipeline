@@ -20,7 +20,7 @@ import { CALIBRATION_PATHS, resolveAuthorityArtifactPath } from "../lib/project-
 import { RequirementTraceabilityError, evaluateRequirementTraceability } from "../lib/requirement-traceability.mjs";
 import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
 import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
-import { criticRunnerFromEnv, describeCriticRouteAssurance } from "../lib/critic-route-assurance.mjs";
+import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
 import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
 
 export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
@@ -643,8 +643,8 @@ export function preflightCriticDispatchWithAdmitRequest(input, deps = {}) {
     event: fillPlaceholder("event", "null, or an object with eventOutPath and featureId"),
   };
   const promptLines = opusCriticPromptLines({ root, result, env: deps.env ?? process.env, registry: deps.registry, trigger });
-  // C22 (CGF-03, CGF-20): what the planned route will really deliver and whether the close will need its own acknowledgement, stated now (printed only, like the fields above).
-  const routeAssurance = describeCriticRouteAssurance({ runner: criticRunnerFromEnv(deps.env ?? process.env), trigger, rigor: featureRigor(root, result.candidate.commit, reviewer.specPath), packetId: request.packetId, launchRoute: deps.criticLaunchRoute ?? null });
+  // C22 (CGF-03, CGF-20) + C41 (WSL): what the planned route will really deliver and whether the close will need its own acknowledgement, stated now (printed only, like the fields above).
+  const routeAssurance = describeCriticRouteAssurance({ runner: criticRunnerFromEnv(deps.env ?? process.env), trigger, rigor: featureRigor(root, result.candidate.commit, reviewer.specPath), packetId: request.packetId, launchRoute: deps.criticLaunchRoute ?? null, wsl: isWslEnv(deps.env ?? process.env, deps.platform ?? process.platform) });
   // G20-72: a range above the one named bound is split per module; `admit` rebuilds the identical object and binds its digest.
   const split = buildCriticSplit({ root, result });
   if (split !== null && split.entries.length > SPLIT_MAX_ENTRIES) {

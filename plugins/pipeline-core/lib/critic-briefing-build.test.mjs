@@ -274,3 +274,34 @@ test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dyn
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("C41-AGY-SPLIT-SCOPE-PATHS: Antigravity split Critic envelopes emit absolute scope-path rows inside the stamped envelope", async () => {
+  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
+  const root = projectRoot("# Spec\n");
+  try {
+    const out = renderCriticBriefings({
+      preflight: {
+        ...preflight(),
+        split: {
+          entries: [
+            { id: "group-1", scopeMarker: "scope:group-1", paths: ["src/a.ts", "src/b.ts"], batchScopeLine: "Batch scope (MP-07): group-1" },
+          ],
+        },
+      },
+      templateText: TEMPLATE,
+      commits: [HEAD],
+      runner: "antigravity",
+      root,
+      projectName: "p",
+    });
+    assert.equal(out.briefings.length, 1);
+    const rendered = out.briefings[0].text;
+    assert.match(rendered, /^scope-marker: scope:group-1$/mu);
+    assert.ok(rendered.includes(`scope-path: ${root}/src/a.ts`), rendered);
+    assert.ok(rendered.includes(`scope-path: ${root}/src/b.ts`), rendered);
+    const filled = rendered.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
+    assert.deepEqual(verifyAgyCriticEnvelope(filled), { ok: true }, "scope-path rows are covered by the envelope stamp");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

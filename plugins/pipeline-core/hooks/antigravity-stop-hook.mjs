@@ -31,12 +31,13 @@ try {
   // Fail-open on non-JSON
 }
 
+import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
 let projectRoot;
 try {
   const rawCwd = (Array.isArray(input?.workspacePaths) && input.workspacePaths.length > 0)
     ? input.workspacePaths[0]
     : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : process.cwd());
-  projectRoot = realpathSync(resolve(rawCwd));
+  projectRoot = normalizeWin32DriveLetter(realpathSync(resolve(rawCwd)));
 } catch {
   projectRoot = process.cwd();
 }

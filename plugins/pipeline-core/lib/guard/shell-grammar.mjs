@@ -492,6 +492,11 @@ export function isReadOnlySimpleWords(words, root, extraRoots = BOUNDED_PIPELINE
     }
     return !afterOperator && !afterNot;
   }
+  if (executable === "icacls" || executable === "icacls.exe") {
+    return args.length === 1 && typeof args[0] === "string" && args[0] !== ""
+      && !args[0].startsWith("/") && !args[0].startsWith("-")
+      && isApprovedSingleCommandReadArg(args[0], root, extraRoots, true);
+  }
   if (executable !== "git") return false;
   const applyCheck = readOnlyGitApplyCheckArguments(args);
   if (applyCheck !== null) {

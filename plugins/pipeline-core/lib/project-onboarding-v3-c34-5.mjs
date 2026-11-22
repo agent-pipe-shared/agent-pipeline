@@ -8,6 +8,7 @@ import { classifyOnboardingContinuity, readOnboardingIntakeCheckpoint, readOnboa
 import { AUTHOR_IDENTITY_FIELD_MAX_BYTES, gitIdentityProvenance, initialAnswersReceipt, unresolvedAuthorIdentityKeys } from "./project-onboarding-v3-author-identity.mjs";
 import { checkVerifyContractConfigured } from "./push-gate-satisfiability-core.mjs";
 import { readMachinePlane } from "./machine-plane.mjs";
+import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 import { advisorExportConsentFromRecord } from "./onboarding-consent-scope.mjs";
 import { ONBOARDING_SCRIPT, SCHEMA, commandAction, diagnostic, directoryIdentity, lifecycleDiagnostic, safePath, safeRoot, sameIdentity, sha256, stable } from "./project-onboarding-v3-core.mjs";
 import { INTAKE_COORDINATOR_STATUSES, ONBOARDING_INIT_DRIVER, PLAN_SCHEMA, PO_AUTHORITY_REBIND_WRITER, REMOTE_REF_RE, REQUIRED_PROJECT_ATTRIBUTE_LINES, REQUIRED_PROJECT_IGNORE_PATTERNS, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, machinePushApprovalPreference, persistedPoAuthority, physicalTreeSnapshot, requireRunner } from "./project-onboarding-v3-c34-1.mjs";
@@ -627,6 +628,16 @@ export function ensureTargetParents(root, target, createdDirectories, fs) {
     const identity = directoryIdentity(fs.lstatSync(directory));
     if (!identity) throw new Error("created target directory identity is unavailable");
     createdDirectories.push({ path: directory, identity });
+    // On native Windows, mkdirSync ignores mode 0o700 and inherits parent NTFS ACLs.
+    // Harden a newly created `project/` authority directory immediately so the next
+    // onboarding step never fails with windows-authority-unavailable (requiring manual icacls).
+    if ((fs.platform ?? process.platform) === "win32" && directory === join(root, "project")) {
+      const harden = fs.hardenWindowsPrivateDirectoryFn ?? hardenWindowsPrivateDirectory;
+      const hardened = harden(directory);
+      if (hardened?.status !== "secure") {
+        throw new Error(`windows-authority-unavailable: ${hardened?.reason ?? "could not harden newly created project directory"}`);
+      }
+    }
   }
 }
 

@@ -71,11 +71,12 @@ function git(root,args,max=LIMIT.listing) {
   return execFileSync('git',args,{cwd:root,timeout:10000,maxBuffer:max,stdio:['ignore','pipe','pipe'],windowsHide:true});
 }
 const text = bytes => new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+import { sameNativePath } from './path-spelling.mjs';
 function repository(root) {
   if(typeof root!=='string'||resolve(root)!==root||realpathSync(root)!==root)fault('SPC-REPOSITORY');
   physicalDirectory(root);
   const top=realpathSync(text(git(root,['rev-parse','--show-toplevel'])).trim());
-  if(top!==root)fault('SPC-REPOSITORY');
+  if(!sameNativePath(top,root))fault('SPC-REPOSITORY');
   const common=resolve(root,text(git(root,['rev-parse','--git-common-dir'])).trim());
   privateDirectory(common,false);
   const format=text(git(root,['rev-parse','--show-object-format'])).trim();

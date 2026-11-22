@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { canonicalUnderRoot, caseInsensitiveVolume, isNodeInterpreterWord, msysToWindows, pathSpellingKey, relativeUnderRoot, sameNativePath, samePathSpelling, typedRootSpelling } from "./path-spelling.mjs";
+import { canonicalUnderRoot, caseInsensitiveVolume, isNodeInterpreterWord, msysToWindows, normalizeWin32DriveLetter, pathSpellingKey, relativeUnderRoot, sameNativePath, samePathSpelling, typedRootSpelling } from "./path-spelling.mjs";
 
 const win = { platform: "win32" };
 const mac = { platform: "darwin" };
@@ -99,4 +99,13 @@ test("isNodeInterpreterWord: bare node, node.exe on win32, any spelling of the t
     rmSync(outside, { recursive: true, force: true });
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("C41: normalizeWin32DriveLetter uppercases leading drive letters on win32 only and leaves POSIX and UNC paths untouched", () => {
+  assert.equal(normalizeWin32DriveLetter("d:\\Dev\\App", win), "D:\\Dev\\App");
+  assert.equal(normalizeWin32DriveLetter("c:/work/repo", win), "C:/work/repo");
+  assert.equal(normalizeWin32DriveLetter("D:\\Dev\\App", win), "D:\\Dev\\App");
+  assert.equal(normalizeWin32DriveLetter("\\\\server\\share\\app", win), "\\\\server\\share\\app");
+  assert.equal(normalizeWin32DriveLetter("d:\\Dev\\App", linux), "d:\\Dev\\App");
+  assert.equal(normalizeWin32DriveLetter("/home/user/app", linux), "/home/user/app");
 });

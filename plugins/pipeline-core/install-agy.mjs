@@ -579,11 +579,22 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
     process.exitCode = 1;
     return;
   }
+  const resolveInteractiveBinding = (sourcePluginRoot) => new Promise((done) => {
+    const first = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot, discoveryPluginRoot: SCRIPT_DIR, allowUnattestedLocalCopy });
+    if (first.status !== "rejected" || first.reason !== "ATR-SOURCE-CANDIDATE-UNAVAILABLE") { done(first); return; }
+    console.log(`\n${describeInstallerSourceRefusal(first)}`);
+    rl.question("No matching Git checkout was found for this copy. Install explicitly as `unattested-local-copy` (no Git provenance claimed)? [y/N]: ", (confirmAnswer) => {
+      if (/^y(es)?$/i.test(confirmAnswer.trim())) {
+        done(resolveAntigravityInstallerAttestationSource({ sourcePluginRoot, discoveryPluginRoot: SCRIPT_DIR, allowUnattestedLocalCopy: true }));
+      } else {
+        done(first);
+      }
+    });
+  });
   if (selectedSource.kind === "central-snapshot") {
     const configRoot = join(homedir(), ".gemini");
-    Promise.resolve()
-      .then(() => {
-        const sourceCheck = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: selectedSource.pluginRoot, discoveryPluginRoot: SCRIPT_DIR, allowUnattestedLocalCopy });
+    resolveInteractiveBinding(selectedSource.pluginRoot)
+      .then((sourceCheck) => {
         if (sourceCheck.status === "rejected") throw new Error(describeInstallerSourceRefusal(sourceCheck));
         if (!existsSync(configRoot)) mkdirSync(configRoot, { mode: 0o700 });
         return runCentralSnapshotInstall({
@@ -633,8 +644,8 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
       process.exit(1);
     }
 
+    resolveInteractiveBinding(corePluginPath).then((binding) => {
     try {
-      const binding = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: corePluginPath, discoveryPluginRoot: SCRIPT_DIR, allowUnattestedLocalCopy });
       if (binding.status === "rejected") throw new Error(describeInstallerSourceRefusal(binding));
       const configRoot = join(homedir(), ".gemini");
       if (!existsSync(configRoot)) mkdirSync(configRoot, { mode: 0o700 });
@@ -697,6 +708,7 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
       for (const line of postInstallGuidanceLines()) console.log(line);
       
       rl.close();
+    });
     });
   });
 });

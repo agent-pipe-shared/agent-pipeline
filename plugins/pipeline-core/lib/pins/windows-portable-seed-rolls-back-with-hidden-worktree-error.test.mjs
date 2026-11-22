@@ -169,4 +169,46 @@ test("A4 fresh non-Git root: the portable seed plan is a mutation whose expected
   assert.ok(!plan.nextAction.expected.statuses.includes("rolled-back"));
 });
 
+test("C41: portable seed on win32 hardens newly created project/ directory via hardenWindowsPrivateDirectory and rolls back if hardening fails", () => {
+  const root = freshDir("wps-win-harden");
+  const plan = planProjectOnboardingLifecycleV4({ rootDir: root, runner: "antigravity", operation: "portable" });
+  const digest = plan.nextAction.argv[plan.nextAction.argv.indexOf("--plan-sha256") + 1];
+  const hardenedPaths = [];
+  const applied = applyProjectOnboardingLifecycleV4({
+    rootDir: root,
+    runner: "antigravity",
+    operation: "portable",
+    planSha256: digest,
+    activate: true,
+    deps: {
+      platform: "win32",
+      hardenWindowsPrivateDirectoryFn(path) {
+        hardenedPaths.push(path);
+        return { status: "secure" };
+      },
+    },
+  });
+  assert.notEqual(applied.status, "rolled-back", JSON.stringify(applied));
+  assert.deepEqual(hardenedPaths, [join(root, "project")]);
+
+  const failRoot = freshDir("wps-win-harden-fail");
+  const failPlan = planProjectOnboardingLifecycleV4({ rootDir: failRoot, runner: "antigravity", operation: "portable" });
+  const failDigest = failPlan.nextAction.argv[failPlan.nextAction.argv.indexOf("--plan-sha256") + 1];
+  const rolledBack = applyProjectOnboardingLifecycleV4({
+    rootDir: failRoot,
+    runner: "antigravity",
+    operation: "portable",
+    planSha256: failDigest,
+    activate: true,
+    deps: {
+      platform: "win32",
+      hardenWindowsPrivateDirectoryFn() {
+        return { status: "insecure", reason: "synthetic ACL failure" };
+      },
+    },
+  });
+  assert.equal(rolledBack.status, "rolled-back");
+  assert.equal(existsSync(join(failRoot, "project")), false, "failed Windows ACL hardening must roll back newly created project/");
+});
+
 test("A5 installed Claude candidate observed in a fresh Windows session", { skip: "not verifiable: manual post-install observation (named in the item itself)" }, () => {});

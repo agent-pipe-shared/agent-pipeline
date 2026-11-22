@@ -5,7 +5,7 @@
 // needs its own acknowledgement only late in close": avoidable late discovery).
 import assert from "node:assert/strict";
 import test from "node:test";
-import { CRITIC_ROUTE_ASSURANCE_SCHEMA, criticRunnerFromEnv, describeCriticRouteAssurance } from "./critic-route-assurance.mjs";
+import { CRITIC_ROUTE_ASSURANCE_SCHEMA, criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "./critic-route-assurance.mjs";
 
 const PACKET = "a".repeat(32);
 const DEFAULT_ROUTE = { agentType: "default", sandboxed: false, protection: "instruction-only", reason: "no-receipt" };
@@ -87,4 +87,19 @@ test("an unreadable or unexpected input never throws and never raises the assura
   }
   assert.equal(describeCriticRouteAssurance({ runner: "codex", launchRoute: "default" }).expected, null);
   assert.equal(describeCriticRouteAssurance(undefined).expected, null);
+});
+
+test("C41-WSL-CODEX-CRITIC: isWslEnv detects WSL2 on linux only, and describeCriticRouteAssurance states the WSL fallback without upgrading wording", () => {
+  assert.equal(isWslEnv({ WSL_DISTRO_NAME: "Ubuntu" }, "linux"), true);
+  assert.equal(isWslEnv({ WSL_INTEROP: "/run/WSL/1_interop" }, "linux"), true);
+  assert.equal(isWslEnv({ WSL_DISTRO_NAME: "Ubuntu" }, "win32"), false);
+  assert.equal(isWslEnv({}, "linux"), false);
+  const wslCodex = describe({ runner: "codex", wsl: true });
+  assert.equal(wslCodex.wslDetected, true);
+  assert.equal(wslCodex.expected, null);
+  assert.equal(wslCodex.profile.status, "conditional");
+  assert.equal(wslCodex.closeAcknowledgement.required, "conditional");
+  assert.match(wslCodex.notice, /WSL2/u);
+  assert.match(wslCodex.notice, /--allow-caller-authored-fallback/u);
+  assert.equal(/independent/iu.test(JSON.stringify(wslCodex)), false, "WSL notice must never upgrade wording to independent");
 });

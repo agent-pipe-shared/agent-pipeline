@@ -29,6 +29,18 @@ export function msysToWindows(value) {
   return typeof value === "string" ? value.replace(/^\/([A-Za-z])(?=\/|$)/u, (_m, drive) => `${drive.toUpperCase()}:`) : value;
 }
 
+/**
+ * C41: On Windows, hosts such as Antigravity may supply a lowercase drive letter (`d:\...`)
+ * while Git and `realpathSync` return uppercase (`D:\...`). Normalizing the leading drive
+ * letter on `win32` keeps exact-path and worktree-containment checks consistent across the
+ * whole pipeline without weakening symlink or physical-directory checks. No-op on POSIX.
+ */
+export function normalizeWin32DriveLetter(value, options = {}) {
+  return platformOf(options) === "win32" && typeof value === "string" && /^[a-z]:/u.test(value)
+    ? `${value[0].toUpperCase()}${value.slice(1)}`
+    : value;
+}
+
 /** The normalised spelling WITHOUT case folding (separators, MSYS, duplicate/trailing separators, NFC), or null. */
 function unfoldedSpelling(value, platform) {
   if (typeof value !== "string" || value === "" || /[\x00-\x1f\x7f]/u.test(value) || DOT_SEGMENT.test(value)) return null;

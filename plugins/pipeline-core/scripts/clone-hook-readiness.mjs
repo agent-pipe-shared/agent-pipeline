@@ -9,6 +9,8 @@ import { applyInstall as applyPreCommit, applyRemoval as removePreCommit } from 
 import { applyInstall as applyCommitMsg } from "./commit-msg-hook-install.mjs";
 import { applyInstall as applyPrePush } from "./pre-push-hook-install.mjs";
 import { MANDATORY_HOOK_REFRESH_SCHEMA, refreshMandatoryHooks } from "./refresh-mandatory-hooks.mjs";
+import { ensureAgentPipelineRoot } from "../lib/hardened-private-directory.mjs";
+import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 
 /** Result statuses by which an installer reports that the hook is now in place. Anything else a second
  * install RETURNS (a `refused-*` result, or no recognisable status) is a failed install, like a throw. */
@@ -189,6 +191,14 @@ function applyMandatoryHookInstalls(rootDir, dependencies) {
   const installPreCommit = dependencies.applyPreCommit ?? applyPreCommit;
   const installCommitMsg = dependencies.applyCommitMsg ?? applyCommitMsg;
   const root = resolve(rootDir);
+  // C41 (Windows ACL): repair a pre-existing owner-owned `.git/agent-pipeline` root before installing hooks
+  // (Ruling 141) so mandatory hook provisioning does not trip PB-WINDOWS-ASSURANCE on an unhardened folder.
+  if ((dependencies.platform ?? process.platform) === "win32") {
+    const commonDir = (dependencies.resolveGitCommonDir ?? resolveGitCommonDir)(root);
+    if (typeof commonDir === "string" && commonDir.length > 0) {
+      (dependencies.ensureAgentPipelineRoot ?? ensureAgentPipelineRoot)(commonDir, { posture: "repair" });
+    }
+  }
   const remove = dependencies.removePreCommit ?? removePreCommit;
   const results = [];
   // `null` when pre-commit was not installed by this call, which makes the rollback `not-needed`.

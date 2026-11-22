@@ -187,8 +187,10 @@ export function git(root, args, spawn = spawnSync, deadline = null) {
   return String(result.stdout ?? "").trim();
 }
 
+import { normalizeWin32DriveLetter } from "./path-spelling.mjs";
+
 export function physicalRoot(root) {
-  const physical = realpathSync(resolve(root));
+  const physical = normalizeWin32DriveLetter(realpathSync(resolve(root)));
   const info = lstatSync(physical);
   if (!info.isDirectory() || info.isSymbolicLink()) fail("HGO-ROOT", "repository root is not physical");
   return physical;
@@ -197,10 +199,10 @@ export function physicalRoot(root) {
 export function topology(root, spawn = spawnSync, deadlineMs = PLANNING_DEADLINE_MS) {
   const physical = physicalRoot(root);
   const deadline = planningDeadline(deadlineMs);
-  const top = realpathSync(git(physical, ["rev-parse", "--show-toplevel"], spawn, deadline));
+  const top = normalizeWin32DriveLetter(realpathSync(git(physical, ["rev-parse", "--show-toplevel"], spawn, deadline)));
   if (top !== physical) fail("HGO-ROOT", "override root must be the physical repository top");
   const rawCommon = git(physical, ["rev-parse", "--path-format=absolute", "--git-common-dir"], spawn, deadline);
-  const common = realpathSync(isAbsolute(rawCommon) ? rawCommon : resolve(physical, rawCommon));
+  const common = normalizeWin32DriveLetter(realpathSync(isAbsolute(rawCommon) ? rawCommon : resolve(physical, rawCommon)));
   const info = lstatSync(common);
   if (!info.isDirectory() || info.isSymbolicLink()) fail("HGO-COMMON-DIR", "Git common directory is unsafe");
   // C32 (cloud review of candidate 31, second half): the planning's deadline travels with the topology so the observation that follows in the same hook is bounded by the SAME budget.

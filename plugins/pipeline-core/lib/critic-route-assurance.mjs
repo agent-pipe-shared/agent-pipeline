@@ -25,6 +25,14 @@ export function criticRunnerFromEnv(env) {
   return "unknown";
 }
 
+/** True when the session runs on Linux inside WSL (WSL_DISTRO_NAME or WSL_INTEROP set). Pure, no I/O. */
+export function isWslEnv(env, platform = process.platform) {
+  if (platform !== "linux") return false;
+  const source = env !== null && typeof env === "object" ? env : {};
+  return (typeof source.WSL_DISTRO_NAME === "string" && source.WSL_DISTRO_NAME.trim() !== "")
+    || (typeof source.WSL_INTEROP === "string" && source.WSL_INTEROP.trim() !== "");
+}
+
 // What the finalized receipt will carry, from the planned route. Null where no route is decided yet: nothing stronger than the floor is promised.
 function expectedReceipt(runner, launchRoute) {
   if (runner === "claude" || runner === "antigravity") return RECEIPT_SOURCE;
@@ -33,11 +41,12 @@ function expectedReceipt(runner, launchRoute) {
 }
 
 /**
- * @param {{ runner?: string, trigger?: string, rigor?: number|null, packetId?: string, launchRoute?: object|null }} input `launchRoute` is the output of
- *   decideCodexCriticLaunchRoute (Codex only); `rigor` is the feature package's rigor when readable, else null.
+ * @param {{ runner?: string, trigger?: string, rigor?: number|null, packetId?: string, launchRoute?: object|null, wsl?: boolean }} input `launchRoute` is the output of
+ *   decideCodexCriticLaunchRoute (Codex only); `rigor` is the feature package's rigor when readable, else null; `wsl` marks a Linux WSL2 host.
  */
 export function describeCriticRouteAssurance(input) {
-  const { runner = "unknown", trigger = "T1", rigor = null, packetId = null, launchRoute = null } = input !== null && typeof input === "object" ? input : {};
+  const { runner = "unknown", trigger = "T1", rigor = null, packetId = null, launchRoute = null, wsl = false } = input !== null && typeof input === "object" ? input : {};
+  const wslDetected = wsl === true;
   const expected = expectedReceipt(runner, launchRoute);
   const critical = CRITICAL_TRIGGERS.includes(trigger) || !["T1", "T2", "T3"].includes(trigger);
   // The close rule (close-coordinator.mjs): a caller-authored round satisfies the close only at rigor 0 and low risk; the critical profile is the high-risk duty.
@@ -49,7 +58,10 @@ export function describeCriticRouteAssurance(input) {
   const exception = status === "below-required" || status === "conditional"
     ? Object.freeze({ route: "po-acknowledgement", command, note: "a deliberate, recorded exception for exactly this packet and its candidate; never inferred, never generic" }) : null;
   const unknownRoute = expected === null
-    ? (runner === "codex" ? "the Codex launch route is decided at launch from this machine's sandbox receipt: a sandboxed role gives a source-issued round, the default route gives the caller-authored fallback"
+    ? (runner === "codex"
+      ? (wslDetected
+        ? "on WSL2, the Codex sandbox preflight often returns eligibility-insufficient (child-stdio-error); when codex-critic-launch-route.mjs returns agentType 'default', the round is recorded as the caller-authored fallback (instruction-only) and finalize takes --allow-caller-authored-fallback"
+        : "the Codex launch route is decided at launch from this machine's sandbox receipt: a sandboxed role gives a source-issued round, the default route gives the caller-authored fallback")
       : "no Critic route is known for this runner")
     : null;
   const words = (value) => `${value.independence} (freshContext ${value.freshContext}, historyInherited ${value.historyInherited})`;
@@ -70,6 +82,7 @@ export function describeCriticRouteAssurance(input) {
     profile: Object.freeze({ name: critical ? "critical" : "standard", status }),
     closeAcknowledgement: Object.freeze({ required, whenFallback, command }),
     exception,
+    ...(wslDetected ? { wslDetected: true } : {}),
     notice,
   });
 }

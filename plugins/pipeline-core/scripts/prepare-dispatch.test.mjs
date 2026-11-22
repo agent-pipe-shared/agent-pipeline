@@ -736,6 +736,48 @@ test("C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and ex
   assert.match(result.next.briefingUse, /caller-authored-fallback/u);
 });
 
+test("C41-WSL-CODEX-CRITIC: prepareCriticDispatch on Codex + WSL emits wslNote, admitRequestDefaults, fallbackWorkflow, and writes split.json", () => {
+  const commit = "d".repeat(40);
+  const written = [];
+  const splitPreflight = {
+    ...PACKET_READY,
+    split: {
+      schema: "pipeline.critic-split.v1",
+      changedFileCount: 20,
+      maxChangedFiles: 18,
+      plan: { status: "split" },
+      entries: [
+        { id: "part-a", paths: ["src/a.mjs"], batchScopeLine: "Batch scope (MP-07): part-a", scopeMarker: "[part-a]", reviewerInput: { ...PACKET_READY.dispatch.reviewerInput } },
+        { id: "part-b", paths: ["src/b.mjs"], batchScopeLine: "Batch scope (MP-07): part-b", scopeMarker: "[part-b]", reviewerInput: { ...PACKET_READY.dispatch.reviewerInput } },
+      ],
+    },
+  };
+  const steps = stub({ "git log": { status: 0, stdout: `${commit}\n`, stderr: "" }, "critic-dispatch-preflight.mjs": ok(splitPreflight), "git rev-list": REV_LIST });
+  const result = prepareCriticDispatch(CRITIC, {
+    mkdir: () => {},
+    writeFile: (path, content) => written.push([String(path), String(content)]),
+    exists: (path) => !String(path).endsWith("finalization-request.json"),
+    readFile: (path) => String(path).endsWith("pipeline.user.yaml") ? JSON.stringify({ runner: "codex" }) : SAME_CANDIDATE,
+    runCommand: steps.runCommand,
+    env: { CODEX_THREAD_ID: "01a20374-thread", WSL_DISTRO_NAME: "Ubuntu" },
+    platform: "linux",
+  });
+  assert.equal(result.status, "ready");
+  assert.ok(typeof result.next.splitPath === "string" && result.next.splitPath.endsWith("/split.json"), result.next.splitPath);
+  const splitWrite = written.find(([path]) => path.endsWith("split.json"));
+  assert.ok(splitWrite, "split.json is written beside the briefings");
+  assert.equal(JSON.parse(splitWrite[1]).entries.length, 2);
+  const launch = result.next.codexCriticLaunch;
+  assert.equal(launch.wslDetected, true);
+  assert.match(launch.wslNote, /WSL2 detected/u);
+  assert.equal(launch.admitRequestDefaults.sessionId, "01a20374-thread");
+  assert.equal(launch.admitRequestDefaults.route.routeId, "session-critic");
+  assert.equal(launch.admitRequestDefaults.route.adapter, "session-functional-equivalent");
+  assert.match(launch.fallbackWorkflow.merge, /critic-split-merge\.mjs --root .* --split .*split\.json --child/u);
+  assert.match(launch.fallbackWorkflow.finalize, /--allow-caller-authored-fallback/u);
+  assert.match(launch.fallbackWorkflow.poAcknowledgement, /approve-critic-acknowledgement --by <name> --critic-packet c{32}/u);
+});
+
 test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and reader-review produce stamped briefings and single-stage delta plans", (t) => {
   const repo = mkdtempSync(join(tmpdir(), "prep-dr-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));

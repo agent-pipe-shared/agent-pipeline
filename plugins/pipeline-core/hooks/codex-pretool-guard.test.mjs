@@ -45,7 +45,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 44;
+const totalChecks = 45;
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1735,6 +1735,63 @@ check("C38-EL01-CODEX-NATIVE-WORKER: bound Codex Native Host-Commit worker admit
     }, root));
     assert.equal(stoppedDenied.permissionDecision, "deny");
     assert.match(stoppedDenied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree polling while a bound Codex worker is live without blocking worker or post-stop reads", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    const parentSessionId = "01990000-0000-7000-8000-000000000011";
+    const boundAgentId = "01990000-0000-7000-8000-000000000012";
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    const pendingObj = {
+      schema: "pipeline.native-goldfish-host-state.v3",
+      runner: "codex",
+      sessionId: parentSessionId,
+      agentId: null,
+      toolUseId: `prepared-codex-${"2".repeat(64)}`,
+      binding: { dispatchId: "slice-delivery", candidateCommit: "b".repeat(40), allowedPaths: ["tools/build.mjs"] },
+      createdAtMs: Date.now(),
+    };
+    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
+    const pendingSha256 = sha256(pendingBytes);
+    const pendingFile = `pending-codex-${sha256(`${parentSessionId}\0${pendingObj.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
+    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parentSessionId}\0${boundAgentId}`)}.json`), `${JSON.stringify({
+      schema: "pipeline.native-goldfish-host-agent-binding.v1",
+      runner: "codex",
+      sessionId: parentSessionId,
+      agentId: boundAgentId,
+      pendingFile,
+      pendingSha256,
+      agentType: "worker",
+      createdAtMs: Date.now(),
+    }, null, 2)}\n`, { mode: 0o600 });
+
+    // Probes 1 & 2 from Orchestrator -> ALLOWED
+    for (let i = 1; i <= 2; i++) {
+      const ok = run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
+      assert.equal(ok.status, 0, `probe ${i}: ${ok.stderr}`);
+      assert.equal(ok.stdout.trim(), "", `probe ${i} should be admitted`);
+    }
+    // Probe 3 from Orchestrator while worker is still live -> DENIED with GUARD-ORCHESTRATOR-BUSY-POLL
+    const blocked = decision(run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root));
+    assert.equal(blocked.permissionDecision, "deny");
+    assert.match(blocked.permissionDecisionReason, /GUARD-ORCHESTRATOR-BUSY-POLL/u);
+    assert.match(blocked.permissionDecisionReason, /slice-delivery/u);
+    assert.match(blocked.permissionDecisionReason, /timeout_ms >= 240000/u);
+
+    // Bound worker's own passive reads are NEVER blocked
+    const workerOk = run({ session_id: parentSessionId, agent_id: boundAgentId, agent_type: "worker", tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
+    assert.equal(workerOk.status, 0, workerOk.stderr);
+    assert.equal(workerOk.stdout.trim(), "");
+
+    // Once worker finishes (terminal marker written), Orchestrator reads are immediately allowed again
+    writeFileSync(join(nativeDir, `authority-terminal-${pendingSha256}.json`), '{"terminal":true}\n', { mode: 0o600 });
+    const afterStop = run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
+    assert.equal(afterStop.status, 0, afterStop.stderr);
+    assert.equal(afterStop.stdout.trim(), "");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

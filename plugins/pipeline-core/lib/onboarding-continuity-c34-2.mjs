@@ -175,8 +175,9 @@ function operatorConfirmedContinuity(observed, operatorAuthority) {
       sessionCleanup: null,
     },
     authority: {
-      prd,
-      spec,
+      sealed: false,
+      prd: { path: prd.path },
+      spec: { path: spec.path },
       result: null,
     },
     queueHead: {

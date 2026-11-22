@@ -17,7 +17,7 @@ import { fillCriticBriefing, renderCriticBriefings } from "../lib/critic-briefin
 import { stripDispatchRecordForCritic } from "../lib/dispatch-record-strip-for-critic.mjs";
 import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
 import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
-import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+import { criticRunnerFromEnv, isWslEnv } from "../lib/critic-route-assurance.mjs";
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
@@ -228,6 +228,12 @@ export function prepareCriticDispatch(input, deps = {}) {
     (deps.mkdir ?? mkdirSync)(dirname(resolve(root, file.path)), { recursive: true });
     (deps.writeFile ?? writeFileSync)(resolve(root, file.path), file.text, "utf8");
   }
+  let splitPath = null;
+  if (value.split !== undefined && value.split !== null) {
+    splitPath = `${briefing.folder}/split.json`;
+    (deps.mkdir ?? mkdirSync)(dirname(resolve(root, splitPath)), { recursive: true });
+    (deps.writeFile ?? writeFileSync)(resolve(root, splitPath), `${JSON.stringify(value.split, null, 2)}\n`, "utf8");
+  }
   const safeGit = (argv) => { try { return gitOutput(run, argv); } catch { return ""; } };
   const agyHeadCommit = briefing.runner === "antigravity" ? (safeGit(["rev-parse", "--verify", "HEAD"]) || (value.candidate?.commit ?? candidate)) : null;
   const agyHeadTree = briefing.runner === "antigravity" ? (safeGit(["rev-parse", `${agyHeadCommit}^{tree}`]) || (value.candidate?.tree ?? "0".repeat(40))) : null;
@@ -262,24 +268,55 @@ export function prepareCriticDispatch(input, deps = {}) {
       },
     };
   });
+  const herePosix = HERE.replace(/\\/gu, "/");
+  const wslDetected = isWslEnv(deps.env ?? process.env, deps.platform ?? process.platform);
+  const rawCodexSession = String((deps.env ?? process.env)?.CODEX_SESSION_ID ?? (deps.env ?? process.env)?.CODEX_THREAD_ID ?? "").trim();
+  const codexSessionId = rawCodexSession === "" ? null : rawCodexSession.toLowerCase().replace(/[^a-z0-9._-]/gu, "-").replace(/^-+/u, "").slice(0, 64) || null;
+  const suggestedVerdictPath = `${briefing.folder}/verdict.json`;
   const codexCriticLaunch = briefing.runner !== "codex" ? null : {
     recommendedWaitTimeoutMs: 240000,
-    preflightOncePerMachine: `node ${HERE.replace(/\\/gu, "/")}/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute-codex-path> --receipt <absolute-new-scratch-receipt-path>`,
-    launchRoute: `node ${HERE.replace(/\\/gu, "/")}/codex-critic-launch-route.mjs --role critic --receipt <that-absolute-receipt-path>`,
+    wslDetected,
+    ...(wslDetected ? {
+      wslNote: "WSL2 detected: codex-sandbox-preflight.mjs frequently fails appServerInitEquivalent inside a nested sandbox (eligibility-insufficient). When codex-critic-launch-route.mjs returns agentType 'default', follow fallbackWorkflow directly; do NOT grep internal pipeline scripts or invoke codex-critic-selected-host.mjs.",
+    } : {}),
+    preflightOncePerMachine: `node ${herePosix}/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute-codex-path> --receipt <absolute-new-scratch-receipt-path>`,
+    launchRoute: `node ${herePosix}/codex-critic-launch-route.mjs --role critic --receipt <that-absolute-receipt-path>`,
     highRiskRole: "critic-high-risk",
+    admitRequestDefaults: {
+      ...(codexSessionId === null ? {} : { sessionId: codexSessionId }),
+      route: {
+        routeId: "session-critic",
+        runner: "codex",
+        adapter: "session-functional-equivalent",
+        provider: "openai",
+      },
+      verdictPath: suggestedVerdictPath,
+      event: null,
+    },
+    fallbackWorkflow: {
+      when: "codex-critic-launch-route.mjs returns agentType 'default' (instruction-only; SubagentStop emits no Source return record)",
+      admit: `node ${herePosix}/session-critic-finalizer.mjs admit --root ${root} --request ${ADMIT_REQUEST_FILE}`,
+      spawn: "spawn_agent with agent_type: 'default', fork_turns: 'none', and the filled briefing text as message (one call per split entry when split is present)",
+      ...(splitPath === null ? {} : {
+        merge: `node ${herePosix}/critic-split-merge.mjs --root ${root} --split ${splitPath} --child <entryId>=${briefing.folder}/verdict-<entryId>.json ... --out ${suggestedVerdictPath}`,
+      }),
+      finalize: `node ${herePosix}/session-critic-finalizer.mjs finalize --root ${root} --request ${ADMIT_REQUEST_FILE} --allow-caller-authored-fallback`,
+      poAcknowledgement: `node ${herePosix}/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${value.admitRequest.packetId} (run AFTER finalize when rigor >= 1 or trigger is T1/T2)`,
+    },
     expectedIndependence: {
       sandboxedRole: "source-issued-origin (freshContext true, historyInherited false; native SubagentStop seals the Critic Source return automatically and needs no close-time PO acknowledgement)",
-      defaultFallback: `caller-authored-fallback (freshContext false, historyInherited true, instruction-only; at rigor >= 1 or critical trigger T1/T2, close requires PO acknowledgement via node ${HERE.replace(/\\/gu, "/")}/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${value.admitRequest.packetId})`,
+      defaultFallback: `caller-authored-fallback (freshContext false, historyInherited true, instruction-only; at rigor >= 1 or critical trigger T1/T2, close requires PO acknowledgement via node ${herePosix}/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${value.admitRequest.packetId})`,
     },
     carrierRequirement: "Run codex-critic-launch-route.mjs BEFORE spawning so carrier independence is known up front: agentType === role yields source-issued-origin; agentType === 'default' yields caller-authored-fallback.",
     spawnRule: "Pass the printed agentType (critic or critic-high-risk when the sandbox receipt passed, default only when the host has no usable sandbox) as agent_type on spawn_agent; never omit agent_type, because default produces caller-authored-fallback instead of a native Source return.",
   };
-  const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${HERE.replace(/\\/gu, "/")}/`));
+  const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${herePosix}/`));
   return outcome(verb, "ready", {
     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
     ...(previousRequest === null ? {} : { previousRequest }),
     next: { requestPath: ADMIT_REQUEST_FILE, placeholders: admitRequestPlaceholderPaths(value.admitRequest), admitCommand,
       briefings: briefing.files.map(({ path, entryId, placeholders, limitation }) => ({ path, entryId, placeholders, ...(limitation === undefined ? {} : { limitation }) })),
+      ...(splitPath === null ? {} : { splitPath }),
       ...(agyNativeRequests === null ? {} : { agyNativeRequests }),
       ...(codexCriticLaunch === null ? {} : { codexCriticLaunch }),
       ...(value.routeAssurance === undefined ? {} : { routeAssurance: value.routeAssurance }),
@@ -421,7 +458,7 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
   }
   const files = rendered.briefings.map((entry) => ({ ...entry, path: `${folder}/critic${entry.entryId === null ? "" : `-${entry.entryId}`}.briefing.md` }));
-  return { files, bindingsPath, deltaTargetsPath, runner };
+  return { files, folder, bindingsPath, deltaTargetsPath, runner };
 }
 
 function criticArgv(input) {

@@ -794,6 +794,10 @@ export function isReadOnlyGitSubcommand(subcommand, subargs) {
       arg === "-a" || arg === "-r" || arg === "-v" || arg === "-vv" || arg === "--list" || arg === "--show-current" || arg === "--contains" || arg.startsWith("--format="));
   }
   if (subcommand === "remote") return subargs.length === 0 || (subargs.length === 1 && subargs[0] === "-v");
+  if (subcommand === "worktree") {
+    return subargs.length >= 1 && subargs[0] === "list"
+      && subargs.slice(1).every((arg) => arg === "--porcelain" || arg === "-v" || arg === "--verbose" || arg === "-z");
+  }
   // AC-123 / PO decision Q18: fetch writes remote-tracking refs, FETCH_HEAD and the object database, so it is
   // a write, not a passive read.  It is deliberately NOT admitted here: before a ready bootstrap the pre-ready
   // lane must refuse it (with the typed bootstrap recovery), and after readiness it follows the ordinary lifecycle gate.

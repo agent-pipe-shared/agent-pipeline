@@ -195,6 +195,7 @@ export function sweepAntigravityHostHandoffs({ root, now = Date.now() } = {}) {
  * `<artifactRoot>/.system_generated/logs/transcript.jsonl`, an exact workspace match for `root`, and physical (non-symlink)
  * `root` and artifact root. It reads nothing and admits nothing by itself.
  */
+import { sameNativePath } from './path-spelling.mjs';
 export function antigravityArtifactLayoutIsValid(host, root) {
   if (!host || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(host.conversationId ?? '')) return false;
   const artifactRoot = host.artifactDirectoryPath;
@@ -202,7 +203,7 @@ export function antigravityArtifactLayoutIsValid(host, root) {
     || basename(dirname(artifactRoot)) !== 'brain'
     || artifactRoot.split(sep).some((part) => /^(?:\.git|\.ssh|\.aws|\.codex|\.claude|plugins?|cache|marketplaces?|installations?|credentials?|keys?)$/iu.test(part))
     || host.transcriptPath !== join(artifactRoot, '.system_generated', 'logs', 'transcript.jsonl')
-    || !Array.isArray(host.workspacePaths) || !host.workspacePaths.includes(root)
+    || !Array.isArray(host.workspacePaths) || !host.workspacePaths.some((entry) => sameNativePath(entry, root))
     || !physical(root, 'directory') || !physical(artifactRoot, 'directory'));
 }
 

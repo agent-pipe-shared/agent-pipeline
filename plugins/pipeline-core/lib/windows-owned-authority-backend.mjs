@@ -169,8 +169,18 @@ function nodeFacts(s,directory){
  const stamp=digest(`pipeline.node-authority-facts.v1:${(directory?NODE_DIRECTORY_IDENTITY:NODE_IDENTITY).map(key=>s[key]).join(':')}`);
  return [s.dev,ino>>32n,ino&UINT32,s.nlink,s.mode,...(directory?['directory']:[s.size>>32n,s.size&UINT32]),created[0],created[1],...(directory?['directory']:filetime(s.mtimeNs)),stamp].join(':');
 }
+const TRANSIENT_WIN_OPEN_CODES=new Set(['EBUSY','EPERM','EACCES']);
+const retrySleep=ms=>{try{Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);}catch{/* no-op */}};
+function withTransientWinOpenRetry(fn){
+ for(let attempt=0;attempt<4;attempt+=1){
+  try{return fn();}catch(error){
+   if(!TRANSIENT_WIN_OPEN_CODES.has(error?.code)||attempt===3)throw error;
+   retrySleep(25*(attempt+1));
+  }
+ }
+}
 function nodeStat(target,directory){
- let s;try{s=lstatSync(target,{bigint:true});}catch{fail('WIN-AUTH-OPEN',false,target);}
+ let s;try{s=withTransientWinOpenRetry(()=>lstatSync(target,{bigint:true}));}catch{fail('WIN-AUTH-OPEN',false,target);}
  if(s.isSymbolicLink()||(directory?!s.isDirectory():(!s.isFile()||s.nlink!==1n)))fail('WIN-AUTH-ALIAS');
  return s;
 }
@@ -193,7 +203,7 @@ function nodePass(fd,size){
 }
 function nodeRead(target,maxBytes){
  const first=nodeStat(target,false);if(first.size>BigInt(maxBytes))fail('WIN-AUTH-SIZE');nodeFinalPath(target);
- let fd;try{fd=openSync(target,constants.O_RDONLY);}catch{fail('WIN-AUTH-OPEN',false,target);}
+ let fd;try{fd=withTransientWinOpenRetry(()=>openSync(target,constants.O_RDONLY));}catch{fail('WIN-AUTH-OPEN',false,target);}
  let one,two;
  try{
   const opened=fstatSync(fd,{bigint:true});if(opened.dev!==first.dev||opened.ino!==first.ino)fail('WIN-AUTH-RACE');

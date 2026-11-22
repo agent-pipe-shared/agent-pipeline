@@ -859,7 +859,7 @@ test("C39: Central Snapshot excludes fixtures without crashing local-worker-supe
   const snapshot = publishAgySnapshot({
     sourcePluginRoot: pluginSrc,
     attestationSourceRoot: pluginSrc,
-    deps: { env: { ...process.env, PIPELINE_MACHINE_PLANE_DIR: base } },
+    deps: { homedirFn: () => base },
   });
   assert.equal(existsSync(join(snapshot.root, "snapshot.json")), true);
   assert.equal(existsSync(join(snapshot.root, "scripts", "fixtures")), false);
@@ -883,10 +883,12 @@ test("C39: Central Snapshot excludes fixtures without crashing local-worker-supe
   assert.equal(git("remote", "add", "origin", "https://github.com/example/agent-pipeline.git").status, 0);
   assert.equal(git("add", "-A").status, 0);
   assert.equal(git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init").status, 0);
+  const mp2Home = join(base, "mp2");
+  mkdirSync(mp2Home, { recursive: true, mode: 0o700 });
   const snap2 = publishAgySnapshot({
     sourcePluginRoot: fakePlugin,
     attestationSourceRoot: fakePlugin,
-    deps: { env: { ...process.env, PIPELINE_MACHINE_PLANE_DIR: join(base, "mp2") } },
+    deps: { homedirFn: () => mp2Home },
   });
   const observed = observeRunnerPublicCoreIdentity("antigravity", { sourcePluginRoot: fakePlugin, installedPluginRoot: snap2.root });
   assert.equal(observed.status, "ready", JSON.stringify(observed));

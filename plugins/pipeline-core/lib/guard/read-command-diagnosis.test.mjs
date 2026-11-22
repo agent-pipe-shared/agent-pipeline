@@ -468,3 +468,13 @@ test("RCD7: the helper never grants: the diagnosed command itself stays refused"
   assert.equal(firstUnadmittedFlag(command, root), "--hidden");
   assert.equal(isReadOnlyDiagnosticCommand(command, root), false);
 });
+
+test("C41-READ-DIAGNOSTICS: git worktree list and read-only icacls <in-root-path> are admitted while mutating forms stay refused", (t) => {
+  const plain = repoFixture(t, PLAIN_FILES);
+  for (const okCmd of ["git worktree list", "git worktree list --porcelain", "git worktree list -v", "icacls README.md", "icacls src"]) {
+    assert.equal(isReadOnlyDiagnosticCommand(okCmd, plain), true, okCmd);
+  }
+  for (const badCmd of ["git worktree add ../wt", "git worktree remove ../wt", "icacls README.md /grant Everyone:F", "icacls /etc/passwd", "icacls ../outside"]) {
+    assert.equal(isReadOnlyDiagnosticCommand(badCmd, plain), false, badCmd);
+  }
+});

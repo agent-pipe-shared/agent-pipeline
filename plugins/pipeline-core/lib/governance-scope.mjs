@@ -89,9 +89,10 @@ function readOnlyTopologyOptions(value){
     ||value.maxBuffer!==undefined&&(!Number.isSafeInteger(value.maxBuffer)||value.maxBuffer<1))fail('GS-TOPOLOGY-OPTIONS');
   return {...value};
 }
+import { normalizeWin32DriveLetter } from "./path-spelling.mjs";
 function physicalContext(rootDir,topologyOptions){
   if(typeof rootDir!=='string'||rootDir.length===0||/[\x00-\x1f]/.test(rootDir))fail('GS-ROOT');
-  const start=resolve(rootDir);physical(start,{directory:true});
+  const start=normalizeWin32DriveLetter(resolve(rootDir));physical(start,{directory:true});
   // Discover through the canonical physical Git topology. No Git init occurs.
   let repository=null,root=start,common=null,hostControlIdentity=null;
   try{repository=discoverRepository(start,topologyOptions);}catch(gitError){
@@ -110,9 +111,9 @@ function physicalContext(rootDir,topologyOptions){
   if(repository){
     // Select by exact lexical containment before touching worktree directories.
     // Missing or aliased unrelated rows cannot change this scope's authority.
-    const roots=repository.worktrees.map(row=>row.path).filter(p=>typeof p==='string'&&(start===p||start.startsWith(p+sep))).sort((a,b)=>b.length-a.length);
+    const roots=repository.worktrees.map(row=>normalizeWin32DriveLetter(row.path)).filter(p=>typeof p==='string'&&(start===p||start.startsWith(p+sep))).sort((a,b)=>b.length-a.length);
     if(!roots.length)fail('GS-WORKTREE',true);root=roots[0];
-    if(root!==resolve(root))fail('GS-WORKTREE',true);physical(root,{directory:true});
+    if(root!==normalizeWin32DriveLetter(resolve(root)))fail('GS-WORKTREE',true);physical(root,{directory:true});
     common=repository.commonDir;physical(common,{directory:true});
   }
   const rootIdentity=identity(physical(root,{directory:true}));

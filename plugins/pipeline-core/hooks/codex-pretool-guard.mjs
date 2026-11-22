@@ -4,7 +4,7 @@
 /** Translate provider-neutral guard exits into Codex PreToolUse denials. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, read, readFileSync, realpathSync } from "node:fs";
+import { existsSync, read, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -379,6 +379,69 @@ export function hasActiveCodexNativeWorkerBinding(projectRoot, sessionId, agentI
   }
 }
 
+const ORCHESTRATOR_BUSY_POLL_MAX_PROBES = 2;
+const PASSIVE_POLL_COMMAND_RE = /^(?:git\s+(?:status|diff|log)\b|ls\b|cat\b|sed\b|head\b|tail\b|rg\b|grep\b|find\b)/u;
+
+/**
+ * C41: While a bound Codex Native Host-Commit worker is actively running, limit passive
+ * working-tree inspection probes by the parent Orchestrator (no `agent_id`) to 2 calls.
+ * Breaks the 15-40s `wait_agent` -> `git status`/`cat`/`rg` busy-poll loop mechanically
+ * without blocking the worker itself or any `node` Pipeline dispatch/repair command.
+ */
+function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName, command) {
+  if (toolName !== "Bash" || (typeof agentId === "string" && agentId !== "")) return null;
+  if (typeof sessionId !== "string" || sessionId === "") return null;
+  const trimmed = String(command ?? "").trim();
+  if (!PASSIVE_POLL_COMMAND_RE.test(trimmed)) return null;
+  try {
+    const commonGitDir = resolveGitCommonDir(projectRoot) ?? join(projectRoot, ".git");
+    const nativeDir = join(commonGitDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+    if (!existsSync(nativeDir)) return null;
+    const live = [];
+    for (const name of readdirSync(nativeDir)) {
+      if (!name.startsWith("agent-codex-") || !name.endsWith(".json")) continue;
+      try {
+        const assoc = JSON.parse(readFileSync(join(nativeDir, name), "utf8"));
+        if (!assoc || assoc.schema !== "pipeline.native-goldfish-host-agent-binding.v1"
+          || assoc.runner !== "codex" || assoc.sessionId !== sessionId
+          || typeof assoc.pendingFile !== "string" || typeof assoc.pendingSha256 !== "string"
+          || !/^[a-f0-9]{64}$/u.test(assoc.pendingSha256)) continue;
+        if (existsSync(join(nativeDir, `authority-terminal-${assoc.pendingSha256}.json`))) continue;
+        const pendingPath = join(nativeDir, assoc.pendingFile);
+        if (!existsSync(pendingPath)) continue;
+        const pendingBytes = readFileSync(pendingPath);
+        if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
+        let dispatchId = assoc.agentId ?? "worker";
+        try {
+          const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
+          if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
+        } catch { /* fallback to agentId */ }
+        live.push({ pendingSha256: assoc.pendingSha256, dispatchId });
+      } catch { /* ignore unreadable entry */ }
+    }
+    if (live.length === 0) return null;
+    live.sort((a, b) => a.pendingSha256.localeCompare(b.pendingSha256));
+    const fingerprint = createHash("sha256").update(live.map((x) => x.pendingSha256).join("\0")).digest("hex").slice(0, 24);
+    const counterPath = join(nativeDir, `orchestrator-poll-${fingerprint}.json`);
+    let count = 0;
+    try {
+      if (existsSync(counterPath)) {
+        const prev = JSON.parse(readFileSync(counterPath, "utf8"));
+        if (Number.isSafeInteger(prev?.count) && prev.count >= 0) count = prev.count;
+      }
+    } catch { count = 0; }
+    count += 1;
+    try {
+      writeFileSync(counterPath, `${JSON.stringify({ schema: "pipeline.codex-orchestrator-poll.v1", count, updatedAtMs: Date.now() })}\n`, { mode: 0o600 });
+    } catch { /* non-fatal */ }
+    if (count <= ORCHESTRATOR_BUSY_POLL_MAX_PROBES) return null;
+    const names = [...new Set(live.map((x) => x.dispatchId))].join(", ");
+    return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint.`;
+  } catch {
+    return null;
+  }
+}
+
 const isReadOnlyDiagnosticCall = isReadOnlyDiagnostic(toolName, command, projectRoot);
 
 const lifecycleShouldRun = lifecycleGoverned
@@ -402,6 +465,8 @@ if (toolName === "wait_agent") {
 if (toolName === "Bash" && (typeof input?.tool_input?.command !== "string" || input.tool_input.command.trim() === "")) {
   deny("Bash input has no unambiguous command; pipeline command guards fail closed.");
 }
+const busyPollDenial = evaluateOrchestratorBusyPoll(projectRoot, input?.session_id ?? null, input?.agent_id ?? null, toolName, command);
+if (busyPollDenial) deny(busyPollDenial);
 if (["Edit", "Write"].includes(toolName) && (typeof filePath !== "string" || filePath.trim() === "")) {
   deny(`${toolName} input has no unambiguous file_path; pipeline write guards fail closed.`);
 }

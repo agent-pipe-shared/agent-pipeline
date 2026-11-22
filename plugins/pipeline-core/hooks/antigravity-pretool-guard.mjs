@@ -28,6 +28,7 @@ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { evaluateSlicingGuard } from "./guard-slicing.mjs";
 import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
+import { normalizeWin32DriveLetter } from "../lib/path-spelling.mjs";
 import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "./antigravity-pretool-guard-core.mjs";
 
 export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
@@ -150,6 +151,24 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // mapped to the same relative path in the repository. A worktree-shaped directory that is NOT registered there is refused, never trusted.
   let parsedEarly = null;
   try { parsedEarly = JSON.parse(rawInput); } catch { parsedEarly = null; }
+  // C41 (Windows drive-letter normalization): Antigravity on Windows may supply lowercase drive letters
+  // in workspacePaths/cwd (`d:\...`) while Git and realpathSync return uppercase (`D:\...`). Normalize the
+  // leading drive letter on win32 so downstream governance-scope and HGO root checks agree on the same root.
+  if (process.platform === "win32" && parsedEarly !== null && typeof parsedEarly === "object") {
+    let normalizedDrive = false;
+    if (Array.isArray(parsedEarly.workspacePaths)) {
+      const nextPaths = parsedEarly.workspacePaths.map((p) => normalizeWin32DriveLetter(p));
+      if (nextPaths.some((p, i) => p !== parsedEarly.workspacePaths[i])) {
+        parsedEarly.workspacePaths = nextPaths;
+        normalizedDrive = true;
+      }
+    }
+    if (typeof parsedEarly.cwd === "string") {
+      const nextCwd = normalizeWin32DriveLetter(parsedEarly.cwd);
+      if (nextCwd !== parsedEarly.cwd) { parsedEarly.cwd = nextCwd; normalizedDrive = true; }
+    }
+    if (normalizedDrive) rawInput = JSON.stringify(parsedEarly);
+  }
   const childWorktree = parsedEarly !== null && typeof parsedEarly === "object" ? resolveNativeChildGovernance(parsedEarly) : { status: "not-worktree" };
   if (childWorktree.status === "unregistered") {
     deny(`BLOCKED (Antigravity native child): AGY-NATIVE-WORKTREE-UNREGISTERED: the workspace ${childWorktree.worktreeRoot} looks like a git worktree but ${childWorktree.reason}, so it cannot be governed as part of the project and borrows no authority from it. Repair: stop this child with manage_subagents (kill) and dispatch it again from the parent with Workspace: "branch"; the host then creates a worktree the project repository lists (git worktree list).`);

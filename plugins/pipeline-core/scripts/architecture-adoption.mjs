@@ -16,6 +16,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareAdoptionAuthority } from "../lib/architecture-adoption-authority.mjs";
 import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
+import { readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+import { signingApprovalModeRefusal } from "./po-human-approval-part-1.mjs";
 import { STATE_ADOPTION_REQUIRED, STATE_DEFERRED, PIPELINE_STATE_SCRIPT, greenfieldMaterializationPending, resolveAdoptionState, generateAdoptionProposal, applyAdoptionDecision, checkPlanningAdoptionDisposition } from "../lib/architecture-adoption-state.mjs";
 export { DEFAULT_ROOT, SCHEMA_ADOPTION_STATE, SCHEMA_ADOPTION_PROPOSAL, STATE_ADOPTION_REQUIRED, STATE_APPROVED_SCOPED, STATE_DEFERRED, STATE_PARTIAL, STATE_MATERIALIZATION_REQUIRED, greenfieldMaterializationPending, adoptionRequiredRationale, resolveAdoptionState, generateAdoptionProposal, applyAdoptionDecision, checkPlanningAdoptionDisposition } from "../lib/architecture-adoption-state.mjs";
 
@@ -63,6 +65,10 @@ function writeScratchOut(rootDir, target, bytes) {
 // CLI handler
 function runCli() {
   const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    console.log("Usage: node architecture-adoption.mjs <status|propose|check|prepare|apply> --root <repo> [--json] [--decision <approved-scoped|partial>] [--scope <path>]... [--rationale <text>] [--decided-at <now|ISO>] [--out <scratch/file.json>] [--request <scratch/req.json>] [--proof <scratch/proof.json>]");
+    process.exit(0);
+  }
   let rootDir = process.cwd();
   let command = "status";
   let decision = null;
@@ -169,6 +175,13 @@ function runCli() {
       if (decidedAt === "now") decidedAt = new Date().toISOString();
       if (typeof decidedAt !== "string" || !Number.isFinite(Date.parse(decidedAt)) || new Date(decidedAt).toISOString() !== decidedAt) {
         console.error("Error: prepare needs --decided-at now (recommended) or a UTC instant in the form new Date().toISOString() prints, for example 2026-11-01T10:00:00.000Z. It is part of the request the PO signs; apply reads it back from that request file, so it is given once, here.");
+        process.exit(1);
+      }
+      // C41: refuse an uncommitted pipeline.user.yaml BEFORE building or writing the adoption request,
+      // so the PO is not asked to sign a request that sign-intent would immediately reject.
+      const approvalModeRefusal = signingApprovalModeRefusal(readHumanApprovalMode(rootDir));
+      if (approvalModeRefusal !== null) {
+        console.error(approvalModeRefusal.message);
         process.exit(1);
       }
       const request = prepareAdoptionAuthority({ rootDir, decision, scope, rationale, expiresAt: expires, reviewDate, decidedAt, decisionRef });

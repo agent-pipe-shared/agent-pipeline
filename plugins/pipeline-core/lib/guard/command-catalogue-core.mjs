@@ -548,9 +548,11 @@ export function sanctionedArchitectureAdoptionToolArgs(script, args, root) {
     return matchFlagSpec(rest, {
       requiredValue: {
         ...rootFlag,
-        "--decision": (value) => value === "approved-scoped" || value === "partial",
         "--request": signedFile,
         "--proof": signedFile,
+      },
+      optionalValue: {
+        "--decision": (value) => value === "approved-scoped" || value === "partial",
       },
       optional: { "--json": true },
     });
