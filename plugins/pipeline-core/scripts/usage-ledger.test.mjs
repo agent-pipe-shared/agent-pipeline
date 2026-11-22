@@ -712,11 +712,12 @@ const codexRollout = (model, total) => [
 
 test("C31-B11 the list-price table is labelled as an estimate and holds the decided entries", () => {
   const table = JSON.parse(readFileSync(PRICE_TABLE_PATH, "utf8"));
-  assert.equal(table.asOf, "2026-11-19");
-  assert.match(table.source, /third-party list-price trackers, 2026-11-19; not verified against the vendor page; estimate/);
+  assert.equal(table.asOf, "2026-11-21");
+  assert.match(table.source, /third-party list-price trackers, 2026-11-21; not verified against the vendor page; estimate/);
   assert.match(table.note, /vendor pages win/i);
   const expected = {
     "gpt-5.3-codex": [1.75, 0.175, 14], "gpt-5.2-codex": [1.75, 0.175, 14], "gpt-5-codex": [1.25, null, 10],
+    "gemini-4-carbon": [2, 0.2, 12], "gemini-4-argon": [2, 0.2, 12], "gemini-4-neon": [1.5, 0.15, 7.5], "gemini-4-hydrogen": [1.5, 0.15, 7.5],
     "gemini-3.8-flash": [1.5, 0.15, 7.5], "gemini-3.6-flash": [1.5, 0.15, 7.5], "gemini-3.1-pro": [2, 0.2, 12], "gemini-3.1-flash-lite": [0.25, 0.025, 1.5],
   };
   assert.deepEqual(Object.keys(table.models).sort(), Object.keys(expected).sort());
@@ -733,8 +734,8 @@ test("C31-B11 usage-ledger --row --codex-rollout estimates the dollar half of a 
     const result = run(["--row", "S1/B11", "--codex-rollout", file], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
     const out = result.stdout;
-    assert.match(out, /^- gpt-5\.3-codex \(model source: observed\): 4\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 2\.000\.000 cache-read -> approx \$17,85 \(estimate from list price, 2026-11-19; cached tokens at 0\.175 USD per 1M \(listed cached-input price\)\)$/m);
-    assert.match(out, /^TOTAL approx \$17,85 \(estimate from list price, 2026-11-19\)$/m);
+    assert.match(out, /^- gpt-5\.3-codex \(model source: observed\): 4\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 2\.000\.000 cache-read -> approx \$17,85 \(estimate from list price, 2026-11-21; cached tokens at 0\.175 USD per 1M \(listed cached-input price\)\)$/m);
+    assert.match(out, /^TOTAL approx \$17,85 \(estimate from list price, 2026-11-21\)$/m);
     assert.match(out, /ESTIMATE from third-party list prices/);
     assert.doesNotMatch(out, /unavailable|price unknown/);
     for (const text of [out, result.stderr]) assert.doesNotMatch(text, new RegExp(`${escapeRe(dir)}|/work/project|session\\.jsonl`), "no path");
@@ -749,7 +750,7 @@ test("C31-B11 usage-ledger --row --codex-rollout drops the effort suffix and pri
   try {
     const result = run(["--row", "S1/B11", "--codex-rollout", file], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /^- gpt-5-codex-high \(model source: observed\): .* -> approx \$12,50 \(estimate from list price, 2026-11-19; cached tokens at the input price, 1\.25 USD per 1M \(no cached price listed, upper bound\)\)$/m);
+    assert.match(result.stdout, /^- gpt-5-codex-high \(model source: observed\): .* -> approx \$12,50 \(estimate from list price, 2026-11-21; cached tokens at the input price, 1\.25 USD per 1M \(no cached price listed, upper bound\)\)$/m);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -775,8 +776,8 @@ test("C31-B11 usage-ledger --row --antigravity-transcript --model prices the ste
     const result = run(["--row", "S1/B11", "--antigravity-transcript", file, "--model", "gemini-3.8-flash-medium"], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
     const out = result.stdout;
-    assert.match(out, /^- gemini-3\.8-flash-medium \(model source: argument\): 2\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 1\.000\.000 cache-read -> approx \$10,65 \(estimate from list price, 2026-11-19; cached tokens at 0\.15 USD per 1M \(listed cached-input price\), counted in addition to input\)$/m);
-    assert.match(out, /^TOTAL approx \$10,65 \(estimate from list price, 2026-11-19\)$/m);
+    assert.match(out, /^- gemini-3\.8-flash-medium \(model source: argument\): 2\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 1\.000\.000 cache-read -> approx \$10,65 \(estimate from list price, 2026-11-21; cached tokens at 0\.15 USD per 1M \(listed cached-input price\), counted in addition to input\)$/m);
+    assert.match(out, /^TOTAL approx \$10,65 \(estimate from list price, 2026-11-21\)$/m);
     assert.match(out, /ESTIMATE from third-party list prices/);
     assert.doesNotMatch(out, /unavailable/);
   } finally {
@@ -790,7 +791,7 @@ test("C31-B11 usage-ledger --row --antigravity-transcript picks the LONGEST list
   try {
     const result = run(["--row", "S1/B11", "--antigravity-transcript", file, "--model", "gemini-3.1-flash-lite-low"], { cwd: dir });
     assert.equal(result.status, 0, result.stderr);
-    assert.match(result.stdout, /-> approx \$1,85 \(estimate from list price, 2026-11-19; cached tokens at 0\.025 USD per 1M/);
+    assert.match(result.stdout, /-> approx \$1,85 \(estimate from list price, 2026-11-21; cached tokens at 0\.025 USD per 1M/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -821,7 +822,7 @@ test("C31-B11 usage-ledger --row --antigravity-transcript names the configured i
     const result = run(["--row", "S1/B11", "--antigravity-transcript", file], { cwd: root });
     assert.equal(result.status, 0, result.stderr);
     assert.match(result.stdout, new RegExp(`^- ${escapeRe(model)} \\(model source: configured route\\): `, "m"));
-    assert.match(result.stdout, /-> (approx \$[0-9.,]+ \(estimate from list price, 2026-11-19;|\$ unavailable \(no list price for )/);
+    assert.match(result.stdout, /-> (approx \$[0-9.,]+ \(estimate from list price, 2026-11-21;|\$ unavailable \(no list price for )/);
     const overridden = run(["--row", "S1/B11", "--antigravity-transcript", file, "--model", "gemini-3.1-pro"], { cwd: root });
     assert.match(overridden.stdout, /^- gemini-3\.1-pro \(model source: argument\): .* -> approx \$14,00 \(estimate/m, "the argument wins over the configured route: 1M x 2.00 + 0 + 1M x 12.00 = 14.00");
   } finally {

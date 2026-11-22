@@ -5,7 +5,7 @@ autonomy:
   branch_model: "feature-branch"
   push_policy: "gated"
   wip_limit: 3
-core_registry_sha256: "4514c3fd02184102b46206a5e01ce6eab4edbc6756206fab3aeab47287ed9ea7"
+core_registry_sha256: "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34"
 critic_export:
   mode: "allowlisted"
   rules:
@@ -57,7 +57,7 @@ routing:
         runner: "antigravity"
         selector:
           kind: "model-id"
-          value: "gemini-3.1-pro-high"
+          value: "gemini-4-carbon-high"
         state: "unavailable"
         status: "pipeline.antigravity-sandbox-execution-receipt.v1"
       claude:
@@ -150,7 +150,7 @@ routing:
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
-          value: "gemini-3.8-flash-high"
+          value: "gemini-4-neon-high"
         state: "unavailable"
         unavailable: "defer"
       claude:
@@ -171,11 +171,11 @@ routing:
         unavailable: "defer"
     implement:
       antigravity:
-        effort: "medium"
+        effort: "high"
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
-          value: "gemini-3.8-flash-medium"
+          value: "gemini-4-hydrogen-high"
         state: "opt-in"
         unavailable: "defer"
       claude:
@@ -200,7 +200,7 @@ routing:
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
-          value: "gemini-3.8-flash-low"
+          value: "gemini-4-hydrogen-low"
         state: "unavailable"
         unavailable: "defer"
       claude:
@@ -225,7 +225,7 @@ routing:
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
-          value: "gemini-3.8-flash-medium"
+          value: "gemini-4-hydrogen-medium"
         state: "unavailable"
         unavailable: "defer"
       claude:
@@ -250,7 +250,7 @@ routing:
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
-          value: "gemini-3.8-flash-high"
+          value: "gemini-4-neon-high"
         state: "unavailable"
         unavailable: "defer"
       claude:
@@ -275,7 +275,7 @@ routing:
         evidence: "dispatch-receipt"
         selector:
           kind: "model-id"
-          value: "gemini-3.8-flash-high"
+          value: "gemini-4-neon-high"
         state: "unavailable"
         unavailable: "defer"
       claude:
@@ -302,7 +302,7 @@ routing:
           evidence: "dispatch-receipt"
           selector:
             kind: "model-id"
-            value: "gemini-3.1-pro-high"
+            value: "gemini-4-carbon-high"
           state: "unavailable"
           unavailable: "defer"
         claude:
@@ -327,7 +327,7 @@ routing:
           evidence: "dispatch-receipt"
           selector:
             kind: "model-id"
-            value: "gemini-3.8-flash-high"
+            value: "gemini-4-neon-high"
           state: "unavailable"
           unavailable: "defer"
         claude:
@@ -353,7 +353,7 @@ routing:
           evidence: "dispatch-receipt"
           selector:
             kind: "model-id"
-            value: "gemini-3.1-pro-high"
+            value: "gemini-4-carbon-high"
           state: "unavailable"
           unavailable: "defer"
         claude:
@@ -378,7 +378,7 @@ routing:
           evidence: "dispatch-receipt"
           selector:
             kind: "model-id"
-            value: "gemini-3.8-flash-high"
+            value: "gemini-4-neon-high"
           state: "unavailable"
           unavailable: "defer"
         claude:
@@ -404,7 +404,7 @@ routing:
           evidence: "dispatch-receipt"
           selector:
             kind: "model-id"
-            value: "gemini-3.8-flash-high"
+            value: "gemini-4-neon-high"
           state: "unavailable"
           unavailable: "defer"
         claude:
@@ -429,7 +429,7 @@ routing:
           evidence: "dispatch-receipt"
           selector:
             kind: "model-id"
-            value: "gemini-3.8-flash-high"
+            value: "gemini-4-neon-high"
           state: "unavailable"
           unavailable: "defer"
         claude:

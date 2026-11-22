@@ -44,11 +44,13 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
   (`AGY-NATIVE-BRAIN-WRITE`).
 - **Model (measured M4c/M10, G20-43).** The alias exists only in the parent call and does NOT select a model on the host: `flash` AND `pro`
   both resolved to `gemini-3.8-flash-tiered` (the child's hook payload `modelName`), and a child launched WITHOUT a Model inherits the main
-  session's model (`gemini-4-argon-medium` measured). Routing (PO 2026-11-07): `goldfish-implementor` = flash medium, `goldfish-deep` =
-  flash high, `goldfish-mechanic` = flash low, all dispatched with `Model: "flash"`; the Critic inherits (pass NO `Model`; an explicit
-  alias on a Critic is refused by guard-dispatch with the repair "omit Model"). The guard compares the child's `modelName` with the
-  registry's Antigravity cell for its duty and RECORDS the result (`modelCheck` in the verdict) with one stderr notice line
-  (`agy-native-child-model-mismatch`) on a mismatch; it never denies for a model mismatch.
+  session's model (`gemini-4-argon-medium` measured). Routing (PO 2026-11-21, Gemini 4): `goldfish-implementor` = `gemini-4-hydrogen-high`
+  (effort high), `goldfish-deep` = `gemini-4-neon-high`, `goldfish-mechanic` = `gemini-4-hydrogen-low` (`read` = `gemini-4-hydrogen-medium`,
+  `readiness` / `test_author` = `gemini-4-neon-high`, design / `advisory` = `gemini-4-carbon-high`), with the three Goldfish roles dispatched
+  with `Model: "flash"` (Gemini 4 `neon`/`hydrogen` match `flash` and `carbon`/`argon` match `pro` in `tierOf`, including `-tiered-*` host
+  variants); the Critic inherits (pass NO `Model`; an explicit alias on a Critic is refused by guard-dispatch with the repair "omit Model").
+  The guard compares the child's `modelName` with the registry's Antigravity cell for its duty and RECORDS the result (`modelCheck` in the
+  verdict) with one stderr notice line (`agy-native-child-model-mismatch`) on a mismatch; it never denies for a model mismatch.
 - **Isolation (measured, M4b).** A code-writing child is dispatched with `Workspace: "branch"` (every other value, absent included, is
   refused: `AGY-NATIVE-WORKSPACE-NOT-ISOLATED`). The host then creates a real git worktree of the project below
   `<home>/.gemini/antigravity-cli/worktrees/<parentConversationId>/subagent-<...>` on a new branch of the same name, cut from the parent's

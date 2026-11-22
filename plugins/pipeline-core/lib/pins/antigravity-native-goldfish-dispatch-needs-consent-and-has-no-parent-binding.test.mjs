@@ -200,14 +200,17 @@ test("G20-43: a child whose resolved modelName differs from the selected model i
     assert.equal(matched.modelCheck.status, "match");
     assert.equal(matched.notice, undefined);
     assert.doesNotMatch(runAdapter(fx, right).stderr, /agy-native-child-model-mismatch/u);
-    // C23: the host's alias of the configured family is recorded as a tier match, without a notice on every child call; another family still gets it.
-    const family = (expected, resolved) => expected.replace(/flash.*|pro.*/u, "") + resolved;
-    const tierName = selectedModel("implement").includes("pro") ? "pro" : "flash";
-    const sameFamily = payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: family(selectedModel("implement"), `${tierName}-agent`), toolCall: childCall });
-    const tiered = evaluateNativeChildCall(sameFamily);
-    assert.equal(tiered.modelCheck.status, "tier-match", JSON.stringify(tiered.modelCheck));
-    assert.equal(tiered.notice, undefined);
-    assert.doesNotMatch(runAdapter(fx, sameFamily).stderr, /agy-native-child-model-mismatch/u);
+    // C23 / C34 (F4a, QG-04 restated): the host's alias of the configured family (e.g. gemini-4-hydrogen-tiered-high or gemini-3-flash-agent) is recorded as a tier match, without a notice; another family (carbon/pro) still gets it.
+    for (const resolvedAlias of ["gemini-4-hydrogen-tiered-high", "gemini-4-neon-medium", "gemini-3-flash-agent"]) {
+      const sameFamily = payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: resolvedAlias, toolCall: childCall });
+      const tiered = evaluateNativeChildCall(sameFamily);
+      assert.equal(tiered.modelCheck.status, "tier-match", `${resolvedAlias}: ${JSON.stringify(tiered.modelCheck)}`);
+      assert.equal(tiered.notice, undefined);
+      assert.doesNotMatch(runAdapter(fx, sameFamily).stderr, /agy-native-child-model-mismatch/u);
+    }
+    const proMismatch = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "gemini-4-carbon-high", toolCall: childCall }));
+    assert.equal(proMismatch.modelCheck.status, "mismatch");
+    assert.match(proMismatch.notice, /AGY-NATIVE-CHILD-MODEL-NOTICE/u);
     // Every other check still governs: an ambiguous binding is still refused whatever the model.
     mkdirSync(join(fx.brain, "44444444-dddd-4ddd-8ddd-000000000004"), { recursive: true });
     descriptor(fx, CHILD, "goldfish-implementor", "SUBAGENT_STATE_ALIVE", "44444444-dddd-4ddd-8ddd-000000000004");
@@ -216,14 +219,14 @@ test("G20-43: a child whose resolved modelName differs from the selected model i
   } finally { rmSync(fx.base, { recursive: true, force: true }); }
 });
 
-// G20-43 routing (PO 2026-11-07): the Critic inherits the session model (no Model parameter); implementor = flash medium, deep = flash high,
-// mechanic = flash low. The Model alias exists only for the three Goldfish roles and is always `flash`.
-test("G20-43: the registry routes implementor flash-medium, deep flash-high, mechanic flash-low and the Critic to the session model", async () => {
+// G20-43 / C34 routing (QG-04 restated, PO 2026-11-21): the Critic inherits the session model (no Model parameter); implementor = gemini-4-hydrogen-high,
+// deep = gemini-4-neon-high, mechanic = gemini-4-hydrogen-low. The Model alias exists only for the three Goldfish roles and is always `flash`.
+test("G20-43: the registry routes implementor hydrogen-high, deep neon-high, mechanic hydrogen-low and the Critic to the session model", async () => {
   const route = (duty) => registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === `duty.${duty}`);
   const cell = (duty) => ({ selector: route(duty).selector ?? route(duty).cell.selector, effort: route(duty).effort ?? route(duty).cell.effort });
-  assert.deepEqual([cell("implement").selector.value, cell("implement").effort], ["gemini-3.8-flash-medium", "medium"]);
-  assert.deepEqual([cell("deep").selector.value, cell("deep").effort], ["gemini-3.8-flash-high", "high"]);
-  assert.deepEqual([cell("mechanic").selector.value, cell("mechanic").effort], ["gemini-3.8-flash-low", "low"]);
+  assert.deepEqual([cell("implement").selector.value, cell("implement").effort], ["gemini-4-hydrogen-high", "high"]);
+  assert.deepEqual([cell("deep").selector.value, cell("deep").effort], ["gemini-4-neon-high", "high"]);
+  assert.deepEqual([cell("mechanic").selector.value, cell("mechanic").effort], ["gemini-4-hydrogen-low", "low"]);
   for (const duty of ["implement", "deep", "mechanic"]) assert.equal(route(duty).nativeTier, "flash", duty);
   for (const duty of ["critic_normal", "critic_high_risk"]) {
     assert.equal(cell(duty).selector.value, "inherit", duty);
@@ -773,7 +776,7 @@ test("M4b: the guard admits the take-over command as an exact argv shape, nothin
   ]) assert.equal(admitted(args), false, args);
 });
 
-// C31-B6 / L15: the notice named no repair. A real mismatch (an unknown family) now says what to do for both ways it can happen.
+// C31-B6 / L15 (QG-04 restated for C34 F4a): a real mismatch (another tier or unknown family) says what to do for both ways it can happen; gemini-4-hydrogen-tiered-high is now a tier-match.
 test("C31-B6: the child model notice names both repairs; a tier match still earns no notice", async () => {
   const fx = brainFixture();
   try {
@@ -781,14 +784,13 @@ test("C31-B6: the child model notice names both repairs; a tier match still earn
     writeFileSync(join(fx.workspace, "x.txt"), "x\n");
     const { evaluateNativeChildCall } = await loadModule();
     const childCall = { name: "view_file", args: { AbsolutePath: join(fx.workspace, "x.txt") } };
-    const odd = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "gemini-4-hydrogen-tiered-high", toolCall: childCall }));
+    const odd = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "claude-sonnet-5-5-medium", toolCall: childCall }));
     assert.equal(odd.modelCheck.status, "mismatch");
     assert.ok(odd.notice.includes('Model: "flash"'), odd.notice);
     assert.match(odd.notice, /inherit/u);
     assert.match(odd.notice, /modelCheck/u);
     assert.equal(odd.notice.includes("\n"), false, "one notice line");
-    const tierName = selectedModel("implement").includes("pro") ? "pro" : "flash";
-    const same = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: selectedModel("implement").replace(/flash.*|pro.*/u, "") + `${tierName}-agent`, toolCall: childCall }));
+    const same = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "gemini-4-hydrogen-tiered-high", toolCall: childCall }));
     assert.equal(same.modelCheck.status, "tier-match");
     assert.equal(same.notice, undefined);
   } finally { rmSync(fx.base, { recursive: true, force: true }); }

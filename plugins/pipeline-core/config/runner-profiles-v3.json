@@ -36,7 +36,7 @@
           "state": "unavailable",
           "selector": {
             "kind": "model-id",
-            "value": "gemini-3.1-pro-high"
+            "value": "gemini-4-carbon-high"
           },
           "effort": "high",
           "unavailable": "defer",
@@ -68,7 +68,7 @@
           "state": "unavailable",
           "selector": {
             "kind": "model-id",
-            "value": "gemini-3.8-flash-high"
+            "value": "gemini-4-neon-high"
           },
           "effort": "high",
           "unavailable": "defer",
@@ -102,7 +102,7 @@
           "state": "unavailable",
           "selector": {
             "kind": "model-id",
-            "value": "gemini-3.1-pro-high"
+            "value": "gemini-4-carbon-high"
           },
           "effort": "high",
           "unavailable": "defer",
@@ -134,7 +134,7 @@
           "state": "unavailable",
           "selector": {
             "kind": "model-id",
-            "value": "gemini-3.8-flash-high"
+            "value": "gemini-4-neon-high"
           },
           "effort": "high",
           "unavailable": "defer",
@@ -168,7 +168,7 @@
           "state": "unavailable",
           "selector": {
             "kind": "model-id",
-            "value": "gemini-3.8-flash-high"
+            "value": "gemini-4-neon-high"
           },
           "effort": "high",
           "unavailable": "defer",
@@ -200,7 +200,7 @@
           "state": "unavailable",
           "selector": {
             "kind": "model-id",
-            "value": "gemini-3.8-flash-high"
+            "value": "gemini-4-neon-high"
           },
           "effort": "high",
           "unavailable": "defer",
@@ -235,9 +235,9 @@
         "state": "opt-in",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.8-flash-medium"
+          "value": "gemini-4-hydrogen-high"
         },
-        "effort": "medium",
+        "effort": "high",
         "unavailable": "defer",
         "evidence": "dispatch-receipt"
       }
@@ -267,7 +267,7 @@
         "state": "unavailable",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.8-flash-low"
+          "value": "gemini-4-hydrogen-low"
         },
         "effort": "low",
         "unavailable": "defer",
@@ -299,7 +299,7 @@
         "state": "unavailable",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.8-flash-high"
+          "value": "gemini-4-neon-high"
         },
         "effort": "high",
         "unavailable": "defer",
@@ -331,7 +331,7 @@
         "state": "unavailable",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.8-flash-high"
+          "value": "gemini-4-neon-high"
         },
         "effort": "high",
         "unavailable": "defer",
@@ -427,7 +427,7 @@
         "state": "unavailable",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.8-flash-high"
+          "value": "gemini-4-neon-high"
         },
         "effort": "high",
         "unavailable": "defer",
@@ -459,7 +459,7 @@
         "state": "unavailable",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.8-flash-medium"
+          "value": "gemini-4-hydrogen-medium"
         },
         "effort": "medium",
         "unavailable": "defer",
@@ -515,7 +515,7 @@
         "runner": "antigravity",
         "selector": {
           "kind": "model-id",
-          "value": "gemini-3.1-pro-high"
+          "value": "gemini-4-carbon-high"
         },
         "effort": "high",
         "isolation": "selected-sandbox-network-open-read-only",

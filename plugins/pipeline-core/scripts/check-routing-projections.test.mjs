@@ -210,23 +210,25 @@ try {
 }
 
 check("RP37 Antigravity runner provider is google", expectedProviderForRunner("antigravity") === "google");
-check("RP38 current V3 Antigravity duties keep Pro design and distinct Flash-high/medium routes",
-  v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-3.1-pro-high"
-  && v3Registry.duties.implement.antigravity.selector.value === "gemini-3.8-flash-medium"
-  && v3Registry.duties.implement.antigravity.effort === "medium"
-  // G20-43 (PO 2026-11-07): mechanic = flash low (was flash medium); the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
-  && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-3.8-flash-low"
+// QG-04 restated (C34, PO tile 2026-11-21): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low.
+check("RP38 current V3 Antigravity duties keep a Carbon design route and distinct Hydrogen high/low routes",
+  v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-4-carbon-high"
+  && v3Registry.duties.implement.antigravity.selector.value === "gemini-4-hydrogen-high"
+  && v3Registry.duties.implement.antigravity.effort === "high"
+  // G20-43 (PO 2026-11-07): mechanic is the low variant; the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
+  && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-4-hydrogen-low"
   && v3Registry.duties.mechanic.antigravity.effort === "low"
   && v3Registry.duties.critic_normal.antigravity.selector.value === "inherit"
 );
 check("RP39 Antigravity aliases resolve accurately",
-  projectRunnerAssignment("antigravity", { model: "flash-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "implement", effort: "high" }).model
+  // QG-04 restated (C34, PO tile 2026-11-21): implement is Hydrogen high, so its alias is hydrogen-high (flash-high stays a plain alias).
+  projectRunnerAssignment("antigravity", { model: "hydrogen-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "implement", effort: "high" }).model
   && projectRunnerAssignment("antigravity", { model: "pro-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "design", effort: "high" }).model
 );
 check("RP40 Antigravity direct routes validate against observed model-ids",
   validateDirectRoute({
     runner: "antigravity",
-    selector: { kind: "model-id", value: "gemini-3.1-pro-high" },
+    selector: { kind: "model-id", value: "gemini-4-carbon-high" },
     effort: "high",
     unavailability: "defer",
     evidenceRequirement: "dispatch-receipt",

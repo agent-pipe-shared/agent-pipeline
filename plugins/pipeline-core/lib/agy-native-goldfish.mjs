@@ -12,9 +12,9 @@
 //   * the alias (Model) is only in the parent's call; every child call carries the RESOLVED modelName. MEASURED (M4c/M10, 2026-11-07): the
 //     alias does NOT select a model -- `flash` AND `pro` both resolved to `gemini-3.8-flash-tiered`, and a child launched WITHOUT a Model
 //     inherits the main session's model (`gemini-4-argon-medium`). The child's modelName is therefore only COMPARED with the registry's
-//     Antigravity cell for its duty and RECORDED (G20-43, PO 2026-11-07: record instead of refuse); a mismatch is never a denial. The routing
-//     is: goldfish-implementor flash medium, goldfish-deep flash high, goldfish-mechanic flash low (all Model `flash`), the Critic inherits
-//     (no Model);
+//     Antigravity cell for its duty and RECORDED (G20-43, PO 2026-11-07; C34 Gemini 4 update: record instead of refuse); a mismatch is never a
+//     denial. The routing is: goldfish-implementor gemini-4-hydrogen-high, goldfish-deep gemini-4-neon-high, goldfish-mechanic
+//     gemini-4-hydrogen-low (all Model `flash`), the Critic inherits (no Model);
 //   * invoke_subagent args are FLAT (TypeName, Role, Prompt, Model, Workspace) and may be JSON-string-encoded ("\"flash\"").
 //
 // Measured by the M4b run (scratch/agy-m4b-findings.md, specs/sprint-alfred-epic/evidence/held-patches/w258-c20-agy-native-isolation.notes.md):
@@ -128,9 +128,9 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
   // G20-43: the resolved model is RECORDED next to the expected registry cell and never refused. The host's Model alias does not select a
   // model (measured), so a refusal here only blocked every happy-path child with a repair nobody could run.
   const resolved = input?.modelName ?? null;
-  // C23 (Antigravity greenfield report): the host names the configured model family with its own alias (gemini-3-flash-agent for gemini-3.8-flash-medium), so a notice on every child call
-  // said nothing the reader could act on. The same family is recorded as tier-match, and only another family earns the notice.
-  const tierOf = (value) => { const name = normalizeModel(value); return /flash.?lite/u.test(name) ? "flash-lite" : /flash/u.test(name) ? "flash" : /(?:^|-)pro(?:-|$)/u.test(name) ? "pro" : null; };
+  // C23 / C34 (Antigravity greenfield F4a): the host names the configured model family with its own alias (e.g. gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high), so a notice
+  // on every child call said nothing the reader could act on. Gemini 4 neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
+  const tierOf = (value) => { const name = normalizeModel(value); return /flash.?lite/u.test(name) ? "flash-lite" : /(?:flash|neon|hydrogen)/u.test(name) ? "flash" : /(?:^|-)(?:pro|carbon|argon)(?:-|$)/u.test(name) ? "pro" : null; };
   const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOf(resolved) !== null && tierOf(resolved) === tierOf(expected.value) ? "tier-match" : "mismatch";
   const modelCheck = { status, resolved, expected };
   if (status !== "mismatch") return { ok: true, attributed, modelCheck };

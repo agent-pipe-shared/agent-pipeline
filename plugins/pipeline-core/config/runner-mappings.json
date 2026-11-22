@@ -43,25 +43,31 @@
     },
     "antigravity": {
       "capabilities": {
-        "design": "gemini-3.1-pro-high",
-        "implement": "gemini-3.8-flash-high",
-        "mechanic": "gemini-3.8-flash-low",
-        "deep": "gemini-3.8-flash-high",
-        "review": "gemini-3.1-pro-high"
+        "design": "gemini-4-carbon-high",
+        "implement": "gemini-4-hydrogen-high",
+        "mechanic": "gemini-4-hydrogen-low",
+        "deep": "gemini-4-neon-high",
+        "review": "gemini-4-neon-high"
       },
       "aliases": {
         "flash-high": "gemini-3.8-flash-high",
         "flash-medium": "gemini-3.8-flash-medium",
         "flash-low": "gemini-3.8-flash-low",
-        "pro-high": "gemini-3.1-pro-high",
-        "pro-low": "gemini-3.1-pro-low"
+        "pro-high": "gemini-4-carbon-high",
+        "pro-low": "gemini-4-carbon-low",
+        "carbon-high": "gemini-4-carbon-high",
+        "neon-high": "gemini-4-neon-high",
+        "neon-medium": "gemini-4-neon-medium",
+        "hydrogen-high": "gemini-4-hydrogen-high",
+        "hydrogen-medium": "gemini-4-hydrogen-medium",
+        "hydrogen-low": "gemini-4-hydrogen-low"
       },
       "directSelectors": {
-        "design": { "kind": "model-id", "value": "gemini-3.1-pro-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
-        "review": { "kind": "model-id", "value": "gemini-3.1-pro-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
-        "implement": { "kind": "model-id", "value": "gemini-3.8-flash-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
-        "mechanic": { "kind": "model-id", "value": "gemini-3.8-flash-low", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
-        "deep": { "kind": "model-id", "value": "gemini-3.8-flash-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" }
+        "design": { "kind": "model-id", "value": "gemini-4-carbon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+        "review": { "kind": "model-id", "value": "gemini-4-neon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+        "implement": { "kind": "model-id", "value": "gemini-4-hydrogen-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+        "mechanic": { "kind": "model-id", "value": "gemini-4-hydrogen-low", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+        "deep": { "kind": "model-id", "value": "gemini-4-neon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" }
       },
       "effortMode": "identity"
     }

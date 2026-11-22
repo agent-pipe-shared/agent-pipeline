@@ -79,11 +79,28 @@ const READ_DUTY_PREDECESSOR_REGISTRY_SHA256 = "12ec7be9e63630f0c3621761b2efb41f5
 // it was refused (`frozen_mapping`) with no runnable repair. Since C23 routing is project-owned, so the refresh only fills what such a
 // project lacks and keeps its values. An UNKNOWN digest (possibly a newer Core) keeps the refusal, so an
 // older installed plugin still never rewrites a newer project's routes. Add the outgoing digest here whenever the registry changes.
+const GEMINI3_PREDECESSOR_REGISTRY_SHA256 = "4514c3fd02184102b46206a5e01ce6eab4edbc6756206fab3aeab47287ed9ea7";
 const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
   "c1641d49dc6e651e0ddbd19583322a067a4c8a2031275b94b10e70810bbcf0ac",
   // C23: the registry before the shipped default of the Claude deep duty became `high`.
   "20ee1ddb3fc4d717cc3fd93e6f22898611cb1737c41601fda1ed0d48cb4a9d4a",
+  // C34: the registry before Antigravity routes moved from Gemini 3 (retired gemini-3.1-pro-*) to Gemini 4.
+  GEMINI3_PREDECESSOR_REGISTRY_SHA256,
 ]));
+const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({
+  "profiles.epic.design_phase": ["gemini-3.1-pro-high", "high"],
+  "profiles.epic.execution_phase": ["gemini-3.8-flash-high", "high"],
+  "profiles.feature.design_phase": ["gemini-3.1-pro-high", "high"],
+  "profiles.feature.execution_phase": ["gemini-3.8-flash-high", "high"],
+  "profiles.mini.design_phase": ["gemini-3.8-flash-high", "high"],
+  "profiles.mini.execution_phase": ["gemini-3.8-flash-high", "high"],
+  "duties.implement": ["gemini-3.8-flash-medium", "medium"],
+  "duties.mechanic": ["gemini-3.8-flash-low", "low"],
+  "duties.deep": ["gemini-3.8-flash-high", "high"],
+  "duties.test_author": ["gemini-3.8-flash-high", "high"],
+  "duties.readiness": ["gemini-3.8-flash-high", "high"],
+  "duties.read": ["gemini-3.8-flash-medium", "medium"],
+});
 const OID = /^[0-9a-f]{40}$/u;
 const PLUGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
 const PLUGIN_VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/u;
@@ -100,34 +117,11 @@ const LEGACY_CLASSIFIER_BASELINES = Object.freeze({
   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
   ".codex/agents/consult-advisor.toml": "",
 });
-// These seeds exist only in authenticated legacy -> V3 planning memory. They
-// contain the minimum syntax required by the byte-preserving renderer and are
-// never written before the V3-owned values replace them. The settings target
-// is preserve-only for existing bytes; when it is absent, the resolver below
-// obtains the fresh onboarding permission seed from its single owner.
+// These seeds exist only in authenticated legacy -> V3 planning memory for cold first materialization.
 const LEGACY_V3_RUNTIME_SEEDS = Object.freeze({
-  // Legacy consumer onboarding supports a project with no generated runtime
-  // projections. These are renderer inputs only: planning keeps them in
-  // memory, reports absent preimages, and the existing activation transaction
-  // is the sole writer. Do not reuse the Slim Overlay calibration here; a
-  // legacy project must derive its public runtime projection from its source.
   ".claude/settings.json": "{}\n",
   ".claude/pipeline.json": "{}\n",
-  // The runtime manifest seed is deliberately ABSENT here: it is not this
-  // dictionary's to restate. `.claude/pipeline.yaml` is a preserve-only
-  // target for the YAML renderer (replaceClaudeTarget() in
-  // runtime-projection-v3.mjs owns only modelRouting/criticExport/
-  // session.keep_awake/language.human_facing; its `gates:` chapter is never
-  // computed -- whatever the baseline seed carries for `gates:` is exactly
-  // what a freshly materialized project keeps). A second, gates-less literal
-  // here previously let a legacy migration with no prior `.claude/pipeline.yaml`
-  // (an intentionally supported "cold" first materialization, see the comment
-  // above) write a manifest with NO gates chapter at all -- unlike the
-  // host-managed-Codex branch below, that write is never filtered out, so it
-  // reaches disk (backlog/items/2026-08-08-two-manifest-literals-still-bypass-
-  // the-single-seed-owner.md, wave-2 investigation, 2026-08-18). resolveLegacyRuntimeSeed()
-  // below routes this one key through freshManifestBytes() instead, the same
-  // single owner slimRuntimeSeed() already uses for slim V3 initialization.
+  // `.claude/pipeline.yaml` is resolved via resolveLegacyRuntimeSeed() -> freshManifestBytes().
   ".codex/config.toml": "",
   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
@@ -223,39 +217,10 @@ function slimRuntimeSeed(relative, { overlayCalibration = true, rootDir, deps } 
   if (relative === ".claude/settings.json" && !overlayCalibration) return freshSettingsJsonBytes();
   return SLIM_V3_RUNTIME_SEEDS[relative];
 }
-// Direction 2 of backlog/items/2026-08-08-two-manifest-literals-still-bypass-
-// the-single-seed-owner.md asked whether "what does a fresh project get"
-// (SLIM_V3_RUNTIME_SEEDS / slimRuntimeSeed() above) and "what does an
-// existing project's absent target get repaired to" (LEGACY_V3_RUNTIME_SEEDS
-// / resolveLegacyRuntimeSeed() above) should collapse into one seed table,
-// now that both already resolve `.claude/pipeline.yaml` from the same single
-// owner, freshManifestBytes(). Investigated for this fix and NOT unified,
-// because the divergence that is left is meaningful, not accidental
-// duplication: slimRuntimeSeed() answers a fresh-initialization question
-// that has no legacy-repair analogue -- "is THIS caller the private overlay
-// activating itself" (the `overlayCalibration` parameter, see the comment
-// above this function) -- and returns the overlay's own committed
-// calibration literal for that one caller (private-overlay-activation.mjs)
-// or freshCalibrationBytes() for every other slim caller. A legacy v0/v1/v2
-// source or a host-managed-Codex v3 project is, by definition, never a
-// private overlay activating itself: it is an EXISTING consumer project
-// whose absent target is being repaired, not a project choosing its own
-// calibration identity at first materialization. resolveLegacyRuntimeSeed()
-// therefore has nothing to branch on for `.claude/pipeline.json` and
-// correctly falls back to the flat `"{}\n"` placeholder LEGACY_V3_RUNTIME_
-// SEEDS carries for every legacy/repair caller alike. The two seed tables
-// also fire under different trigger conditions (sourceKind alone selects
-// the legacy/host-managed-Codex branch in runtimeBaselines(); the slim
-// branch additionally requires the caller's explicit
-// `initializeMissingRuntimeForSlimV3` opt-in). Folding both tables into one
-// function would mean plumbing the overlay-activation distinction into code
-// paths where it is meaningless (legacy/repair) or silently dropping it --
-// exactly the "one function answering both questions" shape the item warned
-// would make a future literal feel unsafe to remove. So the two concepts
-// stay separate tables on purpose; only the sub-question they actually share
-// -- which `gates` chapter `.claude/pipeline.yaml` gets -- is unified, and it
-// already is, through freshManifestBytes() in both resolveLegacyRuntimeSeed()
-// and slimRuntimeSeed().
+// slimRuntimeSeed() and resolveLegacyRuntimeSeed() remain separate tables on purpose:
+// slimRuntimeSeed() gates `.claude/pipeline.json` on `overlayCalibration` for first-time
+// private-overlay vs consumer initialization, whereas legacy/repair callers never initialize
+// an overlay calibration. Both share freshManifestBytes() for `.claude/pipeline.yaml`.
 
 class IntentionalMigrationInterruption extends Error {
   constructor(target) { super(`intentional interruption after ${target}`); this.name = "IntentionalMigrationInterruption"; }
@@ -516,6 +481,22 @@ function refreshKnownV3RegistryDelta(parsed) {
     candidate[surface.path] = refreshedValue;
     const delta = present ? surface.staleDelta : surface.absentDelta;
     compatibilityDeltas.push({ name: delta.name, path: surface.path, from: delta.from, to: delta.to });
+  }
+  if (previousBinding === GEMINI3_PREDECESSOR_REGISTRY_SHA256 && isObject(candidate.routing)) {
+    let upgradedCells = false;
+    for (const [slotPath, [oldModel, oldEffort]] of Object.entries(GEMINI3_ANTIGRAVITY_DEFAULTS)) {
+      const parts = slotPath.split(".");
+      const cell = parts.length === 3 ? candidate.routing.profiles?.[parts[1]]?.[parts[2]]?.antigravity : candidate.routing.duties?.[parts[1]]?.antigravity;
+      const target = parts.length === 3 ? registry.profiles?.[parts[1]]?.[parts[2]]?.antigravity : registry.duties?.[parts[1]]?.antigravity;
+      if (isObject(cell) && isObject(target) && cell.selector?.kind === "model-id" && cell.selector.value === oldModel && cell.effort === oldEffort) {
+        cell.selector = clone(target.selector);
+        cell.effort = target.effort;
+        upgradedCells = true;
+      }
+    }
+    if (upgradedCells && !compatibilityDeltas.some((entry) => entry.path === "routing")) {
+      compatibilityDeltas.push({ name: "closed-v3-routing-registry-refresh", path: "routing", from: "previous-public-core-registry", to: "current-public-core-registry" });
+    }
   }
 
   if (compatibilityDeltas.length === 0) return null;

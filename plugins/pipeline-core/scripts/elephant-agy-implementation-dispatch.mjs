@@ -25,8 +25,8 @@ export const ELEPHANT_AGY_IMPLEMENTATION_REQUEST_SCHEMA = "pipeline.role-dispatc
 const SHA = /^[a-f0-9]{64}$/u;
 const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
 const IMPLEMENTATION_ROLES = new Set(["pipeline-core:goldfish-implementor", "pipeline-core:goldfish-mechanic"]);
-const APPROVED_IMPLEMENT_MODEL = "gemini-3.8-flash-medium";
-const APPROVED_IMPLEMENT_EFFORT = "medium";
+const APPROVED_IMPLEMENT_MODEL = "gemini-4-hydrogen-high";
+const APPROVED_IMPLEMENT_EFFORT = "high";
 const canonical = (value) => JSON.stringify(value, Object.keys(value ?? {}).sort());
 const sha256 = (value) => createHash("sha256").update(Buffer.isBuffer(value) ? value : String(value), "utf8").digest("hex");
 

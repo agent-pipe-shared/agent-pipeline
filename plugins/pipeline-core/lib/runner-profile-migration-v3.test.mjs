@@ -2076,10 +2076,50 @@ record("a later Codex activation adds only the Codex targets and shows no false 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+record("C34: a Gemini-3-pinned project migrates pin and default Antigravity cells to Gemini 4 while keeping custom overrides and open split packets intact", () => {
+  const GEMINI3_PIN = "4514c3fd02184102b46206a5e01ce6eab4edbc6756206fab3aeab47287ed9ea7";
+  const intent = v3Intent();
+  intent.core_registry_sha256 = GEMINI3_PIN;
+  intent.routing.profiles.epic.design_phase.antigravity.selector = { kind: "model-id", value: "gemini-3.1-pro-high" };
+  intent.routing.profiles.feature.design_phase.antigravity.selector = { kind: "model-id", value: "gemini-3.1-pro-high" };
+  intent.routing.profiles.epic.execution_phase.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-high" };
+  intent.routing.duties.advisory.antigravity.selector = { kind: "model-id", value: "gemini-3.1-pro-high" };
+  intent.routing.duties.implement.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-medium" };
+  intent.routing.duties.implement.antigravity.effort = "medium";
+  intent.routing.duties.mechanic.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-low" };
+  // Custom non-default user override on read.antigravity must survive untouched:
+  intent.routing.duties.read.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-low" };
+  intent.routing.duties.read.antigravity.effort = "low";
+  const root = fixture(yaml(intent));
+  try {
+    mkdirSync(join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32)), { recursive: true });
+    writeFileSync(join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32), "split.json"), '{"entries":["e1","e2"]}\n');
+    const inspection = inspectRunnerProfileMigrationV3({ rootDir: root });
+    assert.equal(inspection.status, "ready");
+    assert.equal(inspection.sourceKind, "v3-refresh");
+    const plan = planRunnerProfileMigrationV3({ rootDir: root });
+    assert.equal(plan.status, "ready");
+    assert.equal(applyRunnerProfileMigrationV3(plan, { rootDir: root, activate: true }).status, "applied");
+    const upgraded = parseYaml(readFileSync(join(root, "pipeline.user.yaml"), "utf8"));
+    assert.equal(upgraded.core_registry_sha256, RUNNER_PROFILES_V3_REGISTRY_SHA256);
+    assert.equal(upgraded.routing.profiles.epic.design_phase.antigravity.selector.value, "gemini-4-carbon-high");
+    assert.equal(upgraded.routing.profiles.epic.execution_phase.antigravity.selector.value, "gemini-4-neon-high");
+    assert.equal(upgraded.routing.duties.advisory.antigravity.selector.value, "gemini-4-carbon-high");
+    assert.equal(upgraded.routing.duties.implement.antigravity.selector.value, "gemini-4-hydrogen-high");
+    assert.equal(upgraded.routing.duties.implement.antigravity.effort, "high");
+    assert.equal(upgraded.routing.duties.mechanic.antigravity.selector.value, "gemini-4-hydrogen-low");
+    assert.equal(upgraded.routing.duties.read.antigravity.selector.value, "gemini-3.8-flash-low", "custom project override preserved");
+    assert.equal(upgraded.routing.duties.read.antigravity.effort, "low");
+    assert.equal(existsSync(join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32), "split.json")), true, "open split packet untouched");
+    assert.equal(planRunnerProfileMigrationV3({ rootDir: root }).status, "noop");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 // QG-04 restated (C20 G20-44): 60 -> 61, the known-older-registry refresh case was added; no case removed.
 // QG-04 restated (C23): 61 -> 63, two additive-refresh cases were added (a refresh keeps changed values and fills a removed cell; a
 // valid project that differs from the registry is not rewritten); no case removed.
-assert.equal(cases.length, 63, "the complete runner profile migration corpus must be registered before execution begins");
+// QG-04 restated (C34): 63 -> 64, added Gemini 3 -> Gemini 4 pin + default-cell migration with open split packet preservation.
+assert.equal(cases.length, 64, "the complete runner profile migration corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

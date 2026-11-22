@@ -85,19 +85,21 @@ const cases = [
       "test-author.antigravity": route(registry.duties.test_author.antigravity),
     }, {
       "epic.design.codex": "gpt-6-sol / xhigh", "epic.design.claude": "opus / xhigh",
-      "epic.design.antigravity": "gemini-3.1-pro-high / high",
+      // QG-04 restated (C34, PO tile 2026-11-21): the Antigravity routes move to Gemini 4 (gemini-3.1-pro is no longer offered by `agy models`):
+      // design and advisory Carbon, the main session's execution and the deep, test-author and readiness duties Neon, implement, mechanic and read Hydrogen.
+      "epic.design.antigravity": "gemini-4-carbon-high / high",
       "epic.execution.codex": "gpt-6-sol / medium", "epic.execution.claude": "opus / medium",
-      "epic.execution.antigravity": "gemini-3.8-flash-high / high",
+      "epic.execution.antigravity": "gemini-4-neon-high / high",
       "feature.design.codex": "gpt-6-sol / high", "feature.design.claude": "opus / high",
-      "feature.design.antigravity": "gemini-3.1-pro-high / high",
+      "feature.design.antigravity": "gemini-4-carbon-high / high",
       "feature.execution.codex": "gpt-6-sol / medium", "feature.execution.claude": "opus / medium",
-      "feature.execution.antigravity": "gemini-3.8-flash-high / high",
+      "feature.execution.antigravity": "gemini-4-neon-high / high",
       "mini.design.codex": "gpt-6-sol / medium", "mini.design.claude": "opus / medium",
-      "mini.design.antigravity": "gemini-3.8-flash-high / high",
+      "mini.design.antigravity": "gemini-4-neon-high / high",
       "mini.execution.codex": "gpt-6-sol / medium", "mini.execution.claude": "opus / medium",
-      "mini.execution.antigravity": "gemini-3.8-flash-high / high",
+      "mini.execution.antigravity": "gemini-4-neon-high / high",
       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
-      "advisory.antigravity": "gemini-3.1-pro-high / high",
+      "advisory.antigravity": "gemini-4-carbon-high / high",
       "advisory.claude.consult": "opus / max",
       "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
@@ -107,17 +109,17 @@ const cases = [
       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
       // project keeps its own value; this pin is the seed a new project starts from.
       "deep.codex": "gpt-6-sol / medium", "deep.claude": "sonnet / high",
-      "deep.antigravity": "gemini-3.8-flash-high / high",
+      "deep.antigravity": "gemini-4-neon-high / high",
       "implement.codex": "gpt-6-luna / high", "implement.claude": "sonnet / medium",
-      "implement.antigravity": "gemini-3.8-flash-medium / medium",
+      "implement.antigravity": "gemini-4-hydrogen-high / high",
       "mechanic.codex": "gpt-6-luna / high", "mechanic.claude": "haiku / high",
-      "mechanic.antigravity": "gemini-3.8-flash-low / low", // G20-43: mechanic = flash low (was flash medium)
+      "mechanic.antigravity": "gemini-4-hydrogen-low / low", // G20-43: mechanic = the low variant of the implement family
       "readiness.codex": "gpt-6-luna / high", "readiness.claude": "sonnet / high",
-      "readiness.antigravity": "gemini-3.8-flash-high / high",
+      "readiness.antigravity": "gemini-4-neon-high / high",
       "read.codex": "gpt-6-luna / medium", "read.claude": "haiku / medium",
-      "read.antigravity": "gemini-3.8-flash-medium / medium",
+      "read.antigravity": "gemini-4-hydrogen-medium / medium",
       "test-author.codex": "gpt-6-sol / medium", "test-author.claude": "opus / medium",
-      "test-author.antigravity": "gemini-3.8-flash-high / high",
+      "test-author.antigravity": "gemini-4-neon-high / high",
     });
   }],
   ["complete V3 intent is accepted", () => assert.equal(validatePipelineUserV3(completeIntent()).ok, true)],

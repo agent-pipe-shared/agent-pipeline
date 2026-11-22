@@ -21,7 +21,7 @@ function fixture(role) {
   writeFileSync(request, JSON.stringify(packet(role)));
   const stored = { subjectSha256: sha, mode: "chat", subject: { fallbackPolicy: "none" } };
   const common = {
-    routeAuthority: () => ({ runner: "antigravity", provider: "google", requestedModel: "gemini-3.8-flash-medium", effort: "medium", routePolicySha256: "e".repeat(64) }),
+    routeAuthority: () => ({ runner: "antigravity", provider: "google", requestedModel: "gemini-4-hydrogen-high", effort: "high", routePolicySha256: "e".repeat(64) }),
     preflightRoleDispatch: ({ packet: value }) => ({ status: "prepared", packet: value, candidate: value.candidate }),
     loadLiveSession: () => ({ ok: true, session: { id: "session-1", descriptorSha256: sha }, descriptor: { repo: { primaryRoot: root, commonDir: root } } }),
     loadStoredConsent: () => ({ record: stored, descriptor: { repo: { primaryRoot: root, commonDir: root } } }),
@@ -49,15 +49,15 @@ test("sealed route derives every execution choice and binds its closed receipt",
   const value = fixture(); let sealed = null;
   const result = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/out.json", sessionId: "session-1", descriptorSha256: sha }, {
     ...value.common,
-    runLiveHost: async (request) => { sealed = request; return { status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED", observed: { provider: null, model: "gemini-3.8-flash-medium", effectiveSandbox: "unknown" }, result: { path: "results/out.json", sha256: "f".repeat(64) }, record: { target: `evidence/dispatch-record-${request.packet.dispatchId}.json`, sha256: "e".repeat(64), attemptId: "attempt-1", authorship: "not-applicable" }, launcherCalls: 1, modelCalls: 1 }; },
+    runLiveHost: async (request) => { sealed = request; return { status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED", observed: { provider: null, model: "gemini-4-hydrogen-high", effectiveSandbox: "unknown" }, result: { path: "results/out.json", sha256: "f".repeat(64) }, record: { target: `evidence/dispatch-record-${request.packet.dispatchId}.json`, sha256: "e".repeat(64), attemptId: "attempt-1", authorship: "not-applicable" }, launcherCalls: 1, modelCalls: 1 }; },
   });
-  assert.equal(sealed.requestedModel, "gemini-3.8-flash-medium"); assert.equal(sealed.effort, "medium"); assert.equal(sealed.consent, "stored"); assert.equal(sealed.scope.role, "pipeline-core:goldfish-implementor");
+  assert.equal(sealed.requestedModel, "gemini-4-hydrogen-high"); assert.equal(sealed.effort, "high"); assert.equal(sealed.consent, "stored"); assert.equal(sealed.scope.role, "pipeline-core:goldfish-implementor");
   assert.equal(result.status, "completed-undelivered"); assert.equal(result.route.provider, "google"); assert.equal(result.binding.inputSha256.length, 64); assert.equal(result.authority.fallbackPolicy, "none");
   assert.equal(result.observed.identityEvidence, "host-observed-model");
   assert.equal(result.record.target, `evidence/dispatch-record-${result.dispatchId}.json`);
   const pending = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/pending.json", sessionId: "session-1", descriptorSha256: sha }, {
     ...value.common,
-    runLiveHost: async () => ({ status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED", observed: { model: "gemini-3.8-flash-medium" }, result: { path: "results/pending.json", sha256: "e".repeat(64) }, launcherCalls: 1, modelCalls: 1 }),
+    runLiveHost: async () => ({ status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED", observed: { model: "gemini-4-hydrogen-high" }, result: { path: "results/pending.json", sha256: "e".repeat(64) }, launcherCalls: 1, modelCalls: 1 }),
   });
   assert.equal(pending.status, "final-pending-host-commit");
   assert.equal(pending.observed.identityEvidence, "host-observed-model");
@@ -72,7 +72,7 @@ test("sealed route derives every execution choice and binds its closed receipt",
   const missingModelCall = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/no-call.json", sessionId: "session-1", descriptorSha256: sha }, {
     ...value.common,
     runLiveHost: async () => ({ status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED",
-      observed: { model: "gemini-3.8-flash-medium" }, modelCalls: 0, launcherCalls: 0 }),
+      observed: { model: "gemini-4-hydrogen-high" }, modelCalls: 0, launcherCalls: 0 }),
   });
   assert.equal(missingModelCall.status, "recovery-required");
   assert.equal(missingModelCall.code, "AGY-ELEPHANT-HOST-MODEL-UNVERIFIED");
@@ -81,7 +81,7 @@ test("sealed route derives every execution choice and binds its closed receipt",
       resultPath: `results/${suffix}-calls.json`, sessionId: "session-1", descriptorSha256: sha }, {
       ...value.common,
       runLiveHost: async () => ({ status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED",
-        observed: { model: "gemini-3.8-flash-medium" }, modelCalls, launcherCalls: 1 }),
+        observed: { model: "gemini-4-hydrogen-high" }, modelCalls, launcherCalls: 1 }),
     });
     assert.equal(invalidCount.status, "recovery-required");
     assert.equal(invalidCount.code, "AGY-ELEPHANT-HOST-MODEL-UNVERIFIED");
@@ -102,14 +102,14 @@ test("sealed route derives every execution choice and binds its closed receipt",
   const launchedFailure = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request,
     resultPath: "results/launched-failure.json", sessionId: "session-1", descriptorSha256: sha }, {
     ...value.common, runLiveHost: async () => ({ status: "unavailable", code: "AGY-TRANSPORT-FAILED",
-      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-3.8-flash-medium" } }),
+      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-4-hydrogen-high" } }),
   });
   assert.equal(launchedFailure.status, "recovery-required");
   assert.equal(launchedFailure.code, "AGY-ELEPHANT-LAUNCHED-NONFINAL");
   const interrupted = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request,
     resultPath: "results/interrupted.json", sessionId: "session-1", descriptorSha256: sha }, {
     ...value.common, runLiveHost: async () => ({ status: "interrupted-recorded", code: "AGY-INTERRUPTION-RECORDED",
-      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-3.8-flash-medium" },
+      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-4-hydrogen-high" },
       record: { target: "evidence/dispatch-record-agy-implementation-1.json", sha256: "f".repeat(64),
         attemptId: "1".repeat(32), authorship: "not-applicable" } }),
   });
@@ -126,7 +126,7 @@ test("sealed route derives every execution choice and binds its closed receipt",
   const missingRecord = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/missing-record.json", sessionId: "session-1", descriptorSha256: sha }, {
     ...value.common,
     runLiveHost: async () => ({ status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED",
-      observed: { model: "gemini-3.8-flash-medium" }, record: null, launcherCalls: 1, modelCalls: 1 }),
+      observed: { model: "gemini-4-hydrogen-high" }, record: null, launcherCalls: 1, modelCalls: 1 }),
   });
   assert.equal(missingRecord.status, "recovery-required");
   assert.equal(missingRecord.code, "AGY-UNDELIVERED-RECORD-UNVERIFIED");
@@ -146,10 +146,10 @@ test("invalid optional model-role state visibly falls back to the consent-bound 
     resultPath: "results/model-role.json", sessionId: "session-1", descriptorSha256: sha };
   const runLiveHost = async (sealed) => {
     launches += 1;
-    assert.equal(sealed.requestedModel, "gemini-3.8-flash-medium");
+    assert.equal(sealed.requestedModel, "gemini-4-hydrogen-high");
     assert.equal(sealed.routePolicySha256, "e".repeat(64));
     return { status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED",
-      observed: { model: "gemini-3.8-flash-medium" }, modelCalls: 1, launcherCalls: 1 };
+      observed: { model: "gemini-4-hydrogen-high" }, modelCalls: 1, launcherCalls: 1 };
   };
   const wrong = await dispatchElephantAgyImplementation(args, { ...value.common,
     modelRoleStore: { inspect: () => ({ ok: true, status: "present" }),
@@ -157,7 +157,7 @@ test("invalid optional model-role state visibly falls back to the consent-bound 
     runLiveHost });
   assert.equal(wrong.status, "final-pending-host-commit");
   assert.equal(wrong.modelRoleDiagnostic, "AGY-MODEL-ROLE-NOT-BOUND");
-  assert.equal(wrong.route.requestedModel, "gemini-3.8-flash-medium");
+  assert.equal(wrong.route.requestedModel, "gemini-4-hydrogen-high");
   const unsafe = await dispatchElephantAgyImplementation(args, { ...value.common,
     modelRoleStore: { inspect: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
     runLiveHost });
@@ -185,7 +185,7 @@ test("invalid optional model-role state visibly falls back to the consent-bound 
 test("one admitted Agy session selects its approved replacement model before scope and consent binding", async () => {
   const value = fixture();
   const source = functionalTaskRoutesForRunner(registeredFunctionalTaskRoutes(), "antigravity");
-  const modelFor = ({ role, effort }) => role === "worker" && effort === "medium"
+  const modelFor = ({ role, effort }) => role === "worker" && effort === "high"
     ? "gemini-approved-next-worker" : `agy-${role}-${effort}`;
   const proposal = prepareModelRoleHostBootstrap({ sessionId: "session-1",
     candidateCommit: "b".repeat(40), observedAt: "2026-09-26T00:00:00.000Z",
