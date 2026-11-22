@@ -281,6 +281,11 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B: source comment (`// ...`), not an operator-facing message.",
   },
   {
+    file: "plugins/pipeline-core/hooks/guard-git-support.mjs",
+    match: "R2 of specs/sprint-nova-epic/implementation/one-approval-all-layers-design.md",
+    reason: "Class B: source comment (`// ...`), not an operator-facing message.",
+  },
+  {
     filePattern: /^plugins\/pipeline-core\/hooks\/guard-lifecycle-ready\.mjs$/u,
     reason: "Class B: both occurrences are source comments (`// ...` / `* ...`) citing this repository's own Nova-sprint planning documents, not operator-facing messages.",
   },
@@ -345,7 +350,7 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B: source comment citing this repository's own Nova-sprint design doc, not an operator-facing message.",
   },
   {
-    file: "plugins/pipeline-core/lib/human-guard-override.mjs",
+    file: "plugins/pipeline-core/lib/human-guard-override-c34-1-core.mjs",
     match: "harness/scripts/verify.mjs",
     reason: "Class B (coordinator-confirmed): deliberately requires harness/scripts/verify.mjs as a source-root marker -- correct self-application logic, not a consumer-facing path assumption.",
   },
@@ -417,7 +422,7 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class unclear: DEFAULT_PLAN/DEFAULT_SPEC constants defaulting to specs/sprint-nova-epic/... paths. Whether a consumer using this feature without overriding the defaults would hit a real gap was not confidently determined within this dispatch's budget -- left for the follow-up dispatch rather than guessed.",
   },
   {
-    filePattern: /^plugins\/pipeline-core\/scripts\/pipeline-state\.mjs$/u,
+    filePattern: /^plugins\/pipeline-core\/scripts\/pipeline-state(?:-c34-\d+)?\.mjs$/u,
     reason: "Class B: three doc comments -- one citing this file's own test path (possibly itself slightly stale; not independently verified), two explaining the now-superseded specs/sprint-nova-epic/... threat-model path CB-1a already fixed at runtime. pipeline-state.mjs is out of this dispatch's edit scope by explicit prohibition regardless of finer classification.",
   },
   {

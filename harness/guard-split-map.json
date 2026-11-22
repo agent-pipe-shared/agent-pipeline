@@ -23,73 +23,82 @@
       "layer": 0
     },
     "verdict": {
-      "layer": 1
+      "layer": 3
     },
     "shell-grammar": {
-      "layer": 1
+      "layer": 3
     },
     "denial-route": {
-      "layer": 2
-    },
-    "read-command-diagnosis": {
-      "layer": 2
-    },
-    "bootstrap-receipt": {
-      "layer": 2
-    },
-    "env-dump-lane": {
-      "layer": 2
-    },
-    "control-plane-script-scan": {
-      "layer": 2
-    },
-    "sanctioned-args-onboarding": {
-      "layer": 3
-    },
-    "sanctioned-args-scripts": {
-      "layer": 2
-    },
-    "write-scope": {
-      "layer": 2
-    },
-    "read-scope": {
-      "layer": 3
-    },
-    "gate-strength-lane": {
-      "layer": 3
-    },
-    "command-catalogue": {
-      "layer": 4
-    },
-    "dispatch-record-lane": {
-      "layer": 3
-    },
-    "entry-gates": {
-      "layer": 3
-    },
-    "po-commands": {
-      "layer": 4
-    },
-    "rebase-lane": {
-      "layer": 4
-    },
-    "devplan-shell-lane": {
-      "layer": 5
-    },
-    "denial-telemetry": {
-      "layer": 5
-    },
-    "powershell-dialect": {
-      "layer": 5
-    },
-    "lifecycle-gate": {
-      "layer": 5
-    },
-    "evaluate": {
       "layer": 6
     },
+    "read-command-diagnosis": {
+      "layer": 6
+    },
+    "bootstrap-receipt": {
+      "layer": 6
+    },
+    "env-dump-lane": {
+      "layer": 6
+    },
+    "control-plane-script-scan": {
+      "layer": 6
+    },
+    "sanctioned-args-onboarding": {
+      "layer": 9
+    },
+    "sanctioned-args-scripts": {
+      "layer": 6
+    },
+    "write-scope": {
+      "layer": 6
+    },
+    "read-scope": {
+      "layer": 9
+    },
+    "gate-strength-lane": {
+      "layer": 9
+    },
+    "command-catalogue": {
+      "layer": 12
+    },
+    "dispatch-record-lane": {
+      "layer": 9
+    },
+    "entry-gates": {
+      "layer": 9
+    },
+    "po-commands": {
+      "layer": 12
+    },
+    "rebase-lane": {
+      "layer": 12
+    },
+    "devplan-shell-lane": {
+      "layer": 15
+    },
+    "denial-telemetry": {
+      "layer": 15
+    },
+    "powershell-dialect": {
+      "layer": 15
+    },
+    "lifecycle-gate": {
+      "layer": 15
+    },
+    "evaluate": {
+      "layer": 18
+    },
     "facade": {
-      "layer": 7
+      "layer": 21
+    },
+    "shell-grammar-core-1": {
+      "layer": 1
+    },
+    "shell-grammar-core-2": {
+      "layer": 2
+    },
+    "command-catalogue-core": {
+      "layer": 11
     }
   },
   "declarations": {

@@ -3060,8 +3060,8 @@ function assertActionCarriesRunner(action, runner) {
 }
 
 check("every kickoff/promotion plan builder carries its runner into the resolved apply action (enumerating)", () => {
-  const modulePath = fileURLToPath(new URL("./onboarding-continuity.mjs", import.meta.url));
-  const source = readFileSync(modulePath, "utf8");
+  const ocDir = fileURLToPath(new URL(".", import.meta.url));
+  const source = readdirSync(ocDir).filter((n) => /^onboarding-continuity(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(ocDir, n), "utf8")).join("\n");
   const discovered = [...source.matchAll(KICKOFF_PLAN_BUILDER_PATTERN)]
     .map((match) => match[1])
     .filter((name) => !KICKOFF_PLAN_BUILDER_EXEMPT.has(name));

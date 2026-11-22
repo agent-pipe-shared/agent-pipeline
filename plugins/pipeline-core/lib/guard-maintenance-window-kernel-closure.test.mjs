@@ -345,7 +345,7 @@ const DYNAMIC_IMPORT_EDGES = {
     "./hook-currentness.mjs",
   ],
   // Two string-embedded sites: the modules are resolved from a runtime map.
-  "plugins/pipeline-core/lib/onboarding-continuity.mjs": [
+  "plugins/pipeline-core/lib/onboarding-continuity-c34-12.mjs": [
     { computed: "s.modules.recorder.url", alternatives: ["./test-case-completion.mjs"] },
     { computed: "s.modules.lifecycle.url", alternatives: ["./critic-verify-lifecycle.mjs"] },
   ],

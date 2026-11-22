@@ -3,15 +3,15 @@
 
 import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { observeCodexOnboardingCapabilities } from "./codex-onboarding-capabilities.mjs";
-import { resolveInitialAnswersState } from "./onboarding-initial-answers-state.mjs";
-import { resolveActiveRunner } from "../scripts/pipeline-start-preflight.mjs";
-import { readIntakeMaterialReference } from "./intake-material-reference.mjs";
-import { CLAUDE_INTAKE_PROMPT_REFERENCE_SCHEMA, readClaudeIntakePromptCapture, INTAKE_TEXT_FILE_POINTER } from "./claude-intake-prompt-capture.mjs";
-import { CLAUDE_INITIAL_PROMPT_REFERENCE_SCHEMA, readClaudeInitialPromptPointerAfterConsent } from "./claude-initial-prompt-pointer.mjs";
-import { assertIntakeCaptureReferenceLifetime } from "./onboarding-continuity.mjs";
-import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA } from "./project-onboarding-v3.mjs";
-import { ONBOARDING_SUBCOMMANDS } from "./onboarding-argv-shapes.mjs";
+import { observeCodexOnboardingCapabilities } from "../lib/codex-onboarding-capabilities.mjs";
+import { resolveInitialAnswersState } from "../lib/onboarding-initial-answers-state.mjs";
+import { resolveActiveRunner } from "./pipeline-start-preflight.mjs";
+import { readIntakeMaterialReference } from "../lib/intake-material-reference.mjs";
+import { CLAUDE_INTAKE_PROMPT_REFERENCE_SCHEMA, readClaudeIntakePromptCapture, INTAKE_TEXT_FILE_POINTER } from "../lib/claude-intake-prompt-capture.mjs";
+import { CLAUDE_INITIAL_PROMPT_REFERENCE_SCHEMA, readClaudeInitialPromptPointerAfterConsent } from "../lib/claude-initial-prompt-pointer.mjs";
+import { assertIntakeCaptureReferenceLifetime } from "../lib/onboarding-continuity.mjs";
+import { PROJECT_ONBOARDING_INITIAL_ANSWERS_RECEIPT_SCHEMA } from "../lib/project-onboarding-v3.mjs";
+import { ONBOARDING_SUBCOMMANDS } from "../lib/onboarding-argv-shapes.mjs";
 
 export function laterIntakeLanguageAudit(root, repositoryCapability, intakeLanguage) {
   if (!["de", "en"].includes(intakeLanguage)) return null;

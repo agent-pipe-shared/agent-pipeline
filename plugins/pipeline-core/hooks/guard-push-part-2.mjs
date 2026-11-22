@@ -4,22 +4,41 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { loadDeployPolicy } from "./manifest.mjs";
-import { authorizeRecordedDeploy } from "./critical-action-authorization.mjs";
-import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
-import { RELEASE_TAG_REF } from "./published-tag-push.mjs";
-import { stripQuotedSegments, normalizeGlobalGitOptions, tokenizeArgv, refMatchesPattern } from "./git-cmd.mjs";
-import { LEGACY_STATE, NEUTRAL_STATE } from "./project-authority.mjs";
-import { planOrphanScratchRetirement } from "./session-cleanup-recovery.mjs";
-import { HEAD_REF_PREFIX, TAG_REF_PREFIX, WHY_NESTED_POSIX_SHELL_RE, WHY_NESTED_WINDOWS_SHELL_RE, attestationFailureDiagnostic, bareArtifactName, collectTriggerPatterns, dualExpansion, fallbackProjectDir, hasGlobalChatAttribution, isTagPattern, isTrustedGlobalChatWaiver, manifestFindingText, projectManifestRelPath, projectStateRelPath, resolveSourceCommit } from "./guard-push-part-1.mjs";
+import { loadDeployPolicy } from "../lib/manifest.mjs";
+import { authorizeRecordedDeploy } from "../lib/critical-action-authorization.mjs";
+import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+import { RELEASE_TAG_REF } from "../lib/published-tag-push.mjs";
+import { stripQuotedSegments, normalizeGlobalGitOptions, tokenizeArgv } from "../lib/git-cmd.mjs";
+import { LEGACY_STATE, NEUTRAL_STATE } from "../lib/project-authority.mjs";
+import { planOrphanScratchRetirement } from "../lib/session-cleanup-recovery.mjs";
+import { HEAD_REF_PREFIX, TAG_REF_PREFIX, WHY_NESTED_POSIX_SHELL_RE, WHY_NESTED_WINDOWS_SHELL_RE, attestationFailureDiagnostic, bareArtifactName, dualExpansion, fallbackProjectDir, hasGlobalChatAttribution, isTagPattern, isTrustedGlobalChatWaiver, manifestFindingText, matchAdapters, projectManifestRelPath, projectStateRelPath, resolveSourceCommit } from "./guard-push-part-1.mjs";
 
-/** Adapter names whose trigger patterns match ANY of a candidate's expansion forms. */
-export function matchAdapters(expansions, byAdapter) {
-  const matched = [];
-  for (const [name, patterns] of byAdapter) {
-    if (patterns.some((p) => expansions.some((e) => refMatchesPattern(e, p)))) matched.push(name);
+/**
+ * Collects `release.adapters.<name>.trigger.refs` pattern arrays. Returns
+ * `{ byAdapter: Map<adapterName, string[]>, uncertain }` -- `uncertain` is set when an
+ * adapter DECLARES a `trigger` object whose `refs` cannot be read as a clean string
+ * array (a corrupted trigger-pattern shape must fail TOWARD the gate, never be silently
+ * read as "no patterns"). An adapter that declares NO `trigger` at all (e.g. a `local`
+ * executor) contributes zero patterns WITHOUT setting `uncertain` -- that is a normal,
+ * valid state, not corruption.
+ */
+export function collectTriggerPatterns(release) {
+  const byAdapter = new Map();
+  let uncertain = false;
+  const adapters = release?.adapters;
+  if (!adapters || typeof adapters !== "object" || Array.isArray(adapters)) return { byAdapter, uncertain };
+  for (const [name, adapter] of Object.entries(adapters)) {
+    if (!adapter || typeof adapter !== "object") continue;
+    if (adapter.trigger === undefined) continue; // no trigger declared at all -- valid, not uncertain.
+    const trigger = adapter.trigger;
+    const refs = trigger && typeof trigger === "object" ? trigger.refs : undefined;
+    if (!Array.isArray(refs) || refs.some((r) => typeof r !== "string")) {
+      uncertain = true;
+      continue;
+    }
+    byAdapter.set(name, refs);
   }
-  return matched;
+  return { byAdapter, uncertain };
 }
 
 /** Environment names whose `release.environments.<env>.adapter` names `adapterName` AND carry `promotion: human-gate`. */

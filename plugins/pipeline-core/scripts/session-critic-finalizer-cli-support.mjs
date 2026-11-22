@@ -2,17 +2,18 @@
 // Guard module "session-critic-finalizer-cli-support" (layer 0), split out of session-critic-finalizer.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
-import { isPhysicalScratchTarget } from "./physical-scratch-boundary.mjs";
-import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { isPhysicalScratchTarget } from "../lib/physical-scratch-boundary.mjs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { isSafeTaskId } from "./dispatch-record.mjs";
-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { reserveFeatureCriticReviewUnitOwnership } from "./critic-generic-batch.mjs";
-import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
-import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "./critic-split.mjs";
-import { selectModelRoleForTask } from "../scripts/model-role-dispatch-select.mjs";
-import { canonicalJson, sha256 } from "../scripts/critic-packet-preflight.mjs";
-import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriticFinalizerError, fail, record, exact, admitRequestPlaceholderPaths, describeOpenPlaceholders } from "./session-critic-finalizer-read.mjs";
+import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+import { reserveFeatureCriticReviewUnitOwnership, readCriticReviewUnit } from "../lib/critic-generic-batch.mjs";
+import { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "../lib/critic-source-return.mjs";
+import { SPLIT_NEXT_ROUND_REPAIR, attributeVerdict, criticSplitDigest, mergeSplitVerdicts, splitFreshCriticRoute } from "../lib/critic-split.mjs";
+import { selectModelRoleForTask } from "./model-role-dispatch-select.mjs";
+import { COURSE_EVIDENCE_GAP_CODES, courseEvidenceGapText, locateCourseEvidenceGap, resolveRegisteredCriticCourseIdentity } from "../lib/critic-course-admission.mjs";
+import { canonicalJson, sha256 } from "./critic-packet-preflight.mjs";
+import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, SAFE_ID, SessionCriticFinalizerError, fail, record, exact } from "../lib/session-critic-finalizer-read.mjs";
 
 /** Durable, runner-neutral acceptance boundary for the ordinary fresh-session Critic. */
 
@@ -21,6 +22,29 @@ import { SESSION_CRITIC_ASSURANCE, PACKET_ID, SHA256, OID, SAFE_ID, SessionCriti
 export const SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA = "pipeline.session-critic-course-takeover-inspect-request.v1";
 
 export const SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA = "pipeline.session-critic-course-takeover-supersede-request.v1";
+
+// PF-94: the operator types only the feature id; the course key and the review unit are derived, never typed.
+const TAKEOVER_REQUEST_FILE_TEXT = "the file must be a regular .json file in the repository scratch";
+
+export function takeoverRequestRepair(supersede) {
+  return supersede
+    ? `expected request keys: schema=${SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA}, featureId, digestSha256, reason; ${TAKEOVER_REQUEST_FILE_TEXT}`
+    : `expected request keys: schema=${SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA}, featureId; ${TAKEOVER_REQUEST_FILE_TEXT}`;
+}
+
+/** `<verb> --help`: the --request file shape, its keys and one example. */
+export function takeoverVerbHelp(verb) {
+  const supersede = verb === "supersede-course-takeover";
+  const example = supersede
+    ? { schema: SESSION_CRITIC_TAKEOVER_SUPERSEDE_REQUEST_SCHEMA, featureId: "<feature>", digestSha256: "<digest printed by inspect-course-takeover>", reason: "<short reason>" }
+    : { schema: SESSION_CRITIC_TAKEOVER_INSPECT_REQUEST_SCHEMA, featureId: "<feature>" };
+  return [
+    `Usage: session-critic-finalizer.mjs ${verb} --root <repository-root> --request <repo-relative request.json>`,
+    `The request file ${TAKEOVER_REQUEST_FILE_TEXT.replace(/^the file /u, "")}; the operator types only the feature id.`,
+    `keys: ${Object.keys(example).join(", ")}`,
+    `example: ${JSON.stringify(example)}`,
+  ].join("\n");
+}
 
 /**
  * Candidate 17: the identity refusal named no cause (a consumer got a bare code after its feature was closed). The reader's own code is shown
@@ -31,6 +55,31 @@ export function takeoverIdentityDetail(featureId, code) {
     + "The takeover verbs only work while the registered course still resolves at HEAD: the retained rounds must be readable and every commit after them must be registered evidence. "
     + "This is not the case once content commits follow the last registered round or the feature is closed and its course takes no review. "
     + "Then continue with a new feature of rigor 1 (its own PRD and Spec) and run a full Critic over those commits; do not rewrite history.";
+}
+
+export function takeoverTarget(root, featureId, supersede = false) {
+  if (typeof featureId !== "string" || !/^[a-z0-9][a-z0-9._-]{0,62}$/u.test(featureId)) fail("SCF-TAKEOVER-REQUEST", takeoverRequestRepair(supersede));
+  const run = (args) => {
+    const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 });
+    if (!isSuccessfulSpawn(r)) fail("SCF-TAKEOVER-REPOSITORY");
+    return String(r.stdout).trim();
+  };
+  const manifestPath = `specs/${featureId}/lifecycle.json`, unitPath = `specs/${featureId}/design/critic-review-unit.json`;
+  const head = run(["rev-parse", "HEAD"]);
+  const base = run(["rev-list", "--reverse", "HEAD", "--", manifestPath]).split("\n")[0];
+  const introduced = run(["rev-list", "--reverse", "HEAD", "--", unitPath]).split("\n")[0];
+  if (!base || !introduced) fail("SCF-TAKEOVER-REPOSITORY");
+  const declaration = JSON.parse(run(["show", `${introduced}:${unitPath}`]));
+  const unit = readCriticReviewUnit({ repoRoot: root, baseCommit: base, candidateCommit: head, specPath: declaration.specPath,
+    logicalWorkIds: declaration.logicalWorkIds, reviewUnitPath: unitPath, ...(introduced !== base ? { declarationCommit: introduced } : {}) });
+  const resolved = resolveRegisteredCriticCourseIdentity({ repoRoot: root, featureId, baseCommit: base, candidateCommit: head, registrationCommit: head, acceptedReference: null });
+  // A manifest revision that names evidence its own commit lacks: name that gap and the one way on (new feature), not the two other situations.
+  if (!resolved.ok && COURSE_EVIDENCE_GAP_CODES.includes(resolved.code)) {
+    fail("SCF-TAKEOVER-IDENTITY", courseEvidenceGapText(resolved.code, locateCourseEvidenceGap({ repoRoot: root, featureId, commit: head })));
+  }
+  if (!resolved.ok) fail("SCF-TAKEOVER-IDENTITY", takeoverIdentityDetail(featureId, resolved.code));
+  return { courseKey: resolved.value.courseIdentity.courseKey, logicalWorkIds: unit.declaration.logicalWorkIds,
+    courseHistoryRegistered: resolved.value.registeredHistory.length > 0, registeredRounds: resolved.value.registeredHistory.length };
 }
 
 export const SESSION_CRITIC_ADMISSION_RESULT_SCHEMA = "pipeline.session-critic-prelaunch-admission.v1";
@@ -81,17 +130,19 @@ export const CLI_HELP = [
   "Admit and claim before the fresh Critic starts; finalize only the same preclaimed packet after return.",
 ].join("\n");
 
-const ROUTE_KEYS = Object.freeze(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"]);
+const HERE = dirname(fileURLToPath(import.meta.url));
 
-const REQUEST_KEYS = Object.freeze(["schema", "taskId", "projectId", "sessionId", "packetId", "trigger", "route", "review", "verdictPath", "event"]);
+export const ROUTE_KEYS = Object.freeze(["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"]);
 
-const REVIEW_KEYS = Object.freeze(["base", "candidate", "specPath", "guardrailPaths", "evidencePaths", "priorCriticEvidencePath"]);
+export const REQUEST_KEYS = Object.freeze(["schema", "taskId", "projectId", "sessionId", "packetId", "trigger", "route", "review", "verdictPath", "event"]);
 
-const EVENT_KEYS = Object.freeze(["eventOutPath", "featureId"]);
+export const REVIEW_KEYS = Object.freeze(["base", "candidate", "specPath", "guardrailPaths", "evidencePaths", "priorCriticEvidencePath"]);
+
+export const EVENT_KEYS = Object.freeze(["eventOutPath", "featureId"]);
 
 // 17 (AGY greenfield): a bare SCF-REQUEST left the agent to read the validator to learn the closed request shape.
 // The CLI error detail is cut to one line of 200 characters, so the full key list lives in --help and the detail points there.
-const SCF_REQUEST_SHAPE = "the request is a closed JSON file that does not match; session-critic-finalizer.mjs --help lists its exact keys";
+export const SCF_REQUEST_SHAPE = "the request is a closed JSON file that does not match; session-critic-finalizer.mjs --help lists its exact keys";
 
 // Cut A: a record the Source issued when the fresh session returned upgrades the verdict to source-issued-origin.
 // The Critic subagent's stop hook issues it (G20-39); where none exists (Antigravity) a missing record, since G20-24 (PO 2026-11-07), finalizes under the weaker
@@ -297,7 +348,7 @@ export function genericCourseFor(reservation) {
 }
 
 // C30F-G4C: the same feature-id pattern as PACKAGE_FEATURE_ID in critic-dispatch-preflight.mjs (not exported there).
-const SUCCESSOR_FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
+export const SUCCESSOR_FEATURE_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/u;
 
 export function featureCourseInputFor(options,course,preflight,root) {
   const context=options.preflightInput.courseContext??{featureId:course.featureId,registrationCommit:preflight.candidate.commit,
@@ -315,41 +366,6 @@ export function featureReservationFor(options,preflight,root,controlRoot,packetI
     sourceSha256:course.sourceSha256,decisionSha256:course.decisionSha256});
 }
 
-export function validateCliRequest(value) {
-  // G20-69: a `<FILL ...>` placeholder the preflight printed and the caller left in the file is named, not reported as a shape mismatch.
-  const openPlaceholders = admitRequestPlaceholderPaths(value);
-  if (openPlaceholders.length > 0) fail("SCF-REQUEST-PLACEHOLDER", `unfilled placeholders: ${describeOpenPlaceholders(openPlaceholders)}; put each real value into the request file`);
-  const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
-  const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
-  const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
-  if (!exact(value, hasSignedImportAnchor ? [...REQUEST_KEYS, "signedQualityImportAnchor"] : REQUEST_KEYS) || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
-    || !isSafeTaskId(value.taskId) || !SAFE_ID.test(value.projectId ?? "")
-    || !SAFE_ID.test(value.sessionId ?? "") || !PACKET_ID.test(value.packetId ?? "")
-    || !["T0", "T1", "T2", "T3"].includes(value.trigger)
-    || !exact(value.route, ROUTE_KEYS) || !exact(value.review, [...(version2 ? [...REVIEW_KEYS, "courseContext"] : version3 ? [...REVIEW_KEYS, "genericBatchRef"] : REVIEW_KEYS), ...(record(value.review) && Object.hasOwn(value.review, "correctionInputBindings") ? ["correctionInputBindings"] : [])])
-    || (Object.hasOwn(value.review, "correctionInputBindings") && (typeof value.review.correctionInputBindings !== "string" || value.review.correctionInputBindings === ""))
-    || typeof value.review.base !== "string" || typeof value.review.candidate !== "string"
-    || typeof value.review.specPath !== "string" || !Array.isArray(value.review.guardrailPaths)
-    || !Array.isArray(value.review.evidencePaths)
-    || !(value.review.priorCriticEvidencePath === null || typeof value.review.priorCriticEvidencePath === "string")
-    || typeof value.verdictPath !== "string"
-    || !(value.event === null || (exact(value.event, EVENT_KEYS)
-      && typeof value.event.eventOutPath === "string"
-      && (typeof value.event.featureId === "string" || value.event.featureId === null)))) fail("SCF-REQUEST", SCF_REQUEST_SHAPE);
-  if (version2 && value.review.courseContext !== null && (!exact(value.review.courseContext, ["featureId", "registrationCommit", "acceptedReference", "criterionLocator", "deltaRequestPath", ...(record(value.review.courseContext) && Object.hasOwn(value.review.courseContext, "successorOf") ? ["successorOf"] : [])])
-    || (Object.hasOwn(value.review.courseContext, "successorOf") && !(typeof value.review.courseContext.successorOf === "string" && SUCCESSOR_FEATURE_ID.test(value.review.courseContext.successorOf))))) fail("SCF-REQUEST", SCF_REQUEST_SHAPE);
-  if (version3 && (!exact(value.review.genericBatchRef, ["batchId", "registrationSha256", "memberSha256"])
-    || !PACKET_ID.test(value.review.genericBatchRef.batchId) || !SHA256.test(value.review.genericBatchRef.registrationSha256) || !SHA256.test(value.review.genericBatchRef.memberSha256))) fail("SCF-REQUEST", SCF_REQUEST_SHAPE);
-  if (hasSignedImportAnchor) {
-    const anchor = value.signedQualityImportAnchor;
-    if (!exact(anchor, ["schema", "intentSha256", "integrationCommit"])
-      || anchor.schema !== SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA || !SHA256.test(anchor.intentSha256 ?? "")
-      || !OID.test(anchor.integrationCommit ?? "")
-      || value.taskId !== `signed-import-${anchor.intentSha256}`) fail("SCF-IMPORT-ANCHOR");
-  }
-  return value;
-}
-
 export function candidateFor(preflight) {
   if (preflight.base === undefined) fail("SCF-RANGE");
   return {
@@ -357,24 +373,4 @@ export function candidateFor(preflight) {
     commit: preflight.candidate.commit,
     tree: preflight.candidate.tree,
   };
-}
-
-export function referencesFor(preflight, taskId, signedQualityImportAnchor = undefined) {
-  if (!isSafeTaskId(taskId)) fail("SCF-TASK");
-  return [
-    { kind: "spec", path: preflight.spec.path },
-    ...preflight.guardrails.map(({ path }) => ({ kind: "guardrail", path })),
-  ].filter((entry, index, all) => all.findIndex((candidate) => candidate.kind === entry.kind && candidate.path === entry.path) === index);
-}
-
-export function signedImportAnchorFor(preflight, requestAnchor, taskId) {
-  if (requestAnchor === undefined) return undefined;
-  if (!exact(requestAnchor, ["schema", "intentSha256", "integrationCommit"])
-    || requestAnchor.schema !== SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA || !SHA256.test(requestAnchor.intentSha256 ?? "")
-    || !OID.test(requestAnchor.integrationCommit ?? "") || taskId !== `signed-import-${requestAnchor.intentSha256}`) fail("SCF-IMPORT-ANCHOR");
-  const baseCommit = candidateFor(preflight).base;
-  if (typeof baseCommit !== "string" || !OID.test(baseCommit) || !OID.test(preflight.candidate.commit)) fail("SCF-IMPORT-ANCHOR");
-  return Object.freeze({ schema: SIGNED_IMPORT_REVIEW_ANCHOR_SCHEMA,
-    intentSha256: requestAnchor.intentSha256, integrationCommit: requestAnchor.integrationCommit,
-    baseCommit, candidateCommit: preflight.candidate.commit, taskId });
 }

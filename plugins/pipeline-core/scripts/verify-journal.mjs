@@ -13,9 +13,9 @@ import { parseVerifyCaseCompletion, validateVerifyCaseCompletionPolicy } from ".
 import { finalizeTemporaryResource } from "../lib/worktree-lifecycle.mjs";
 import { observeNativeWindowsProcess, sameNativeWindowsProcess } from "../lib/windows-native-process-observer.mjs";
 import { settleVerifyRunRecord, sweepStaleVerifyRunRecords } from "../lib/verify-run-record.mjs";
-import { MAX_LOG_BYTES, RUN_TERMINAL_SCHEMA, TIER_B_DECLARATIONS, assertPhysicalDirectory, atomicJson, buildRedExcerpt, closeRunLock, createVerifyRun, guardInvocationOwnerExit, linuxProcessGroupIdentity, loadVerifyResumeArtifacts, loadVerifyResumeSource, now, pathPresent, processIdentityAlive, readPrivateBytes, registerBoundVerifyRun, regularPhysicalFile, regularPrivateFile, sha, terminateOwnedGroup, validateCleanupRegistration, verifySuiteArtifactName, writeDurable } from "../lib/verify-journal-cli-support.mjs";
+import { MAX_LOG_BYTES, RUN_TERMINAL_SCHEMA, TIER_B_DECLARATIONS, assertPhysicalDirectory, atomicJson, buildRedExcerpt, closeRunLock, createVerifyRun, guardInvocationOwnerExit, linuxProcessGroupIdentity, loadVerifyResumeArtifacts, loadVerifyResumeSource, now, pathPresent, processIdentityAlive, readPrivateBytes, registerBoundVerifyRun, regularPhysicalFile, regularPrivateFile, sha, terminateOwnedGroup, validateCleanupRegistration, verifySuiteArtifactName, writeDurable } from "./verify-journal-cli-support.mjs";
 
-export { RED_EXCERPT_MAX_BYTES, RED_EXCERPT_MAX_LINES, VERIFY_PRIVATE_DIRECTORY_HINT, buildRedExcerpt, createVerifyRun, ensureVerifyRunRecordsDirectory, loadVerifyResumeArtifacts, loadVerifyResumeSource, registerRunRecordOwner, sealVerifyCleanupRegistration, verifySuiteArtifactName, verifyWindowsRegisterCommon } from "../lib/verify-journal-cli-support.mjs";
+export { RED_EXCERPT_MAX_BYTES, RED_EXCERPT_MAX_LINES, VERIFY_PRIVATE_DIRECTORY_HINT, buildRedExcerpt, createVerifyRun, ensureVerifyRunRecordsDirectory, loadVerifyResumeArtifacts, loadVerifyResumeSource, registerRunRecordOwner, sealVerifyCleanupRegistration, verifySuiteArtifactName, verifyWindowsRegisterCommon } from "./verify-journal-cli-support.mjs";
 
 function tierBDeclaredFiles({ suite, rel, implementationSha256, repoRoot, declaration }) {
   const byPath = new Map([[rel, implementationSha256]]);

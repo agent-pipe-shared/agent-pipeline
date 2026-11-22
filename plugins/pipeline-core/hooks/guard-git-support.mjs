@@ -1,15 +1,36 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "guard-git-support" (layer 0), split out of guard-git.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { isAbsolute, join, resolve } from "node:path";
-import { stripQuotedSegments, tokenizeArgv } from "./git-cmd.mjs";
-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS } from "../hooks/git-dangerous-policy.mjs";
-import { RECURSIVE_DELETE_RULE_ID } from "../hooks/recursive-delete-policy.mjs";
-import { msysToWindows, sameNativePath } from "./path-spelling.mjs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { stripQuotedSegments, tokenizeArgv } from "../lib/git-cmd.mjs";
+import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS } from "./git-dangerous-policy.mjs";
+import { RECURSIVE_DELETE_RULE_ID } from "./recursive-delete-policy.mjs";
+import { msysToWindows, sameNativePath } from "../lib/path-spelling.mjs";
+
+// The plugin root this guard is itself running from -- same self-location resolution
+// guard-lifecycle-ready.mjs / guard-human-override.mjs already use (`resolve(dirname(
+// fileURLToPath(import.meta.url)), "..")`), reused rather than a second mechanism, so a
+// path this hook prints resolves inside a consumer's installed plugin, never a path
+// that exists only in this repository's own source checkout (backlog: 2026-08-08-
+// shipped-artifacts-assume-the-pipelines-own-repository.md).
+const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Runnable reference to pipeline-state.mjs under the plugin actually enforcing this
+ * guard. Degrades to a locate-it hint (never a broken path or an empty string) if the
+ * script cannot be found under PLUGIN_ROOT.
+ */
+function pipelineStateScriptRef() {
+  const script = join(PLUGIN_ROOT, "scripts", "pipeline-state.mjs");
+  return existsSync(script)
+    ? script
+    : "pipeline-state.mjs (locate it under your installed pipeline-core plugin's scripts directory)";
+}
 
 const PHOENIX_OVERRIDE_REFERENCE_SCHEMA = "pipeline.git-override-authority-reference.v1";
 
@@ -200,6 +221,12 @@ const PUSH_SAFE_FLAGS = new Set([
   "--dry-run", "--porcelain", "--verbose", "-v", "--quiet", "-q", "--atomic", "--no-atomic",
   "--set-upstream", "-u",
 ]);
+
+export const SIGNED_ROUTE_HINT =
+  "A push approval that verifies for THIS commit, THIS remote and THIS destination ref lifts GG-03 with no token and no " +
+  `typed phrase (record one: node ${pipelineStateScriptRef()} approve-push --by <name> --remote <remote> ` +
+  "--destination <full-ref> --proof-request <path> --proof-authority <path> --proof <path>). The push must write its " +
+  "destination out (`HEAD:refs/heads/<branch>`): an approval names a ref, and a command that names none cannot be matched against it.";
 
 function parseAttestablePush(rawCmd) {
   let single = false;

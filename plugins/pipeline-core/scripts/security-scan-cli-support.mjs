@@ -1,23 +1,21 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "security-scan-cli-support" (layer 0), split out of security-scan.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmdirSync, rmSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
-import { formatRuleSetLine } from "./security-close-status.mjs";
-import { resolveSecurityRemoteIdentity } from "./security-remote-identity.mjs";
-import { existingInAddedFiles, existingSemgrepFindings, resolveSemgrepBaseline, SEMGREP_BASELINE_SCHEMA, unmatchedNewFindings } from "./semgrep-baseline.mjs";
-import * as gitleaksAdapter from "../scripts/security-adapters/gitleaks.mjs";
-import * as osvScannerAdapter from "../scripts/security-adapters/osv-scanner.mjs";
-import * as semgrepAdapter from "../scripts/security-adapters/semgrep.mjs";
-import * as licenseCheckAdapter from "../scripts/security-adapters/license-check.mjs";
-import * as trivyAdapter from "../scripts/security-adapters/trivy.mjs";
-import { existingTrivyFindings, resolveTrivyBaselineCommit, TRIVY_BASELINE_SCHEMA } from "./trivy-baseline.mjs";
-import { FINDING_SEVERITIES } from "./security-evidence-evaluator.mjs";
-import { buildCapabilityPlan } from "./security-capability-plan-builder.mjs";
-import { resolveApplicableControls } from "./security-policy-resolver.mjs";
+import { fileURLToPath } from "node:url";
+import { formatRuleSetLine } from "../lib/security-close-status.mjs";
+import { resolveSecurityRemoteIdentity } from "../lib/security-remote-identity.mjs";
+import { existingInAddedFiles, existingSemgrepFindings, resolveSemgrepBaseline, SEMGREP_BASELINE_SCHEMA, unmatchedNewFindings } from "../lib/semgrep-baseline.mjs";
+import * as gitleaksAdapter from "./security-adapters/gitleaks.mjs";
+import * as osvScannerAdapter from "./security-adapters/osv-scanner.mjs";
+import * as semgrepAdapter from "./security-adapters/semgrep.mjs";
+import * as licenseCheckAdapter from "./security-adapters/license-check.mjs";
+import * as trivyAdapter from "./security-adapters/trivy.mjs";
+import { existingTrivyFindings, resolveTrivyBaselineCommit, TRIVY_BASELINE_SCHEMA } from "../lib/trivy-baseline.mjs";
 
 export const DEFAULT_TIMEOUT_MS = 300000; // PO 2026-10-21: a full candidate-tree gitleaks scan exceeded 60 s under Verify
 
@@ -26,6 +24,22 @@ const PREFLIGHT_TIMEOUT_MS = 5000;
 const DEFAULT_BLOCK_ON = ["critical", "high"];
 
 const DEFAULT_GOVERNANCE_POLICIES_PATH = "governance/examples/policies";
+
+// NVA-B-SCANNER: plugin-shipped defaults, resolved relative to THIS file's own on-disk
+// location (never rootDir -- a candidate tree must never supply its own scanner-config
+// override, same principle resolveContainedPath already enforces for a manifest-declared
+// rules_dir). `buildAdapterConfig()` below falls back to these ONLY when the project itself
+// configures/ships nothing of its own -- see that function's doc comment for the exact
+// precedence and the measured defect (2026-08-28) this closes: semgrep's own "auto" fallback
+// needs registry/metrics network access and errors outright under the fixed
+// `SEMGREP_SEND_METRICS=off` every adapter invocation sets, and a bare consumer project has no
+// `governance/examples/policies/license-allowlist.json` at all (that path exists only in the
+// Pipeline's own repository).
+const PLUGIN_ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+const DEFAULT_SEMGREP_RULES_PATH = join(PLUGIN_ROOT, "security", "semgrep", "pipeline.yml");
+
+const DEFAULT_LICENSE_ALLOWLIST_PATH = join(PLUGIN_ROOT, "config", "security", "license-allowlist.default.json");
 
 // NVA-SECGATE-1: no local DEFAULT_GATE_MODE / resolveGateMode anymore -- both now live as
 // the single shared `resolveSecurityGateMode()` in ../lib/security-completeness-gate.mjs
@@ -85,7 +99,7 @@ export function resolveGovernancePoliciesPath(manifest) {
  * directory) is never mistaken for a descendant of `rootDir`. Returns the resolved absolute path
  * when contained, or `null` on an escape.
  */
-export function resolveContainedPath(baseDir, relPath) {
+function resolveContainedPath(baseDir, relPath) {
   const baseResolved = resolve(baseDir);
   const candidateResolved = resolve(baseDir, relPath);
   const baseKey = process.platform === "win32" ? baseResolved.toLowerCase() : baseResolved;
@@ -94,20 +108,79 @@ export function resolveContainedPath(baseDir, relPath) {
   return withinBase ? candidateResolved : null;
 }
 
+/**
+ * Builds the per-adapter `config` object for one scanner key (paths already absolute). A
+ * `configViolation` field (N3) marks a manifest-derived value that failed a containment check --
+ * the caller must treat this as a fail-closed adapter-level ERROR (see the runner loop below)
+ * rather than passing the rejected value through, or silently falling back to the adapter's own
+ * default: an out-of-root path supplied by the (potentially untrusted) candidate manifest is
+ * itself suspicious and this codebase's existing convention is to surface a config/environment
+ * problem loudly (mirrors the `candidate_snapshot`/`execution_environment` pre-adapter ERROR
+ * entries already produced earlier in this same runner loop for other config/environment-shape
+ * problems -- see `runSecurityScan`'s own header/EXIT-CODE POLICY note: "never silently treated
+ * as clean") rather than quietly substituting "auto" and continuing as if nothing happened.
+ */
+export function buildAdapterConfig(key, { rootDir, manifest, policiesPathAbs }) {
+  if (key === "semgrep") {
+    const rulesDirRel = manifest?.security?.scanners?.semgrep?.rules_dir;
+    if (typeof rulesDirRel !== "string") {
+      // NVA-B-SCANNER: no project-configured rules_dir -- fall back to the plugin-shipped
+      // default ruleset (see PLUGIN_ROOT/DEFAULT_SEMGREP_RULES_PATH doc comment above) rather
+      // than leaving `rulesDir` undefined, which sends the semgrep adapter down its own
+      // "auto" path (semgrep's built-in registry mode). "auto" was MEASURED to fail outright
+      // under this codebase's fixed `SEMGREP_SEND_METRICS=off` scan env: "Cannot create auto
+      // config when metrics are off." A project that configures nothing of its own must still
+      // get a working, offline scan rather than a guaranteed ERROR.
+      return { rulesDir: DEFAULT_SEMGREP_RULES_PATH, rulesDirSource: "plugin-default" };
+    }
+    const contained = resolveContainedPath(rootDir, rulesDirRel);
+    if (contained === null) {
+      return {
+        rulesDir: undefined,
+        configViolation: `security.scanners.semgrep.rules_dir ("${rulesDirRel}") resolves outside rootDir; refusing to pass an out-of-root path to the semgrep adapter`,
+      };
+    }
+    return { rulesDir: contained, rulesDirSource: "project" };
+  }
+  if (key === "license-check") {
+    // No manifest-driven override for declaredPath -- see header comment for why (schema
+    // has no slot for it without risking the whole manifest collapsing to invalid/null).
+    const projectAllowlistPath = join(policiesPathAbs, "license-allowlist.json");
+    // NVA-B-SCANNER: prefer the project's own allowlist; fall back to the plugin-shipped
+    // default (DEFAULT_LICENSE_ALLOWLIST_PATH, see doc comment above) ONLY when the project
+    // ships none at all -- the same "prefer project, plugin-default as a floor" precedence
+    // semgrep's rules_dir fallback just above uses, deliberately: the measured defect this
+    // closes was gitleaks and semgrep each resolving their fallback config from a DIFFERENT
+    // kind of path (one plugin-anchored, one project-anchored), which is what made the gate
+    // impossible to satisfy consistently. A project that ships its own file always wins.
+    const usesProjectAllowlist = existsSync(projectAllowlistPath);
+    return {
+      allowlistPath: usesProjectAllowlist ? projectAllowlistPath : DEFAULT_LICENSE_ALLOWLIST_PATH,
+      allowlistPathSource: usesProjectAllowlist ? "project" : "plugin-default",
+      declaredPath: join(rootDir, "third-party-licenses.json"),
+    };
+  }
+  return {};
+}
+
 // ---------------------------------------------------------------------------------------------
 // Candidate 22 (CGR-10): which rules or rule set each scanner REALLY ran. Written onto the scanner entry (`ruleSet`) for a scanner that was invoked,
 // from the very config the adapter was handed (never re-derived): where it came from, a digest of the bytes, the rule ids when a rule file lists them.
 // Plugin-shipped files are named `plugin:<path inside the plugin>` so no machine-specific path is recorded.
 // ---------------------------------------------------------------------------------------------
-export const RULE_ID_LINE = /^\s*-\s+id:\s*["']?([^\s"']+)/gmu;
+const RULE_ID_LINE = /^\s*-\s+id:\s*["']?([^\s"']+)/gmu;
 
 const RULE_FILE = /\.ya?ml$/iu;
 
 const MAX_RULE_FILES = 200;
 
-export const MAX_RULE_IDS = 50;
+const MAX_RULE_IDS = 50;
 
-export function listRuleFiles(path) {
+function pluginRef(absPath) {
+  return `plugin:${relative(PLUGIN_ROOT, absPath).split(sep).join("/")}`;
+}
+
+function listRuleFiles(path) {
   const files = [];
   const visit = (current, depth) => {
     if (files.length >= MAX_RULE_FILES) return;
@@ -121,6 +194,51 @@ export function listRuleFiles(path) {
   };
   visit(path, 0);
   return files;
+}
+
+export function describeRuleSet(key, builtConfig, scanRoot) {
+  if (key === "gitleaks") {
+    const path = gitleaksAdapter.resolveGitleaksConfigPath();
+    const description = "extends the gitleaks built-in default ruleset (rule ids are the tool's own and are not listed here)";
+    if (path === null) return { source: "none", ref: null, sha256: null, description: "no gitleaks config could be resolved" };
+    const shipped = path.startsWith(PLUGIN_ROOT);
+    return { source: shipped ? "plugin-default" : "pipeline-repo", ref: shipped ? pluginRef(path) : ".gitleaks.toml", sha256: fileSha256(path), description };
+  }
+  if (key === "semgrep") {
+    const rulesDir = builtConfig.rulesDir;
+    if (typeof rulesDir !== "string") return { source: "registry-auto", ref: "auto", sha256: null, description: "semgrep registry mode; no local rule file was passed" };
+    const files = listRuleFiles(rulesDir);
+    const ids = [];
+    for (const file of files) {
+      let text = "";
+      try { text = readFileSync(file, "utf8"); } catch { /* an unreadable rule file lists no ids */ }
+      for (const match of text.matchAll(RULE_ID_LINE)) ids.push(match[1]);
+    }
+    const unique = [...new Set(ids)];
+    const shipped = builtConfig.rulesDirSource === "plugin-default";
+    const digests = files.map((file) => `${relative(rulesDir, file).split(sep).join("/")}\0${fileSha256(file)}`);
+    return {
+      source: builtConfig.rulesDirSource ?? "project",
+      ref: shipped ? pluginRef(rulesDir) : relative(scanRoot, rulesDir).split(sep).join("/") || ".",
+      sha256: files.length === 0 ? null : (files.length === 1 ? fileSha256(files[0]) : sha256(digests.join("\n"))),
+      ruleIds: unique.slice(0, MAX_RULE_IDS),
+      ruleCount: unique.length,
+      description: files.length === 0 ? "the configured rules path holds no rule file" : `${files.length} rule file${files.length === 1 ? "" : "s"}`,
+    };
+  }
+  if (key === "osv-scanner") {
+    return { source: "builtin", ref: "osv-scanner:auto-detect", sha256: null, description: "the osv.dev advisory database matched against the lockfiles and manifests found in the candidate tree; there is no rule file" };
+  }
+  if (key === "trivy") {
+    return { source: "builtin", ref: "trivy:embedded-checks", sha256: null, description: "the misconfiguration checks embedded in the trivy binary (offline, no check download; a candidate trivy.yaml or .trivyignore is not read)" };
+  }
+  const shipped = builtConfig.allowlistPathSource === "plugin-default";
+  return {
+    source: builtConfig.allowlistPathSource ?? "project",
+    ref: shipped ? pluginRef(builtConfig.allowlistPath) : relative(scanRoot, builtConfig.allowlistPath).split(sep).join("/"),
+    sha256: fileSha256(builtConfig.allowlistPath),
+    description: "the licence allowlist the declared licences are checked against",
+  };
 }
 
 /** One printed line per scanner: the rules or rule set that really ran, or that none did. */
@@ -543,132 +661,4 @@ export function scannerEntry(adapter, result, executableSha256 = null) {
 
 export function isNonEmptyStr(value) {
   return typeof value === "string" && value.trim().length > 0;
-}
-
-// CYB-1F §3 grammar: cap.<family> or cap.<family>.<technique>; the plan operates on roots.
-function familyRoot(capabilityId) {
-  const dot = capabilityId.indexOf(".", "cap.".length);
-  return dot === -1 ? capabilityId : capabilityId.slice(0, dot);
-}
-
-const V2_RULE_PACK_REF = Object.freeze({
-  gitleaks: "gitleaks:builtin-default",
-  "osv-scanner": "osv-scanner:auto-detect",
-  trivy: "trivy:embedded-checks",
-});
-
-/** Non-empty rule-pack/config ref per scanner (AC4 identity); semgrep's tracks its rules_dir. */
-export function rulePackRefFor(key, manifest) {
-  if (key === "semgrep") {
-    const rel = manifest?.security?.scanners?.semgrep?.rules_dir;
-    // NVA-B-SCANNER: an absent rules_dir no longer means the adapter actually ran semgrep's
-    // own "auto" registry mode -- buildAdapterConfig() now supplies the plugin-shipped
-    // default ruleset instead (see its own doc comment). Reflect that here too, so this v2
-    // reporting-only ref never claims a network-registry mode that did not run.
-    return `semgrep:${isNonEmptyStr(rel) ? rel : "plugin-default"}`;
-  }
-  return V2_RULE_PACK_REF[key] ?? `${key}:default`;
-}
-
-/**
- * DESIGN LATITUDE (CYB-2E field-1 note): sources the L2 capability plan from the repo control
- * catalog (governance/security-controls/catalog.json) at a baseline assurance default,
- * activating exactly the modules whose controls require a capability THIS four-scanner suite
- * can assess -- so the required set aligns with what the suite measures rather than surfacing
- * capabilities (cap.dast/cap.container/...) no scanner here provides. Evidence-only under
- * Option B: the plan never affects the exit code, so a non-empty required set showing
- * `required-capability-missing` on a binary-less machine is the honest record, not a failure.
- * Degrades to an empty plan (never throws) when the catalog is absent/malformed/unresolvable.
- */
-export function sourceCapabilityPlan(rootDir, suiteCapabilityIds, applicabilityInputs = { "repo.gitHistory": true }) {
-  const emptyPlan = (source) => ({ plan: { required: [], optional: [], planDigest: null }, source, resolvedPolicyDigest: null });
-  let catalog;
-  try {
-    catalog = JSON.parse(readFileSync(join(rootDir, "governance", "security-controls", "catalog.json"), "utf8"));
-  } catch {
-    return emptyPlan("catalog-unavailable");
-  }
-  if (!catalog || !Array.isArray(catalog.controls) || !Array.isArray(catalog.moduleAttribution)) {
-    return emptyPlan("catalog-malformed");
-  }
-  const attrById = new Map(catalog.moduleAttribution.map((a) => [a?.controlId, a]));
-  const catalogEntries = [];
-  for (const control of catalog.controls) {
-    const attr = attrById.get(control?.id);
-    if (!attr) continue; // a control lacking module attribution cannot form a CatalogEntry
-    catalogEntries.push({ control, minAssuranceLevel: attr.minAssuranceLevel, module: attr.module });
-  }
-  const suite = new Set(suiteCapabilityIds);
-  const activated = new Set();
-  for (const { control, module } of catalogEntries) {
-    if (module === null) continue; // universal controls resolve at baseline regardless
-    const reqs = Array.isArray(control?.capabilityRequirements) ? control.capabilityRequirements : [];
-    if (reqs.some((id) => suite.has(familyRoot(id)))) activated.add(module);
-  }
-  try {
-    const resolved = resolveApplicableControls({
-      assuranceLevel: "baseline",
-      activatedModules: [...activated],
-      applicabilityInputs,
-      catalogEntries,
-    });
-    return { plan: buildCapabilityPlan(resolved), source: "repo-catalog", resolvedPolicyDigest: resolved.digest };
-  } catch (err) {
-    return emptyPlan(`catalog-resolve-error: ${err?.message ?? err}`);
-  }
-}
-
-export function observedApplicabilityInputs(capabilityDefs) {
-  const inputs = { "repo.gitHistory": true };
-  // C29e (ADR-0103): only Trivy's own completed "no trigger file" signal says the candidate has no infrastructure files; anything
-  // else (missing binary, error) leaves the input absent, so an IaC control stays `unknown` rather than not applicable.
-  const iac = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.iac")?.entry;
-  if (iac?.status === "SKIPPED" && iac.classification === "success" && iac.reason === trivyAdapter.TRIVY_NOT_APPLICABLE_REASON) inputs["repo.hasInfrastructureFiles"] = false;
-  else if (iac?.status === "PASS" || iac?.status === "FINDINGS") inputs["repo.hasInfrastructureFiles"] = true;
-  const sca = capabilityDefs.find(({ contract }) => contract.capabilityId === "cap.sca")?.entry;
-  if (!sca) return inputs;
-
-  // Only the adapter's completed, exact no-source signal may exempt SCA.
-  // A missing binary, a crash, malformed output, or any unfamiliar result
-  // leaves the input absent so the resolver remains fail-closed (`unknown`).
-  if (sca.status === "SKIPPED" && sca.classification === "success"
-    && typeof sca.reason === "string" && sca.reason.startsWith("no package sources in project")) {
-    inputs["repo.hasPackageSources"] = false;
-  } else if (sca.status === "PASS" || sca.status === "FINDINGS") {
-    inputs["repo.hasPackageSources"] = true;
-  }
-  return inputs;
-}
-
-/** Coerces a v1 finding to a CLOSED, `validateFindingEnvelope`-passing v2 finding record. */
-export function toV2Finding(f) {
-  return {
-    tool: isNonEmptyStr(f?.tool) ? f.tool : "unknown-tool",
-    severity: FINDING_SEVERITIES.includes(f?.severity) ? f.severity : "info",
-    rule: isNonEmptyStr(f?.rule) ? f.rule : "unknown-rule",
-    path: isNonEmptyStr(f?.path) ? f.path : "unknown-path",
-    line: Number.isInteger(f?.line) && f.line >= 1 ? f.line : null,
-    msg: isNonEmptyStr(f?.msg) ? f.msg : "finding",
-  };
-}
-
-/** Builds a CLOSED, `validateCoverageRecord`-passing coverage record (every AC6 key present). */
-export function v2Coverage(entry, snapshotAt) {
-  const exclusions = Array.isArray(entry?.coverage?.exclusions)
-    ? entry.coverage.exclusions.filter((x) => typeof x === "string")
-    : [];
-  // A degraded v1 coverage (semgrep's warn-level PartialParsing, adapter-normalized root-relative
-  // forward-slash files) surfaces as one `partial-parsing:<file>` string per file, de-duplicated and
-  // sorted. Anything else keeps the empty list; the verdict is not changed by this note.
-  const partiallyParsed = entry?.coverage?.status === "degraded" && entry.coverage.reason === "partial-parsing" && Array.isArray(entry.coverage.files)
-    ? [...new Set(entry.coverage.files.filter(isNonEmptyStr).map((file) => `partial-parsing:${file}`))].sort()
-    : [];
-  return {
-    subject: isNonEmptyStr(entry?.coverage?.subject) ? entry.coverage.subject : "candidate-tree",
-    exclusions,
-    ignored: [],
-    unsupportedScope: partiallyParsed,
-    truncation: { truncated: false, scannedFileCount: null, totalEligibleFileCount: null },
-    dataAge: { ageSeconds: 0, snapshotAt: isNonEmptyStr(snapshotAt) ? snapshotAt : null },
-  };
 }

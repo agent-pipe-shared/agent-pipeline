@@ -20,7 +20,7 @@ import {createRealLifetimeSuiteSource, assertActualDeadlineRefusal, disposeActua
 const NEW_LIBRARY = 'plugins/pipeline-core/lib/owned-continuity-verification.mjs';
 const NEW_LIBRARY_SHA = '081d28b516043bd085930678affe8d60d3e68af5436720916ae4fe0df4780771';
 const I03 = 'plugins/pipeline-core/lib/onboarding-continuity.mjs';
-const I03_SHA = '6077ccde87ec104c3e1689ea187ac917edf24c35f2592f6771a29ce21e42fa6e';
+const I03_SHA = '4cfec1a8d5a52f4d3fa6c46a73e0f0651194dc3f40502e5c74814c5dc9592242';
 const SCHEMA = 'pipeline.verify-case-completion-policy.v1';
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const OSV_CODES = new Set(['OSV-OWNER-UNAVAILABLE','OSV-COURSE-UNAVAILABLE','OSV-ASSOCIATION-UNAVAILABLE','OSV-INPUT-DRIFT','OSV-EXCHANGE-UNAVAILABLE','OSV-REPLAY','OSV-EXPIRED','OSV-VERIFY-FAILED','OSV-TERMINAL-UNAVAILABLE']);

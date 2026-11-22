@@ -5,14 +5,14 @@ import { createHash, randomBytes } from "node:crypto";
 import { closeSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync, writeSync } from "node:fs";
 import { constants as osConstants } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { VERIFY_PROGRESS_SCHEMA, digestJson, planVerifyResume } from "./verify-resume.mjs";
-import { readOnboardingSessionCleanupBinding } from "./onboarding-continuity.mjs";
-import { loadSessionDescriptor, registerTemporaryIntent } from "./worktree-lifecycle.mjs";
-import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
-import { observeNativeWindowsProcess } from "./windows-native-process-observer.mjs";
-import { readWindowsOwnedAuthorityFile, publishWindowsOwnedAuthorityFile, createWindowsOwnedAuthorityDirectory, inspectWindowsOwnedAuthorityPath, observeWindowsAuthorityAncestor } from "./windows-owned-authority-backend.mjs";
-import { registerVerifyRunRecord } from "./verify-run-record.mjs";
-import { redactResidualHostPaths } from "../scripts/capture-evidence.mjs";
+import { VERIFY_PROGRESS_SCHEMA, digestJson, planVerifyResume } from "../lib/verify-resume.mjs";
+import { readOnboardingSessionCleanupBinding } from "../lib/onboarding-continuity.mjs";
+import { loadSessionDescriptor, registerTemporaryIntent } from "../lib/worktree-lifecycle.mjs";
+import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+import { observeNativeWindowsProcess } from "../lib/windows-native-process-observer.mjs";
+import { readWindowsOwnedAuthorityFile, publishWindowsOwnedAuthorityFile, createWindowsOwnedAuthorityDirectory, inspectWindowsOwnedAuthorityPath, observeWindowsAuthorityAncestor } from "../lib/windows-owned-authority-backend.mjs";
+import { registerVerifyRunRecord } from "../lib/verify-run-record.mjs";
+import { redactResidualHostPaths } from "./capture-evidence.mjs";
 
 export const MAX_LOG_BYTES = 16 * 1024 * 1024;
 

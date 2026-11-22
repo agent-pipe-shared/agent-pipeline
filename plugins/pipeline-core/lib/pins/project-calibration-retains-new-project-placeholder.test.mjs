@@ -27,7 +27,7 @@
  */
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, symlinkSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, writeFileSync, readdirSync, readFileSync, symlinkSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -413,8 +413,8 @@ test('S7 onboarding seeds a root-derived identity, never the new-project placeho
 
 test('S7 the onboarding source calls buildRootProjectCalibrationIdentity for the seeded identity', () => {
   // Candidate 33 (SP-PO3-1): the seeded identity is built in the lower-layer core file the facade imports.
-  const src = readFileSync(join(repository, 'plugins', 'pipeline-core', 'lib', 'project-onboarding-v3.mjs'), 'utf8')
-    + readFileSync(join(repository, 'plugins', 'pipeline-core', 'lib', 'project-onboarding-v3-core.mjs'), 'utf8');
+  const libDirForPo3 = join(repository, 'plugins', 'pipeline-core', 'lib');
+  const src = readdirSync(libDirForPo3).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(libDirForPo3, n), "utf8")).join("\n");
   assert.match(src, /buildRootProjectCalibrationIdentity\(\{ rootDir,/u);
   assert.doesNotMatch(src, /project:\s*["']new-project["']/u);
 });

@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { existsSync, realpathSync, rmSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { readTargetProtectedRootsAdvice, readToolScopeVerdict } from "../lib/guard/read-scope.mjs";
@@ -13,30 +13,25 @@ import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passi
 import { isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
 import { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial } from "../lib/human-guard-override.mjs";
 import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
-import { boundedCopySafeCommand, placeholder, renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
+import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
 import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } from "../lib/native-hook-failure-memory.mjs";
 import { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR } from "../lib/guard/po-commands.mjs";
-import { parseGuardCommand } from "./guard-command-grammar.mjs";
 import { commandIsGitPush } from "../lib/git-cmd.mjs";
 import { classifyGhCommand } from "../lib/gh-cmd.mjs";
 import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
-import { evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { evaluateSlicingGuard } from "./guard-slicing.mjs";
 import { crossRepositoryDenialReason } from "../lib/current-session-artifact-export.mjs";
-import { CRITIC_DISPATCH_PROSE, CRITIC_VERDICT_REQUIRED_DENIAL, HOOK_STARTED_AT, allow, antigravityGuardPayload, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, issueAntigravityCriticReturn, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "../lib/antigravity-pretool-guard-core.mjs";
+import { HOOK_STARTED_AT, PLUGIN_ROOT, allow, antigravityGuardPayload, bootstrapBarrierDenialReason, commandDisclosureFields, deny, diagnostic, foreignAntigravityExportReason, handOffAntigravityHostContext, humanOverrideFailureFields, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeDispatchPreparationGuidance, nativeReadTargets, normalizeAntigravityToolInput, readStdinBounded, recordAntigravityCloseConversation, timedOutSpawnResult } from "./antigravity-pretool-guard-core.mjs";
 
-export { CRITIC_DISPATCH_PROSE, CRITIC_VERDICT_REQUIRED_DENIAL, allow, antigravityGuardPayload, deny, foreignAntigravityExportReason, inspectScratchShellScript, issueAntigravityCriticReturn, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "../lib/antigravity-pretool-guard-core.mjs";
-
-const PLUGIN_ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
-
-const PIPELINE_START_SKILL = join(PLUGIN_ROOT, "skills", "pipeline-start", "SKILL.md");
+export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstrapBarrierDenialReason, deny, foreignAntigravityExportReason, inspectScratchShellScript, isBootstrapReadCommand, isBootstrapSkillReadTarget, nativeReadTargets, normalizeAntigravityToolInput, recordAntigravityCloseConversation } from "./antigravity-pretool-guard-core.mjs";
 
 const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
-
-const AGY_NATIVE_DISPATCH_PREPARE = join(PLUGIN_ROOT, "scripts", "antigravity-native-dispatch-prepare.mjs");
 
 // 17 (runner neutrality): the Antigravity manifest (hooks.json at the plugin root) gives this hook 30 s, so the adapter's own budget has to sit
 // below that: with the old 42 s the host would have killed the hook before it could return its typed fail-closed denial. The shares are
@@ -53,31 +48,6 @@ const NESTED_GUARD_BUDGETS = Object.freeze({
   "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET, "guard-dispatch.mjs": { capMs: 22_000, reserveMs: 4_000 },
   "guard-push.mjs": { capMs: 16_000, reserveMs: 6_000 }, default: { capMs: 8_000, reserveMs: 5_000 },
 });
-
-function nativeDispatchPreparationGuidance(projectRoot, code) {
-  if (code === "AGY-NATIVE-ARTIFACT-EXISTS") return "A prepared artifact for this exact call is still valid: issue the same invoke_subagent call now instead of preparing again.";
-  if (code !== "AGY-NATIVE-ARTIFACT-MISSING") return "The failure is distinct; inspect its code before preparing a replacement.";
-  const action = renderHumanCopySafeCommand({
-    label: "prepare native Antigravity dispatch",
-    executable: process.execPath,
-    argv: [
-      AGY_NATIVE_DISPATCH_PREPARE,
-      "prepare",
-      "--root",
-      projectRoot,
-      "--request",
-      placeholder("<native-dispatch-request.json>"),
-    ],
-  });
-  return [
-    "If no invoke_subagent call has launched, create the closed request containing packets and this call's own TypeName, Role and Prompt (plus Workspace or Model only when the call passes them), then prepare it with the loaded entrypoint. A request with a Subagents array prepares a shape this host never issues.",
-    `Structured executable (tool/API, not a shell command): ${action.executable}`,
-    `Structured argv (tool/API, not a shell command): ${JSON.stringify(action.argv)}`,
-    "Copy one matching shell form:",
-    action.text,
-    "After prepared status and exit 0, pass the fields of the returned invocation unchanged as the invoke_subagent arguments. Do not retry a launched job.",
-  ].join("\n");
-}
 
 function remainingBudgetMs(reserveMs = 0) {
   return HOOK_BUDGET_MS - (Date.now() - HOOK_STARTED_AT) - reserveMs;
@@ -138,65 +108,39 @@ export function nativeReadTargetRefusal(target, projectRoot, workspaceRoots = []
   return allowed ? null : NATIVE_READ_TARGET_DENIAL;
 }
 
-export function isBootstrapReadCommand(value, {
-  pipelineStartSkill = PIPELINE_START_SKILL,
-  platform = process.platform,
-} = {}) {
-  if (typeof value !== "string" || value.trim() === "") return false;
-  const command = value.trim();
-  if (/^pwd(?:\s+-P)?$/u.test(command)) return true;
-  const parsed = parseGuardCommand(command, process.cwd(), { platform });
-  if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1
-    || parsed.operators.length !== 0 || parsed.redirects.length !== 0) return false;
-  const { executable, argv } = parsed.segments[0];
-  let target = null;
-  if (executable === "sed" && argv.length === 3 && argv[0] === "-n"
-    && /^\d+(?:,\d+)?p$/u.test(argv[1])) target = argv[2];
-  if (executable === "cat" && (argv.length === 1 || (argv.length === 2 && argv[0] === "--"))) {
-    target = argv.at(-1);
-  }
-  if (/^Get-Content$/iu.test(executable)
-    && (argv.length === 2 || argv.length === 3)
-    && /^-LiteralPath$/iu.test(argv[0])
-    && (argv.length === 2 || /^-Raw$/iu.test(argv[2]))) target = argv[1];
-  if (platform === "win32" && /^type$/iu.test(executable) && argv.length === 1) target = argv[0];
-  if (!target) return false;
-  try { return resolve(target) === resolve(pipelineStartSkill); }
-  catch { return false; }
+const isCriticName = (value) => typeof value === "string" && bareNativeType(value).trim().toLowerCase() === "critic";
+
+/**
+ * G20-41 (AC-108): the Critic CHILD's final `send_message` to its parent issues the Source return record. The child is recognised only through facts the
+ * runner wrote: its own conversationId in the payload (and an artifact directory of that same name), the host's descriptor under the PARENT's brain
+ * directory (`attributed`, from evaluateNativeChildCall) naming the Critic by type or role, and a Recipient equal to the parent the DESCRIPTOR names --
+ * never a value the Message supplies beyond the verdict itself. Anything else is `not-applicable` (a silent no-op). Never throws;
+ * the hook fires twice per call (child worktree cwd, main repository cwd) and the record is created exclusively, so the second firing is `already-issued`.
+ * @returns {{ status: string, packetId?: string }}
+ */
+export function issueAntigravityCriticReturn(input, attributed, { nowMs = Date.now() } = {}) {
+  try {
+    if (input?.toolCall?.name !== "send_message" || attributed === null || typeof attributed !== "object") return { status: "not-applicable" };
+    if (!isCriticName(attributed.typeName) && !isCriticName(attributed.role)) return { status: "not-applicable" };
+    const args = decodeNativeInvokeArgs(input.toolCall.args ?? {});
+    if (typeof args?.Recipient !== "string" || args.Recipient !== attributed.parentConversationId || typeof args.Message !== "string") return { status: "not-applicable" };
+    if (typeof input.artifactDirectoryPath !== "string" || basename(input.artifactDirectoryPath) !== attributed.childConversationId) return { status: "not-applicable" };
+    // The packet lives in the repository's common git directory; every workspace of the child (its worktree, then the main repository) resolves to the same one.
+    const workspaces = (Array.isArray(input.workspacePaths) ? input.workspacePaths : []).filter((value) => typeof value === "string" && value.trim() !== "");
+    let commonDir = null;
+    for (const workspace of workspaces) { commonDir = resolveGitCommonDir(workspace); if (commonDir !== null) break; }
+    if (commonDir === null) return { status: "unavailable" };
+    return issueCriticSourceReturnFromMessage({ commonDir, runner: "antigravity", text: args.Message, nowMs, child: attributed.childConversationId, stepIdx: input.stepIdx });
+  } catch { return { status: "unavailable" }; }
 }
 
-/** True when a native read names the pipeline-start skill of the plugin copy this hook belongs to (same file the shell spellings read). */
-export function isBootstrapSkillReadTarget(value, { pipelineStartSkill = PIPELINE_START_SKILL } = {}) {
-  if (typeof value !== "string" || value.trim() === "") return false;
-  try { return resolve(value) === resolve(pipelineStartSkill); } catch { return false; }
-}
+/** C21B: the one refusal a Critic child gets when its message to the parent carries no verdict while its packet waits for one. */
+export const CRITIC_VERDICT_REQUIRED_DENIAL = "BLOCKED (Antigravity Critic return): CRITIC-VERDICT-JSON-REQUIRED: this message to your parent carries no machine-readable verdict that holds together (pass may be true only when no finding is blocker or major, briefing_violations is empty and trajectory_verdict is consistent), so the review cannot be bound to its packet and the feature close would need a PO signature. Send the same report again and end it with one fenced json block holding exactly the keys findings, deliberately_not_flagged, trajectory_verdict, trajectory_evidence, briefing_violations and pass (each finding: gap, risk, severity blocker|major|minor, evidence, spec_ref; trajectory_verdict: consistent|inconsistent|not verifiable). If you cannot state a verdict, send your message unchanged: this refusal happens once.";
 
-/** The one command the session bootstrap barrier admits, spelled so that
- * `isBootstrapReadCommand` accepts it: a `cat` of the quoted pipeline-start
- * SKILL path, with forward slashes on Windows. Returns null when no copy-safe
- * spelling exists, so a denial never advertises a command the barrier would
- * itself refuse. Authority is unchanged: this only names the admitted read. */
-export function bootstrapBarrierConsumeCommand({
-  pipelineStartSkill = PIPELINE_START_SKILL,
-  platform = process.platform,
-} = {}) {
-  const path = platform === "win32" ? pipelineStartSkill.replaceAll("\\", "/") : pipelineStartSkill;
-  const quote = !/["$`\\\r\n\0]/u.test(path) ? "\"" : (!/['\r\n\0]/u.test(path) ? "'" : null);
-  if (quote === null) return null;
-  const command = `cat ${quote}${path}${quote}`;
-  return isBootstrapReadCommand(command, { pipelineStartSkill, platform }) ? command : null;
-}
-
-/** Denial text for a Bash/Edit/Write call while the session bootstrap barrier
- * is pending. The `Mandatory Session Bootstrap` prefix is matched by callers
- * and tests; the admitted command is appended so a denied session has a stated
- * way out. */
-export function bootstrapBarrierDenialReason(options = {}) {
-  const reason = "BLOCKED (Hardening Layer): Mandatory Session Bootstrap. You must execute 'pipeline-start' before performing any implementation work in this session.";
-  const command = bootstrapBarrierConsumeCommand(options);
-  if (command === null) return reason;
-  return `${reason} Every Bash, Edit and Write call is refused until the barrier is consumed. The only admitted command is this read of the pipeline-start skill; run it as its own Bash call: ${command}`;
-}
+// The Contamination Rule's trigger words for a Critic dispatch prompt (Hardening Layer below). Exported so the generators of Critic
+// prompt lines (critic-dispatch-preflight.mjs) can be tested against the same rule: an Antigravity greenfield run on 2026-11-10 was
+// refused after pasting the generated lines, because one of them said "security review".
+export const CRITIC_DISPATCH_PROSE = /(?<![\w-])(you are|please|examine|look at|review)\b/i;
 
 export async function runAntigravityPreToolGuard(rawInput) {
   // M4b: a native child in a branch worktree names the worktree FIRST in workspacePaths. The worktree is outside the project and carries no

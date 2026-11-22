@@ -47,7 +47,7 @@
 // The dispatch report
 // states exactly what this enumeration does and does not cover.
 
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -67,7 +67,8 @@ export const SCHEMA = "pipeline.repair-map.v1";
  * source text at run time -- AC-4, never a list typed here.
  */
 export function extractEligibilityCodes(pluginRoot = PLUGIN_ROOT) {
-  const source = readFileSync(join(pluginRoot, "lib", "human-guard-override.mjs"), "utf8");
+  const hgoLib = join(pluginRoot, "lib");
+  const source = [readFileSync(join(hgoLib, "human-guard-override.mjs"), "utf8"), ...readdirSync(hgoLib).filter((n) => /^human-guard-override-[a-z0-9-]+-core\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(hgoLib, n), "utf8"))].join("\n");
   const marker = "function eligibility(";
   const start = source.indexOf(marker);
   if (start === -1) {

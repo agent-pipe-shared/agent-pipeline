@@ -1,3 +1,4 @@
+import { fileURLToPath } from "node:url";
 // SPDX-License-Identifier: SUL-1.0
 // Pin for pipeline.revised-native-design-cannot-reach-a-new-advisor-course (AC-244).
 // The ordinary initial Advisor course is RETIRED by doctrine: the CLI route to a new course is intentionally
@@ -282,7 +283,8 @@ test('(v-doc) the documented revision route is mechanical agent work and names n
  assert.match(doc,/correct the sources\s+and run the next delta round/u);
  assert.match(doc,/Before `submit-plan` a correction\s+is an ordinary edit and commit; `reopen-design` exists only for a package\s+that was already submitted/u);
  assert.match(doc,/There is no\s+mandatory initial Advisor course/u);
- const state=readFileSync(new URL('../../scripts/pipeline-state.mjs',import.meta.url),'utf8');
+ const psScriptsDir=fileURLToPath(new URL('../../scripts',import.meta.url));
+ const state=readdirSync(psScriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(psScriptsDir, n), "utf8")).join("\n");
  assert.match(state,/present-plan accepts only --by <name> and --review-receipt <repo-relative-json-path>/u,'present-plan takes no dispatch, course or override argument');
 });
 

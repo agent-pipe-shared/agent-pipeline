@@ -1055,6 +1055,7 @@ function guardCopyWithHooks(label, hooksJsonText) {
   mkdirSync(join(dir, "hooks"));
   copyFileSync(GUARD, join(dir, "hooks", "guard-dispatch.mjs"));
   symlinkSync(join(dirname(GUARD), "guard-dispatch-budget.mjs"), join(dir, "hooks", "guard-dispatch-budget.mjs"));
+  symlinkSync(join(dirname(GUARD), "guard-dispatch-host-support.mjs"), join(dir, "hooks", "guard-dispatch-host-support.mjs"));
   symlinkSync(join(dirname(GUARD), "..", "lib"), join(dir, "lib"));
   // The guard resolves ../scripts/{slice-queue,dispatch-record-liveness,dispatch-briefing}.mjs relative to its own location.
   symlinkSync(join(dirname(GUARD), "..", "scripts"), join(dir, "scripts"));

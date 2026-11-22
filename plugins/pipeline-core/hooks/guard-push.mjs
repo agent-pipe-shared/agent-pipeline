@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
-import { existsSync, readFileSync } from "node:fs";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { isAbsolute, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadManifest, gateConfig } from "../lib/manifest.mjs";
 import { authorizeAuditProofFollowUp, authorizeRecordedReleaseTag, authorizeReleaseIncludedPush, isConsumerReleaseProject } from "../lib/critical-action-authorization.mjs";
@@ -18,32 +17,12 @@ import { CHECKPOINT_LANE, classifyPushDestination, validCheckpointIntent } from 
 import { reportScratchCustody } from "../lib/scratch-custody-report.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, collectTriggerPatterns, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, manifestFindingText, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "../lib/guard-push-part-1.mjs";
-import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, commandCarriesNamedMarker, matchAdapters, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "../lib/guard-push-part-2.mjs";
-import { evaluateProtectedPushGate } from "../lib/guard-push-part-3.mjs";
+import { attestationFailureDiagnostic, attestedMainPublication, checkAnonymousPublicPush, commandAfterDocumentedOverridePrefix, fallbackProjectDir, gitInvocationIndex, manifestFindingText, matchAdapters, pipelineStateScriptRef, projectManifestRelPath, projectStateRelPath, provenNonPushMarkerCandidate, provenReadOnlySearch, publicationCommandFromInvocation, publicationReferenceMatches, readPublicationMode, resolveSourceCommit, splitShellSegments, validatePublicationAuthorization } from "./guard-push-part-1.mjs";
+import { buildScratchOrphanAdvisory, checkReleaseTagAncestry, collectTriggerPatterns, commandCarriesNamedMarker, portableCleanupBaselineFailure, resolveEvidenceProject, resolvePushedTagRef, resolvedPushSourceRef, runDeployBranch, sameRealDirectory } from "./guard-push-part-2.mjs";
+import { evaluateProtectedPushGate } from "./guard-push-part-3.mjs";
 
 // Repository admission precedes hook input hardening and all governed effects.
 if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
-
-// The plugin root this guard is itself running from -- same self-location resolution
-// guard-lifecycle-ready.mjs / guard-human-override.mjs already use (`resolve(dirname(
-// fileURLToPath(import.meta.url)), "..")`), reused rather than a second mechanism, so a
-// path this hook prints resolves inside a consumer's installed plugin, never a path
-// that exists only in this repository's own source checkout (backlog: 2026-08-08-
-// shipped-artifacts-assume-the-pipelines-own-repository.md).
-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-/**
- * Runnable reference to pipeline-state.mjs under the plugin actually enforcing this
- * guard. Degrades to a locate-it hint (never a broken path or an empty string) if the
- * script cannot be found under PLUGIN_ROOT.
- */
-function pipelineStateScriptRef() {
-  const script = join(PLUGIN_ROOT, "scripts", "pipeline-state.mjs");
-  return existsSync(script)
-    ? script
-    : "pipeline-state.mjs (locate it under your installed pipeline-core plugin's scripts directory)";
-}
 
 // NVA-B-TAGNOTICE3: deferred release-tag-ancestry skip notice, set by
 // `checkReleaseTagAncestry()` further below when refs/remotes/origin/main is absent

@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 // SPDX-License-Identifier: SUL-1.0
 /**
  * R4-T0 RED pins, cases 6-9: the route verdict, the fallback label, the
@@ -35,7 +37,7 @@
  */
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import { designWorkflowAdvisorQuestionSha256, validateDesignWorkflowPackage } from "./design-workflow-package.mjs";
@@ -157,7 +159,8 @@ test("R4-T0-6 a native readiness route keeps the package admissible and non-auth
 });
 
 test("R4-T0-6 regression: present-plan refuses the retired --design-workflow-package route with its typed code and the replacement (ADR-0085)", () => {
-  const text = readFileSync(new URL("../scripts/pipeline-state.mjs", import.meta.url), "utf8");
+  const psScriptsDir = fileURLToPath(new URL("../scripts", import.meta.url));
+  const text = readdirSync(psScriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(psScriptsDir, n), "utf8")).join("\n");
   assert.ok(text.includes("DWP-PRESENT-RETIRED: use present-plan --review-receipt"), "the retired route must name its typed code and the route that replaces it");
 });
 

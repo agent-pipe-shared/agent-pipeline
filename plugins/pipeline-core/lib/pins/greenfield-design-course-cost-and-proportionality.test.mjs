@@ -1,3 +1,5 @@
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 // SPDX-License-Identifier: SUL-1.0
 // Regression pin: pipeline.greenfield-design-course-cost-and-proportionality (AC-191).
 // Successor policy pinned (one review, at most one delta, on-demand Advisor, no readiness, one final decision).
@@ -17,7 +19,7 @@
 // implementation with one final PO gate, judged against ADR-0085.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createDesignApprovalBinding, createDesignApprovalRequest, verifyDesignApprovalRequest } from "../design-approval-binding.mjs";
@@ -52,7 +54,7 @@ test("order: agent submits the plan mechanically, one review, one final PO decis
   const retired = inspectDesignCourse({ rootDir: "/nonexistent-root", runner: "codex" });
   assert.deepEqual([retired.ok, retired.code, retired.implementationAuthority], [false, "DESIGN-COURSE-RETIRED", false]);
   assert.equal(retired.hint, RETIRED_DESIGN_ROUTE_HINT);
-  assert.match(readFileSync(here("../../scripts/pipeline-state.mjs"), "utf8"), /DWP-PRESENT-RETIRED: use present-plan --review-receipt/u);
+  assert.match(readdirSync(fileURLToPath(here("../../scripts"))).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(fileURLToPath(here("../../scripts")), n), "utf8")).join("\n"), /DWP-PRESENT-RETIRED: use present-plan --review-receipt/u);
 });
 
 test("deterministic checks precede model review: a missing receipt chain is a typed, model-free inconsistency; undeclared register arithmetic is never guessed", () => {

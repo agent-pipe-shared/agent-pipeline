@@ -8,7 +8,7 @@
 // Host limitation (PO decision K7): the directory symlink/junction escape case needs link creation. It runs wherever a
 // link can be created and skips itself with a typed host-limitation reason on a host that cannot create one.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import test from "node:test";
@@ -44,7 +44,7 @@ function scratchDir(prefix) {
 // designToImplementationHandoverAction() is module-private, so its REAL source text is extracted and instantiated with
 // stubs only for its data inputs (authority, architecture inspection, verify configuration).
 // Candidate 33 (SP-PO3-1): commandAction moved with its closure into the lower-layer core file the facade imports.
-const PRODUCER_SOURCE = readFileSync(join(LIB, "project-onboarding-v3.mjs"), "utf8") + readFileSync(join(LIB, "project-onboarding-v3-core.mjs"), "utf8");
+const PRODUCER_SOURCE = readdirSync(LIB).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(LIB, n), "utf8")).join("\n");
 function extractFunction(name) {
   const start = PRODUCER_SOURCE.indexOf(`function ${name}(`);
   assert.ok(start >= 0, `producer function ${name} not found`);

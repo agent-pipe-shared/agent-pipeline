@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -590,7 +590,7 @@ test("the materialize-architecture and reopen-design shapes the producer publish
 });
 
 test("the new-shape fixtures mirror the literals the producer publishes (drift of project-onboarding-v3.mjs fails here)", () => {
-  const producer = readFileSync(fileURLToPath(new URL("./project-onboarding-v3.mjs", import.meta.url)), "utf8");
+  const producer = readdirSync(fileURLToPath(new URL(".", import.meta.url))).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), n), "utf8")).join("\n");
   for (const literal of [
     `const PO_AUTHORITY_REBIND_WRITER = fileURLToPath(new URL("../scripts/pipeline-state.mjs", import.meta.url));`,
     `const byToken = "${REOPEN_DESIGN_ACTOR_PLACEHOLDER}";`,
@@ -690,7 +690,7 @@ test("G20-12: the architecture diagnosis is exact about its keys, kind and typed
 });
 
 test("G20-12: the diagnosis fixtures mirror the producer's literals (drift of project-onboarding-v3.mjs fails here)", () => {
-  const producer = readFileSync(fileURLToPath(new URL("./project-onboarding-v3.mjs", import.meta.url)), "utf8");
+  const producer = readdirSync(fileURLToPath(new URL(".", import.meta.url))).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), n), "utf8")).join("\n");
   for (const literal of [
     `kind: "architecture-design-required",`,
     `code: "ARCHITECTURE-DESIGN-EXISTING-ESTATE",`,
@@ -1216,7 +1216,7 @@ test("a ready observation carrying the exact deferred-cleanup warning passes the
 // admits exactly READY_GATE_WARNING_CODES. Both sets must be equal, and no other write path to the warnings may exist.
 test("the ready gate admits exactly the warning codes the producer can put on a ready result, and the producer has no other warning path", () => {
   assert.deepEqual([...READY_GATE_WARNING_CODES], [...READY_RESULT_WARNING_CODES].sort());
-  const producer = readFileSync(fileURLToPath(new URL("./project-onboarding-v3.mjs", import.meta.url)), "utf8");
+  const producer = readdirSync(fileURLToPath(new URL(".", import.meta.url))).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), n), "utf8")).join("\n");
   const pushes = producer.match(/\.warnings\.push\(/gu) ?? [];
   assert.equal(pushes.length, 1, "only pushReadyWarning itself may push onto a ready observation's warnings");
   const literals = [...producer.matchAll(/"\$\.authority\.sessionCleanup",\s*"([a-z_]+)"/gu)].map((match) => match[1]);

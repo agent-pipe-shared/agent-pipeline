@@ -5,11 +5,11 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { dispatchFindings, isShippedPipelineAgentType, parseDispatchSlice } from "./dispatch-policy.mjs";
-import { CANCEL_CLASS_HELP, CANCEL_CLASSES } from "./slice-queue.mjs";
-import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
-import { resolveGitCommonDir } from "../hooks/guard-dispatch-budget.mjs";
-import { BRIEFING_ROUTE_ID, briefingRoutePath, briefingSha256 } from "./guard-dispatch-core.mjs";
+import { dispatchFindings, isShippedPipelineAgentType, parseDispatchSlice } from "../lib/dispatch-policy.mjs";
+import { CANCEL_CLASS_HELP, CANCEL_CLASSES } from "../lib/slice-queue.mjs";
+import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
+import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
+import { BRIEFING_ROUTE_ID, briefingRoutePath, briefingSha256 } from "../lib/guard-dispatch-core.mjs";
 
 // D177: the admission deadline measures from the start of this PROCESS, not from module evaluation: the imports above are hoisted and
 // run first, and on Windows loading them is part of the time the host's hook timeout counts. performance.timeOrigin is the epoch

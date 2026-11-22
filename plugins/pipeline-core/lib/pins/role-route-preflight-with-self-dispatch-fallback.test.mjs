@@ -629,7 +629,8 @@ test("point 7e: the receipt producer writes the fallback when the typed fallback
 });
 
 test("point 7f: present-plan states the fallback so a single-review route is not presented as an independent review", () => {
-  const source = readFileSync(join(pluginRoot, "scripts", "pipeline-state.mjs"), "utf8");
+  const psScriptsDir = join(pluginRoot, "scripts");
+  const source = readdirSync(psScriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(psScriptsDir, n), "utf8")).join("\n");
   assert.match(source, /Review route: .*fallback-self-dispatch/u, "present-plan prints a line naming the fallback route");
   assert.match(source, /not an independent/u);
 });

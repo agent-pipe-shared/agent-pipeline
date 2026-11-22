@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -205,8 +205,8 @@ test("every step of every new path carries the fixed keys, a known actor and onl
 
 test("every catalogued step names a script that exists, a verb that script knows, and a command composed from its argv", async () => {
   const { sanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
-  const stateSource = readFileSync(join(SCRIPTS_DIR, "pipeline-state.mjs"), "utf8");
-  const verbList = /const PIPELINE_STATE_COMMANDS = Object\.freeze\(\[([\s\S]*?)\]\)/u.exec(stateSource);
+  const stateSource = readdirSync(SCRIPTS_DIR).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(SCRIPTS_DIR, n), "utf8")).join("\n");
+  const verbList = /(?:export )?const PIPELINE_STATE_COMMANDS = Object\.freeze\(\[([\s\S]*?)\]\)/u.exec(stateSource);
   assert.ok(verbList, "PIPELINE_STATE_COMMANDS literal");
   const stateVerbs = [...verbList[1].matchAll(/"([a-z][a-z-]*)"/gu)].map((m) => m[1]);
   let catalogued = 0;
@@ -227,10 +227,13 @@ test("every catalogued step names a script that exists, a verb that script knows
 });
 
 test("the plan and implement paths cover every verb buildInspectNextAction can hand out", () => {
-  const source = readFileSync(join(SCRIPTS_DIR, "pipeline-state.mjs"), "utf8");
-  const from = source.indexOf("function buildInspectNextAction(");
-  assert.ok(from > 0);
-  const to = source.indexOf("\nfunction ", from + 10);
+  const source = readdirSync(SCRIPTS_DIR).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(SCRIPTS_DIR, n), "utf8")).join("\n");
+  const mFrom = /(?:export )?function buildInspectNextAction\(/u.exec(source);
+  assert.ok(mFrom);
+  const from = mFrom.index;
+  const restAfter = source.slice(from + 20);
+  const mTo = /\n(?:export )?(?:async )?(?:function|const|let|var) /u.exec(restAfter);
+  const to = mTo ? from + 20 + mTo.index : source.length;
   const body = source.slice(from, to);
   const handedOut = new Set([...body.matchAll(/(?:scriptPath|script|import\.meta\.url\)+),\s*["']([a-z][a-z-]+)["']/gu)].map((m) => m[1]));
   assert.ok(handedOut.has("submit-plan") && handedOut.has("approve-plan") && handedOut.has("present-plan"), [...handedOut].join(","));

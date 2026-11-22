@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
-// Guard module "guard-shell-grammar-core-1" (layer 0), split out of shell-grammar.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+// Guard module "shell-grammar-core-1" (layer 0), split out of shell-grammar.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { homedir } from "node:os";
 import { lstatSync, realpathSync, statSync } from "node:fs";
 import { basename, isAbsolute, join, resolve, sep } from "node:path";
-import { isAllowedPassiveReadTarget } from "./passive-read-policy.mjs";
-import { expandBooleanShortClusters, gitShowObjectOperand, isBoundedFilenameFilter, isContainedGitObjectSpec, parseGuardCommand } from "./guard-command-grammar-core.mjs";
-import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./guard/constants.mjs";
-import { MAX_AND_CHAIN_SEGMENTS } from "./guard/grammar-denials.mjs";
-import { commandPath, isRealpathedWithinBoundary, rawReadCandidatePath } from "./guard/path-containment.mjs";
+import { isAllowedPassiveReadTarget } from "../passive-read-policy.mjs";
+import { expandBooleanShortClusters, gitShowObjectOperand, isBoundedFilenameFilter, isContainedGitObjectSpec, parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
+import { MAX_AND_CHAIN_SEGMENTS } from "./grammar-denials.mjs";
+import { commandPath, isRealpathedWithinBoundary, rawReadCandidatePath } from "./path-containment.mjs";
 
 export function simpleWords(command, root, options = {}) {
   const parsed = parseGuardCommand(command, root, options);

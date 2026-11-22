@@ -5,18 +5,20 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { pipelineOwnedRemedy } from "./pipeline-owned-files.mjs";
-import { LEGACY_STATE, NEUTRAL_STATE } from "./project-authority.mjs";
-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { statePath } from "../scripts/pipeline-state.mjs";
-import { VERIFY_EVIDENCE_DEFAULT_PATH } from "./verify-evidence-path.mjs";
-import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "./evidence-freshness-codes.mjs";
-import { evidenceCarriedForward } from "./evidence-carry-forward-reader.mjs";
-import { verifyEvidenceSatisfiesBoundary } from "./verify-selection.mjs";
-import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "./release-promotion-envelope.mjs";
-import { DESTINATION_RE, REMOTE_RE } from "./push-prepare-core.mjs";
+import { pipelineOwnedRemedy } from "../lib/pipeline-owned-files.mjs";
+import { LEGACY_STATE, NEUTRAL_STATE } from "../lib/project-authority.mjs";
+import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+import { statePath } from "./pipeline-state.mjs";
+import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
+import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "../lib/evidence-freshness-codes.mjs";
+import { evidenceCarriedForward } from "../lib/evidence-carry-forward-reader.mjs";
+import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
+import { RELEASE_PROMOTION_DEFAULT_PATH, SECURITY_EVIDENCE_DEFAULT_PATH, validateReleasePromotionEnvelope } from "../lib/release-promotion-envelope.mjs";
+import { DESTINATION_RE, REMOTE_RE } from "../lib/push-prepare-core.mjs";
 
 export const USAGE = "Usage: push-prepare.mjs --by <name> --remote <remote> --destination refs/heads/<branch>";
+
+export const PIPELINE_STATE_SCRIPT_PATH = fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url));
 
 export const PUSH_THREAT_MODEL_PATH = "project/push-threat-model.md";
 
@@ -147,8 +149,8 @@ function readEvidenceInput(path, deps) {
  */
 export function resolveVerifyRemedyPlan(dir, relPath, deps = {}) {
   // C23 (Claude greenfield): "the configured producer" named nothing the run could find, so it reported the producer as not configured and stopped.
-  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("../scripts/security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} --remote <push-remote> once HEAD is final: it writes ${relPath} bound to the push remote for the current HEAD (a local-only scan without --remote is refused by guard-push). Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
-  const script = fileURLToPath(new URL("../scripts/verify-evidence-producer.mjs", import.meta.url));
+  if (relPath !== "evidence/verify-latest.json") return { kind: "manual", reason: `Run node ${JSON.stringify(fileURLToPath(new URL("./security-scan.mjs", import.meta.url)))} --root ${JSON.stringify(dir)} --remote <push-remote> once HEAD is final: it writes ${relPath} bound to the push remote for the current HEAD (a local-only scan without --remote is refused by guard-push). Verify preparation does not regenerate security evidence, and a feature close writes it on its own.` };
+  const script = fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url));
   const base = typeof deps.verifyBase === "string" && deps.verifyBase.trim() && !deps.verifyBase.startsWith("-") ? deps.verifyBase : null;
   return {
     kind: "verify-evidence-repair",

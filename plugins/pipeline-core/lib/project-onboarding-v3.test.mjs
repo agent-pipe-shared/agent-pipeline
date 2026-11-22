@@ -3544,7 +3544,8 @@ test("the ready status observation is unaffected by the ask-window change, check
 // a future re-inlining of the five-wrapper chain a second time, the exact
 // drift this dispatch was told not to add.
 test("the five-wrapper pending-asks composition is expressed exactly once in the library source", () => {
-  const source = readFileSync(fileURLToPath(new URL("./project-onboarding-v3.mjs", import.meta.url)), "utf8");
+  const libDirForPo3 = fileURLToPath(new URL(".", import.meta.url));
+  const source = readdirSync(libDirForPo3).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(libDirForPo3, n), "utf8")).join("\n");
   // W7-R4: the chain is now six wrappers long -- 4ea7a86b7 (the 0.7.0 held-patch bundle) inserted
   // withPendingProjectAttributesGapAsk between the pending-asks merge and the project-ignore ask. The
   // case's intent is unchanged (the composition is spelled out exactly once, through one named helper), so
@@ -6182,6 +6183,7 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
 
     const COPY_MAP = [
       ["../scripts/security-scan.mjs", ["plugins", "pipeline-core", "scripts", "security-scan.mjs"]],
+      ["../scripts/security-scan-cli-support.mjs", ["plugins", "pipeline-core", "scripts", "security-scan-cli-support.mjs"]],
       ["../scripts/tool-identity.mjs", ["plugins", "pipeline-core", "scripts", "tool-identity.mjs"]],
       // Candidate 33 (layering group 6): scripts/tool-identity.mjs became a facade over lib/tool-identity-core.mjs, so the import closure of this fixture grew by it.
       ["./tool-identity-core.mjs", ["plugins", "pipeline-core", "lib", "tool-identity-core.mjs"]],

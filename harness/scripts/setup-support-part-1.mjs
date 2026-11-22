@@ -5,9 +5,9 @@ import { closeSync, constants, existsSync, fsyncSync, lstatSync, mkdirSync, open
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { parseYaml } from "./yaml-lite.mjs";
-import { validatePipelineUserV3 } from "./runner-profiles-v3.mjs";
-import { migrateLegacyRouting, projectClaudeRouteInputs, projectDirectRoutingDefaults, projectManifestRouting, projectPreset, routingProvenance, validateDirectRouting } from "./routing-projection.mjs";
+import { parseYaml } from "../../plugins/pipeline-core/lib/yaml-lite.mjs";
+import { validatePipelineUserV3 } from "../../plugins/pipeline-core/lib/runner-profiles-v3.mjs";
+import { migrateLegacyRouting, projectClaudeRouteInputs, projectDirectRoutingDefaults, projectManifestRouting, projectPreset, routingProvenance, validateDirectRouting } from "../../plugins/pipeline-core/lib/routing-projection.mjs";
 
 export const GENERATED_MARKER_PREFIX = "GENERATED from pipeline.user.yaml — edit there, then re-run setup";
 

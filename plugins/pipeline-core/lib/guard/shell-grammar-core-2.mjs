@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
-// Guard module "guard-shell-grammar-core-2" (layer 1), split out of shell-grammar.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+// Guard module "shell-grammar-core-2" (layer 1), split out of shell-grammar.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { lstatSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { parseGuardCommand } from "./guard-command-grammar-core.mjs";
-import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./guard/constants.mjs";
-import { MAX_AND_CHAIN_SEGMENTS } from "./guard/grammar-denials.mjs";
-import { isProjectWritePath } from "./guard/path-containment.mjs";
-import { GIT_LOG_CHAIN_ALLOWED_FLAGS, STAT_FORMAT_LONG_OPTIONS } from "./guard-shell-grammar-core-1.mjs";
+import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./constants.mjs";
+import { MAX_AND_CHAIN_SEGMENTS } from "./grammar-denials.mjs";
+import { isProjectWritePath } from "./path-containment.mjs";
+import { GIT_LOG_CHAIN_ALLOWED_FLAGS, STAT_FORMAT_LONG_OPTIONS } from "./shell-grammar-core-1.mjs";
 
 /**
  * The shared command grammar intentionally rejects physical newlines before it
@@ -201,7 +201,7 @@ export function isResourceHeadroomReadOnlyInvocation(args, root) {
   try {
     if (!Array.isArray(args) || args.length !== 3 || args[1] !== '--input'
       || typeof args[0] !== 'string' || typeof args[2] !== 'string') return false;
-    const script = fileURLToPath(new URL('../scripts/report-resource-headroom.mjs', import.meta.url));
+    const script = fileURLToPath(new URL('../../scripts/report-resource-headroom.mjs', import.meta.url));
     if (resolve(root, args[0]) !== script || realpathSync(script) !== script) return false;
     const scriptStat = lstatSync(script);
     if (!scriptStat.isFile() || scriptStat.isSymbolicLink() || scriptStat.nlink !== 1) return false;

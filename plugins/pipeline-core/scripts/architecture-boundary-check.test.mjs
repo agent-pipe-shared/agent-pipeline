@@ -1427,7 +1427,8 @@ function ownerSourceBinding(ownerFiles, rowSources) {
 
 test("N4 the participant source hash of the state-push producer covers every owner file", () => {
   const ownerFiles = readdirSync(path.join(PLUGIN_DIR, "lib")).filter((name) => /^pipeline-state-authority-[a-z0-9-]+\.mjs$/u.test(name) && !name.includes(".test.")).map((name) => `lib/${name}`).sort();
-  const row = /^\s*\['state-push-challenge',[^\n]*\[([^\]\n]*)\]\],?\s*$/mu.exec(readFileSync(seamPath("registry"), "utf8"));
+  const registryCombined = [readFileSync(seamPath("registry"), "utf8"), readFileSync(path.join(PLUGIN_DIR, "lib", "session-authority-registry-part-1.mjs"), "utf8")].join("\n");
+  const row = /^\s*\['state-push-challenge',[^\n]*\[([^\]\n]*)\]\],?\s*$/mu.exec(registryCombined);
   assert.ok(row, "the state-push-challenge row is one line of the definitions array and ends in its source list");
   const rowSources = [...row[1].matchAll(/'([^']+)'/gu)].map((match) => match[1]);
   assert.deepEqual(ownerSourceBinding(ownerFiles, rowSources), { missing: [], stale: [] });
@@ -1439,7 +1440,7 @@ test("N4 the participant source hash of the state-push producer covers every own
   for (const source of rowSources) assert.ok(existsSync(path.join(PLUGIN_DIR, ...source.split("/"))), `${source} of the row exists`);
   // Slice 5: whatever module a consumer in lib/ takes the producer's factory and predicate from (its `state` namespace) is a source of the
   // row, so the code behind the port is in the digest. The observers take the owner core; the registry takes the facade until slice 6.
-  const stateNamespace = (name) => /^import \* as state from '([^']+)';$/mu.exec(readFileSync(seamPath(name), "utf8"))?.[1] ?? null;
+  const stateNamespace = (name) => /^import \* as state from ['"]([^'"]+)['"];$/mu.exec(readFileSync(seamPath(name), "utf8"))?.[1] ?? null;
   assert.equal(stateNamespace("observers"), "./pipeline-state-authority-core.mjs", "the observers take the State push producer from the owner core");
   for (const consumer of ["observers", "registry"]) assert.ok(rowSources.includes(path.posix.join("lib", stateNamespace(consumer) ?? "")), `the module that ${consumer} binds as its state namespace is a source of the row: ${stateNamespace(consumer)}`);
   assert.deepEqual(ownerSourceBinding(ownerFiles.filter((file) => file !== "lib/pipeline-state-authority-core.mjs"), rowSources), { missing: [], stale: ["lib/pipeline-state-authority-core.mjs"] },

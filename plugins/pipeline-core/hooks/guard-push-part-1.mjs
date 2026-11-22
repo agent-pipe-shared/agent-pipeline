@@ -2,15 +2,16 @@
 // Guard module "guard-push-part-1" (layer 0), split out of guard-push.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { existsSync, readFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { authorizeRecordedPush, withPrivateCriticalApprovals } from "./critical-action-authorization.mjs";
-import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
-import { tokenizeArgv, commandIsGitPush } from "./git-cmd.mjs";
-import { parseGuardCommand } from "../hooks/guard-command-grammar.mjs";
-import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "./guard/constants.mjs";
-import { isReadOnlyDiagnosticCommand, splitTopLevelAndChain } from "./guard/shell-grammar.mjs";
-import { LEGACY_CALIBRATION, LEGACY_MANIFEST, LEGACY_STATE, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "./project-authority.mjs";
+import { authorizeRecordedPush, withPrivateCriticalApprovals } from "../lib/critical-action-authorization.mjs";
+import { USER_SOURCE_PATH, criticalProofWaiverFor, readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+import { tokenizeArgv, refMatchesPattern, commandIsGitPush } from "../lib/git-cmd.mjs";
+import { parseGuardCommand } from "./guard-command-grammar.mjs";
+import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM } from "../lib/guard/constants.mjs";
+import { isReadOnlyDiagnosticCommand, splitTopLevelAndChain } from "../lib/guard/shell-grammar.mjs";
+import { LEGACY_CALIBRATION, LEGACY_MANIFEST, LEGACY_STATE, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 
 function projectAuthorityRelPath(rootDir, key, neutralPath, legacyPath) {
   const authority = resolveProjectAuthorityPaths({ rootDir });
@@ -29,6 +30,26 @@ export function projectManifestRelPath(rootDir) {
 
 function projectCalibrationRelPath(rootDir) {
   return projectAuthorityRelPath(rootDir, "calibration", NEUTRAL_CALIBRATION, LEGACY_CALIBRATION);
+}
+
+// The plugin root this guard is itself running from -- same self-location resolution
+// guard-lifecycle-ready.mjs / guard-human-override.mjs already use (`resolve(dirname(
+// fileURLToPath(import.meta.url)), "..")`), reused rather than a second mechanism, so a
+// path this hook prints resolves inside a consumer's installed plugin, never a path
+// that exists only in this repository's own source checkout (backlog: 2026-08-08-
+// shipped-artifacts-assume-the-pipelines-own-repository.md).
+const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+/**
+ * Runnable reference to pipeline-state.mjs under the plugin actually enforcing this
+ * guard. Degrades to a locate-it hint (never a broken path or an empty string) if the
+ * script cannot be found under PLUGIN_ROOT.
+ */
+export function pipelineStateScriptRef() {
+  const script = join(PLUGIN_ROOT, "scripts", "pipeline-state.mjs");
+  return existsSync(script)
+    ? script
+    : "pipeline-state.mjs (locate it under your installed pipeline-core plugin's scripts directory)";
 }
 
 /**
@@ -787,32 +808,13 @@ export function bareArtifactName(qualifiedOrBare) {
   return qualifiedOrBare;
 }
 
-/**
- * Collects `release.adapters.<name>.trigger.refs` pattern arrays. Returns
- * `{ byAdapter: Map<adapterName, string[]>, uncertain }` -- `uncertain` is set when an
- * adapter DECLARES a `trigger` object whose `refs` cannot be read as a clean string
- * array (a corrupted trigger-pattern shape must fail TOWARD the gate, never be silently
- * read as "no patterns"). An adapter that declares NO `trigger` at all (e.g. a `local`
- * executor) contributes zero patterns WITHOUT setting `uncertain` -- that is a normal,
- * valid state, not corruption.
- */
-export function collectTriggerPatterns(release) {
-  const byAdapter = new Map();
-  let uncertain = false;
-  const adapters = release?.adapters;
-  if (!adapters || typeof adapters !== "object" || Array.isArray(adapters)) return { byAdapter, uncertain };
-  for (const [name, adapter] of Object.entries(adapters)) {
-    if (!adapter || typeof adapter !== "object") continue;
-    if (adapter.trigger === undefined) continue; // no trigger declared at all -- valid, not uncertain.
-    const trigger = adapter.trigger;
-    const refs = trigger && typeof trigger === "object" ? trigger.refs : undefined;
-    if (!Array.isArray(refs) || refs.some((r) => typeof r !== "string")) {
-      uncertain = true;
-      continue;
-    }
-    byAdapter.set(name, refs);
+/** Adapter names whose trigger patterns match ANY of a candidate's expansion forms. */
+export function matchAdapters(expansions, byAdapter) {
+  const matched = [];
+  for (const [name, patterns] of byAdapter) {
+    if (patterns.some((p) => expansions.some((e) => refMatchesPattern(e, p)))) matched.push(name);
   }
-  return { byAdapter, uncertain };
+  return matched;
 }
 
 export const WHY_NESTED_POSIX_SHELL_RE =

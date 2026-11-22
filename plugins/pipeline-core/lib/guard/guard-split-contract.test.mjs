@@ -140,7 +140,7 @@ function laneEdges(name, source) {
 test("GSC01 the module files of lib/guard are exactly the modules of the split map", () => {
   const { moduleNames } = loadMap();
   // QG-04: the control-plane-script-scan module (candidate 19, Q5) is a legitimate 24th module; the count is restated, the exact-set check above stays.
-  assert.equal(moduleNames.length, 25, "the map names 25 modules besides the facade");
+  assert.equal(moduleNames.length, 28, "the map names 28 modules besides the facade");
   assert.deepEqual(diskModuleNames(), moduleNames);
 });
 

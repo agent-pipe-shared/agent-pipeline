@@ -33,7 +33,8 @@ function assertPlacement(value) {
   assert(entryPoints(value.map).split('\n').includes(`  - ${splitTest}`), 'module evidence maps to existing real verification entry');
   assert(entryPoints(value.libMap).split('\n').includes(`  - ${closureTest}`), 'module evidence maps to existing real verification entry');
   assert.equal(value.split.moduleDir, 'plugins/pipeline-core/lib/guard');
-  assert.equal(value.split.modules['shell-grammar'].layer, 1, 'existing measured layer1 is conserved');
+  // QG-04 restatement (Candidate 34): shell-grammar-core-1 (L1) and shell-grammar-core-2 (L2) sit between L0 and shell-grammar (L3).
+  assert.equal(value.split.modules['shell-grammar'].layer, 3, 'existing measured layer order above L0/core parts is conserved');
   for (const name of ['isReadOnlyDiagnosticCommand', 'isReadOnlySimpleWords', 'simpleWords']) assert.equal(value.split.declarations[name], 'shell-grammar', 'source fixture must point to the real grammar owner');
   const suite = value.registry.suites.filter(row => row.name === suiteName);
   assert.equal(suite.length, 1, 'placement fixture is registered exactly once');

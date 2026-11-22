@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: SUL-1.0
-// Guard module "guard-command-catalogue-core" (layer 0), split out of command-catalogue.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+// Guard module "command-catalogue-core" (layer 0), split out of command-catalogue.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
-import { readState as readDesignCourseState } from "./pipeline-state-core.mjs";
-import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, VALID_RUNNERS } from "./guard/constants.mjs";
-import { exactRoot, matchFlagSpec } from "./guard/shell-grammar.mjs";
+import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
+import { ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
+import { exactRoot, matchFlagSpec } from "./shell-grammar.mjs";
 
 const DESIGN_COURSE_SOURCES = ["input", "prd", "spec", "design", "traceability"];
 

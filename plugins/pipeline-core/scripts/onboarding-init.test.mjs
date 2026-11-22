@@ -2633,7 +2633,8 @@ test("C30J-J23: the wording is defined once and both rendering sites use that on
   assert.equal(onboardingLib.REMOTE_PUSH_PLANNED_QUESTION, REMOTE_PUSH_QUESTION);
   assert.equal(typeof onboardingLib.REMOTE_PUSH_PLANNED_GUIDANCE, "string");
   assert.equal(countOf(onboardingLib.REMOTE_PUSH_PLANNED_GUIDANCE, REMOTE_PUSH_QUESTION), 1);
-  const librarySource = readFileSync(new URL("../lib/project-onboarding-v3.mjs", import.meta.url), "utf8");
+  const libDirForPo3 = fileURLToPath(new URL("../lib", import.meta.url));
+  const librarySource = readdirSync(libDirForPo3).filter((n) => /^project-onboarding-v3(?:-c34-\d+|-core|-recovery-core)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(libDirForPo3, n), "utf8")).join("\n");
   const driverSource = readFileSync(new URL("./onboarding-init.mjs", import.meta.url), "utf8");
   assert.equal(countOf(librarySource, "planned later?") + countOf(driverSource, "planned later?"), 1, "the question wording exists in one place in the two sources");
   assert.equal(countOf(librarySource, "${REMOTE_PUSH_PLANNED_GUIDANCE}"), 1, "the library ask renders the constant once");

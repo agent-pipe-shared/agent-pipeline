@@ -26,7 +26,7 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -631,9 +631,16 @@ function lifecycleHandler(source, verb) {
   const start = source.indexOf(`    case "${verb}": {`);
   if (start < 0) return "";
   const next = source.indexOf('\n    case "', start + 10);
-  return source.slice(start, next < 0 ? source.length : next);
+  const slice = source.slice(start, next < 0 ? source.length : next);
+  const delegated = /return\s+(handleStateVerb_\d+)\(sCtx\)/u.exec(slice);
+  if (!delegated) return slice;
+  const fnRe = new RegExp(`(?:export )?function ${delegated[1]}\\(sCtx\\) \\{`, "u");
+  const mFn = fnRe.exec(source);
+  if (!mFn) return slice;
+  const fnEnd = source.indexOf("\n}\n", mFn.index);
+  return source.slice(mFn.index, fnEnd < 0 ? source.length : fnEnd + 3);
 }
-const pipelineStateSource = readFileSync(join(PLUGIN, "scripts", "pipeline-state.mjs"), "utf8");
+const pipelineStateSource = readdirSync(join(PLUGIN, "scripts")).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(join(PLUGIN, "scripts"), n), "utf8")).join("\n");
 // Strict since PO decision 2026-10-22 pulled the formerly deferred D85 clause into 0.7.0 (it was a typed todo before).
 test("AC-264 added (P0-1): submit-plan and present-plan call the plan-readiness hand-off inspection, so the failure cannot first appear after approval", () => {
   for (const verb of ["submit-plan", "present-plan"]) {

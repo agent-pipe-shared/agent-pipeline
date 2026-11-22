@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { dirname, isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { commitMessageFindings, commitTypeFindings, markerPolicyMode, parseIntegrationTrailerBlock, finishedCommitMessageFindings, ONE_COMMAND_TRAILER_FORM } from "../lib/commit-message-policy.mjs";
 import { stripQuotedSegments, normalizeGlobalGitOptions, tokenizeArgv } from "../lib/git-cmd.mjs";
@@ -19,27 +19,7 @@ import { appendGuardOverrideLedgerEntry, guardOverrideLedger, readGuardOverrideL
 import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS, dangerousGitFindings } from "./git-dangerous-policy.mjs";
 import { recursiveDeleteFinding } from "./recursive-delete-policy.mjs";
 import { msysToWindows, relativeUnderRoot } from "../lib/path-spelling.mjs";
-import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, admitSignedPush, admitsRetry, emit, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "../lib/guard-git-support.mjs";
-
-// The plugin root this guard is itself running from -- same self-location resolution
-// guard-lifecycle-ready.mjs / guard-human-override.mjs already use (`resolve(dirname(
-// fileURLToPath(import.meta.url)), "..")`), reused rather than a second mechanism, so a
-// path this hook prints resolves inside a consumer's installed plugin, never a path
-// that exists only in this repository's own source checkout (backlog: 2026-08-08-
-// shipped-artifacts-assume-the-pipelines-own-repository.md).
-const PLUGIN_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-
-/**
- * Runnable reference to pipeline-state.mjs under the plugin actually enforcing this
- * guard. Degrades to a locate-it hint (never a broken path or an empty string) if the
- * script cannot be found under PLUGIN_ROOT.
- */
-function pipelineStateScriptRef() {
-  const script = join(PLUGIN_ROOT, "scripts", "pipeline-state.mjs");
-  return existsSync(script)
-    ? script
-    : "pipeline-state.mjs (locate it under your installed pipeline-core plugin's scripts directory)";
-}
+import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, SIGNED_ROUTE_HINT, admitSignedPush, admitsRetry, emit, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "./guard-git-support.mjs";
 
 const GOVERNANCE_AUTHORITY_CLI = fileURLToPath(new URL("../scripts/governance-authority.mjs", import.meta.url));
 
@@ -216,12 +196,6 @@ function overrideArmingTtlSeconds() {
     ? configured
     : OVERRIDE_ARMING_TTL_DEFAULT_SECONDS;
 }
-
-const SIGNED_ROUTE_HINT =
-  "A push approval that verifies for THIS commit, THIS remote and THIS destination ref lifts GG-03 with no token and no " +
-  `typed phrase (record one: node ${pipelineStateScriptRef()} approve-push --by <name> --remote <remote> ` +
-  "--destination <full-ref> --proof-request <path> --proof-authority <path> --proof <path>). The push must write its " +
-  "destination out (`HEAD:refs/heads/<branch>`): an approval names a ref, and a command that names none cannot be matched against it.";
 
 function phoenixGovernedProject() { return existsSync(join(projectDir, "governance", "events", "registry.json")); }
 

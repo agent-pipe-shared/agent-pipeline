@@ -4,8 +4,8 @@
 import { chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { projectClaudeManifestRouting, projectRunnerRoutes, routingProvenance } from "./routing-projection.mjs";
-import { PO_GATE_PROFILE_RECEIPT_RELATIVE_PATH, createPoGateProfileReceipt, derivePoGateRepositoryFingerprint, poGateProfileReceiptPath, resolvePoGateRepositoryTopology, serializePoGateProfileReceipt, validatePoGateLanguageProjection } from "./po-gate-authority.mjs";
+import { projectClaudeManifestRouting, projectRunnerRoutes, routingProvenance } from "../../plugins/pipeline-core/lib/routing-projection.mjs";
+import { PO_GATE_PROFILE_RECEIPT_RELATIVE_PATH, createPoGateProfileReceipt, derivePoGateRepositoryFingerprint, poGateProfileReceiptPath, resolvePoGateRepositoryTopology, serializePoGateProfileReceipt, validatePoGateLanguageProjection } from "../../plugins/pipeline-core/lib/po-gate-authority.mjs";
 import { ensurePhysicalPrivateDirectory, fsyncDirectory, generatedMarker, renderReleaseSection } from "./setup-support-part-1.mjs";
 
 /** Render both runtime projections from the one v1 direct-routing source. */
