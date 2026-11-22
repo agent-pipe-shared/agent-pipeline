@@ -1,150 +1,9 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
-/**
- * Operator tool: apply the protected-path edits an agent session cannot.
- *
- * WHY THIS EXISTS. Several files in this repository are protected test paths,
- * and each has finished, verified content waiting for it:
- *
- *   A. `harness/scripts/verify.mjs`  (TP-3) -- suites written in this and earlier
- *      blocks are not registered, so Verify does not run them. The list grows: the
- *      seven of the 2026-08-08 batch are applied, and `repair-map-tests` /
- *      `obligations-contract-tests` were added on 2026-08-09. Already-registered
- *      entries are detected and skipped, so re-running is safe.
- *   B. `plugins/pipeline-core/hooks/guard-gate-strength.test.mjs` (TP-6) -- four
- *      checks (GST33-GST36) plus a title repair for GST14, validated 4/4 against
- *      the real committed guard.
- *   C. `plugins/pipeline-core/lib/entrypoint.test.mjs` (TP-8) -- EP07 pointed
- *      CLAUDE_PROJECT_DIR at this repository, so every run recorded two REAL guard
- *      denials against it and appended four governance events (NVA-VERIFYPOLLUTE-1,
- *      measured 2026-08-27). That is why Verify needed two runs: it dirtied its own
- *      working tree mid-flight and failed security-scan and candidate-binding on the
- *      result. Verified green via `--preview` before being offered here.
- *   D. `plugins/pipeline-core/hooks/guard-git.test.mjs` (TP-1) -- GIT03-1/2/5's `-F`
- *      fixtures broke once guard-git.mjs itself was fixed (2026-08-28,
- *      backlog/items/2026-08-28-a-relative-commit-message-file-is-unreadable-from-a
- *      -worktree.md) to resolve a `-F` message file against the invoking process cwd
- *      instead of CLAUDE_PROJECT_DIR: `runGuard()` sets CLAUDE_PROJECT_DIR to its temp
- *      fixture dir but never sets the spawned guard's cwd, so the three fixtures were
- *      passing only because the guard used to ignore cwd -- fixture blindness, not a
- *      fix regression. Verified green via `--preview` before being offered here.
- *   E. `harness/scripts/verify.mjs` (TP-3, again) -- four more suites written this
- *      block (copy-safe-command, project-onboarding-v3-pre-push-hook-offer,
- *      onboarding-init, push-gate-satisfiability) sit outside the Verify gate for the
- *      same reason step A's did. Kept as its own previewable step rather than folded
- *      into step A's VERIFY_REGISTRATIONS list: step A's own `--check` never actually
- *      runs a suite (only lists pending names), so it cannot stand in for the
- *      sibling-copy green-preview proof this batch needs before an operator applies it
- *      sight-unseen. Verified green via `--preview` before being offered here.
- *   H. `harness/scripts/pipeline-state.test.mjs` and
- *      `plugins/pipeline-core/scripts/pipeline-state.test.mjs` (TP-5) -- the PO
- *      authority rebind/decision fixtures omitted their own runner environment and
- *      one older positive acknowledgement-plan invocation omitted its now-required
- *      explicit runner. A naked CI/operator shell has no ambient marker, so the real
- *      writer correctly refused with PO-REBIND-RUNNER-UNKNOWN. The pending atomic
- *      edit gives only those fixtures a hermetic Codex runner identity.
- *
- * `guard-testpath` refuses both from inside a session, and for (B) there is no
- * override at all: the target is Pipeline plugin source in a source checkout, so
- * `recordHumanGuardDenial()` returns `author-repair-required` rather than
- * `planned`. The sanctioned route is an attended operator, outside the session.
- * That is you, running this script.
- *
- * WHAT IT GUARANTEES.
- *   - It never guesses. Every insertion point is an exact anchor string that must
- *     occur EXACTLY ONCE; a missing or ambiguous anchor aborts the whole step
- *     before a single byte is written, naming the anchor that failed.
- *   - It is idempotent. A step already applied is detected and skipped.
- *   - It verifies, then keeps or reverts. After writing, it runs the affected
- *     suite. If the suite does not reach its expected result, the original bytes
- *     are restored and the step reports failure. You are never left with a
- *     half-applied protected file.
- *   - It is scoped. It touches exactly the files named above and nothing
- *     else, and it does not commit -- reviewing and committing stays yours.
- *
- * USAGE
- *   node harness/scripts/apply-pending-protected-edits.mjs --check   # dry run, writes nothing
- *   node harness/scripts/apply-pending-protected-edits.mjs           # apply every pending step
- *   node harness/scripts/apply-pending-protected-edits.mjs --only=verify
- *   node harness/scripts/apply-pending-protected-edits.mjs --only=gate-strength
- *   node harness/scripts/apply-pending-protected-edits.mjs --only=entrypoint
- *   node harness/scripts/apply-pending-protected-edits.mjs --only=guard-git-cwd
- *   node harness/scripts/apply-pending-protected-edits.mjs --only=verify-nva-c-protected
- *   node harness/scripts/apply-pending-protected-edits.mjs --only=pipeline-state-runner-fixture
- *
- * Exit code 0 = every requested step is applied and verified (or was already
- * applied). Any other exit code means nothing was left changed by the failing
- * step. Review with `git diff` afterwards, then commit.
- */
+
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
-import { fileURLToPath } from "node:url";
-
-const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
-
-const VERIFY_PATH = join(REPO_ROOT, "harness", "scripts", "verify.mjs");
-const GATE_STRENGTH_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "guard-gate-strength.test.mjs");
-const ENTRYPOINT_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "lib", "entrypoint.test.mjs");
-const GUARD_GIT_TEST_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "guard-git.test.mjs");
-const PIPELINE_STATE_TEST_PATH = join(REPO_ROOT, "harness", "scripts", "pipeline-state.test.mjs");
-const PIPELINE_STATE_PLUGIN_TEST_PATH = join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "pipeline-state.test.mjs");
-
-/* ------------------------------------------------------------------ helpers */
-
-function rel(absolute) {
-  return relative(REPO_ROOT, absolute).split("\\").join("/");
-}
-
-/** Replace `anchor` with `replacement`, refusing unless the anchor occurs exactly once. */
-function anchoredReplace(source, anchor, replacement, label) {
-  const first = source.indexOf(anchor);
-  if (first === -1) throw new Error(`anchor not found (${label}): the file does not contain the expected text. Nothing was written.`);
-  if (source.indexOf(anchor, first + anchor.length) !== -1) {
-    throw new Error(`anchor is ambiguous (${label}): the expected text occurs more than once. Nothing was written.`);
-  }
-  return source.slice(0, first) + replacement + source.slice(first + anchor.length);
-}
-
-/** Replace one uniquely delimited block while retaining its end marker. */
-function anchoredBlockReplace(source, startAnchor, endAnchor, replacement, label) {
-  const start = source.indexOf(startAnchor);
-  if (start === -1 || source.indexOf(startAnchor, start + startAnchor.length) !== -1) {
-    throw new Error(`block start is missing or ambiguous (${label}). Nothing was written.`);
-  }
-  const end = source.indexOf(endAnchor, start + startAnchor.length);
-  if (end === -1 || source.indexOf(endAnchor, end + endAnchor.length) !== -1) {
-    throw new Error(`block end is missing or ambiguous (${label}). Nothing was written.`);
-  }
-  return source.slice(0, start) + replacement + source.slice(end);
-}
-
-/**
- * One failing-suite entry, WITH the suite's own output.
- *
- * This used to report only `exited <code>`. That made a refusal correct and
- * unactionable at the same time: the step reverts the protected file (right),
- * and the operator is told a suite failed without being told anything a person
- * could act on (wrong). It cost two live operator rounds on 2026-08-28, where
- * `onboarding-init-tests` failed twice under the applier and passed every time
- * it was run by hand -- a difference nobody could diagnose, because the one run
- * that reproduced it was also the one run that discarded its evidence.
- *
- * The tail rather than the head: node's test reporter prints the failure list
- * and the counts at the end, so the last bytes are the ones that say what broke.
- */
-function suiteFailureEntry(entry, suite) {
-  const line = `  - ${entry.name} (${rel(entry.file)}) exited ${suite.code}`;
-  const output = String(suite.output ?? "").trimEnd();
-  if (output === "") return `${line}\n      (the suite produced no output)`;
-  const tail = output.length > SUITE_FAILURE_OUTPUT_MAX
-    ? `...\n${output.slice(-SUITE_FAILURE_OUTPUT_MAX)}`
-    : output;
-  const indented = tail.split("\n").map((row) => `      ${row}`).join("\n");
-  return `${line}\n${indented}`;
-}
-
-const SUITE_FAILURE_OUTPUT_MAX = 4000;
+import { ENTRYPOINT_EXPECTED, ENTRYPOINT_PATH, ENTRYPOINT_PREVIEW_PATH, EP_ENV_ANCHOR, EP_ENV_REPLACEMENT, EP_FIXTURE_REPLACEMENT, EP_RUN_ANCHOR, GATE_STRENGTH_EXPECTED, GATE_STRENGTH_PATH, GATE_STRENGTH_PREVIEW_PATH, GG22_PATHSPEC_ANCHOR, GG22_PATHSPEC_REPLACEMENT, GS14_ANCHOR, GS14_REPLACEMENT, GS_CHECKS_ANCHOR, GS_GUARD_IMPORT_ANCHOR, GS_GUARD_IMPORT_REPLACEMENT, GS_IMPORT_ANCHOR, GS_IMPORT_REPLACEMENT, GUARD_GIT_22_EXPECTED, GUARD_GIT_22_PATHSPEC_ADDED_CASES, GUARD_GIT_22_PATHSPEC_BASE_CASES, GUARD_GIT_22_PATHSPEC_EXPECTED, GUARD_GIT_22_PATHSPEC_MARKERS, GUARD_GIT_22_PATHSPEC_PREVIEW_PATH, GUARD_GIT_22_PREVIEW_PATH, GUARD_GIT_EXPECTED, GUARD_GIT_PREVIEW_PATH, GUARD_GIT_TEST_PATH, MANUAL_CHECK_EXTRACT_PREVIEW_PATH, MANUAL_CHECK_LOGIC_PATH, MANUAL_CHECK_LOGIC_TEST_PATH, MC_END_ANCHOR, MC_IMPORT_ANCHOR, MC_IMPORT_REPLACEMENT, MC_START_ANCHOR, MC_TEST_EXPECTED, MC_TEST_NO_FAILURES, PIPELINE_STATE_ACKNOWLEDGED_APPLY_ARGS_ANCHOR, PIPELINE_STATE_ACKNOWLEDGED_APPLY_ARGS_REPLACEMENT, PIPELINE_STATE_ACKNOWLEDGE_PLAN_CALL_COUNT, PIPELINE_STATE_ACKNOWLEDGE_PLAN_CALL_RE, PIPELINE_STATE_ACKNOWLEDGE_PLAN_CALL_REPLACEMENT, PIPELINE_STATE_APPROVAL_STOP_END_ANCHOR, PIPELINE_STATE_APPROVAL_STOP_REPLACEMENT, PIPELINE_STATE_APPROVAL_STOP_START_ANCHOR, PIPELINE_STATE_APPROVE_ACTION_END_ANCHOR, PIPELINE_STATE_APPROVE_ACTION_START_ANCHOR, PIPELINE_STATE_APPROVE_REACH_END_ANCHOR, PIPELINE_STATE_APPROVE_REACH_REPLACEMENT, PIPELINE_STATE_APPROVE_REACH_START_ANCHOR, PIPELINE_STATE_DOCUMENT_LANGUAGE_FIXTURE_ANCHOR, PIPELINE_STATE_DOCUMENT_LANGUAGE_FIXTURE_REPLACEMENT, PIPELINE_STATE_EXPLICIT_ROOT_APPLY_ARGS_ANCHOR, PIPELINE_STATE_EXPLICIT_ROOT_APPLY_ARGS_REPLACEMENT, PIPELINE_STATE_INVALID_RUNNER_MUTATOR_ANCHOR, PIPELINE_STATE_INVALID_RUNNER_MUTATOR_REPLACEMENT, PIPELINE_STATE_PLUGIN_PREVIEW_PATH, PIPELINE_STATE_PLUGIN_TEST_PATH, PIPELINE_STATE_PREVIEW_PATH, PIPELINE_STATE_RUNNER_FIXTURE_ANCHOR, PIPELINE_STATE_RUNNER_FIXTURE_REPLACEMENT, PIPELINE_STATE_TEST_PATH, PREVIEWABLE, REPO_ROOT, VERIFY_NVA_C_PREVIEW_PATH, VERIFY_PATH, VERIFY_REGISTRATIONS, VERIFY_REGISTRATIONS_NVA_C_PROTECTED, anchoredBlockReplace, anchoredReplace, gitStatus, markerOccurrences, nakedRunnerEnv, pipelineStateSuiteSummary, rel, suiteFailureEntry, verifyInsertionPoint, verifyManualCheckWiring, writeThenVerifyOrRevert } from "./apply-pending-protected-edits-part-1.mjs";
 
 /** Run one command, returning its combined output and exit code. Never throws. */
 function run(argv, cwd = REPO_ROOT, env = process.env) {
@@ -153,40 +12,6 @@ function run(argv, cwd = REPO_ROOT, env = process.env) {
     code: result.status,
     output: `${result.stdout ?? ""}${result.stderr ?? ""}`,
   };
-}
-
-/**
- * The working tree as one comparable string, untracked files included. Step C uses
- * it to assert that running a suite changes nothing -- the property NVA-VERIFYPOLLUTE-1
- * violated.
- */
-function gitStatus() {
-  const result = spawnSync("git", ["status", "--porcelain=v1", "--untracked-files=all"], {
-    cwd: REPO_ROOT, encoding: "utf8", shell: false,
-  });
-  if (result.status !== 0) throw new Error(`git status failed: ${result.stderr ?? ""}`);
-  return result.stdout ?? "";
-}
-
-/**
- * Write `next` to `path`, run `verifier()`, and restore the original bytes if it
- * fails. The original is held in memory and restored on ANY failure, including
- * an exception thrown by the verifier itself.
- */
-function writeThenVerifyOrRevert(path, original, next, verifier) {
-  writeFileSync(path, next, "utf8");
-  let verdict;
-  try {
-    verdict = verifier();
-  } catch (error) {
-    writeFileSync(path, original, "utf8");
-    throw new Error(`verification threw, original restored: ${error.message}`);
-  }
-  if (!verdict.ok) {
-    writeFileSync(path, original, "utf8");
-    throw new Error(`verification failed, original restored.\n${verdict.detail}`);
-  }
-  return verdict.detail;
 }
 
 /** Same contract as writeThenVerifyOrRevert(), atomically across several files. */
@@ -211,191 +36,6 @@ function writeManyThenVerifyOrRevert(files, verifier) {
     }
     throw new Error(`${error.message}\nall originals restored`);
   }
-}
-
-/* ------------------------------------------------------- step A: verify.mjs */
-
-// Each entry names the suite, the `verify.mjs` directory constant its path is
-// built from, and the file itself. The directory constants are the ones
-// verify.mjs already declares (repoRoot/hooksDir/libDir/pluginScriptsDir); this
-// script does not introduce new ones.
-const VERIFY_REGISTRATIONS = [
-  {
-    // Guards the tool that wires the dispatch-budget hook. Its post-write
-    // predicate was wrong once in a way none of its own nine preconditions
-    // could catch (a raw substring search against JSON.stringify output, which
-    // escapes the quotes the command contains): it reverted a correct write and
-    // would have let a second run insert a duplicate registration.
-    name: "wire-dispatch-budget-hook-tests",
-    line: '  { name: "wire-dispatch-budget-hook-tests", file: join(repoRoot, "harness", "scripts", "wire-dispatch-budget-hook.test.mjs") },',
-    file: join(REPO_ROOT, "harness", "scripts", "wire-dispatch-budget-hook.test.mjs"),
-  },
-  {
-    name: "machine-plane-tests",
-    line: '  { name: "machine-plane-tests", file: join(libDir, "machine-plane.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "machine-plane.test.mjs"),
-  },
-  {
-    name: "consumer-safe-paths-tests",
-    line: '  { name: "consumer-safe-paths-tests", file: join(repoRoot, "harness", "scripts", "check-consumer-safe-paths.test.mjs") },',
-    file: join(REPO_ROOT, "harness", "scripts", "check-consumer-safe-paths.test.mjs"),
-  },
-  {
-    name: "verify-evidence-producer-tests",
-    line: '  { name: "verify-evidence-producer-tests", file: join(pluginScriptsDir, "verify-evidence-producer.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "verify-evidence-producer.test.mjs"),
-  },
-  {
-    name: "lifecycle-recovery-contract-tests",
-    line: '  { name: "lifecycle-recovery-contract-tests", file: join(hooksDir, "guard-lifecycle-recovery-contract.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "guard-lifecycle-recovery-contract.test.mjs"),
-  },
-  {
-    // NVA-CF-ITEM25EXTRACT: the module verify.mjs's own manual-check step now imports from.
-    name: "manual-check-logic-tests",
-    line: '  { name: "manual-check-logic-tests", file: join(repoRoot, "harness", "scripts", "manual-check-logic.test.mjs") },',
-    file: join(REPO_ROOT, "harness", "scripts", "manual-check-logic.test.mjs"),
-  },
-  {
-    name: "pipeline-state-inspection-contract-tests",
-    line: '  { name: "pipeline-state-inspection-contract-tests", file: join(pluginScriptsDir, "pipeline-state-inspection-contract.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "pipeline-state-inspection-contract.test.mjs"),
-  },
-  {
-    name: "project-reset-tests",
-    line: '  { name: "project-reset-tests", file: join(pluginScriptsDir, "project-reset.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "project-reset.test.mjs"),
-  },
-  {
-    name: "po-human-approval-tests",
-    line: '  { name: "po-human-approval-tests", file: join(pluginScriptsDir, "po-human-approval.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "po-human-approval.test.mjs"),
-  },
-  // Added 2026-08-09. Both suites were written during GF-057, run green by the
-  // Elephant, and listed in docs/pending-verify-registrations.md -- under a banner
-  // that by then said nothing was pending. Registering them is the same human step
-  // as the seven above, which is why they belong in this list rather than in a
-  // second tool.
-  {
-    name: "repair-map-tests",
-    line: '  { name: "repair-map-tests", file: join(pluginScriptsDir, "repair-map.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "repair-map.test.mjs"),
-  },
-  {
-    name: "obligations-contract-tests",
-    line: '  { name: "obligations-contract-tests", file: join(scriptDir, "generate-agent-obligations.test.mjs") },',
-    file: join(REPO_ROOT, "harness", "scripts", "generate-agent-obligations.test.mjs"),
-  },
-  {
-    name: "resume-hint-tests",
-    line: '  { name: "resume-hint-tests", file: join(libDir, "resume-hint.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "resume-hint.test.mjs"),
-  },
-  // Added 2026-08-18 (backlog/items/2026-08-17-test-suites-use-host-tmp-instead-of-the-repos-own-scratch-convention.md).
-  // Mirrors the already-registered `bootstrap-payload-budget-tests` shape: a
-  // `lib/` module's own co-located test file, one entry, nothing else touched.
-  // See docs/pending-verify-registrations.md for the full pending table.
-  {
-    name: "test-tmpdir-tests",
-    line: '  { name: "test-tmpdir-tests", file: join(libDir, "test-tmpdir.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "test-tmpdir.test.mjs"),
-  },
-  {
-    name: "test-tmpdir-budget-tests",
-    line: '  { name: "test-tmpdir-budget-tests", file: join(libDir, "test-tmpdir-budget.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "test-tmpdir-budget.test.mjs"),
-  },
-  // Added 2026-08-27. The dispatch-budget guard was built and unit-tested this
-  // block; `check-verify-suite-registration.mjs` reports it as the ONE remaining
-  // unregistered suite in the repository. Registering the suite is independent of
-  // wiring the guard itself into hooks.json (TP-4), which stays a separate step.
-  {
-    name: "guard-dispatch-budget-tests",
-    line: '  { name: "guard-dispatch-budget-tests", file: join(hooksDir, "guard-dispatch-budget.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "guard-dispatch-budget.test.mjs"),
-  },
-  // Added 2026-08-27 (NVA-AGYDRIFT-2). The within-v3 pipeline.user.yaml drift
-  // detector (pipeline-user-v3-drift.mjs, inspectPipelineUserV3Drift) was
-  // built and unit-tested this dispatch (7/7 green). Registering the suite
-  // is independent of any other pending step.
-  {
-    name: "pipeline-user-v3-drift-tests",
-    line: '  { name: "pipeline-user-v3-drift-tests", file: join(libDir, "pipeline-user-v3-drift.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "pipeline-user-v3-drift.test.mjs"),
-  },
-  // Added 2026-08-27 (NVA-AGYHOOKS-1). Pins the handler shape of all three
-  // runner hook manifests (Claude, Codex, Antigravity) and confirms every
-  // declared command references a hook script that exists on disk -- the
-  // first suite to cover plugins/pipeline-core/hooks.json (the Antigravity
-  // manifest) at all, closing the D-2 gap named in
-  // scratch/ANALYSIS-agy-retro-2026-08-27.md. 12/12 green.
-  {
-    name: "hooks-manifest-shape-tests",
-    line: '  { name: "hooks-manifest-shape-tests", file: join(hooksDir, "hooks-manifest-shape.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "hooks", "hooks-manifest-shape.test.mjs"),
-  },
-  // Added 2026-08-27 (NVA-PREPUSH-1). Covers the git-level pre-push hook installer
-  // (plugins/pipeline-core/scripts/pre-push-hook-install.mjs) that mirrors guard-
-  // push.mjs's evidence/approval gate at the git hook layer, so it still applies when
-  // the plugin hook layer itself has failed to load. 25/25 green.
-  {
-    name: "pre-push-hook-install-tests",
-    line: '  { name: "pre-push-hook-install-tests", file: join(pluginScriptsDir, "pre-push-hook-install.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "pre-push-hook-install.test.mjs"),
-  },
-  // Added 2026-08-30 (NVA-GF-VERIFY-REG-BUNDLE-1). These two green suites
-  // cover the first-anchor bootstrap boundary and onboarding from an unborn
-  // HEAD. Keeping both in step A makes one attended `--only=verify` action
-  // register, run, and roll back the complete pending pair atomically.
-  {
-    name: "pre-commit-hook-install-trust-anchor-bootstrap-tests",
-    line: '  { name: "pre-commit-hook-install-trust-anchor-bootstrap-tests", file: join(pluginScriptsDir, "pre-commit-hook-install.trust-anchor-bootstrap.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "pre-commit-hook-install.trust-anchor-bootstrap.test.mjs"),
-  },
-  {
-    name: "project-onboarding-v3-unborn-head-tests",
-    line: '  { name: "project-onboarding-v3-unborn-head-tests", file: join(pluginScriptsDir, "project-onboarding-v3-unborn-head.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "project-onboarding-v3-unborn-head.test.mjs"),
-  },
-];
-
-// The terminator moves every time a batch is registered, so this constant is
-// re-pointed with each batch rather than left to fail as a stale anchor. It failed
-// exactly that way after the 2026-08-08 batch: `nova-verify-journal-tests` was no
-// longer the last entry, and the next operator run would have aborted on a missing
-// anchor -- correctly, but with the tool unusable until someone noticed. Re-pointed
-// again 2026-08-18: `reference-path-check` was no longer the last entry either (the
-// 2026-08-09 resume-hint batch landed after it, per docs/pending-verify-registrations.md);
-// confirmed against the real, current `harness/scripts/verify.mjs` before this edit.
-// Re-pointed again 2026-08-27: the 2026-08-18 test-tmpdir batch and the
-// `pipeline-start-preflight-antigravity-hard-enforcement-tests` entry (commit
-// ab347a74) both landed after `resume-hint-tests`, so the previous anchor was
-// stale and the next operator run would have aborted on a missing anchor --
-// correctly, but with the tool unusable. Confirmed against the real, current
-// `harness/scripts/verify.mjs` (its TEST_SUITES terminator) before this edit.
-// Re-pointed for the LAST time 2026-08-27. The four comment paragraphs above
-// are the whole argument against a hardcoded anchor: it named whichever suite
-// happened to be last, so every successful run of this very script moved the
-// terminator and left the anchor stale, and the next run aborted on a missing
-// anchor -- correctly, but with the tool unusable until a human re-pointed it.
-// It went stale three times. The terminator is now DERIVED from the array's
-// own bounds, which no insertion can move: locate the sole `const TEST_SUITES =
-// [` and take the first array terminator after it. Same guarantee as before --
-// a marker that is missing or ambiguous aborts before a byte is written -- but
-// nothing left to maintain.
-const TEST_SUITES_MARKER = "const TEST_SUITES = [";
-const TEST_SUITES_TERMINATOR = "\n];";
-
-/** Byte offset at which a new registration line must be inserted, or a thrown refusal. */
-function verifyInsertionPoint(source) {
-  const start = source.indexOf(TEST_SUITES_MARKER);
-  if (start === -1) throw new Error(`marker not found (verify.mjs TEST_SUITES): the file does not contain ${JSON.stringify(TEST_SUITES_MARKER)}. Nothing was written.`);
-  if (source.indexOf(TEST_SUITES_MARKER, start + TEST_SUITES_MARKER.length) !== -1) {
-    throw new Error(`marker is ambiguous (verify.mjs TEST_SUITES): ${JSON.stringify(TEST_SUITES_MARKER)} occurs more than once. Nothing was written.`);
-  }
-  const end = source.indexOf(TEST_SUITES_TERMINATOR, start + TEST_SUITES_MARKER.length);
-  if (end === -1) throw new Error("terminator not found (verify.mjs TEST_SUITES): the array is not closed by a line containing only `];`. Nothing was written.");
-  return end;
 }
 
 function stepVerify({ dryRun }) {
@@ -439,20 +79,6 @@ function stepVerify({ dryRun }) {
 
   return { status: "applied", detail };
 }
-
-/* ------------------------------------ step B: guard-gate-strength.test.mjs */
-
-const GS_IMPORT_ANCHOR = 'import { dirname, join } from "node:path";';
-const GS_IMPORT_REPLACEMENT = 'import { dirname, join, relative, resolve } from "node:path";';
-
-const GS_GUARD_IMPORT_ANCHOR = 'import { GATE_STRENGTH_PATHS, LIVE_PLUGIN_RULE, gateStrengthRuleFor, insideLivePlugin, livePluginRoots } from "./guard-gate-strength.mjs";';
-const GS_GUARD_IMPORT_REPLACEMENT = `${GS_GUARD_IMPORT_ANCHOR}
-import { GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS } from "./guard-lifecycle-ready.mjs";`;
-
-const GS14_ANCHOR = 'check("GST14 reading a gate-strength file from the shell is never claimed by this rule", () => {';
-const GS14_REPLACEMENT = 'check("GST14 the cat-shaped reads (cat, sha256sum, git diff, rg, head) of a gate-strength file are never claimed by this rule -- GST34 covers the script-identity exemption shape", () => {';
-
-const GS_CHECKS_ANCHOR = '  console.log(`\\nguard-gate-strength: ${passed} passed, ${failed} failed`);';
 
 // GST33-GST36, with the helper block they need. This script carries the only
 // surviving copy of the payload: the paste-ready draft it was transcribed from
@@ -579,14 +205,6 @@ const GS_CHECKS_BLOCK = `  // Self-application (ADR-0015): this repo's own check
 
 ${GS_CHECKS_ANCHOR}`;
 
-const GATE_STRENGTH_EXPECTED = /guard-gate-strength: 36 passed, 0 failed/u;
-
-// A sibling of the real suite, so `PLUGIN_ROOT = join(HOOKS, "..")` resolves
-// identically -- GST34/GST35 depend on that, and a copy anywhere else would
-// silently test a different root. Never a protected path: TP-6 matches
-// `guard-gate-strength\.test\.mjs$` and this name does not.
-const GATE_STRENGTH_PREVIEW_PATH = join(dirname(GATE_STRENGTH_PATH), "guard-gate-strength.preview-check.mjs");
-
 function stepGateStrength({ dryRun, preview }) {
   const original = readFileSync(GATE_STRENGTH_PATH, "utf8");
   if (original.includes("GST33 every GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS entry")) {
@@ -655,39 +273,8 @@ function stepGateStrength({ dryRun, preview }) {
 // guard-gate-strength.test.mjs's own `governed()` fixture already uses.
 
 const EP_IMPORT_ANCHOR = 'import { mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";';
+
 const EP_IMPORT_REPLACEMENT = 'import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";';
-
-const EP_RUN_ANCHOR = 'function run(scriptPath, argv, { input = "", cwd = REPO_ROOT, env = {} } = {}) {';
-const EP_FIXTURE_REPLACEMENT = `/**
- * A governed root the gate-strength guard will claim, with no relationship to this
- * repository. EP07 used to point CLAUDE_PROJECT_DIR at REPO_ROOT, which made every
- * run of this suite record two REAL guard denials against the checkout and append
- * four governance events to it (NVA-VERIFYPOLLUTE-1). The assertions need a claimed
- * root, not this one.
- */
-function governedFixture() {
-  const base = mkdtempSync(join(tmpdir(), "entrypoint-governed-"));
-  roots.push(base);
-  mkdirSync(join(base, "project"), { recursive: true });
-  writeFileSync(join(base, "pipeline.user.yaml"), 'schema: "pipeline.user.v3"\\ngates:\\n  push_approval: "signature"\\n');
-  writeFileSync(join(base, "project", "pipeline.yaml"), "schema: pipeline.manifest.v0\\n");
-  writeFileSync(join(base, "project", "guard-config.json"), '{"protectedTestPaths":[]}\\n');
-  writeFileSync(join(base, "project", "critical-human-proof.json"), '{"schema":"pipeline.critical-human-proof-policy.v1","requiredKinds":["push"]}\\n');
-  writeFileSync(join(base, "README.md"), "# fixture\\n");
-  return base;
-}
-
-${EP_RUN_ANCHOR}`;
-
-const EP_ENV_ANCHOR = "        env: { CLAUDE_PROJECT_DIR: REPO_ROOT },";
-const EP_ENV_REPLACEMENT = "        env: { CLAUDE_PROJECT_DIR: governedFixture() },";
-
-const ENTRYPOINT_EXPECTED = /entrypoint: 10 passed, 0 failed/u;
-
-// TP-8 matches `entrypoint\.test\.mjs$`, so this sibling name is not protected.
-// A sibling of the real suite keeps `LIB`/`PLUGIN_ROOT`/`REPO_ROOT` resolving
-// identically -- EP07/EP08/EP09 all depend on that.
-const ENTRYPOINT_PREVIEW_PATH = join(dirname(ENTRYPOINT_PATH), "entrypoint.preview-check.mjs");
 
 function stepEntrypoint({ dryRun, preview }) {
   const original = readFileSync(ENTRYPOINT_PATH, "utf8");
@@ -824,12 +411,6 @@ check(
 
 // ---- Summary -------------------------------------------------------------------------------------`;
 
-const GUARD_GIT_22_EXPECTED = /232\/232 cases passed\./u;
-
-// A sibling of the real suite, same reasoning as GUARD_GIT_PREVIEW_PATH above. Never a protected
-// path: TP-1 matches `guard-git\.test\.mjs$` and this name does not.
-const GUARD_GIT_22_PREVIEW_PATH = join(dirname(GUARD_GIT_TEST_PATH), "guard-git.gg22.preview-check.mjs");
-
 function stepGuardGit22({ dryRun, preview }) {
   const original = readFileSync(GUARD_GIT_TEST_PATH, "utf8");
   if (original.includes("GG22-7 allow")) {
@@ -866,104 +447,6 @@ function stepGuardGit22({ dryRun, preview }) {
   });
 
   return { status: "applied", detail };
-}
-
-/* ------------------------------- F2. guard-git.test.mjs (TP-1) GG22 pathspec coverage */
-
-// This is deliberately a separate attended-operator step. The earlier guard-git-22 step
-// covers the remediation-order regression; this one covers the later commit-pathspec scoping
-// fixes without changing that already-reviewed insertion or its expected count.
-const GG22_PATHSPEC_ANCHOR = `// ---- Summary -------------------------------------------------------------------------------------`;
-const GG22_PATHSPEC_REPLACEMENT = `// GG22-9 through GG22-15: a pathspec'd commit is scoped to the paths it names only when
-// the invocation is provably pathspec-exclusive. Each fixture builds real history with status-flip
-// debt and a deliberately unrelated staged source file: a pass must come from the fixed commit
-// pathspec handling, never from an empty index or absent debt.
-function gg22PathspecDebtFixture(prefix) {
-  const root = gitRepoFixture(prefix);
-  commitFile(root, "seed.txt", "seed\\n");
-  gg22CommitItem(root, "demo.md", "open", "chore: add demo item (open)");
-  gg22CommitLedgerTouch(root);
-  gg22CommitItem(root, "demo.md", "in_progress", "chore: flip demo item to in_progress");
-  gg22StageFile(root, "backlog/transitions.ndjson", "{\\"seq\\":2}\\n");
-  gg22StageFile(root, "src/unrelated.mjs", "export const unrelated = true;\\n");
-  return root;
-}
-
-const GG22_PATHSPEC_ALLOWED_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-allowed-");
-check(
-  "GG22-9 allow  pathspec ledger commit ignores unrelated staged source file",
-  'git commit -m "chore: reconcile ledger" -- backlog/transitions.ndjson',
-  ALLOW,
-  { projectDir: GG22_PATHSPEC_ALLOWED_DIR },
-);
-
-const GG22_PATHSPEC_DISALLOWED_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-disallowed-");
-check(
-  "GG22-10 block  pathspec source commit remains blocked while GG22 debt exists",
-  'git commit -m "feat: source change" -- src/unrelated.mjs',
-  BLOCK,
-  { projectDir: GG22_PATHSPEC_DISALLOWED_DIR, stderrIncludes: ["GG-22", "backlog/items/demo.md"] },
-);
-
-const GG22_PATHSPEC_BARE_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-bare-");
-check(
-  "GG22-11 block  bare staged-index commit remains blocked with unrelated source staged",
-  'git commit -m "feat: source change"',
-  BLOCK,
-  { projectDir: GG22_PATHSPEC_BARE_DIR, stderrIncludes: ["GG-22", "backlog/items/demo.md"] },
-);
-
-const GG22_PATHSPEC_INCLUDE_SHORT_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-include-short-");
-check(
-  "GG22-12 block  -i widens a pathspec commit to the staged index",
-  'git commit -i -m "chore: reconcile ledger" -- backlog/transitions.ndjson',
-  BLOCK,
-  { projectDir: GG22_PATHSPEC_INCLUDE_SHORT_DIR, stderrIncludes: ["GG-22", "backlog/items/demo.md"] },
-);
-
-const GG22_PATHSPEC_INCLUDE_LONG_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-include-long-");
-check(
-  "GG22-13 block  --include widens a pathspec commit to the staged index",
-  'git commit --include -m "chore: reconcile ledger" -- backlog/transitions.ndjson',
-  BLOCK,
-  { projectDir: GG22_PATHSPEC_INCLUDE_LONG_DIR, stderrIncludes: ["GG-22", "backlog/items/demo.md"] },
-);
-
-const GG22_PATHSPEC_TRAVERSAL_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-traversal-");
-check(
-  "GG22-14 block  ../ traversal escaping backlog/items is disallowed",
-  'git commit -m "feat: source change" -- backlog/items/../../src/unrelated.mjs',
-  BLOCK,
-  { projectDir: GG22_PATHSPEC_TRAVERSAL_DIR, stderrIncludes: ["GG-22", "backlog/items/demo.md"] },
-);
-
-const GG22_PATHSPEC_TRAILING_DIR = gg22PathspecDebtFixture("guard-test-gg22-pathspec-trailing-");
-gg22StageFile(GG22_PATHSPEC_TRAILING_DIR, "backlog/items/repair.md", gg22ItemBody("closed"));
-check(
-  "GG22-15 allow  trailing-slash backlog/items directory pathspec is admitted",
-  'git commit -m "chore: close item" -- backlog/items/',
-  ALLOW,
-  { projectDir: GG22_PATHSPEC_TRAILING_DIR },
-);
-
-// ---- Summary -------------------------------------------------------------------------------------`;
-
-const GUARD_GIT_22_PATHSPEC_BASE_CASES = 232;
-const GUARD_GIT_22_PATHSPEC_ADDED_CASES = 7;
-const GUARD_GIT_22_PATHSPEC_EXPECTED = new RegExp(`^${GUARD_GIT_22_PATHSPEC_BASE_CASES + GUARD_GIT_22_PATHSPEC_ADDED_CASES}/${GUARD_GIT_22_PATHSPEC_BASE_CASES + GUARD_GIT_22_PATHSPEC_ADDED_CASES} cases passed\\.$`, "mu");
-const GUARD_GIT_22_PATHSPEC_PREVIEW_PATH = join(dirname(GUARD_GIT_TEST_PATH), "guard-git.gg22-pathspec.preview-check.mjs");
-const GUARD_GIT_22_PATHSPEC_MARKERS = Object.freeze([
-  "GG22-9 allow  pathspec ledger commit ignores unrelated staged source file",
-  "GG22-10 block  pathspec source commit remains blocked while GG22 debt exists",
-  "GG22-11 block  bare staged-index commit remains blocked with unrelated source staged",
-  "GG22-12 block  -i widens a pathspec commit to the staged index",
-  "GG22-13 block  --include widens a pathspec commit to the staged index",
-  "GG22-14 block  ../ traversal escaping backlog/items is disallowed",
-  "GG22-15 allow  trailing-slash backlog/items directory pathspec is admitted",
-]);
-
-function markerOccurrences(source, marker) {
-  return source.split(marker).length - 1;
 }
 
 function stepGuardGit22Pathspec({ dryRun, preview }) {
@@ -1037,19 +520,13 @@ const GG_CWD_ANCHOR = `  const res = spawnSync(process.execPath, [GUARD], {
     encoding: "utf8",
     env: { ...baseEnv, CLAUDE_PROJECT_DIR: projectDir, ...envOverride },
   });`;
+
 const GG_CWD_REPLACEMENT = `  const res = spawnSync(process.execPath, [GUARD], {
     input: JSON.stringify({ tool_input: { command } }),
     encoding: "utf8",
     cwd: projectDir,
     env: { ...baseEnv, CLAUDE_PROJECT_DIR: projectDir, ...envOverride },
   });`;
-
-const GUARD_GIT_EXPECTED = /230\/230 cases passed\./u;
-
-// A sibling of the real suite so `GUARD = fileURLToPath(new URL("./guard-git.mjs", ...))`
-// resolves identically to the real, already-fixed guard. Never a protected path: TP-1
-// matches `guard-git\.test\.mjs$` and this name does not.
-const GUARD_GIT_PREVIEW_PATH = join(dirname(GUARD_GIT_TEST_PATH), "guard-git.preview-check.mjs");
 
 function stepGuardGitCwd({ dryRun, preview }) {
   const original = readFileSync(GUARD_GIT_TEST_PATH, "utf8");
@@ -1088,46 +565,6 @@ function stepGuardGitCwd({ dryRun, preview }) {
 
   return { status: "applied", detail };
 }
-
-/* --------------------------------------- E. verify.mjs (TP-3, NVA-C-PROTECTED batch) */
-
-// Four suites written this block, currently unregistered. Kept as its own step (not
-// folded into VERIFY_REGISTRATIONS in step A above) because step A's own `--check`
-// never runs a suite -- it only lists pending names -- so it cannot stand in for the
-// sibling-copy green-preview proof this batch needs before an operator applies it
-// sight-unseen, the same reason steps B/C/D above are previewable and step A is not.
-const VERIFY_REGISTRATIONS_NVA_C_PROTECTED = [
-  {
-    name: "copy-safe-command-tests",
-    line: '  { name: "copy-safe-command-tests", file: join(libDir, "copy-safe-command.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "copy-safe-command.test.mjs"),
-  },
-  {
-    name: "project-onboarding-v3-pre-push-hook-offer-tests",
-    line: '  { name: "project-onboarding-v3-pre-push-hook-offer-tests", file: join(pluginScriptsDir, "project-onboarding-v3-pre-push-hook-offer.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "project-onboarding-v3-pre-push-hook-offer.test.mjs"),
-  },
-  {
-    name: "onboarding-init-tests",
-    line: '  { name: "onboarding-init-tests", file: join(pluginScriptsDir, "onboarding-init.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "onboarding-init.test.mjs"),
-  },
-  {
-    name: "push-gate-satisfiability-tests",
-    line: '  { name: "push-gate-satisfiability-tests", file: join(pluginScriptsDir, "push-gate-satisfiability.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "scripts", "push-gate-satisfiability.test.mjs"),
-  },
-  {
-    name: "chat-gate-ceremony-tests",
-    line: '  { name: "chat-gate-ceremony-tests", file: join(libDir, "chat-gate-ceremony.test.mjs") },',
-    file: join(REPO_ROOT, "plugins", "pipeline-core", "lib", "chat-gate-ceremony.test.mjs"),
-  },
-];
-
-// A sibling of the real verify.mjs, same reasoning as GATE_STRENGTH_PREVIEW_PATH /
-// ENTRYPOINT_PREVIEW_PATH / GUARD_GIT_PREVIEW_PATH above. Never a protected path: TP-3
-// matches `harness/scripts/verify\.mjs$` and this name does not.
-const VERIFY_NVA_C_PREVIEW_PATH = join(dirname(VERIFY_PATH), "verify.preview-check.mjs");
 
 function stepVerifyNvaCProtected({ dryRun, preview }) {
   const original = readFileSync(VERIFY_PATH, "utf8");
@@ -1190,34 +627,6 @@ function stepVerifyNvaCProtected({ dryRun, preview }) {
   return { status: "applied", detail };
 }
 
-/* ---------------------------------------- G. verify.mjs (TP-3) manual-check-logic extraction */
-
-// WHY. backlog/items/2026-08-29-mandatory-verify-gate-has-no-path-for-a-project-with-no-tests-yet.md
-// -- computeManualVerifyStep() already landed inline in verify.mjs (commit 3cfc7160), but
-// verify.mjs is TP-3 protected AND has no isDirectInvocation guard (importing it for its exports
-// triggers the entire ~500-suite run as a side effect), so the inline function could never be
-// unit-tested directly. harness/scripts/manual-check-logic.mjs (new, unprotected, created
-// alongside this step -- NVA-CF-ITEM25EXTRACT) now holds the exact same pure logic (no file I/O,
-// no console output) with its own test file (harness/scripts/manual-check-logic.test.mjs, 7/7).
-// This step removes the inline copy from verify.mjs and replaces it with an import plus a call
-// site that reads+parses the calibration file itself (the exact resolveAuthorityArtifactPath/
-// readFileSync pattern verify.mjs already uses elsewhere) and preserves the original
-// console.error side effect byte-for-byte for the placeholder-rejected case.
-
-const MANUAL_CHECK_LOGIC_PATH = join(REPO_ROOT, "harness", "scripts", "manual-check-logic.mjs");
-const MANUAL_CHECK_LOGIC_TEST_PATH = join(REPO_ROOT, "harness", "scripts", "manual-check-logic.test.mjs");
-
-// Anchored by short, unambiguous start/end markers rather than the ~35-line block verbatim (the
-// same technique as TEST_SUITES_MARKER/TEST_SUITES_TERMINATOR above) -- safer than hand-
-// transcribing a multi-line block that itself contains nested template-literal/backtick/${}
-// escaping as one giant literal.
-const MC_START_ANCHOR = "// pipeline.verify-manual-check-placeholder-detection / pipeline.reject-unreplaced-manual-check-placeholder";
-const MC_END_ANCHOR = "const manualVerifyResult = computeManualVerifyStep();";
-
-const MC_IMPORT_ANCHOR = 'import { duplicateSuiteIds } from "./check-verify-suite-registration.mjs";';
-const MC_IMPORT_REPLACEMENT = `${MC_IMPORT_ANCHOR}
-import { UNREPLACED_MANUAL_CHECK_PLACEHOLDER, computeManualVerifyStep } from "./manual-check-logic.mjs";`;
-
 const MC_CALL_SITE = `// pipeline.verify-manual-check-placeholder-detection / pipeline.reject-unreplaced-manual-check-placeholder
 // (NVA-R26-VERIFYPREP, backlog 2026-08-29-mandatory-verify-gate-has-no-path-for-a-project-with-no-tests-yet.md
 // and 2026-08-29-verify-placeholder-manual-check-required-accepted-by-gate.md; pure logic
@@ -1243,31 +652,6 @@ if (manualVerifyResult.step && manualVerifyResult.step.name === "verify-manual-c
   console.error(\`VERIFY-MANUAL-CHECK-PLACEHOLDER: verifyManualStatus is the unreplaced scaffold placeholder \${JSON.stringify(UNREPLACED_MANUAL_CHECK_PLACEHOLDER)} -- replace it with a real result before Verify can pass.\`);
 }`;
 
-/**
- * Structural check of the transformed source: confirms the wiring (import present, call site
- * passes a non-empty calibration argument rather than the old zero-arg signature, the old inline
- * definition is gone, the console.error message is byte-identical to the pre-refactor original)
- * without executing or importing verify.mjs itself (which has no isDirectInvocation guard).
- */
-function verifyManualCheckWiring(source) {
-  if (!source.includes('import { UNREPLACED_MANUAL_CHECK_PLACEHOLDER, computeManualVerifyStep } from "./manual-check-logic.mjs";')) {
-    return { ok: false, detail: "manual-check-logic.mjs import not found in the transformed source" };
-  }
-  if (!source.includes("computeManualVerifyStep(manualVerifyCalibration)")) {
-    return { ok: false, detail: "call site does not pass the parsed calibration object to computeManualVerifyStep()" };
-  }
-  if (source.includes("function computeManualVerifyStep()")) {
-    return { ok: false, detail: "the old inline computeManualVerifyStep() definition is still present -- extraction did not remove it" };
-  }
-  if (!source.includes("VERIFY-MANUAL-CHECK-PLACEHOLDER: verifyManualStatus is the unreplaced scaffold placeholder ${JSON.stringify(UNREPLACED_MANUAL_CHECK_PLACEHOLDER)} -- replace it with a real result before Verify can pass.")) {
-    return { ok: false, detail: "the console.error message text is not byte-identical to the pre-refactor original" };
-  }
-  return { ok: true, detail: "import present, call site passes calibration, old inline definition removed, console.error message byte-identical" };
-}
-
-const MC_TEST_EXPECTED = /ℹ pass 7\b/u;
-const MC_TEST_NO_FAILURES = /ℹ fail 0\b/u;
-
 /** Byte offset span computation, thrown refusal on missing/ambiguous anchors. */
 function computeManualCheckExtractionNext(original) {
   const startIdx = original.indexOf(MC_START_ANCHOR);
@@ -1284,10 +668,6 @@ function computeManualCheckExtractionNext(original) {
   const withCallSite = original.slice(0, startIdx) + MC_CALL_SITE + original.slice(blockEnd);
   return anchoredReplace(withCallSite, MC_IMPORT_ANCHOR, MC_IMPORT_REPLACEMENT, "check-verify-suite-registration.mjs import");
 }
-
-// A sibling of the real verify.mjs, same reasoning as the other preview siblings above. Never a
-// protected path: TP-3 matches `harness/scripts/verify\.mjs$` and this name does not.
-const MANUAL_CHECK_EXTRACT_PREVIEW_PATH = join(dirname(VERIFY_PATH), "verify.manual-check-extract.preview-check.mjs");
 
 function stepVerifyManualCheckExtract({ dryRun, preview }) {
   const original = readFileSync(VERIFY_PATH, "utf8");
@@ -1340,84 +720,6 @@ function stepVerifyManualCheckExtract({ dryRun, preview }) {
   return { status: "applied", detail };
 }
 
-/* ---------------------------- H. pipeline-state.test.mjs (TP-5) runner fixture */
-
-// WHY. The real PO authority writer deliberately refuses to guess "codex" when
-// neither --runner nor a runner-owned environment marker exists. This test's
-// seedPoAuthorityRebind() fixture invokes that writer in process, but omitted
-// deps.env and therefore inherited process.env. It passed under a Codex/Claude
-// session and failed in a naked CI/operator shell. The fixture is explicitly a
-// Codex fixture; bind that fact locally instead of weakening production or
-// teaching the whole suite to impersonate a runner.
-const PIPELINE_STATE_RUNNER_FIXTURE_ANCHOR = `  const deps = {
-    dir, now: () => "2026-07-28T10:00:00.000Z", ownerNonce: () => \`rebind-\${String(++nonceSequence).padStart(8, "0")}\`,`;
-const PIPELINE_STATE_RUNNER_FIXTURE_REPLACEMENT = `  const deps = {
-    dir,
-    // This PO rebind/decision fixture is runner-bound independently of the
-    // naked CI/operator shell (or different runner) that launches the suite.
-    env: { CODEX_THREAD_ID: "pipeline-state-po-authority-fixture" },
-    now: () => "2026-07-28T10:00:00.000Z", ownerNonce: () => \`rebind-\${String(++nonceSequence).padStart(8, "0")}\`,`;
-const PIPELINE_STATE_DOCUMENT_LANGUAGE_FIXTURE_ANCHOR = '  const deps = { dir, now: () => "2026-08-09T10:00:00.000Z", poGateProfile: () => ({ ok: true, value: profile }) };';
-const PIPELINE_STATE_DOCUMENT_LANGUAGE_FIXTURE_REPLACEMENT = `  const deps = {
-    dir,
-    env: { CODEX_THREAD_ID: "pipeline-state-po-authority-document-language-fixture" },
-    now: () => "2026-08-09T10:00:00.000Z",
-    poGateProfile: () => ({ ok: true, value: profile }),
-  };`;
-// The production planner now deliberately requires its selected runner.  Every
-// acknowledge-plan fixture in this one test file is the Codex lane, including
-// the negative argument-shape probes (which must reach their own asserted
-// error rather than failing earlier for an omitted runner).  Match only a call
-// that does NOT already carry the exact runner immediately after the command;
-// a re-run therefore has zero matches and is idempotent.
-// Test the next argument before consuming whitespace.  Putting `\s*` before
-// the negative lookahead lets the engine backtrack to zero spaces, which made
-// an already runner-bound call match and receive a second `--runner`.
-const PIPELINE_STATE_ACKNOWLEDGE_PLAN_CALL_RE = /"po-authority-acknowledge-plan",(?!(?:\s*"--runner"))\s*/gu;
-const PIPELINE_STATE_ACKNOWLEDGE_PLAN_CALL_REPLACEMENT = '"po-authority-acknowledge-plan", "--runner", "codex", ';
-const PIPELINE_STATE_ACKNOWLEDGE_PLAN_CALL_COUNT = 1;
-const PIPELINE_STATE_ACKNOWLEDGED_APPLY_ARGS_ANCHOR = `function acknowledgedApplyArgs(plan, runner = "codex") {
-  return [...plan.applyAction.argv.slice(1), "--runner", runner];
-}`;
-const PIPELINE_STATE_ACKNOWLEDGED_APPLY_ARGS_REPLACEMENT = `function acknowledgedApplyArgs(plan) {
-  return plan.applyAction.argv.slice(1);
-}`;
-const PIPELINE_STATE_EXPLICIT_ROOT_APPLY_ARGS_ANCHOR = '  const applyArgs = [...plan.applyAction.argv.slice(1), "--runner", "codex"];';
-const PIPELINE_STATE_EXPLICIT_ROOT_APPLY_ARGS_REPLACEMENT = '  const applyArgs = plan.applyAction.argv.slice(1);';
-const PIPELINE_STATE_INVALID_RUNNER_MUTATOR_ANCHOR = '    [(argv) => [...argv, "--runner", "unknown"], "--runner requires claude, codex, or antigravity"],';
-const PIPELINE_STATE_INVALID_RUNNER_MUTATOR_REPLACEMENT = '    [(argv) => argv.map((value) => value === "codex" ? "unknown" : value), "--runner requires claude, codex, or antigravity"],';
-const PIPELINE_STATE_APPROVAL_STOP_START_ANCHOR = "// This is the test that matters most in this package: no `nextAction` the";
-const PIPELINE_STATE_APPROVAL_STOP_END_ANCHOR = "// The command may PREPARE and PRESENT the artifacts (name them by path and";
-const PIPELINE_STATE_APPROVAL_STOP_REPLACEMENT = `// Awaiting approval must never publish a direct runnable command: an agent
-// cannot approve the PO's plan. It may publish the PO's one typed attribution
-// field plus a nested command which remains explicitly human-confirmed.
-{
-  const { root, deps } = awaitingApprovalFixture();
-  const inspected = capturedStdout(() => run(["inspect"], deps));
-  assert.equal(inspected.result, 0, inspected.lines.join(" "));
-  const payload = JSON.parse(inspected.lines.join("\\n"));
-  assert.equal(payload.status, "awaiting-approval");
-  assert.equal(payload.nextAction.kind, "collect-input",
-    "awaiting-approval must never publish a direct kind:\\"command\\" -- that would let a machine approve the PO's plan");
-  assert.equal(payload.nextAction.executable, undefined,
-    "the awaiting-approval gate must never carry a top-level executable");
-  assert.equal(payload.nextAction.argv, undefined,
-    "the awaiting-approval gate must never carry a top-level argv");
-  assert.deepEqual(payload.nextAction.input, {
-    name: "by", encoding: "utf8", trim: true, minBytes: 1, maxBytes: 128,
-    singleLine: true, rejectNul: true,
-  });
-  assert.equal(payload.nextAction.inputs, undefined);
-  assert.equal(payload.nextAction.applyAction?.kind, "command");
-  assert.equal(payload.nextAction.applyAction?.mutation, true);
-  assert.equal(payload.nextAction.applyAction?.requiresConfirmation, true,
-    "the nested approve action remains explicitly human-confirmed");
-  void root;
-}
-
-`;
-const PIPELINE_STATE_APPROVE_ACTION_START_ANCHOR = "// NVA-V2B-APPROVERENDER:";
-const PIPELINE_STATE_APPROVE_ACTION_END_ANCHOR = "// NVA-V2-APPROVEREACH (PO's mandatory addendum, 2026-08-28): spelling a";
 const PIPELINE_STATE_APPROVE_ACTION_REPLACEMENT = `// NVA-V2B-APPROVERENDER: approval remains a typed collect-input with one exact nested argv.
 // Execute that returned argv after substituting its one PO-supplied value; never recover a
 // command from guidance prose.
@@ -1449,46 +751,6 @@ const PIPELINE_STATE_APPROVE_ACTION_REPLACEMENT = `// NVA-V2B-APPROVERENDER: app
 }
 
 `;
-const PIPELINE_STATE_APPROVE_REACH_START_ANCHOR = "// NVA-V2-APPROVEREACH (PO's mandatory addendum, 2026-08-28): spelling a";
-const PIPELINE_STATE_APPROVE_REACH_END_ANCHOR = "// NVA-R31-STATEPHASEDRIFT";
-const PIPELINE_STATE_APPROVE_REACH_REPLACEMENT = `// NVA-V2-APPROVEREACH: the exact nested approve action must also be admitted by the
-// readiness guard after substituting its one typed input.
-{
-  const { root, deps } = awaitingApprovalFixture();
-  const inspected = capturedStdout(() => run(["inspect"], deps));
-  const action = JSON.parse(inspected.lines.join("\\n")).nextAction;
-  assert.equal(action.input?.name, "by");
-  assert.deepEqual(action.applyAction?.argv.slice(1), [
-    "approve-plan", "--by", "<PO_PLAN_APPROVER_NAME>",
-  ]);
-
-  const command = action.applyAction.command.replace("<PO_PLAN_APPROVER_NAME>", "'Probe Person'");
-  assert.equal(isSanctionedLifecycleCommand(command, root), true,
-    "the exact returned approve-plan command must be admitted by the readiness guard: " + command);
-
-  const blankBy = "'" + process.execPath + "' '"
-    + fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url))
-    + "' approve-plan --by ''";
-  assert.equal(isSanctionedLifecycleCommand(blankBy, root), false,
-    "an unattributed approve-plan must stay refused by the same guard");
-}
-
-`;
-const PIPELINE_STATE_PREVIEW_PATH = join(dirname(PIPELINE_STATE_TEST_PATH), "pipeline-state.runner-fixture.preview-check.mjs");
-const PIPELINE_STATE_PLUGIN_PREVIEW_PATH = join(dirname(PIPELINE_STATE_PLUGIN_TEST_PATH), "pipeline-state.ack-plan-runner.preview-check.mjs");
-const RUNNER_ENV_KEYS = ["CLAUDECODE", "ANTIGRAVITY_AGENT", "AI_AGENT", "CODEX_SESSION_ID", "CODEX_THREAD_ID"];
-
-function nakedRunnerEnv(extra = {}) {
-  const env = { ...process.env, ...extra };
-  for (const key of RUNNER_ENV_KEYS) delete env[key];
-  return env;
-}
-
-function pipelineStateSuiteSummary(output) {
-  return output.split("\n")
-    .filter((line) => /^(FAIL|Failures:|  - |\d+\/\d+ cases passed\.)/u.test(line))
-    .join("\n");
-}
 
 function stepPipelineStateRunnerFixture({ dryRun, preview }) {
   const original = readFileSync(PIPELINE_STATE_TEST_PATH, "utf8");
@@ -1641,9 +903,13 @@ function stepPipelineStateRunnerFixture({ dryRun, preview }) {
 /* ---------------------------------------------------------------- driver */
 
 const argv = process.argv.slice(2);
+
 const dryRun = argv.includes("--check");
+
 const preview = argv.includes("--preview");
+
 const onlyFlag = argv.find((value) => value.startsWith("--only="));
+
 const only = onlyFlag ? onlyFlag.slice("--only=".length) : null;
 
 const STEPS = [
@@ -1658,17 +924,17 @@ const STEPS = [
   { key: "pipeline-state-runner-fixture", label: `H. bind the PO-authority fixtures to their Codex runner in ${rel(PIPELINE_STATE_TEST_PATH)} and ${rel(PIPELINE_STATE_PLUGIN_TEST_PATH)} (TP-5)`, fn: stepPipelineStateRunnerFixture },
 ];
 
-const PREVIEWABLE = new Set(["gate-strength", "entrypoint", "guard-git-cwd", "verify-nva-c-protected", "guard-git-22", "guard-git-22-pathspec", "verify-manual-check-extract", "pipeline-state-runner-fixture"]);
-
 if (only !== null && !STEPS.some((step) => step.key === only)) {
   process.stderr.write(`unknown --only value: ${only}\nExpected one of: ${STEPS.map((step) => step.key).join(", ")}\n`);
   process.exit(2);
 }
 
 if (preview) process.stdout.write("Preview -- the protected files are not touched.\n\n");
+
 else process.stdout.write(dryRun ? "Dry run -- nothing will be written.\n\n" : "Applying pending protected-path edits.\n\n");
 
 let failures = 0;
+
 for (const step of STEPS) {
   if (only !== null && step.key !== only) continue;
   if (preview && !PREVIEWABLE.has(step.key)) continue; // steps B and C have a previewable form
@@ -1687,4 +953,5 @@ if (failures > 0) {
   process.exit(1);
 }
 if (preview) process.stdout.write("Preview complete -- nothing was changed. Run without --preview to apply.\n");
+
 else process.stdout.write(dryRun ? "Dry run complete.\n" : "Done. Review with `git diff`, then commit.\n");

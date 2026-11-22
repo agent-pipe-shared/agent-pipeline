@@ -257,8 +257,8 @@ test("C30G-D3 A: a reason this table does not know and every other code get no i
 });
 
 test("C30G-D3 A: the registry's fail helper routes through the repair table and never overwrites a repair already set", () => {
-  const source = readFileSync(join(PLUGIN_ROOT, "lib", "session-authority-registry.mjs"), "utf8");
-  const failLine = source.split("\n").find((line) => line.startsWith("const fail="));
+  const source = [readFileSync(join(PLUGIN_ROOT, "lib", "session-authority-registry.mjs"), "utf8"), readFileSync(join(PLUGIN_ROOT, "lib", "session-authority-registry-part-1.mjs"), "utf8"), readFileSync(join(PLUGIN_ROOT, "lib", "session-authority-registry-part-2.mjs"), "utf8")].join("\n");
+  const failLine = source.split("\n").find((line) => /^(?:export )?const fail=/u.test(line));
   assert.ok(failLine, "the shared failure helper exists");
   assert.match(failLine, /sessionAuthorityRefusalRepair\(code,reason,/u);
   assert.match(failLine, /error\.code=code;error\.reason=reason;/u, "code and reason are unchanged: other code matches on them");

@@ -6199,7 +6199,7 @@ test("R7-6d(iii) (sign-intent's own defence-in-depth probe): a probe spawn witho
 });
 
 test("R7-6e (static): no code path in po-human-approval.mjs hands the injectable spawn an executable other than the constant bare name openssl", () => {
-  const source = readFileSync(R76_SELF, "utf8");
+  const source = [readFileSync(R76_SELF, "utf8"), readFileSync(join(dirname(R76_SELF), "po-human-approval-part-1.mjs"), "utf8"), readFileSync(join(dirname(R76_SELF), "po-human-approval-part-2.mjs"), "utf8"), readFileSync(join(dirname(R76_SELF), "po-human-approval-part-3.mjs"), "utf8")].join("\n");
   const code = source.replace(/\/\*[\s\S]*?\*\//gu, "").replace(/^\s*\/\/.*$/gmu, "");
   const constants = new Set([...code.matchAll(/\bconst\s+([A-Za-z_$][\w$]*)\s*=\s*["']openssl["']\s*;/gu)].map((match) => match[1]));
   const references = [...code.matchAll(/\bdependencies\.spawn\b/gu)];

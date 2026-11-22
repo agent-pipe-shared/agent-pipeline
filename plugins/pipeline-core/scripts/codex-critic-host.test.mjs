@@ -2337,6 +2337,7 @@ await checkAsync("codex-critic-app-server consumer accepts a complete, valid chi
     "lib/codex-native-critic-tools.mjs",
     "lib/codex-native-critic-policy.mjs",
     "lib/git-cmd.mjs",
+    "lib/git-cmd-core.mjs",
     "hooks/guard-command-grammar.mjs",
     "lib/guard-command-grammar-core.mjs",
     "lib/passive-read-policy.mjs",

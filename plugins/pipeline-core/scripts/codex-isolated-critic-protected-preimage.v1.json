@@ -20,7 +20,7 @@
     },
     {
       "path": "plugins/pipeline-core/scripts/codex-critic-host.mjs",
-      "rawSha256": "98bb021e315fdd0a17fa9ead24bbcd2c30e150525b3863d493d418b4e1ce8bae"
+      "rawSha256": "fef1d7f8923e5aa9c8640510720ed0fe2a34423695f818c4eab94a1098769798"
     },
     {
       "path": "plugins/pipeline-core/scripts/codex-critic-receipt.schema.json",

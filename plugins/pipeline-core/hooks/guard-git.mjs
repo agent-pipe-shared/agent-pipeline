@@ -1,298 +1,25 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
-/**
- * git-guard — central PreToolUse deny-guard for Bash|PowerShell tool calls.
- *
- * Plugin: pipeline-core (Agent-Pipeline). Canon: docs/adr/0013-git-guard-union.md,
- * docs/operating-model.md, What the model protects (gate honesty) + Project calibration and extensions (calibration).
- *
- * WHY THIS FILE EXISTS
- *   The three project guards (<PROJECT_A>, <PROJECT_B>, <PROJECT_C>) are divergent copies — none is a
- *   superset of the others (measured copy-paste damage). This file is
- *   the UNION of all their deny rules; project-specific extras come from a per-project
- *   config file (see below), never from forks of this file. The guard lives ONLY
- *   in this plugin; project repos carry config, never guard copies (ADR-0013 risk note).
- *
- * DESIGN INVARIANTS (inherited from all three incarnations)
- *   - Broad permission allows + this targeted deny-hook: Bash-argument permission
- *     patterns are officially fragile; only hook denies also bind in
- *     acceptEdits/bypassPermissions modes (ADR-0013).
- *   - FAIL-OPEN: unparseable input or missing config never blocks ("the guard is a
- *     safety net, not a prison"). A broken guard must not paralyze work.
- *   - EXIT SEMANTICS: exit 0 = allow · exit 2 = BLOCK (stderr goes to the agent as
- *     plain-text reason) · exit 1 = allow + non-blocking warning (stderr shown to the
- *     user; used to surface a broken guard-config, or a loud override notice, instead
- *     of silently dropping denies or silently applying an override).
- *   - ESCAPE HATCH: the governed path is the double-confirmation override mechanism
- *     below. If the mechanism itself is unavailable (e.g. ledger unwritable),
- *     the last-resort fallback stays: the PO runs the blocked command manually in his
- *     own terminal. The guard binds agents, not humans.
- *   - QUOTE-STRIPPING (<PROJECT_A>/<PROJECT_C> heritage): quoted segments are emptied before
- *     matching so a commit MESSAGE that merely MENTIONS "git push --force" does not
- *     trigger a block (really happened at the very first guard commit in <PROJECT_A>).
- *     This also means an override's quoted reason text is never itself deny-matched.
- *   - LOWERCASE NORMALIZATION (<PROJECT_C> heritage): PowerShell cmdlets are mixed-case;
- *     matching happens on the lowercased, quote-stripped string.
- *   - GLOBAL-OPTION NORMALIZATION (a Phase-4 finding): interposing a recognized global git option between `git`
- *     and the subcommand (`git -C <path> push --force`, `git -c k=v reset --hard`,
- *     `git --git-dir=<path> clean -f`, …) used to defeat EVERY deny rule below — they
- *     all require `git\s+<subcommand>` adjacency. A normalization step strips the
- *     recognized-options list (function `normalizeGlobalGitOptions`, below) before rule
- *     matching, so the optioned and un-optioned forms match identically — same rule id,
- *     same override interaction. Unknown/novel global options are deliberately
- *     NOT stripped (see NOT-BLOCKED section — tripwire honesty, never a silently-claimed
- *     fix).
- *
- * OVERRIDE MECHANISM
- *   Every union, raw-string, or pre-normalization deny rule carries a stable id
- *   (GG-01…GG-20, append-only per bucket, never renumbered); project extra denies get
- *   PX-<n> (1-based config-list index) or an explicit "id". Every BLOCK message prints
- *   the matching rule's id — the `OVERRIDE <rule-id>` phrase (guardrails/git.md GIT-04
- *   step 3) needs a referent.
- *   GG-17…GG-20 are the closed exception: ADR-0079 makes hook-bypass rules
- *   non-overridable because they protect the mechanism evaluating this union.
- *
- *   Arming is visible and inline, inside the command string the PO approves:
- *     Bash:       PIPELINE_GUARD_OVERRIDE="<RULE-ID>|<token>|<reason>" <command>
- *     PowerShell: $env:PIPELINE_GUARD_OVERRIDE='<RULE-ID>|<token>|<reason>'; <command>
- *   parsed from the RAW command, before quote-stripping. `process.env.PIPELINE_GUARD_
- *   OVERRIDE` is honored as a fallback for the PO's own session-level arming; when both
- *   are present the inline prefix wins and the ignored env arming is noted on stderr.
- *   Value = exactly 3 segments split on the first two "|" (reason may itself contain
- *   "|"); token is a fresh one-time value, reason is mandatory and non-empty.
- *   In a PHOENIX-GOVERNED repository (governance/events/registry.json present) the
- *   reason segment must itself open with an authority-reference path — effectively
- *   "<RULE-ID>|<token>|<authority-reference.json>|<reason>". A local token alone is
- *   never authority there; see the Phoenix block below.
- *
- *   One-time semantics, BOUND rather than counted: a consumption ledger under the target
- *   repository's common Git directory (`agent-pipeline/guard-override.log.jsonl`, D56 (2);
- *   lib/guard-override-ledger.mjs) bound to the physical command target records one
- *   JSON line per successful override `{ts, rule, token, reason, command, commandSha256,
- *   candidateCommit, status, expiresAt, targetSha256}`. A `rule|token` pair already in the
- *   ledger is consumed — re-presenting it blocks — with exactly one exception: the SAME
- *   arming, for the byte-identical command, at the same `candidateCommit`, in the same
- *   physical target, before `expiresAt`, is admitted again and appended as `status:"retry"`.
- *   Rationale (design R2): the token used to be spent by the MATCH, before anything
- *   downstream had decided whether the command would run, so a harness refusal or a remote's
- *   own ruleset burned an authorization the human had already given. Re-running the
- *   identical command against the identical candidate is the same authorized act; what the
- *   unbound counter actually prevented was reuse for a DIFFERENT act, and the binding
- *   prevents that far more precisely. A different command, a moved HEAD, an expired arming,
- *   another target, and every entry written before this change (no `commandSha256`) all stay
- *   consumed forever. Lifetime: `overrideArmingTtlSeconds` from the loaded guard-config,
- *   else 3600s from the first admission — an arming that outlives the session that
- *   requested it is not a retry window. In a Phoenix-governed repository (governance/events
- *   /registry.json present), this local ledger is not the sole authority — see "override
- *   mechanism: Phoenix canonical human authority" below: a checkpoint-bound canonical human
- *   decision is additionally required, its own append-only stream is what is actually
- *   consumed for that admission, and the local ledger is never reached for that path (no
- *   command or reason content is persisted locally there).
- *
- * SIGNED-PUSH ADMISSION (GG-03 only) — ADR-0061 Decision 0, design R1
- *   When GG-03 is the ONLY matching rule, no `PIPELINE_GUARD_OVERRIDE` is in play, and the
- *   command is one plain `git [-C <same root>] push <remote> <source>:<destination>`, the
- *   guard verifies the project's recorded push approval (lib/critical-action-authorization
- *   .mjs `authorizeRecordedPush`) against the OBSERVED candidate, the parsed remote and the
- *   parsed destination ref. `authorized: true` allows the push (exit 0) and appends an audit
- *   entry naming the authorization relied on (`keyReference`, `forCommit`, `destination`);
- *   no token, no typed phrase, no second human act. The Decision-0 test is what removed the
- *   phrase: the signature is per-commit, per-destination, unforgeable by the agent and
- *   verified against a gate-strength committed anchor, so `OVERRIDE GG-03` on top of it
- *   prevents no agent behaviour — it only asks the human to decide twice.
- *   What stays: GG-03 blocks exactly as before whenever no verified approval exists for
- *   THIS commit and THIS destination (the unattended-agent case it was built for); a
- *   `--force`/`+refspec`/`--no-verify` push carrying a valid approval still blocks on ITS
- *   rule, because the admission requires GG-03 to be the single match; a deletion or an
- *   implicit destination is never matched against an attestation, and the denial now says
- *   so. Every failure mode — unparseable command, unconfirmed physical target, unreadable
- *   candidate/State, absent anchor, unwritable ledger, a throw — leaves the refusal exactly
- *   as it was.
- *
- *   Evaluation order: ALL deny rules are always evaluated; consumption is decided on
- *   the FINAL verdict. Only when every matching rule equals the single armed rule id
- *   does the guard consume the token (once, even across multiple matched segments of a
- *   chained command — the arming scope is the whole invocation) and allow (exit 1,
- *   loud stderr notice). If ANY other rule also matches, the guard blocks via that
- *   rule (exit 2) and consumes nothing, ledgers nothing — the override never widens
- *   beyond the single named rule.
- *
- *   FAIL-CLOSED (deliberate inversion of the guard's own fail-open): malformed arming
- *   (fewer than 3 segments, empty token/reason, or an unknown rule id) is ignored —
- *   rules evaluate as if unarmed, and an "override malformed" warning is always
- *   emitted (as an exit-1 warning when nothing blocks, so it is never silent). A
- *   ledger that cannot be appended (e.g. `.claude/` missing) means the override is
- *   NOT applied — normal block, explanatory reason. Rationale: an override without an
- *   audit record would violate the override audit contract; ordinary (unarmed) guard operation
- *   stays fail-open, unchanged.
- *
- *   HONESTY NOTE (gate honesty, docs/operating-model.md, What the model protects, M20): the mechanism cannot
- *   technically distinguish who typed the arming prefix — an agent could arm it
- *   without the PO. The defense is procedural + forensic, not technical: GIT-04
- *   forbids agents to self-arm, the arming is visible in the permission prompt, every
- *   consumption is loudly logged and lands in ledger + handover + telemetry, and the
- *   Critic checks trajectories (E12). This residual risk is documented, not hidden.
- *
- * RULE PROVENANCE — union of three divergent incarnations
- *   [ALL]     force-push (--force/-f), reset --hard, clean with force flag,
- *             remote main deletion, .env staging block
- *   [<PROJECT_A>] +refspec hidden force-push · archive/ tag protection (remote + local;
- *             archive/ tags are the <PROJECT_A> branch archive) · quote-stripping ·
- *             `git clean --force` long-flag coverage
- *   [<PROJECT_B>]      master alongside main · `push -d` short flag · local `branch -d/-D`
- *             main/master · blanket discard `checkout -- .` / `-- *` · staging block
- *             for secrets.yaml (project state/secrets) ·
- *             rm -rf on .git and /config · Remove-Item -Recurse on .git/secrets.yaml
- *   [<PROJECT_C>]  blanket discard via `restore` and bare `git checkout .` · SSH-key/PEM
- *             staging block (id_ed25519/id_rsa/.pem/.key) · clean -f rationale:
- *             untracked content packs (AssetPackA/AssetPackB/AssetPackC/…) would be
- *             deleted · lowercase normalization
- *   [GG-14/GG-15/GG-16] raw-string quote-evasion rules — a legacy guard also blocked
- *             several QUOTED destructive forms that quote-stripping (above) deliberately
- *             lets the union rules miss; this small, high-risk raw-string list
- *             (RAW_BLOCKERS below) closes that specific gap without a full engine revamp.
- *   [GG-17/GG-18/GG-19/GG-20] hook-bypass enforcement (2026-07-09) —
- *             `--no-verify` on any subcommand (union, no adjacency requirement),
- *             `git commit -n` short flag (union, adjacency-scoped to `commit` so
- *             `push -n`/`merge -n`, which mean --dry-run/--no-stat and are NOT hook-
- *             skips, stay allowed), `-c`/`--config-env core.hooksPath` transient
- *             rebind (a fourth, pre-normalization bucket, PRENORM_BLOCKERS below — see
- *             its own header comment for why it cannot live in UNION_BLOCKERS or
- *             RAW_BLOCKERS), and `git config [set] core.hooksPath` persistent rebind
- *             (union). Restores gate honesty (guardrails/git.md GIT-07): the docs now
- *             claim exactly these four ids block exactly these four forms, no more.
- *   Documented micro-hardenings vs. the originals (each marked [hardened] at the rule):
- *   segment-scoped matching `[^|&;]*` instead of `.*`/`[^\n]*` (fewer false positives
- *   across chained commands), flags allowed between `reset` and `--hard`, end-of-segment
- *   anchors for blanket discards, bare `:archive/` refspec, flag/path order for
- *   rm/Remove-Item, `/config` only as absolute path start (no `build/config` hits).
- *   History rewrites are enforced at the push boundary: rebase/amend/filter-branch stay
- *   local and only become destructive via force-push/+refspec — which is blocked.
- *
- * NOT IN THE UNION — machine-/repo-path-specific rules (central artifacts must stay
- * path-independent; two machines with different paths):
- *   - <PROJECT_B>:     rm -rf targeting the local repo path (was: a hardcoded drive path)
- *   - <PROJECT_C>: rm -rf / Remove-Item -Recurse targeting the repo folder name
- *   → Projects re-add these via the per-project guard-config (example below).
- *
- * PER-PROJECT EXTRA DENIES — config instead of fork (denies live here or in the
- * committed settings.json, NOT in .claude/pipeline.json — docs/operating-model.md, Project calibration and extensions):
- *   File:   <project>/.claude/guard-config.json   (committed in the project repo)
- *   Schema: { "extraDenyPatterns": [ { "pattern": "<JS regex body>",
- *                                      "reason": "<agent-facing explanation>",
- *                                      "id": "<optional explicit rule id>" } ] }
- *   Example (re-adds a repo-folder protection, <PROJECT_C>-style):
- *     { "extraDenyPatterns": [
- *         { "pattern": "\\brm\\s+-[a-z]*rf?[a-z]*\\b[^|&;]*acme",
- *           "reason": "rm -rf on the acme repo folder is blocked." } ] }
- *   Semantics:
- *   - Patterns are matched case-insensitively against the QUOTE-STRIPPED command.
- *   - Each entry's rule id is its explicit "id" if given, else `PX-<n>` (1-based
- *     position in the extraDenyPatterns list, counting skipped/invalid entries too).
- *   - Config file absent → union rules only (fail-safe, silent — the normal case).
- *   - Config unreadable/invalid JSON, or an entry without usable "pattern"/regex →
- *     that part is skipped, union stays active, and the guard exits 1 with a WARN so
- *     the broken config is surfaced instead of silently losing project denies.
- *   - Missing "reason" is tolerated (generic reason is generated); pattern still binds.
- *   Config is looked up under $CLAUDE_PROJECT_DIR (set by Claude Code for hooks),
- *   falling back to the process cwd. The override ledger uses the same lookup.
- *
- * WHAT THIS GUARD DOES NOT BLOCK (gate honesty, docs/operating-model.md, What the model protects, M20)
- *   - The everyday workflow: git push (incl. `push origin main` = <PROJECT_A> deploy path),
- *     push -u, tag creation, merge/pull/fetch/commit, deleting FEATURE branches
- *     (part of the branch-archival convention).
- *   - Local history edits without push (rebase/amend/filter-branch) — see above.
- *   - Quoted-path evasion (e.g. `git add ".env"`): inherited trade-off of
- *     quote-stripping; the false-positive protection was judged more valuable by all
- *     three incarnations. Narrowed: a small,
- *     high-risk raw-string list (GG-14/GG-15/GG-16 below) additionally catches quoted
- *     interpreter/remote-wrapper payloads, quoted `git add` of a protected target, and
- *     quoted recursive `rm`/`Remove-Item` of a protected target — the general class
- *     remains an accepted trade-off OUTSIDE that narrow list. Accepted residual risk:
- *     prose that literally quotes a full interpreter invocation or a quoted protected
- *     path may overblock — the escape is a manual commit by the PO, or the override
- *     mechanism.
- *   - Aliases `del`/`rd` (cmd.exe) and `ri` (PowerShell alias of Remove-Item) are not
- *     matched — only the literal `rm`/`Remove-Item` command forms are.
- *   - Obfuscation: variable indirection, base64, command substitution, bundled short
- *     flags (`-uf`). PowerShell parameter abbreviations: all `-r`-prefix abbreviations
- *     of `-Recurse` (`-r`, `-re`, `-rec`, `-recu`, `-recur`, `-recurs`, `-recurse`) are
- *     matched for GG-13/GG-16 targets. Global git options: only the
- *     recognized list (GLOBAL-OPTION NORMALIZATION invariant above) is normalized
- *     away before matching — an unrecognized/novel global option still breaks rule
- *     adjacency and is NOT blocked, exactly like the other obfuscation forms here (not
- *     silently claimed covered). A regex guard is a tripwire,
- *     not a sandbox — permissions + Critic review cover the rest.
- *   - HOOK-BYPASS evasions NOT reached by GG-17/GG-18/GG-19/GG-20 (2026-07-09 —
- *     enumerated deliberately, gate honesty, not silently claimed covered):
- *       - Quoted-value form `git -c "core.hooksPath=..."` — quote-stripping (above)
- *         empties the quoted content before GG-19 ever sees it; the same general
- *         quote-stripping trade-off as everywhere else in this guard, not a gap unique
- *         to this rule.
- *       - `--config-env` breaking `git commit` adjacency: `--config-env` is NOT in the
- *         recognized-global-option list (lib/git-cmd.mjs), so it is never
- *         normalized away and sits between `git` and `commit`, breaking the
- *         `\bgit\s+commit\b` adjacency GG-18 requires — `git --config-env=x=y commit -n`
- *         evades GG-18. GG-17 still catches the `--no-verify` long-form variant of the
- *         same intent regardless of what sits between `git` and the subcommand.
- *       - `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` environment-
- *         variable config injection (git >= 2.31) — the `core.hooksPath` key/value pair
- *         never appears as a `-c`/`git config` token in the command string at all.
- *       - `GIT_CONFIG_GLOBAL=<file>` indirection pointing at an attacker-controlled
- *         config file that itself sets `core.hooksPath` — uncatchable by a command-
- *         string regex; the key never appears in the command string.
- *       - Alias indirection, e.g. `git -c alias.x="commit -n" x` — the literal
- *         `-n`/`--no-verify`/`core.hooksPath` token is hidden one level inside an alias
- *         definition, not in the command actually typed.
- *   - Non-shell tools (Write/Edit/MCP): this hook only sees Bash|PowerShell commands.
- *   - Overblocking is accepted where it errs safe (e.g. `.env.example` is caught by the
- *     `.env` staging rule — inherited from <PROJECT_A>; the PO commits such files manually).
- *   - Who physically typed the arming prefix (see HONESTY NOTE above).
- *   - OPEN (Phase 4): per-project end-to-end verification (plugin hook loading incl.
- *     ${CLAUDE_PLUGIN_ROOT} expansion on Windows, parity check against the three legacy
- *     guards) BEFORE the legacy .claude/hooks/guard-git.mjs copies are retired.
- *
- * MECHANICS
- *   Claude Code pipes the tool-input JSON to stdin: { tool_input: { command } }.
- *   Wired via plugins/pipeline-core/hooks/hooks.json (PreToolUse, matcher Bash|PowerShell).
- *
- * VERIFY (full suite — 1 block case + 1 allow counter-case per deny rule, plus
- * quote-stripping, segment-scoping, guard-config, override-mechanism, and
- * global-git-option-normalization cases; GIT-04/SEC-02):
- *   node plugins/pipeline-core/hooks/guard-git.test.mjs
- * Manual smoke (from the repo root; expect exit codes 2 / 2 / 0):
- *   printf '{"tool_input":{"command":"git push --force origin main"}}' | node plugins/pipeline-core/hooks/guard-git.mjs; echo $?
- *   printf '{"tool_input":{"command":"git add secrets.yaml"}}'          | node plugins/pipeline-core/hooks/guard-git.mjs; echo $?
- *   printf '{"tool_input":{"command":"git push origin main"}}'          | node plugins/pipeline-core/hooks/guard-git.mjs; echo $?
- */
-import { existsSync, readFileSync, appendFileSync, realpathSync } from "node:fs";
+// guard-git.mjs -- git-guard union (R2 of specs/sprint-nova-epic/implementation/one-approval-all-layers-design.md).
+
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-
 import { commitMessageFindings, commitTypeFindings, markerPolicyMode, parseIntegrationTrailerBlock, finishedCommitMessageFindings, ONE_COMMAND_TRAILER_FORM } from "../lib/commit-message-policy.mjs";
 import { stripQuotedSegments, normalizeGlobalGitOptions, tokenizeArgv } from "../lib/git-cmd.mjs";
 import { commitCommandPaths, runningGoldfishCommitNotice } from "../lib/running-goldfish-scope.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { verifyQualityPackageIntegrationPreCommit } from "../lib/signed-quality-package.mjs";
 import { hasAdministrativeDispatch, inspectAdministrativeCommit, administrativeCommitPathspec } from "../lib/administrative-commit-policy.mjs";
-import {
-  LEGACY_GUARD_AUDIT,
-  LEGACY_GUARD_CONFIG,
-  LEGACY_STATE,
-  NEUTRAL_GUARD_AUDIT,
-  NEUTRAL_GUARD_CONFIG,
-  NEUTRAL_STATE,
-  resolveProjectAuthorityPaths,
-} from "../lib/project-authority.mjs";
+import { LEGACY_GUARD_AUDIT, LEGACY_GUARD_CONFIG, LEGACY_STATE, NEUTRAL_GUARD_AUDIT, NEUTRAL_GUARD_CONFIG, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { appendGuardOverrideLedgerEntry, guardOverrideLedger, readGuardOverrideLedgerEntries } from "../lib/guard-override-ledger.mjs";
 import { UNION_BLOCKERS, RAW_BLOCKERS, PRENORM_BLOCKERS, dangerousGitFindings } from "./git-dangerous-policy.mjs";
-import { RECURSIVE_DELETE_RULE_ID, recursiveDeleteFinding } from "./recursive-delete-policy.mjs";
-import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-import { msysToWindows, relativeUnderRoot, sameNativePath } from "../lib/path-spelling.mjs";
-
+import { recursiveDeleteFinding } from "./recursive-delete-policy.mjs";
+import { msysToWindows, relativeUnderRoot } from "../lib/path-spelling.mjs";
+import { EXTRA_BLOCKERS, KNOWN_RULE_IDS, OVERRIDE_ARMING_TTL_DEFAULT_SECONDS, admitSignedPush, admitsRetry, emit, exactKeys, ledgers, matched, normalizePathspecLexically, notices, observedCandidateCommit, overrideTarget, parseInlineArming, phoenixAuthorityArming, readPhoenixOverrideReference, sha256, splitOverrideValue, warnings } from "../lib/guard-git-support.mjs";
 
 // The plugin root this guard is itself running from -- same self-location resolution
 // guard-lifecycle-ready.mjs / guard-human-override.mjs already use (`resolve(dirname(
@@ -315,13 +42,14 @@ function pipelineStateScriptRef() {
 }
 
 const GOVERNANCE_AUTHORITY_CLI = fileURLToPath(new URL("../scripts/governance-authority.mjs", import.meta.url));
-const PHOENIX_OVERRIDE_REFERENCE_SCHEMA = "pipeline.git-override-authority-reference.v1";
 
 // ---- read tool input (fail-open) --------------------------------------------------
 let cmd = "";
+
 // C23 (Antigravity greenfield F24): the Antigravity adapter starts this hook in the project root and carries the directory the command
 // really runs in as tool_input.cwd, so a child in its own worktree had `-F scratch/msg.txt` looked up in the parent repository.
 let toolCwd = null;
+
 try {
   const input = JSON.parse(readFileSync(0, "utf8"));
   cmd = String(input?.tool_input?.command ?? input?.tool_input?.CommandLine ?? "");
@@ -338,44 +66,19 @@ if (!cmd) process.exit(0);
 // stripQuotedSegments/normalizeGlobalGitOptions now live in ../lib/git-cmd.mjs
 // (extracted verbatim — zero behavior change).
 const stripped = stripQuotedSegments(cmd);
+
 const c = stripped.toLowerCase();
 
 // ---- normalize: strip recognized global git options between `git` and the subcommand
 // (a Phase-4 finding — see header GLOBAL-OPTION NORMALIZATION invariant) ------
 const normalizedC = normalizeGlobalGitOptions(c);
+
 const normalizedStripped = normalizeGlobalGitOptions(stripped);
 
-// ---- union deny rules (provenance per rule; matched against `normalizedC`) ----------
-/** @type {Array<{id: string, re: RegExp, why: string, origin: string}>} */
-
-// ---- raw-string high-risk rules (quote-evasion hardening) ---
-// A deliberate, narrow addition alongside the QUOTE-STRIPPING invariant above (which
-// stays the general, accepted trade-off): matched against `rawForQuoteRules` (the RAW,
-// non-quote-stripped, non-global-opt-normalized command, arming prefix excluded — see
-// below) so a small high-risk list of quoted destructive forms is caught without a full
-// engine revamp. Same shape/contract as UNION_BLOCKERS (id/re/why/origin), evaluated in
-// the same matched-loop, so override/ledger semantics apply unchanged.
-/** @type {Array<{id: string, re: RegExp, why: string, origin: string}>} */
-
-// ---- pre-normalization deny rules (matched against `c` — BEFORE normalizeGlobalGitOptions;
-// hook-bypass enforcement, 2026-07-09) -----------------------------------
-// `c` is quote-stripped (protects prose mentions, same as UNION_BLOCKERS) but NOT
-// global-opt-normalized. This is the ONLY bucket with both properties, and GG-19 needs
-// exactly that combination:
-//   - normalizedC is wrong: normalizeGlobalGitOptions() strips the `-c <arg>` token
-//     itself (lib/git-cmd.mjs GIT_GLOBAL_OPT_SPACE_ARG) BEFORE normalizedC is built —
-//     matching against normalizedC would mean the guard never sees the `-c
-//     core.hooksPath=...` form it exists to catch.
-//   - rawForQuoteRules is wrong: that string is NOT quote-stripped, so a commit message
-//     or a doc that literally mentions "core.hooksPath" in prose would self-block a
-//     session with no human present to run the override.
-/** @type {Array<{id: string, re: RegExp, why: string, origin: string}>} */
-
-// ---- per-project extra denies (config, not fork) ----------------------------------
-const BASH_ARM_RE = /^PIPELINE_GUARD_OVERRIDE=(?:'([^']*)'|"([^"]*)"|(\S+))\s+([\s\S]*)$/;
-const PS_ARM_RE = /^\$env:PIPELINE_GUARD_OVERRIDE\s*=\s*(?:'([^']*)'|"([^"]*)")\s*;\s*([\s\S]*)$/i;
 const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+
 const governanceScope = observeGovernanceScope({ rootDir: projectDir });
+
 if (!governanceScope.requiresEnforcement) {
   // The shipped dangerous union remains independent of project enrollment.
   // No project conventions, keys, override consumption or audit writes occur.
@@ -386,30 +89,36 @@ if (!governanceScope.requiresEnforcement) {
   }
   process.exit(0);
 }
+
 const authority = resolveProjectAuthorityPaths({ rootDir: projectDir });
+
 const guardConfigRelPath = authority.status === "ready"
   ? authority.guardConfig
   : (existsSync(join(projectDir, NEUTRAL_GUARD_CONFIG)) ? NEUTRAL_GUARD_CONFIG : LEGACY_GUARD_CONFIG);
+
 const guardAuditRelPath = authority.status === "ready"
   ? authority.guardAudit
   : (existsSync(join(projectDir, NEUTRAL_GUARD_AUDIT)) ? NEUTRAL_GUARD_AUDIT : LEGACY_GUARD_AUDIT);
+
 // Same resolve-then-fall-back shape the two paths above use. Read ONLY by the GG-03
 // signed-push admission below; an unreadable/absent State is simply "no approval", never
 // an allow.
 const guardStateRelPath = authority.status === "ready"
   ? (authority.state ?? NEUTRAL_STATE)
   : (existsSync(join(projectDir, NEUTRAL_STATE)) ? NEUTRAL_STATE : LEGACY_STATE);
+
 const configPath = join(projectDir, guardConfigRelPath);
-const warnings = [];
-/** @type {Array<{id: string, re: RegExp, why: string, origin: string}>} */
-const EXTRA_BLOCKERS = [];
+
 let projectConfig = null;
+
 let rawConfig = null;
-try {
+
+if (true) { try {
   rawConfig = readFileSync(configPath, "utf8");
 } catch {
   // File absent → union only. Fail-safe and silent: this is the normal case.
-}
+} }
+
 if (rawConfig !== null) {
   try {
     const cfg = JSON.parse(rawConfig);
@@ -442,46 +151,16 @@ if (rawConfig !== null) {
   }
 }
 
-const KNOWN_RULE_IDS = new Set([
-  ...UNION_BLOCKERS.map((r) => r.id),
-  ...RAW_BLOCKERS.map((r) => r.id),
-  ...PRENORM_BLOCKERS.map((r) => r.id),
-  ...EXTRA_BLOCKERS.map((r) => r.id),
-  RECURSIVE_DELETE_RULE_ID,
-]);
-
-// ---- override mechanism: arming parse ------------------------------------------------
-// Accepted grammar (normative): parsed from the RAW command, before quote-
-// stripping — the reason segment may contain spaces (bash quoted / PowerShell quoted).
-
-function parseInlineArming(rawCmd) {
-  const bash = rawCmd.match(BASH_ARM_RE);
-  if (bash) return { value: bash[1] ?? bash[2] ?? bash[3] ?? "", remainder: bash[4] ?? "" };
-  const ps = rawCmd.match(PS_ARM_RE);
-  if (ps) return { value: ps[1] ?? ps[2] ?? "", remainder: ps[3] ?? "" };
-  return null;
-}
-
-/** Split "<rule>|<token>|<reason>" on the FIRST TWO "|" — reason may itself contain "|". */
-function splitOverrideValue(value) {
-  const firstPipe = value.indexOf("|");
-  if (firstPipe === -1) return null;
-  const secondPipe = value.indexOf("|", firstPipe + 1);
-  if (secondPipe === -1) return null;
-  return {
-    rule: value.slice(0, firstPipe),
-    token: value.slice(firstPipe + 1, secondPipe),
-    reason: value.slice(secondPipe + 1),
-  };
-}
-
-const notices = [];
 const inlineArm = parseInlineArming(cmd);
+
 // raw (NOT quote-stripped, NOT global-opt-normalized), lowercased, with the inline
 // override arming prefix excluded so an arming REASON text can never trip RAW_BLOCKERS.
 const rawForQuoteRules = ((inlineArm && inlineArm.remainder) ?? cmd).toLowerCase();
+
 const envArmRaw = process.env.PIPELINE_GUARD_OVERRIDE;
+
 let armingRaw = null;
+
 if (inlineArm) {
   armingRaw = inlineArm.value;
   if (envArmRaw) {
@@ -495,6 +174,7 @@ if (inlineArm) {
 
 /** @type {null | {malformed: true, reason: string} | {malformed: false, rule: string, token: string, reason: string}} */
 let arming = null;
+
 if (armingRaw !== null) {
   const parsed = splitOverrideValue(armingRaw);
   if (process.env.PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE === "1") {
@@ -508,334 +188,55 @@ if (armingRaw !== null) {
   }
 }
 
-// ---- override mechanism: consumption ledger -------------------------------------------
-function sha256(value) {
-  return createHash("sha256").update(value).digest("hex");
-}
-function overrideTarget() {
-  let coordinator;
-  try { coordinator = realpathSync(projectDir); } catch { return { ok: false }; }
-  const roots = new Set([coordinator]);
-  // An override ledger may be written only when every git invocation is bound to
-  // the coordinator's one physical project root. `-C` can be confirmed with a
-  // realpath comparison below. `--git-dir` and `--work-tree` can each select a
-  // different repository/worktree without a safe root proof in this hook, so an
-  // armed override rejects them before either consumption lookup or append.
-  // GIT_DIR/GIT_WORK_TREE have the same target-selection power even when passed
-  // through a shell assignment or env wrapper, so they are rejected as well.
-  // (Detection intentionally covers both --option=value and --option <value>.)
-  const targetCommand = inlineArm?.remainder ?? cmd;
-  if (/(?:^|[\s;&|])(?:GIT_DIR|GIT_WORK_TREE)\s*=|\$env:(?:GIT_DIR|GIT_WORK_TREE)\s*=/iu.test(targetCommand)) return { ok: false };
-  for (const segment of targetCommand.split(/[;&|]+/u)) {
-    if (!/\bgit\b/u.test(segment)) continue;
-    const gitIndex = segment.search(/\bgit\b/u);
-    const gitTail = segment.slice(gitIndex + 3);
-    if (/(?:^|\s)--(?:git-dir|work-tree)(?:\s|=|$)/u.test(gitTail)) return { ok: false };
-    for (const match of segment.matchAll(/(?:^|\s)-C\s+((?:"[^"]*"|'[^']*'|[^\s;&|])+)/gu)) {
-      const raw = match[1];
-      const value = (raw.startsWith("\"") && raw.endsWith("\"")) || (raw.startsWith("'") && raw.endsWith("'")) ? raw.slice(1, -1) : raw;
-      // C20 separator sweep: a native spelling of the coordinator root (MSYS, drive-letter case) is that root.
-      const physical = process.platform === "win32" ? msysToWindows(value) : value;
-      try {
-        const real = realpathSync(resolve(coordinator, physical));
-        roots.add(sameNativePath(real, coordinator) ? coordinator : real);
-      } catch { return { ok: false }; }
-    }
-  }
-  if (roots.size !== 1 || !roots.has(coordinator)) return { ok: false };
-  return { ok: true, root: coordinator, sha256: sha256(coordinator) };
-}
-// D56 (2): the ledger lives under the target repository's common Git directory and leaves the tracked
-// tree. A tree ledger an older build left is read first, so its consumed tokens stay consumed; a root
-// without Git keeps the tree path resolved above. Resolved once per root and hook run.
-const ledgers = new Map();
 function ledgerFor(target) {
   if (!ledgers.has(target.root)) ledgers.set(target.root, guardOverrideLedger(target.root, { treeFallback: guardAuditRelPath }));
   return ledgers.get(target.root);
 }
+
 function ledgerLabel() {
   try { return ledgerFor({ root: realpathSync(projectDir) }).label; } catch { return guardAuditRelPath; }
 }
+
 function readLedgerEntries(target) {
   // absent/unreadable ledger -> nothing consumed yet; a corrupt line is ignored (read side stays fail-open).
   return readGuardOverrideLedgerEntries(ledgerFor(target));
 }
+
 function findConsumption(rule, token, target) {
   return readLedgerEntries(target).find((e) => e && e.rule === rule && e.token === token && (!e.targetSha256 || e.targetSha256 === target.sha256)) ?? null;
 }
+
 function appendLedger(entry, target) {
   return appendGuardOverrideLedgerEntry(ledgerFor(target), entry); // false: fail-closed, caller must NOT apply the override
 }
 
-// ---- override mechanism: what an arming is bound to, and how long it lives -------------
-// R2 of specs/sprint-nova-epic/implementation/one-approval-all-layers-design.md. The token
-// used to be spent by the MATCH — before anything downstream had decided whether the
-// command would run at all — so a harness refusal or a remote's own ruleset burned an
-// authorization the human had already given (measured twice in the v0.5.3 release). The
-// ledger entry now records WHAT was authorized (`commandSha256`, `candidateCommit`) and how
-// long the arming lives (`expiresAt`); a re-presentation that reproduces all of it exactly
-// is admitted again and appended as a `retry`, so the audit trail gains detail rather than
-// losing it. Everything that differs — a different command, a moved HEAD, an expired
-// arming, another physical target — needs a fresh token exactly as before, and so does
-// every entry written before this change (they carry no `commandSha256`, so they can never
-// satisfy the retry test: a pre-existing ledger does not become re-usable).
-const OVERRIDE_ARMING_TTL_DEFAULT_SECONDS = 3600;
 function overrideArmingTtlSeconds() {
   const configured = projectConfig?.overrideArmingTtlSeconds;
   return typeof configured === "number" && Number.isFinite(configured) && configured > 0
     ? configured
     : OVERRIDE_ARMING_TTL_DEFAULT_SECONDS;
 }
-/** One git object id read out of the confirmed physical target, or null. Never throws. */
-function gitObjectId(root, args) {
-  try {
-    const result = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 });
-    if (!isSuccessfulSpawn(result)) return null;
-    const value = String(result.stdout ?? "").trim();
-    return /^[0-9a-f]{40,64}$/.test(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-function observedCandidateCommit(target) {
-  return gitObjectId(target.root, ["rev-parse", "--verify", "--end-of-options", "HEAD"]);
-}
-/**
- * May an arming that is already in the ledger be presented again?
- *
- * Stricter than the design's letter in exactly one place, stated so nobody reads it as an
- * oversight: an UNOBSERVABLE candidate (no repository, no git, an unreadable HEAD → `null`)
- * never admits a retry, although two nulls are trivially "identical". "The same authorized
- * act" is an argument ABOUT a candidate; where there is none to compare, the one-time rule
- * stands unchanged.
- */
-function admitsRetry(prior, { commandSha256, candidateCommit, target, nowMs }) {
-  if (!prior || typeof prior.commandSha256 !== "string" || prior.commandSha256 !== commandSha256) return false;
-  if (typeof candidateCommit !== "string" || prior.candidateCommit !== candidateCommit) return false;
-  if (prior.targetSha256 !== target.sha256) return false;
-  const expiresAtMs = Date.parse(prior.expiresAt ?? "");
-  return Number.isFinite(expiresAtMs) && nowMs < expiresAtMs;
-}
 
-// ---- GG-03: a verified push signature IS the confirmation ------------------------------
-// R1 of the same design, under ADR-0061 Decision 0. `OVERRIDE GG-03` after a verified,
-// per-commit, per-destination Ed25519 approval for `kind: push` prevents no agent behaviour
-// the signature does not already prevent: the signature names the commit AND the
-// destination ref, cannot be produced by the agent, and is verified against an anchor
-// committed at gate strength. The typed phrase only asks the human to decide again.
-//
-// Scope, deliberately narrow:
-//   - GG-03 must be the ONLY matching rule. A `--force`/`+refspec`/`--no-verify` push
-//     carrying a perfectly valid approval still blocks on ITS rule — the "every matching
-//     rule must be the single admitted rule" invariant is untouched.
-//   - No arming may be present. An armed (or malformed) `PIPELINE_GUARD_OVERRIDE` keeps
-//     today's token route exactly as it is; the two mechanisms never interleave.
-//   - The command must be one plain `git [-C <same root>] push <remote> <src>:<dst>`. A
-//     deletion (`--delete main`, `:main`) or an implicit destination cannot be matched
-//     against an attestation, because an approval names a ref and guessing one is how a
-//     verifier turns into a rubber stamp. The denial now says so instead of leaving the
-//     operator to infer it.
-// Failure of ANY kind — unparseable command, unconfirmed target, unreadable candidate,
-// unreadable State, absent anchor, unwritable ledger, a throw — leaves the refusal exactly
-// as it was. There is no path here that converts an error into an allow.
-const PUSH_SAFE_FLAGS = new Set([
-  "--dry-run", "--porcelain", "--verbose", "-v", "--quiet", "-q", "--atomic", "--no-atomic",
-  "--set-upstream", "-u",
-]);
 const SIGNED_ROUTE_HINT =
   "A push approval that verifies for THIS commit, THIS remote and THIS destination ref lifts GG-03 with no token and no " +
   `typed phrase (record one: node ${pipelineStateScriptRef()} approve-push --by <name> --remote <remote> ` +
   "--destination <full-ref> --proof-request <path> --proof-authority <path> --proof <path>). The push must write its " +
   "destination out (`HEAD:refs/heads/<branch>`): an approval names a ref, and a command that names none cannot be matched against it.";
-function parseAttestablePush(rawCmd) {
-  let single = false;
-  let double = false;
-  let escaped = false;
-  for (const ch of rawCmd) {
-    if (escaped) { escaped = false; continue; }
-    if (ch === "\\" && !single) { escaped = true; continue; }
-    if (!single && (ch === "$" || ch === "`" || "*?[]{}~".includes(ch))) {
-      return { ok: false, reason: "the command contains shell expansion or glob syntax" };
-    }
-    if (ch === "'" && !double) single = !single;
-    else if (ch === '"' && !single) double = !double;
-  }
-  if (single || double || escaped) return { ok: false, reason: "the command's quoting is incomplete or ambiguous" };
-  if (/&&|\|\||[;|\n\r`<>]|\$\(/.test(stripQuotedSegments(rawCmd))) {
-    return { ok: false, reason: "the push must be a standalone command (no shell bundle, pipe, redirection or substitution)" };
-  }
-  const tokens = tokenizeArgv(rawCmd);
-  if (tokens[0]?.toLowerCase() !== "git") return { ok: false, reason: "the command is not a bare `git` invocation" };
-  let i = 1;
-  // A `-C <path>` is tolerated here ONLY because overrideTarget() proves separately that
-  // every git invocation in the command names the one coordinator root; any other global
-  // repository override is refused below with the rest of the option surface.
-  if (tokens[i] === "-C") i += 2;
-  if (tokens[i]?.toLowerCase() !== "push") {
-    return { ok: false, reason: "only `git [-C <path>] push` can be matched against an approval" };
-  }
-  i += 1;
-  const positionals = [];
-  for (; i < tokens.length; i += 1) {
-    const token = tokens[i];
-    if (PUSH_SAFE_FLAGS.has(token)) continue;
-    if (token.startsWith("-")) return { ok: false, reason: "the push carries an option that cannot be bound to one source commit" };
-    positionals.push(token);
-  }
-  if (positionals.length !== 2) {
-    return { ok: false, reason: "the push must name exactly one remote and exactly one explicit `<source>:<destination>` refspec" };
-  }
-  const [remote, refspec] = positionals;
-  const colon = refspec.indexOf(":");
-  if (colon === -1) return { ok: false, reason: "the push does not write out its destination ref" };
-  const source = refspec.slice(0, colon);
-  const destination = refspec.slice(colon + 1);
-  if (!remote || !source || !destination || source.startsWith("+")) {
-    return { ok: false, reason: "the refspec is deleting, forced, or source-ambiguous" };
-  }
-  return { ok: true, remote, source, destination };
-}
-async function admitSignedPush() {
-  const binding = parseAttestablePush(cmd);
-  if (!binding.ok) {
-    return { admitted: false, note: `Signed-approval route: not applicable — ${binding.reason}. ${SIGNED_ROUTE_HINT}` };
-  }
-  const target = overrideTarget();
-  if (!target.ok) {
-    return {
-      admitted: false,
-      note: `Signed-approval route: not applicable — command target and audit target are not one confirmed physical project. ${SIGNED_ROUTE_HINT}`,
-    };
-  }
-  const commit = gitObjectId(target.root, ["rev-parse", "--verify", "--end-of-options", `${binding.source}^{commit}`]);
-  const tree = commit === null ? null : gitObjectId(target.root, ["rev-parse", "--verify", "--end-of-options", `${commit}^{tree}`]);
-  if (commit === null || tree === null) {
-    return { admitted: false, note: `Signed-approval route: refused (PUSH-PROOF-CANDIDATE-UNRESOLVED). ${SIGNED_ROUTE_HINT}` };
-  }
-  let state;
-  try {
-    state = JSON.parse(readFileSync(join(projectDir, guardStateRelPath), "utf8"));
-  } catch {
-    return { admitted: false, note: `Signed-approval route: refused (PUSH-PROOF-STATE-UNREADABLE). ${SIGNED_ROUTE_HINT}` };
-  }
-  // Loaded lazily: this module chain (policy reader, request digests, Ed25519 verifier) is
-  // needed by roughly no Bash call at all, and this hook runs on every one of them.
-  const { authorizeRecordedChatPush, authorizeRecordedPush } = await import("../lib/critical-action-authorization.mjs");
-  const chat = authorizeRecordedChatPush({
-    projectDir,
-    anchorDir: projectDir,
-    state,
-    candidate: { commit, tree },
-    remote: binding.remote,
-    destination: binding.destination,
-  });
-  if (chat.authorized === true) {
-    const appended = appendLedger({
-      ts: new Date().toISOString(),
-      rule: "GG-03",
-      route: "chat-push-approval",
-      reason: "a verified chat push approval for this candidate, remote and destination ref",
-      commandSha256: sha256(cmd),
-      candidateCommit: commit,
-      status: "authorized",
-      keyReference: "chat-attributed-unattested",
-      forCommit: commit,
-      destination: binding.destination,
-      targetSha256: target.sha256,
-    }, target);
-    if (!appended) {
-      return {
-        admitted: false,
-        note: `Signed-approval route: NOT applied — the audit ledger (${ledgerLabel()}) could not be written, so the `
-          + "verified chat approval is not acted on (fail-closed, exactly like an override without an audit record).",
-      };
-    }
-    return { admitted: true, keyReference: "chat-attributed-unattested", forCommit: commit, destination: binding.destination };
-  }
-  const verdict = authorizeRecordedPush({
-    projectDir,
-    anchorDir: projectDir, // the governed session root IS the confirmed target here
-    state,
-    candidate: { commit, tree },
-    remote: binding.remote,
-    destination: binding.destination,
-    now: new Date().toISOString(),
-  });
-  if (verdict.authorized !== true) {
-    return { admitted: false, note: `Signed-approval route: refused (${verdict.code}). ${SIGNED_ROUTE_HINT}` };
-  }
-  // The authorization this admission relied on, in the same ledger as every override — with
-  // the raw command deliberately reduced to its digest. `remote` is any positional the
-  // command supplied and can be a credential-bearing URL (SEC-01, and the reason guard-push
-  // refuses to echo it either); the audit question here is "which approval did I believe",
-  // which the fields below answer without transporting the operand.
-  const appended = appendLedger({
-    ts: new Date().toISOString(),
-    rule: "GG-03",
-    route: "signed-push-approval",
-    reason: "a verified human push approval for this candidate, remote and destination ref",
-    commandSha256: sha256(cmd),
-    candidateCommit: commit,
-    status: "authorized",
-    keyReference: verdict.keyReference,
-    forCommit: commit,
-    destination: binding.destination,
-    targetSha256: target.sha256,
-  }, target);
-  if (!appended) {
-    return {
-      admitted: false,
-      note: `Signed-approval route: NOT applied — the audit ledger (${ledgerLabel()}) could not be written, so the ` +
-        "verified approval is not acted on (fail-closed, exactly like an override without an audit record).",
-    };
-  }
-  return { admitted: true, keyReference: verdict.keyReference, forCommit: commit, destination: binding.destination };
-}
 
-// ---- override mechanism: Phoenix canonical human authority ----------------------------
-// Restored from 998a609 (dropped wholesale by the 0.5.2 integration merge 75b8361). In a
-// Phoenix-governed repository an agent-invented one-time token is NOT authority: the
-// override additionally requires a checkpoint-bound canonical human-governance decision,
-// scoped to this exact repository, candidate, rule and guard artifact digest, and it is
-// consumed in the append-only human stream. This ADDS a requirement on top of the local
-// consumption ledger below — it must FALL THROUGH to that ledger's per-command binding,
-// retry admission and TTL rather than exiting in its place, or Phoenix governance would
-// create a second, weaker way to permit the same class of command the ledger below
-// refuses (fixed 2026-08-27: an earlier version exited immediately on a successful
-// Phoenix consumption, so the local ledger's commandSha256/candidateCommit/target binding
-// and audit record were never reached for a Phoenix admission). The canonical decision's
-// OWN scope binds repository/candidate/packageId/action/environment/artifacts but not the
-// literal command text, so it is deliberately treated as single-shot here too: this block
-// always re-attempts consumption fresh (it never skips based on the local ledger's retry
-// admission), so a second presentation of the identical command is refused by the
-// canonical decision's own single-use disposition before the local ledger is even
-// consulted — the local ledger's retry admission therefore only ever matters for
-// non-Phoenix overrides. `nowEpochMs`/`observedAtEpochMs` sent to the governance-authority
-// CLI are this process's own clock reading, never the agent-supplied reference file's
-// claim, so the canonical decision's TTL cannot be defeated by an agent asserting a
-// friendlier "now".
-function exactKeys(value, keys) { return value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key)); }
 function phoenixGovernedProject() { return existsSync(join(projectDir, "governance", "events", "registry.json")); }
+
 function currentCandidate() {
   const invoked = spawnSync("git", ["-C", projectDir, "rev-parse", "HEAD", "HEAD^{tree}"], { encoding: "utf8", timeout: 5000 });
   const lines = isSuccessfulSpawn(invoked) ? invoked.stdout.trim().split("\n") : [];
   return lines.length === 2 && /^[a-f0-9]{40,64}$/u.test(lines[0]) && /^[a-f0-9]{40,64}$/u.test(lines[1]) ? { commit: lines[0], tree: lines[1] } : null;
 }
-function readPhoenixOverrideReference(reference) {
-  if (typeof reference !== "string" || reference === "" || reference.length > 512) return null;
-  let value;
-  try { value = JSON.parse(readFileSync(reference, "utf8")); } catch { return null; }
-  if (!exactKeys(value, ["schema", "authorityRequest", "consumption"]) || value.schema !== PHOENIX_OVERRIDE_REFERENCE_SCHEMA
-    || !exactKeys(value.authorityRequest, ["schema", "repositoryFingerprint", "decisionId", "candidate", "checkpoint", "nowEpochMs"])
-    || value.authorityRequest.schema !== "pipeline.governance-authority-request.v1"
-    || !exactKeys(value.consumption, ["decisionId", "eventId", "idempotencyKey", "observedAtEpochMs"])) return null;
-  return value;
-}
+
 function invokeGovernanceAuthority(flag, request) {
   const invoked = spawnSync(process.execPath, [GOVERNANCE_AUTHORITY_CLI, "--repo", projectDir, flag, JSON.stringify(request)], { encoding: "utf8", timeout: 5000 });
   if (!isSuccessfulSpawn(invoked)) return null;
   try { return JSON.parse(invoked.stdout); } catch { return null; }
 }
+
 function consumePhoenixOverrideAuthority(reference, rule) {
   const expectedCandidate = currentCandidate();
   if (!expectedCandidate) return "the current repository candidate could not be read";
@@ -878,20 +279,6 @@ function consumePhoenixOverrideAuthority(reference, rule) {
   if (consumed?.consumed !== true || consumed.outcome !== "appended" || consumed.decisionId !== authority.decisionId) return "the canonical human-governance decision could not be consumed";
   return null;
 }
-// Adapted, NOT verbatim: at 998a609 the authority reference was a fourth segment produced
-// by splitOverrideValue. That parser is a merge-introduced binding whose three-segment
-// contract (guardrails/git.md GIT-04, "the reason may itself contain |") the protected
-// suite relies on, so it stays untouched; the same split is performed one level later and
-// only on the Phoenix path. Semantics are identical to 998a609:531-543: everything before
-// the third "|" is the reference, everything after it is the reason. Both halves must be
-// non-empty, otherwise there is no reference and the fail-closed block below fires.
-function phoenixAuthorityArming(reasonSegment) {
-  const thirdPipe = reasonSegment.indexOf("|");
-  if (thirdPipe === -1) return { reference: null, reason: reasonSegment };
-  const reference = reasonSegment.slice(0, thirdPipe);
-  const reason = reasonSegment.slice(thirdPipe + 1);
-  return reference === "" || reason === "" ? { reference: null, reason } : { reference, reason };
-}
 
 // ---- verdict -------------------------------------------------------------------------
 function formatBlockHeader(rule) {
@@ -902,6 +289,7 @@ function formatBlockHeader(rule) {
     `Command: ${cmd}`
   );
 }
+
 function overrideProcedureText(rule) {
   const phoenixReference = phoenixGovernedProject()
     ? `\n  Phoenix:    PIPELINE_GUARD_OVERRIDE="${rule.id}|<token>|<authority-reference.json>|<reason>" <command>\n  The reference must resolve and consume a canonical decision scoped to OVERRIDE.${rule.id}.`
@@ -915,10 +303,7 @@ function overrideProcedureText(rule) {
     `Fallback (mechanism unavailable): the PO runs the command manually in their own terminal — the guard binds agents, not humans.`
   );
 }
-function emit(code, lines) {
-  process.stderr.write(lines.filter(Boolean).join("\n") + "\n");
-  process.exit(code);
-}
+
 function blockNormal(rule) {
   const lines = [formatBlockHeader(rule), overrideProcedureText(rule)];
   if (arming?.malformed) {
@@ -927,6 +312,7 @@ function blockNormal(rule) {
   lines.push(...notices);
   emit(2, lines);
 }
+
 function blockNonOverridable(rule) {
   const lines = [
     formatBlockHeader(rule),
@@ -936,6 +322,7 @@ function blockNonOverridable(rule) {
   lines.push(...notices);
   emit(2, lines);
 }
+
 function blockOverrideConsumed(rule, priorEntry) {
   const lines = [
     formatBlockHeader(rule),
@@ -948,6 +335,7 @@ function blockOverrideConsumed(rule, priorEntry) {
   ];
   emit(2, lines);
 }
+
 function blockLedgerFailure(rule) {
   const lines = [
     formatBlockHeader(rule),
@@ -958,6 +346,7 @@ function blockLedgerFailure(rule) {
   ];
   emit(2, lines);
 }
+
 function blockTargetBindingFailure(rule) {
   emit(2, [
     formatBlockHeader(rule),
@@ -966,6 +355,7 @@ function blockTargetBindingFailure(rule) {
     ...notices,
   ]);
 }
+
 function allowWithOverride(status, expiresAt) {
   const lines = [
     status === "retry"
@@ -977,10 +367,12 @@ function allowWithOverride(status, expiresAt) {
   ];
   emit(1, lines);
 }
+
 // Restored from 998a609:722-724 (verbatim) — the Phoenix authority refusal.
 function blockHumanAuthorityFailure(rule, reason) {
   emit(2, [formatBlockHeader(rule), `Override NOT applied: ${reason}.`, overrideProcedureText(rule), ...notices]);
 }
+
 // Adapted from 998a609:725-735: at 998a609 this was the canonicalAuthority=true branch of
 // allowWithOverride, and it used to exit here directly. It no longer does (2026-08-27 fix):
 // a Phoenix admission must still pass through the local consumption ledger below (per-command
@@ -1045,8 +437,10 @@ function gitInvocationCwd(command) {
 }
 
 const invokingGitCwd = gitInvocationCwd(cmd);
+
 let inspection;
-{
+
+if (true) {
   const markerMode = markerPolicyMode(projectConfig);
   inspection = commitMessageFindings(cmd, {
     readFile: (path) => {
@@ -1174,36 +568,6 @@ if (inspection.message !== null) {
       "Rewrite the message with an admitted type prefix (feat/fix/docs/refactor/test/chore/build/ci/perf/style).",
     ]);
   }
-}
-
-/**
- * normalizePathspecLexically(token) -- pure STRING segment collapse for a `--` pathspec
- * literal (GG-22's own fast-path exclusivity question, NVA-B-GG22FIX-2 F3, backlog/evidence/
- * 2026-09-06-nva-b-gg22fix-1-findings.md). No filesystem access -- `existsSync`/`realpathSync`
- * resolve a REAL path on THIS machine, which a pathspec literal being compared against a
- * `backlog/items/`/LEDGER_PATHS string prefix is not. This applies the same `.`/`..` segment
- * arithmetic git itself uses when resolving a pathspec, on the string alone: a `.` segment is
- * dropped; a `..` segment pops the previous segment, or (for a relative token with nothing left
- * to pop) is kept literally -- an escape past the pathspec's own root, which then correctly
- * fails every `backlog/`-prefixed check below instead of silently stopping at the root the way
- * a filesystem `path.resolve` would.
- */
-function normalizePathspecLexically(rawToken, platform = process.platform) {
-  // C20 separator sweep: Git for Windows accepts `\` in a pathspec; split it like `/` there so `backlog\items\x.md` cannot
-  // skip the backlog checks below. POSIX keeps `\` as an ordinary file-name character.
-  const token = platform === "win32" ? rawToken.replace(/\\/gu, "/") : rawToken;
-  const isAbsolute = token.startsWith("/");
-  const out = [];
-  for (const segment of token.split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment === "..") {
-      if (out.length > 0 && out[out.length - 1] !== "..") out.pop();
-      else if (!isAbsolute) out.push("..");
-      continue;
-    }
-    out.push(segment);
-  }
-  return (isAbsolute ? "/" : "") + out.join("/");
 }
 
 // ---- GG-22: a commit must not leave an earlier backlog status-flip unreconciled since ----
@@ -1443,12 +807,16 @@ if (inspection.message !== null) {
   for (const line of running?.warnings ?? []) notices.push(`[git-guard] ${line}`);
 }
 
-const matched = [];
 for (const rule of UNION_BLOCKERS) if (rule.re.test(normalizedC)) matched.push(rule);
+
 for (const rule of RAW_BLOCKERS) if (rule.re.test(rawForQuoteRules)) matched.push(rule);
+
 for (const rule of PRENORM_BLOCKERS) if (rule.re.test(c)) matched.push(rule);
+
 for (const rule of EXTRA_BLOCKERS) if (rule.re.test(normalizedStripped)) matched.push(rule);
+
 const recursiveDelete = recursiveDeleteFinding(cmd, { root: projectDir, cwd: toolCwd ?? process.cwd(), throwawayDirs: projectConfig?.throwawayDirs, guardConfigPath: guardConfigRelPath });
+
 if (recursiveDelete) matched.push(recursiveDelete);
 
 // PO decision 2026-11-10: the author answered in onboarding reaches the local Git config directly before the commit that needs it.
@@ -1472,7 +840,7 @@ if (matched.length > 0) {
   let signed = null;
   if (armingRaw === null && matched.every((r) => r.id === "GG-03")) {
     try {
-      signed = await admitSignedPush();
+      signed = await admitSignedPush({ commandText: cmd, projDir: projectDir, dirPair: { projectDir, anchorDir: projectDir }, stateRel: guardStateRelPath, inArm: inlineArm, appendFn: appendLedger, labelFn: ledgerLabel, routeHint: SIGNED_ROUTE_HINT });
     } catch {
       signed = { admitted: false, note: "Signed-approval route: refused (PUSH-PROOF-ROUTE-ERROR) — the admission path threw, so the rule stands." };
     }
@@ -1486,7 +854,7 @@ if (matched.length > 0) {
   }
   if (signed) notices.push(signed.note);
   if (overrideCoversAll) {
-    const target = overrideTarget();
+    const target = overrideTarget({ projDir: projectDir, inArm: inlineArm, commandText: cmd });
     if (!target.ok) blockTargetBindingFailure(matched[0]);
     // Phoenix-governed repository: the target binding above is necessary but NOT
     // sufficient. Restored from 998a609:748-753 — an ADDITIONAL requirement layered on top

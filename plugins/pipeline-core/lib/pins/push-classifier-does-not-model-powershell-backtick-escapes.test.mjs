@@ -11,7 +11,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { commandIsGitPush } from "../git-cmd.mjs";
 
@@ -80,7 +80,7 @@ test("E RED mirror: removing the backtick, dollar and parenthesis markers turns 
   mkdirSync(dir, { recursive: true });
   try {
     const mirrorPath = join(dir, "git-cmd-mirror.mjs");
-    writeFileSync(mirrorPath, source.replace(needle, "const FAIL_CLOSED_MARKER_RE = /[{]|[\\u2018-\\u201F]/u;"));
+    writeFileSync(mirrorPath, source.replace(needle, "const FAIL_CLOSED_MARKER_RE = /[{]|[\\u2018-\\u201F]/u;").replace(/(from\s+)"(\.{1,2}\/[^"]+)"/gu, (_m, f, s) => `${f}"${pathToFileURL(resolve(here, "..", s)).href}"`));
     const mirror = await import(pathToFileURL(mirrorPath).href);
     const markerOnly = ["git pu`sh origin main", 'Write-Output "$(git push)"', 'git commit -m "$(Get-Date)"'];
     const flipped = markerOnly.filter((cmd) => commandIsGitPush(cmd) === true && mirror.commandIsGitPush(cmd) === false);

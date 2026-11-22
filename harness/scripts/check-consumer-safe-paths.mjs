@@ -306,11 +306,6 @@ export const ALLOWLIST = Object.freeze([
   },
   {
     file: "plugins/pipeline-core/scripts/verify-journal.mjs",
-    match: "because harness/scripts/verify.mjs",
-    reason: "Class B: source comment (`// ...`) citing this repository's own harness/scripts/verify.mjs, not an operator-facing message.",
-  },
-  {
-    file: "plugins/pipeline-core/scripts/verify-journal.mjs",
     match: "node harness/scripts/verify.mjs ...",
     reason: "Class B: source comment (`// ...`) citing this repository's own harness/scripts/verify.mjs, not an operator-facing message.",
   },
@@ -346,7 +341,7 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B: `path.startsWith(\"harness/\")` is internal path-classification logic for this repository's own Critic-packet governance (used only when Critic reviews run inside this repo), not a path assumption about a consumer's tree.",
   },
   {
-    filePattern: /^plugins\/pipeline-core\/lib\/guard-maintenance-window\.mjs$/u,
+    filePattern: /^plugins\/pipeline-core\/lib\/guard-maintenance-window(?:-kernel-paths-[ab]|-core)?\.mjs$/u,
     reason: "Class B: source comment citing this repository's own Nova-sprint design doc, not an operator-facing message.",
   },
   {
@@ -376,12 +371,12 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B (coordinator-confirmed): names the checker (harness/scripts/check-observation-governance.mjs) that by design only exists in a source checkout; the bootstrap skill's own Observation-governance step already explains this to the agent.",
   },
   {
-    file: "plugins/pipeline-core/lib/po-gate-authority-read.mjs",
+    file: "plugins/pipeline-core/lib/po-gate-authority-read-support.mjs",
     match: "project has the plugin but no setup.mjs",
     reason: "Class B: source comment, not an operator-facing message.",
   },
   {
-    file: "plugins/pipeline-core/lib/po-gate-authority-read.mjs",
+    file: "plugins/pipeline-core/lib/po-gate-authority-read-support.mjs",
     match: "Run node setup.mjs --publish-po-profile",
     reason: "Class unclear: a constructed repair message that names \"the canonical primary checkout\" rather than the current repo, which may or may not make it consumer-reachable in practice. Not confidently classified within this dispatch's budget -- left for the follow-up dispatch's judgment rather than guessed.",
   },
@@ -402,7 +397,7 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B: a protected-paths list for this repository's own internal state-budget validation, self-application-only.",
   },
   {
-    filePattern: /^plugins\/pipeline-core\/scripts\/codex-critic-isolation\.mjs$/u,
+    filePattern: /^plugins\/pipeline-core\/(?:scripts\/codex-critic-isolation|lib\/codex-critic-isolation-cli-support-1)\.mjs$/u,
     reason: "Class B: a protected-artifact-paths list used by this repository's own internal Critic-isolation testing, self-application-only.",
   },
   {
@@ -426,7 +421,7 @@ export const ALLOWLIST = Object.freeze([
     reason: "Class B: three doc comments -- one citing this file's own test path (possibly itself slightly stale; not independently verified), two explaining the now-superseded specs/sprint-nova-epic/... threat-model path CB-1a already fixed at runtime. pipeline-state.mjs is out of this dispatch's edit scope by explicit prohibition regardless of finer classification.",
   },
   {
-    filePattern: /^plugins\/pipeline-core\/scripts\/po-human-approval\.mjs$/u,
+    filePattern: /^plugins\/pipeline-core\/scripts\/po-human-approval(?:-part-\d+)?\.mjs$/u,
     reason: "Class B: source comment citing this repository's own Nova-sprint planning document, not an operator-facing message.",
   },
   {

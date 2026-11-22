@@ -119,6 +119,7 @@ function snapshotRuleset(candidateRoot) {
     [null, "lib/codex-native-critic-tools.mjs"],
     [null, "lib/codex-native-critic-policy.mjs"],
     [null, "lib/git-cmd.mjs"],
+    [null, "lib/git-cmd-core.mjs"],
     [null, "hooks/guard-command-grammar.mjs"],
     [null, "lib/guard-command-grammar-core.mjs"],
     [null, "lib/passive-read-policy.mjs"],

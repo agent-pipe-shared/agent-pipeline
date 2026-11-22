@@ -1,622 +1,30 @@
 // SPDX-License-Identifier: SUL-1.0
-// Guard module "command-catalogue" (layer 4), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep, win32 } from "node:path";
+import { basename, isAbsolute, join, posix, resolve, sep, win32 } from "node:path";
 import { inspectSourceOwnedContinuityVerificationGuardContext, inspectSourceOwnedApprovedControllerCourse } from "../session-requester-bridge.mjs";
 import { readOwnedVerificationPhysicalFile, recheckOwnedVerificationPhysicalRefs, readOwnedVerificationRegistration } from "../owned-continuity-verification.mjs";
 import { inspectOwningVerificationControllerTaskSource } from "../owning-verification-controller-core.mjs";
 import { inspectProjectOnboardingV3, renderProjectOnboardingAction } from "../project-onboarding-v3.mjs";
 import { AUTHOR_IDENTITY_FIELD_MAX_BYTES } from "../project-onboarding-v3-author-identity.mjs";
 import { observePipelineStartPreflight } from "../pipeline-start-preflight-observe-core.mjs";
-import { readState as readDesignCourseState } from "../pipeline-state-core.mjs";
-import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT,AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS } from "./constants.mjs";
-import { MODULE_SLICE_PROPOSAL_SCRIPT } from "./constants.mjs";
-import { exactRoot, matchFlagSpec, simpleWords } from "./shell-grammar.mjs";
+import { RUNNER_CAPABILITIES_SCRIPT, CHECK_PRIVATE_IDENTIFIERS_SCRIPT, CHECK_PO_GATE_AUTHORITY_SCRIPT, ANALYSIS_RUN_SCRIPT, AUDIT_PACK_SCRIPT, HUMAN_APPROVAL_TRACE_SCRIPT, AUTHORITY_RESTORE_SCRIPT, ARCHITECTURE_BASELINE_SCRIPT, CREATE_ADR_SCRIPT, BIND_ADR_PROPOSALS_SCRIPT, ARCHITECTURE_ADOPTION_SCRIPT, ARCHITECTURE_MEASURE_SCRIPT, ARCHITECTURE_FITNESS_SCRIPT, PHOENIX_AUTHORITY_REVISION_SCRIPT, DISPATCH_RECOVERY_SCRIPT, DISPATCH_RECORD_WRITE_SCRIPT, DESIGN_REVIEW_RECEIPT_SCRIPT, MODEL_ROLE_DISPATCH_SELECT_SCRIPT, REGISTER_FEATURE_PACKAGE_SCRIPT, APP_SERVER_SCRIPT, CLONE_HOOK_READINESS_SCRIPT, DOC_READER_COURSE_SCRIPT, DESIGN_COURSE_SCRIPT, DRIVER_SCRIPT, HEX, HOST_REPOSITORY_INIT_SCRIPT, HUMAN_OVERRIDE_SCRIPT, LAUNCH_SCRIPT, MIGRATION_SCRIPT, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCRIPT, ONBOARDING_CONSENT_MARK_SCRIPT, ONBOARDING_SCRIPT, PIPELINE_STATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PO_PROFILE_REPAIR_SCRIPT, PRE_PUSH_HOOK_INSTALL_SCRIPT, PRIVATE_OVERLAY_SCRIPT, PROJECT_AUTHORITY_MIGRATION_SCRIPT, PUSH_INIT_SCRIPT, READBACK_SCRIPT, REFRESH_MANDATORY_HOOKS_SCRIPT, REPAIR_MAP_SCRIPT, SESSION_CAPABILITY_DIAGNOSE_SCRIPT, SESSION_CLEANUP_SCRIPT, SESSION_CRITIC_FINALIZER_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT, START_PREFLIGHT_SCRIPT, TRANSCRIPT_RECOVERY_SCRIPT, V3_BOOTSTRAP_AUTHORITY_SCRIPT, VALID_RUNNERS, MODULE_SLICE_PROPOSAL_SCRIPT, DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+import { exactRoot, simpleWords } from "./shell-grammar.mjs";
 import { isNodeInterpreterWord, relativeUnderRoot, sameNativePath, samePathSpelling } from "../path-spelling.mjs";
 import { resolveSanctionedScriptInvocation, sanctionedDispatchRecordAttestedWriterArgs, sanctionedDocReaderCourseArgs, sanctionedDriverArgs, sanctionedHumanOverrideArgs, sanctionedMigrationArgs, sanctionedOnboardingConsentMarkArgs, sanctionedPipelineStateArgs, sanctionedPoProfileRepairArgs, sanctionedProjectAuthorityMigrationArgs, sanctionedPushInitArgs, sanctionedSessionCleanupArgs, sanctionedSessionCriticFinalizerArgs, sanctionedTranscriptRecoveryArgs } from "./sanctioned-args-scripts.mjs";
 import { sanctionedOnboardingArgs } from "./sanctioned-args-onboarding.mjs";
+import { auditPackRequest, humanApprovalTraceArgs, sanctionedAnalysisRunArgs, sanctionedAntigravityNativeDispatchPrepareArgs, sanctionedArchitectureAdoptionToolArgs, sanctionedArchitectureBaselineArgs, sanctionedBindAdrProposalsArgs, sanctionedCodexNativeDispatchPrepareArgs, sanctionedCreateAdrArgs, sanctionedDesignCourseArgs, sanctionedDesignReviewReceiptArgs, sanctionedDispatchRecoveryArgs, sanctionedModelRoleBootstrapArgs, sanctionedModelRoleDispatchSelectArgs, sanctionedPhoenixRevisionArgs, sanctionedRegisterFeaturePackageArgs, sanctionedRoutineRepairArgs } from "../guard-command-catalogue-core.mjs";
 
-const DESIGN_COURSE_SOURCES = ["input", "prd", "spec", "design", "traceability"];
-
-const DESIGN_COURSE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-
-const DESIGN_COURSE_SHA = /^[a-f0-9]{64}$/u;
-const AUDIT_PACK_ID = /^[a-z][a-z0-9-]{2,63}$/u;
-const AUDIT_PACK_REQUEST = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,220}\.json$/u;
-const auditExact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
-  && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
-
-export function auditPackRequestPath(root, typed, dialect = process.platform === "win32" ? win32 : posix) {
-  if (typeof root !== "string" || typeof typed !== "string") return null;
-  const typedParts = dialect === win32 ? typed.split(/[\\/]/u) : typed.split("/");
-  if (typedParts.some(part => part === "." || part === "..")) return null;
-  const nativeRelative = dialect.isAbsolute(typed) ? dialect.relative(root, typed) : typed;
-  const path = nativeRelative.split(dialect.sep).join("/");
-  return AUDIT_PACK_REQUEST.test(path) && path.split("/").every(part => part && part !== "." && part !== "..")
-    ? path : null;
-}
-
-// Only the source CLI's one --request form. This observes the request path and
-// output scope; audit-pack.mjs remains responsible for proof/candidate checks.
-function auditPackRequest(args, root) {
-  if (args.length !== 3 || !["plan", "build", "publish", "verify"].includes(args[0]) || args[1] !== "--request"
-    || typeof args[2] !== "string" || !isAbsolute(root) || resolve(root) !== root) return null;
-  try {
-    if (realpathSync(root) !== root) return null;
-    const path = auditPackRequestPath(root, args[2]);
-    if (path === null) return null;
-    let cursor = root;
-    const parts = path.split("/");
-    for (const [index, part] of parts.entries()) {
-      cursor = join(cursor, part);
-      const info = lstatSync(cursor);
-      if (info.isSymbolicLink() || realpathSync(cursor) !== cursor
-        || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile() || info.nlink !== 1 || info.size > 1048576)) return null;
-    }
-    const request = JSON.parse(readFileSync(cursor, "utf8"));
-    if (request.repositoryRoot !== root) return null;
-    if (args[0] === "plan") {
-      const keys = ["repositoryRoot", "manifestPath", "packId", "outputPath", "criticPacketIds", "approvalPairs", "verifyEvidencePath"];
-      return (auditExact(request, keys) || auditExact(request, [...keys, "securityEvidencePath"]))
-        && AUDIT_PACK_ID.test(request.packId ?? "") && request.outputPath === `scratch/audit-packs/${request.packId}`
-        ? { verb: "plan" } : null;
-    }
-    if (args[0] === "verify") {
-      if (!auditExact(request, ["repositoryRoot", "packPath"])) return null;
-      return /^scratch\/audit-packs\/[a-z][a-z0-9-]{2,63}$/u.test(request.packPath)
-        || /^specs\/[a-z][a-z0-9-]{2,63}\/evidence\/audit-packs\/[a-z][a-z0-9-]{2,63}$/u.test(request.packPath)
-        ? { verb: "verify" } : null;
-    }
-    const pack = request.plan?.pack;
-    if (!AUDIT_PACK_ID.test(pack?.featureId ?? "") || !AUDIT_PACK_ID.test(pack?.packId ?? "")
-      || pack.outputPath !== `scratch/audit-packs/${pack.packId}`) return null;
-    if (args[0] === "build") return auditExact(request, ["repositoryRoot", "plan"])
-      ? { verb: "build", outputPath: pack.outputPath } : null;
-    const outputPath = `specs/${pack.featureId}/evidence/audit-packs/${pack.packId}`;
-    return auditExact(request, ["repositoryRoot", "plan", "outputPath"]) && request.outputPath === outputPath
-      ? { verb: "publish", outputPath } : null;
-  } catch { return null; }
-}
-
-function humanApprovalTraceArgs(args, root) {
-  if (args[0] !== "--repo" || args[1] !== root || args.length % 2 !== 0) return false;
-  const seen = new Set();
-  for (let index = 2; index < args.length; index += 2) {
-    const flag = args[index], value = args[index + 1];
-    if (seen.has(flag)) return false;
-    seen.add(flag);
-    if (flag === "--commit" ? !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value) : flag === "--format" ? !["table", "json"].includes(value) : true) return false;
-  }
-  return true;
-}
-
-// C19 F2b: the closed analysis-run shape -- `--root` (`.` or the exact root), then optionally one
-// `--commit` (HEAD or a 7-40 char lowercase hex sha) and one `--timeout-seconds` (1..1800, digits only), any order.
-function sanctionedAnalysisRunArgs(args, root) {
-  if (args.length % 2 !== 0) return false;
-  const seen = new Set();
-  for (let index = 0; index < args.length; index += 2) {
-    const flag = args[index], value = args[index + 1];
-    if (seen.has(flag)) return false;
-    seen.add(flag);
-    if (flag === "--root" ? !(value === "." || exactRoot(args, root, index))
-      : flag === "--commit" ? !(value === "HEAD" || /^[0-9a-f]{7,40}$/u.test(value))
-        : flag === "--timeout-seconds" ? !(/^[0-9]{1,4}$/u.test(value) && Number(value) >= 1 && Number(value) <= 1800)
-          : true) return false;
-  }
-  return seen.has("--root");
-}
-
-function designCourseRelativePath(value) {
-  return typeof value === "string" && value.length <= 240 && !/[\\:\0]/u.test(value)
-    && value.split("/").every((part) => part && !part.startsWith(".") && part !== "scratch" && part !== "node_modules");
-}
-
-// The coordinator owns content/provenance validation and exclusive output CAS.
-// This guard admits only its exact current course, with physically bound inputs
-// and output names; this is no authority to approve or sign a package.
-function physicalDesignCoursePath(root, path, { required = false, file = true } = {}) {
-  if (!designCourseRelativePath(path)) return false;
-  let current = root;
-  const parts = path.split("/");
-  try {
-    for (let index = 0; index < parts.length; index += 1) {
-      current = join(current, parts[index]);
-      let info;
-      try { info = lstatSync(current); }
-      catch (error) { if (error.code === "ENOENT") return !required; throw error; }
-      if (info.isSymbolicLink() || realpathSync(current) !== current
-        || (index < parts.length - 1 ? !info.isDirectory() : file ? !info.isFile() : !info.isDirectory())) return false;
-    }
-    return true;
-  } catch { return false; }
-}
-
-function designCourseInputDigest(root, path, digest) {
-  return DESIGN_COURSE_SHA.test(digest ?? "") && physicalDesignCoursePath(root, path, { required: true })
-    && createHash("sha256").update(readFileSync(join(root, path))).digest("hex") === digest;
-}
-
-function sanctionedDesignCourseArgs(args, root) {
-  try {
-    if (!isAbsolute(root) || resolve(root) !== root || realpathSync(root) !== root || !lstatSync(root).isDirectory()) return false;
-    const observed = readDesignCourseState(root);
-    if (observed.status !== "ok") return false;
-    const state = observed.state;
-    const submitted = state.planSubmission;
-    const featureId = state.activeFeature?.id;
-    if (state.planApproved !== false || state.activeFeature?.phase !== "design" || state.activeFeature?.planPath !== submitted?.planPath
-      || !DESIGN_COURSE_ID.test(featureId ?? "") || submitted?.featureId !== featureId
-      || !["feature", "epic"].includes(submitted?.profile)
-      || !designCourseRelativePath(submitted.planPath) || !designCourseRelativePath(submitted.specPath)
-      || !DESIGN_COURSE_SHA.test(submitted.planSha256 ?? "") || !DESIGN_COURSE_SHA.test(submitted.specSha256 ?? "")) return false;
-    if (args[0] === "--inspect") {
-      return args.length === 5 && exactRoot(args, root, 1) && args[3] === "--runner" && VALID_RUNNERS.has(args[4]);
-    }
-    const runV2 = args[0] === "--run-v2";
-    let index = runV2 ? 1 : 0;
-    const take = (flag, check) => {
-      if (args[index] !== flag || typeof args[index + 1] !== "string" || !check(args[index + 1])) return false;
-      index += 2; return true;
-    };
-    let runner; let stage;
-    if (!take("--root", value => value === root) || !take("--runner", value => {
-      runner = value; return VALID_RUNNERS.has(value);
-    })) return false;
-    if (!runV2 && !take("--stage", value => { stage = value; return ["advisor", "readiness"].includes(value); })) return false;
-    const authoringDispatchId = state.continuity?.queueHead?.dispatch?.dispatchId
-      ?? state.continuity?.queueHead?.dispatchId ?? state.continuity?.queueHead?.dispatch?.id;
-    const prefix = `evidence/design-course/${featureId}/${runner}`;
-    if (!DESIGN_COURSE_ID.test(authoringDispatchId ?? "")
-      || !take("--feature-id", value => value === featureId)
-      || !take("--authoring-dispatch-id", value => value === authoringDispatchId)
-      || !take("--profile", value => value === submitted.profile)
-      || !take("--output-prefix", value => value === prefix && physicalDesignCoursePath(root, value))) return false;
-    const directory = dirname(submitted.specPath).split(sep).join("/");
-    const expectedPaths = { input: `${directory}/design-input.md`, prd: submitted.planPath, spec: submitted.specPath,
-      design: `${directory}/design.md`, traceability: `${directory}/traceability.md` };
-    const paths = new Set();
-    for (const name of DESIGN_COURSE_SOURCES) {
-      if (args[index] !== "--source" || args[index + 1] !== name || args[index + 2] !== expectedPaths[name]
-        || paths.has(args[index + 2]) || !designCourseInputDigest(root, args[index + 2], args[index + 3])
-        || (name === "prd" && args[index + 3] !== submitted.planSha256)
-        || (name === "spec" && args[index + 3] !== submitted.specSha256)) return false;
-      paths.add(args[index + 2]); index += 4;
-    }
-    if (stage === "advisor") return args[index] === "--execute" && index + 1 === args.length;
-    if (!take("--readiness-dispatch-id", value => DESIGN_COURSE_ID.test(value) && value !== authoringDispatchId)
-      || !take("--queue-revision", value => /^(0|[1-9][0-9]*)$/u.test(value) && Number.isSafeInteger(Number(value))
-        && Number(value) === state.continuity?.revision)
-      || !take("--receipt", value => value === `${prefix}.readiness.json` && physicalDesignCoursePath(root, value))
-      || !take("--preparation", value => value === `${prefix}.preparation.json`
-        && physicalDesignCoursePath(root, value, { required: !runV2 }))) return false;
-    if (runV2 && !take("--package", value => value === `${prefix}.package.json` && physicalDesignCoursePath(root, value))) return false;
-    if (runner === "codex" && (!take("--session-id", value => /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u.test(value))
-      || !take("--descriptor-sha256", value => DESIGN_COURSE_SHA.test(value)))) return false;
-    if (runV2) {
-      const takeReference = (flag, path) => {
-        if (args[index] !== flag || args[index + 1] !== path || !designCourseInputDigest(root, path, args[index + 2])) return false;
-        index += 3; return true;
-      };
-      if (runner === "codex") {
-        if (!takeReference("--disposition", `${prefix}.disposition.json`)
-          || !takeReference("--revisions", `${prefix}.revisions.json`)) return false;
-      } else if (!takeReference("--exception-rationale", `${prefix}.exception-rationale.txt`)) return false;
-      if (args[index] === "--advisor-result" && !takeReference("--advisor-result", `${prefix}.advisor-result.json`)) return false;
-    }
-    return args[index] === "--execute" && index + 1 === args.length;
-  } catch { return false; }
-}
-
-// D64 (catalogue-admit-prescribed-lifecycle-verbs): closed argument grammars for the fixed installed entry points the
-// Pipeline prescribes before the first implementation dispatch. Each grammar mirrors the script's OWN argv parser, pins
-// the root to the observed root, bounds every value, and admits nothing the script would not accept; a producer-derived
-// value flag (a time, a digest, a runner, a model) is never admitted. Inputs must be physical regular files, an output
-// must be a new .json under specs/, evidence/ or docs/, so none of these is a general write primitive.
-const MODEL_ROLE_ROUTE = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
-const NATIVE_SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
-const RECEIPT_OUT = /^(?:specs|evidence|docs)\/[A-Za-z0-9._/-]{1,200}\.json$/u;
-const FINDING_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u;
-const REQUESTED_ROUTE = /^[A-Za-z0-9][\x21-\x7e]{0,127}$/u;
-const OBSERVED_IDENTITY = /^[A-Za-z0-9][A-Za-z0-9._:[\]-]{0,127}$/u;
-// K128/D247: the typed fallback route is the only one that may name a requested route and an observed identity, and it names its
-// reason code; the same pattern scripts/design-review-receipt.mjs checks.
-const FALLBACK_REASON_CODE = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7}$/u;
-const GIT_REVISION = /^[A-Za-z0-9][A-Za-z0-9._/~^@-]{0,127}$/u;
-const GIT_OBJECT_ID = /^[a-f0-9]{7,64}$/u;
-
-function sanctionedModelRoleDispatchSelectArgs(args, root) {
-  const antigravity = args.length === 8;
-  if (args.length !== 6 && !antigravity) return false;
-  if (args[0] !== "--repo-root" || args[1] !== root || args[2] !== "--runner" || args[4] !== "--task-route") return false;
-  if (!["codex", "claude", "antigravity"].includes(args[3]) || (args[3] === "antigravity") !== antigravity) return false;
-  return MODEL_ROLE_ROUTE.test(args[5])
-    && (!antigravity || (args[6] === "--host-session-id" && NATIVE_SESSION_ID.test(args[7])));
-}
-
-function sanctionedRegisterFeaturePackageArgs(allArgs, root) {
-  // D41: a sole `--help` prints the evidence route; it takes no root and combines with nothing.
-  if (allArgs.length === 1 && allArgs[0] === "--help") return true;
-  // C28c: a trailing `--stage` (stage exactly the printed commitPaths, never commit) combines with every root form; the form before it is judged as before.
-  const staged = allArgs.length > 2 && allArgs.at(-1) === "--stage" ? allArgs.slice(0, -1) : allArgs;
-  // C30J-J14: the lineage and the delta request forms take ONE trailing `--feature <feature id>` (a lowercase id of the registrar's own shape, never a path), also before `--stage`; no other verb takes it.
-  const selected = staged.length >= 6 && staged.at(-2) === "--feature" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(staged.at(-1))
-    && ["--add-review-lineage", "--add-delta-request", "--write-delta-skeleton"].includes(staged[2]);
-  const args = selected ? staged.slice(0, -2) : staged;
-  if (!exactRoot(args, root, 0)) return false;
-  if (args.length === 2) return true;
-  if (args.length === 3) return args[2] === "--add-review-unit";
-  // PF-94: the lineage form names one 32-character lowercase hex packet id (never a path, never a dash-start value).
-  const relativeInput = (value) => typeof value === "string" && value !== ""
-    && !value.startsWith("-") && !value.startsWith("/") && !/^[A-Za-z]:/u.test(value) && !value.includes("\\") && !value.split("/").includes("..");
-  if (args.length === 5) {
-    if (args[2] === "--add-review-lineage") return args[3] === "--packet" && /^[a-f0-9]{32}$/u.test(args[4]);
-    // C30d: the delta request form takes one trailing `--confirm-full-round` (the Coordinator's explicit yes to a full next round); no other form does.
-    return args[2] === "--add-delta-request" && relativeInput(args[3]) && args[4] === "--confirm-full-round";
-  }
-  // PF-94: the delta request form names one repository-relative input file (same path rules as the diagnostic form).
-  // D165-CDR: the diagnostic evidence form names one repository-relative path (no dash, no absolute path, no `..`).
-  // The Verify evidence form (feature-close audit route) takes the same single repository-relative path.
-  // ADR-0095: the Spec addendum form names the approval record; it registers only what a private PO approval already covers.
-  return args.length === 4 && ["--add-diagnostic-evidence", "--add-delta-request", "--write-delta-skeleton", "--add-verify-evidence", "--add-spec-addendum"].includes(args[2]) && relativeInput(args[3]);
-}
-
-// D247: the observed review text becomes the report under the same design-course paths a receipt's inputs use.
-const EXPORTED_REPORT_OUT = /^(?:specs|evidence|docs)\/[A-Za-z0-9._/-]{1,200}\.(?:md|txt)$/u;
-function sanctionedDesignReviewReceiptArgs(args, root) {
-  try {
-    if (args[0] === "export-report") {
-      return matchFlagSpec(args.slice(1), {
-        requiredValue: { "--repo": (value) => value === root, "--out": (value) => EXPORTED_REPORT_OUT.test(value) && physicalDesignCoursePath(root, value) },
-        optionalValue: { "--observation": (value) => /^[a-f0-9]{64}$/u.test(value) },
-      });
-    }
-    if (args[0] !== "create") return false;
-    const companions = [], findings = [], remainder = [];
-    for (let index = 1; index < args.length; index += 1) {
-      if (args[index] === "--companion" || args[index] === "--open-finding") {
-        if (args[index + 1] === undefined) return false;
-        (args[index] === "--companion" ? companions : findings).push(args[index + 1]);
-        index += 1;
-      } else remainder.push(args[index]);
-    }
-    // C20 w256: one superseding ADR binding already needs 8 companions (design, traceability, 6 binding files); the signed SourceSet bound is 64.
-    if (companions.length > 32 || findings.length > 64
-      || new Set(companions).size !== companions.length || new Set(findings).size !== findings.length) return false;
-    const input = (path) => physicalDesignCoursePath(root, path, { required: true });
-    if (!companions.every(input) || !findings.every((id) => FINDING_ID.test(id))) return false;
-    return matchFlagSpec(remainder, {
-      requiredValue: {
-        "--repo": (value) => value === root,
-        "--feature": (value) => DESIGN_COURSE_ID.test(value),
-        "--report": input,
-        "--prd": input,
-        "--spec": input,
-        "--out": (value) => RECEIPT_OUT.test(value) && physicalDesignCoursePath(root, value),
-      },
-      optionalValue: {
-        "--previous": input,
-        "--original-report": input,
-        "--sources-at": (value) => /^[0-9a-f]{7,40}$/u.test(value),
-        "--requested-route": (value) => REQUESTED_ROUTE.test(value),
-        "--observed-identity": (value) => OBSERVED_IDENTITY.test(value),
-        "--fallback-reason-code": (value) => FALLBACK_REASON_CODE.test(value),
-      },
-    });
-  } catch { return false; }
-}
-
-// Read-only assessment forms, the documented help, and (D115, PO decision 2026-10-22) exactly one write form:
-// `--root <root> --compile-summary`, which the script answers with the single fixed output
-// project/architecture-decisions.compiled.json (it has no output flag). That output must stay physically sound: `project` must be
-// a real directory (or absent) and the target a regular file (or absent), so the fixed write cannot be redirected by a link.
-// --validate reads an arbitrary path and stays refused; --compile-summary combined with any other flag or argument stays refused.
-const COMPILED_SUMMARY_OUT = "project/architecture-decisions.compiled.json";
-// C20 w252 (G20-7, Antigravity greenfield): the architecture-decision skill tells the agent to validate each ADR sidecar and
-// to compile the summary while drafting the design. `--validate` was not admitted at all and `--compile-summary --format json`
-// was refused for its format flag, so every check ended in a human-override offer. `--validate` only reads one sidecar.
-const ADR_SIDECAR = /^docs\/adr\/[A-Za-z0-9][A-Za-z0-9._-]{0,200}\.json$/u;
-function adrSidecarPath(root, value) {
-  if (typeof value !== "string" || value.includes("\0")) return false;
-  const rel = posix.isAbsolute(value) || win32.isAbsolute(value)
-    ? relative(root, value).split(sep).join("/")
-    : value;
-  return ADR_SIDECAR.test(rel) && !rel.split("/").some((part) => part === "." || part === "..")
-    && (rel === value || resolve(root, rel) === value);
-}
-function sanctionedArchitectureBaselineArgs(args, root) {
-  if (args.includes("--validate")) {
-    return args.length === 2 && args[0] === "--validate" && adrSidecarPath(root, args[1]);
-  }
-  if (args.includes("--compile-summary")) {
-    const base = args.length >= 3 && args[0] === "--root" && args[1] === root && args[2] === "--compile-summary";
-    const format = args.length === 3 || (args.length === 5 && args[3] === "--format" && (args[4] === "json" || args[4] === "text"));
-    return base && format && physicalDesignCoursePath(root, COMPILED_SUMMARY_OUT);
-  }
-  if (args.length === 1) return args[0] === "--help" || args[0] === "-h";
-  const matched = matchFlagSpec(args, {
-    requiredValue: { "--root": (value) => value === root },
-    optionalValue: {
-      "--format": (value) => value === "json" || value === "text",
-      "--diff": (value) => GIT_REVISION.test(value) && !value.includes(".."),
-      "--from": (value) => GIT_OBJECT_ID.test(value),
-      "--through": (value) => GIT_OBJECT_ID.test(value),
-    },
-  });
-  if (!matched) return false;
-  const has = (flag) => args.includes(flag);
-  return !(has("--diff") && (has("--from") || has("--through"))) && has("--from") === has("--through");
-}
-
-// C20 w253 (G20-26): scripts/create-adr.mjs writes exactly docs/adr/draft-<slug>.md and .json (status `proposed`; it has no output flag,
-// no status flag and no path flag) or, with --refresh, recomputes that sidecar's digest. Two closed argv shapes bound to this root; the
-// script validates its own inputs again and refuses with a repair. Slug/modules/supersedes are path-safe tokens, the title is free text
-// without control characters, so none of them can name a file outside docs/adr.
-const CREATE_ADR_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/u;
-const CREATE_ADR_MODULES = /^[a-z][a-z0-9-]{0,79}(?:,[a-z][a-z0-9-]{0,79}){0,31}$/u;
-const CREATE_ADR_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
-const CREATE_ADR_TITLE = (value) => typeof value === "string" && value.length > 0 && value.length <= 160
-  && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value);
-function sanctionedCreateAdrArgs(args, root) {
-  const rooted = { "--root": (value) => value === root, "--slug": (value) => CREATE_ADR_SLUG.test(value) };
-  // C28 (plan gates): `--discard --reason "<why>"` writes ONE record under docs/adr/discarded/ and leaves the draft as history. Exactly --root,
-  // --slug, --discard and a one-line reason of 1 to 300 characters; it never mixes with --refresh or any title/scope flag.
-  if (args.includes("--discard")) {
-    return !args.includes("--refresh") && matchFlagSpec(args, {
-      required: { "--discard": true },
-      requiredValue: { ...rooted, "--reason": (value) => typeof value === "string" && value.length > 0 && value.length <= 300 && value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value) },
-    });
-  }
-  // AC-112 (candidate 31, L4 stage 3): `--from-design` creates the drafts of the design's declared ADR paths; exactly --root and --from-design, no slug, title or other flag.
-  if (args.includes("--from-design")) return matchFlagSpec(args, { required: { "--from-design": true }, requiredValue: { "--root": rooted["--root"] } });
-  if (args.includes("--refresh") && !args.includes("--slug")) return matchFlagSpec(args, { required: { "--refresh": true }, requiredValue: { "--root": rooted["--root"] } });
-  if (args.includes("--refresh")) return matchFlagSpec(args, { required: { "--refresh": true }, requiredValue: rooted });
-  return matchFlagSpec(args, {
-    requiredValue: { ...rooted, "--title": CREATE_ADR_TITLE },
-    optionalValue: {
-      "--scope": (value) => value === "project" || value === "global",
-      "--modules": (value) => CREATE_ADR_MODULES.test(value),
-      "--supersedes": (value) => CREATE_ADR_ID.test(value),
-      "--date": (value) => /^\d{4}-\d{2}-\d{2}$/u.test(value),
-    },
-  });
-}
-
-// C20 w256 (G20-23): scripts/bind-adr-proposals.mjs writes only the binding files next to the named design carrier and the bindings block
-// inside it (it has no output, status or authority flag; it validates its own inputs again and refuses with a repair). One closed argv
-// shape bound to this root: --feature, --carrier (.md), --selection (.json) once each, --draft one to sixteen times, order-free.
-const BIND_ADR_RELATIVE = /^[A-Za-z0-9_@][A-Za-z0-9._@/-]{0,239}$/u;
-const bindAdrPath = (extension) => (value) => typeof value === "string" && BIND_ADR_RELATIVE.test(value) && value.endsWith(extension)
-  && value.split("/").every((part) => part !== "" && !part.startsWith("."));
-function sanctionedBindAdrProposalsArgs(args, root) {
-  const drafts = args.filter((token, index) => token === "--draft" && index % 2 === 0);
-  if (drafts.length < 1 || drafts.length > 16) return false;
-  const named = [];
-  const rest = [];
-  for (let index = 0; index < args.length; index += 2) {
-    if (args[index] === "--draft") named.push(args[index + 1]); else rest.push(args[index], args[index + 1]);
-  }
-  if (rest.includes(undefined) || named.includes(undefined) || new Set(named).size !== named.length || !named.every((slug) => CREATE_ADR_SLUG.test(slug))) return false;
-  return matchFlagSpec(rest, {
-    requiredValue: {
-      "--root": (value) => value === root,
-      "--feature": (value) => /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value),
-      "--carrier": bindAdrPath(".md"),
-      "--selection": bindAdrPath(".json"),
-    },
-  });
-}
-
-// AC-245 (D139): scripts/dispatch-recovery.mjs keeps ONE bounded recovery state file per dispatch under
-// <root>/evidence (it validates its own inputs and refuses with a repair). Admitted as exactly three argv shapes,
-// all bound to this root; the packet and result are repository-relative regular .json paths without a dot segment.
-const RECOVERY_DISPATCH_ID = /^[a-z0-9][a-z0-9._-]{0,79}$/u;
-const RECOVERY_INPUT = /^(?:scratch|evidence)\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.json$/u;
-function sanctionedDispatchRecoveryArgs(args, root) {
-  if (!exactRoot(args, root, 1)) return false;
-  const rest = args.slice(3);
-  if (args[0] === "inspect") return rest.length === 2 && rest[0] === "--dispatch-id" && RECOVERY_DISPATCH_ID.test(rest[1]);
-  if (args[0] === "clear") {
-    return rest[0] === "--dispatch-id" && RECOVERY_DISPATCH_ID.test(rest[1] ?? "")
-      && (rest.length === 2 || (rest.length === 3 && rest[2] === "--discard-corrupt"));
-  }
-  if (args[0] !== "record") return false;
-  const input = (value) => RECOVERY_INPUT.test(value ?? "") && !value.split("/").some((part) => part === "." || part === "..");
-  return rest[0] === "--packet" && input(rest[1]) && rest[2] === "--result" && input(rest[3])
-    && (rest.length === 4 || (rest.length === 6 && rest[4] === "--expected-attempts" && /^(?:0|[1-9][0-9]{0,2})$/u.test(rest[5])));
-}
-
-import { DURABLE_EVIDENCE_SCRIPT, MODEL_ROLE_BOOTSTRAP_SCRIPT, ANTIGRAVITY_NATIVE_DISPATCH_PREPARE_SCRIPT, CODEX_NATIVE_DISPATCH_PREPARE_SCRIPT, AGY_NATIVE_INTEGRATE_SCRIPT, HOST_COMMIT_RECOVER_SCRIPT, ROUTINE_REPAIR_SCRIPT, SECURITY_GATE_CONFIGURE_SCRIPT, REPOSITORY_MODE_PROMOTE_SCRIPT, SESSION_AUTHORITY_REPAIR_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
-
-// K152 (G7): scripts/model-role-bootstrap.mjs mirrors its own parser (model-role-bootstrap.mjs main): exactly
-// `--repo-root <this root> --runner <runner>` and, with the runner's native session, a final `--host-session-id <id>`.
-function sanctionedModelRoleBootstrapArgs(args, root) {
-  if (args.length !== 4 && args.length !== 6) return false;
-  if (args[0] !== "--repo-root" || args[1] !== root || args[2] !== "--runner") return false;
-  if (!["codex", "claude", "antigravity"].includes(args[3])) return false;
-  return args.length === 4 || (args[4] === "--host-session-id" && NATIVE_SESSION_ID.test(args[5]));
-}
-
-// K152 (G7): scripts/antigravity-native-dispatch-prepare.mjs accepts exactly `prepare --root <root> --request <json>`
-// (its requestFromArgv). The request is a repository-relative .json under scratch/ or evidence/ with no dot segment.
-const NATIVE_DISPATCH_REQUEST = /^(?:scratch|evidence)\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.json$/u;
-function sanctionedAntigravityNativeDispatchPrepareArgs(args, root) {
-  return args.length === 5 && args[0] === "prepare" && args[1] === "--root" && args[2] === root
-    && args[3] === "--request" && NATIVE_DISPATCH_REQUEST.test(args[4])
-    && !args[4].split("/").some((part) => part === "." || part === "..");
-}
-
-// G20-63: scripts/codex-native-dispatch-prepare.mjs accepts exactly `prepare --root <root> --briefing <md>` (its argvRequest). The briefing is a
-// repository-relative scratch/*.md file (what `dispatch-briefing.mjs build --out` writes) with no dot segment.
-const CODEX_DISPATCH_BRIEFING = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.md$/u;
-function sanctionedCodexNativeDispatchPrepareArgs(args, root) {
-  return args.length === 5 && args[0] === "prepare" && args[1] === "--root" && args[2] === root
-    && args[3] === "--briefing" && CODEX_DISPATCH_BRIEFING.test(args[4])
-    && !args[4].split("/").some((part) => part === "." || part === "..");
-}
-
-// D165 (S1): the brownfield adoption route. Each script is admitted as exact argv shapes only; `architecture-adoption.mjs apply`
-// is admitted only in its signed shape (C20 w252, below), never with a chat approval. Every flag is single-use except `prepare --scope` (at most 8, handled by a pre-pass
-// because matchFlagSpec refuses repeats). The fitness script ignores unknown flags itself, so this catalogue is the strict side.
-const ADOPTION_MAX_SCOPES = 8;
-const ADOPTION_TEXT = /^[A-Za-z0-9][A-Za-z0-9 ._:,+@/()-]{0,400}$/u;
-const ADOPTION_OUT = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}$/u;
-const ADOPTION_SIGNED_FILE = /^scratch\/[A-Za-z0-9][A-Za-z0-9._/-]{0,200}\.json$/u;
-function adoptionScope(value) {
-  if (typeof value !== "string" || value.startsWith("/") || !/^[A-Za-z0-9._][A-Za-z0-9._/-]{0,200}$/u.test(value)) return false;
-  const parts = value.split("/");
-  if (parts[parts.length - 1] === "") parts.pop();
-  return parts.length > 0 && !parts.some((part) => part === "" || part === "." || part === "..");
-}
-// A path under scratch/ with no dot segment whose existing prefix is physical (no link) and whose target is absent or a regular file.
-function adoptionPhysicalOut(root, value) {
-  const parts = value.split("/");
-  if (parts.some((part) => part === "" || part === "." || part === "..")) return false;
-  let current = root;
-  try {
-    for (let index = 0; index < parts.length; index += 1) {
-      current = join(current, parts[index]);
-      let info;
-      try { info = lstatSync(current); } catch (error) { if (error.code === "ENOENT") return true; throw error; }
-      if (info.isSymbolicLink() || realpathSync(current) !== current
-        || (index < parts.length - 1 ? !info.isDirectory() : !info.isFile())) return false;
-    }
-    return true;
-  } catch { return false; }
-}
-// A local copy of architecture-fitness.mjs's EVALUATION_MODES: the guard runs on every tool call and must not import the
-// evaluator. A test pins this list to the script's own export so the two cannot drift apart.
-export const FITNESS_EVALUATION_MODES = Object.freeze(["planning", "dispatch", "candidate", "pre-close", "push", "ci"]);
-function sanctionedArchitectureAdoptionToolArgs(script, args, root) {
-  const rootFlag = { "--root": (value) => value === root };
-  if (script === ARCHITECTURE_MEASURE_SCRIPT) return matchFlagSpec(args, { requiredValue: rootFlag, optional: { "--apply": true } });
-  if (script === ARCHITECTURE_FITNESS_SCRIPT) {
-    // 17 (Toolbox + PO 2026-11-01, "a user repo must be able to analyse"): the read-only evaluation with an explicit mode
-    // and a candidate path list, e.g. `--mode planning --json --diff docs/a.md specs/x/`. `--diff` takes one or more
-    // repository-relative paths (the script reads every following word that does not start with `--`); each path has no dot
-    // segment and no leading slash. Only evaluation modes the script itself lists are admitted. `--checkpoint`, `--qualify`
-    // and `--commit` (a materialised-model qualification) stay outside the catalogue.
-    const diffAt = args.indexOf("--diff");
-    let rest = args, diffPaths = [];
-    if (diffAt !== -1) {
-      let end = diffAt + 1;
-      while (end < args.length && !args[end].startsWith("--")) end += 1;
-      diffPaths = args.slice(diffAt + 1, end);
-      rest = [...args.slice(0, diffAt), ...args.slice(end)];
-      const FITNESS_DIFF_PATH = /^[A-Za-z0-9._][A-Za-z0-9._/@+-]{0,239}$/u;
-      if (diffPaths.length === 0 || diffPaths.length > 64 || args.indexOf("--diff", diffAt + 1) !== -1
-        || diffPaths.some((value) => !FITNESS_DIFF_PATH.test(value) || value.split("/").some((part) => part === "." || part === ".."))) return false;
-    }
-    return matchFlagSpec(rest, {
-      requiredValue: rootFlag,
-      optionalValue: { "--mode": (value) => FITNESS_EVALUATION_MODES.includes(value) },
-      optional: { "--check": true, "--json": true },
-    });
-  }
-  const rest = args.slice(1);
-  if (["propose", "status", "check"].includes(args[0])) return matchFlagSpec(rest, { requiredValue: rootFlag, optional: { "--json": true } });
-  // C20 w252 (G20-5): the signed apply. D165 S1 kept `apply` out of the catalogue, so the agent needed a human-override
-  // ceremony (two more PO commands and a second signature) to record a decision the PO had just signed. The script
-  // verifies the Ed25519 proof against the request itself (verifyAdoptionAuthority, requireCurrent) and binds every
-  // field to the signed subject digest, so the agent cannot change what was signed. Only this exact shape is admitted:
-  // a scratch/ request and proof, no --chat-approval (an attribution record, not a proof), no --by (EL-36), no
-  // --scope/--rationale/--decision-ref (they are read from the signed request).
-  if (args[0] === "apply") {
-    const signedFile = (value) => ADOPTION_SIGNED_FILE.test(value) && adoptionPhysicalOut(root, value);
-    return matchFlagSpec(rest, {
-      requiredValue: {
-        ...rootFlag,
-        "--decision": (value) => value === "approved-scoped" || value === "partial",
-        "--request": signedFile,
-        "--proof": signedFile,
-      },
-      optional: { "--json": true },
-    });
-  }
-  if (args[0] !== "prepare") return false;
-  const others = [];
-  let scopes = 0;
-  for (let i = 0; i < rest.length; i += 1) {
-    if (rest[i] !== "--scope") { others.push(rest[i]); continue; }
-    scopes += 1;
-    if (scopes > ADOPTION_MAX_SCOPES || !adoptionScope(rest[i + 1])) return false;
-    i += 1;
-  }
-  const text = (value) => ADOPTION_TEXT.test(value);
-  return matchFlagSpec(others, {
-    requiredValue: { ...rootFlag, "--decision": (value) => value === "approved-scoped" || value === "partial" },
-    optionalValue: {
-      "--expires": text, "--review-date": text, "--decision-ref": text, "--decided-at": text, "--rationale": text,
-      "--out": (value) => ADOPTION_OUT.test(value) && adoptionPhysicalOut(root, value),
-    },
-    optional: { "--json": true },
-  });
-}
-
-// D166-PH (PO 2026-10-27): exactly the read-only `plan` argv of phoenix-authority-revision.mjs; `apply` stays refused.
-// The external --directory is absolute with no dot segment and no NUL; the proposal is a scratch|evidence .json; --out stays under scratch/.
-function phoenixExternalDirectory(value) {
-  return typeof value === "string" && value.length > 0 && value.length <= 1024 && !value.includes("\0")
-    && (posix.isAbsolute(value) || win32.isAbsolute(value)) && !value.split(/[\\/]/u).some((part) => part === "." || part === "..");
-}
-function sanctionedPhoenixRevisionArgs(args, root) {
-  if (args[0] !== "plan") return false;
-  const noDot = (value) => !value.split("/").some((part) => part === "." || part === "..");
-  return matchFlagSpec(args.slice(1), {
-    requiredValue: {
-      "--repo-root": (value) => value === root,
-      "--directory": phoenixExternalDirectory,
-      "--proposal-file": (value) => NATIVE_DISPATCH_REQUEST.test(value) && noDot(value),
-    },
-    optionalValue: { "--out": (value) => ADOPTION_OUT.test(value) && adoptionPhysicalOut(root, value) },
-  });
-}
-
-// W7 D197: the plugin's OWN routine-repair verb. The closed D194 list must stay reachable exactly when the lifecycle is not ready, so
-// its argv shapes are admitted here by exact match (never by prefix or basename): `list`, or `run <kind> --root <this root>
-// --reason <non-empty one-line value>` plus the kind's own flags, each flag at most once, in any order.
-const ROUTINE_REPAIR_KINDS = new Set(["heal", "stop-failure-aside", "settled-pending-aside", "move-aside", "slice-cancel"]);
-const ROUTINE_REPAIR_CANCEL_CLASSES = new Set(["budget", "integrated-elsewhere"]);
-function sanctionedRoutineRepairArgs(args, root) {
-  if (args[0] === "list") return args.length === 1;
-  if (args[0] !== "run" || !ROUTINE_REPAIR_KINDS.has(args[1])) return false;
-  const kind = args[1];
-  const values = new Map(), booleans = new Set(), positional = [];
-  for (let index = 2; index < args.length; index += 1) {
-    const token = args[index];
-    if (token === "--root" || token === "--reason" || token === "--class") {
-      const value = args[index + 1];
-      if (typeof value !== "string" || value.startsWith("--") || values.has(token)) return false;
-      values.set(token, value);
-      index += 1;
-    } else if (token === "--started" || token === "--no-goldfish-running") {
-      if (booleans.has(token)) return false;
-      booleans.add(token);
-    } else if (token.startsWith("--")) return false;
-    else positional.push(token);
-  }
-  const reason = values.get("--reason");
-  if (values.get("--root") !== root
-    || typeof reason !== "string" || reason.trim() === "" || reason.length > 500 || /[\u0000-\u001f\u007f]/u.test(reason)) return false;
-  if (kind === "slice-cancel") {
-    return positional.length === 1 && ROUTINE_REPAIR_CANCEL_CLASSES.has(values.get("--class")) && !booleans.has("--no-goldfish-running");
-  }
-  if (kind === "move-aside") {
-    return positional.length === 0 && values.size === 2 && booleans.size === 1 && booleans.has("--no-goldfish-running");
-  }
-  // heal names --no-goldfish-running as its own next step when a member was left in flight (lib/routine-repair.mjs), so the flag has to be reachable here.
-  if (kind === "heal") return positional.length === 0 && values.size === 2 && !booleans.has("--started");
-  return positional.length === 0 && values.size === 2 && booleans.size === 0;
-}
+export { FITNESS_EVALUATION_MODES, auditPackRequestPath } from "../guard-command-catalogue-core.mjs";
 
 // AC-164 (C18-1B): scripts/goldfish-host-commit-recover.mjs lands an uncommitted Goldfish result as one orchestrator commit.
 // Admitted as exact argv shapes bound to this root: `plan --root <root>` or `apply --root <root> ... --expect-sha256 <64 hex>`, with
 // optional --dispatch-id (once) and repeated --allowed-path / --path (repository-relative or absolute, no dot segment).
 // The script validates its own inputs and refuses with a typed code; `--expect-sha256` is required for apply and refused for plan.
 const HOST_COMMIT_RECOVER_DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u; // briefed ids are upper case (e.g. C18-1B-...)
+
 function sanctionedHostCommitRecoverArgs(args, root) {
   if ((args[0] !== "plan" && args[0] !== "apply") || !exactRoot(args, root, 1)) return false;
   const pathValue = (value) => typeof value === "string" && value.length > 0 && value.length <= 300 && !value.startsWith("-")
@@ -698,6 +106,7 @@ function sanctionedProofWaitArgs(args, root) {
 // the flag is listed: one without a help branch would simply run its main, so a wildcard over scripts/ would execute mutating code. The list holds each
 // script's own flags, and g23-read-help.test.mjs runs every entry in an empty directory and fails when a script with a help branch is missing here.
 const BOTH_HELP_FLAGS = ["--help", "-h"], LONG_HELP_FLAG = ["--help"];
+
 export const SCRIPTS_ANSWERING_HELP = new Map([
   // Candidate 33: audit-bundle, critic-split-merge, finish-feature and usage-ledger gained a help branch of their own (commit 48ca10b0a: --help and -h print the usage and exit zero),
   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
@@ -709,6 +118,7 @@ export const SCRIPTS_ANSWERING_HELP = new Map([
     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
     "session-critic-finalizer", "verify-evidence-producer"].map((name) => [`${name}.mjs`, LONG_HELP_FLAG]),
 ]);
+
 // PO tile 2026-11-09: these have no help branch but refuse `--help` as an unknown argument and print their usage, with a non-zero exit and no write
 // (measured for each, and re-run by the same test). Only `--help`: `-h` was not measured for them.
 export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-preflight", "advisory-host-bridge", "agy-native-integrate", "agy-session-consent",
@@ -729,6 +139,7 @@ export const SCRIPTS_PRINTING_USAGE_ON_HELP = new Set(["advisor-capability-prefl
   "routine-repair", "ruleset-freshness", "ruleset-freshness-host", "runner-capabilities", "sbom-discovery", "scratch-custody-check",
   "security-gate-configure", "session-authority-repair", "session-capability-diagnose", "session-cleanup", "session-power", "session-power-address-repair",
   "signing-ceremony", "toolchain-preflight", "worktree-create"].map((name) => `${name}.mjs`));
+
 const PLUGIN_SCRIPTS_DIR = fileURLToPath(new URL("../../scripts", import.meta.url));
 
 const flagsAnsweredBy = (name) => SCRIPTS_ANSWERING_HELP.get(name) ?? (SCRIPTS_PRINTING_USAGE_ON_HELP.has(name) ? LONG_HELP_FLAG : undefined);
@@ -904,7 +315,6 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
     && args.length === 1;
 }
 
-
 // Exact local publication routes, deliberately NOT lifecycle/read-only exemptions.
 // The whole shell/READY/security policy and the CLI's source/content CAS still apply.
 export function resolveBoundArtifactPublicationInvocation(command, root, options = {}) {
@@ -959,24 +369,28 @@ export function resolveBoundArtifactPublicationInvocation(command, root, options
   } catch { return null; }
 }
 
-
 // Initial Controller admission is a readonly synchronous guard observation.
 // It never creates a requester, approves a course, or replaces a READY receipt.
 const owningControllerAdmissions = new WeakMap();
+
 const controllerCanonical = value => Array.isArray(value)
   ? '[' + value.map(controllerCanonical).join(',') + ']'
   : value !== null && typeof value === 'object'
     ? '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + controllerCanonical(value[key])).join(',') + '}'
     : JSON.stringify(value);
+
 const controllerEqual = (a, b) => controllerCanonical(a) === controllerCanonical(b);
+
 function owningControllerEntry() {
   return fileURLToPath(new URL('../../scripts/owning-verification-controller.mjs', import.meta.url));
 }
+
 export function isFixedOwningVerificationControllerCandidate(command, root) {
   const words = simpleWords(command, root);
   return words !== null && ['node', 'node.exe'].includes(basename(words[0] ?? '').toLowerCase())
     && words.slice(1).includes(owningControllerEntry());
 }
+
 function observeOwningControllerCommand(command, root) {
   if (typeof root !== 'string' || !isAbsolute(root) || resolve(root) !== root
     || realpathSync(root) !== root || process.cwd() !== root) throw new Error('OSV-CONTROLLER-ROOT');
@@ -1014,12 +428,14 @@ function observeOwningControllerCommand(command, root) {
   if (!controllerEqual(approved, again)) throw new Error('OSV-CONTROLLER-COURSE-DRIFT');
   return { command, root, kind: task.kind, suiteId: args[3], approved, registered, refs };
 }
+
 export function acquireSourceOwnedOwningControllerCommandAdmission(command, root) {
   try {
     const value = observeOwningControllerCommand(command, root), handle = Object.freeze({});
     owningControllerAdmissions.set(handle, value); return handle;
   } catch { return null; }
 }
+
 export function isSourceOwnedOwningVerificationControllerCommand(command, root, options = {}) {
   const handle = options.sourceOwnedOwningControllerCommandAdmissionHandle;
   const original = handle && owningControllerAdmissions.get(handle);
@@ -1027,6 +443,7 @@ export function isSourceOwnedOwningVerificationControllerCommand(command, root, 
   try { return controllerEqual(original, observeOwningControllerCommand(command, root)); }
   catch { return false; }
 }
+
 export function releaseSourceOwnedOwningControllerCommandAdmission(handle) {
   if (handle) owningControllerAdmissions.delete(handle);
 }
@@ -1087,7 +504,9 @@ export function isSanctionedLifecycleCommand(command, root, options = {}) {
  * returns null without an inspection. The set of matching commands is unchanged.
  */
 const NODE_BASENAMES = new Set(["node", "node.exe"]);
+
 const isNodeName = (path) => NODE_BASENAMES.has(basename(String(path).replace(/\\/gu, "/")).toLowerCase());
+
 /**
  * C20 w252 (greenfield G20-1): the observed action names the Node of the process that inspected (`process.execPath`), and the guard
  * inspects inside the hook, whose Node can differ from the one the agent's shell resolves (a runner sandbox and a version manager
