@@ -1029,7 +1029,7 @@ console.log(`${n20Passed}/5 N20 checks passed.`);
 // C29 (Claude greenfield run 3, L1): an earlier blocker/major marked fixed by a passing round that changed only the Spec text, evidence or administration is lapsed.
 {
   const { isCorrectionPath, isEvidencePath } = await import("./close-commit-split.mjs");
-  const { lapsedCriticFindings, lapsedFindingSettled, readLapsedCriticFindings } = await import("./critic-lapsed-findings.mjs");
+  const { lapsedCriticFindings, lapsedFindingSettled, lapsedFindingsRepair, readLapsedCriticFindings } = await import("./critic-lapsed-findings.mjs");
   const feature = "feature-abc";
   for (const path of ["src/app.js", "tests/app.test.js", "docs/guide.md", "package.json"]) assert.equal(isCorrectionPath(path, feature), !isEvidencePath(path, feature), path);
   assert.equal(isCorrectionPath("src/app.js", feature), true);
@@ -1110,10 +1110,18 @@ console.log(`${n20Passed}/5 N20 checks passed.`);
     { ...round("r3", "findings", ["src/b.js"], [carry(m1), carry(m2), m3]), request: { packetId: p3 }, candidate: { commit: O("3") } },
     { ...round("r4", "findings", ["src/c.js"], [carry(m1), carry(m2), carry(m3), { id: `CRF-${p4}-1`, priorFindingId: null, severity: "medium", status: "open", evidenceSha256: H("7") }]), request: { packetId: p4 }, candidate: { commit: O("4") } },
   ];
-  assert.equal(readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
-    resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: () => false }).open.length, 3);
+  const preAcceptFour = readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
+    resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: () => false });
+  assert.equal(preAcceptFour.open.length, 3);
+  assert.deepEqual(preAcceptFour.pendingTerminalAcceptance, [m1.id, m2.id, m3.id]);
+  assert.equal(preAcceptFour.latestPacketId, p4);
+  const autoRepair = lapsedFindingsRepair({ open: preAcceptFour.open, pendingTerminalAcceptance: preAcceptFour.pendingTerminalAcceptance, latestPacketId: preAcceptFour.latestPacketId });
+  assert.match(autoRepair, new RegExp(`--critic-packet ${p4}`, "u"));
+  assert.match(autoRepair, /resolve automatically under ADR-0111/u);
+  assert.doesNotMatch(autoRepair, new RegExp(`--critic-packet ${origin} --reason-class uncorrectable-past-authorship`, "u"));
   const clearedFour = readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("4"), gitCommonDir: "/x",
     resolveFn: () => ({ history: fourRoundHistory }), dispositionedFn: () => [], latestAcceptedFn: (last) => last.request.packetId === p4 });
   assert.equal(clearedFour.status, "clear"); assert.deepEqual(clearedFour.open, []);
+  assert.equal(clearedFour.pendingTerminalAcceptance, undefined);
   console.log("PASS C29 L1 lapsed findings");
 }

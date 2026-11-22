@@ -261,6 +261,11 @@ export function prepareCriticDispatch(input, deps = {}) {
     preflightOncePerMachine: `node ${HERE.replace(/\\/gu, "/")}/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute-codex-path> --receipt <absolute-new-scratch-receipt-path>`,
     launchRoute: `node ${HERE.replace(/\\/gu, "/")}/codex-critic-launch-route.mjs --role critic --receipt <that-absolute-receipt-path>`,
     highRiskRole: "critic-high-risk",
+    expectedIndependence: {
+      sandboxedRole: "source-issued-origin (freshContext true, historyInherited false; native SubagentStop seals the Critic Source return automatically and needs no close-time PO acknowledgement)",
+      defaultFallback: `caller-authored-fallback (freshContext false, historyInherited true, instruction-only; at rigor >= 1 or critical trigger T1/T2, close requires PO acknowledgement via node ${HERE.replace(/\\/gu, "/")}/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${value.admitRequest.packetId})`,
+    },
+    carrierRequirement: "Run codex-critic-launch-route.mjs BEFORE spawning so carrier independence is known up front: agentType === role yields source-issued-origin; agentType === 'default' yields caller-authored-fallback.",
     spawnRule: "Pass the printed agentType (critic or critic-high-risk when the sandbox receipt passed, default only when the host has no usable sandbox) as agent_type on spawn_agent; never omit agent_type, because default produces caller-authored-fallback instead of a native Source return.",
   };
   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${HERE.replace(/\\/gu, "/")}/`));
@@ -271,6 +276,7 @@ export function prepareCriticDispatch(input, deps = {}) {
       briefings: briefing.files.map(({ path, entryId, placeholders, limitation }) => ({ path, entryId, placeholders, ...(limitation === undefined ? {} : { limitation }) })),
       ...(agyNativeRequests === null ? {} : { agyNativeRequests }),
       ...(codexCriticLaunch === null ? {} : { codexCriticLaunch }),
+      ...(value.routeAssurance === undefined ? {} : { routeAssurance: value.routeAssurance }),
       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
       briefingUse: briefing.runner === "antigravity"
         ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."

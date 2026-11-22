@@ -280,7 +280,7 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
       specDirectory: specDirectoryOf(snapshot.state.planApproval?.poGateAuthority?.specPath ?? snapshot.state.continuity?.authority?.spec?.path) });
     if (gateChanges.status === "unproven") fail("CLOSE-GATE-CHANGE-UNPROVEN", `feature close preparation is blocked: ${gateChanges.unproven.length} change(s) of a gate-definition file in this feature's range carry no proof: ${gateChanges.unproven.slice(0, 5).map(describeGateDefinitionChange).join("; ")}${gateChanges.unproven.length > 5 ? `; and ${gateChanges.unproven.length - 5} more` : ""}. Repair: ${gateChangeAcknowledgementRepair()}. ${gateChangeWayOutText()}`);
     if (gateChanges.status === "unavailable") fail("CLOSE-GATE-CHANGE-UNREADABLE", `feature close preparation is blocked: the gate-definition changes of this feature's range could not be read (${gateChanges.reason}); a close never passes an unread range`);
-    if (lapsed.status === "open") fail("CLOSE-CRITIC-EARLIER-FINDINGS-OPEN", `feature close preparation is blocked: ${lapsed.open.length} blocker/major finding(s) of an earlier Critic round were never corrected in a reviewed round: ${lapsed.open.slice(0, 5).map(describeLapsedFinding).join("; ")}${lapsed.open.length > 5 ? `; and ${lapsed.open.length - 5} more` : ""}. Repair: ${lapsedFindingsRepair({ open: lapsed.open })}`);
+    if (lapsed.status === "open") fail("CLOSE-CRITIC-EARLIER-FINDINGS-OPEN", `feature close preparation is blocked: ${lapsed.open.length} blocker/major finding(s) of an earlier Critic round were never corrected in a reviewed round: ${lapsed.open.slice(0, 5).map(describeLapsedFinding).join("; ")}${lapsed.open.length > 5 ? `; and ${lapsed.open.length - 5} more` : ""}. Repair: ${lapsedFindingsRepair({ open: lapsed.open, pendingTerminalAcceptance: lapsed.pendingTerminalAcceptance ?? [], latestPacketId: lapsed.latestPacketId ?? null })}`);
     // A missing slice queue says nothing about whether the whole candidate
     // received independent review. Resolve the State and package contracts.
     // The audit route below reads the consumed Critic packet and exact Verify
@@ -747,7 +747,7 @@ try {
       // C29 (L1): a blocker/major of an earlier round that no reviewed round corrected stays open, whatever the bound round's own verdict.
       let lapsed = null;
       try { lapsed = readLapsedCriticFindings({ repoRoot: standingRoot, featureId: activeFeature(stateSnapshot(standingRoot).state).id, candidateCommit: git(standingRoot, ["rev-parse", "HEAD"]), gitCommonDir: standingCommon, projectDir: standingRoot, boundPacketId: parsed.values.packet }); } catch { lapsed = null; }
-      const earlier = lapsed?.status === "open" ? { earlierOpen: lapsed.open, earlierRepair: lapsedFindingsRepair({ open: lapsed.open }) } : {};
+      const earlier = lapsed?.status === "open" ? { earlierOpen: lapsed.open, earlierRepair: lapsedFindingsRepair({ open: lapsed.open, pendingTerminalAcceptance: lapsed.pendingTerminalAcceptance ?? [], latestPacketId: lapsed.latestPacketId ?? null }) } : {};
       const settled = lapsed?.settled?.length > 0 ? { settled: lapsed.settled } : {};
       if (receipt?.poException !== undefined) {
         // C33A: the Critic was skipped by a PO exception: its own status and report line, never "passed"; an approval that does not verify is named, not hidden.

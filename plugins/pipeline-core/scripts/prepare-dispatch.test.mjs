@@ -729,6 +729,9 @@ test("C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and ex
   assert.match(result.next.codexCriticLaunch.preflightOncePerMachine, /codex-sandbox-preflight\.mjs --run --kind intermediate/u);
   assert.match(result.next.codexCriticLaunch.launchRoute, /codex-critic-launch-route\.mjs --role critic --receipt/u);
   assert.equal(result.next.codexCriticLaunch.highRiskRole, "critic-high-risk");
+  assert.match(result.next.codexCriticLaunch.expectedIndependence.sandboxedRole, /source-issued-origin/u);
+  assert.match(result.next.codexCriticLaunch.expectedIndependence.defaultFallback, /caller-authored-fallback.*approve-critic-acknowledgement/u);
+  assert.match(result.next.codexCriticLaunch.carrierRequirement, /BEFORE spawning/u);
   assert.match(result.next.briefingUse, /agent_type/u);
   assert.match(result.next.briefingUse, /caller-authored-fallback/u);
 });

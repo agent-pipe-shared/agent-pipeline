@@ -1160,17 +1160,17 @@ test("(k) a write failure leaves the plan refusing with its typed code and no pa
 });
 
 // C34-G2 + C34-G3 (ADR-0111, ADR-0112, Codex greenfield): round 1 raises a major, code is fixed, round 2 reviews the code fix and fails only on
-// minors accepted by the PO; a subsequent T1 dispatch fixes a documentation value (docs/contracts/interface.md) after round 2's candidate.
+// minors accepted by the PO; a subsequent T1 dispatch fixes a documentation value (docs/decoder-guide.md) after round 2's candidate.
 test("(l) ADR-0111 + ADR-0112: post-review documentation-only T1 dispatch is covered by Critic carry-forward and carried round-1 major resolves", async () => {
   const { readLapsedCriticFindings } = await import("../critic-lapsed-findings.mjs");
   const { evaluateRepositoryCriticSkipCoverage } = await import("../../scripts/check-critic-skip-coverage.mjs");
   const fx = w9Course({ label: "c34-g2g3", rounds: W9_ROUNDS_LAST_ACCEPTED(), slices: ["TASK-ONE", "TASK-TWO"] });
   try {
     const { root } = fx;
-    // Post-review documentation-only T1 dispatch commit after round 2's candidate (mirroring a contract doc correction after the last Critic round).
-    w9Put(root, "docs/contracts/interface.md", "Decoder memory limit: 64 MB\n");
-    const docCommit = w9CommitPaths(root, ["docs/contracts/interface.md"], "docs(contracts): align decoder limit\n\nAI-Assisted: true\nDispatch: FN-DOC-CORRECTION (goldfish)");
-    w9Put(root, "scratch/briefing-FN-DOC-CORRECTION.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-DOC-CORRECTION", candidateCommit: git(root, ["rev-parse", `${docCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/contracts/interface.md"], criticDecision: w9Required() })}\n-->\n`);
+    // Post-review documentation-only T1 dispatch commit after round 2's candidate (plain docs outside docs/contracts/**).
+    w9Put(root, "docs/decoder-guide.md", "Decoder memory limit: 64 MB\n");
+    const docCommit = w9CommitPaths(root, ["docs/decoder-guide.md"], "docs(guide): align decoder limit\n\nAI-Assisted: true\nDispatch: FN-DOC-CORRECTION (goldfish)");
+    w9Put(root, "scratch/briefing-FN-DOC-CORRECTION.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-DOC-CORRECTION", candidateCommit: git(root, ["rev-parse", `${docCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/decoder-guide.md"], criticDecision: w9Required() })}\n-->\n`);
     w9Put(root, "scratch/handback-FN-DOC-CORRECTION.txt", "Updated interface contract memory limit.\n");
     w9Put(root, "scratch/attested-FN-DOC-CORRECTION.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-DOC-CORRECTION.md", handbackPath: "scratch/handback-FN-DOC-CORRECTION.txt", commits: [docCommit] }));
     const attested = w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-DOC-CORRECTION.json"]);
@@ -1218,5 +1218,28 @@ test("(l) ADR-0112 negative: a post-review T1 dispatch touching a product path (
     w9CommitPaths(root, derived.body.criticAddenda.commitPaths, "persist derived Critic addenda");
     const refused = session.planPrepared();
     assertRefusedForMissingCritic(refused, { named: ["FN-POST-CODE"], notNamed: ["TASK-ONE"] });
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("(m) C35 P1-2: a post-review T1 dispatch touching docs/contracts/** is treated as contract content (isCorrectionPath=true) and requires Critic review", async () => {
+  const { isCorrectionPath } = await import("../close-commit-split.mjs");
+  assert.equal(isCorrectionPath("docs/contracts/interface.md", FEATURE), true);
+  const fx = w9Course({ label: "c35-p1-2-contract", rounds: W9_ROUNDS_LAST_ACCEPTED(), slices: ["TASK-ONE"] });
+  try {
+    const { root } = fx;
+    w9Put(root, "docs/contracts/interface.md", "Decoder memory limit: 64 MB\n");
+    const contractCommit = w9CommitPaths(root, ["docs/contracts/interface.md"], "docs(contracts): update contract limit\n\nAI-Assisted: true\nDispatch: FN-POST-CONTRACT (goldfish)");
+    w9Put(root, "scratch/briefing-FN-POST-CONTRACT.md", `<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify({ schema: "pipeline.native-goldfish-host-briefing.v3", dispatchId: "FN-POST-CONTRACT", candidateCommit: git(root, ["rev-parse", `${contractCommit}^`]), runner: "codex", role: "pipeline-core:goldfish-implementor", agentType: "goldfish-implementor", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "0.7.0+codex.20261121110545.700f405", allowedPaths: ["docs/contracts/interface.md"], criticDecision: w9Required() })}\n-->\n`);
+    w9Put(root, "scratch/handback-FN-POST-CONTRACT.txt", "Updated interface contract.\n");
+    w9Put(root, "scratch/attested-FN-POST-CONTRACT.json", json({ schema: "pipeline.dispatch-attested-request.v1", briefingPath: "scratch/briefing-FN-POST-CONTRACT.md", handbackPath: "scratch/handback-FN-POST-CONTRACT.txt", commits: [contractCommit] }));
+    assert.equal(w9Cli("dispatch-record-write.mjs", ["--repo-root", root, "--attested-request", "scratch/attested-FN-POST-CONTRACT.json"]).status, 0);
+    w9Put(root, COURSE_PATH, json(course(FEATURE, ["TASK-ONE", "FN-POST-CONTRACT"])));
+    w9CommitPaths(root, ["evidence/dispatch-record-FN-POST-CONTRACT.json"], "persist contract dispatch record");
+    const session = w9CloseSession(root);
+    const derived = session.planPrepared();
+    assert.equal(derived.body.code, "CLOSE-CRITIC-ADDENDA-WRITTEN");
+    w9CommitPaths(root, derived.body.criticAddenda.commitPaths, "persist derived Critic addenda");
+    const refused = session.planPrepared();
+    assertRefusedForMissingCritic(refused, { named: ["FN-POST-CONTRACT"], notNamed: ["TASK-ONE"] });
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });

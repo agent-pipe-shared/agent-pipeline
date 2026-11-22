@@ -83,6 +83,28 @@ export function lapsedCriticFindings({ history, featureId, dispositioned = [], l
 }
 
 /**
+ * Pure (C35 P0-2): finding ids of carried `still-open` findings that ALREADY had a reviewed product-correction round after their origin round
+ * and therefore resolve automatically under ADR-0111 once the terminal reviewed round's own minor findings are residual-accepted by the PO.
+ */
+export function pendingTerminalAcceptanceFindingIds({ history, featureId, dispositioned = [] }) {
+  if (!Array.isArray(history) || history.length <= 1) return [];
+  const latest = history.at(-1);
+  if (!REVIEWED.has(latest?.verdict?.status)) return [];
+  const settledByAddendum = new Set(dispositioned);
+  const codeRound = (record) => REVIEWED.has(record?.verdict?.status)
+    && (record?.diff?.changedPaths ?? []).some((path) => isCorrectionPath(path, featureId));
+  const originIndexOf = (findingId) => history.findIndex((record) => (record?.findings ?? []).some((item) => item?.id === findingId));
+  const ids = [];
+  for (const finding of latest?.findings ?? []) {
+    if (finding?.status !== "open" || finding.priorFindingId === null || finding.priorFindingId === undefined
+      || !Object.hasOwn(SEVERITY, finding.severity) || settledByAddendum.has(finding.id)) continue;
+    const originIndex = originIndexOf(finding.id);
+    if (history.slice(originIndex >= 0 ? originIndex + 1 : history.length - 1).some(codeRound)) ids.push(finding.id);
+  }
+  return ids;
+}
+
+/**
  * True when a recorded PO residual acceptance of the finding's origin round settles it: a major only, the reason class named, the
  * finding's own digest in the accepted list, and the record verified through the configured approval mode. A blocker never.
  */
@@ -154,7 +176,16 @@ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit,
     try { ok = lapsedFindingSettled(finding, { gitCommonDir, projectDir, loadFn, readRawFindingsFn }); } catch { ok = false; }
     (ok ? settled : open).push(finding);
   }
-  return Object.freeze({ schema: CRITIC_LAPSED_FINDINGS_SCHEMA, status: open.length > 0 ? "open" : "clear", open, settled });
+  const pendingSet = latestAccepted ? new Set() : new Set(pendingTerminalAcceptanceFindingIds({ history, featureId, dispositioned }));
+  const pendingTerminalAcceptance = open.filter((finding) => pendingSet.has(finding.findingId)).map((finding) => finding.findingId);
+  const latestPacketId = typeof latest?.request?.packetId === "string" ? latest.request.packetId : null;
+  return Object.freeze({
+    schema: CRITIC_LAPSED_FINDINGS_SCHEMA,
+    status: open.length > 0 ? "open" : "clear",
+    open,
+    settled,
+    ...(pendingTerminalAcceptance.length > 0 ? { pendingTerminalAcceptance: Object.freeze(pendingTerminalAcceptance), latestPacketId } : {}),
+  });
 }
 
 /** One phrase per finding, for a stop text or the acceptance question. */
@@ -163,8 +194,17 @@ export function describeLapsedFinding(finding) {
 }
 
 /** The repair a close names for open unresolved findings. */
-export function lapsedFindingsRepair({ open, stateWriter = "pipeline-state.mjs" }) {
-  const majors = open.filter((finding) => finding.severity === "major" && finding.originPacketId !== null);
+export function lapsedFindingsRepair({ open, stateWriter = "pipeline-state.mjs", pendingTerminalAcceptance = [], latestPacketId = null }) {
+  const pendingSet = new Set(Array.isArray(pendingTerminalAcceptance) ? pendingTerminalAcceptance : []);
+  const unreviewed = open.filter((finding) => !pendingSet.has(finding.findingId));
+  const autoResolving = open.filter((finding) => pendingSet.has(finding.findingId));
+  const terminalPacket = typeof latestPacketId === "string" && latestPacketId !== "" ? latestPacketId : "<latest-packet-id>";
+  const adr0111Note = autoResolving.length === 0
+    ? ""
+    : `Carried finding(s) ${autoResolving.map((finding) => finding.findingId).join(", ")} already had a reviewed product-correction round after their origin round: once the latest Critic round has only residual minor findings and is accepted via \`node ${stateWriter} approve-residual-acceptance --by <name> --critic-packet ${terminalPacket}\`, they resolve automatically under ADR-0111 (do NOT pass \`--reason-class ${RESIDUAL_REASON_CLASS}\` for code defects that were already fixed). If the latest round still has open blocker/major findings of its own, fix those in code and run a Critic delta round.`;
+  if (unreviewed.length === 0 && adr0111Note !== "") return adr0111Note;
+  const majors = unreviewed.filter((finding) => finding.severity === "major" && finding.originPacketId !== null);
   const packets = [...new Set(majors.map((finding) => finding.originPacketId))];
-  return `correct the named findings through a dispatch and run a Critic delta round over that change: a change of the product (code, tests, configuration), or, for a defect of the Spec itself, an approved and registered Spec addendum that names the finding (ADR-0095); a later round that only changed the Spec text, evidence or administration does not count as a correction. A blocker can never be accepted.${packets.length === 0 ? "" : ` A major that no commit can correct may instead be accepted by the PO in the PO's own attended step: ${packets.map((packet) => `node ${stateWriter} approve-residual-acceptance --by <name> --critic-packet ${packet} --reason-class ${RESIDUAL_REASON_CLASS}`).join("; ")}.`}`;
+  const base = `correct the named findings through a dispatch and run a Critic delta round over that change: a change of the product (code, tests, configuration), or, for a defect of the Spec itself, an approved and registered Spec addendum that names the finding (ADR-0095); a later round that only changed the Spec text, evidence or administration does not count as a correction. A blocker can never be accepted.${packets.length === 0 ? "" : ` A major that no commit can correct may instead be accepted by the PO in the PO's own attended step: ${packets.map((packet) => `node ${stateWriter} approve-residual-acceptance --by <name> --critic-packet ${packet} --reason-class ${RESIDUAL_REASON_CLASS}`).join("; ")}.`}`;
+  return adr0111Note === "" ? base : `${base} ${adr0111Note}`;
 }

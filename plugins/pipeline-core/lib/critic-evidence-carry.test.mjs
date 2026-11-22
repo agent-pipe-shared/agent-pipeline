@@ -64,12 +64,26 @@ test("everything else is content: source, scripts, configuration, schemas, tests
   const content = [
     "src/app.js", "scripts/run.mjs", "plugins/pipeline-core/lib/x.mjs", "plugins/pipeline-core/lib/x.test.mjs", "package.json", ".gitleaksignore",
     "project/guard-config.json", "project/pipeline.json", "harness/verify-suites.json", "schemas/x.schema.json", ".claude/agents/reviewer.md", ".claude/settings.json",
-    "docs/adr/0001-x.md", "docs/adr/draft-y.json", "docs/run.sh", "docs/data.json", "docs/image.png",
+    "docs/adr/0001-x.md", "docs/adr/draft-y.json", "docs/contracts/interface.md", "docs/contracts/sub/api.md", "docs/contracts/README.md", "docs/run.sh", "docs/data.json", "docs/image.png",
     "specs/f/spec.md", "specs/f/prd.md", "specs/f/plan.md", "specs/f/notes.md",
     "README.md", "CLAUDE.md", "templates/prompts/x.md", "governance/examples/README.md",
     "audit-bundles", "docs", "docs/", "backlog",
   ];
   for (const path of content) assert.equal(isAdministrationDocumentationPath(path), false, path);
+});
+
+test("C35 P1-2: module contracts under docs/contracts/** are vetoed as product content and never carried over as documentation", (t) => {
+  assert.equal(administrationDocumentationClassOf("docs/contracts/interface.md"), null);
+  assert.equal(isAdministrationDocumentationPath("docs/contracts/interface.md"), false);
+  const r = repo(t);
+  r.write("docs/contracts/interface.md", "limit: 16 MB\n");
+  const reviewed = r.commit("reviewed");
+  r.write("docs/contracts/interface.md", "limit: 64 MB\n");
+  const changed = r.commit("contract update");
+  assert.equal(administrationDocumentationOnlyCommit(r.root, changed), false, "--add-delta-request treats contract commits as correction candidates");
+  const decision = decide(r, reviewed, changed);
+  assert.equal(decision.carried, false);
+  assert.deepEqual(decision.offendingPaths, ["docs/contracts/interface.md"]);
 });
 
 test("a Critic export path is never in the set: it has its own receipt classifier, and a forged one must not ride on the evidence class", () => {
