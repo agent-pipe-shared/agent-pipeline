@@ -357,11 +357,31 @@ const evalRelPath = nestedGitRoot
 const normalizedEvalPath = normalize(evalRelPath);
 const evalBaseName = evalRelPath.split("/").pop() ?? "";
 
+const STAGE0_GOVERNANCE_EXACT_FILES = new Set([
+  "project/resume-hint.json",
+  "project/.resume-hint-input.json",
+  "project/pipeline-state.json",
+  "project/pipeline.yaml",
+  "project/pipeline.json",
+  "project/guard-config.json",
+  "project/guard-audit.jsonl",
+  "project/architecture-decisions.compiled.json",
+]);
+const STAGE0_GOVERNANCE_PREFIXES = [
+  "project/evidence/",
+  "project/architecture-chat-selections/",
+  "project/design-decision-selections/",
+  "project/.onboarding-staging/",
+  "evidence/",
+];
+
 function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
   const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
   const base = norm.split("/").pop() ?? "";
   if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
   if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
+  if (STAGE0_GOVERNANCE_EXACT_FILES.has(norm)) return true;
+  if (STAGE0_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix))) return true;
   if (allowPlainScratch && norm.startsWith("scratch/")) return true;
   return false;
 }
@@ -390,11 +410,21 @@ function estimateIncomingDeltaLines(toolName, toolInput) {
 }
 
 function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
-  const touched = new Set([posix.normalize(targetRelPath)]);
+  const touched = new Set();
+  const normalizedTarget = posix.normalize(targetRelPath.replace(/\\/g, "/"));
+  if (!isStage0ExemptPath(normalizedTarget, { allowPlainScratch: true })) touched.add(normalizedTarget);
   if (process.env.PIPELINE_APPLY_PATCH_PATHS) {
     try {
       for (const raw of JSON.parse(process.env.PIPELINE_APPLY_PATCH_PATHS)) {
-        const clean = posix.normalize(String(raw ?? "").replace(/\\/g, "/"));
+        const rawStr = String(raw ?? "");
+        let relCandidate = rawStr;
+        if (isAbsolute(rawStr)) {
+          const rel = relative(rootDir, rawStr);
+          const relSlashes = rel.replace(/\\/g, "/");
+          if (rel === "" || rel === ".." || relSlashes.startsWith("../") || isAbsolute(rel)) continue;
+          relCandidate = rel;
+        }
+        const clean = posix.normalize(relCandidate.replace(/\\/g, "/"));
         if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
       }
     } catch { /* ignore malformed env */ }

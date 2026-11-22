@@ -45,7 +45,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 43;
+const totalChecks = 44;
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -582,7 +582,7 @@ check("descriptor uses quoted PLUGIN_ROOT with Windows parity for both routing f
 
 check("Human override Git observation keeps a bounded cold-repository budget", () => {
   const source = readFileSync(adapter, "utf8");
-  assert.match(source, /\{ capMs: 2_000, reserveMs: 750 \}/u);
+  assert.match(source, /\{ capMs: 4_500, reserveMs: 750 \}/u);
   assert.doesNotMatch(source, /\{ capMs: 300, reserveMs: 400 \}/u);
 });
 
@@ -1631,6 +1631,110 @@ check("C34-EL01: Codex apply_patch and Write enforce EL-01 Stage-0 bounds (>3 no
     const denied = decision(run({ tool_name: "apply_patch", tool_input: { command: patch } }, root));
     assert.equal(denied.permissionDecision, "deny");
     assert.match(denied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("C38-EL01-CODEX-NATIVE-WORKER: bound Codex Native Host-Commit worker admits >Stage-0 apply_patch and Write while orchestrator and unbound/stopped subagents stay refused", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    const manifestPath = join(root, "project", "pipeline.yaml");
+    writeFileSync(
+      manifestPath,
+      readFileSync(manifestPath, "utf8").replace(/(dev-plan:[\s\S]*?mode:\s*)blocking/u, "$1off"),
+    );
+    const parentSessionId = "01990000-0000-7000-8000-000000000001";
+    const boundAgentId = "01990000-0000-7000-8000-000000000002";
+    const unboundAgentId = "01990000-0000-7000-8000-000000000003";
+    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    const pendingObj = {
+      schema: "pipeline.native-goldfish-host-state.v3",
+      runner: "codex",
+      sessionId: parentSessionId,
+      agentId: null,
+      toolUseId: `prepared-codex-${"1".repeat(64)}`,
+      binding: { dispatchId: "slice-domain", candidateCommit: "a".repeat(40), allowedPaths: ["src/domain/index.js", "tests/domain/shopping.test.mjs"] },
+      createdAtMs: Date.now(),
+    };
+    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
+    const pendingSha256 = sha256(pendingBytes);
+    const pendingFile = `pending-codex-${sha256(`${parentSessionId}\0${pendingObj.toolUseId}`)}.json`;
+    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
+    const assocName = `agent-codex-${sha256(`${parentSessionId}\0${boundAgentId}`)}.json`;
+    writeFileSync(join(nativeDir, assocName), `${JSON.stringify({
+      schema: "pipeline.native-goldfish-host-agent-binding.v1",
+      runner: "codex",
+      sessionId: parentSessionId,
+      agentId: boundAgentId,
+      pendingFile,
+      pendingSha256,
+      agentType: "worker",
+      createdAtMs: Date.now(),
+    }, null, 2)}\n`, { mode: 0o600 });
+
+    const bigPatch = [
+      "*** Begin Patch",
+      `*** Add File: ${join(root, "tests/domain/shopping.test.mjs")}`,
+      ...Array.from({ length: 70 }, (_, idx) => `+export const line_${idx} = ${idx};`),
+      "*** End Patch",
+    ].join("\n");
+
+    // 1. Bound Codex worker apply_patch exceeding 60-line Stage-0 bound -> ALLOWED
+    const workerPatchRes = run({
+      session_id: parentSessionId,
+      agent_id: boundAgentId,
+      agent_type: "worker",
+      tool_name: "apply_patch",
+      tool_input: { command: bigPatch },
+    }, root);
+    assert.equal(workerPatchRes.status, 0, workerPatchRes.stderr);
+    assert.equal(workerPatchRes.stdout.trim(), "", "bound Codex worker apply_patch must be admitted");
+
+    // 2. Bound Codex worker direct Write exceeding 60-line Stage-0 bound (without bootstrap-receipt) -> ALLOWED
+    const workerWriteRes = run({
+      session_id: parentSessionId,
+      agent_id: boundAgentId,
+      agent_type: "worker",
+      tool_name: "Write",
+      tool_input: {
+        file_path: "src/domain/index.js",
+        content: Array.from({ length: 70 }, (_, idx) => `export const fn_${idx} = () => ${idx};`).join("\n"),
+      },
+    }, root);
+    assert.equal(workerWriteRes.status, 0, workerWriteRes.stderr);
+    assert.equal(workerWriteRes.stdout.trim(), "", "bound Codex worker direct Write must be admitted without bootstrap-receipt");
+
+    // 3. Orchestrator session (same session_id, NO agent_id) attempting the exact same patch WHILE worker is active -> DENIED!
+    const orchestratorDenied = decision(run({
+      session_id: parentSessionId,
+      tool_name: "apply_patch",
+      tool_input: { command: bigPatch },
+    }, root));
+    assert.equal(orchestratorDenied.permissionDecision, "deny");
+    assert.match(orchestratorDenied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
+
+    // 4. Unbound subagent (agent_id not bound by SubagentStart) -> DENIED!
+    const unboundDenied = decision(run({
+      session_id: parentSessionId,
+      agent_id: unboundAgentId,
+      agent_type: "worker",
+      tool_name: "apply_patch",
+      tool_input: { command: bigPatch },
+    }, root));
+    assert.equal(unboundDenied.permissionDecision, "deny");
+    assert.match(unboundDenied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
+
+    // 5. Once SubagentStop marks the pending state terminal, the stopped worker is DENIED!
+    writeFileSync(join(nativeDir, `authority-terminal-${pendingSha256}.json`), '{"terminal":true}\n', { mode: 0o600 });
+    const stoppedDenied = decision(run({
+      session_id: parentSessionId,
+      agent_id: boundAgentId,
+      agent_type: "worker",
+      tool_name: "apply_patch",
+      tool_input: { command: bigPatch },
+    }, root));
+    assert.equal(stoppedDenied.permissionDecision, "deny");
+    assert.match(stoppedDenied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

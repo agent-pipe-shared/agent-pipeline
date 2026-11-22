@@ -435,6 +435,49 @@ function halfMovedDir(prefix, siblingSpec) {
     projectDir: dirLines,
     stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED", "nested checkout"],
   });
+  // Absolute path in PIPELINE_APPLY_PATCH_PATHS deduplicates with relative target and exempts project/resume-hint.json
+  const dirDedup = freshGovernedDir("stage0-dedup");
+  writeJson(join(dirDedup, "project", "pipeline-state.json"), stateWithFeature({
+    specPath: "specs/phx-example/spec.md",
+    planPath: "specs/phx-example/prd_example.md",
+    viaContinuity: true,
+  }));
+  writeText(join(dirDedup, "specs", "phx-example", "spec.md"), SPEC_LOW);
+  writeText(join(dirDedup, "project", "resume-hint.json"), Array.from({ length: 45 }, (_, i) => `{"line":${i}}`).join("\n"));
+  writeText(join(dirDedup, "evidence", "dispatch-route-slice-domain.json"), '{"route":"codex"}\n');
+  const absTarget = join(dirDedup, "tests", "domain", "shopping.test.mjs");
+  const dedupAllow = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: absTarget } }),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      CLAUDE_PROJECT_DIR: dirDedup,
+      PIPELINE_APPLY_PATCH_PATHS: JSON.stringify([absTarget]),
+      PIPELINE_APPLY_PATCH_LINES: "40",
+    },
+  });
+  if (dedupAllow.status !== ALLOW) {
+    failures.push(`TP-12e1: expected 40-line patch with untracked project/resume-hint.json to ALLOW, got ${dedupAllow.status}: ${dedupAllow.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-12e1 ALLOW: untracked project/resume-hint.json and evidence/ do not inflate Stage-0 line count");
+  }
+  const dedupBlock = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: absTarget } }),
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      CLAUDE_PROJECT_DIR: dirDedup,
+      PIPELINE_APPLY_PATCH_PATHS: JSON.stringify([absTarget]),
+      PIPELINE_APPLY_PATCH_LINES: "65",
+    },
+  });
+  if (dedupBlock.status !== BLOCK || !(dedupBlock.stderr ?? "").includes("1 non-exempt file(s) (tests/domain/shopping.test.mjs), 65 changed line(s)")) {
+    failures.push(`TP-12e2: expected deduplicated 1 non-exempt file and 65 lines, got ${dedupBlock.status}: ${dedupBlock.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-12e2 BLOCK: absolute PIPELINE_APPLY_PATCH_PATHS deduplicates cleanly to 1 relative path");
+  }
 }
 
 // ---- Cleanup (restore) -----------------------------------------------------------------

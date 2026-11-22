@@ -158,6 +158,11 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
   if(commits===null)throw nativeManagedFault('native-concurrent-head-unavailable');
   if(commits.split('\n').filter(Boolean).length>64)throw nativeManagedFault('native-concurrent-lineage-record-bound');
   let parent=baseCommit,unproven=false;const lineage=[],provenSteps=[];
+  const siblingOutcomes=new Map();
+  const readSiblingOutcome=dispatchId=>{
+    if(!siblingOutcomes.has(dispatchId))siblingOutcomes.set(dispatchId,readNativeGoldfishStopOutcome({commonDir:repository.commonDir,dispatchId,after:'1970-01-01T00:00:00.000Z'}));
+    return siblingOutcomes.get(dispatchId);
+  };
   for(const commit of commits.split('\n').filter(Boolean)){
     const parents=git(repository.primaryRoot,['rev-list','--parents','-n','1',commit])?.split(' '),proof=foreignCommits.find(row=>row.commit===commit);
     if(parents?.length!==2||parents[1]!==parent)throw nativeManagedFault('native-concurrent-unowned-head');
@@ -169,7 +174,7 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
       // K-34 (Glossover, 2026-11-13): a sibling stop that made this host commit and then failed (its stop outcome names the commit and is
       // no recorded success) never writes the lineage proof, so the settle loop would wait for it until its budget ends. The commit is still
       // refused (nothing proves its lineage), but at once and by name, so the failure says which sibling to recover first.
-      const failedSibling=inFlightSiblings.find(dispatchId=>{const outcome=readNativeGoldfishStopOutcome({commonDir:repository.commonDir,dispatchId,after:'1970-01-01T00:00:00.000Z'});
+      const failedSibling=inFlightSiblings.find(dispatchId=>{const outcome=readSiblingOutcome(dispatchId);
         return typeof outcome?.commit==='string'&&outcome.commit.length>=7&&commit.startsWith(outcome.commit)&&outcome.status!=='authored-commit-recorded';});
       if(failedSibling)throw Object.assign(nativeManagedFault('native-concurrent-sibling-commit-unrecorded'),{message:`native-concurrent-sibling-commit-unrecorded sibling ${failedSibling} commit ${commit.slice(0,12)}`,siblingDispatchId:failedSibling});
       throw nativeManagedFault('native-concurrent-unowned-head');}
@@ -215,7 +220,7 @@ export const NATIVE_BOUNDARY_REBIND_LIMIT=8;
 // files outside the lock, and the pair ended recovery-required (NGSP7 in the 19m Full Verify). With `budgetMs` a sibling race is retried past `limit`
 // for as long as that budget lasts (the stop passes what is left of its own lock-wait budget), with the pause capped at one second. Without a budget
 // the count bound is unchanged. Any other refusal is still raised at once.
-export function nativeBoundaryRounds(round,refresh=()=>{},{limit=NATIVE_BOUNDARY_REBIND_LIMIT,budgetMs=0,now=Date.now,pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)}={}){
+export function nativeBoundaryRounds(round,refresh=()=>{},{limit=NATIVE_BOUNDARY_REBIND_LIMIT,budgetMs=0,now=Date.now,pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms+(process.pid%7)*19)}={}){
   const start=now();
   for(let attempt=1;;attempt+=1){
     try{return round();}
@@ -245,7 +250,7 @@ export function withCurrentRepositoryBoundary(root,callback){
 }
 
 export function withSourceOwnedNativeConcurrentCommit({root,pendingSha256,settle=null},callback){
-  const settleNow=typeof settle?.now==='function'?settle.now:()=>Date.now(),settleSleep=typeof settle?.sleep==='function'?settle.sleep:ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
+  const settleNow=typeof settle?.now==='function'?settle.now:()=>Date.now(),settleSleep=typeof settle?.sleep==='function'?settle.sleep:ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms+(process.pid%7)*19);
   const settleDeadline=settleNow()+(Number.isFinite(settle?.budgetMs)?Math.max(0,settle.budgetMs):0);let settleDelay=50;
   for(;;){
     let entered=false,siblingInFlight=false;

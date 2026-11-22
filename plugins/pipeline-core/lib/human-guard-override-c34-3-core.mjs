@@ -71,8 +71,19 @@ export function classifyNonLiftableGuardDenials(denials) {
       nextAction: { kind: "repair-required", reason: 'Run reopen-design --by "<label>" --dry-run and put the printed cost to the PO, next to the Spec addendum for a correction inside implementation. Only the PO runs reopen-design itself, in their own terminal; a signature or chat approval cannot delegate it to the agent.' },
     };
   }
+  const uninstallOnly = codes.includes("PO-UNINSTALL-HUMAN-ONLY");
+  if (uninstallOnly) {
+    return {
+      status: "non-liftable-recovery-required",
+      code: "PO-UNINSTALL-HUMAN-ONLY",
+      cause: denials.map(denial => String(denial.reason)).join("\n"),
+      recoveryGuidance: [],
+      coDenialSummary: null,
+      nextAction: { kind: "repair-required", reason: "Run only the read-only project-uninstall.mjs plan --root <root> preview and hand the printed planSha256 to the PO. Only the PO runs project-uninstall.mjs apply/resume or runner plugin uninstall/disable in their own terminal outside agent tools; neither chat nor signature override can delegate Pipeline disarm to the agent." },
+    };
+  }
   const humanOnly = codes.includes("PO-DISCARD-HUMAN-ONLY");
-  const diagnosticOnly = codes.every(code => code === "GUARD-READ-COMMAND-UNSUPPORTED" || code === "GUARD-READ-TARGET-MISSING");
+  const diagnosticOnly = codes.every(code => code === "GUARD-READ-COMMAND-UNSUPPORTED" || code === "GUARD-READ-TARGET-MISSING" || code === "GUARD-CONTROLPLANE-SCRIPT" || code === "GUARD-CONTROLPLANE-WRITE");
   // Antigravity greenfield 2026-11-08: GIT-03 says "no override for this rule" and an override block followed it. The message is the repair.
   if (denials.every(denial => String(denial?.guard) === "guard-git.mjs" && String(denial?.reason ?? "").startsWith("BLOCKED (git-guard GIT-03, plugin pipeline-core):"))) {
     return {

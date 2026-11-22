@@ -325,7 +325,7 @@ export function isReadOnlyDiagnostic(toolName, command, projectRoot) {
 /** Check if an active, cryptographically bound session descriptor or bootstrap receipt exists. */
 export function hasActiveSessionAttestation(projectRoot, sessionId, agentId = null) {
   if (!sessionId && !agentId) return false;
-  const commonGitDir = join(projectRoot, ".git");
+  const commonGitDir = resolveGitCommonDir(projectRoot) ?? join(projectRoot, ".git");
   if (sessionId) {
     const descriptorPath = join(commonGitDir, "agent-pipeline", "session-descriptors", "active", `${sessionId}.json`);
     try {
@@ -346,6 +346,37 @@ export function hasActiveSessionAttestation(projectRoot, sessionId, agentId = nu
     } catch { /* fail closed */ }
   }
   return false;
+}
+
+/**
+ * Check whether Codex PreToolUse carries an active SubagentStart-bound Native Host-Commit worker
+ * (`agent_id` present on the child thread, never on the parent orchestrator thread).
+ */
+export function hasActiveCodexNativeWorkerBinding(projectRoot, sessionId, agentId) {
+  if (typeof sessionId !== "string" || sessionId === "" || typeof agentId !== "string" || agentId === "") return false;
+  if (agentId === sessionId) return false;
+  try {
+    const commonGitDir = resolveGitCommonDir(projectRoot) ?? join(projectRoot, ".git");
+    const nativeDir = join(commonGitDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+    const assocHash = createHash("sha256").update(`${sessionId}\0${agentId}`).digest("hex");
+    const assocPath = join(nativeDir, `agent-codex-${assocHash}.json`);
+    if (!existsSync(assocPath)) return false;
+    const assoc = JSON.parse(readFileSync(assocPath, "utf8"));
+    if (!assoc || assoc.schema !== "pipeline.native-goldfish-host-agent-binding.v1"
+      || assoc.runner !== "codex" || assoc.sessionId !== sessionId || assoc.agentId !== agentId
+      || typeof assoc.pendingFile !== "string" || !assoc.pendingFile.startsWith("pending-codex-")
+      || !assoc.pendingFile.endsWith(".json") || assoc.pendingFile.includes("/") || assoc.pendingFile.includes("\\")
+      || typeof assoc.pendingSha256 !== "string" || !/^[a-f0-9]{64}$/u.test(assoc.pendingSha256)) {
+      return false;
+    }
+    if (existsSync(join(nativeDir, `authority-terminal-${assoc.pendingSha256}.json`))) return false;
+    const pendingPath = join(nativeDir, assoc.pendingFile);
+    if (!existsSync(pendingPath)) return false;
+    const pendingBytes = readFileSync(pendingPath);
+    return createHash("sha256").update(pendingBytes).digest("hex") === assoc.pendingSha256;
+  } catch {
+    return false;
+  }
 }
 
 const isReadOnlyDiagnosticCall = isReadOnlyDiagnostic(toolName, command, projectRoot);
@@ -423,7 +454,9 @@ for (const guardName of guardNames) {
       ...process.env,
       CLAUDE_PROJECT_DIR: projectRoot,
       PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
-      PIPELINE_SUBAGENT_CALL: (typeof input?.agent_id === "string" && input.agent_id !== "" && hasActiveSessionAttestation(projectRoot, null, input.agent_id)) ? "1" : "0",
+      PIPELINE_SUBAGENT_CALL: (typeof input?.agent_id === "string" && input.agent_id !== ""
+        && (hasActiveSessionAttestation(projectRoot, null, input.agent_id)
+          || hasActiveCodexNativeWorkerBinding(projectRoot, input?.session_id ?? null, input.agent_id))) ? "1" : "0",
     },
     encoding: "utf8",
     input: rawInput,
@@ -537,7 +570,7 @@ if (denials.length > 0) {
     // 300ms per-child cap made the audited escape hatch unavailable in large
     // or cold repositories even though the same Git operations succeeded
     // directly.  The global hook budget still bounds the complete adapter.
-    { capMs: 2_000, reserveMs: 750 },
+    { capMs: 4_500, reserveMs: 750 },
   );
   let consumed;
   try {

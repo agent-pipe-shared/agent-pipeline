@@ -13,7 +13,7 @@ import { TESTPATH_SHELL_DENIAL_CODE } from "../protected-test-paths.mjs";
 import { writeTargetPath } from "../tool-write-target.mjs";
 import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { observeGovernanceScope } from "../governance-scope.mjs";
-import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS } from "./constants.mjs";
+import { CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PROJECT_UNINSTALL_SCRIPT, READ_TOOLS, SHELL_TOOLS, WRITE_TOOLS } from "./constants.mjs";
 import { GRAMMAR_DENIAL_GUIDANCE, READ_COMMAND_UNSUPPORTED_CODE, READ_CREDENTIAL_TARGET_CODE, READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE } from "./grammar-denials.mjs";
 import { EXTERNAL_DIRECTORY_FILTER_HINT, filterRefusedOnExternalDirectory, firstUnadmittedFlag, firstUnadmittedGlobValue, flagSpellingHint, GLOB_FORM_HINT, clusterSpellingHint, lsListingHint, recursiveGrepHint, repeatedFlagHint } from "./read-command-diagnosis.mjs";
 import { isProjectWritePath } from "./path-containment.mjs";
@@ -57,6 +57,52 @@ function isHumanOnlyDiscard(command, root) { return isHumanOnlyStateVerb(command
 // Only the exact preview shape `reopen-design --by <label> --dry-run` is agent work; any other argv naming the verb is the PO's step.
 const REOPEN_PREVIEW = (args) => args.length === 4 && args[1] === "--by" && args[2] !== "--dry-run" && args[3] === "--dry-run";
 function isHumanOnlyReopen(command, root) { return isHumanOnlyStateVerb(command, root, (args) => args[0] === "reopen-design" && !REOPEN_PREVIEW(args)); }
+const UNINSTALL_PREVIEW = (args, root) => args.length === 3 && args[0] === "plan" && args[1] === "--root"
+  && typeof args[2] === "string" && resolve(root, args[2]) === resolve(root);
+function isHumanOnlyUninstall(command, root, toolName = "Bash") {
+  if (typeof command !== "string" || command.trim() === "") return false;
+  const body = toolName === "PowerShell" ? command.replace(/^\s*&\s+/u, "") : command;
+  const parsed = parseGuardCommand(body, root, toolName === "PowerShell" ? { platform: "win32" } : { platform: CLAUDE_BASH_SHELL_DIALECT_PLATFORM });
+  if (parsed.parseStatus !== "accepted" || parsed.segments.length !== 1 || parsed.operators.length !== 0) return false;
+  const { executable, argv } = parsed.segments[0];
+  const exe = basename(String(executable ?? "").replaceAll("\\", "/")).toLowerCase();
+  if (["node", "node.exe"].includes(exe) && argv.length >= 1) {
+    let script = argv[0];
+    if (script.startsWith("file:")) { try { script = fileURLToPath(script); } catch { script = argv[0]; } }
+    let matchesUninstallScript = false;
+    try { matchesUninstallScript = realpathSync(resolve(root, script)) === realpathSync(PROJECT_UNINSTALL_SCRIPT); }
+    catch { matchesUninstallScript = basename(String(script).replaceAll("\\", "/")) === "project-uninstall.mjs"; }
+    if (matchesUninstallScript) return !UNINSTALL_PREVIEW(argv.slice(1), root);
+  }
+  if (/^(?:claude|codex|agy)(?:\.exe|\.cmd)?$/iu.test(exe)) {
+    const pluginIdx = argv.indexOf("plugin");
+    if (pluginIdx >= 0) {
+      const sub = String(argv[pluginIdx + 1] ?? "").toLowerCase();
+      const rest = argv.slice(pluginIdx + 2).join(" ").toLowerCase();
+      const namesPipeline = rest === "" || /pipeline-core|agent-pipeline|--all/u.test(rest);
+      if (["uninstall", "remove", "disable"].includes(sub) && namesPipeline) return true;
+      if (sub === "marketplace" && ["remove", "uninstall"].includes(String(argv[pluginIdx + 2] ?? "").toLowerCase())) {
+        const mpRest = argv.slice(pluginIdx + 3).join(" ").toLowerCase();
+        if (mpRest === "" || /agent-pipeline/u.test(mpRest)) return true;
+      }
+    }
+  }
+  if (["git", "git.exe"].includes(exe)) {
+    let idx = 0;
+    while (idx < argv.length && argv[idx].startsWith("-")) {
+      idx += ["-C", "-c", "--git-dir", "--work-tree", "--namespace"].includes(argv[idx]) ? 2 : 1;
+    }
+    if (argv[idx] === "config") {
+      const rest = argv.slice(idx + 1);
+      const joined = rest.join(" ");
+      if (/agent-pipeline\.activation-|agent-pipeline\s+"activation-/iu.test(joined)
+        && !rest.some((flag) => ["--get", "--get-all", "--get-regexp", "--list", "-l"].includes(flag))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 function isHumanOnlyStateVerb(command, root, matches) {
   const invocation = resolveSanctionedScriptInvocation(command, root);
   if (!Array.isArray(invocation?.args) || !matches(invocation.args)) return false;
@@ -270,6 +316,11 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
     return verdict(2, "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): PO-REOPEN-HUMAN-ONLY: reopen-design voids the PO's design approval and starts a new design round with a new signature; only the PO starts it.\n"
       + "Agent route: run the same command with --dry-run (it writes nothing and prints what the void would cost), then put that cost and the alternative to the PO: a Spec correction inside implementation goes through the Spec addendum, which keeps the phase and needs one signature over the delta.\n"
       + "PO route: in the project directory, run node plugins/pipeline-core/scripts/pipeline-state.mjs reopen-design --by \"<your name>\" in your own terminal.\n");
+  }
+  if (SHELL_TOOLS.includes(toolName) && isHumanOnlyUninstall(input.tool_input.command ?? input.tool_input.CommandLine, root, toolName)) {
+    return verdict(2, "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): PO-UNINSTALL-HUMAN-ONLY: releasing a repository from Pipeline governance or uninstalling/disabling the Pipeline plugin is a human-terminal action; the agent cannot disarm its own governance.\n"
+      + `Agent route: run only the read-only preview node "${PROJECT_UNINSTALL_SCRIPT}" plan --root "${root}" and present the planSha256 and conflict report to the PO.\n`
+      + `PO route: in your own terminal outside agent tools, run node "${PROJECT_UNINSTALL_SCRIPT}" apply --root "${root}" --plan-sha256 <planSha256> --activate (or run the runner's plugin uninstall command yourself).\n`);
   }
   if (SHELL_TOOLS.includes(toolName) && isHumanPoProfileChangeCommand(
     input.tool_input.command ?? input.tool_input.CommandLine, root,

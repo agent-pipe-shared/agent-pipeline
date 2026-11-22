@@ -786,13 +786,30 @@ export function inspectArchitectureMaterializationTargets(rootDir, deps = {}) {
   const policy = inspected.receipt && inspected.status === "materialization-required" && !existsSync(join(root, BASELINE_BOUNDARY_POLICY_PATH))
     ? baselineBoundaryPolicy(inspected.input.modules) : null;
   const policyTargets = policy === null ? [] : [{ path: BASELINE_BOUNDARY_POLICY_PATH, bytes: json(policy) }];
+  const scaffoldInventoryBytes = initialGreenfieldMapTargets("fresh")[1]?.bytes ?? null;
+  const scaffoldInventoryTargets = inspected.receipt && inspected.status === "materialization-required"
+    && scaffoldInventoryBytes !== null && existsSync(join(root, "architecture/map/inventory.json"))
+    && bytes(root, "architecture/map/inventory.json") === scaffoldInventoryBytes
+    ? [{
+      path: "architecture/map/inventory.json",
+      bytes: json({
+        schema: "pipeline.architecture-map-scaffold.v1",
+        origin: "greenfield-bootstrap",
+        status: "materialized",
+        coverage: "designed",
+        modules: inspected.input.modules.map((m) => m.id),
+        designSource: inspected.receipt.planPath,
+      }),
+      preimageSha256: hash(Buffer.from(scaffoldInventoryBytes, "utf8")),
+    }]
+    : [];
   const mapTargets = inspected.receipt && inspected.status === "materialization-required"
-    ? [...inspected.targets, ...policyTargets, receiptTarget] : [];
+    ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : [];
   // The retained authority is the final publication of the single transaction.
   const targets = [...prospective.targets.filter(target => target.path !== prospective.referencePath),
     ...mapTargets, ...prospective.targets.filter(target => target.path === prospective.referencePath)];
   requireValue(new Set(targets.map(target => target.path)).size === targets.length, "ARCHITECTURE-DESIGN-DUPLICATE-TARGET");
-  const mapInventory = inspected.receipt ? [...inspected.targets, ...policyTargets, receiptTarget] : [];
+  const mapInventory = inspected.receipt ? [...inspected.targets, ...scaffoldInventoryTargets, ...policyTargets, receiptTarget] : [];
   const prospectiveInventory = prospective.inventoryTargets ?? [];
   const sealedTargets = [...prospectiveInventory.filter(target => target.path !== prospective.referencePath),
     ...mapInventory, ...prospectiveInventory.filter(target => target.path === prospective.referencePath)];

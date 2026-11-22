@@ -765,6 +765,11 @@ test("M3-06 a fresh materialization writes the baseline policy with the map, as 
   assert.equal(inventory.inspected.receipt.targets.some((target) => target.path === M3_POLICY), false, "the receipt digests the design, not the policy: a later policy edit is never artifact drift");
   const published = mod.materializeArchitectureDesign(fixture.root, { lock: m3Lock(fixture.root) });
   assert.equal(published.status, "materialized", published.code);
+  const mapScaffoldInventory = JSON.parse(readFileSync(join(fixture.root, "architecture/map/inventory.json"), "utf8"));
+  assert.equal(mapScaffoldInventory.status, "materialized", "scaffold map inventory advances from design-pending to materialized");
+  assert.equal(mapScaffoldInventory.coverage, "designed");
+  assert.deepEqual(mapScaffoldInventory.modules, ["application"]);
+  assert.equal(mapScaffoldInventory.designSource, HF9_PLAN);
   const policy = JSON.parse(readFileSync(join(fixture.root, M3_POLICY), "utf8"));
   assert.equal(policy.schema, "pipeline.architecture-boundary-policy.v1");
   assert.deepEqual(policy.excludedPaths.map((entry) => entry.pattern), ["docs/**", "public/**", "static/**", "assets/**"], "an owned document file (docs/contract.md) does not hide the docs class");

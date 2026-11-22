@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "bootstrap-receipt" (layer 2), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
+import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { subagentIdentity } from "../subagent-identity-core.mjs";
@@ -163,6 +164,33 @@ export function evaluateBootstrapReceiptGate(input, root, toolName, dependencies
   }
   const existsSyncFn = dependencies.existsSyncFn ?? existsSync;
   const readFileSyncFn = dependencies.readFileSyncFn ?? readFileSync;
+  if (typeof input?.session_id === "string" && input.session_id !== "" && identity.agentId !== input.session_id) {
+    try {
+      const nativeDir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+      const assocHash = createHash("sha256").update(`${input.session_id}\0${identity.agentId}`).digest("hex");
+      const assocPath = join(nativeDir, `agent-codex-${assocHash}.json`);
+      if (existsSyncFn(assocPath)) {
+        const assoc = JSON.parse(readFileSyncFn(assocPath, "utf8"));
+        if (assoc && assoc.schema === "pipeline.native-goldfish-host-agent-binding.v1"
+          && assoc.runner === "codex" && assoc.sessionId === input.session_id && assoc.agentId === identity.agentId
+          && typeof assoc.pendingFile === "string" && assoc.pendingFile.startsWith("pending-codex-")
+          && assoc.pendingFile.endsWith(".json") && !assoc.pendingFile.includes("/") && !assoc.pendingFile.includes("\\")
+          && typeof assoc.pendingSha256 === "string" && /^[a-f0-9]{64}$/u.test(assoc.pendingSha256)
+          && !existsSyncFn(join(nativeDir, `authority-terminal-${assoc.pendingSha256}.json`))) {
+          const pendingPath = join(nativeDir, assoc.pendingFile);
+          if (existsSyncFn(pendingPath)) {
+            const rawPending = readFileSyncFn(pendingPath);
+            if (createHash("sha256").update(rawPending).digest("hex") === assoc.pendingSha256) {
+              recordBootstrapObservation(commonDir, {
+                agentId: identity.agentId, agentType: identity.agentType, decision: "allow-native-codex-binding", toolName, at: nowFn(),
+              }, dependencies);
+              return null;
+            }
+          }
+        }
+      }
+    } catch { /* fall through to standard receipt check */ }
+  }
   const receiptPath = bootstrapReceiptPath(commonDir, identity.agentId);
   let receiptExists;
   try {

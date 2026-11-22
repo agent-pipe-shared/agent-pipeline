@@ -350,3 +350,5 @@ export const ARCHITECTURE_FITNESS_DENIAL_CODE = "GUARD-ARCHITECTURE-FITNESS-NON-
 export const MINIMUM_RIGOR_ADVISORY_CODE = "GUARD-MINIMUM-RIGOR-ADVISORY";
 
 export const DOC_READER_COURSE_SCRIPT = fileURLToPath(new URL("../../scripts/doc-reader-course.mjs", import.meta.url));
+
+export const PROJECT_UNINSTALL_SCRIPT = fileURLToPath(new URL("../../scripts/project-uninstall.mjs", import.meta.url));

@@ -182,6 +182,9 @@ function sanctionedLifecycleScriptArgs(script, typedArgs, root, options = {}) {
   // The source CLI returns its static usage before parsing or reading signing state.
   if (script === PO_HUMAN_APPROVAL_SCRIPT) return args.length === 1 && ["--help", "-h"].includes(args[0]);
   if (script === AUDIT_PACK_SCRIPT) return ["plan", "verify"].includes(auditPackRequest(args, root)?.verb);
+  if (script === fileURLToPath(new URL("../../scripts/project-uninstall.mjs", import.meta.url))) {
+    return args[0] === "plan" && exactRoot(args, root, 1) && args.length === 3;
+  }
   // Q3: the read-only human-approval trace. One closed shape -- `--repo <this root>` plus optional `--commit <full oid>` and
   // `--format table|json`, each at most once. `--out` (the only write the script has) is deliberately not admitted here.
   if (script === HUMAN_APPROVAL_TRACE_SCRIPT) return humanApprovalTraceArgs(args, root);

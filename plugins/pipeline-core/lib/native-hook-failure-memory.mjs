@@ -16,7 +16,7 @@ import { join } from "node:path";
 
 const ROOT = join(tmpdir(), "agent-pipeline-native-hook-failures");
 const TTL_MS = 12 * 60 * 60 * 1_000;
-const CODES = new Set(["ETIMEDOUT", "EPERM", "EACCES", "EROFS"]);
+const CODES = new Set(["EPERM", "EACCES", "EROFS"]);
 const sha = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
 export function nativeHookSessionId(input, environment = process.env) {

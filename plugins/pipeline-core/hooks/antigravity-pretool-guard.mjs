@@ -42,7 +42,7 @@ const HOOK_BUDGET_MS = 28_000;
 
 const LIFECYCLE_GUARD_BUDGET = Object.freeze({
   capMs: Math.floor(HOOK_BUDGET_MS / 2),
-  reserveMs: Math.floor(HOOK_BUDGET_MS / 6),
+  reserveMs: 4_500,
 });
 
 const NESTED_GUARD_BUDGETS = Object.freeze({
@@ -612,7 +612,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       executable,
       args,
       options,
-      { capMs: 2_000, reserveMs: 750 },
+      { capMs: 4_500, reserveMs: 750 },
     );
 
     let consumed;

@@ -134,4 +134,38 @@ test('PODB009','reopen-design is refused as the PO\'s step without an override r
   assert.match(reason,/PO-REOPEN-HUMAN-ONLY/,runner);assert.doesNotMatch(reason,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/,runner);
  }
 });
+test('PODB010','project-uninstall apply/resume and runner plugin disarm are PO-UNINSTALL-HUMAN-ONLY without override; read-only plan stays agent work',async()=>{
+ const uninstallCli=join(source,'plugins/pipeline-core/scripts/project-uninstall.mjs');
+ const parsed=(result,label)=>{assert.notEqual(result.stdout,'',`${label}: no output (status ${result.status}): ${result.stderr}`);return JSON.parse(result.stdout);};
+ const blockedCommands=[
+  render(['node',uninstallCli,'apply','--root',root,'--plan-sha256','a'.repeat(64),'--activate']),
+  render([process.execPath,uninstallCli,'resume','--root',root,'--plan-sha256','a'.repeat(64),'--activate']),
+  'claude plugin uninstall pipeline-core@agent-pipeline',
+  'codex plugin remove pipeline-core@agent-pipeline',
+  'agy plugin uninstall agent-pipeline-core',
+  'git config --remove-section agent-pipeline.activation-deadbeef',
+ ];
+ for(const command of blockedCommands){
+  const verdict=parsed(launch(self,['--worker',JSON.stringify({root,command})]),command);
+  assert.equal(verdict.exitCode,2,command);
+  assert.match(verdict.stderr,/PO-UNINSTALL-HUMAN-ONLY/,command);
+  assert.match(verdict.stderr,/human-terminal|own terminal/,command);
+  assert.doesNotMatch(verdict.stderr,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/,command);
+ }
+ // Read-only preview plan and read-only git config query stay admitted for the agent.
+ for(const command of [render([process.execPath,uninstallCli,'plan','--root',root]),'git config --get-regexp agent-pipeline']){
+  const verdict=parsed(launch(self,['--worker',JSON.stringify({root,command})]),command);
+  assert.equal(verdict.exitCode,0,`${command}: ${verdict.stderr}`);
+ }
+ // Non-liftable across all 3 runner transports (claude, codex, antigravity) even under chat approval mode.
+ const applyCmd=render(['node',uninstallCli,'apply','--root',root,'--plan-sha256','a'.repeat(64),'--activate']);
+ for(const runner of ['codex','antigravity']){
+  const input=runner==='antigravity'?{cwd:root,toolCall:{name:'run_command',args:{CommandLine:applyCmd,Cwd:root}}}:{cwd:root,session_id:'synthetic-uninstall-fixture',tool_name:'Bash',tool_input:{command:applyCmd}};
+  const output=parsed(launch(join(hooks,`${runner}-pretool-guard.mjs`),[],input),runner);
+  const reason=runner==='codex'?output.hookSpecificOutput.permissionDecisionReason:output.reason;
+  assert.equal(runner==='codex'?output.hookSpecificOutput.permissionDecision:output.decision,'deny',runner);
+  assert.match(reason,/PO-UNINSTALL-HUMAN-ONLY/,runner);
+  assert.doesNotMatch(reason,/Human override available|guard-human-override|HGO-|sign-intent|verify-audit/,runner);
+ }
+});
 registerTestCaseCompletion({cases,fd:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD??'3'),maxBytes:65536});
