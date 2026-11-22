@@ -1,0 +1,59 @@
+diff --git a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+index d1c7a82af2ef4567dc7bffdb91654c46855f8d10..5c45db786dba5a172c6bfa22ed5e109f7b6995df 100644
+--- a/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+@@ -10819,7 +10819,7 @@ test("rebwire req5-2: an uninformed session reaches a finished rebase by followi
+   const continued = spawnSync("git", ["-c", "core.editor=true", "rebase", "--continue"], {
+     cwd: dir,
+     encoding: "utf8",
+-    env: { ...process.env, PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
++    env: { ...process.env, GIT_EDITOR: "true", PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
+   });
+   assert.equal(continued.status, 0, continued.stderr);
+   // The rebase really finished, and no fresh human signature was involved anywhere above.
+@@ -11118,7 +11118,7 @@ test("rebdead positive-4: git rebase --continue is admitted, and once the confli
+   const continued = spawnSync("git", ["-c", "core.editor=true", "rebase", "--continue"], {
+     cwd: dir,
+     encoding: "utf8",
+-    env: { ...process.env, PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
++    env: { ...process.env, GIT_EDITOR: "true", PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
+   });
+   assert.equal(continued.status, 0, continued.stderr);
+   assert.equal(existsSync(join(dir, ".git", "rebase-merge")), false);
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-3.mjs b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+index f8b5b532bdd8e273a4f36785259a164bf08d1555..af2290ad1e116511f97aa070867934c92b66286e 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-3.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-3.mjs
+@@ -114,7 +114,7 @@ function checkEvidenceFreshness(relPath) {
+       verifyEvidence: verifyRead.data,
+       securityEvidence: { path: SECURITY_EVIDENCE_DEFAULT_PATH, raw: securityRead.raw, data: securityRead.data },
+     });
+-    return validation.ok && validation.pCtx.srcCommit === data?.commit && validation.recordCommit === pCtx.srcCommit;
++    return validation.ok && validation.sourceCommit === data?.commit && validation.recordCommit === pCtx.srcCommit;
+   };
+   // The evidence-only carry-forward (candidate 19, D4b/E3; active by default) is the second way a record bound to an earlier commit stays
+   // fresh. Its refusal reason is shown next to the stable code, so a refused push says why the carry did not apply.
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 49bbc01f8afe25bcbf2df02e77447d2ec7001511..c49e491f232f6fde56e6f35efa94b9d22a78706b 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -315,7 +315,7 @@ test('D168-S7b a private-state root cause with its icacls repairPreview reaches
+ });
+ 
+ test('trusted Windows custody leaves bootstrap ready', () => {
+-  const result = preflight({ cwd: ROOT_CURRENT, windowsAuthorityPlatform: 'win32',
++  const result = preflight({ env: {}, cwd: ROOT_CURRENT, windowsAuthorityPlatform: 'win32',
+     pluginList: pluginList(), read: () => manifest,
+     assessWindowsAuthorityReadinessFn: () => ({ schema: 'pipeline.windows-authority-readiness.v1', status: 'ready', causes: [] }),
+   });
+diff --git a/scripts/clone-slice/mk-fv-clone.mjs b/scripts/clone-slice/mk-fv-clone.mjs
+index c6fd2b328e701c78c7c1001fc9bf5cd9cb9f9569..c896fc3ab6b922a8549934737ef4090b642750d3 100644
+--- a/scripts/clone-slice/mk-fv-clone.mjs
++++ b/scripts/clone-slice/mk-fv-clone.mjs
+@@ -17,5 +17,5 @@ const sha = git(["rev-parse", rev], repo);
+ rmSync(dst, { recursive: true, force: true });
+ git(["clone", "--no-checkout", repo, dst], repo);
+ git(["checkout", "--detach", sha], dst);
+-git(["remote", "add", "upstream", repo], dst);
++git(["remote", "rename", "origin", "upstream"], dst);
+ console.log(`full verify clone at ${sha} -> ${dst}`);

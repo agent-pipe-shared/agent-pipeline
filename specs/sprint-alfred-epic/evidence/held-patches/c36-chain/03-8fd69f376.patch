@@ -1,0 +1,165 @@
+diff --git a/harness/scripts/check-auth-gate-inventory-drift.mjs b/harness/scripts/check-auth-gate-inventory-drift.mjs
+index a5acd3faaf54cfe27bccac8ddb2753580695c370..70a003dbdba5b52bc0549043dd5eb9fe78807f9a 100644
+--- a/harness/scripts/check-auth-gate-inventory-drift.mjs
++++ b/harness/scripts/check-auth-gate-inventory-drift.mjs
+@@ -65,7 +65,7 @@
+  * gate. Requiring literal presence in ONE of the two tables specifically
+  * would make this check reject the doc's own accurate classification.
+  */
+-import { readFileSync } from "node:fs";
++import { readFileSync, readdirSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -77,9 +77,21 @@ const CRITICAL_ACTION_PATH = "plugins/pipeline-core/lib/critical-action-approval
+ const INVENTORY_DOC_PATH = "docs/human-authorization-inventory.md";
+ const HUMAN_TERMINAL_ACTION_CATALOG_PATH = "plugins/pipeline-core/templates/human-terminal-actions/catalog.json";
+ const TERMINAL_DISPOSITIONS = new Set(["registered", "legacy-renderer", "abstract-family", "excluded"]);
++const SPLIT_FAMILY_PATHS = new Set([PIPELINE_STATE_PATH, PO_HUMAN_APPROVAL_PATH]);
+ 
+ function defaultReadText(root) {
+-  return (repoRelativePath) => readFileSync(join(root, repoRelativePath), "utf8");
++  return (repoRelativePath) => {
++    const primary = readFileSync(join(root, repoRelativePath), "utf8");
++    if (!SPLIT_FAMILY_PATHS.has(repoRelativePath)) return primary;
++    const dir = dirname(join(root, repoRelativePath));
++    const stem = repoRelativePath.slice(repoRelativePath.lastIndexOf("/") + 1, -".mjs".length);
++    const partPattern = new RegExp(`^${stem}-(?:c34|part)-\\d+\\.mjs$`, "u");
++    const parts = readdirSync(dir)
++      .filter((name) => partPattern.test(name))
++      .sort()
++      .map((name) => readFileSync(join(dir, name), "utf8"));
++    return [primary, ...parts].join("\n");
++  };
+ }
+ 
+ /** Every `"approve-…"`/`"submit-…"`/`"authorize-…"` double-quoted CLI-command literal. */
+diff --git a/plugins/pipeline-core/lib/guard/command-catalogue.mjs b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+index c78f38021604232268e3248f395e0267c7355a97..da7731f4494a6fb56b43d8a648843cb9e3bb744c 100644
+--- a/plugins/pipeline-core/lib/guard/command-catalogue.mjs
++++ b/plugins/pipeline-core/lib/guard/command-catalogue.mjs
+@@ -112,7 +112,7 @@ export const SCRIPTS_ANSWERING_HELP = new Map([
+   // so they are listed here; audit-bundle and finish-feature leave the list below (a script is on one list only).
+   ...["antigravity-native-dispatch-prepare", "architecture-baseline", "audit-bundle", "audit-proof-followup", "check-evidence-drift", "critic-bare", "critic-split-merge", "design-review-receipt", "dispatch-briefing", "dispatch-budget-grant", "dispatch-model-exception", "finish-feature", "maintenance-red-check", "onboarding-init",
+     "pipeline-state", "prepare-dispatch", "plan-runtime-projection-v2", "plan-runtime-projection-v3", "po-human-approval", "project-authority-migration", "project-onboarding-v3",
+-    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "settings-allowlist-merge", "usage-ledger", "v3-bootstrap-authority",
++    "publication-readback", "push-init", "report-interruptions", "runner-profile-migration-v2", "runner-profile-migration-v3", "runner-switch", "settings-allowlist-merge", "usage-ledger", "v3-bootstrap-authority",
+     "validate-runner-profiles-v2", "wait-host-commit"].map((name) => [`${name}.mjs`, BOTH_HELP_FLAGS]),
+   ...["check-backlog-done-predicate", "check-protected-delta", "close-coordinator", "codex-host-advisor-route", "critic-diagnostic-evidence", "critic-export-consent", "handover-rotate",
+     "publish-evidence-run", "reconcile-backlog-delivery", "register-feature-package", "repair-map", "rotate-handover-sections", "run-codex-critic-isolation",
+diff --git a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+index 89d6c836de27be2a172e4b3f594ce9a7a309c4e8..5893789eaa559a8d1d04737e97e56bceb51b84f7 100644
+--- a/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
++++ b/plugins/pipeline-core/lib/guard/g23-read-help.test.mjs
+@@ -92,8 +92,16 @@ test("every plugin script with a help branch is admitted for its own flags and o
+   const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
+   // These two hand the flag to the Codex binary; they have no help branch of their own.
+   const passesFlagOn = new Set(["codex-critic-isolation.mjs", "codex-isolation-control-decomposition.mjs"]);
++  const isSplitHelper = (name) => /-(?:c34-\d+|support(?:-\d+)?|part-\d+|cli-support)\.mjs$/u.test(name);
++  const scriptSourceWithParts = (name) => {
++    const primary = readFileSync(join(scriptsDir, name), "utf8");
++    const extras = [...primary.matchAll(/from\s+["'](\.\.?\/[^"']*support[^"']*\.mjs)["']/gu)]
++      .map((match) => resolve(scriptsDir, match[1]))
++      .map((target) => { try { return readFileSync(target, "utf8"); } catch { return ""; } });
++    return [primary, ...extras].join("\n");
++  };
+   const withHelpBranch = readdirSync(scriptsDir).filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs") && !passesFlagOn.has(name)
+-    && /["']--help["']/u.test(readFileSync(join(scriptsDir, name), "utf8")));
++    && !isSplitHelper(name) && /["']--help["']/u.test(scriptSourceWithParts(name)));
+   assert.deepEqual(withHelpBranch.filter((name) => !SCRIPTS_ANSWERING_HELP.has(name)), [], "a script with a help branch belongs on the admitted list");
+   assert.deepEqual([...SCRIPTS_ANSWERING_HELP.keys()].filter((name) => !withHelpBranch.includes(name)), [], "the admitted list names only scripts with a help branch");
+   const root = mkdtempSync(join(fixtureBase, "g23-help-all-"));
+diff --git a/plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs b/plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs
+index 2c12c9bc70934ec146ea9073f46a048c263a3714..d6095d7d868a0950c7d7bfca38ced25358f2858f 100644
+--- a/plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs
++++ b/plugins/pipeline-core/scripts/check-backlog-done-predicate.mjs
+@@ -61,7 +61,7 @@
+  */
+ import { existsSync, readFileSync, readdirSync } from "node:fs";
+ import { spawnSync } from "node:child_process";
+-import { dirname, join, resolve, sep } from "node:path";
++import { dirname, join, posix, resolve, sep } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { parseBacklogItem } from "../lib/backlog-state.mjs";
+@@ -146,6 +146,37 @@ export function describePredicate(parsed) {
+  * for the three machine verbs. `timeoutMs` defaults to the real 120000ms hard cap; tests inject a
+  * much shorter value to exercise the timeout path without waiting on it.
+  */
++const RELATIVE_MJS_SPECIFIER_RE = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.\.?\/[^"']+\.mjs)["']/gu;
++
++function splitMjsGraphContains(root, entryRelPath, entryContent, needle, maxDepth = 2) {
++  const normalizedEntry = entryRelPath.replace(/\\/gu, "/");
++  const visited = new Set([normalizedEntry]);
++  let frontier = [{ relPath: normalizedEntry, content: entryContent }];
++  for (let depth = 0; depth < maxDepth && frontier.length > 0; depth += 1) {
++    const nextFrontier = [];
++    for (const current of frontier) {
++      const baseDir = posix.dirname(current.relPath);
++      for (const match of current.content.matchAll(RELATIVE_MJS_SPECIFIER_RE)) {
++        const candidateRel = posix.normalize(posix.join(baseDir, match[1]));
++        if (visited.has(candidateRel) || !isSafeRepoRelativePath(candidateRel, root)) continue;
++        visited.add(candidateRel);
++        const abs = join(root, candidateRel);
++        if (!existsSync(abs)) continue;
++        let childContent;
++        try {
++          childContent = readFileSync(abs, "utf8");
++        } catch {
++          continue;
++        }
++        if (childContent.includes(needle)) return true;
++        nextFrontier.push({ relPath: candidateRel, content: childContent });
++      }
++    }
++    frontier = nextFrontier;
++  }
++  return false;
++}
++
+ export function evaluateDoneWhen(parsed, { root = DEFAULT_ROOT, timeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS } = {}) {
+   if (parsed.malformed) return { malformed: true, reason: parsed.reason };
+   if (parsed.verb === "manual") return { verb: "manual", satisfied: null };
+@@ -163,7 +194,9 @@ export function evaluateDoneWhen(parsed, { root = DEFAULT_ROOT, timeoutMs = DEFA
+     } catch {
+       return { verb: parsed.verb, path: parsed.path, needle: parsed.needle, satisfied: false };
+     }
+-    return { verb: parsed.verb, path: parsed.path, needle: parsed.needle, satisfied: content.includes(parsed.needle) };
++    const satisfied = content.includes(parsed.needle)
++      || (parsed.path.endsWith(".mjs") && splitMjsGraphContains(root, parsed.path, content, parsed.needle));
++    return { verb: parsed.verb, path: parsed.path, needle: parsed.needle, satisfied };
+   }
+   if (parsed.verb === "script-exit-zero") {
+     if (!isSafeRepoRelativePath(parsed.path, root)) return { malformed: true, reason: `unsafe path: ${parsed.path}` };
+diff --git a/plugins/pipeline-core/scripts/check-backlog-done-predicate.test.mjs b/plugins/pipeline-core/scripts/check-backlog-done-predicate.test.mjs
+index 37e3289ce6d13b3ddadbbb77b90ed05cbce31fa4..5bfc54538d84aec5aee900ea2e9974c83a33654b 100644
+--- a/plugins/pipeline-core/scripts/check-backlog-done-predicate.test.mjs
++++ b/plugins/pipeline-core/scripts/check-backlog-done-predicate.test.mjs
+@@ -469,3 +469,16 @@ test("describePredicate: renders each verb into readable prose", () => {
+   assert.equal(describePredicate({ verb: "contains", path: "a/b.md", needle: "x y" }), 'contains a/b.md "x y"');
+   assert.equal(describePredicate({ verb: "script-exit-zero", path: "harness/scripts/x.mjs" }), "script-exit-zero harness/scripts/x.mjs");
+ });
++
++test("evaluateDoneWhen: contains resolves bounded relative .mjs split parts only when the facade exists", () => {
++  const root = fixture([], {
++    "lib/facade.mjs": 'import { helper } from "./facade-c34-1.mjs";\nexport { helper };\n',
++    "lib/facade-c34-1.mjs": 'export const helper = "SPLIT_NEEDLE_PRESENT";\n',
++  });
++  assert.equal(evaluateDoneWhen(parseDoneWhen("contains lib/facade.mjs SPLIT_NEEDLE_PRESENT"), { root }).satisfied, true);
++  assert.equal(evaluateDoneWhen(parseDoneWhen("contains lib/facade.mjs MISSING_EVERYWHERE"), { root }).satisfied, false);
++  const missingFacade = fixture([], {
++    "lib/facade-c34-1.mjs": 'export const helper = "SPLIT_NEEDLE_PRESENT";\n',
++  });
++  assert.equal(evaluateDoneWhen(parseDoneWhen("contains lib/facade.mjs SPLIT_NEEDLE_PRESENT"), { root: missingFacade }).satisfied, false);
++});
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index eb711af7be58b78af7e06fbf802115a9ff47fb26..5fe9c84eae088cffc8fa8ef81d5df724eb181ca3 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -1,5 +1,6 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
++// Usage: node plugins/pipeline-core/scripts/onboarding-init.mjs --root <project-dir> [--runner claude|codex|antigravity] [--step-cap <n>]
+ 
+ import { spawnSync } from "node:child_process";
+ import { performance } from "node:perf_hooks";

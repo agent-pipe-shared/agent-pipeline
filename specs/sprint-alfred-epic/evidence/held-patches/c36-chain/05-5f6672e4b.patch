@@ -1,0 +1,413 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index b82bb377c600047967d5ea7525300c9aa4388c32..82a5fec58917afb32d21ba2838099624c57959fe 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -244,7 +244,13 @@
+           "DABX009",
+           "DABX010",
+           "DABX011",
+-          "DABX012"
++          "DABX012",
++          "DABX013",
++          "DABX014",
++          "DABX015",
++          "DABX016",
++          "DABX017",
++          "DABX018"
+         ],
+         "maxBytes": 65536
+       }
+@@ -701,6 +707,7 @@
+           "NGHF15",
+           "NGHF16",
+           "NGHF17",
++          "NGHF17b",
+           "NGHF18",
+           "NGHF18b",
+           "NGHF18c",
+@@ -1964,7 +1971,10 @@
+           "K152C009",
+           "K152C010",
+           "K152C011",
+-          "K152C012"
++          "K152C012",
++          "K152C013",
++          "K152C014",
++          "K152C015"
+         ],
+         "maxBytes": 65536
+       }
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index 9c79ce50d2c895b462356b94181db17f4b974730..0bafd3269e74ae479fd755f13bff7612028f77eb 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -237,7 +237,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["gitleaks-scratch-clones-exclusion-tests","plugins/pipeline-core/scripts/security-adapters/gitleaks-scratch-clones-exclusion.test.mjs","node-test-single",5],
+     ["governance-scope-win32-acl-tests","plugins/pipeline-core/lib/governance-scope-win32-acl.test.mjs","top-level-assertions",7],
+     ["guard-devplan-design-approval-v7-tests","plugins/pipeline-core/hooks/guard-devplan-design-approval-v7.test.mjs","top-level-assertions",18],
+-    ["guard-dispatch-budget-checkpoint-tests","plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs","top-level-assertions",260], // cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 200->260; before: cand. 28 (QG-04: extension only, measured): 178->199, GDBC18 and GDBC19 and the grant text cases
++    ["guard-dispatch-budget-checkpoint-tests","plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs","top-level-assertions",271], // cand. 36 (QG-04: extension only, measured with the unchanged classifier): 260->271; before: cand. 33 (QG-04: extension only, measured with the unchanged classifier, C33-FV-RED-B1): 200->260; before: cand. 28 (QG-04: extension only, measured): 178->199, GDBC18 and GDBC19 and the grant text cases
+     ["guard-dispatch-model-tests","plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs","top-level-assertions",42], // cand. 30k (QG-04: extension only, measured with the unchanged classifier): 25->42; before: W7-R7 (QG-04): 19->25, the restated GDM04/GDM05 (dc8204a28) carry more assertion sites; classifier unchanged
+     // cand. 21 (QG-04, restated): guard-grep-max-count-read-tests gained the C21 context-flag case (two node:test cases), so the classifier no longer reports it `node-test-single`.
+     ["hardened-private-directory-install-tests","plugins/pipeline-core/lib/hardened-private-directory.install.test.mjs","top-level-assertions",6],
+diff --git a/harness/scripts/check-verify-suite-registration.test.mjs b/harness/scripts/check-verify-suite-registration.test.mjs
+index 6f31fee3b94df3eb529927b326928a4913e2d36c..702d0d4f3fbcaf9a70375164c25144ecbcc0618e 100644
+--- a/harness/scripts/check-verify-suite-registration.test.mjs
++++ b/harness/scripts/check-verify-suite-registration.test.mjs
+@@ -613,6 +613,7 @@ const FIXTURE_MODULES = Object.freeze([
+   "plugins/pipeline-core/lib/successful-spawn.mjs", // via windows-private-state.mjs
+   "plugins/pipeline-core/lib/nova-candidate-freeze.mjs",
+   "plugins/pipeline-core/lib/review-economy.mjs", // via nova-candidate-freeze.mjs
++  "plugins/pipeline-core/lib/review-economy-support.mjs", // via review-economy.mjs (candidate 34 split)
+   "plugins/pipeline-core/lib/verify-selection.mjs",
+   "plugins/pipeline-core/lib/session-power-address-repair.mjs", // imported directly by verify.mjs (repairAddressRootQuietly); node: imports only
+ ]);
+diff --git a/plugins/pipeline-core/lib/authority-seal-readers.test.mjs b/plugins/pipeline-core/lib/authority-seal-readers.test.mjs
+index 90f99c0f8771bbec161c05d14fab468988fbf81e..799d6933931ec60af61372387377300025c3d5ab 100644
+--- a/plugins/pipeline-core/lib/authority-seal-readers.test.mjs
++++ b/plugins/pipeline-core/lib/authority-seal-readers.test.mjs
+@@ -298,8 +298,14 @@ test("LB3-5 a drift detector treats a draft as not drifting and a sealed package
+   assert.equal(sealedCurrent.status, "current");
+ });
+ 
+-test("LB3-7 the remaining readers sit on the shared seal reader", () => {
+-  const read = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
++test("LB3-7 the remaining readers sit on the shared seal reader", async () => {
++  const { readdirSync } = await import("node:fs");
++  const { join } = await import("node:path");
++  const { fileURLToPath } = await import("node:url");
++  const scriptsDir = fileURLToPath(new URL("../scripts", import.meta.url));
++  const read = (relative) => relative === "../scripts/pipeline-state.mjs"
++    ? readdirSync(scriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8")).join("\n")
++    : readFileSync(new URL(relative, import.meta.url), "utf8");
+   for (const relative of [
+     "./guard/denial-route.mjs", "./continuity-authority-drift.mjs", "./runner-native-continuation.mjs", "./workflow-writer-preflight.mjs",
+     "./architecture-design.mjs", "./critic-preflight-observer.mjs", "../scripts/pipeline-state.mjs",
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.test.mjs b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+index 1ad8e7f7318b7f391c0fba38a19a9812cd41aefa..c608a0874d5194c5b1a013c4c7d32a3044faf8e9 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.test.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+@@ -1605,7 +1605,7 @@ test("PF94 DOCS (b) the lineage refusals name the late-lineage repair and keep t
+   assert.ok(source.includes("the lineage of round N must be registered before the next correction commit"));
+ });
+ test("PF94 DOCS (c) SCF-TAKEOVER-REQUEST names the expected request shape and the finalizer help lists the takeover verbs", () => {
+-  const source = pf94Read("../scripts/session-critic-finalizer.mjs");
++  const source = ["../scripts/session-critic-finalizer.mjs", "../scripts/session-critic-finalizer-cli-support.mjs"].map(pf94Read).join("\n");
+   assert.ok(source.includes("expected request"), "repair text names the expected request");
+   assert.ok(source.includes("regular .json file"), "repair text names the file requirement");
+   const help = execFileSync(process.execPath, [new URL("../scripts/session-critic-finalizer.mjs", import.meta.url).pathname, "--help"], { encoding: "utf8" });
+@@ -1621,7 +1621,7 @@ test("17 SCF-TAKEOVER-IDENTITY names the reader's code, the two situations and t
+   assert.match(text, /feature is closed/u);
+   assert.match(text, /new feature of rigor 1/u);
+   assert.match(takeoverIdentityDetail("f", undefined), /\(no code\)/u, "an absent code is said, not hidden");
+-  assert.ok(pf94Read("../scripts/session-critic-finalizer.mjs").includes('fail("SCF-TAKEOVER-IDENTITY", takeoverIdentityDetail(featureId, resolved.code))'), "the refusal passes the reader's code");
++  assert.ok(["../scripts/session-critic-finalizer.mjs", "../scripts/session-critic-finalizer-cli-support.mjs"].map(pf94Read).join("\n").includes('fail("SCF-TAKEOVER-IDENTITY", takeoverIdentityDetail(featureId, resolved.code))'), "the refusal passes the reader's code");
+ });
+ test("PF94 DOCS (d) the Critic skill documents continuing a course and the continuation reference points to it", () => {
+   const skill = pf94Read("../skills/critic-review/SKILL.md");
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+index 0ceb4d264802a236d9b13e482b7b537f34bc6af5..8fdbcdb18bfe18a8c8952b3fb292719fbc0aecfe 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+@@ -364,8 +364,17 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
+     "lib/po-human-approval-core.mjs": ["signaturePurposeForRepo(rest.repoRoot, kind)"],
+   });
+ 
++  const readFamily = (rel) => {
++    const dir = join(pluginRoot, rel, "..");
++    const base = rel.slice(rel.lastIndexOf("/") + 1, -".mjs".length);
++    const partRe = new RegExp(`^${base}-(?:c34-\\d+|part-\\d+|support(?:-\\d+)?|cli-support)\\.mjs$`, "u");
++    const primary = readFileSync(join(pluginRoot, rel), "utf8");
++    const parts = readdirSync(dir).filter((n) => partRe.test(n)).sort().map((n) => readFileSync(join(dir, n), "utf8"));
++    return [primary, ...parts].join("\n");
++  };
++
+   for (const [rel, markers] of Object.entries(EMITTERS)) {
+-    const source = readFileSync(join(pluginRoot, rel), "utf8");
++    const source = readFamily(rel);
+     for (const marker of markers) {
+       assert.ok(source.includes(marker), `${rel} must wire purpose disclosure (${marker})`);
+     }
+@@ -387,11 +396,12 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
+     for (const name of readdirSync(join(pluginRoot, dir))) {
+       if (!name.endsWith(".mjs") || name.endsWith(".test.mjs") || name.endsWith(".fixture.mjs")) continue;
+       const rel = `${dir}/${name}`;
+-      if (EXEMPT.has(rel)) continue;
++      const facadeRel = rel.replace(/-(?:c34-\d+|part-\d+|support(?:-\d+)?|cli-support)\.mjs$/u, ".mjs");
++      if (EXEMPT.has(facadeRel)) continue;
+       const source = readFileSync(join(pluginRoot, rel), "utf8");
+       const emitsSigningCommand = /renderPoTerminalCommand\(|prepareAuthorizeCriticalLine\(|authorizeCriticalPushCommand\(/u.test(source);
+       if (emitsSigningCommand) {
+-        assert.ok(Object.hasOwn(EMITTERS, rel), `unlisted signing-command emitter ${rel} must attach signaturePurpose`);
++        assert.ok(Object.hasOwn(EMITTERS, facadeRel), `unlisted signing-command emitter ${rel} must attach signaturePurpose`);
+       }
+     }
+   }
+diff --git a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+index f3ad10ab79f0461d042d77abf8c8173a110cf797..6337cd62725dfccf1efd9a9d44d769b096a16353 100644
+--- a/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
++++ b/plugins/pipeline-core/lib/pins/claude-background-goldfish-is-host-committed-at-subagent-stop.test.mjs
+@@ -239,7 +239,11 @@ function unregisteredGuard() {
+   const dir = realpathSync(mkdtempSync(join(WORK, "guard-copy-")));
+   mkdirSync(join(dir, "hooks"));
+   copyFileSync(GUARD, join(dir, "hooks", "guard-dispatch.mjs"));
+-  symlinkSync(join(dirname(GUARD), "guard-dispatch-budget.mjs"), join(dir, "hooks", "guard-dispatch-budget.mjs"));
++  for (const name of readdirSync(dirname(GUARD))) {
++    if (name.endsWith(".mjs") && name !== "guard-dispatch.mjs") {
++      symlinkSync(join(dirname(GUARD), name), join(dir, "hooks", name));
++    }
++  }
+   symlinkSync(join(dirname(GUARD), "..", "lib"), join(dir, "lib"));
+   mkdirSync(join(dir, "scripts"));
+   symlinkSync(join(dirname(GUARD), "..", "scripts", "dispatch-record-liveness.mjs"), join(dir, "scripts", "dispatch-record-liveness.mjs"));
+diff --git a/plugins/pipeline-core/lib/pins/close-feature-names-reconcile-order-and-close-evidence.test.mjs b/plugins/pipeline-core/lib/pins/close-feature-names-reconcile-order-and-close-evidence.test.mjs
+index c500d42cb2ab1e9292e07606d6a065eb37d9f5f7..35911f7a0b5a8318b2a5054562b1c7bc8d41b326 100644
+--- a/plugins/pipeline-core/lib/pins/close-feature-names-reconcile-order-and-close-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/pins/close-feature-names-reconcile-order-and-close-evidence.test.mjs
+@@ -4,17 +4,24 @@
+ // and flag exists in the script it names. The two refusal texts that fire on a wrong close request name the rule that
+ // failed and point at that section. Source-text pins on purpose: no CLI with top-level effects is imported.
+ import assert from "node:assert/strict";
+-import { readFileSync } from "node:fs";
++import { readFileSync, readdirSync } from "node:fs";
+ import test from "node:test";
++import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
++const scriptsDir = fileURLToPath(new URL("../../scripts", import.meta.url));
++const readScriptFamily = (name) => {
++  const stem = name.slice(0, -".mjs".length);
++  const partRe = new RegExp(`^${stem}(?:-(?:c34|part|support|cli-support)(?:-\\d+)?)?\\.mjs$`, "u");
++  return readdirSync(scriptsDir).filter((n) => partRe.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8")).join("\n");
++};
+ const SKILL = read("../../skills/close-feature/SKILL.md");
+ const BLOCK_SKILL = read("../../skills/close-block/SKILL.md");
+ const SOURCES = {
+-  "pipeline-state.mjs": read("../../scripts/pipeline-state.mjs"),
+-  "close-coordinator.mjs": read("../../scripts/close-coordinator.mjs"),
+-  "po-human-approval.mjs": read("../../scripts/po-human-approval.mjs"),
++  "pipeline-state.mjs": readScriptFamily("pipeline-state.mjs"),
++  "close-coordinator.mjs": readScriptFamily("close-coordinator.mjs"),
++  "po-human-approval.mjs": readScriptFamily("po-human-approval.mjs"),
+ };
+ 
+ const ROUTE_HEADING = "## Closing a feature with active Continuity: the ordered route";
+diff --git a/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs b/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs
+index 00012deb36cddf2c78a44f655aa1f5558358eb95..ba657faefefa5f7ee3ccd4d75046c65c75100b1e 100644
+--- a/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs
+@@ -122,7 +122,7 @@ test("existing typed producer route: codex readiness resolves to the Codex boots
+ test("refuted premise: the fresh-host bootstrap typed next action does not fold in the Codex bootstrap", () => {
+   const mentions = sourcesMentioning(PLUGIN_ROOT, SCRIPT);
+   assert.deepEqual(mentions, [
+-    "lib/guard-maintenance-window.mjs",
++    "lib/guard-maintenance-window-kernel-paths-b.mjs",
+     `scripts/${SCRIPT}`,
+     "scripts/design-course-session.mjs",
+   ], "only the script itself, its design-course producer route and the maintenance-window allowlist may name it");
+diff --git a/plugins/pipeline-core/lib/pins/consumer-spec-criterion-binds-the-first-item-delivery.test.mjs b/plugins/pipeline-core/lib/pins/consumer-spec-criterion-binds-the-first-item-delivery.test.mjs
+index 9abae39001525df86ade995e6967f2eb13fa2583..3cb3fe713c18312bd6e44686243365ebb87aa80a 100644
+--- a/plugins/pipeline-core/lib/pins/consumer-spec-criterion-binds-the-first-item-delivery.test.mjs
++++ b/plugins/pipeline-core/lib/pins/consumer-spec-criterion-binds-the-first-item-delivery.test.mjs
+@@ -352,7 +352,12 @@ test("a first dispatch may author its own node-runnable check: it runs as node -
+ });
+ 
+ test("host-state source facts the briefing relies on stay in place", () => {
+-  const source = readFileSync(join(HERE, "..", "native-goldfish-host-state.mjs"), "utf8");
++  const source = [
++    "native-goldfish-host-state.mjs",
++    "native-goldfish-host-state-part-1.mjs",
++    "native-goldfish-host-state-part-2.mjs",
++    "native-goldfish-host-state-part-3.mjs",
++  ].map((name) => readFileSync(join(HERE, "..", name), "utf8")).join("\n");
+   assert.match(source, /spawnSync\(process\.execPath,\['--test',resolve\(root,check\.path\)\],\{cwd:before\.repository\.primaryRoot[^}]*timeout:60000/u);
+   assert.match(source, /git',\['-C',physical,'show',`\$\{candidate\.commit\}:\$\{path\}`\]/u);
+   assert.match(source, /itemDelivery\.checks\.some\(check=>changedPaths\.includes\(check\.path\)\)\)throw nativeManagedFault\('native-item-check-source-amendment-required'\)/u);
+diff --git a/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs b/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs
+index b3911c002013cf14d60f6539bf16760e3cfcc30f..5e107137fa9544e2cc48d0293e0ebebfb1182981 100644
+--- a/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-cannot-complete-a-security-review-under-the-dispatch-budget-guard.test.mjs
+@@ -214,7 +214,9 @@ test("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks
+     "R7-11a: N concurrent tool calls of one subagent that all meet a live lock holder are all admitted",
+     "R7-11d: at hook level a live holder beyond the bound refuses with counter-lock-timeout, names the holder age and counts nothing",
+   ]) assert.ok(suite.includes(title), `the owning suite no longer carries: ${title}`);
+-  assert.match(readFileSync(GUARD, "utf8"), /This call was not counted and the persisted counter was left unchanged; retry the same call/u);
++  const guardFamily = [GUARD, join(PLUGIN_ROOT, "lib", "guard-dispatch-budget-part-1.mjs")]
++    .map((p) => readFileSync(p, "utf8")).join("\n");
++  assert.match(guardFamily, /This call was not counted and the persisted counter was left unchanged; retry the same call/u);
+ });
+ 
+ // ------------------------------------------------------------------ case D: notes persist in the closing lane
+diff --git a/plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs b/plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs
+index ac014ae753a03951a599f4f136d1dd8a163729ab..5ede5f28c591cbbdd3648e8a854c34a9e51f7de2 100644
+--- a/plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs
++++ b/plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs
+@@ -128,9 +128,11 @@ test("A4 the CLI --run-v2 route (with every documented flag) exits 2 with the ty
+   assertRetired(JSON.parse(bare.stdout.trim()), "CLI without flags");
+ });
+ 
+-test("A5 ordinary route: the superseding present-plan --review-receipt route is the named, live route; the old flags are retired onto it", () => {
++test("A5 ordinary route: the superseding present-plan --review-receipt route is the named, live route; the old flags are retired onto it", async () => {
++  const { readdirSync } = await import("node:fs");
++  const scriptsDir = join(PLUGIN, "scripts");
+   assert.ok(RETIRED_DESIGN_ROUTE_HINT.includes(ORDINARY_ROUTE));
+-  const source = readFileSync(STATE_SCRIPT, "utf8");
++  const source = readdirSync(scriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8")).join("\n");
+   assert.match(source, /--review-receipt/u, "present-plan consumes --review-receipt");
+   assert.match(source, /DWP-PRESENT-RETIRED: use present-plan --review-receipt/u, "design-workflow-package flag retires onto it");
+   assert.match(source, /DWP-APPROVAL-REQUEST-RETIRED: use present-plan --review-receipt/u);
+diff --git a/plugins/pipeline-core/lib/pins/dispatch-budget-lock-refuses-every-subagent-call-on-windows.test.mjs b/plugins/pipeline-core/lib/pins/dispatch-budget-lock-refuses-every-subagent-call-on-windows.test.mjs
+index e41de7f0a54227f7e9f4f94f4fe8edbc71d74ba9..6ccce2e3cf84c7bc05ad1e0869ba31af443ad5ff 100644
+--- a/plugins/pipeline-core/lib/pins/dispatch-budget-lock-refuses-every-subagent-call-on-windows.test.mjs
++++ b/plugins/pipeline-core/lib/pins/dispatch-budget-lock-refuses-every-subagent-call-on-windows.test.mjs
+@@ -146,12 +146,25 @@ test("R7-11b: the wait backs off 5 -> 100 ms (capped), sleeps never exceed the b
+ // behaviour: nothing is ever provably live or dead). Relative imports are rewritten to absolute URLs so the
+ // copy loads from the scratch fixture through the same RUNNER seam as the real module.
+ function buildMutantGuard() {
+-  let src = readFileSync(GUARD, "utf8");
+-  const libUrl = pathToFileURL(join(GUARD, "..", "..", "lib")).href;
+-  src = src.replaceAll('from "../lib/', `from "${libUrl}/`);
++  const libDir = join(GUARD, "..", "..", "lib");
++  const libUrl = pathToFileURL(libDir).href;
++  const fixtureUrl = pathToFileURL(FIXTURE).href;
++  let part1 = readFileSync(join(libDir, "guard-dispatch-budget-part-1.mjs"), "utf8");
+   const anchor = "function win32CounterLockOwnerState(record, dependencies = {}) {";
+-  assert.ok(src.includes(anchor), "mutation anchor missing: the win32 owner-state function was renamed; update the RED mirror");
+-  src = src.replace(anchor, `${anchor}\n  return "ambiguous";`);
++  assert.ok(part1.includes(anchor), "mutation anchor missing: the win32 owner-state function was renamed; update the RED mirror");
++  part1 = part1.replaceAll('from "./', `from "${libUrl}/`).replace(anchor, `${anchor}\n  return "ambiguous";`);
++  writeFileSync(join(FIXTURE, "guard-dispatch-budget-part-1.mutant.mjs"), part1);
++
++  let part2 = readFileSync(join(libDir, "guard-dispatch-budget-part-2.mjs"), "utf8");
++  part2 = part2.replaceAll('from "./guard-dispatch-budget-part-1.mjs"', `from "${fixtureUrl}/guard-dispatch-budget-part-1.mutant.mjs"`)
++    .replaceAll('from "./', `from "${libUrl}/`);
++  writeFileSync(join(FIXTURE, "guard-dispatch-budget-part-2.mutant.mjs"), part2);
++
++  let src = readFileSync(GUARD, "utf8");
++  src = src
++    .replaceAll('from "../lib/guard-dispatch-budget-part-1.mjs"', 'from "./guard-dispatch-budget-part-1.mutant.mjs"')
++    .replaceAll('from "../lib/guard-dispatch-budget-part-2.mjs"', 'from "./guard-dispatch-budget-part-2.mutant.mjs"')
++    .replaceAll('from "../lib/', `from "${libUrl}/`);
+   const path = join(FIXTURE, "guard-dispatch-budget.mutant.mjs");
+   writeFileSync(path, src);
+   return path;
+diff --git a/plugins/pipeline-core/lib/pins/heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier.test.mjs b/plugins/pipeline-core/lib/pins/heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier.test.mjs
+index 049aa94cef8f481cab9967b328ddf79fec39e2ee..e62541a2cb815d24b1564bce03c4c590e43c5fed 100644
+--- a/plugins/pipeline-core/lib/pins/heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier.test.mjs
++++ b/plugins/pipeline-core/lib/pins/heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier.test.mjs
+@@ -71,7 +71,8 @@ test("RED proof: the same positive cases fail against a scratch mirror without t
+   fs.mkdirSync(dir, { recursive: true });
+   try {
+     const mirror = path.join(dir, "git-cmd-mirror.mjs");
+-    fs.writeFileSync(mirror, source.replace(rule, ""));
++    const libUrl = pathToFileURL(path.join(here, "..")).href;
++    fs.writeFileSync(mirror, source.replaceAll('from "./', `from "${libUrl}/`).replace(rule, ""));
+     const mod = await import(pathToFileURL(mirror).href);
+     const stillCaught = POSITIVE.filter(([cmd]) => mod.commandIsGitPush(cmd) === true).length;
+     const flipped = POSITIVE.length - stillCaught;
+diff --git a/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs b/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
+index 4bb734fb05a4563bd986aa1c3f0f1c2f8faa2e8d..911b84ab159243ba2ddb9d2d8acb66e1ab5b3502 100644
+--- a/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
++++ b/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
+@@ -136,7 +136,7 @@ test("P4: the post-sign result for a human is exactly one short line; machine ca
+ });
+ 
+ test("P5 (structural): sign-intent prints a progress line first, dispatches one describer per request schema and binds the review file digest", () => {
+-  const src = readFileSync(SCRIPT, "utf8");
++  const src = `${readFileSync(SCRIPT, "utf8")}\n${readFileSync(join(SCRIPT, "..", "po-human-approval-part-1.mjs"), "utf8")}`;
+   const at = (needle) => { const i = src.indexOf(needle); assert.ok(i >= 0, needle); return i; };
+   assert.ok(at('progress("Preparing signing request...\\n")') < at("const requestSchema = scratchRequestRecord?.schema"));
+   assert.ok(at("switch (requestSchema)") < at("publishSigningReviewMaterial(repository, portableRequestPath"));
+diff --git a/plugins/pipeline-core/lib/pins/vim-es-and-busybox-heredoc-runners-are-data-to-the-push-classifier.test.mjs b/plugins/pipeline-core/lib/pins/vim-es-and-busybox-heredoc-runners-are-data-to-the-push-classifier.test.mjs
+index 953dc231374afc5c91fb689d84585c40135098f2..fac438622afec9cdcfe0774911cf80fb114543fa 100644
+--- a/plugins/pipeline-core/lib/pins/vim-es-and-busybox-heredoc-runners-are-data-to-the-push-classifier.test.mjs
++++ b/plugins/pipeline-core/lib/pins/vim-es-and-busybox-heredoc-runners-are-data-to-the-push-classifier.test.mjs
+@@ -57,7 +57,8 @@ async function loadMirror(name, edit) {
+   assert.notEqual(edited, source, `mirror edit ${name} must change the source`);
+   fs.mkdirSync(SCRATCH, { recursive: true });
+   const file = path.join(SCRATCH, `${name}.mjs`);
+-  fs.writeFileSync(file, edited);
++  const libUrl = pathToFileURL(path.join(HERE, "..")).href;
++  fs.writeFileSync(file, edited.replaceAll('from "./', `from "${libUrl}/`));
+   try {
+     return await import(`${pathToFileURL(file).href}?v=${Date.now()}`);
+   } finally {
+diff --git a/plugins/pipeline-core/lib/pins/windows-requester-ancestors-above-repository-are-human-controlled.test.mjs b/plugins/pipeline-core/lib/pins/windows-requester-ancestors-above-repository-are-human-controlled.test.mjs
+index 4f6d240446a59c97286db951fd7a2d58fe158a44..bbb14e29dac730cb38d6d02bbea73b002d6bd5e5 100644
+--- a/plugins/pipeline-core/lib/pins/windows-requester-ancestors-above-repository-are-human-controlled.test.mjs
++++ b/plugins/pipeline-core/lib/pins/windows-requester-ancestors-above-repository-are-human-controlled.test.mjs
+@@ -328,12 +328,12 @@ winTest('case D2: the session power record is written although a path above the
+ });
+ 
+ test('case D3 (structural): readRaw on win32 lstat()s the safe path before the strict native read, so an absent record is a plain ENOENT as on POSIX', () => {
+-  const source = libSource('session-authority-registry.mjs');
+-  const line = source.split('\n').find((candidate) => candidate.startsWith('function readRaw(repo,path){')) ?? '';
++  const source = `${libSource('session-authority-registry.mjs')}\n${libSource('session-authority-registry-part-1.mjs')}`;
++  const line = source.split('\n').find((candidate) => candidate.includes('function readRaw(repo,path){')) ?? '';
+   // The win32 branch performs the lstat on the safe path first and only then the unchanged strict native read.
+   // The platform test goes through the module's isWin() seam, which reads process.platform unless a test seam overrides it.
+-  assert.ok(line.startsWith("function readRaw(repo,path){if(isWin()){lstatSync(safePath(repo,path));return nativePrivateRead(repo,path);}"), line.slice(0, 200));
+-  assert.match(source, /^const isWin=\(\)=>\(testSeam\.platform\?\?process\.platform\)==='win32';$/mu, "isWin() still reads process.platform when no test seam is set");
++  assert.ok(line.replace(/^export /u, '').startsWith("function readRaw(repo,path){if(isWin()){lstatSync(safePath(repo,path));return nativePrivateRead(repo,path);}"), line.slice(0, 200));
++  assert.match(source, /^(?:export )?const isWin=\(\)=>\(testSeam\.platform\?\?process\.platform\)==='win32';$/mu, "isWin() still reads process.platform when no test seam is set");
+   // The POSIX branch keeps its own lstat-first shape.
+   assert.match(line, /const abs=safePath\(repo,path\);let fd;try\{const before=lstatSync\(abs\);/u);
+ });
+diff --git a/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs b/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs
+index d9acb1bf622f9403851fb6cd220adac6714fc949..efd1def3286b725c4ccaa45cc496e163771c88e9 100644
+--- a/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs
++++ b/plugins/pipeline-core/lib/scoped-verify-registration.test.mjs
+@@ -246,6 +246,7 @@ function scopedRegistrationFailureFixture() {
+     // its own reason instead of for a missing dependency.
+     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "nova-candidate-freeze.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "nova-candidate-freeze.mjs"));
+     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "review-economy.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "review-economy.mjs"));
++    copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "review-economy-support.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "review-economy-support.mjs"));
+     // verify.mjs resolves the manifest tier through the authority resolver (ADR-0054);
+     // the fixture root must carry it and its one local dependency.
+     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"));
+diff --git a/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs b/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs
+index 68e85893805500a48128ba83185e77519c86b827..c966e7de5134e4755d1fddf67226cea37a84b519 100644
+--- a/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs
++++ b/plugins/pipeline-core/lib/windows-assurance-verify-registration.test.mjs
+@@ -175,6 +175,7 @@ const FIXTURE_MODULES = Object.freeze([
+   "plugins/pipeline-core/lib/successful-spawn.mjs", // via windows-private-state.mjs
+   "plugins/pipeline-core/lib/nova-candidate-freeze.mjs",
+   "plugins/pipeline-core/lib/review-economy.mjs", // via nova-candidate-freeze.mjs
++  "plugins/pipeline-core/lib/review-economy-support.mjs", // via review-economy.mjs (candidate 34 split)
+   "plugins/pipeline-core/lib/verify-selection.mjs",
+   "plugins/pipeline-core/lib/session-power-address-repair.mjs", // imported directly by verify.mjs (repairAddressRootQuietly); node: imports only
+ ]);
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index 4191d7150bb8a16f66e2fe59ef64d6cf921d81e5..8c6e0f506cb28bb97ba7cc3000339f92bf66b9b8 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -21,7 +21,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+ import { after, test } from "node:test";
+@@ -101,13 +101,18 @@ test("C21F parseArgs: --close beside the push flags says to run it alone, in any
+ 
+ test("C21F: every flag the push flow document shows for a Pipeline script is one that script reads", () => {
+   const scripts = new URL("./", import.meta.url);
++  const scriptsDir = fileURLToPath(scripts);
+   const document = readFileSync(new URL("../docs/push-release-flow.md", import.meta.url), "utf8");
+   const missing = [];
+   let checked = 0;
+   for (const [, script, rest] of document.matchAll(/([a-z][a-z0-9-]*\.mjs)\b([^`\n]*)/gu)) {
+     const target = new URL(script, scripts);
+     if (!existsSync(target)) continue;
+-    const source = readFileSync(target, "utf8");
++    const stem = script.slice(0, -".mjs".length);
++    const partRe = new RegExp(`^${stem}-(?:c34|part|support|cli-support)(?:-\\d+)?\\.mjs$`, "u");
++    const primary = readFileSync(target, "utf8");
++    const siblings = readdirSync(scriptsDir).filter((n) => partRe.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8"));
++    const source = [primary, ...siblings].join("\n");
+     for (const flag of rest.split(/[a-z][a-z0-9-]*\.mjs\b/u)[0].match(/--[a-z][a-z0-9-]*/gu) ?? []) {
+       const name = flag.slice(2);
+       checked += 1;

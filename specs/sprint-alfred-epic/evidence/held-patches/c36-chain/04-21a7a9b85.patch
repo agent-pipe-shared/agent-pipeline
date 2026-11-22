@@ -1,0 +1,226 @@
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index ffe92318741380427def7323ed71ef877716a311..6550a131f3788f3d244c46e99b8c998b197c36c9 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -122,6 +122,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md) | Closed-feature artifacts (`spec.md`, PRD, acceptance file) are permanently write-protected; product-code edits with no active feature are admitted with a warning naming feature start or `mini`, while handover/backlog/docs stay silent | accepted | 2026-11-21 |
+ | [0114](0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md) | Parallel Correction Goldfish are admitted when every finding is local to one module and architecture ownership separates the modules; `dispatch-briefing.mjs` enforces module-local non-overlapping ownership, otherwise one Correction Goldfish takes the batch | accepted | 2026-11-21 |
+ | [0115](0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md) | Mid-flight runner handover classifies state across Claude, Codex and Antigravity and rebinds open claimed Critic packets (preserving settled split returns) only with PO approval (`runner-switch.mjs`) | accepted | 2026-11-21 |
++| [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic delta scope boundary and auto-stripped authorship evidence | accepted | 2026-11-22 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
+diff --git a/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs b/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs
+index 871e488c88ab21bf36a3f7a4f9439ed53ebde636..5f361c764bb4dec252719e55ede9bb9dbee086d5 100644
+--- a/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs
++++ b/plugins/pipeline-core/lib/agy-session-dispatch.test.mjs
+@@ -374,8 +374,8 @@ test("an opted-in functional model route rejects a substituted model before laun
+ 
+ test("a missing optional role receipt preserves only the valid consent-bound V3 route", async () => {
+   const common = { ...authority, packet: packet(), session,
+-    requestedModel: "gemini-3.8-flash-medium", effort: "medium",
+-    consent: consent({ model: "gemini-3.8-flash-medium" }),
++    requestedModel: "gemini-4-hydrogen-high", effort: "high",
++    consent: consent({ model: "gemini-4-hydrogen-high" }),
+     modelRoleStore: { read: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
+     scope: "scope-1", inputSha256: hash("scope-1"), agyPath: "unused", nowEpochMs: 2 };
+   const fallback = await dispatchAgySession(common);
+@@ -383,7 +383,7 @@ test("a missing optional role receipt preserves only the valid consent-bound V3
+   assert.equal(fallback.modelCalls, 0);
+   const mechanicFallback = await dispatchAgySession({ ...common,
+     packet: packet({ role: "pipeline-core:goldfish-mechanic" }),
+-    consent: consent({ model: "gemini-3.8-flash-medium", role: "pipeline-core:goldfish-mechanic" }) });
++    consent: consent({ model: "gemini-4-hydrogen-high", role: "pipeline-core:goldfish-mechanic" }) });
+   assert.equal(mechanicFallback.code, "AGY-SESSION-PREFLIGHT-FAILED", JSON.stringify(mechanicFallback));
+   const unapproved = await dispatchAgySession({ ...common, requestedModel: "unapproved-model",
+     consent: consent({ model: "unapproved-model" }) });
+diff --git a/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs b/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs
+index 8cd2956d3a03190a06aea908ddede5621527f133..8d479a89892109778dab4c5182421e6ac18d1f84 100644
+--- a/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs
++++ b/plugins/pipeline-core/lib/pins/domain-scanner-findings-need-reproduction-before-remedy.test.mjs
+@@ -188,13 +188,33 @@ test("C: shipped scanner config has no secret-prefix whitelist, stopwords, globa
+       "]",
+       "",
+     ].join("\n");
++    const SOURCEGRAPH_HELD_PATCH_STANZA = [
++      "[[rules]]",
++      "id = \"sourcegraph-access-token\"",
++      "",
++      "[[rules.allowlists]]",
++      "description = \"git index header lines of held-patch evidence copies\"",
++      "condition = \"AND\"",
++      "regexTarget = \"line\"",
++      "paths = [",
++      "  '''.*/specs/[^/]+/evidence/held-patches/.*\\.patch$'''",
++      "]",
++      "regexes = [",
++      "  '''(?m)^index [0-9a-f]{40}\\.\\.[0-9a-f]{40}(?: [0-7]{6})?\\s*$'''",
++      "]",
++      "",
++    ].join("\n");
+     const HELD_PATCH_ONLY_RULES = ["private-key", "github-pat"].map((id) => `[[rules]]\nid = "${id}"\n\n${HELD_PATCH_STANZA}\n`);
+     const raw = readFileSync(p, "utf8");
+     assert.equal(raw.split(PF99_ALLOWLIST).length, 2, `the course-key exemption is present exactly once, byte-for-byte: ${p}`);
+     assert.equal(raw.split(CLOSE_DIGEST_COMMENT + CLOSE_DIGEST_STANZA).length, 2, `the commented close-digest exemption is present exactly once: ${p}`);
+     const heldPatchCount = raw.split(HELD_PATCH_STANZA).length - 1;
+     assert.equal(heldPatchCount, p === resolveGitleaksConfigPath() ? 4 : 0, `the held-patch exemption is in the repo-root file (private-key, github-pat, generic-api-key, sentry-access-token) and nowhere else: ${p}`);
+-    const withoutHeld = HELD_PATCH_ONLY_RULES.reduce((value, block) => value.replace(block, ""), raw).split(`${HELD_PATCH_STANZA}\n`).join("");
++    const sourcegraphHeldCount = raw.split(SOURCEGRAPH_HELD_PATCH_STANZA).length - 1;
++    assert.equal(sourcegraphHeldCount, p === resolveGitleaksConfigPath() ? 1 : 0, `the held-patch git-index-header exemption is in the repo-root file once and nowhere else: ${p}`);
++    const withoutHeld = HELD_PATCH_ONLY_RULES.reduce((value, block) => value.replace(block, ""), raw)
++      .replace(SOURCEGRAPH_HELD_PATCH_STANZA, "")
++      .split(`${HELD_PATCH_STANZA}\n`).join("");
+     const withoutFirst = withoutHeld.replace(CLOSE_DIGEST_COMMENT + CLOSE_DIGEST_STANZA, "");
+     assert.equal(withoutFirst.split(CLOSE_DIGEST_STANZA).length, 2, `the second close-digest exemption is present exactly once: ${p}`);
+     const text = withoutFirst.replace(CLOSE_DIGEST_STANZA, "").replace(K98_ALLOWLIST, "").replace(PF99_ALLOWLIST, "");
+diff --git a/plugins/pipeline-core/scripts/critical-human-proof-gate.test.mjs b/plugins/pipeline-core/scripts/critical-human-proof-gate.test.mjs
+index 638168faa4977962f742dd6e0c375aff0ec4bb43..4c4fefc1d977dd03c3c9d59187e558ce2bb9eb9e 100644
+--- a/plugins/pipeline-core/scripts/critical-human-proof-gate.test.mjs
++++ b/plugins/pipeline-core/scripts/critical-human-proof-gate.test.mjs
+@@ -94,7 +94,7 @@ console.error = (...parts) => { capturedErrors.push(parts.join(" ")); };
+ try {
+   assert.equal(run(["approve-deploy", "--env", wrongDeploySubject.environment, "--artifact", wrongDeploySubject.artifact, "--by", "PO", "--proof-request", deployRequestPath, "--proof-authority", authorityPath, "--proof", deployProofPath], deps), 2);
+ } finally { console.error = originalConsoleError; }
+-const signingLine = capturedErrors.find((line) => line.startsWith("Signing line for the PO"));
++const signingLine = capturedErrors.find((line) => line.includes("Signing line for the PO"));
+ assert.ok(signingLine, `a refused deploy proof must print the signing line: ${capturedErrors.join(" | ")}`);
+ assert.ok(signingLine.includes("authorize-critical"), signingLine);
+ assert.ok(signingLine.includes(criticalActionSubjectSha256({ kind: "deploy", candidate, subject: wrongDeploySubject })), "the line carries the digest of the subject that was asked for");
+@@ -146,7 +146,7 @@ try {
+   assert.equal(run(["publication-approve", "--request-file", "publication-request.json"], { ...deps, gitCommonDir: () => ({ ok: true, path: root }) }), 2);
+ } finally { console.error = originalConsoleError; }
+ // C19-G1 (AC-140): the refused publication prints the plugin-built signing line, not a hand-assembled one.
+-assert.ok(publicationErrors.some((line) => line.startsWith("Signing line for the PO") && line.includes("--kind publication") && line.includes("authorize-critical")), publicationErrors.join(" | "));
++assert.ok(publicationErrors.some((line) => line.includes("Signing line for the PO") && line.includes("--kind publication") && line.includes("authorize-critical")), publicationErrors.join(" | "));
+ assert.equal(run(["publication-approve", "--request-file", "publication-request.json", "--proof-request", publicationProofRequestPath, "--proof-authority", authorityPath, "--proof", publicationProofPath], { ...deps, gitCommonDir: () => ({ ok: true, path: root }) }), 0);
+ const published = JSON.parse(readFileSync(join(root, "project", "pipeline-state.json"), "utf8"));
+ assert.equal(typeof published.publicationCriticalProofs[transactionId]?.proofSha256, "string");
+diff --git a/plugins/pipeline-core/scripts/elephant-implementation-dispatch.test.mjs b/plugins/pipeline-core/scripts/elephant-implementation-dispatch.test.mjs
+index c10856912e8af5de1569476c8f119187bab2ba9f..d34f273dff3236d991b449b4563fe0d711f56bb0 100644
+--- a/plugins/pipeline-core/scripts/elephant-implementation-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/elephant-implementation-dispatch.test.mjs
+@@ -28,13 +28,13 @@ function fixture(overrides = {}) {
+   writeFileSync(request, JSON.stringify(packet(overrides.packet)));
+   let launches = 0;
+   const dependencies = {
+-    routeAuthority: () => ({ runner: "antigravity", provider: "google", requestedModel: "gemini-3.8-flash-medium", effort: "medium", routePolicySha256: "e".repeat(64) }),
++    routeAuthority: () => ({ runner: "antigravity", provider: "google", requestedModel: "gemini-4-hydrogen-high", effort: "high", routePolicySha256: "e".repeat(64) }),
+     preflightRoleDispatch: ({ packet: value }) => ({ status: "prepared", packet: value, candidate: value.candidate }),
+     loadLiveSession: () => ({ ok: true, session: { id: "session-1", descriptorSha256: SHA }, descriptor: { repo: { primaryRoot: root, commonDir: root } } }),
+     loadStoredConsent: () => ({ record: { subjectSha256: SHA, mode: "chat", subject: { fallbackPolicy: "none" } }, descriptor: { repo: { primaryRoot: root, commonDir: root } } }),
+     validateConsentRecord: () => ({ ok: true }),
+     validateDispatchBinding: () => ({ ok: true }),
+-    runLiveHost: async () => { launches += 1; return { status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED", observed: { provider: "google", model: "gemini-3.8-flash-medium", effectiveSandbox: "unknown" }, result: { path: "results/out.json", sha256: "f".repeat(64) }, record: { target: "evidence/dispatch-record-agy-production-route-1.json", sha256: "e".repeat(64), attemptId: "attempt-1", authorship: "not-applicable" }, launcherCalls: 1, modelCalls: 1 }; },
++    runLiveHost: async () => { launches += 1; return { status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED", observed: { provider: "google", model: "gemini-4-hydrogen-high", effectiveSandbox: "unknown" }, result: { path: "results/out.json", sha256: "f".repeat(64) }, record: { target: "evidence/dispatch-record-agy-production-route-1.json", sha256: "e".repeat(64), attemptId: "attempt-1", authorship: "not-applicable" }, launcherCalls: 1, modelCalls: 1 }; },
+   };
+   return { root, request, dependencies, launches: () => launches };
+ }
+@@ -126,9 +126,9 @@ test("absence, stale session, altered route, scope and request binding fail on t
+   assert.equal(noOwner.code, "AGY-SESSION-OWNER-STALE");
+   assert.equal(stale.launches(), 0);
+   for (const route of [
+-    { runner: "antigravity", provider: "other", requestedModel: "gemini-3.8-flash-medium", effort: "medium", routePolicySha256: "e".repeat(64) },
+-    { runner: "antigravity", provider: "google", requestedModel: "gemini-other", effort: "medium", routePolicySha256: "e".repeat(64) },
+-    { runner: "antigravity", provider: "google", requestedModel: "gemini-3.8-flash-medium", effort: "low", routePolicySha256: "e".repeat(64) },
++    { runner: "antigravity", provider: "other", requestedModel: "gemini-4-hydrogen-high", effort: "high", routePolicySha256: "e".repeat(64) },
++    { runner: "antigravity", provider: "google", requestedModel: "gemini-other", effort: "high", routePolicySha256: "e".repeat(64) },
++    { runner: "antigravity", provider: "google", requestedModel: "gemini-4-hydrogen-high", effort: "low", routePolicySha256: "e".repeat(64) },
+   ]) {
+     const changed = fixture();
+     const result = await dispatchElephantImplementation(input(changed), { ...changed.dependencies, routeAuthority: () => route });
+diff --git a/plugins/pipeline-core/scripts/goldfish-antigravity-host.test.mjs b/plugins/pipeline-core/scripts/goldfish-antigravity-host.test.mjs
+index 99e25a0a33272393f302f21699c4e0c234a2b381..ec102780588a9df80f2d6fc36ba1d11fecfe1988 100644
+--- a/plugins/pipeline-core/scripts/goldfish-antigravity-host.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-antigravity-host.test.mjs
+@@ -61,12 +61,14 @@ if (args[0] === "--pipeline-start-probe") {
+   console.log(JSON.stringify({ schema: "pipeline.antigravity-pipeline-start-marker.v1", status: "ready", pluginPath: "plugins/pipeline-core", pluginVersion: version }));
+   process.exit(0);
+ }
++const modelAt = args.indexOf("--model");
++const echoedModel = modelAt >= 0 ? args[modelAt + 1] : "gemini-3.8-flash-medium";
+ const prompt = args.at(-1).slice("--print=".length);
+ if (prompt.includes("--malformed")) console.log("not json");
+ else if (prompt.includes("--legacy-envelope")) console.log(JSON.stringify({ model: "gemini-3.8-flash-medium", result: "ok" }));
+-else if (prompt.includes("--slow")) setTimeout(() => console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: "gemini-3.8-flash-medium" })), 5000);
++else if (prompt.includes("--slow")) setTimeout(() => console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: echoedModel })), 5000);
+ else if (prompt.includes("--wrong-model")) console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: "gemini-other" }));
+-else console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: "gemini-3.8-flash-medium" }));
++else console.log(JSON.stringify({ status: "SUCCESS", response: "ok", model: echoedModel }));
+ `;
+ 
+ function fixture() {
+@@ -306,7 +308,7 @@ check("a hand-authored current A1 PASS never qualifies the production E3 gate",
+ check("session-bound CLI route keeps the V3 model when an optional role receipt is absent", async () => {
+   await withFixture(async (value) => {
+     const result = await dispatchGoldfishToAntigravity(
+-      request(value, packet(value), { sessionId: "host-session-1" }), {
++      request(value, packet(value), { sessionId: "host-session-1", model: "gemini-4-hydrogen-high", effort: "high" }), {
+         readGateState: (input) => readE3GateState(input, { qualifyNativeA1: () => true }),
+         modelRoleStore: { read: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
+       });
+@@ -318,7 +320,7 @@ check("session-bound CLI route keeps the V3 model when an optional role receipt
+     const mechanic = packet(value);
+     mechanic.role = "pipeline-core:goldfish-mechanic";
+     const result = await dispatchGoldfishToAntigravity(
+-      request(value, mechanic, { sessionId: "host-session-1" }), {
++      request(value, mechanic, { sessionId: "host-session-1", model: "gemini-4-hydrogen-high", effort: "high" }), {
+         readGateState: (input) => readE3GateState(input, { qualifyNativeA1: () => true }),
+         modelRoleStore: { read: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
+       });
+diff --git a/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs b/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs
+index 915c5726018e4c7bc7fe3d81d002965de2fee0a3..3dde9460b2fe2bede7574c1288be6a3f1e690bca 100644
+--- a/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs
++++ b/plugins/pipeline-core/scripts/model-role-dispatch-select.test.mjs
+@@ -102,14 +102,14 @@ test("a single Claude or Antigravity runner selects its own receipt without anot
+     assert.equal(selected.ok, true, JSON.stringify(selected));
+     assert.equal(selected.runner, runner);
+     assert.equal(selected.taskRoute, "duty.implement");
+-    assert.equal(selected.modelId, "approved-worker-medium", JSON.stringify(selected));
++    assert.equal(selected.modelId, runner === "claude" ? "approved-worker-medium" : "approved-worker-high", JSON.stringify(selected));
+     const legacy = selectModelRoleForTask({ ...base, runner, env, hostHookSessionId,
+       taskRoute: "duty.implement",
+       makeStore: () => ({ inspect: () => ({ ok: true, status: "absent" }) }) });
+     assert.equal(legacy.status, "legacy-v3");
+     assert.deepEqual(legacy.v3Route, runner === "claude"
+       ? { selector: { kind: "alias", value: "sonnet" }, effort: "medium" }
+-      : { selector: { kind: "model-id", value: "gemini-3.8-flash-medium" }, effort: "medium" });
++      : { selector: { kind: "model-id", value: "gemini-4-hydrogen-high" }, effort: "high" });
+     if (runner === "claude") {
+       const fallback = selectModelRoleForTask({ ...base, runner, env,
+         taskRoute: CLAUDE_ADVISORY_FALLBACK_TASK_ROUTE, makeStore: () => store });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/SKILL.md b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+index 8ed613162a4ad12c29fd8fac8f8b4f2dfeeb396b..a4eb280313f1e3bbf4c17a23eb610d23b62969f7 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/SKILL.md
++++ b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+@@ -126,11 +126,10 @@ Temporary files go only in the repository's `scratch/`, never host temp or
+    and `role`, `calibration/handover`, and `Verify availability`; each is
+    digest-bound to the machine readback and printed before continuation. With
+    `gates.push_approval` configured, note that any push needs a signed or
+-   chat-cleared approval (`references/push-approval.md`). Whenever handing any
+-   signing command to the PO, first relay its plain-language purpose
+-   (`signaturePurpose` / `Purpose:` — what is approved, what it binds, what
+-   happens after signing and without signing) in the PO's language, never
+-   paraphrased into a different meaning.
++   chat-cleared approval (`references/push-approval.md`). Before handing any
++   signing command to the PO, relay its `signaturePurpose` / `Purpose:`
++   (what it approves, binds, and means signed vs unsigned) in the PO's
++   language without changing its meaning.
+ 5. **Observation governance:** read `observationGovernance.status` on the
+    preflight line before confirmation. `not-applicable` is the successful
+    Consumer result; `required` means a source checkout, which runs
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index f7596441d6624bbf62134e236f8319c43bdfd3c5..a9506d688f9d4b9d49d033f11785ae4d9bff2502 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -24,9 +24,9 @@ start or open it the way the PO will and look at what it really shows. Then tell
+ see it and why. This holds for every kind of result (an app, a page, a command-line tool, a library, a document) and every hand-over, not only the
+ acceptance question at the close. It is not a gate: the Pipeline cannot check what you saw, only you can.
+ 
+-The acceptance question of the one-shot close is asked after the candidate Verify has passed (a red or dirty Verify stops with `ONESHOT-VERIFY-RED` and the human is never asked); the stop is after writes, so do not commit what the Verify wrote: the rerun with the answer discards it and runs the Verify again. It is asked in the project's human-facing language (German for a German project, English for any other) and names a closed list of clear yes forms (`yes, I accept`, `yes`, `ja, ich akzeptiere`, `ja`, ...) and, since PO decision 2026-11-17, a closed list of plainly positive answers (`good`, `ok`, `gut`, `passt`, ...; a doubt, a negation or a "but" is never on it; the signature before a push stays the final gate); the lists: `plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md` section A. Only such a form (case, commas, spaces and a closing `.` or `!` aside) is recorded through `--human-acceptance`; any other answer stops with `ONESHOT-ACCEPTANCE-NOT-YES` and records nothing. On any other answer (a bug, a change request) rerun the identical command with `--human-decline "<the human's literal answer>"`: the words are recorded (never as an acceptance), the bound Result is retired, and the close returns `declined` with the correction steps in order: commit, correction dispatch, Critic delta round, then the identical close command with the new packet. Never reopen the design for a decline (`reopen-design` refuses with a bound Result and names this route).
++The acceptance question of the one-shot close is asked after the candidate Verify has passed (a red or dirty Verify stops with `ONESHOT-VERIFY-RED` and the human is never asked); the stop is after writes, so do not commit what the Verify wrote: the rerun with the answer discards it and runs the Verify again. It is asked in the project's human-facing language (German or English) and names a closed list of clear yes forms (`yes, I accept`, `yes`, `ja, ich akzeptiere`, `ja`, ...) and, since PO decision 2026-11-17, plainly positive answers (`good`, `ok`, `gut`, `passt`, ...; no doubt, negation or "but"; the push signature stays the final gate); lists: `skills/close-feature/references/close-feature-detail.md` section A. Only such a form (case, commas, spaces and a closing `.` or `!` aside) is recorded through `--human-acceptance`; any other answer stops with `ONESHOT-ACCEPTANCE-NOT-YES` and records nothing. On any other answer (a bug, a change request) rerun the identical command with `--human-decline "<the human's literal answer>"`: the words are recorded (never as an acceptance), the bound Result is retired, and the close returns `declined` with the correction steps in order: commit, correction dispatch, Critic delta round, then the identical close command with the new packet. Never reopen the design for a decline (`reopen-design` refuses with a bound Result and names this route).
+ 
+-That paragraph is the chat mode. In signature mode (the default when nothing is configured or the setting cannot be proved: `gates.human_approval`, then `gates.push_approval`, from the committed `pipeline.user.yaml`) the acceptance is a signed proof (ADR-0106, stage 1), never a sentence. The first close call, after the candidate Verify passed, stops with `ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED` and ONE step for the PO's own terminal, `po-human-approval.mjs sign-intent --repo-root <root> --request <request path>`, rendered as the copy-safe block in the stop's `poCommand` (printed below the repair); hand the PO exactly that block, never re-typed or joined into one line, when they can run it at once and change nothing in the tree until it returns. Then rerun the identical close command with `--acceptance-proof <proof path>`, optionally with `--started-note "<how you really started it and what it showed>"`. `--human-acceptance` records nothing in signature mode; a decline stays free text with `--human-decline`. Request and proof are kept as `specs/<feature>/evidence/acceptance-signature-{request,proof}.json`. Each other stop names its repair (`ACCEPTANCE-PROOF-STALE`: HEAD, open checks or note changed; `ACCEPTANCE-NO-TRUST-ANCHOR`: the PO's one-time `po-human-approval.mjs setup`); the card, the signed content and the whole stop table: `plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md` section A.
++That paragraph is the chat mode. In signature mode (default unless `gates.human_approval`, else `gates.push_approval`, in committed `pipeline.user.yaml` proves otherwise) acceptance is a signed proof (ADR-0106, stage 1), never a sentence. The first close call, after the candidate Verify passed, stops with `ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED` and ONE step for the PO's terminal, `po-human-approval.mjs sign-intent --repo-root <root> --request <request path>`, rendered as the copy-safe block in the stop's `poCommand` (below the repair); hand the PO that exact block, never re-typed or joined into one line, when they can run it at once without changing the tree until it returns. Then rerun the identical close command with `--acceptance-proof <proof path>`, optionally with `--started-note "<how you really started it and what it showed>"`. `--human-acceptance` records nothing in signature mode; a decline stays free text with `--human-decline`. Request and proof live at `specs/<feature>/evidence/acceptance-signature-{request,proof}.json`. Each other stop names its repair (`ACCEPTANCE-PROOF-STALE`: HEAD, open checks or note changed; `ACCEPTANCE-NO-TRUST-ANCHOR`: one-time `po-human-approval.mjs setup`); card, signed content and stop table: `skills/close-feature/references/close-feature-detail.md` section A.
+ 
+ ## 1. Design
+ 
