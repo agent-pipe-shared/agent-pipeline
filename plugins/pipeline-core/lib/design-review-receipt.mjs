@@ -44,6 +44,7 @@ const FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
 const RUNNER = /^[a-z][a-z0-9-]{0,63}$/u;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$/u;
 const FINDING_ID = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7}$/u;
+const QUESTION_FINDING_ID = /^(?:DESIGN-)?QUESTION[-_]/iu;
 const DRIVE_PREFIX = /^[A-Za-z]:/u;
 
 const RECEIPT_KEYS = [
@@ -425,6 +426,7 @@ export function createDesignReviewReceipt(input) {
   if (!sourcesAreAcceptable(normalized.prd.path, normalized.spec.path, companionPaths)) return refuse("DRR-SOURCES");
   const ids = [...openFindingIds].sort(compareUnits);
   if (!findingIdsAreAcceptable(ids)) return refuse("DRR-FINDING-IDS");
+  if (ids.some((id) => QUESTION_FINDING_ID.test(id))) return refuse("DRR-QUESTION-NOT-BLOCKING");
 
   let kind = "initial";
   let round = 1;
@@ -442,6 +444,60 @@ export function createDesignReviewReceipt(input) {
       const withdrawn = earlier.openFindingIds.filter((id) => !ids.includes(id));
       if (withdrawn.length === 0 || !ids.every((id) => earlier.openFindingIds.includes(id))) return refuse("DRR-DELTA-UNCHANGED");
       withdrawnFindingIds = withdrawn;
+    } else if (input.reportBytes instanceof Uint8Array) {
+      const newIds = ids.filter((id) => !earlier.openFindingIds.includes(id));
+      if (newIds.length > 0) {
+        let reportText = null;
+        try { reportText = DECODER.decode(input.reportBytes); } catch { reportText = null; }
+        if (reportText !== null) {
+          const prevDigests = new Map([
+            [earlier.sources.prd.path, earlier.sources.prd.sha256],
+            [earlier.sources.spec.path, earlier.sources.spec.sha256],
+            ...earlier.sources.companions.map((c) => [c.path, c.sha256]),
+          ]);
+          const allSourceRefs = [normalized.prd, normalized.spec, ...normalized.companions];
+          const unchangedPaths = allSourceRefs.filter((ref) => prevDigests.get(ref.path) === ref.sha256).map((ref) => ref.path);
+          const changedPaths = allSourceRefs.filter((ref) => prevDigests.get(ref.path) !== ref.sha256).map((ref) => ref.path);
+          const basenameCounts = new Map();
+          for (const ref of allSourceRefs) {
+            const base = ref.path.split("/").pop();
+            basenameCounts.set(base, (basenameCounts.get(base) ?? 0) + 1);
+          }
+          const citesPath = (blockText, relPath) => {
+            if (blockText.includes(relPath)) return true;
+            const base = relPath.split("/").pop();
+            if (basenameCounts.get(base) === 1) {
+              const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+              return new RegExp(`(?<![A-Za-z0-9_/-])${escaped}(?![A-Za-z0-9_.-])`, "u").test(blockText);
+            }
+            return false;
+          };
+          const lines = reportText.split(/\r?\n/u);
+          const itemLead = /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__)?\[?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7})\]?(?:\*\*|__)?(?=[\s:.)\-—–]|$)/u;
+          for (const newId of newIds) {
+            const blockLines = [];
+            let capturing = false;
+            for (const line of lines) {
+              const m = itemLead.exec(line);
+              if (m !== null) {
+                if (m[1] === newId) { capturing = true; blockLines.push(line); continue; }
+                if (capturing) break;
+              } else if (capturing) {
+                if (/^\s*#{1,6}\s+\S/u.test(line)) break;
+                blockLines.push(line);
+              }
+            }
+            const block = blockLines.join("\n");
+            if (block !== "") {
+              const hitUnchanged = unchangedPaths.filter((p) => citesPath(block, p));
+              const hitChanged = changedPaths.filter((p) => citesPath(block, p));
+              if (hitUnchanged.length > 0 && hitChanged.length === 0) {
+                return { ok: false, code: "DRR-DELTA-FINDING-OUTSIDE-DIFF", findingId: newId, unchangedPaths: hitUnchanged };
+              }
+            }
+          }
+        }
+      }
     }
     kind = "delta";
     round = earlier.round + 1;

@@ -370,10 +370,17 @@ export function createReceiptFromDisk(input, deps = {}) {
     openFindingIds,
     reviewedAt: clock.toISOString(),
     specBytes,
+    reportBytes: splitBytes,
     ...(fallbackReasonCode === null ? {} : { fallback: { route: FALLBACK_ROUTE, reasonCode: fallbackReasonCode, requestedRoute, observedIdentity: model } }),
     ...(reviewerObservation === undefined ? {} : { reviewerObservation }),
   });
   if (!created.ok) {
+    if (created.code === "DRR-QUESTION-NOT-BLOCKING") {
+      return refuse(created.code, "design review receipt refused: DRR-QUESTION-NOT-BLOCKING: a DESIGN-QUESTION-* or QUESTION-* identifier is a non-blocking question, never a blocking finding that holds the design (C37); move questions under \"Questions:\" and pass only genuine blocking finding IDs via --open-finding.");
+    }
+    if (created.code === "DRR-DELTA-FINDING-OUTSIDE-DIFF") {
+      return refuse(created.code, `design review receipt refused: DRR-DELTA-FINDING-OUTSIDE-DIFF: newly minted delta finding ${created.findingId ?? ""} cites only unchanged source(s) (${(created.unchangedPaths ?? []).join(", ")}) whose sha256 equals the previous receipt; a delta readiness review is confined to prior open findings and changed source sections.`);
+    }
     // AC-155: a PASS is refused while a declared foundational Spec decision has no ADR/register reference and no
     // recorded non-significance reason; the library names the unresolved decisions.
     if (created.code === "DRR-DECISION-TRACE") {

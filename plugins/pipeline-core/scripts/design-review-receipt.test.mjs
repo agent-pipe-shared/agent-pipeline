@@ -182,7 +182,13 @@ test("C31a: a refusal names the report line each missing id was read from, and t
   assert.equal(refused.code, "DRC-FINDINGS-SPLIT");
   assert.match(refused.message, /DESIGN-QUESTION-1 \(report line 8\)/u);
   assert.match(refused.message, /pass it as --open-finding as well/u);
-  const all = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1", "DESIGN-QUESTION-1", "DESIGN-QUESTION-2", "DESIGN-QUESTION-3"] }), { env: CLAUDE, now });
+  // C37 (QG-04, restated in place): passing DESIGN-QUESTION-* as --open-finding is refused DRR-QUESTION-NOT-BLOCKING; genuine DESIGN-REVIEW-* items pass.
+  const asBlockingQuestion = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1", "DESIGN-QUESTION-1", "DESIGN-QUESTION-2", "DESIGN-QUESTION-3"] }), { env: CLAUDE, now });
+  assert.equal(asBlockingQuestion.ok, false);
+  assert.equal(asBlockingQuestion.code, "DRR-QUESTION-NOT-BLOCKING");
+  const genuineFlat = flat.replaceAll("DESIGN-QUESTION-", "DESIGN-REVIEW-9");
+  writeFileSync(join(repo, REPORT1), genuineFlat);
+  const all = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1", "DESIGN-REVIEW-91", "DESIGN-REVIEW-92", "DESIGN-REVIEW-93"] }), { env: CLAUDE, now });
   assert.equal(all.ok, true, JSON.stringify(all));
 }));
 
@@ -798,4 +804,73 @@ test("D247: a self-asserted identity stays refused next to the observation route
   const run = runMain([...baseArgv(repo), "--observed-identity", "claude-opus-4"], CLAUDE, world.deps);
   assert.equal(run.json.code, "DRC-OBSERVATION-UNATTESTED");
   assert.equal(existsSync(join(repo, RECEIPT1)), false);
+}));
+
+test("C37-ENFORCE-DESIGN-AND-READER-DELTA: DRR-QUESTION-NOT-BLOCKING, DRR-DELTA-FINDING-OUTSIDE-DIFF, and DBG-DESIGN-REVIEW-NOT-GENERATED enforce diff-only design review rounds", withRepo(async (repo) => {
+  // 1. Legacy/unstructured report with QUESTION-1 or DESIGN-QUESTION-1 is refused DRR-QUESTION-NOT-BLOCKING.
+  for (const qId of ["DESIGN-QUESTION-1", "QUESTION-2"]) {
+    const res = createReceiptFromDisk(request(repo, { openFindingIds: [qId] }), { env: CLAUDE, now });
+    assert.equal(res.ok, false, qId);
+    assert.equal(res.code, "DRR-QUESTION-NOT-BLOCKING", qId);
+  }
+
+  // 2. Round 1 opens DESIGN-REVIEW-1; Spec changes in Round 2 while PRD stays byte-identical.
+  writeFileSync(join(repo, REPORT1), SPLIT(["DESIGN-REVIEW-1"], []));
+  assert.equal(createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1"] }), { env: CLAUDE, now }).ok, true);
+  writeFileSync(join(repo, SPEC), "# Spec\n\nspec text v2 updated for DESIGN-REVIEW-1\n");
+
+  // Newly minted DESIGN-REVIEW-2 citing ONLY unchanged specs/feat-x/prd.md is refused DRR-DELTA-FINDING-OUTSIDE-DIFF.
+  writeFileSync(join(repo, REPORT2), [
+    "Verdict: NOT READY",
+    "",
+    "Blocking findings:",
+    "- DESIGN-REVIEW-2 In specs/feat-x/prd.md section 1, an unrelated phrasing gap was spotted.",
+    "",
+    "Questions:",
+    "- none",
+    "",
+  ].join("\n"));
+  const outsideDiff = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2, openFindingIds: ["DESIGN-REVIEW-2"] }), { env: CLAUDE, now });
+  assert.equal(outsideDiff.ok, false);
+  assert.equal(outsideDiff.code, "DRR-DELTA-FINDING-OUTSIDE-DIFF");
+  assert.match(outsideDiff.message, /DESIGN-REVIEW-2.*specs\/feat-x\/prd\.md/u);
+
+  // Newly minted DESIGN-REVIEW-2 citing changed specs/feat-x/spec.md IS admitted.
+  writeFileSync(join(repo, REPORT2), [
+    "Verdict: NOT READY",
+    "",
+    "Blocking findings:",
+    "- DESIGN-REVIEW-2 The rewrite in specs/feat-x/spec.md introduced a contradictory timeout.",
+    "",
+    "Questions:",
+    "- none",
+    "",
+  ].join("\n"));
+  const insideDiff = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2, openFindingIds: ["DESIGN-REVIEW-2"] }), { env: CLAUDE, now });
+  assert.equal(insideDiff.ok, true, JSON.stringify(insideDiff));
+
+  // 3. Hand-written delta readiness-reviewer prompt is refused DBG-DESIGN-REVIEW-NOT-GENERATED, while generated briefing passes.
+  const { dispatchFindings } = await import("../lib/dispatch-policy.mjs");
+  const { buildDesignReviewBriefing } = await import("../lib/design-review-briefing.mjs");
+  const handWrittenDelta = [
+    "Delta readiness review after specs/feat-x/review/design-review-1.receipt.json.",
+    "Ruleset-SHA: 0f38b425; Model: claude-sonnet-5; effort high.",
+  ].join("\n");
+  const handFindings = dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: handWrittenDelta });
+  assert.ok(handFindings.findings.some((f) => f.code === "DBG-DESIGN-REVIEW-NOT-GENERATED"));
+
+  const built = buildDesignReviewBriefing({
+    root: repo,
+    featureId: "feat-x",
+    prdPath: PRD,
+    specPath: SPEC,
+    previousPath: RECEIPT1,
+    rulesetSha: "0f38b425",
+    modelId: "claude-sonnet-5",
+    effort: "high",
+  });
+  assert.equal(built.ok, true, JSON.stringify(built));
+  assert.equal(built.deltaDiffPath, "scratch/design-review/delta-r2.diff");
+  assert.equal(existsSync(join(repo, built.deltaDiffPath)), true);
+  assert.deepEqual(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: built.text }).findings, []);
 }));

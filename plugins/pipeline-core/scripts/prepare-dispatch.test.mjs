@@ -735,3 +735,30 @@ test("C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and ex
   assert.match(result.next.briefingUse, /agent_type/u);
   assert.match(result.next.briefingUse, /caller-authored-fallback/u);
 });
+
+test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and reader-review produce stamped briefings and single-stage delta plans", (t) => {
+  const repo = mkdtempSync(join(tmpdir(), "prep-dr-"));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
+  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
+  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
+
+  const r1 = runPrepareDispatch(["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"], { env: { CLAUDECODE: "1" } });
+  assert.equal(r1.status, "ready", JSON.stringify(r1));
+  assert.equal(r1.kind, "initial");
+  assert.equal(r1.round, 1);
+  assert.equal(r1.briefing, "scratch/design-review/readiness-r1.briefing.md");
+  assert.equal(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: readFileSync(join(repo, r1.briefing), "utf8") }).findings.length, 0);
+
+  const readerSteps = stub({
+    "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-delta-snapshot.v1", deltaEligible: true, changedFiles: ["README.md"], docsetSha256: "f".repeat(64) }),
+  });
+  const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1"], {
+    exists: () => true,
+    runCommand: readerSteps.runCommand,
+  });
+  assert.equal(rr.status, "ready", JSON.stringify(rr));
+  assert.equal(rr.mode, "delta-single-stage");
+  assert.equal(rr.next.stageCount, 1);
+  assert.deepEqual(rr.changedFiles, ["README.md"]);
+});

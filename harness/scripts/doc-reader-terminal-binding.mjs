@@ -90,8 +90,9 @@ export function verifyTerminalReaderCourse({root,candidateCommit,featureId,recor
     ||!api.sameJson(record.final.inputs,finalNow.inputs))fail('post-closure document or input drift');
   for(let index=0;index<roundCount;index++){
     const round=record.rounds[index],batch=record.correctionBatches[index];
-    closed(round,['id','mode','reviewed','phaseOne','phaseTwo','disposition'],'round');
-    if(!id.test(round.id??'')||roundIds.has(round.id)||!(index%2===0?['complete']:['complete','corrections-only']).includes(round.mode))fail('round ordering or mode');
+    const isSingleDelta=v2&&index===1&&round?.mode==='delta-single';
+    closed(round,isSingleDelta?['id','mode','reviewed','delta','disposition']:['id','mode','reviewed','phaseOne','phaseTwo','disposition'],'round');
+    if(!id.test(round.id??'')||roundIds.has(round.id)||!(index%2===0?['complete']:(v2?['complete','corrections-only','delta-single']:['complete','corrections-only'])).includes(round.mode))fail('round ordering or mode');
     roundIds.add(round.id);snapshot(round.reviewed,true);
     closed(batch,['afterRound','commits'],'correction batch');
     if(batch.afterRound!==index+1||!Array.isArray(batch.commits)||batch.commits.length<1||batch.commits.length>32)fail('correction batch bound');
@@ -106,8 +107,17 @@ export function verifyTerminalReaderCourse({root,candidateCommit,featureId,recor
     const changeCommits=changed.stdout.trim()?changed.stdout.trim().split('\n'):[];
     if(changeCommits.length>32||!api.sameJson([...new Set(changeCommits)].sort(),[...batch.commits].sort()))fail('unlisted correction or input change');
     const texts={};
-    for(const [field,phase] of [['phaseOne','phase-one'],['phaseTwo','phase-two']]){
-      const path=prefix+phase+'/'+round.id+'.md';expectedPaths.add(path);texts[field]=report(round[field],path,field,round.reviewed.commit,upper);
+    if(isSingleDelta){
+      if(typeof api.snapshotDeltaReaderDocumentation!=='function'||typeof api.assertNoUnchangedDocFindings!=='function')fail('delta reader API unavailable');
+      const deltaSnap=api.snapshotDeltaReaderDocumentation({root,candidate:round.reviewed.commit,featureId,previousCommit:record.rounds[0].reviewed.commit});
+      if(!deltaSnap.deltaEligible)fail('RDB-DELTA-NOT-ELIGIBLE');
+      const deltaPath=prefix+'delta/'+round.id+'.md';expectedPaths.add(deltaPath);
+      const deltaText=report(round.delta,deltaPath,'delta',round.reviewed.commit,upper);
+      api.assertNoUnchangedDocFindings(deltaText,deltaSnap.unchangedFiles);
+    }else{
+      for(const [field,phase] of [['phaseOne','phase-one'],['phaseTwo','phase-two']]){
+        const path=prefix+phase+'/'+round.id+'.md';expectedPaths.add(path);texts[field]=report(round[field],path,field,round.reviewed.commit,upper);
+      }
     }
     const path=prefix+'disposition/'+round.id+'.json';expectedPaths.add(path);
     const disposition=jsonRef(round.disposition,path,256*1024,'disposition');
@@ -175,10 +185,11 @@ export function verifyTerminalReaderCourse({root,candidateCommit,featureId,recor
     }
   }
   // Include added-then-deleted reports: changing round IDs cannot erase a fifth committed round.
-  const history=api.git(root,['log','--format=','--name-only','--diff-filter=A',candidateCommit,'--',prefix+'phase-one/',prefix+'phase-two/',prefix+'disposition/'],'utf8');
+  const evidenceDirs=[prefix+'phase-one/',prefix+'phase-two/',prefix+'delta/',prefix+'disposition/'];
+  const history=api.git(root,['log','--format=','--name-only','--diff-filter=A',candidateCommit,'--',...evidenceDirs],'utf8');
   if(history.status!==0||history.stdout.length>1024*1024)fail('course evidence history unavailable');
   for(const path of history.stdout.split('\n').filter(Boolean))if(!expectedPaths.has(path))fail(v2?'unlisted fourth or renamed committed round':'unlisted fifth or renamed committed round');
-  const tree=api.git(root,['ls-tree','-r','--name-only',candidateCommit,'--',prefix+'phase-one/',prefix+'phase-two/',prefix+'disposition/'],'utf8');
+  const tree=api.git(root,['ls-tree','-r','--name-only',candidateCommit,'--',...evidenceDirs],'utf8');
   if(tree.status!==0||!api.sameJson(tree.stdout.trim().split('\n').sort(),[...expectedPaths].sort()))fail('missing or extra round evidence');
   const fourth=record.rounds[lastIndex].reviewed.inputs,final=record.final.inputs;
   if(fourth.capabilityInventorySha256!==final.capabilityInventorySha256||fourth.governanceSha256!==final.governanceSha256)fail('unreviewed inventory or governance transition');

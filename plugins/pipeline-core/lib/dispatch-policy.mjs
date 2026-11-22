@@ -29,6 +29,7 @@
  */
 
 import { bindDispatchBudget, readAgentMaxTurns } from "./dispatch-budget-binding.mjs";
+import { claimsDeltaDesignReview, verifyDesignReviewBriefing } from "./design-review-briefing.mjs";
 
 const CRITIC_ROLES = /critic|readiness-reviewer|plan-verifier/i;
 const GOLDFISH_ROLES = /goldfish/i;
@@ -325,6 +326,15 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" } 
       }
     }
     findings.push(...recriticFindings(text));
+    if (bareType === "readiness-reviewer" && (text.includes("pipeline-design-review-briefing:") || claimsDeltaDesignReview(text))) {
+      const checked = verifyDesignReviewBriefing(text);
+      if (!checked.ok) {
+        findings.push({
+          code: "DBG-DESIGN-REVIEW-NOT-GENERATED",
+          why: `a delta or stamped readiness-reviewer briefing must be generated intact by \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]\` (${checked.reason})`,
+        });
+      }
+    }
     return { role: "critic", findings };
   }
 

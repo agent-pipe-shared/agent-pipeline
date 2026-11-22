@@ -7,7 +7,7 @@ import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
 import {join,dirname,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {registerTestCaseCompletion} from '../../plugins/pipeline-core/lib/test-case-completion.mjs';
-import {READER_REVIEW_PATHS,READER_REVIEW_INPUT_PATHS,checkReaderBinding,snapshotReaderDocumentation,snapshotHistoricalReaderDocumentation} from './check-doc-reader-binding.mjs';
+import {READER_REVIEW_PATHS,READER_REVIEW_INPUT_PATHS,checkReaderBinding,snapshotReaderDocumentation,snapshotHistoricalReaderDocumentation,snapshotDeltaReaderDocumentation} from './check-doc-reader-binding.mjs';
 
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const completionCases=[];
@@ -142,6 +142,47 @@ test('missing paired report and stale publication digest cannot close',t=>{
   const second=fixture(t);second.record.rounds[1].phaseOne.publication.rawSha256='b'.repeat(64);second.refresh();failed(second);
 });
 test('reviewed snapshot must be real ancestor with exact tree',t=>{const fx=fixture(t);fx.record.rounds[0].reviewed.tree='f'.repeat(40);fx.refresh();failed(fx);});
+test('C37 delta-snapshot admits single-stage delta round for <=6 changed docs and refuses RDB-DELTA-UNCHANGED-DOC',t=>{
+  const fx=fixture(t,{count:1});
+  const r1Commit=fx.record.rounds[0].reviewed.commit;
+  fx.write('README.md','# README\nTargeted two-line correction after round 1.\n');
+  const r2Reviewed=fx.commit('Round 1 targeted doc edit');
+  const deltaSnap=snapshotDeltaReaderDocumentation({root:fx.root,candidate:r2Reviewed,featureId:fx.featureId,previousRound:'round-1'});
+  assert.equal(deltaSnap.deltaEligible,true);
+  assert.deepEqual(deltaSnap.changedFiles,['README.md']);
 
-if(completionCases.length!==24)throw new Error('Reader budget completion case count drift');
+  const deltaPath=fx.prefix+'delta/round-2.md';
+  const cleanDelta=Buffer.from('# Delta reader round 2\n- Verified README.md correction; no remaining defects.\n');
+  fx.write(deltaPath,cleanDelta);
+  const dispPath=fx.prefix+'disposition/round-2.json';
+  fx.json(dispPath,{schema:'pipeline.doc-reader-disposition.v1',round:'round-2',status:'no-findings',findings:[]});
+  fx.json(fx.recordPath,{
+    schema:'pipeline.doc-reader-delta-binding-record.v1',
+    previousReviewedCommit:r1Commit,
+    reviewedCommit:r2Reviewed,
+    reviewedTree:fx.git(['rev-parse',r2Reviewed+'^{tree}']),
+    changedPaths:['README.md'],
+    coverage:deltaSnap.coverage,
+    inputs:deltaSnap.inputs,
+    docsetSha256:deltaSnap.docsetSha256,
+    delta:{path:deltaPath,sha256:hash(cleanDelta)},
+    disposition:{path:dispPath,sha256:hash(readFileSync(join(fx.root,dispPath)))},
+  });
+  fx.commit('Bind single-stage delta closure');
+  const okRes=fx.check();
+  assert.equal(okRes.status,'passed',okRes.findings.join('\n'));
+  assert.equal(okRes.docsetSha256,deltaSnap.docsetSha256);
+
+  const badDelta=Buffer.from('# Delta reader round 2\n- F9: SETUP.md line 2 should be reworded.\n');
+  fx.write(deltaPath,badDelta);
+  const badRec=JSON.parse(readFileSync(join(fx.root,fx.recordPath),'utf8'));
+  badRec.delta.sha256=hash(badDelta);
+  fx.json(fx.recordPath,badRec);
+  fx.commit('Tamper delta report to cite unchanged SETUP.md');
+  const refused=fx.check();
+  assert.equal(refused.status,'failed');
+  assert.match(refused.findings.join('\n'),/RDB-DELTA-UNCHANGED-DOC/);
+});
+
+if(completionCases.length!==25)throw new Error('Reader budget completion case count drift');
 registerTestCaseCompletion({cases:completionCases,fd:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD??3),maxBytes:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES??65536)});

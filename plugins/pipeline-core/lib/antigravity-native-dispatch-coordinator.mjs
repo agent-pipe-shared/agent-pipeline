@@ -20,6 +20,7 @@ import { prepareRoleDispatchBatch } from "./role-dispatch-preflight.mjs";
 import { evaluateDispatchModel } from "./dispatch-model-enforcement.mjs";
 import { isShippedPipelineAgentType } from "./dispatch-policy.mjs";
 import { verifyAgyCriticEnvelope } from "./critic-briefing-build.mjs";
+import { hasPriorDesignReviewReceipt, verifyDesignReviewBriefing } from "./design-review-briefing.mjs";
 
 export const AGY_NATIVE_BATCH_ARTIFACT_SCHEMA = "pipeline.antigravity-native-dispatch-batch.v1";
 export const AGY_NATIVE_BATCH_PREPARATION_SCHEMA = "pipeline.antigravity-native-dispatch-preparation.v1";
@@ -194,9 +195,17 @@ function publishReplacingRetirable({ temporary, path, state, nativeSubagents, ca
 
 function criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp = false }) {
   const activeCriticPackets = existsSync(join(state.commonDir, "agent-pipeline", "critic-packets"));
+  const priorDesignReceipt = hasPriorDesignReviewReceipt(state.physicalRoot);
   for (const entry of nativeSubagents) {
-    if (bareRole(entry.TypeName) !== "critic") continue;
+    const role = bareRole(entry.TypeName);
     const prompt = String(entry.Prompt ?? "");
+    if (role === "readiness-reviewer" && (priorDesignReceipt !== null || prompt.includes("pipeline-design-review-briefing:")) && !verifyDesignReviewBriefing(prompt).ok) {
+      return {
+        ...rejected("DBG-DESIGN-REVIEW-NOT-GENERATED", "nativeSubagents.Prompt"),
+        repair: `build the delta readiness-reviewer briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>${priorDesignReceipt ? ` --previous ${priorDesignReceipt}` : ""}\` and pass its stamped text intact`,
+      };
+    }
+    if (role !== "critic") continue;
     const carriesStamp = prompt.includes("<!-- pipeline-agy-critic-envelope:");
     if ((carriesStamp || requireCriticEnvelopeStamp || activeCriticPackets) && !verifyAgyCriticEnvelope(prompt).ok) {
       return {

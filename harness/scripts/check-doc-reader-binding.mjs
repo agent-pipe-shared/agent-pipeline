@@ -41,8 +41,11 @@ export const READER_REVIEW_INPUT_PATHS = Object.freeze([
 
 const CHECK_SCHEMA = "pipeline.doc-reader-binding-check.v1";
 const SNAPSHOT_SCHEMA = "pipeline.doc-reader-docset-snapshot.v1";
+const DELTA_SNAPSHOT_SCHEMA = "pipeline.doc-reader-delta-snapshot.v1";
 const RECORD_SCHEMA = "pipeline.doc-reader-binding-record.v1";
+const DELTA_RECORD_SCHEMA = "pipeline.doc-reader-delta-binding-record.v1";
 const DISPOSITION_SCHEMA = "pipeline.doc-reader-disposition.v1";
+const DELTA_MAX_CHANGED_FILES = 6;
 const SHA = /^[a-f0-9]{40}$/u;
 const SHA256 = /^[a-f0-9]{64}$/u;
 const FEATURE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/u;
@@ -182,6 +185,119 @@ export function snapshotHistoricalReaderDocumentation({ root = DEFAULT_ROOT, can
     docsetSha256: docsetSha256(coverage, inputs), assurance: "committed-state-and-evidence-presence-only" });
 }
 
+function markdownHeadings(bytes) {
+  let text = "";
+  try { text = decoder.decode(bytes); } catch { return []; }
+  const out = [];
+  let fenced = false;
+  for (const line of text.split(/\r?\n/u)) {
+    if (/^(?:```|~~~)/u.test(line)) { fenced = !fenced; continue; }
+    if (!fenced && /^#{1,6}[ \t]+\S/u.test(line)) out.push(line.trim());
+  }
+  return out;
+}
+
+function headingsWereReordered(beforeHeadings, afterHeadings) {
+  const sharedAfter = afterHeadings.filter((h) => beforeHeadings.includes(h));
+  let cursor = 0;
+  for (const h of sharedAfter) {
+    const idx = beforeHeadings.indexOf(h, cursor);
+    if (idx < 0) return true;
+    cursor = idx + 1;
+  }
+  return false;
+}
+
+function resolvePreviousReviewedCommit(resolvedRoot, candidateCommit, featureId, previousCommit, previousRound) {
+  if (typeof previousCommit === "string" && previousCommit !== "") {
+    const c = gitCommit(resolvedRoot, previousCommit);
+    const anc = git(resolvedRoot, ["merge-base", "--is-ancestor", c, candidateCommit], "utf8");
+    if (anc.status !== 0 || c === candidateCommit) throw new ReaderBindingError("binding", "previousCommit must be a strict ancestor of candidateCommit");
+    return c;
+  }
+  if (typeof previousRound !== "string" || !ROUND_ID.test(previousRound)) {
+    failUsage("--delta-snapshot requires --previous-round <safe-id> or --previous-commit <full40hex>");
+  }
+  const p1 = reportPath(featureId, "phase-one", previousRound, "md");
+  const added = git(resolvedRoot, ["log", "--format=%H", "--diff-filter=A", candidateCommit, "--", p1], "utf8");
+  const introCommit = added.status === 0 ? added.stdout.trim().split("\n").filter(Boolean).at(-1) : null;
+  if (!introCommit || !SHA.test(introCommit)) {
+    throw new ReaderBindingError("binding", `could not resolve previous round ${previousRound} from committed phase-one report`);
+  }
+  const parent = git(resolvedRoot, ["rev-parse", "--verify", `${introCommit}^1`], "utf8");
+  const resolvedParent = parent.status === 0 && SHA.test(parent.stdout.trim()) ? parent.stdout.trim() : introCommit;
+  return resolvedParent;
+}
+
+/** C37: Computes exact changed files, diff hunks, and single-stage delta eligibility across the 16-file docset. */
+export function snapshotDeltaReaderDocumentation({ root = DEFAULT_ROOT, candidate, featureId, previousCommit = null, previousRound = null } = {}) {
+  const safeFeatureId = validateFeatureId(featureId);
+  const resolvedRoot = resolve(root);
+  const candidateCommit = gitCommit(resolvedRoot, candidate);
+  const prevCommit = resolvePreviousReviewedCommit(resolvedRoot, candidateCommit, safeFeatureId, previousCommit, previousRound);
+  const current = snapshotReaderDocumentation({ root: resolvedRoot, candidate: candidateCommit, featureId: safeFeatureId });
+  const earlier = snapshotHistoricalReaderDocumentation({ root: resolvedRoot, candidate: prevCommit, featureId: safeFeatureId });
+  const prevDigestMap = new Map(earlier.coverage.map((entry) => [entry.path, entry.sha256]));
+  const changedFiles = [];
+  const unchangedFiles = [];
+  const diffHunks = [];
+  let headingsReordered = false;
+  for (const entry of current.coverage) {
+    if (prevDigestMap.get(entry.path) === entry.sha256) {
+      unchangedFiles.push(entry.path);
+    } else {
+      changedFiles.push(entry.path);
+      if (prevDigestMap.has(entry.path)) {
+        const beforeBytes = readBlob(resolvedRoot, prevCommit, entry.path, MAX_DOCUMENT_BYTES);
+        const afterBytes = readBlob(resolvedRoot, candidateCommit, entry.path, MAX_DOCUMENT_BYTES);
+        if (headingsWereReordered(markdownHeadings(beforeBytes), markdownHeadings(afterBytes))) headingsReordered = true;
+      }
+      const diff = git(resolvedRoot, ["diff", "--unified=0", prevCommit, candidateCommit, "--", entry.path], "utf8");
+      if (diff.status === 0) {
+        for (const m of diff.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gmu)) {
+          diffHunks.push({
+            path: entry.path,
+            oldStart: Number(m[1]),
+            oldLines: m[2] === undefined ? 1 : Number(m[2]),
+            newStart: Number(m[3]),
+            newLines: m[4] === undefined ? 1 : Number(m[4]),
+          });
+        }
+      }
+    }
+  }
+  const deltaEligible = changedFiles.length >= 1 && changedFiles.length <= DELTA_MAX_CHANGED_FILES && !headingsReordered;
+  return Object.freeze({
+    schema: DELTA_SNAPSHOT_SCHEMA,
+    candidateCommit,
+    previousCommit: prevCommit,
+    featureId: safeFeatureId,
+    changedFiles,
+    unchangedFiles,
+    diffHunks,
+    headingsReordered,
+    deltaEligible,
+    coverage: current.coverage,
+    inputs: current.inputs,
+    docsetSha256: current.docsetSha256,
+    assurance: "committed-state-and-evidence-presence-only",
+  });
+}
+
+function assertNoUnchangedDocFindings(reportText, unchangedFiles) {
+  const lines = reportText.split(/\r?\n/u);
+  const findingLine = /^\s*(?:[-*+]|\d+[.)])\s+|\bF\d+\b/u;
+  for (const line of lines) {
+    if (!findingLine.test(line)) continue;
+    for (const unchanged of unchangedFiles) {
+      const escaped = unchanged.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+      if (new RegExp(`(?<![A-Za-z0-9_./-])${escaped}(?![A-Za-z0-9_.-])`, "u").test(line)) {
+        throw new ReaderBindingError("binding", `RDB-DELTA-UNCHANGED-DOC: delta reader report opens or cites finding on byte-identical document ${unchanged}`);
+      }
+    }
+  }
+}
+
 function recordPath(featureId) { return `specs/${featureId}/evidence/reader-review/record.json`; }
 function reportPath(featureId, phase, round, extension) { return `specs/${featureId}/evidence/reader-review/${phase}/${round}.${extension}`; }
 function validateDigest(value, label) { if (typeof value !== "string" || !SHA256.test(value)) throw new ReaderBindingError("binding", `${label} must be a sha256 digest`); }
@@ -273,8 +389,42 @@ export function checkReaderBinding({ root = DEFAULT_ROOT, candidate, featureId }
       catch { throw new ReaderBindingError("binding", "terminal Reader: invalid or duplicate-key record JSON"); }
       const terminal = verifyTerminalReaderCourse({ root: resolvedRoot, candidateCommit, featureId: safeFeatureId,
         record: terminalRecord, api: { ReaderBindingError, git, gitTree, readBlob, sha256, sameJson,
-          snapshotReaderDocumentation, snapshotHistoricalReaderDocumentation, READER_REVIEW_PATHS, READER_REVIEW_INPUT_PATHS } });
+          snapshotReaderDocumentation, snapshotHistoricalReaderDocumentation, snapshotDeltaReaderDocumentation, assertNoUnchangedDocFindings, READER_REVIEW_PATHS, READER_REVIEW_INPUT_PATHS } });
       reviewedCommit = terminal.reviewedCommit; docset = terminal.docsetSha256;
+    } else if (stored.value.schema === DELTA_RECORD_SCHEMA) {
+      const record = stored.value;
+      exactObject(record, ["changedPaths", "coverage", "delta", "disposition", "docsetSha256", "inputs", "previousReviewedCommit", "reviewedCommit", "reviewedTree", "schema"], "reader delta binding record");
+      if (typeof record.reviewedCommit !== "string" || !SHA.test(record.reviewedCommit) || typeof record.previousReviewedCommit !== "string" || !SHA.test(record.previousReviewedCommit) || typeof record.reviewedTree !== "string" || !SHA.test(record.reviewedTree)) {
+        throw new ReaderBindingError("binding", "reader delta binding record has invalid identity fields");
+      }
+      validateDigest(record.docsetSha256, "record.docsetSha256");
+      validateCoverage(record.coverage);
+      exactObject(record.inputs, ["capabilityInventorySha256", "governanceSha256", "readerProtocolSha256"], "record.inputs");
+      for (const [key, value] of Object.entries(record.inputs)) validateDigest(value, `record.inputs.${key}`);
+      const deltaRound = validateReportRef(record.delta, "delta", safeFeatureId, "delta", "md");
+      const dispositionRound = validateReportRef(record.disposition, "disposition", safeFeatureId, "disposition", "json");
+      if (deltaRound !== dispositionRound) throw new ReaderBindingError("binding", "delta and disposition must use one round identifier");
+      reviewedCommit = record.reviewedCommit;
+      const anc = git(resolvedRoot, ["merge-base", "--is-ancestor", reviewedCommit, candidateCommit], "utf8");
+      if (anc.status !== 0) throw new ReaderBindingError("binding", "reviewedCommit is not an ancestor of candidateCommit");
+      if (gitTree(resolvedRoot, reviewedCommit) !== record.reviewedTree) throw new ReaderBindingError("binding", "reviewedTree does not match reviewedCommit");
+      const deltaSnap = snapshotDeltaReaderDocumentation({ root: resolvedRoot, candidate: reviewedCommit, featureId: safeFeatureId, previousCommit: record.previousReviewedCommit });
+      if (!deltaSnap.deltaEligible || !sameJson(record.changedPaths, deltaSnap.changedFiles)) {
+        throw new ReaderBindingError("binding", "RDB-DELTA-NOT-ELIGIBLE: single-stage delta closure requires 1..6 changed documents without heading reordering");
+      }
+      const current = snapshotReaderDocumentation({ root: resolvedRoot, candidate: candidateCommit, featureId: safeFeatureId });
+      docset = current.docsetSha256;
+      if (record.docsetSha256 !== deltaSnap.docsetSha256 || record.docsetSha256 !== current.docsetSha256 || !sameJson(record.coverage, current.coverage) || !sameJson(record.inputs, current.inputs)) {
+        throw new ReaderBindingError("binding", "record does not bind identical reviewed and candidate documentation inputs");
+      }
+      const deltaBytes = readBlob(resolvedRoot, candidateCommit, record.delta.path, MAX_REPORT_BYTES);
+      let deltaText;
+      try { deltaText = decoder.decode(deltaBytes); } catch { throw new ReaderBindingError("binding", "delta report must be valid UTF-8"); }
+      if (deltaText.trim().length === 0 || sha256(deltaBytes) !== record.delta.sha256) throw new ReaderBindingError("binding", "delta report empty or digest mismatch");
+      assertNoUnchangedDocFindings(deltaText, deltaSnap.unchangedFiles);
+      const disposition = readUtf8Json(resolvedRoot, candidateCommit, record.disposition.path, MAX_DISPOSITION_BYTES, "reader disposition");
+      if (sha256(disposition.bytes) !== record.disposition.sha256) throw new ReaderBindingError("binding", "reader disposition digest mismatch");
+      validateDisposition(resolvedRoot, reviewedCommit, disposition.value, deltaRound);
     } else {
     const { record, round } = readAndValidateRecord(resolvedRoot, candidateCommit, safeFeatureId);
     reviewedCommit = record.reviewedCommit;
@@ -295,26 +445,40 @@ export function checkReaderBinding({ root = DEFAULT_ROOT, candidate, featureId }
 }
 
 function parseCli(argv) {
-  const values = { snapshot: false };
-  const options = new Set(["--root", "--candidate", "--feature-id", "--snapshot"]);
+  const values = { snapshot: false, "delta-snapshot": false };
+  const options = new Set(["--root", "--candidate", "--feature-id", "--snapshot", "--delta-snapshot", "--previous-round", "--previous-commit"]);
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
-    if (!options.has(arg) || (arg === "--snapshot" && values.snapshot) || (arg !== "--snapshot" && values[arg.slice(2)] !== undefined)) failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot]");
+    if (!options.has(arg) || (arg === "--snapshot" && values.snapshot) || (arg === "--delta-snapshot" && values["delta-snapshot"]) || (arg !== "--snapshot" && arg !== "--delta-snapshot" && values[arg.slice(2)] !== undefined)) {
+      failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot | --delta-snapshot [--previous-round <id>] [--previous-commit <full40hex>]]");
+    }
     if (arg === "--snapshot") { values.snapshot = true; continue; }
+    if (arg === "--delta-snapshot") { values["delta-snapshot"] = true; continue; }
     const value = argv[++index];
     if (value === undefined || value.startsWith("--")) failUsage(`missing value for ${arg}`);
     values[arg.slice(2)] = value;
   }
-  if (typeof values.root !== "string" || typeof values.candidate !== "string" || typeof values["feature-id"] !== "string") failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot]");
-  return { root: values.root, candidate: values.candidate, featureId: values["feature-id"], snapshot: values.snapshot };
+  if (values.snapshot && values["delta-snapshot"]) failUsage("--snapshot and --delta-snapshot are mutually exclusive");
+  if (typeof values.root !== "string" || typeof values.candidate !== "string" || typeof values["feature-id"] !== "string") {
+    failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot | --delta-snapshot [--previous-round <id>] [--previous-commit <full40hex>]]");
+  }
+  return {
+    root: values.root,
+    candidate: values.candidate,
+    featureId: values["feature-id"],
+    snapshot: values.snapshot,
+    deltaSnapshot: values["delta-snapshot"],
+    previousRound: values["previous-round"] ?? null,
+    previousCommit: values["previous-commit"] ?? null,
+  };
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
   try {
     const args = parseCli(process.argv.slice(2));
-    const result = args.snapshot ? snapshotReaderDocumentation(args) : checkReaderBinding(args);
+    const result = args.deltaSnapshot ? snapshotDeltaReaderDocumentation(args) : (args.snapshot ? snapshotReaderDocumentation(args) : checkReaderBinding(args));
     process.stdout.write(`${JSON.stringify(result)}\n`);
-    process.exitCode = args.snapshot || result.status === "passed" ? 0 : (result.findings.some((finding) => /^(?:ENVIRONMENT|USAGE)\b/u.test(finding)) ? 2 : 1);
+    process.exitCode = args.snapshot || args.deltaSnapshot || result.status === "passed" ? 0 : (result.findings.some((finding) => /^(?:ENVIRONMENT|USAGE)\b/u.test(finding)) ? 2 : 1);
   } catch (error) {
     process.stderr.write(`${error.message}\n`);
     process.exitCode = 2;

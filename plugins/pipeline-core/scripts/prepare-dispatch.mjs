@@ -21,6 +21,7 @@ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
 import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -36,6 +37,8 @@ export const PREPARE_DISPATCH_HELP = `Usage:
        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
+  node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
+  node <plugin-root>/scripts/prepare-dispatch.mjs reader-review --root <root> --feature <id> --candidate <full commit id> [--previous-round <id>] [--previous-commit <full commit id>]
   node <plugin-root>/scripts/prepare-dispatch.mjs --help | -h
 
 Prints one JSON object of schema ${DISPATCH_PREPARATION_SCHEMA}: status "ready" (exit 0), "commit-required" or "stopped" (exit 2).
@@ -433,14 +436,85 @@ function criticArgv(input) {
 const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
   "critic-fill": { "--root": "root", "--briefing": "briefing" },
   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
+  "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
+  "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit" },
   critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
+
+export function prepareDesignReviewDispatch(input, deps = {}) {
+  const { root, featureId, prdPath, specPath } = input;
+  if (!featureId || !prdPath || !specPath) {
+    return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: "design-review requires --feature, --prd, and --spec", repair: usageRepair("design-review") }, "PREP-ARGUMENT");
+  }
+  const built = buildDesignReviewBriefing({
+    root,
+    featureId,
+    prdPath,
+    specPath,
+    companionPaths: input.companions ?? [],
+    previousPath: input.previousPath ?? null,
+    previousCommit: input.previousCommit ?? null,
+    rulesetSha: input.rulesetSha ?? "00000000",
+    modelId: input.modelId ?? "<FILL_MODEL>",
+    effort: input.effort ?? "high",
+    outPath: input.outPath ?? null,
+  });
+  if (!built.ok) return stopped("design-review", "briefing", { code: built.code, reason: built.message }, built.code);
+  const runner = criticRunnerFromEnv(deps.env ?? process.env);
+  return outcome("design-review", "ready", {
+    kind: built.kind,
+    round: built.round,
+    briefing: built.briefingPath,
+    deltaDiff: built.deltaDiffPath,
+    briefingSha256: built.briefingSha256,
+    next: runner === "antigravity"
+      ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
+      : runner === "codex"
+        ? { tool: "spawn_agent", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000 }
+        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", briefing: built.briefingPath },
+  });
+}
+
+export function prepareReaderReviewDispatch(input, deps = {}) {
+  const { root, featureId, candidate, previousRound = null, previousCommit = null } = input;
+  if (!featureId || !candidate || !COMMIT.test(candidate)) {
+    return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
+  }
+  const checker = resolve(root, "harness/scripts/check-doc-reader-binding.mjs");
+  if (!(deps.exists ?? existsSync)(checker)) {
+    return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "harness/scripts/check-doc-reader-binding.mjs not found in --root" }, "PREP-READER-CHECKER-MISSING");
+  }
+  const args = [checker, "--root", root, "--candidate", candidate, "--feature-id", featureId];
+  const isDelta = previousRound !== null || previousCommit !== null;
+  if (isDelta) {
+    args.push("--delta-snapshot");
+    if (previousRound !== null) args.push("--previous-round", previousRound);
+    if (previousCommit !== null) args.push("--previous-commit", previousCommit);
+  } else {
+    args.push("--snapshot");
+  }
+  const ran = (deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 })))(process.execPath, args);
+  const parsed = lastJson(ran.stdout);
+  if (ran.status !== 0 || parsed === null) {
+    return stopped("reader-review", "snapshot", { code: "PREP-READER-SNAPSHOT-FAILED", reason: String(ran.stderr || ran.stdout || "snapshot failed").trim() }, "PREP-READER-SNAPSHOT-FAILED");
+  }
+  const singleStageDelta = isDelta && parsed.deltaEligible === true;
+  return outcome("reader-review", "ready", {
+    mode: singleStageDelta ? "delta-single-stage" : "paired-two-stage",
+    deltaEligible: Boolean(parsed.deltaEligible),
+    changedFiles: parsed.changedFiles ?? null,
+    docsetSha256: parsed.docsetSha256,
+    next: singleStageDelta
+      ? { stageCount: 1, reportPath: `specs/${featureId}/evidence/reader-review/delta/<round>.md`, dispositionPath: `specs/${featureId}/evidence/reader-review/disposition/<round>.json`, reviewOnlyPaths: parsed.changedFiles }
+      : { stageCount: 2, phaseOnePath: `specs/${featureId}/evidence/reader-review/phase-one/<round>.md`, phaseTwoPath: `specs/${featureId}/evidence/reader-review/phase-two/<round>.md`, dispositionPath: `specs/${featureId}/evidence/reader-review/disposition/<round>.json` },
+  });
+}
 
 export function parsePrepareDispatchArgv(argv) {
   const verb = argv[0];
-  if (!["goldfish", "critic", "critic-fill", "critic-pointer"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill and critic-pointer; got ${JSON.stringify(verb ?? null)}` };
+  if (!["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
   const split = argv.indexOf("--");
   const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
-  const options = { verb, guardrails: [], evidence: [], fills: [], command: split < 0 ? [] : argv.slice(split + 1) };
+  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], command: split < 0 ? [] : argv.slice(split + 1) };
   for (let index = 0; index < flags.length; index += 1) {
     const flag = flags[index];
     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
@@ -450,6 +524,7 @@ export function parsePrepareDispatchArgv(argv) {
     if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
     else if (verb === "critic" && flag === "--evidence") options.evidence.push(value);
     else if (verb === "critic-fill" && flag === "--fill") options.fills.push(value);
+    else if (verb === "design-review" && flag === "--companion") options.companions.push(value);
     else {
       const key = SINGLE_FLAGS[verb][flag];
       if (key === undefined) return { error: `unknown flag ${flag}` };
@@ -463,9 +538,11 @@ export function parsePrepareDispatchArgv(argv) {
 
 export function runPrepareDispatch(argv, deps = {}) {
   const parsed = parsePrepareDispatchArgv(argv);
-  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
+  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
+  if (parsed.options.verb === "design-review") return prepareDesignReviewDispatch(parsed.options, deps);
+  if (parsed.options.verb === "reader-review") return prepareReaderReviewDispatch(parsed.options, deps);
   return parsed.options.verb === "goldfish" ? prepareGoldfishDispatch(parsed.options, deps) : prepareCriticDispatch(parsed.options, deps);
 }
 

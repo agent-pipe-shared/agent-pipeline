@@ -24,6 +24,7 @@ import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCod
 import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
 import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 import { evaluateCorrectionWavePolicy } from "../lib/correction-wave-policy.mjs";
+import { hasPriorDesignReviewReceipt, verifyDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } from "../lib/windows-authority-readiness.mjs";
 import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
@@ -544,9 +545,18 @@ if (isDirectInvocation(import.meta.url)) {
     if (!/readiness-reviewer/u.test(String(entry.dispatch.subagentType ?? ""))) continue;
     const reviewRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
     const reviewCommonDir = resolveGitCommonDir(reviewRoot);
-    if (typeof reviewCommonDir !== "string" || reviewCommonDir === "") continue;
-    const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
-    if (finding !== null) entry.policy.findings.push(finding);
+    if (typeof reviewCommonDir === "string" && reviewCommonDir !== "") {
+      const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
+      if (finding !== null) entry.policy.findings.push(finding);
+    }
+    const priorReceipt = hasPriorDesignReviewReceipt(reviewRoot);
+    if (priorReceipt !== null && !verifyDesignReviewBriefing(entry.dispatch.prompt).ok
+      && !entry.policy.findings.some((f) => f.code === "DBG-DESIGN-REVIEW-NOT-GENERATED")) {
+      entry.policy.findings.push({
+        code: "DBG-DESIGN-REVIEW-NOT-GENERATED",
+        why: `prior receipt ${priorReceipt} already exists for the active feature, so the next readiness-reviewer round is a delta and MUST use a generator-stamped diff briefing; repair: run \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> --previous ${priorReceipt}\` and dispatch the generated briefing intact`,
+      });
+    }
   }
   // W7 A: a pipeline-core Goldfish or Critic dispatch whose prompt is not template-shaped is announced, never refused for it.
   for (const { dispatch } of evaluated) {
