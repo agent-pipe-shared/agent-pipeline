@@ -320,6 +320,7 @@
           "docs/adr/0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md",
           "docs/adr/0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md",
           "docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md",
+          "docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md",
           "docs/adr/README.md"
         ]
       },

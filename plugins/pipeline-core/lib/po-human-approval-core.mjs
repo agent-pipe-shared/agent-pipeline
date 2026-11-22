@@ -9,9 +9,10 @@ import { basename, dirname, isAbsolute, join, posix as posixPath, resolve, win32
 import { fileURLToPath } from "node:url";
 import { criticalActionSubjectSha256, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
 import { SPEC_ADDENDUM_KIND } from "./spec-addendum.mjs";
-import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
+import { boundedCopySafeCommand, renderPoTerminalCommand } from "./copy-safe-command.mjs";
 import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { boundedCopySafeCommandForBash } from "./human-command-render.mjs";
+import { canonical as canonicalIntentJson, createPoApprovalIntent } from "./po-approval-proof.mjs";
 import { own, text } from "./po-human-approval-read.mjs";
 
 export function resolveRepoSignatureLanguage(repoRoot) {
@@ -284,4 +285,61 @@ export function readPoHumanApprovalAuthority({ repoRoot, directory } = {}) {
   } catch {
     return { status: "failed", schema: "pipeline.po-human-authority-readback.v1", code: "PO-HUMAN-AUTHORITY-UNAVAILABLE" };
   }
+}
+
+export const RUNNER_SWITCH_REBIND_KIND = "runner-switch-packet-rebind";
+export const RUNNER_SWITCH_REBIND_REQUEST_SCHEMA = "pipeline.runner-switch-rebind-request.v1";
+const RSW_RUNNERS = new Set(["claude", "codex", "antigravity"]);
+const RSW_ROUTE_KEYS = ["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"];
+const RSW_OID = /^[a-f0-9]{40,64}$/u;
+const RSW_SHA = /^[a-f0-9]{64}$/u;
+const RSW_PACKET = /^[a-f0-9]{32}$/u;
+const RSW_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/u;
+const rswExact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
+const rswRouteOk = (r) => rswExact(r, RSW_ROUTE_KEYS) && RSW_RUNNERS.has(r.runner) && RSW_ROUTE_KEYS.every((k) => typeof r[k] === "string" && r[k].trim() === r[k] && r[k].length > 0 && r[k].length <= 128);
+
+export function createRunnerSwitchRebindRequest(spec = {}) {
+  const { featureId, packetId, priorPacketDigest, candidate, fromRunner, toRoute, targetSessionId, settledEntries, reason, expiresAt } = spec ?? {};
+  const fid = typeof featureId === "string" && /^[a-z0-9][a-z0-9._-]{1,63}$/iu.test(featureId) ? featureId : "unscoped-review";
+  if (!RSW_PACKET.test(packetId ?? "") || !RSW_SHA.test(priorPacketDigest ?? "") || !rswExact(candidate, ["commit", "tree"])
+    || !RSW_OID.test(candidate.commit ?? "") || !RSW_OID.test(candidate.tree ?? "") || candidate.commit === candidate.tree
+    || !RSW_RUNNERS.has(fromRunner) || !rswRouteOk(toRoute) || fromRunner === toRoute.runner || !RSW_ID.test(targetSessionId ?? "")
+    || !Array.isArray(settledEntries) || !settledEntries.every((e) => rswExact(e, ["entryId", "verdictSha256"]) && typeof e.entryId === "string" && e.entryId.length > 0 && RSW_SHA.test(e.verdictSha256))
+    || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 500 || /[\u0000-\u001f\u007f]/u.test(reason)
+    || typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt)) || new Date(Date.parse(expiresAt)).toISOString() !== expiresAt) {
+    return Object.freeze({ ok: false, code: "RSW-REBIND-INPUT", message: "runner-switch packet rebind request fields are incomplete or invalid" });
+  }
+  const normalizedEntries = [...settledEntries].map((e) => ({ entryId: e.entryId, verdictSha256: e.verdictSha256 })).sort((a, b) => a.entryId.localeCompare(b.entryId));
+  const subject = { schema: RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, featureId: fid, packetId, priorPacketDigest, fromRunner, toRoute: { ...toRoute }, targetSessionId, settledEntries: normalizedEntries, reason: reason.trim(), expiresAt };
+  const subjectSha256 = createHash("sha256").update(canonicalIntentJson(subject)).digest("hex");
+  const approvalIntent = createPoApprovalIntent({ kind: RUNNER_SWITCH_REBIND_KIND, featureId: fid, planSha256: subjectSha256, specSha256: subjectSha256, candidate: { commit: candidate.commit, tree: candidate.tree }, policyRevision: "runner-switch-rebind-1", subjectSha256, decision: "rebind-critic-packet" });
+  return Object.freeze({ ok: true, request: { schema: RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId: fid, packetId, priorPacketDigest, candidate: { commit: candidate.commit, tree: candidate.tree }, fromRunner, toRoute: { ...toRoute }, targetSessionId, settledEntries: normalizedEntries, reason: reason.trim(), expiresAt } });
+}
+
+export function describeRunnerSwitchRebindRequest(record, intentSha256) {
+  const keys = ["schema", "intentSha256", "approvalIntent", "featureId", "packetId", "priorPacketDigest", "candidate", "fromRunner", "toRoute", "targetSessionId", "settledEntries", "reason", "expiresAt"];
+  if (!rswExact(record, keys) || record.schema !== RUNNER_SWITCH_REBIND_REQUEST_SCHEMA) return null;
+  const built = createRunnerSwitchRebindRequest(record);
+  if (!built.ok || canonicalIntentJson(built.request) !== canonicalIntentJson(record) || built.request.intentSha256 !== intentSha256) return null;
+  const req = built.request;
+  return {
+    resolved: true,
+    lines: [
+      "action: rebind an open Critic packet across a mid-flight runner switch",
+      `feature: ${req.featureId}`,
+      `Critic packet: ${req.packetId} (prior digest ${req.priorPacketDigest})`,
+      `candidate commit: ${req.candidate.commit}`,
+      `candidate tree: ${req.candidate.tree}`,
+      `runner transition: ${req.fromRunner} -> ${req.toRoute.runner} (${req.toRoute.adapter}, model ${req.toRoute.modelTier} at ${req.toRoute.effortTier})`,
+      `target session id: ${req.targetSessionId}`,
+      `settled child returns preserved: ${req.settledEntries.length === 0 ? "none" : req.settledEntries.map((e) => `${e.entryId}:${e.verdictSha256.slice(0, 12)}`).join(", ")}`,
+      `reason: ${req.reason}`,
+      `expires at: ${req.expiresAt}`,
+    ],
+  };
+}
+
+export function runnerSwitchRebindSignBlock({ root, requestPath }) {
+  return renderPoTerminalCommand({ label: "PO signs packet rebind", executable: process.execPath,
+    argv: [fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
 }

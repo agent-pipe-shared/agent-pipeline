@@ -322,6 +322,7 @@ test("C34-SIG: every signature kind carries a plain-language handover purpose in
     "architecture-adoption",
     "model-family-approval",
     "po-key-setup",
+    "runner-switch-packet-rebind",
   ];
   assert.deepEqual([...cardModule.SIGNATURE_HANDOVER_KINDS].sort(), [...expectedKinds].sort());
   assert.equal(cardModule.signatureHandoverPurpose({ kind: "no-such-kind" }), null);

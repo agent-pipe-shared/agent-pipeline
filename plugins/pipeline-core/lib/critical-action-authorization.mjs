@@ -210,7 +210,8 @@ const CRITICAL_APPROVAL_SLOTS = Object.freeze({ push: "pushApproval", "feature-p
   // ADR-0100: the PO approval of one verify command replacement; read by subject digest by the configure-verify replace route.
   "replace-verify-command": "verifyReplacementApproval",
   // G20-42: the consumer release approval (release-preflight-cli.mjs writes it for a ready record; guard-push reads it for the version tag push).
-  "release-preflight": "releasePreflightApproval" });
+  "release-preflight": "releasePreflightApproval",
+  "runner-switch-packet-rebind": "runnerSwitchPacketRebindApproval" });
 
 export function criticalApprovalStoreRoot(gitCommonDir) {
   return join(resolve(gitCommonDir), "agent-pipeline", "critical-approvals");

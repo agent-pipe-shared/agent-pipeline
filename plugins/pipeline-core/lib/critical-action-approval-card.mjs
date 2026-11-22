@@ -608,6 +608,20 @@ const HANDOVER_PURPOSES = Object.freeze({
       withoutSigning: "Wenn Sie den Schritt nicht ausführen, ist kein Signaturschlüssel eingerichtet und Signatur-Gates bleiben nicht nutzbar.",
     },
   },
+  "runner-switch-packet-rebind": {
+    en: {
+      approves: "Approves rebinding an open Critic packet and its settled child returns to the target runner after a mid-flight runner switch.",
+      binds: "Binds the exact packet identifier, candidate commit and tree, source and target runner routes, settled return digests, reason, and expiry.",
+      afterSigning: "After you sign, runner-switch apply-rebind transfers packet ownership so only missing entries run on the target runner before finalization.",
+      withoutSigning: "If you do not sign, the open Critic packet stays bound to the original runner and cannot finalize from the new runner.",
+    },
+    de: {
+      approves: "Genehmigt die Übernahme eines offenen Critic-Pakets samt bereits vorliegender Teil-Urteile auf den Ziel-Runner nach einem Runner-Wechsel.",
+      binds: "Bindet exakt Paket-Kennung, Kandidaten-Commit und Tree, Quell- und Ziel-Route, Digests erledigter Rückläufe, Begründung sowie Ablaufzeit.",
+      afterSigning: "Nach Ihrer Signatur überträgt runner-switch apply-rebind das Paket auf den Ziel-Runner, sodass nur fehlende Teile dort nachlaufen müssen.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt das offene Critic-Paket an den ursprünglichen Runner gebunden und ist im neuen Runner nicht abschließbar.",
+    },
+  },
 });
 
 export const SIGNATURE_HANDOVER_KINDS = Object.freeze(Object.keys(HANDOVER_PURPOSES));

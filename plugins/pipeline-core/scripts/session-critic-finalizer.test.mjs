@@ -3495,3 +3495,96 @@ test("C30F-G4C (c) the course input built for the reservation carries successorO
   assert.equal(given.successorOf, "feature-a-predecessor");
   assert.deepEqual({ ...given, successorOf: undefined }, { ...absent, successorOf: undefined });
 });
+
+// C34-RSW (ADR-0115): mid-flight runner handover rebinds an open split Critic packet from Claude to Antigravity only with PO approval,
+// preserves settled child Source returns, dispatches only the missing entry on Antigravity, and finalizes as source-issued-origin.
+test("C34-RSW mid-flight runner switch: open Claude split packet with 2 settled returns rebinds to Antigravity with PO Ed25519 signature and finalizes after only the missing entry returns", async () => {
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { issueCriticSourceReturnFromMessage } = await import("../lib/critic-source-return.mjs");
+  const { runRunnerSwitchCli } = await import("./runner-switch.mjs");
+  const kids = ["api", "core", "shared"].map((id) => [id, g2072Child(id)]);
+  const fx = g2072Fixture();
+  try {
+    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+    const pubPem = publicKey.export({ type: "spki", format: "pem" });
+    const privPem = privateKey.export({ type: "pkcs8", format: "pem" });
+    const pubSha = createHash("sha256").update(pubPem).digest("hex");
+    mkdirSync(join(fx.root, "project"), { recursive: true });
+    writeFileSync(join(fx.root, "project", "critical-human-proof.json"), `${JSON.stringify({
+      schema: "pipeline.critical-human-proof-policy.v3",
+      requiredKinds: ["push", "deploy", "publication"],
+      waivedKinds: [],
+      trustAnchors: [{ keyReference: "po-rsw-1", publicKeySha256: pubSha }],
+    }, null, 2)}\n`);
+
+    const admitted = g2072Admit(fx);
+    g2072Hook(fx, criticReturn(kids[0][1]), { agent_id: "claude-api" });
+    g2072Hook(fx, criticReturn(kids[1][1]), { agent_id: "claude-core" });
+    assert.equal(g2072Records(admitted).length, 2);
+
+    const inspected = runRunnerSwitchCli(["inspect", "--root", fx.root, "--to", "antigravity"]);
+    assert.equal(inspected.exitCode, 0, inspected.stderr);
+    const inspection = JSON.parse(inspected.stdout);
+    assert.equal(inspection.rebindWithPoApproval.length, 1);
+    assert.equal(inspection.rebindWithPoApproval[0].packetId, admitted.packetId);
+    assert.equal(inspection.rebindWithPoApproval[0].fromRunner, "codex");
+    assert.deepEqual(inspection.rebindWithPoApproval[0].settledEntries.map((e) => e.entryId), ["api", "core"]);
+    assert.deepEqual(inspection.rebindWithPoApproval[0].missingEntries, ["shared"]);
+
+    const prepared = runRunnerSwitchCli([
+      "prepare-rebind", "--root", fx.root, "--packet", admitted.packetId,
+      "--to", "antigravity", "--session-id", "agy-session-rsw-1",
+      "--reason", "Provider session limit reached mid-split; continuing on Antigravity.",
+    ]);
+    assert.equal(prepared.exitCode, 0, prepared.stderr);
+    const prepOut = JSON.parse(prepared.stdout);
+    assert.equal(prepOut.mode, "signature");
+    assert.equal(prepOut.settledEntryCount, 2);
+    assert.ok(typeof prepOut.poCommand === "string" && prepOut.poCommand.includes("sign-intent"));
+    assert.equal(prepOut.signaturePurpose?.kind, "runner-switch-packet-rebind");
+
+    // Without a PO proof, apply-rebind refuses and leaves the Claude packet untouched.
+    const unapproved = runRunnerSwitchCli(["apply-rebind", "--root", fx.root, "--request", prepOut.requestPath]);
+    assert.equal(unapproved.exitCode, 2);
+    assert.equal(JSON.parse(unapproved.stderr).code, "RSW-PROOF-REQUIRED");
+
+    // Sign with the enrolled PO Ed25519 key and apply the rebind.
+    const reqJson = JSON.parse(readFileSync(join(fx.root, prepOut.requestPath), "utf8"));
+    const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: reqJson.intentSha256, keyReference: "po-rsw-1", publicKey: pubPem, signatureBase64: sign(null, Buffer.from(reqJson.intentSha256, "utf8"), privateKey).toString("base64") };
+    const proofRel = prepOut.requestPath.replace("-request-", "-proof-");
+    writeFileSync(join(fx.root, proofRel), `${JSON.stringify(proof, null, 2)}\n`, { mode: 0o600 });
+
+    const applied = runRunnerSwitchCli(["apply-rebind", "--root", fx.root, "--request", prepOut.requestPath]);
+    assert.equal(applied.exitCode, 0, applied.stderr);
+    const appOut = JSON.parse(applied.stdout);
+    assert.equal(appOut.status, "rebound");
+    assert.equal(appOut.toRunner, "antigravity");
+    assert.equal(appOut.reboundReturnCount, 2);
+    assert.equal(appOut.recordedApprovals, 1);
+
+    // Emit ONLY the missing `shared` child return on Antigravity; `api` and `core` are NOT re-run.
+    const agyReturn = issueCriticSourceReturnFromMessage({
+      commonDir: join(fx.root, ".git"),
+      runner: "antigravity",
+      text: criticReturn(kids[2][1]),
+      child: "agy-child-shared",
+      stepIdx: 1,
+    });
+    assert.equal(agyReturn.status, "issued", JSON.stringify(agyReturn));
+    assert.equal(g2072Records(admitted).length, 3);
+
+    const merged = spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId, "--out", "evidence/critic-verdict.json"], { encoding: "utf8" });
+    assert.equal(merged.status, 0, merged.stderr);
+
+    // Update the finalize request's route and sessionId to match the rebound Antigravity session.
+    const finReq = JSON.parse(readFileSync(join(fx.root, admitted.requestPath), "utf8"));
+    finReq.route = appOut.targetRoute;
+    finReq.sessionId = appOut.targetSessionId;
+    const reboundReqPath = writeScratchRequest(fx, "finalize-rebound.json", finReq);
+    const finalized = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", reboundReqPath]);
+    assert.equal(finalized.exitCode, 0, JSON.stringify(finalized.output));
+    assert.equal(finalized.output.status, "completed");
+    assert.equal(finalized.output.independence, "source-issued-origin");
+    assert.equal(finalized.output.receipt.session.id, "agy-session-rsw-1");
+  } finally { cleanup(fx); }
+});

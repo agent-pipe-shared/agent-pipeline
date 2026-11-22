@@ -66,7 +66,7 @@ import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest } 
 import { resolveTrustedSystemExecutable, trustedToolRepairHint } from "../lib/trusted-tool-resolution.mjs";
 import { PO_APPROVAL_DIRECTORY_ENV, own, text, resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
 export { resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
-import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath } from "../lib/po-human-approval-core.mjs";
+import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
 export {
   outside,
   authorizeCriticalPushCommand,
@@ -2743,6 +2743,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       case CRITIC_PO_EXCEPTION_REQUEST_SCHEMA:
         record = describeCriticPoExceptionRequest(scratchRequestRecord, intentSha256);
         invalidRequest = "the Critic PO exception request does not bind its exact feature, packet, range, scope, reason, open findings and intent digest: the request file was changed after it was written; delete it and rerun session-critic-finalizer.mjs po-exception-request with the same spec, which writes a fresh request. Nothing was signed"; break;
+      case RUNNER_SWITCH_REBIND_REQUEST_SCHEMA:
+        record = describeRunnerSwitchRebindRequest(scratchRequestRecord, intentSha256);
+        invalidRequest = "the runner-switch packet rebind request does not bind its exact packet, candidate, target route, settled returns and intent digest"; break;
       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
       default:
@@ -2754,19 +2757,14 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     }
     if (invalidRequest !== null && (record === null || record.resolved !== true)) fail(invalidRequest);
     if (portableAgyAuthorship !== null) {
-      const checkPortable = dependencies.checkPortableAgyAuthorshipRequest
-        ?? checkPortableAgyAuthorshipRequestOnHost;
-      if (checkPortable({ repository, requestPath: portableRequestPath,
-        taskId: scratchRequestRecord.subject.taskId, intentSha256 }) !== true) {
+      const checkPortable = dependencies.checkPortableAgyAuthorshipRequest ?? checkPortableAgyAuthorshipRequestOnHost;
+      if (checkPortable({ repository, requestPath: portableRequestPath, taskId: scratchRequestRecord.subject.taskId, intentSha256 }) !== true) {
         fail("the portable Agy authorship request is not bound to a current local host and Critic PASS");
       }
     }
     if (portableCriticExport !== null) {
-      const checkPortable = dependencies.checkPortableCriticExportRequest
-        ?? checkPortableCriticExportRequestOnHost;
-      if (checkPortable({ repository, requestPath: portableRequestPath,
-        packetId: scratchRequestRecord.subject.producer.packetId,
-        intentSha256 }) !== true) {
+      const checkPortable = dependencies.checkPortableCriticExportRequest ?? checkPortableCriticExportRequestOnHost;
+      if (checkPortable({ repository, requestPath: portableRequestPath, packetId: scratchRequestRecord.subject.producer.packetId, intentSha256 }) !== true) {
         fail("the portable Critic export request is not bound to a current consumed private Critic review");
       }
     }
