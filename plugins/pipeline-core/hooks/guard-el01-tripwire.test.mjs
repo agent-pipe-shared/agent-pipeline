@@ -376,6 +376,67 @@ function halfMovedDir(prefix, siblingSpec) {
   });
 }
 
+// ---- TP-12: ADR-0101 Stage-0 file-count (>3 files), line-count (>60 lines), nested scratch clone, and subagent carrier ---
+{
+  const dir = freshGovernedDir("stage0-bounds");
+  writeJson(join(dir, "project", "pipeline-state.json"), stateWithFeature({
+    specPath: "specs/phx-example/spec.md",
+    planPath: "specs/phx-example/prd_example.md",
+    viaContinuity: true,
+  }));
+  writeText(join(dir, "specs", "phx-example", "spec.md"), "# Spec: No risk row\n");
+  writeText(join(dir, "src", "f1.mjs"), "export const a = 1;\n");
+  writeText(join(dir, "src", "f2.mjs"), "export const b = 2;\n");
+  writeText(join(dir, "src", "f3.mjs"), "export const c = 3;\n");
+  // 3 dirty files + editing a 4th non-exempt file -> exceeds Stage-0 3-file bound!
+  check("TP-12a BLOCK: >3 non-exempt files without open dispatch record exceeds Stage-0", "Edit", "src/f4.mjs", BLOCK, {
+    projectDir: dir,
+    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
+  });
+  // Subagent carrier env admits the same write
+  const subRes = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: "src/f4.mjs", old_string: "a", new_string: "b" } }),
+    encoding: "utf8",
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, PIPELINE_SUBAGENT_CALL: "1" },
+  });
+  if (subRes.status !== ALLOW) {
+    failures.push(`TP-12b: expected subagent carrier ALLOW, got ${subRes.status}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-12b ALLOW: authenticated PIPELINE_SUBAGENT_CALL=1 bypasses Elephant tripwire");
+  }
+  // >60 lines Write in a fresh low-risk repo -> exceeds Stage-0 60-line bound
+  const dirLines = freshGovernedDir("stage0-lines");
+  writeJson(join(dirLines, "project", "pipeline-state.json"), stateWithFeature({
+    specPath: "specs/phx-example/spec.md",
+    planPath: "specs/phx-example/prd_example.md",
+    viaContinuity: true,
+  }));
+  writeText(join(dirLines, "specs", "phx-example", "spec.md"), SPEC_LOW);
+  const bigRes = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: "Write", tool_input: { file_path: "src/big.mjs", content: Array.from({ length: 65 }, (_, i) => `export const v${i} = ${i};`).join("\n") } }),
+    encoding: "utf8",
+    env: { ...process.env, CLAUDE_PROJECT_DIR: dirLines },
+  });
+  if (bigRes.status !== BLOCK || !(bigRes.stderr ?? "").includes("GUARD-EL01-STAGE0-EXCEEDED")) {
+    failures.push(`TP-12c: expected >60-line Write BLOCK, got ${bigRes.status}: ${bigRes.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-12c BLOCK: >60-line Write in low-risk feature exceeds Stage-0");
+  }
+  // Nested git clone inside scratch/ is NOT exempt as plain scratch/
+  const nestedClone = join(dirLines, "scratch", "agent-out", "slice1", "clone");
+  mkdirSync(nestedClone, { recursive: true });
+  spawnSync("git", ["init", "-q"], { cwd: nestedClone, encoding: "utf8" });
+  writeText(join(nestedClone, "src", "c1.mjs"), "export const x1 = 1;\n");
+  writeText(join(nestedClone, "src", "c2.mjs"), "export const x2 = 2;\n");
+  writeText(join(nestedClone, "src", "c3.mjs"), "export const x3 = 3;\n");
+  check("TP-12d BLOCK: nested git clone under scratch/ enforces Stage-0 file limit", "Write", "scratch/agent-out/slice1/clone/src/c4.mjs", BLOCK, {
+    projectDir: dirLines,
+    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED", "nested checkout"],
+  });
+}
+
 // ---- Cleanup (restore) -----------------------------------------------------------------
 for (const dir of ALL_DIRS) {
   try {

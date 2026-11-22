@@ -910,7 +910,7 @@ if (isDirectInvocation(import.meta.url)) {
     }
   }
   const productive = evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy));
-  const isolatedCall = toolInput.isolation === "worktree" || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
+  const isolatedCall = toolInput.isolation === "worktree" || toolInput.workspace === "branch" || (Array.isArray(toolInput.Subagents) && toolInput.Subagents.length > 0 && toolInput.Subagents.every((e) => e?.Workspace === "branch")) || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
   const second = blocked.length === 0 && productive.length > 0 && !isolatedCall ? spawnSync(process.execPath, [LIVENESS_SCRIPT, "--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 30000 }) : null;
   if (second) { process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n")); if (second.status === 2) process.exit(2); }
   // K93: write scopes of one call and of the open dispatch records must be disjoint, queue or not (enforce by default).

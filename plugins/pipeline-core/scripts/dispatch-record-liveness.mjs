@@ -27,8 +27,12 @@ import { scopesOverlap } from "../lib/slice-queue.mjs";
 
 const short = (error) => String(error?.message ?? error).replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 240);
 
-/** The governed queue row of an id, or null (no governed queue, or no such row). */
-const governedQueueRow = (root, id) => { const governed = resolveGovernedItemQueue({ root }); return governed.status === "required" ? governed.normalized.slices.find((row) => row.id === id) ?? null : null; };
+/** The governed queue row of an id, or null (cached per root so 70 open records resolve the queue once instead of 70 times). */
+let cachedQueueRoot = null, cachedQueueResult = null;
+const governedQueueRow = (root, id) => {
+  if (cachedQueueRoot !== root) { cachedQueueRoot = root; cachedQueueResult = resolveGovernedItemQueue({ root }); }
+  return cachedQueueResult.status === "required" ? cachedQueueResult.normalized.slices.find((row) => row.id === id) ?? null : null;
+};
 
 function parse(argv) {
   const flags = {};

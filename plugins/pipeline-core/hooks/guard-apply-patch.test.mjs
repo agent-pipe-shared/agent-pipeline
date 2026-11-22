@@ -314,7 +314,8 @@ check("valid Add/Update/Delete/Move paths are extracted and checked", () => {
   ].join("\n");
   const result = run(patch, { root: readyIdleGuardFixture() });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stderr, "");
+  assert.match(result.stderr, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
+  assert.doesNotMatch(result.stderr, /docs\/new\.md|docs\/obsolete\.md/u);
 });
 
 check("every extracted path is subjected to the configured write guard", () => {
@@ -682,7 +683,7 @@ check("EOF01 canonical Update and renamed Update terminate at exact End of File"
   for (const move of [[], ["*** Move to: src/new.mjs"]]) {
     const parsed = parseEofPatch(["*** Begin Patch", "*** Update File: src/old.mjs", ...move, "@@", "-old", "+new", "*** End of File", "*** End Patch"].join("\n"));
     assert.deepEqual(Array.from(parsed.paths, p => p.filePath), move.length ? ["src/old.mjs", "src/new.mjs"] : ["src/old.mjs"]);
-    assert.equal(parsed.jobs.length, parsed.paths.length * 4);
+    assert.equal(parsed.jobs.length, parsed.paths.length * 5);
   }
 });
 
@@ -711,7 +712,7 @@ check("EOF04 unknown headers and all original path checks remain closed", () => 
 check("EOF05 terminal marker resets only at a new file operation", () => {
   const parsed = parseEofPatch(["*** Begin Patch", "*** Update File: src/a.mjs", "@@ first", "+first", "*** End of File", "*** Update File: src/b.mjs", "@@", "+second", "*** End of File", "*** Add File: docs/new.md", "+new", "*** End Patch"].join("\n"));
   assert.deepEqual(Array.from(parsed.paths, p => p.filePath), ["src/a.mjs", "src/b.mjs", "docs/new.md"]);
-  assert.equal(parsed.jobs.length, 12);
+  assert.equal(parsed.jobs.length, 15);
   assert.throws(() => parseEofPatch("*** Begin Patch\n*** Update File: src/a.mjs\n@@\n+first\n@@\n*** End of File\n*** End Patch"), /misplaced/);
 });
 
@@ -727,7 +728,7 @@ check("EOF06 terminal EOF preserves plain Update acknowledgement facts and prote
     assert.equal(parsed.paths[0].patchContainsAcknowledgementMarker, true);
     for (const path of parsed.paths) {
       const jobs = parsed.jobs.filter(job => job.filePath === path.filePath);
-      assert.equal(jobs.length, 4);
+      assert.equal(jobs.length, 5);
       for (const job of jobs) {
         const input = JSON.parse(job.input);
         assert.equal(input.tool_name, "Edit");

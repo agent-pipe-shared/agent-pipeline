@@ -386,7 +386,7 @@ const guardNames = toolName === "Bash"
   : toolName === "apply_patch"
     ? ["guard-apply-patch.mjs"]
     : ["Edit", "Write"].includes(toolName)
-      ? ["guard-testpath.mjs", "guard-devplan.mjs", "guard-gate-strength.mjs"]
+      ? ["guard-testpath.mjs", "guard-devplan.mjs", "guard-gate-strength.mjs", "guard-el01-tripwire.mjs"]
       : [];
 
 const denials = [];
@@ -412,6 +412,7 @@ for (const guardName of guardNames) {
       ...process.env,
       CLAUDE_PROJECT_DIR: projectRoot,
       PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
+      PIPELINE_SUBAGENT_CALL: (typeof input?.agent_id === "string" && input.agent_id !== "" && hasActiveSessionAttestation(projectRoot, null, input.agent_id)) ? "1" : "0",
     },
     encoding: "utf8",
     input: rawInput,

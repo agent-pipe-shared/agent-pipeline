@@ -16,6 +16,7 @@ const GUARDS = [
   { path: fileURLToPath(new URL("./guard-testpath.mjs", import.meta.url)), args: [], lane: "parallel" },
   { path: fileURLToPath(new URL("./guard-devplan.mjs", import.meta.url)), args: [], lane: "parallel" },
   { path: fileURLToPath(new URL("./guard-gate-strength.mjs", import.meta.url)), args: [], lane: "parallel" },
+  { path: fileURLToPath(new URL("./guard-el01-tripwire.mjs", import.meta.url)), args: [], lane: "parallel" },
   // Authoritative, not inferred (ADR-0051): guard-lifecycle-ready.mjs is
   // reachable only through this script, which is itself spawned only from
   // codex-pretool-guard.mjs (a Codex-only hook target, registered in no hook
@@ -42,13 +43,13 @@ function killGuardProcess(child) {
   try { child.kill("SIGKILL"); } catch {}
 }
 
-function runGuard({ path, args, input }) {
+function runGuard({ path, args, input, extraEnv }) {
   return new Promise((resolve) => {
     let settled = false;
     let stderr = "";
     const child = spawn(process.execPath, [path, ...args], {
       cwd: process.cwd(),
-      env: process.env,
+      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
       stdio: ["pipe", "ignore", "pipe"],
       detached: process.platform !== "win32",
     });
@@ -237,6 +238,9 @@ const jobs = paths.flatMap(({ filePath, patchContainsAcknowledgementMarker }) =>
       tool_input: { file_path: filePath, patchContainsAcknowledgementMarker },
       }),
 })));
+const patchChangedLines = lines.reduce((n, l) => ((l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---") ? n + 1 : n), 0);
+const patchExtraEnv = { PIPELINE_APPLY_PATCH_PATHS: JSON.stringify(paths.map((p) => p.filePath)), PIPELINE_APPLY_PATCH_LINES: String(patchChangedLines) };
+for (const job of jobs) job.extraEnv = patchExtraEnv;
 let exitCode = 0;
 const stderr = [];
 const results = await runGuardJobs(jobs);

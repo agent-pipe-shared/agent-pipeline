@@ -50,6 +50,7 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+import { evaluateSlicingGuard } from "./guard-slicing.mjs";
 import {
   antigravityArtifactHostContext, antigravityArtifactLayoutIsValid, crossRepositoryDenialReason,
   sweepAntigravityHostHandoffs, writeAntigravityHostHandoff,
@@ -58,10 +59,6 @@ import { isAntigravityCloseCommand, recordAntigravityCloseSession } from "../lib
 import { TRANSCRIPT_RECOVERY_SCRIPT } from "../lib/guard/constants.mjs";
 import { resolveSanctionedScriptInvocation, sanctionedTranscriptRecoveryArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
-// Repository admission precedes hook input hardening and all governed effects.
-
-
-
 const { commandDisclosureFields } = humanGuardOverrideInternals;
 
 const DEBUG_PREFIX = "[pipeline.agy-pretool.v1]";
@@ -82,9 +79,8 @@ const LIFECYCLE_GUARD_BUDGET = Object.freeze({
 const STDIN_TIMEOUT_MS = 1_000;
 const STDIN_MAX_BYTES = 1024 * 1024;
 const NESTED_GUARD_BUDGETS = Object.freeze({
-  "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET,
-  "guard-push.mjs": { capMs: 16_000, reserveMs: 6_000 },
-  default: { capMs: 8_000, reserveMs: 5_000 },
+  "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET, "guard-dispatch.mjs": { capMs: 22_000, reserveMs: 4_000 },
+  "guard-push.mjs": { capMs: 16_000, reserveMs: 6_000 }, default: { capMs: 8_000, reserveMs: 5_000 },
 });
 let completed = false;
 
@@ -141,10 +137,7 @@ export function deny(reason, debug = undefined) {
   completed = true;
   if (debug) diagnostic(debug.code, debug.fields);
   process.stderr.write(`BLOCKED: ${reason}\n`);
-  process.stdout.write(`${JSON.stringify({
-    decision: "deny",
-    reason,
-  })}\n`);
+  process.stdout.write(`${JSON.stringify({ decision: "deny", reason })}\n`);
   process.exit(2);
 }
 
@@ -948,11 +941,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
     const guard = fileURLToPath(new URL(`./${guardName}`, import.meta.url));
     const result = boundedSpawn(process.execPath, [guard], {
       cwd: projectRoot,
-      env: {
-        ...process.env,
-        CLAUDE_PROJECT_DIR: projectRoot,
-        PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
-      },
+      env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
+        PIPELINE_SUBAGENT_CALL: (childWorktree.status === "governed" || Boolean(nativeChild?.attributed)) ? "1" : "0" },
       encoding: "utf8",
       input: payload,
     }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);
@@ -995,6 +985,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
       continue;
     }
     runNestedGuard(guardName, canonicalPayload, toolInput);
+  }
+  if ((toolName === "Task" || toolName === "Agent") && denials.length === 0 && childWorktree.status !== "governed" && !nativeChild?.attributed) {
+    const slicing = evaluateSlicingGuard({ tool_name: input?.toolCall?.name === "invoke_subagent" ? "invoke_subagent" : toolName,
+      tool_input: { ...toolInput, ...(Array.isArray(normalized.nativeSubagents) ? { Subagents: normalized.nativeSubagents } : {}) },
+      session_id: hookSessionId, transcript_path: typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined }, { rootDir: projectRoot });
+    if (slicing.stdout) { try { const adv = JSON.parse(slicing.stdout)?.hookSpecificOutput?.additionalContext; if (adv) warnings.push(adv); } catch {} }
   }
 
   // The active Antigravity parent calls its built-in invoke_subagent tool. Pipeline never

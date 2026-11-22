@@ -45,7 +45,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
 const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
 const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
 const shardCount = 3;
-const totalChecks = 42;
+const totalChecks = 43;
 const shardResults = [];
 const readyLifecycleEnvByRoot = new Map();
 const readyLifecycleExternalParents = new Set();
@@ -1614,6 +1614,23 @@ check("lifecycle-not-ready denial does not advertise a human override ceremony",
         /Human override available|sign-intent|human-held Ed25519 key|authorize-by-signature|verify-audit/u,
       );
     }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("C34-EL01: Codex apply_patch and Write enforce EL-01 Stage-0 bounds (>3 non-exempt files refused)", () => {
+  const root = readyLifecycleFixture("chat");
+  try {
+    const patch = [
+      "*** Begin Patch",
+      "*** Add File: src/s1.mjs", "+export const s1 = 1;",
+      "*** Add File: src/s2.mjs", "+export const s2 = 2;",
+      "*** Add File: src/s3.mjs", "+export const s3 = 3;",
+      "*** Add File: src/s4.mjs", "+export const s4 = 4;",
+      "*** End Patch",
+    ].join("\n");
+    const denied = decision(run({ tool_name: "apply_patch", tool_input: { command: patch } }, root));
+    assert.equal(denied.permissionDecision, "deny");
+    assert.match(denied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

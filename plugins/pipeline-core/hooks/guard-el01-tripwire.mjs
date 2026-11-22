@@ -160,8 +160,9 @@
  *
  * VERIFY: node plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { isAbsolute, join, posix, relative, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 
 import {
   LEGACY_STATE,
@@ -176,6 +177,8 @@ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir:
 
 
 const EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/items/", ".claude/"];
+const STAGE0_MAX_FILES = 3;
+const STAGE0_MAX_LINES = 60;
 const DISPATCH_RECORD_BASENAME = /^dispatch-record(-[^/]*)?\.json$/i;
 const SKIP_DIR = /^(?:\.|node_modules$|coverage$|dist$|build$)/;
 const SHA256 = /^[a-f0-9]{64}$/i;
@@ -296,13 +299,22 @@ function findOpenDispatchRecord(rootDir) {
 
 // ---- read tool input (fail-open) --------------------------------------------------
 let filePath = "";
+let parsedInput = null;
 try {
-  const input = JSON.parse(readFileSync(0, "utf8"));
-  filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
+  parsedInput = JSON.parse(readFileSync(0, "utf8"));
+  filePath = writeTargetPath(parsedInput?.tool_input, String(parsedInput?.tool_name ?? ""));
 } catch {
   process.exit(0); // fail-open: guard is a safety net, not a prison
 }
 if (!filePath) process.exit(0);
+// Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude subagent transcript layout).
+if (
+  process.env.PIPELINE_SUBAGENT_CALL === "1"
+  || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
+  || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
+) {
+  process.exit(0);
+}
 
 const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 
@@ -323,9 +335,120 @@ relPath = posix.normalize(relPath.replace(/\\/g, "/"));
 const normalizedPath = normalize(relPath);
 const baseName = relPath.split("/").pop() ?? "";
 
+// Detect nested git checkouts inside scratch/ (e.g. scratch/agent-out/<slice>/clone/...) so Stage-0 / EL-01 cannot be bypassed via scratch clones.
+let nestedGitRoot = null;
+if (normalizedPath.startsWith("scratch/")) {
+  const scratchRoot = resolve(projectDir, "scratch");
+  let cursor = dirname(resolve(projectDir, relPath));
+  while (cursor.startsWith(scratchRoot) && cursor.length > scratchRoot.length) {
+    if (existsSync(join(cursor, ".git"))) {
+      nestedGitRoot = cursor;
+      break;
+    }
+    const parent = dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+}
+const evalDir = nestedGitRoot ?? projectDir;
+const evalRelPath = nestedGitRoot
+  ? posix.normalize(relative(nestedGitRoot, resolve(projectDir, relPath)).replace(/\\/g, "/"))
+  : relPath;
+const normalizedEvalPath = normalize(evalRelPath);
+const evalBaseName = evalRelPath.split("/").pop() ?? "";
+
+function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
+  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
+  const base = norm.split("/").pop() ?? "";
+  if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
+  if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
+  if (allowPlainScratch && norm.startsWith("scratch/")) return true;
+  return false;
+}
+
+function estimateIncomingDeltaLines(toolName, toolInput) {
+  if (process.env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
+    const n = Number.parseInt(process.env.PIPELINE_APPLY_PATCH_LINES, 10);
+    return Number.isFinite(n) && n >= 0 ? n : 0;
+  }
+  const name = String(toolName ?? "");
+  const inp = toolInput && typeof toolInput === "object" ? toolInput : {};
+  if (name === "Write") {
+    const text = String(inp.content ?? inp.CodeContent ?? "");
+    return text === "" ? 0 : text.split(/\r?\n/).length;
+  }
+  const oldLines = String(inp.old_string ?? inp.TargetContent ?? "").split(/\r?\n/).filter((l) => l !== "");
+  const newLines = String(inp.new_string ?? inp.ReplacementContent ?? "").split(/\r?\n/).filter((l) => l !== "");
+  const counts = new Map();
+  for (const line of oldLines) counts.set(line, (counts.get(line) ?? 0) + 1);
+  let shared = 0;
+  for (const line of newLines) {
+    const c = counts.get(line) ?? 0;
+    if (c > 0) { shared++; counts.set(line, c - 1); }
+  }
+  return (oldLines.length - shared) + (newLines.length - shared);
+}
+
+function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
+  const touched = new Set([posix.normalize(targetRelPath)]);
+  if (process.env.PIPELINE_APPLY_PATCH_PATHS) {
+    try {
+      for (const raw of JSON.parse(process.env.PIPELINE_APPLY_PATCH_PATHS)) {
+        const clean = posix.normalize(String(raw ?? "").replace(/\\/g, "/"));
+        if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
+      }
+    } catch { /* ignore malformed env */ }
+  }
+  let gitDiffLines = 0;
+  const targetAlreadyDirty = new Set();
+  if (existsSync(join(rootDir, ".git"))) {
+    const st = spawnSync("git", ["-C", rootDir, "status", "--porcelain", "-uall"], { encoding: "utf8", timeout: 3_000 });
+    if (st.status === 0 && st.stdout) {
+      for (const rawLine of st.stdout.split(/\r?\n/)) {
+        if (rawLine.length < 4) continue;
+        const code = rawLine.slice(0, 2);
+        let entryPath = rawLine.slice(3).trim();
+        const arrow = entryPath.indexOf(" -> ");
+        if (arrow >= 0) entryPath = entryPath.slice(arrow + 4).trim();
+        entryPath = entryPath.replace(/^"|"$/g, "");
+        const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
+        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+        touched.add(clean);
+        targetAlreadyDirty.add(clean);
+        if (code === "??") {
+          try {
+            const abs = join(rootDir, clean);
+            const sz = statSync(abs).size;
+            if (sz > 64 * 1024) gitDiffLines += STAGE0_MAX_LINES + 1;
+            else gitDiffLines += readFileSync(abs, "utf8").split(/\r?\n/).length;
+          } catch { /* ignore */ }
+        }
+      }
+    }
+    let numstat = spawnSync("git", ["-C", rootDir, "diff", "HEAD", "--numstat"], { encoding: "utf8", timeout: 3_000 });
+    if (numstat.status !== 0) {
+      numstat = spawnSync("git", ["-C", rootDir, "diff", "--numstat"], { encoding: "utf8", timeout: 3_000 });
+    }
+    if (numstat.status === 0 && numstat.stdout) {
+      for (const rawLine of numstat.stdout.split(/\r?\n/)) {
+        const parts = rawLine.split("\t");
+        if (parts.length < 3) continue;
+        const clean = posix.normalize(parts.slice(2).join("\t").trim().replace(/\\/g, "/"));
+        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
+        const add = Number.parseInt(parts[0], 10);
+        const del = Number.parseInt(parts[1], 10);
+        if (Number.isFinite(add)) gitDiffLines += add;
+        if (Number.isFinite(del)) gitDiffLines += del;
+      }
+    }
+  }
+  const incoming = estimateIncomingDeltaLines(toolName, toolInput);
+  return { files: touched.size, lines: gitDiffLines + incoming, touched: [...touched].sort() };
+}
+
 // ---- exemptions: EL-01's own permitted set, plus the bootstrap exemption -----------
-if (DISPATCH_RECORD_BASENAME.test(baseName)) process.exit(0);
-if (EXEMPT_PREFIXES.some((prefix) => normalizedPath.startsWith(normalize(prefix)))) process.exit(0);
+if (DISPATCH_RECORD_BASENAME.test(evalBaseName)) process.exit(0);
+if (EXEMPT_PREFIXES.some((prefix) => normalizedEvalPath.startsWith(normalize(prefix)))) process.exit(0);
 
 // ---- state: nothing to enforce is allowed; evidence that cannot be read is not --------
 // PO decision D86 (2026-10-22): the tripwire must not fail open on conditions it cannot
@@ -438,7 +561,23 @@ if (!unevaluable) {
   }
 }
 
-if (!unevaluable && riskClass !== "high") process.exit(0); // EL-01's "no risk flag set" criterion holds
+if (!unevaluable && riskClass !== "high") {
+  // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
+  if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) process.exit(0);
+  const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
+  if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
+    process.exit(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)
+  }
+  const openForStage0 = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
+  if (openForStage0) process.exit(0);
+  emit(2, [
+    `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
+    `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
+    `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
+    `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
+    `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
+  ]);
+}
 
 // The one write that must stay possible while the state file is unreadable is the repair of
 // that file itself: refusing it would make the refusal unrepairable by the agent.
@@ -452,7 +591,7 @@ if (unevaluable?.selfRepairable && normalizedPath === normalize(posix.normalize(
 if (boundSpecUnreadable && normalizedPath.startsWith("scratch/")) process.exit(0);
 
 // ---- dispatch-record match: the PO-adopted, independently-checkable signal ---------
-const openRecord = findOpenDispatchRecord(projectDir);
+const openRecord = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
 if (openRecord) process.exit(0);
 
 // ---- verdict ------------------------------------------------------------------------

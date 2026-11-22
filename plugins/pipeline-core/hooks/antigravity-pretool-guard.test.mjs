@@ -2052,4 +2052,25 @@ check("G20-48 an item-governed generated Antigravity Goldfish invoke_subagent is
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+check("C34-EL01: Antigravity pretool guard configures dedicated guard-dispatch budget and enforces Stage-0 >60-line limit", () => {
+  const source = readFileSync(adapter, "utf8");
+  assert.match(source, /"guard-dispatch\.mjs":\s*\{\s*capMs:\s*22_000,\s*reserveMs:\s*4_000\s*\}/u);
+  const root = nativeFixture();
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "specs", "feat-s0"), { recursive: true });
+    writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0", planApproved: true,
+      activeFeature: { id: "feat-s0", phase: "implementation", planPath: "specs/feat-s0/prd.md" },
+    }));
+    writeFileSync(join(root, "specs", "feat-s0", "spec.md"), "# Spec without risk row\n");
+    const bigContent = Array.from({ length: 65 }, (_, i) => `export const line${i} = ${i};`).join("\n");
+    const denied = decision(run({
+      toolCall: { name: "write_file", args: { Path: join(root, "src", "too-large.mjs"), Content: bigContent } },
+    }, root));
+    assert.equal(denied.decision, "deny");
+    assert.match(denied.reason, /GUARD-EL01-STAGE0-EXCEEDED/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
