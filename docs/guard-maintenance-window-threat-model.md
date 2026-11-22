@@ -180,7 +180,7 @@ below assumes it holds and is written to catch a change that would break it.
   `lib/push-prepare-core.mjs`, `lib/pipeline-state-core.mjs` (candidate 33: the remote-commit reader and the state read port moved out of the kernel scripts `scripts/push-prepare.mjs` and `scripts/pipeline-state.mjs`, which import and re-export them),
   `lib/session-requester-bridge-child.mjs`, `lib/session-requester-bridge-continuity.mjs`,
   `lib/session-requester-bridge-core.mjs`, `lib/session-requester-bridge-owner-route.mjs`,
-  `lib/yaml-lite.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
+  `lib/yaml-lite.mjs`, `lib/guard-maintenance-window-kernel-paths-a.mjs`, `lib/guard-maintenance-window-kernel-paths-b.mjs`, `lib/guard-maintenance-window-core.mjs`, `scripts/codex-app-server-health.mjs`, `scripts/codex-critic-session-route.mjs`,
   `scripts/continuity-status.mjs`, `scripts/pipeline-state.mjs`,
   `scripts/po-gate-profile-repair.mjs`, `scripts/project-onboarding-v3.mjs`,
   `scripts/register-feature-package.mjs` and `lib/close-chain-guide.mjs` (candidate 20b,
