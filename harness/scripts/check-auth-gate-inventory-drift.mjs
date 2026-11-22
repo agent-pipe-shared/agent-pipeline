@@ -65,7 +65,7 @@
  * gate. Requiring literal presence in ONE of the two tables specifically
  * would make this check reject the doc's own accurate classification.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -77,9 +77,21 @@ const CRITICAL_ACTION_PATH = "plugins/pipeline-core/lib/critical-action-approval
 const INVENTORY_DOC_PATH = "docs/human-authorization-inventory.md";
 const HUMAN_TERMINAL_ACTION_CATALOG_PATH = "plugins/pipeline-core/templates/human-terminal-actions/catalog.json";
 const TERMINAL_DISPOSITIONS = new Set(["registered", "legacy-renderer", "abstract-family", "excluded"]);
+const SPLIT_FAMILY_PATHS = new Set([PIPELINE_STATE_PATH, PO_HUMAN_APPROVAL_PATH]);
 
 function defaultReadText(root) {
-  return (repoRelativePath) => readFileSync(join(root, repoRelativePath), "utf8");
+  return (repoRelativePath) => {
+    const primary = readFileSync(join(root, repoRelativePath), "utf8");
+    if (!SPLIT_FAMILY_PATHS.has(repoRelativePath)) return primary;
+    const dir = dirname(join(root, repoRelativePath));
+    const stem = repoRelativePath.slice(repoRelativePath.lastIndexOf("/") + 1, -".mjs".length);
+    const partPattern = new RegExp(`^${stem}-(?:c34|part)-\\d+\\.mjs$`, "u");
+    const parts = readdirSync(dir)
+      .filter((name) => partPattern.test(name))
+      .sort()
+      .map((name) => readFileSync(join(dir, name), "utf8"));
+    return [primary, ...parts].join("\n");
+  };
 }
 
 /** Every `"approve-…"`/`"submit-…"`/`"authorize-…"` double-quoted CLI-command literal. */

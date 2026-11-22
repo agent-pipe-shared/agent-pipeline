@@ -469,3 +469,16 @@ test("describePredicate: renders each verb into readable prose", () => {
   assert.equal(describePredicate({ verb: "contains", path: "a/b.md", needle: "x y" }), 'contains a/b.md "x y"');
   assert.equal(describePredicate({ verb: "script-exit-zero", path: "harness/scripts/x.mjs" }), "script-exit-zero harness/scripts/x.mjs");
 });
+
+test("evaluateDoneWhen: contains resolves bounded relative .mjs split parts only when the facade exists", () => {
+  const root = fixture([], {
+    "lib/facade.mjs": 'import { helper } from "./facade-c34-1.mjs";\nexport { helper };\n',
+    "lib/facade-c34-1.mjs": 'export const helper = "SPLIT_NEEDLE_PRESENT";\n',
+  });
+  assert.equal(evaluateDoneWhen(parseDoneWhen("contains lib/facade.mjs SPLIT_NEEDLE_PRESENT"), { root }).satisfied, true);
+  assert.equal(evaluateDoneWhen(parseDoneWhen("contains lib/facade.mjs MISSING_EVERYWHERE"), { root }).satisfied, false);
+  const missingFacade = fixture([], {
+    "lib/facade-c34-1.mjs": 'export const helper = "SPLIT_NEEDLE_PRESENT";\n',
+  });
+  assert.equal(evaluateDoneWhen(parseDoneWhen("contains lib/facade.mjs SPLIT_NEEDLE_PRESENT"), { root: missingFacade }).satisfied, false);
+});

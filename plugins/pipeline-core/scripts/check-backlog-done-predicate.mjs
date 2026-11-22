@@ -61,7 +61,7 @@
  */
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { parseBacklogItem } from "../lib/backlog-state.mjs";
@@ -146,6 +146,37 @@ export function describePredicate(parsed) {
  * for the three machine verbs. `timeoutMs` defaults to the real 120000ms hard cap; tests inject a
  * much shorter value to exercise the timeout path without waiting on it.
  */
+const RELATIVE_MJS_SPECIFIER_RE = /(?:import|export)\s+(?:[\s\S]*?\s+from\s+)?["'](\.\.?\/[^"']+\.mjs)["']/gu;
+
+function splitMjsGraphContains(root, entryRelPath, entryContent, needle, maxDepth = 2) {
+  const normalizedEntry = entryRelPath.replace(/\\/gu, "/");
+  const visited = new Set([normalizedEntry]);
+  let frontier = [{ relPath: normalizedEntry, content: entryContent }];
+  for (let depth = 0; depth < maxDepth && frontier.length > 0; depth += 1) {
+    const nextFrontier = [];
+    for (const current of frontier) {
+      const baseDir = posix.dirname(current.relPath);
+      for (const match of current.content.matchAll(RELATIVE_MJS_SPECIFIER_RE)) {
+        const candidateRel = posix.normalize(posix.join(baseDir, match[1]));
+        if (visited.has(candidateRel) || !isSafeRepoRelativePath(candidateRel, root)) continue;
+        visited.add(candidateRel);
+        const abs = join(root, candidateRel);
+        if (!existsSync(abs)) continue;
+        let childContent;
+        try {
+          childContent = readFileSync(abs, "utf8");
+        } catch {
+          continue;
+        }
+        if (childContent.includes(needle)) return true;
+        nextFrontier.push({ relPath: candidateRel, content: childContent });
+      }
+    }
+    frontier = nextFrontier;
+  }
+  return false;
+}
+
 export function evaluateDoneWhen(parsed, { root = DEFAULT_ROOT, timeoutMs = DEFAULT_SCRIPT_TIMEOUT_MS } = {}) {
   if (parsed.malformed) return { malformed: true, reason: parsed.reason };
   if (parsed.verb === "manual") return { verb: "manual", satisfied: null };
@@ -163,7 +194,9 @@ export function evaluateDoneWhen(parsed, { root = DEFAULT_ROOT, timeoutMs = DEFA
     } catch {
       return { verb: parsed.verb, path: parsed.path, needle: parsed.needle, satisfied: false };
     }
-    return { verb: parsed.verb, path: parsed.path, needle: parsed.needle, satisfied: content.includes(parsed.needle) };
+    const satisfied = content.includes(parsed.needle)
+      || (parsed.path.endsWith(".mjs") && splitMjsGraphContains(root, parsed.path, content, parsed.needle));
+    return { verb: parsed.verb, path: parsed.path, needle: parsed.needle, satisfied };
   }
   if (parsed.verb === "script-exit-zero") {
     if (!isSafeRepoRelativePath(parsed.path, root)) return { malformed: true, reason: `unsafe path: ${parsed.path}` };

@@ -92,8 +92,16 @@ test("every plugin script with a help branch is admitted for its own flags and o
   const scriptsDir = fileURLToPath(new URL("../../scripts/", import.meta.url));
   // These two hand the flag to the Codex binary; they have no help branch of their own.
   const passesFlagOn = new Set(["codex-critic-isolation.mjs", "codex-isolation-control-decomposition.mjs"]);
+  const isSplitHelper = (name) => /-(?:c34-\d+|support(?:-\d+)?|part-\d+|cli-support)\.mjs$/u.test(name);
+  const scriptSourceWithParts = (name) => {
+    const primary = readFileSync(join(scriptsDir, name), "utf8");
+    const extras = [...primary.matchAll(/from\s+["'](\.\.?\/[^"']*support[^"']*\.mjs)["']/gu)]
+      .map((match) => resolve(scriptsDir, match[1]))
+      .map((target) => { try { return readFileSync(target, "utf8"); } catch { return ""; } });
+    return [primary, ...extras].join("\n");
+  };
   const withHelpBranch = readdirSync(scriptsDir).filter((name) => name.endsWith(".mjs") && !name.endsWith(".test.mjs") && !passesFlagOn.has(name)
-    && /["']--help["']/u.test(readFileSync(join(scriptsDir, name), "utf8")));
+    && !isSplitHelper(name) && /["']--help["']/u.test(scriptSourceWithParts(name)));
   assert.deepEqual(withHelpBranch.filter((name) => !SCRIPTS_ANSWERING_HELP.has(name)), [], "a script with a help branch belongs on the admitted list");
   assert.deepEqual([...SCRIPTS_ANSWERING_HELP.keys()].filter((name) => !withHelpBranch.includes(name)), [], "the admitted list names only scripts with a help branch");
   const root = mkdtempSync(join(fixtureBase, "g23-help-all-"));
