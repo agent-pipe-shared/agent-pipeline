@@ -21,7 +21,7 @@
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { after, test } from "node:test";
@@ -101,13 +101,18 @@ test("C21F parseArgs: --close beside the push flags says to run it alone, in any
 
 test("C21F: every flag the push flow document shows for a Pipeline script is one that script reads", () => {
   const scripts = new URL("./", import.meta.url);
+  const scriptsDir = fileURLToPath(scripts);
   const document = readFileSync(new URL("../docs/push-release-flow.md", import.meta.url), "utf8");
   const missing = [];
   let checked = 0;
   for (const [, script, rest] of document.matchAll(/([a-z][a-z0-9-]*\.mjs)\b([^`\n]*)/gu)) {
     const target = new URL(script, scripts);
     if (!existsSync(target)) continue;
-    const source = readFileSync(target, "utf8");
+    const stem = script.slice(0, -".mjs".length);
+    const partRe = new RegExp(`^${stem}-(?:c34|part|support|cli-support)(?:-\\d+)?\\.mjs$`, "u");
+    const primary = readFileSync(target, "utf8");
+    const siblings = readdirSync(scriptsDir).filter((n) => partRe.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8"));
+    const source = [primary, ...siblings].join("\n");
     for (const flag of rest.split(/[a-z][a-z0-9-]*\.mjs\b/u)[0].match(/--[a-z][a-z0-9-]*/gu) ?? []) {
       const name = flag.slice(2);
       checked += 1;

@@ -4,17 +4,24 @@
 // and flag exists in the script it names. The two refusal texts that fire on a wrong close request name the rule that
 // failed and point at that section. Source-text pins on purpose: no CLI with top-level effects is imported.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import test from "node:test";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const read = (relative) => readFileSync(fileURLToPath(new URL(relative, import.meta.url)), "utf8");
+const scriptsDir = fileURLToPath(new URL("../../scripts", import.meta.url));
+const readScriptFamily = (name) => {
+  const stem = name.slice(0, -".mjs".length);
+  const partRe = new RegExp(`^${stem}(?:-(?:c34|part|support|cli-support)(?:-\\d+)?)?\\.mjs$`, "u");
+  return readdirSync(scriptsDir).filter((n) => partRe.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8")).join("\n");
+};
 const SKILL = read("../../skills/close-feature/SKILL.md");
 const BLOCK_SKILL = read("../../skills/close-block/SKILL.md");
 const SOURCES = {
-  "pipeline-state.mjs": read("../../scripts/pipeline-state.mjs"),
-  "close-coordinator.mjs": read("../../scripts/close-coordinator.mjs"),
-  "po-human-approval.mjs": read("../../scripts/po-human-approval.mjs"),
+  "pipeline-state.mjs": readScriptFamily("pipeline-state.mjs"),
+  "close-coordinator.mjs": readScriptFamily("close-coordinator.mjs"),
+  "po-human-approval.mjs": readScriptFamily("po-human-approval.mjs"),
 };
 
 const ROUTE_HEADING = "## Closing a feature with active Continuity: the ordered route";

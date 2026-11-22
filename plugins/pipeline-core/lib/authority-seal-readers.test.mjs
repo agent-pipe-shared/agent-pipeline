@@ -298,8 +298,14 @@ test("LB3-5 a drift detector treats a draft as not drifting and a sealed package
   assert.equal(sealedCurrent.status, "current");
 });
 
-test("LB3-7 the remaining readers sit on the shared seal reader", () => {
-  const read = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
+test("LB3-7 the remaining readers sit on the shared seal reader", async () => {
+  const { readdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const { fileURLToPath } = await import("node:url");
+  const scriptsDir = fileURLToPath(new URL("../scripts", import.meta.url));
+  const read = (relative) => relative === "../scripts/pipeline-state.mjs"
+    ? readdirSync(scriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8")).join("\n")
+    : readFileSync(new URL(relative, import.meta.url), "utf8");
   for (const relative of [
     "./guard/denial-route.mjs", "./continuity-authority-drift.mjs", "./runner-native-continuation.mjs", "./workflow-writer-preflight.mjs",
     "./architecture-design.mjs", "./critic-preflight-observer.mjs", "../scripts/pipeline-state.mjs",

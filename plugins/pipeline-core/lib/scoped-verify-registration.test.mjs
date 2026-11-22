@@ -246,6 +246,7 @@ function scopedRegistrationFailureFixture() {
     // its own reason instead of for a missing dependency.
     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "nova-candidate-freeze.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "nova-candidate-freeze.mjs"));
     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "review-economy.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "review-economy.mjs"));
+    copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "review-economy-support.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "review-economy-support.mjs"));
     // verify.mjs resolves the manifest tier through the authority resolver (ADR-0054);
     // the fixture root must carry it and its one local dependency.
     copyFileSync(join(repoRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"), join(fixtureRoot, "plugins", "pipeline-core", "lib", "project-authority.mjs"));

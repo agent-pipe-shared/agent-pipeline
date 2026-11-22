@@ -128,9 +128,11 @@ test("A4 the CLI --run-v2 route (with every documented flag) exits 2 with the ty
   assertRetired(JSON.parse(bare.stdout.trim()), "CLI without flags");
 });
 
-test("A5 ordinary route: the superseding present-plan --review-receipt route is the named, live route; the old flags are retired onto it", () => {
+test("A5 ordinary route: the superseding present-plan --review-receipt route is the named, live route; the old flags are retired onto it", async () => {
+  const { readdirSync } = await import("node:fs");
+  const scriptsDir = join(PLUGIN, "scripts");
   assert.ok(RETIRED_DESIGN_ROUTE_HINT.includes(ORDINARY_ROUTE));
-  const source = readFileSync(STATE_SCRIPT, "utf8");
+  const source = readdirSync(scriptsDir).filter((n) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(n)).sort().map((n) => readFileSync(join(scriptsDir, n), "utf8")).join("\n");
   assert.match(source, /--review-receipt/u, "present-plan consumes --review-receipt");
   assert.match(source, /DWP-PRESENT-RETIRED: use present-plan --review-receipt/u, "design-workflow-package flag retires onto it");
   assert.match(source, /DWP-APPROVAL-REQUEST-RETIRED: use present-plan --review-receipt/u);

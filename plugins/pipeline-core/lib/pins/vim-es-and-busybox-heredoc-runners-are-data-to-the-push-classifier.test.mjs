@@ -57,7 +57,8 @@ async function loadMirror(name, edit) {
   assert.notEqual(edited, source, `mirror edit ${name} must change the source`);
   fs.mkdirSync(SCRATCH, { recursive: true });
   const file = path.join(SCRATCH, `${name}.mjs`);
-  fs.writeFileSync(file, edited);
+  const libUrl = pathToFileURL(path.join(HERE, "..")).href;
+  fs.writeFileSync(file, edited.replaceAll('from "./', `from "${libUrl}/`));
   try {
     return await import(`${pathToFileURL(file).href}?v=${Date.now()}`);
   } finally {

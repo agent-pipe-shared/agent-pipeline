@@ -122,7 +122,7 @@ test("existing typed producer route: codex readiness resolves to the Codex boots
 test("refuted premise: the fresh-host bootstrap typed next action does not fold in the Codex bootstrap", () => {
   const mentions = sourcesMentioning(PLUGIN_ROOT, SCRIPT);
   assert.deepEqual(mentions, [
-    "lib/guard-maintenance-window.mjs",
+    "lib/guard-maintenance-window-kernel-paths-b.mjs",
     `scripts/${SCRIPT}`,
     "scripts/design-course-session.mjs",
   ], "only the script itself, its design-course producer route and the maintenance-window allowlist may name it");

@@ -136,7 +136,7 @@ test("P4: the post-sign result for a human is exactly one short line; machine ca
 });
 
 test("P5 (structural): sign-intent prints a progress line first, dispatches one describer per request schema and binds the review file digest", () => {
-  const src = readFileSync(SCRIPT, "utf8");
+  const src = `${readFileSync(SCRIPT, "utf8")}\n${readFileSync(join(SCRIPT, "..", "po-human-approval-part-1.mjs"), "utf8")}`;
   const at = (needle) => { const i = src.indexOf(needle); assert.ok(i >= 0, needle); return i; };
   assert.ok(at('progress("Preparing signing request...\\n")') < at("const requestSchema = scratchRequestRecord?.schema"));
   assert.ok(at("switch (requestSchema)") < at("publishSigningReviewMaterial(repository, portableRequestPath"));

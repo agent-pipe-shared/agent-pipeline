@@ -214,7 +214,9 @@ test("E2 the counter-lock half is owned by the dispatch-budget suite: busy locks
     "R7-11a: N concurrent tool calls of one subagent that all meet a live lock holder are all admitted",
     "R7-11d: at hook level a live holder beyond the bound refuses with counter-lock-timeout, names the holder age and counts nothing",
   ]) assert.ok(suite.includes(title), `the owning suite no longer carries: ${title}`);
-  assert.match(readFileSync(GUARD, "utf8"), /This call was not counted and the persisted counter was left unchanged; retry the same call/u);
+  const guardFamily = [GUARD, join(PLUGIN_ROOT, "lib", "guard-dispatch-budget-part-1.mjs")]
+    .map((p) => readFileSync(p, "utf8")).join("\n");
+  assert.match(guardFamily, /This call was not counted and the persisted counter was left unchanged; retry the same call/u);
 });
 
 // ------------------------------------------------------------------ case D: notes persist in the closing lane

@@ -364,8 +364,17 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
     "lib/po-human-approval-core.mjs": ["signaturePurposeForRepo(rest.repoRoot, kind)"],
   });
 
+  const readFamily = (rel) => {
+    const dir = join(pluginRoot, rel, "..");
+    const base = rel.slice(rel.lastIndexOf("/") + 1, -".mjs".length);
+    const partRe = new RegExp(`^${base}-(?:c34-\\d+|part-\\d+|support(?:-\\d+)?|cli-support)\\.mjs$`, "u");
+    const primary = readFileSync(join(pluginRoot, rel), "utf8");
+    const parts = readdirSync(dir).filter((n) => partRe.test(n)).sort().map((n) => readFileSync(join(dir, n), "utf8"));
+    return [primary, ...parts].join("\n");
+  };
+
   for (const [rel, markers] of Object.entries(EMITTERS)) {
-    const source = readFileSync(join(pluginRoot, rel), "utf8");
+    const source = readFamily(rel);
     for (const marker of markers) {
       assert.ok(source.includes(marker), `${rel} must wire purpose disclosure (${marker})`);
     }
@@ -387,11 +396,12 @@ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or pr
     for (const name of readdirSync(join(pluginRoot, dir))) {
       if (!name.endsWith(".mjs") || name.endsWith(".test.mjs") || name.endsWith(".fixture.mjs")) continue;
       const rel = `${dir}/${name}`;
-      if (EXEMPT.has(rel)) continue;
+      const facadeRel = rel.replace(/-(?:c34-\d+|part-\d+|support(?:-\d+)?|cli-support)\.mjs$/u, ".mjs");
+      if (EXEMPT.has(facadeRel)) continue;
       const source = readFileSync(join(pluginRoot, rel), "utf8");
       const emitsSigningCommand = /renderPoTerminalCommand\(|prepareAuthorizeCriticalLine\(|authorizeCriticalPushCommand\(/u.test(source);
       if (emitsSigningCommand) {
-        assert.ok(Object.hasOwn(EMITTERS, rel), `unlisted signing-command emitter ${rel} must attach signaturePurpose`);
+        assert.ok(Object.hasOwn(EMITTERS, facadeRel), `unlisted signing-command emitter ${rel} must attach signaturePurpose`);
       }
     }
   }

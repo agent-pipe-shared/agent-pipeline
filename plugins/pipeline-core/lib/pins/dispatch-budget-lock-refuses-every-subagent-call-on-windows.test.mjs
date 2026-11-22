@@ -146,12 +146,25 @@ test("R7-11b: the wait backs off 5 -> 100 ms (capped), sleeps never exceed the b
 // behaviour: nothing is ever provably live or dead). Relative imports are rewritten to absolute URLs so the
 // copy loads from the scratch fixture through the same RUNNER seam as the real module.
 function buildMutantGuard() {
-  let src = readFileSync(GUARD, "utf8");
-  const libUrl = pathToFileURL(join(GUARD, "..", "..", "lib")).href;
-  src = src.replaceAll('from "../lib/', `from "${libUrl}/`);
+  const libDir = join(GUARD, "..", "..", "lib");
+  const libUrl = pathToFileURL(libDir).href;
+  const fixtureUrl = pathToFileURL(FIXTURE).href;
+  let part1 = readFileSync(join(libDir, "guard-dispatch-budget-part-1.mjs"), "utf8");
   const anchor = "function win32CounterLockOwnerState(record, dependencies = {}) {";
-  assert.ok(src.includes(anchor), "mutation anchor missing: the win32 owner-state function was renamed; update the RED mirror");
-  src = src.replace(anchor, `${anchor}\n  return "ambiguous";`);
+  assert.ok(part1.includes(anchor), "mutation anchor missing: the win32 owner-state function was renamed; update the RED mirror");
+  part1 = part1.replaceAll('from "./', `from "${libUrl}/`).replace(anchor, `${anchor}\n  return "ambiguous";`);
+  writeFileSync(join(FIXTURE, "guard-dispatch-budget-part-1.mutant.mjs"), part1);
+
+  let part2 = readFileSync(join(libDir, "guard-dispatch-budget-part-2.mjs"), "utf8");
+  part2 = part2.replaceAll('from "./guard-dispatch-budget-part-1.mjs"', `from "${fixtureUrl}/guard-dispatch-budget-part-1.mutant.mjs"`)
+    .replaceAll('from "./', `from "${libUrl}/`);
+  writeFileSync(join(FIXTURE, "guard-dispatch-budget-part-2.mutant.mjs"), part2);
+
+  let src = readFileSync(GUARD, "utf8");
+  src = src
+    .replaceAll('from "../lib/guard-dispatch-budget-part-1.mjs"', 'from "./guard-dispatch-budget-part-1.mutant.mjs"')
+    .replaceAll('from "../lib/guard-dispatch-budget-part-2.mjs"', 'from "./guard-dispatch-budget-part-2.mutant.mjs"')
+    .replaceAll('from "../lib/', `from "${libUrl}/`);
   const path = join(FIXTURE, "guard-dispatch-budget.mutant.mjs");
   writeFileSync(path, src);
   return path;

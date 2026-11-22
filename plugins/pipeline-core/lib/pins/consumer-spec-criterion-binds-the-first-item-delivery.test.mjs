@@ -352,7 +352,12 @@ test("a first dispatch may author its own node-runnable check: it runs as node -
 });
 
 test("host-state source facts the briefing relies on stay in place", () => {
-  const source = readFileSync(join(HERE, "..", "native-goldfish-host-state.mjs"), "utf8");
+  const source = [
+    "native-goldfish-host-state.mjs",
+    "native-goldfish-host-state-part-1.mjs",
+    "native-goldfish-host-state-part-2.mjs",
+    "native-goldfish-host-state-part-3.mjs",
+  ].map((name) => readFileSync(join(HERE, "..", name), "utf8")).join("\n");
   assert.match(source, /spawnSync\(process\.execPath,\['--test',resolve\(root,check\.path\)\],\{cwd:before\.repository\.primaryRoot[^}]*timeout:60000/u);
   assert.match(source, /git',\['-C',physical,'show',`\$\{candidate\.commit\}:\$\{path\}`\]/u);
   assert.match(source, /itemDelivery\.checks\.some\(check=>changedPaths\.includes\(check\.path\)\)\)throw nativeManagedFault\('native-item-check-source-amendment-required'\)/u);

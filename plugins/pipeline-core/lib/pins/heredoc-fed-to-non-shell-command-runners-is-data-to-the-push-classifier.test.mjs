@@ -71,7 +71,8 @@ test("RED proof: the same positive cases fail against a scratch mirror without t
   fs.mkdirSync(dir, { recursive: true });
   try {
     const mirror = path.join(dir, "git-cmd-mirror.mjs");
-    fs.writeFileSync(mirror, source.replace(rule, ""));
+    const libUrl = pathToFileURL(path.join(here, "..")).href;
+    fs.writeFileSync(mirror, source.replaceAll('from "./', `from "${libUrl}/`).replace(rule, ""));
     const mod = await import(pathToFileURL(mirror).href);
     const stillCaught = POSITIVE.filter(([cmd]) => mod.commandIsGitPush(cmd) === true).length;
     const flipped = POSITIVE.length - stillCaught;

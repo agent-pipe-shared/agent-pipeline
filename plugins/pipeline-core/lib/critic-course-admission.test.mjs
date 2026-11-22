@@ -1605,7 +1605,7 @@ test("PF94 DOCS (b) the lineage refusals name the late-lineage repair and keep t
   assert.ok(source.includes("the lineage of round N must be registered before the next correction commit"));
 });
 test("PF94 DOCS (c) SCF-TAKEOVER-REQUEST names the expected request shape and the finalizer help lists the takeover verbs", () => {
-  const source = pf94Read("../scripts/session-critic-finalizer.mjs");
+  const source = ["../scripts/session-critic-finalizer.mjs", "../scripts/session-critic-finalizer-cli-support.mjs"].map(pf94Read).join("\n");
   assert.ok(source.includes("expected request"), "repair text names the expected request");
   assert.ok(source.includes("regular .json file"), "repair text names the file requirement");
   const help = execFileSync(process.execPath, [new URL("../scripts/session-critic-finalizer.mjs", import.meta.url).pathname, "--help"], { encoding: "utf8" });
@@ -1621,7 +1621,7 @@ test("17 SCF-TAKEOVER-IDENTITY names the reader's code, the two situations and t
   assert.match(text, /feature is closed/u);
   assert.match(text, /new feature of rigor 1/u);
   assert.match(takeoverIdentityDetail("f", undefined), /\(no code\)/u, "an absent code is said, not hidden");
-  assert.ok(pf94Read("../scripts/session-critic-finalizer.mjs").includes('fail("SCF-TAKEOVER-IDENTITY", takeoverIdentityDetail(featureId, resolved.code))'), "the refusal passes the reader's code");
+  assert.ok(["../scripts/session-critic-finalizer.mjs", "../scripts/session-critic-finalizer-cli-support.mjs"].map(pf94Read).join("\n").includes('fail("SCF-TAKEOVER-IDENTITY", takeoverIdentityDetail(featureId, resolved.code))'), "the refusal passes the reader's code");
 });
 test("PF94 DOCS (d) the Critic skill documents continuing a course and the continuation reference points to it", () => {
   const skill = pf94Read("../skills/critic-review/SKILL.md");

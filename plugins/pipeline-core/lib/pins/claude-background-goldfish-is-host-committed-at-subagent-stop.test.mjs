@@ -239,7 +239,11 @@ function unregisteredGuard() {
   const dir = realpathSync(mkdtempSync(join(WORK, "guard-copy-")));
   mkdirSync(join(dir, "hooks"));
   copyFileSync(GUARD, join(dir, "hooks", "guard-dispatch.mjs"));
-  symlinkSync(join(dirname(GUARD), "guard-dispatch-budget.mjs"), join(dir, "hooks", "guard-dispatch-budget.mjs"));
+  for (const name of readdirSync(dirname(GUARD))) {
+    if (name.endsWith(".mjs") && name !== "guard-dispatch.mjs") {
+      symlinkSync(join(dirname(GUARD), name), join(dir, "hooks", name));
+    }
+  }
   symlinkSync(join(dirname(GUARD), "..", "lib"), join(dir, "lib"));
   mkdirSync(join(dir, "scripts"));
   symlinkSync(join(dirname(GUARD), "..", "scripts", "dispatch-record-liveness.mjs"), join(dir, "scripts", "dispatch-record-liveness.mjs"));
