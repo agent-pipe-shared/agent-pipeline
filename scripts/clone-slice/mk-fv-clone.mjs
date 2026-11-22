@@ -17,5 +17,5 @@ const sha = git(["rev-parse", rev], repo);
 rmSync(dst, { recursive: true, force: true });
 git(["clone", "--no-checkout", repo, dst], repo);
 git(["checkout", "--detach", sha], dst);
-git(["remote", "add", "upstream", repo], dst);
+git(["remote", "rename", "origin", "upstream"], dst);
 console.log(`full verify clone at ${sha} -> ${dst}`);

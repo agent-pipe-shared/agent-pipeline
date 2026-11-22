@@ -114,7 +114,7 @@ function checkEvidenceFreshness(relPath) {
       verifyEvidence: verifyRead.data,
       securityEvidence: { path: SECURITY_EVIDENCE_DEFAULT_PATH, raw: securityRead.raw, data: securityRead.data },
     });
-    return validation.ok && validation.pCtx.srcCommit === data?.commit && validation.recordCommit === pCtx.srcCommit;
+    return validation.ok && validation.sourceCommit === data?.commit && validation.recordCommit === pCtx.srcCommit;
   };
   // The evidence-only carry-forward (candidate 19, D4b/E3; active by default) is the second way a record bound to an earlier commit stays
   // fresh. Its refusal reason is shown next to the stable code, so a refused push says why the carry did not apply.

@@ -10819,7 +10819,7 @@ test("rebwire req5-2: an uninformed session reaches a finished rebase by followi
   const continued = spawnSync("git", ["-c", "core.editor=true", "rebase", "--continue"], {
     cwd: dir,
     encoding: "utf8",
-    env: { ...process.env, PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
+    env: { ...process.env, GIT_EDITOR: "true", PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
   });
   assert.equal(continued.status, 0, continued.stderr);
   // The rebase really finished, and no fresh human signature was involved anywhere above.
@@ -11118,7 +11118,7 @@ test("rebdead positive-4: git rebase --continue is admitted, and once the confli
   const continued = spawnSync("git", ["-c", "core.editor=true", "rebase", "--continue"], {
     cwd: dir,
     encoding: "utf8",
-    env: { ...process.env, PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
+    env: { ...process.env, GIT_EDITOR: "true", PATH: `${rbTrueShimDir()}${delimiter}${process.env.PATH ?? ""}` },
   });
   assert.equal(continued.status, 0, continued.stderr);
   assert.equal(existsSync(join(dir, ".git", "rebase-merge")), false);
