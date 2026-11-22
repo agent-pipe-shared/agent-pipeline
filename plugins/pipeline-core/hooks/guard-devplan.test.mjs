@@ -258,12 +258,52 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
   check("DP04 allow  no state file at all", "Edit", "src/foo.ts", ALLOW, { projectDir: dir, stderrEmpty: true });
 }
 
-// ---- DP05 gate blocking, state present but no activeFeature -> allow --------------------
+// ---- DP05 gate blocking, state present but no activeFeature -> allow with warning on product paths, silent on handover/docs/backlog (QG-04 restatement, ADR-0113 / C34-F2) ----
 {
   const dir = freshDir("no-feature");
   writeManifest(dir, MANIFEST_BLOCKING);
   writeState(dir, NO_FEATURE_STATE);
-  check("DP05 allow  no activeFeature in state", "Edit", "src/foo.ts", ALLOW, { projectDir: dir, stderrEmpty: true });
+  check("DP05 allow  no activeFeature in state warns on product edit (ADR-0113)", "Edit", "src/foo.ts", ALLOW, {
+    projectDir: dir,
+    stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "set-feature", "mini"],
+  });
+  check("DP05b allow no activeFeature in state stays silent on docs/handover/backlog", "Edit", "docs/state.md", ALLOW, {
+    projectDir: dir,
+    stderrEmpty: true,
+  });
+  check("DP05c allow no activeFeature in state stays silent on backlog item", "Edit", "backlog/items/item.md", ALLOW, {
+    projectDir: dir,
+    stderrEmpty: true,
+  });
+}
+
+// ---- C34-F2 (ADR-0113): closed-feature artifacts (spec.md, PRD, acceptance) are permanently write-protected ----
+{
+  const dir = freshDir("closed-feature-artifacts");
+  writeManifest(dir, MANIFEST_BLOCKING);
+  writeState(dir, {
+    schema: "pipeline.state.v0",
+    planApproved: false,
+    closedFeatures: [{ id: "feat-alpha", planPath: "specs/feat-alpha/prd.md", closedAt: "2026-11-21T12:00:00.000Z" }],
+  });
+  for (const sealed of ["specs/feat-alpha/prd.md", "specs/feat-alpha/spec.md", "specs/feat-alpha/acceptance.md", "specs/feat-alpha/evidence/human-acceptance.md"]) {
+    check(`C34-F2 block closed feature artifact (${sealed}) with no activeFeature`, "Edit", sealed, BLOCK, {
+      projectDir: dir,
+      stderrIncludes: ["GUARD-CLOSED-FEATURE-ARTIFACT", "feat-alpha"],
+    });
+  }
+  check("C34-F2 allow new feature draft spec while feat-alpha is closed", "Edit", "specs/feat-beta/spec.md", ALLOW, {
+    projectDir: dir,
+    stderrEmpty: true,
+  });
+  writeState(dir, {
+    ...UNAPPROVED_STATE,
+    closedFeatures: [{ id: "feat-alpha", planPath: "specs/feat-alpha/prd.md", closedAt: "2026-11-21T12:00:00.000Z" }],
+  });
+  check("C34-F2 block closed feature spec.md even while another activeFeature is in draft", "Edit", "specs/feat-alpha/spec.md", BLOCK, {
+    projectDir: dir,
+    stderrIncludes: ["GUARD-CLOSED-FEATURE-ARTIFACT", "feat-alpha"],
+  });
 }
 
 // ---- DP06 approval alone stays design-gated; implementation phase admits edits ----------

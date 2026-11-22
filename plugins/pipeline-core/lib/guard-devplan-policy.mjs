@@ -1,32 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 /**
- * The dev-plan gate's exempt write prefixes, and its pure verdict function, in a
- * module a reader can import.
- *
- * `guard-devplan.mjs` is a hook SCRIPT: it runs its whole decision at import
- * time and calls `process.exit()`. Anything that merely wants to *know* its
- * policy therefore cannot import it — the importing process dies. Before this
- * module the only way to state the list elsewhere was to type it out again, and
- * a hand-copied second copy of a rule a guard owns is precisely the drift this
- * repository has been bitten by twice in one block.
- *
- * So the value lives here, with exactly one owner: the guard imports it to
- * enforce, and the obligations generator (a source-checkout tool, so its path is
- * deliberately not named here -- a shipped file must not point a consumer at
- * something only this repository has) imports it to tell agents about it. A
- * prefix added here reaches both at once, and the generator's contract test goes
- * red until the shipped document is regenerated.
- *
- * `devPlanGateVerdict()` below carries the SAME "one owner, two readers" shape
- * for the gate's full decision, not just its exempt-prefix list: `guard-
- * devplan.mjs`'s Edit|Write lane calls it and translates the verdict into its
- * own exit-code/stderr protocol; `guard-lifecycle-ready.mjs`'s `GUARD-DEVPLAN-
- * SHELL` check (the `Bash|PowerShell` lane, closing the same route-choice gap
- * `GUARD-TESTPATH-SHELL` closed for the test-path authority gate) calls the
- * IDENTICAL function against every write-target candidate a shell command's
- * syntax shows it touching (`lib/protected-test-paths.mjs`'s
- * `extractShellWriteTargets()`) — so the two lanes can never independently
- * decide a path's dev-plan-gate fate differently from each other.
+ * Shared Dev-Plan-Gate exempt prefixes and pure verdict function (`devPlanGateVerdict`),
+ * consumed by `hooks/guard-devplan.mjs` (Edit|Write), `hooks/guard-lifecycle-ready.mjs`
+ * (`GUARD-DEVPLAN-SHELL`), `evaluateStagedDevPlanPaths`, and the obligations generator.
  */
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
@@ -309,41 +285,10 @@ export function unverifiedApprovalAdvisory(admission, state) {
 }
 
 
-/**
- * Why `scratch/` is here, and why it is the safest of the five rather than the
- * riskiest (kept with the value it explains):
- *
- * The Pipeline's own shipped instructions send every agent to `scratch/` and
- * describe it as the one place needing no exception —
- * `skills/pipeline-start/SKILL.md` calls it "the only location the containment
- * guard permits without an exception", and the Goldfish briefing template says
- * the same. Both were speaking about the CONTAINMENT guard
- * (`guard-lifecycle-ready`), which does permit it, while this gate blocked it in
- * the `draft` phase — the phase every fresh project starts in. A consumer
- * following the shipped instruction was refused by a guard the instruction had
- * never cleared, and pointed at a plan approval that has nothing to do with
- * writing a throwaway probe script.
- *
- * `docs/`, `specs/`, `.claude/` and `backlog/` are tracked directories whose
- * contents ship; `scratch/` holds throwaways by definition. Implementation
- * smuggled there is not implementation until it moves into a real source path,
- * and that move is exactly what this gate still catches.
- *
- * backlog: 2026-08-08-shipped-guidance-sends-agents-to-a-directory-a-gate-refuses.md
- */
+/** Default exempt prefixes (`scratch/` is unconditional throwaway space; `docs/`, `specs/`, `.claude/`, `backlog/` are non-product coordination). */
 export const DEFAULT_EXEMPT_PREFIXES = Object.freeze(["docs/", "specs/", ".claude/", "backlog/", "scratch/"]);
 
-// ALF-C-P20-04B (AC-207): the scaffold the onboarding route itself writes
-// (lib/project-onboarding-v3.mjs plan targets: .gitignore, .gitattributes, AGENTS.md, pipeline.user.yaml,
-// architecture/map/*, project/*) is lifecycle coordination, not product implementation, so it is
-// committable in the draft lifecycle. Kept separate from DEFAULT_EXEMPT_PREFIXES (which generated
-// guidance mirrors). Exact files match exactly; no product path (src/, tests/) is admitted.
-// C19-Q8: the onboarding seeds `.gitattributes` (evidence line endings) in the first commit, so it belongs here with `.gitignore`.
-// C20b G20-52 (live Claude greenfield 2026-11-07): the onboarding seeds `VERSION` (consumer release = version tag, G20-42) in the same
-// scaffold, and the staged-commit check refused it GUARD-DEVPLAN-LIFECYCLE twice (scaffold commit, architecture commit); it is
-// release coordination, not product implementation, so it belongs here too.
-// C31 L5: the onboarding also seeds a root README.md skeleton; the ONE exact root file is admitted (never a nested or suffixed README),
-// so the scaffold commit and the agent's later README edits are never refused by the lifecycle gate. `backlog/` is already an exempt prefix.
+// ALF-C-P20-04B / C19-Q8 / G20-52 / C31-L5: onboarding-seeded lifecycle/release scaffold committable in draft phase.
 const ONBOARDING_SCAFFOLD_EXACT_PATHS = Object.freeze([".gitignore", ".gitattributes", "AGENTS.md", "pipeline.user.yaml", "VERSION", "README.md"]);
 const ONBOARDING_SCAFFOLD_PREFIXES = Object.freeze(["architecture/", "project/"]);
 
@@ -420,6 +365,57 @@ export function approvedArchitectureEditNotice(relPath, projectDir) {
   if (!receipt.targets.some((target) => String(target?.path ?? "").toLowerCase() === slashed)) return null;
   return `Notice: ${slashed} is a file of the approved architecture design (design digest ${receipt.designSha256}). This edit is admitted, but the next architecture inspection refuses it as ARCHITECTURE-DESIGN-ARTIFACT-DRIFT. `
     + "To change the architecture, change the approved design through the PO's reopen-design step and a new approval, which writes this file again; otherwise restore its bytes before the next inspection.";
+}
+
+export const CLOSED_FEATURE_ARTIFACT_DENIAL_CODE = "GUARD-CLOSED-FEATURE-ARTIFACT";
+export const NO_ACTIVE_FEATURE_ADVISORY_CODE = "GUARD-DEVPLAN-NO-ACTIVE-FEATURE";
+
+/** ADR-0113 (C34-F2): closed features' PRD, spec.md and acceptance record are permanently write-protected across Edit/Write and shell lanes. */
+export function closedFeatureArtifactDenial(relPath, state) {
+  if (!Array.isArray(state?.closedFeatures) || state.closedFeatures.length === 0) return null;
+  const target = normalize(posix.normalize(String(relPath ?? "").replace(/\\/g, "/")));
+  for (const entry of state.closedFeatures) {
+    const id = typeof entry?.id === "string" && entry.id !== "" ? entry.id : null;
+    const rawPlan = typeof entry?.planPath === "string" && entry.planPath !== "" ? posix.normalize(entry.planPath.replace(/\\/g, "/")) : null;
+    const sealed = new Set();
+    if (rawPlan !== null) {
+      sealed.add(normalize(rawPlan));
+      if (normalize(rawPlan).startsWith("specs/")) {
+        const dir = posix.dirname(rawPlan);
+        sealed.add(normalize(`${dir}/spec.md`));
+        sealed.add(normalize(`${dir}/acceptance.md`));
+        sealed.add(normalize(`${dir}/evidence/human-acceptance.md`));
+      }
+    }
+    if (id !== null) {
+      sealed.add(normalize(`specs/${id}/prd.md`));
+      sealed.add(normalize(`specs/${id}/spec.md`));
+      sealed.add(normalize(`specs/${id}/acceptance.md`));
+      sealed.add(normalize(`specs/${id}/evidence/human-acceptance.md`));
+    }
+    if (sealed.has(target)) {
+      return [
+        `BLOCKED (guard-devplan, plugin pipeline-core): ${CLOSED_FEATURE_ARTIFACT_DENIAL_CODE}: "${relPath}" is a sealed artifact of closed feature "${id ?? "closed"}".`,
+        "Closed feature PRDs, specifications (spec.md), and acceptance records are permanently write-protected (ADR-0113).",
+        "Start a new feature (`set-feature --id <new-id> --plan-path specs/<new-id>/prd.md`) instead of editing a closed feature's artifacts.",
+      ].join("\n");
+    }
+  }
+  return null;
+}
+
+/** ADR-0113 (C34-F2): between features (no activeFeature), routine docs/backlog/specs/handover stay silent; product-code edits allow with a warning. */
+export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate) {
+  const customExempt = Array.isArray(gate?.exemptPaths) ? gate.exemptPaths.filter((p) => typeof p === "string" && p !== "") : [];
+  const betweenFeaturePrefixes = [...DEFAULT_EXEMPT_PREFIXES, ".agent-pipeline/", "telemetry/", ...customExempt];
+  if (normalizedPath === "history.md"
+    || betweenFeaturePrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+    || isOnboardingScaffoldPath(normalizedPath)) return null;
+  const text = [
+    `[guard-devplan] WARNING (${NO_ACTIVE_FEATURE_ADVISORY_CODE}, ADR-0113): editing product path "${relPath}" with no activeFeature in Pipeline State is admitted, but untracked by an active feature.`,
+    "Start a feature (`set-feature --id <id> --plan-path specs/<id>/prd.md` and `submit-plan`) or submit a `mini` change (`submit-plan --profile mini`) before continuing product implementation.",
+  ].join("\n");
+  return { code: NO_ACTIVE_FEATURE_ADVISORY_CODE, text };
 }
 
 /**
@@ -529,9 +525,16 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
     };
   }
 
+  const closedDenial = stagedCommit ? null : closedFeatureArtifactDenial(relPath, state);
+  if (closedDenial !== null) return { verdict: "block", reason: closedDenial };
+
   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
-    return { verdict: "allow" }; // no active feature -- nothing to enforce
+    if (!stagedCommit && !forceLifecycleGate) {
+      const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate);
+      if (noFeatureWarn !== null) return { verdict: "allow", advisory: noFeatureWarn.text, advisoryCode: noFeatureWarn.code };
+    }
+    return { verdict: "allow" }; // no active feature -- exempt between-feature work stays silent
   }
 
   if (statePath === join(projectDir, NEUTRAL_STATE)) {

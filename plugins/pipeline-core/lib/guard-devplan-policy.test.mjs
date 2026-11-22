@@ -205,3 +205,42 @@ test("staged settings preserve hook authority while allowing unrelated settings 
     assert.equal(firstHooks.findings[0].code, "PIPELINE-HOOKS-SETTINGS-CHANGE-FORBIDDEN");
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+test("C34-F2 (ADR-0113): devPlanGateVerdict permanently blocks closed-feature PRD/spec/acceptance and warns on product edits without activeFeature while keeping close commits unblocked", async () => {
+  const { devPlanGateVerdict } = await import("./guard-devplan-policy.mjs");
+  const root = mkdtempSync(join(tmpdir(), "devplan-c34-f2-"));
+  try {
+    mkdirSync(join(root, ".claude"), { recursive: true });
+    writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
+    writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      planApproved: false,
+      closedFeatures: [{ id: "closed-one", planPath: "specs/closed-one/prd.md", closedAt: "2026-11-21T00:00:00.000Z" }],
+    }));
+
+    for (const sealed of ["specs/closed-one/prd.md", "specs/closed-one/spec.md", "specs/closed-one/acceptance.md", "specs/closed-one/evidence/human-acceptance.md"]) {
+      const res = devPlanGateVerdict({ filePath: sealed, projectDir: root });
+      assert.equal(res.verdict, "block", sealed);
+      assert.match(res.reason, /GUARD-CLOSED-FEATURE-ARTIFACT/u);
+    }
+
+    const closeCommit = evaluateStagedDevPlanPaths({
+      projectDir: root,
+      stagedPaths: ["specs/closed-one/acceptance.md", "docs/state.md"],
+    });
+    assert.equal(closeCommit.ok, true, "staged close commit of acceptance.md and handover stays unblocked");
+
+    const productEdit = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: root });
+    assert.equal(productEdit.verdict, "allow");
+    assert.equal(productEdit.advisoryCode, "GUARD-DEVPLAN-NO-ACTIVE-FEATURE");
+    assert.match(productEdit.advisory, /set-feature.*mini/su);
+
+    for (const between of ["docs/state.md", "backlog/items/x.md", "specs/next-feat/spec.md", "README.md", "HISTORY.md"]) {
+      const res = devPlanGateVerdict({ filePath: between, projectDir: root });
+      assert.equal(res.verdict, "allow", between);
+      assert.equal(res.advisory, undefined, `${between} stays silent between features`);
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

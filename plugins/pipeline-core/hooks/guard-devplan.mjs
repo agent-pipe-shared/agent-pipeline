@@ -148,7 +148,7 @@ import {
   validatePortablePipelineState,
 } from "../lib/project-authority.mjs";
 import { derivePlanLifecycle } from "../lib/plan-spec-state-v2.mjs";
-import { completedFeaturePackageEditDenial, designAdvisoryAdmission, designAdvisoryRemediation, lifecycleDesignApprovalDenial, isDispatchRecordCoordinationPath, isOnboardingScaffoldPath, unverifiedApprovalAdvisory } from "../lib/guard-devplan-policy.mjs";
+import { closedFeatureArtifactDenial, completedFeaturePackageEditDenial, designAdvisoryAdmission, designAdvisoryRemediation, lifecycleDesignApprovalDenial, isDispatchRecordCoordinationPath, isOnboardingScaffoldPath, noActiveFeatureProductEditAdvisory, unverifiedApprovalAdvisory } from "../lib/guard-devplan-policy.mjs";
 // NVA-B-REBWIRE-1 (backlog: 2026-09-01-an-authorized-rebase-demands-a-fresh-po-signature-
 // after-every-conflict.md): the dev-plan gate's ONE relief and its denial disclosure, owned by
 // the policy module both of this gate's lanes already share, never re-decided here. See that
@@ -474,9 +474,17 @@ try {
   ]);
 }
 
+const closedDenial = closedFeatureArtifactDenial(relPath, state);
+if (closedDenial !== null) emit(2, [closedDenial]);
+
 const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
 if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
-  process.exit(0); // no active feature -- nothing to enforce
+  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate);
+  if (noFeatureWarn !== null) {
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
+    emit(0, [noFeatureWarn.text]);
+  }
+  process.exit(0); // no active feature -- routine between-feature paths stay silent
 }
 
 if (statePath === join(projectDir, NEUTRAL_STATE)) {
