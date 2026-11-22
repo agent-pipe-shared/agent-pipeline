@@ -85,10 +85,11 @@ export const GH_DELIVERY_CODES = Object.freeze([
   "DELIVERY-UNSUPPORTED-PR-RETARGET",
   "DELIVERY-UNSUPPORTED-CROSS-REPO",
   "DELIVERY-PR-BINDING-INCOMPLETE",
+  "DELIVERY-GH-AUTH-HOST-MUTATION",
   "DELIVERY-GH-UNCLASSIFIED",
 ]);
 
-const [PLATFORM_MERGE, ARTIFACT_HANDOFF, API_MUTATION, PR_RETARGET, CROSS_REPO, BINDING_INCOMPLETE, UNCLASSIFIED] =
+const [PLATFORM_MERGE, ARTIFACT_HANDOFF, API_MUTATION, PR_RETARGET, CROSS_REPO, BINDING_INCOMPLETE, AUTH_HOST_MUTATION, UNCLASSIFIED] =
   GH_DELIVERY_CODES;
 
 // The three readings of a backslash scanShell takes (see its header): a POSIX escape, a Windows path separator, the
@@ -414,7 +415,8 @@ function classifyGhArgs(args) {
   const sub = rest[0];
   if (top === "auth") {
     if (sub === "status") return READ_ONLY;
-    return unclassified(
+    return refused(
+      AUTH_HOST_MUTATION,
       "gh auth switch/login/logout mutates the host-wide GitHub CLI account state and is not run by an agent; ask the PO to switch accounts in an attended terminal (use `gh auth status` to inspect accounts read-only)",
     );
   }

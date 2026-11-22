@@ -38,12 +38,14 @@ const API_MUTATION = "DELIVERY-UNSUPPORTED-API-MUTATION";
 const PR_RETARGET = "DELIVERY-UNSUPPORTED-PR-RETARGET";
 const CROSS_REPO = "DELIVERY-UNSUPPORTED-CROSS-REPO";
 const BINDING_INCOMPLETE = "DELIVERY-PR-BINDING-INCOMPLETE";
+const AUTH_HOST_MUTATION = "DELIVERY-GH-AUTH-HOST-MUTATION";
 const UNCLASSIFIED = "DELIVERY-GH-UNCLASSIFIED";
 
 /** The closed code list of design note section 2, sorted for comparison. */
 const EXPECTED_CODES = [
   ARTIFACT_HANDOFF,
   API_MUTATION,
+  AUTH_HOST_MUTATION,
   BINDING_INCOMPLETE,
   CROSS_REPO,
   UNCLASSIFIED,
@@ -97,6 +99,9 @@ const BRIEFED_CASES = [
   readOnly("gh api repos/o/r/pulls/12"),
   readOnly("gh pr diff 12"),
   readOnly("gh pr checks 12"),
+
+  // Host-wide GitHub CLI account mutation: refused with dedicated code (D35-1).
+  refused(AUTH_HOST_MUTATION, "gh auth switch --hostname github.com --user other"),
 
   // Fail closed: a gh word the allowlist does not know is refused, never waved through.
   refused(UNCLASSIFIED, "gh pr frobnicate"),
@@ -399,12 +404,12 @@ test("D230: the most severe result wins: a rerun beside a pull request create st
   assert.equal(classifyGhCommand("gh run watch 1 && gh run rerun 1").kind, "ci-rerun");
 });
 
-test("C33b S10: gh auth switch/login/logout stays refused as unclassified and names the PO terminal reason while gh auth status stays read-only", () => {
+test("D35-1: gh auth switch/login/logout fails closed with DELIVERY-GH-AUTH-HOST-MUTATION and names the PO terminal reason while gh auth status stays read-only", () => {
   assert.equal(classifyGhCommand("gh auth status").kind, "read-only");
-  for (const cmd of ["gh auth switch -u other", "gh auth login", "gh auth logout"]) {
+  for (const cmd of ["gh auth switch -u other", "gh auth switch --hostname github.com --user other", "gh auth login", "gh auth logout"]) {
     const res = classifyGhCommand(cmd);
     assert.equal(res.kind, "refused", cmd);
-    assert.equal(res.code, UNCLASSIFIED, cmd);
+    assert.equal(res.code, AUTH_HOST_MUTATION, cmd);
     assert.match(res.reason, /mutates the host-wide GitHub CLI account state.*attended terminal/u, cmd);
   }
 });

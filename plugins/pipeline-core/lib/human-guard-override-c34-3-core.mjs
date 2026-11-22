@@ -435,6 +435,32 @@ export function recoveryRoute(code, toolName, toolInput, paths = [], context = {
         },
       };
   }
+  const ghAuthMutation = Array.isArray(context.denials)
+    && context.denials.some((denial) => /\bDELIVERY-GH-AUTH-HOST-MUTATION\b/u.test(String(denial?.reason ?? "")));
+  if (ghAuthMutation) {
+    return {
+      status: "external-operator-required",
+      code: "HGO-EXTERNAL-GH-AUTH-REQUIRED",
+      nextAction: {
+        kind: "external-operator",
+        executionBoundary: "attended-host-terminal",
+        invocation: "user-copy-only",
+        action: {
+          toolName,
+          toolInputSha256: sha(toolInput),
+          repositoryRoot: root,
+          ...(toolName === "Bash" && command.length > 0
+            ? (() => {
+              let copyCommand = null;
+              try { copyCommand = boundedOpaqueCopyCommand(command); } catch { copyCommand = null; }
+              return { command, copyCommand };
+            })()
+            : { command: null, copyCommand: null }),
+        },
+        reason: "mutating the host-wide GitHub CLI account state affects every session on this machine and must be run by the PO in an attended terminal",
+      },
+    };
+  }
   const deniedPushCommand = commandIsGitPush(command);
   if (code === "HGO-PUBLICATION-REQUIRED" || deniedPushCommand) {
     // Classify ONLY when the denied command is itself a push. A publication-authority

@@ -2599,6 +2599,26 @@ test("C29-C6: a denied push-init.mjs keeps the destination it froze: branch appr
   }
 });
 
+test("D35-1: a denied gh auth switch routes to HGO-EXTERNAL-GH-AUTH-REQUIRED (attended-host-terminal, user-copy-only) instead of HGO-NARROWER-PUBLICATION-REQUIRED", () => {
+  const root = fixture();
+  try {
+    const command = "gh auth switch --hostname github.com --user other";
+    const ghAuthDenial = [{
+      guard: "guard-push.mjs",
+      reason: "[guard-push] DELIVERY-GH-AUTH-HOST-MUTATION: gh auth switch/login/logout mutates the host-wide GitHub CLI account state and is not run by an agent; ask the PO to switch accounts in an attended terminal.",
+    }];
+    const observed = pushDenial(root, command, ghAuthDenial);
+    assert.equal(observed.status, "external-operator-required");
+    assert.equal(observed.code, "HGO-EXTERNAL-GH-AUTH-REQUIRED");
+    assert.equal(observed.nextAction.executionBoundary, "attended-host-terminal");
+    assert.equal(observed.nextAction.invocation, "user-copy-only");
+    assert.equal(observed.nextAction.action.command, command);
+    assert.equal(JSON.stringify(observed).includes("refs/heads/main"), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("a non-push git apply --check command whose patch path says push never selects push recovery", () => {
   const root = fixture();
   try {

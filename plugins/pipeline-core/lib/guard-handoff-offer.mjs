@@ -40,11 +40,12 @@ const SHA256 = /^[a-f0-9]{64}$/u;
 const EVENT_ID_PREFIX = "guard-handoff-offer:";
 const OPERATION_CLASS_PREFIX = "external-operator-handoff:";
 
-/** The exact three `recoveryRoute()` codes whose status is `external-operator-required`. */
+/** The exact `recoveryRoute()` codes whose status is `external-operator-required`. */
 export const GUARD_HANDOFF_OFFER_CODES = Object.freeze([
   "HGO-EXTERNAL-SENSITIVE-INPUT",
   "HGO-EXTERNAL-PROJECT-BOUNDARY",
   "HGO-EXTERNAL-ADAPTER-BOUNDARY",
+  "HGO-EXTERNAL-GH-AUTH-REQUIRED",
 ]);
 
 /** The four omissions `validateCommandOfferEvent` makes mandatory; this seam adds none. */

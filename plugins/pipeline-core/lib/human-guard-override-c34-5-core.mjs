@@ -488,11 +488,25 @@ export function recordHumanGuardDenial({
     : repositoryObservation(repo.root, spawn, repo.planningDeadline);
   hgoProgress("hgo-observed");
   if (denials.some(({ guard }) => String(guard) === "guard-push.mjs")) {
-    return recoveryRoute("HGO-PUBLICATION-REQUIRED", toolName, toolInput, [], {
-      root: repo.root,
-      pluginRoot,
-      repository,
-    });
+    const pushRoute = recoveryRoute(
+      eligible.code === "HGO-NONOVERRIDABLE-SECRET" ? "HGO-NONOVERRIDABLE-SECRET" : "HGO-PUBLICATION-REQUIRED",
+      toolName,
+      toolInput,
+      [],
+      { root: repo.root, pluginRoot, repository, denials },
+    );
+    return pushRoute.status === "external-operator-required" && routeHandsCommandToHuman(pushRoute)
+      ? journaledExternalOperatorRoute(pushRoute, {
+        repo,
+        repository,
+        pluginRoot,
+        toolName,
+        denials,
+        eligiblePaths: eligible.paths,
+        nowMs,
+        appendCommandOffer,
+      })
+      : pushRoute;
   }
   const retryActions = denialRetryActions(denials);
   if (retryActions.length > 0) {

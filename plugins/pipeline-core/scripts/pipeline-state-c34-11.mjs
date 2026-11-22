@@ -802,10 +802,10 @@ export function criticalProofRefusalHint(code, renewal = "", mirror = null) {
   // three external paths, or exactly these three mirror paths -- never a mix.
   if (code === "CRITICAL-PROOF-EXTERNAL-PATH" && mirror !== null && typeof mirror?.request === "string"
     && typeof mirror?.authority === "string" && typeof mirror?.proof === "string") {
-    return " The three proof paths are one set, never mixed: either all three external paths the signing step printed (requestPath, authorityPath, proofPath: absolute, existing, outside this repository), "
+    return " The three proof paths are one set, never mixed: either all three external paths the signing step printed (requestPath, authorityPath naming <key-directory>/trust-policy.json -- never authority.json --, and proofPath: absolute, existing, outside this repository), "
       + `or all three of this repository's scratch mirror, exactly: --proof-request ${mirror.request} --proof-authority ${mirror.authority} --proof ${mirror.proof}.`;
   }
-  if (code === "CRITICAL-PROOF-EXTERNAL-PATH") return " The three proof paths must be absolute, must exist and must lie outside this repository: pass the requestPath, authorityPath and proofPath the signing step printed, never a copy under scratch/ or anywhere else in the project.";
+  if (code === "CRITICAL-PROOF-EXTERNAL-PATH") return " The three proof paths must be absolute, must exist and must lie outside this repository: pass the requestPath, authorityPath (<key-directory>/trust-policy.json, never authority.json) and proofPath the signing step printed, never a copy under scratch/ or anywhere else in the project.";
   if (code === "CRITICAL-ACTION-REQUEST-MISMATCH") return ` The signed request is not the one this action expects: sign the printed signatureCommand unchanged, because any edited value, --expires-at included, makes a different request.${renewal}`;
   // Candidate 29 (AGY run 3, R12): a push signed in the evening and approved the next morning failed here without naming the way on.
   if (code === "CRITICAL-ACTION-PROOF-EXPIRED") {

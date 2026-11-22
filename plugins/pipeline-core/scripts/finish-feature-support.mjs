@@ -7,6 +7,7 @@ import { dirname, isAbsolute, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
@@ -37,6 +38,9 @@ export const PO_HUMAN_APPROVAL = fileURLToPath(new URL("./po-human-approval.mjs"
 
 // C34-F1: the PO's signing step is the shared copy-safe block for the PO's own terminal, as at the design and push gates, never one raw line a terminal wraps.
 export const poSignBlock = (label, root, requestPath) => renderPoTerminalCommand({ label, executable: process.execPath, argv: [PO_HUMAN_APPROVAL, "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
+
+// C35: uniform bounded proof-wait readback for feature acceptance and SBOM override scratch proofs (subjectSha256 null because their proof filenames already bind intentSha256.slice(0, 16) and their request schemas are feature-acceptance / sbom-override rather than critical-action).
+export const closeSignatureWait = (root, proofPath, poCommand) => awaitSignatureFields({ root, proofPath, subjectSha256: null, signCommand: poCommand });
 
 // P3: the same five dispositions the coordinator accepts (the driver used to know only three and refused the rest before the coordinator spoke).
 export const IMPACT = new Set(["architecture-conforms", "architecture-changed", "architecture-decision-added", "architecture-decision-superseded", "architecture-summary-updated", "no-architecture-impact"]);

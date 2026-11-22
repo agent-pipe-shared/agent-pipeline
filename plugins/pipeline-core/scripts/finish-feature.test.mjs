@@ -1516,6 +1516,9 @@ test("C33-ACC-S3: signature mode, first call: the close stops after the Verify w
     const proofPath = requestPath.replace("request", "proof");
     assert.equal(asked.poCommand, poSignBlockOf(f, requestPath, "PO signs the feature acceptance"), "C34-F1: the one signing step, as the shared copy-safe block");
     assert.ok(asked.poCommand.split("\n").every((line) => line.length <= 72), `C34-F1: no line of the block is wider than the shared bound, so a terminal cannot wrap it: ${asked.poCommand}`);
+    assert.equal(asked.awaitSignature?.proofPath, proofPath, "C35: feature acceptance stop attaches awaitSignature for automatic proof-wait readback");
+    assert.equal(asked.awaitSignature?.reportBackRequired, false);
+    assert.equal(asked.awaitSignature?.waitAction?.argv?.includes("--subject"), false, "C35: subjectSha256 is null so observeProofFile accepts pipeline.feature-acceptance-request.v1");
     assert.doesNotMatch(asked.stop.repair, /sign-intent --repo-root/u, "C34-F1: the repair no longer carries the raw one-line command");
     assert.equal(asked.acceptanceRequest, requestPath);
     assert.ok(asked.stop.repair.includes(`${chatRerun(f)} --acceptance-proof ${proofPath}`), "the rerun names the proof the signing command writes");
@@ -2252,6 +2255,8 @@ test("C28c: a lockfile format without a reader stops the close with the repair a
     const proofPath = requestPath.replace("request", "proof");
     assert.match(stopped.stop.repair, /sign-intent/u); assert.ok(stopped.stop.repair.includes(`--sbom-override-proof ${proofPath}`)); assert.doesNotMatch(stopped.stop.repair, /literal words/u);
     assert.equal(stopped.poCommand, poSignBlockOf(f, requestPath, "PO signs the SBOM override"), "C34-F1: the SBOM signing step is the shared copy-safe block too"); assert.equal(stopped.sbomOverrideRequest, requestPath);
+    assert.equal(stopped.awaitSignature?.proofPath, proofPath, "C35: SBOM override stop attaches awaitSignature");
+    assert.equal(stopped.awaitSignature?.reportBackRequired, false);
     assert.doesNotMatch(stopped.stop.repair, /sign-intent --repo-root/u, "C34-F1: no raw one-line signing command in the repair");
     assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/audit-request.json")), false); assert.equal(existsSync(join(f.root, "specs/feature-abc/evidence/sbom")), false);
     assert.deepEqual(f.calls, [], "no Verify ran and nothing was asked of the human");

@@ -3543,7 +3543,7 @@ c11Case("C21B approve-critic-acknowledgement without proof flags prints the sign
     assert.match(partial.lines.join(" "), /requires --by and --critic-packet/u);
     const inside = join(fx.root, "scratch", "copy.json");
     const copied = capturedStderr(() => run([...verb, "--proof-request", inside, "--proof-authority", inside, "--proof", inside], deps));
-    assert.match(copied.lines.join(" "), /CRITICAL-PROOF-EXTERNAL-PATH\)\. The three proof paths must be absolute/u);
+    assert.match(copied.lines.join(" "), /CRITICAL-PROOF-EXTERNAL-PATH\)\. The three proof paths must be absolute.*trust-policy\.json, never authority\.json/u);
   } finally { console.log = originalLog; fx.cleanup(); }
 });
 
@@ -4044,7 +4044,8 @@ console.log("C29 R12 expired-proof hint complete.");
 
 // C30J-J1 (SM-1, C30-24): the phase set has one list, and the plan rejection names its route.
 {
-  const source = readFileSync(join(fileURLToPath(new URL(".", import.meta.url)), "pipeline-state.mjs"), "utf8");
+  const stateDir = fileURLToPath(new URL(".", import.meta.url));
+  const source = fs.readdirSync(stateDir).filter((name) => /^pipeline-state(?:-c34-\d+)?\.mjs$/u.test(name)).sort().map((name) => readFileSync(join(stateDir, name), "utf8")).join("\n");
   assert.equal(source.split('new Set(["design", "implementation"])').length - 1, 1, "the two inline phase sets are one named list");
   const root = mkdtempSync(join(tmpdir(), "c30j-j1-"));
   try {
