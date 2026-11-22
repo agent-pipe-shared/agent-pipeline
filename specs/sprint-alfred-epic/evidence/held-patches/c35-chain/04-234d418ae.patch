@@ -1,0 +1,337 @@
+diff --git a/plugins/pipeline-core/lib/pins/codex-own-session-audit-export-missing.test.mjs b/plugins/pipeline-core/lib/pins/codex-own-session-audit-export-missing.test.mjs
+index 9c03d0842978001c5884bb65a75cdf4104cc0785..cb569e5d03dde26dcf6faef14646bd2270467cdc 100644
+--- a/plugins/pipeline-core/lib/pins/codex-own-session-audit-export-missing.test.mjs
++++ b/plugins/pipeline-core/lib/pins/codex-own-session-audit-export-missing.test.mjs
+@@ -492,3 +492,60 @@ test("C29-C1 a lineage member over the byte bound is not read and its whole size
+     });
+   } finally { cleanup(fx); }
+ });
++
++test("C35 P0-3 & P2: large foreign session_meta (>512 KiB) and 0-byte rollout files do not degrade completeness, and sanitized forensics stay content-free", { skip: HOST_LIMIT }, () => {
++  const fx = fixture();
++  try {
++    // 1 MiB foreign session_meta (above the former 512 KiB headBytes cap) and a 0-byte file in the store.
++    put(fx, "2026/10", "foreign-huge-meta", fx.foreign, { payload: { pad: "m".repeat(1024 * 1024) } });
++    writeFileSync(join(fx.dir, "empty-rollout.jsonl"), "");
++    const userItem = (text) => ({
++      type: "message", role: "user", content: [{ type: "input_text", text }],
++      internal_chat_message_metadata_passthrough: { content_item_metadata: [{ provenance: { type: "user" } }] },
++    });
++    const waitLine = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "proof-present", proofPath: "scratch/p.json", waitedSeconds: 15, waitClass: "po-wait" });
++    put(fx, "2026/10", SESSION, fx.project, {
++      ts: "2026-10-19T10:00:00.000Z",
++      rows: [
++        at("2026-10-19T10:00:02.000Z", { type: "response_item", payload: userItem("SECRET-PROMPT-ONE") }),
++        at("2026-10-19T10:00:03.000Z", { type: "turn_context", payload: { model: "gpt-5.6-luna" } }),
++        at("2026-10-19T10:00:04.000Z", { type: "response_item", payload: { type: "function_call", name: "exec_command", call_id: "c1", arguments: "{\"cmd\":\"SECRET-CMD\"}" } }),
++        at("2026-10-19T10:00:05.000Z", { type: "response_item", payload: { type: "function_call_output", call_id: "c1", output: `BLOCKED (guard-git.mjs): GIT-03-MARKER-MISSING: SECRET-REASON\n${waitLine}` } }),
++        at("2026-10-19T10:00:25.000Z", { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "SECRET-ANSWER-ONE" }] } }),
++        at("2026-10-19T10:00:25.500Z", { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: usageOf(2), total_token_usage: usageOf(2) } } }),
++        at("2026-10-19T10:01:02.000Z", { type: "response_item", payload: userItem("SECRET-PROMPT-TWO") }),
++        at("2026-10-19T10:01:03.000Z", { type: "turn_context", payload: { model: "gpt-5.6-luna" } }),
++        at("2026-10-19T10:01:10.000Z", { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "SECRET-ANSWER-TWO" }] } }),
++        at("2026-10-19T10:01:10.500Z", { type: "event_msg", payload: { type: "token_count", info: { last_token_usage: usageOf(3), total_token_usage: usageOf(5) } } }),
++      ],
++    });
++    withEnv(ENV(fx), () => {
++      const out = audit(fx);
++      assert.equal(out.status, "available");
++      assert.equal(out.completeness, "complete", JSON.stringify(out.incompleteReasons));
++      assert.deepEqual(out.incompleteReasons, []);
++      assert.equal(out.scan.skippedCandidates, 0);
++      assert.equal(out.scan.emptyCandidateFiles, 1);
++      const [seg] = out.segments;
++      assert.equal(seg.turnCount, 2);
++      assert.equal(seg.turnContextCount, 2);
++      assert.equal(seg.humanTurnCount, 2);
++      assert.equal(seg.assistantResponseCount, 2);
++      assert.equal(seg.forensics.preFirstTurnMs, 2000);
++      assert.equal(seg.forensics.signatureWaitMs, 15000);
++      assert.equal(seg.forensics.activeTurnMs, (23500 + 8500) - 15000);
++      assert.deepEqual(seg.forensics.humanTurnIntervalsMs, [60000]);
++      assert.equal(seg.forensics.responseUsageCount, 2);
++      assert.deepEqual(seg.forensics.summedResponseUsage, usageOf(5));
++      assert.deepEqual(seg.forensics.refusalCounts, { "GIT-03-MARKER-MISSING": 1 });
++      assert.deepEqual(seg.forensics.toolNameCounts, { exec_command: 1 });
++      assert.equal(out.totals.humanTurns, 2);
++      assert.equal(out.totals.assistantResponses, 2);
++      assert.equal(out.totals.signatureWaitMs, 15000);
++      const text = JSON.stringify(out);
++      for (const secret of ["SECRET-PROMPT-ONE", "SECRET-PROMPT-TWO", "SECRET-CMD", "SECRET-REASON", "SECRET-ANSWER-ONE", "SECRET-ANSWER-TWO", SESSION, fx.project, fx.foreign, fx.codexHome]) {
++        assert.equal(text.includes(secret), false, `must not leak ${secret}`);
++      }
++    });
++  } finally { cleanup(fx); }
++});
+diff --git a/plugins/pipeline-core/lib/runner-own-session-audit.mjs b/plugins/pipeline-core/lib/runner-own-session-audit.mjs
+index fd9a0fc3b84f481aadfddabb21d77e379a8ab6c5..55e6d1f29fdbf4b5d91ad2b313aa27d5d7c3ad10 100644
+--- a/plugins/pipeline-core/lib/runner-own-session-audit.mjs
++++ b/plugins/pipeline-core/lib/runner-own-session-audit.mjs
+@@ -23,7 +23,7 @@ import { resolveModelRoleHostSessionIdentity } from './model-role-host-identity.
+ // record; `segmentBytes` bounds the bytes of all non-current members together and `recordBytes` the one record a page boundary splits.
+ const LIMIT = {
+   entries: 20_000, directories: 4_096, depth: 8,
+-  headBytes: 512 * 1024, headChunk: 16 * 1024, scanBytes: 256 * 1024 * 1024,
++  headBytes: 8 * 1024 * 1024, headChunk: 16 * 1024, scanBytes: 512 * 1024 * 1024,
+   windowBytes: 2 * 1024 * 1024, segmentBytes: 1024 * 1024 * 1024, recordBytes: 16 * 1024 * 1024,
+   repositorySessions: 2_048, segments: 64, lineageDepth: 16,
+ };
+@@ -98,6 +98,7 @@ function readAt(fd, start, end) {
+ /** The first complete line of a session file; never a clipped or in-progress record. */
+ function firstRecord(path, hook, LIM, scan) {
+   return withFile(path, hook, (fd, size) => {
++    if (size === 0) return { status: 'empty' };
+     const cap = Math.min(size, LIM.headBytes), parts = [];
+     for (let have = 0; have < cap;) {
+       const end = Math.min(cap, have + LIM.headChunk), chunk = readAt(fd, have, end);
+@@ -122,7 +123,7 @@ function parentOf(meta) {
+ 
+ /** Newest-first, repository-filtered enumeration. Foreign sessions are counted and discarded. */
+ function enumerate(storage, root, active, LIM, hook) {
+-  const scan = { entriesVisited: 0, directoriesVisited: 0, candidateFiles: 0, foreignSessions: 0, repositorySessions: 0,
++  const scan = { entriesVisited: 0, directoriesVisited: 0, candidateFiles: 0, emptyCandidateFiles: 0, foreignSessions: 0, repositorySessions: 0,
+     nonSessionFiles: 0, skippedCandidates: 0, bytesRead: 0 };
+   const reasons = new Set(), repository = [], activeFiles = [], stack = [{ path: storage, depth: 0 }], cache = new Map(), foreignIds = new Set();
+   let firstFailure = null, stop = false;
+@@ -155,6 +156,7 @@ function enumerate(storage, root, active, LIM, hook) {
+       if (scan.bytesRead >= LIM.scanBytes) { reasons.add('scan-byte-bound-reached'); stop = true; break; }
+       scan.candidateFiles += 1;
+       const path = join(directory.path, entry.name), head = firstRecord(path, hook, LIM, scan);
++      if (head.status === 'empty') { scan.emptyCandidateFiles += 1; continue; }
+       if (head.status === 'oversized') { scan.skippedCandidates += 1; firstFailure ??= 'record-bound-exceeded'; continue; }
+       if (head.status === 'incomplete' || !head.text.trim()) { scan.skippedCandidates += 1; continue; }
+       let row;
+@@ -225,6 +227,72 @@ function eventOf(row) {
+ }
+ 
+ const TOOL_CALL_TYPES = new Set(['function_call', 'custom_tool_call', 'local_shell_call']);
++const HOOK_DENIAL_RE = /BLOCKED \([^)\n]*\):\s*([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/u;
++const TYPED_REFUSAL_RE = /\\?"status\\?"\s*:\s*\\?"(?:refused|blocked)\\?"[\s\S]{0,400}?\\?"code\\?"\s*:\s*\\?"([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)\\?"/u;
++const MAX_FORENSIC_INTERVALS = 256;
++
++function outputTextOf(output) {
++  if (typeof output === 'string') return output;
++  if (!Array.isArray(output)) return output && typeof output === 'object' && typeof output.content === 'string' ? output.content : '';
++  return output.map(block => (typeof block === 'string' ? block : block && typeof block === 'object' && typeof block.text === 'string' ? block.text : '')).join('\n');
++}
++
++function proofWaitMsOf(text) {
++  if (typeof text !== 'string' || !text.includes('pipeline.signed-proof-wait.v1')) return 0;
++  for (const line of text.split(/\r?\n/u)) {
++    const trimmed = line.trim();
++    if (!trimmed.startsWith('{')) continue;
++    let value; try { value = JSON.parse(trimmed); } catch { continue; }
++    if (value && typeof value === 'object' && !Array.isArray(value) && value.schema === 'pipeline.signed-proof-wait.v1'
++      && value.waitClass === 'po-wait' && Number.isSafeInteger(value.waitedSeconds) && value.waitedSeconds >= 0) return value.waitedSeconds * 1000;
++  }
++  return 0;
++}
++
++function refusalCodeOf(text) {
++  if (typeof text !== 'string' || text === '') return null;
++  const match = HOOK_DENIAL_RE.exec(text) ?? TYPED_REFUSAL_RE.exec(text);
++  return match && match[1].length <= 64 ? match[1] : null;
++}
++
++function isProvenanceUserMessage(payload) {
++  if (payload?.type !== 'message' || payload?.role !== 'user' || !Array.isArray(payload.content)) return false;
++  const meta = payload.internal_chat_message_metadata_passthrough?.content_item_metadata;
++  return Array.isArray(meta) && meta.some(entry => entry?.provenance?.type === 'user');
++}
++
++function summarizeSegmentForensics(fold) {
++  const rawHuman = fold.provenanceHumanCount > 0 ? fold.provenanceHumanStamps : fold.legacyHumanStamps;
++  const humanTurnCount = fold.provenanceHumanCount > 0 ? fold.provenanceHumanCount : fold.legacyHumanCount;
++  const humanStamps = rawHuman.filter(ms => ms !== null);
++  const intervals = [];
++  for (let i = 1; i < humanStamps.length && intervals.length < MAX_FORENSIC_INTERVALS; i += 1) {
++    if (humanStamps[i] >= humanStamps[i - 1]) intervals.push(humanStamps[i] - humanStamps[i - 1]);
++  }
++  const preFirstTurnMs = fold.startMs !== null && humanStamps.length > 0 && humanStamps[0] >= fold.startMs
++    ? humanStamps[0] - fold.startMs : 'unavailable';
++  let activeSum = 0, activeKnown = humanStamps.length > 0 && rawHuman.length === humanStamps.length;
++  for (let i = 0; activeKnown && i < humanStamps.length; i += 1) {
++    const start = humanStamps[i], nextStart = i + 1 < humanStamps.length ? humanStamps[i + 1] : Infinity;
++    const answers = fold.responseStamps.filter(ms => ms >= start && ms <= nextStart);
++    if (answers.length === 0) { activeKnown = false; break; }
++    activeSum += Math.max(...answers) - start;
++  }
++  const activeTurnMs = activeKnown ? Math.max(0, activeSum - fold.signatureWaitMs) : 'unavailable';
++  return {
++    humanTurnCount,
++    forensics: {
++      preFirstTurnMs,
++      activeTurnMs,
++      signatureWaitMs: fold.signatureWaitMs,
++      humanTurnIntervalsMs: intervals,
++      responseUsageCount: fold.responseUsageCount,
++      summedResponseUsage: fold.responseUsageCount > 0 ? fold.summedResponseUsage : 'unavailable',
++      refusalCounts: fold.refusalCounts,
++      toolNameCounts: fold.toolNameCounts,
++    },
++  };
++}
+ 
+ /** The agent id a Codex spawn result names (`{"agent_id": ...}`, the shape the export reads too), or null. */
+ function spawnedAgentId(payload) {
+@@ -242,7 +310,10 @@ function spawnedAgentId(payload) {
+  */
+ function observe(member, root, LIM, hook, budget) {
+   const fold = { rows: 0, unparsed: 0, firstRow: undefined, lastRow: undefined, startMs: null, endMs: null, modelIdentity: 'unavailable',
+-    first: null, last: null, observations: 0, turns: 0, toolCalls: 0, spawned: new Set(), metaConflict: false };
++    first: null, last: null, observations: 0, turns: 0, toolCalls: 0, assistantResponses: 0, spawned: new Set(), metaConflict: false,
++    provenanceHumanCount: 0, provenanceHumanStamps: [], legacyHumanCount: 0, legacyHumanStamps: [], responseStamps: [],
++    signatureWaitMs: 0, prevTotalKey: null, responseUsageCount: 0,
++    summedResponseUsage: Object.fromEntries(COUNTER_KEYS.map(key => [key, 0])), refusalCounts: {}, toolNameCounts: {} };
+   const take = (line) => {
+     if (line.length === 0 || !line.toString('utf8').trim()) return;
+     if (line.length > LIM.recordBytes) { fold.unparsed += 1; return; }
+@@ -260,15 +331,49 @@ function observe(member, root, LIM, hook, budget) {
+       fold.turns += 1;
+       if (typeof row.payload?.model === 'string' && /^(?:gpt-|codex-|o[1-9])[A-Za-z0-9._-]{1,80}$/u.test(row.payload.model)) fold.modelIdentity = row.payload.model;
+     }
+-    if (row?.type === 'response_item' && TOOL_CALL_TYPES.has(row.payload?.type)) fold.toolCalls += 1;
+-    if (row?.type === 'response_item') { const spawned = spawnedAgentId(row.payload); if (spawned !== null) fold.spawned.add(spawned); }
+-    if (row?.type === 'event_msg' && row.payload?.type === 'token_count') {
+-      const usage = row.payload.info?.total_token_usage;
+-      if (usage && COUNTER_KEYS.every(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)) {
+-        fold.last = Object.fromEntries(COUNTER_KEYS.map(key => [key, usage[key]]));
+-        fold.first ??= fold.last;
+-        fold.observations += 1;
+-      } else fold.last = 'unavailable';
++    if (row?.type === 'response_item') {
++      if (isProvenanceUserMessage(row.payload)) {
++        fold.provenanceHumanCount += 1;
++        if (fold.provenanceHumanStamps.length <= MAX_FORENSIC_INTERVALS + 1) fold.provenanceHumanStamps.push(ms);
++      } else if (row.payload?.type === 'message' && row.payload?.role === 'assistant') {
++        fold.assistantResponses += 1;
++        if (ms !== null) fold.responseStamps.push(ms);
++      } else if (TOOL_CALL_TYPES.has(row.payload?.type)) {
++        fold.toolCalls += 1;
++        const toolKey = label(typeof row.payload?.name === 'string' ? row.payload.name.toLowerCase() : row.payload?.type);
++        fold.toolNameCounts[toolKey] = (fold.toolNameCounts[toolKey] ?? 0) + 1;
++      } else if (row.payload?.type === 'function_call_output' || row.payload?.type === 'custom_tool_call_output') {
++        const outText = outputTextOf(row.payload.output);
++        fold.signatureWaitMs += proofWaitMsOf(outText);
++        const refusal = refusalCodeOf(outText);
++        if (refusal !== null) fold.refusalCounts[refusal] = (fold.refusalCounts[refusal] ?? 0) + 1;
++      }
++      const spawned = spawnedAgentId(row.payload);
++      if (spawned !== null) fold.spawned.add(spawned);
++    }
++    if (row?.type === 'event_msg') {
++      if (row.payload?.type === 'user_message') {
++        fold.legacyHumanCount += 1;
++        if (fold.legacyHumanStamps.length <= MAX_FORENSIC_INTERVALS + 1) fold.legacyHumanStamps.push(ms);
++      } else if (row.payload?.type === 'task_complete' && ms !== null) {
++        fold.responseStamps.push(ms);
++      } else if (row.payload?.type === 'token_count') {
++        const usage = row.payload.info?.total_token_usage;
++        if (usage && COUNTER_KEYS.every(key => Number.isSafeInteger(usage[key]) && usage[key] >= 0)) {
++          fold.last = Object.fromEntries(COUNTER_KEYS.map(key => [key, usage[key]]));
++          fold.first ??= fold.last;
++          fold.observations += 1;
++        } else fold.last = 'unavailable';
++        const lastUsage = row.payload.info?.last_token_usage;
++        const totalKey = usage && typeof usage === 'object' ? JSON.stringify(usage) : null;
++        if (lastUsage && COUNTER_KEYS.every(key => Number.isSafeInteger(lastUsage[key]) && lastUsage[key] >= 0)
++          && (totalKey === null || totalKey !== fold.prevTotalKey)) {
++          if (totalKey !== null) fold.prevTotalKey = totalKey;
++          if (ms !== null) fold.responseStamps.push(ms);
++          fold.responseUsageCount += 1;
++          for (const key of COUNTER_KEYS) fold.summedResponseUsage[key] += lastUsage[key];
++        }
++      }
+     }
+   };
+   const { value, size, grew } = withFile(member.path, hook, (fd, length) => {
+@@ -301,6 +406,7 @@ function observe(member, root, LIM, hook, budget) {
+   const tokenCounters = fold.last ?? 'unavailable';
+   const delta = fold.observations >= 2 && tokenCounters !== 'unavailable'
+     ? Object.fromEntries(COUNTER_KEYS.map(key => [key, tokenCounters[key] - fold.first[key]])) : null;
++  const { humanTurnCount, forensics } = summarizeSegmentForensics(fold);
+   return {
+     sortMs: fold.startMs, role: member.role, depth: member.depth, sessionSha256: digest(member.id), spawnedIds: fold.spawned,
+     ...(member.parentId ? { parentSessionSha256: digest(member.parentId) } : {}),
+@@ -309,9 +415,10 @@ function observe(member, root, LIM, hook, budget) {
+     recordCount: fold.rows, unparsedRecordCount: fold.unparsed,
+     observation: value.read === size ? 'complete' : 'partial', unreadBytes: size - value.read, grewDuringRead: grew,
+     snapshotBytes: size, pages: value.pages, contentSha256: value.contentSha256, trailingPartialBytes: value.trailing,
+-    turnCount: fold.turns, toolCallCount: fold.toolCalls,
++    turnCount: fold.turns, turnContextCount: fold.turns, humanTurnCount, assistantResponseCount: fold.assistantResponses, toolCallCount: fold.toolCalls,
+     modelIdentity: fold.modelIdentity, tokenCounters, tokenObservations: fold.observations,
+     tokenDelta: delta && COUNTER_KEYS.every(key => delta[key] >= 0) ? delta : 'unavailable',
++    forensics,
+   };
+ }
+ 
+@@ -400,7 +507,12 @@ export function auditCurrentRunnerSession(options = {}, internals = undefined) {
+       unreadBytes, unreadSegments, unknownChildren, outsideChildren,
+       // Sums over the segments that were read. `status` says whether they are the whole lineage: a partial audit gives partial sums.
+       totals: { status: completeness, segments: segments.length, records: segments.reduce((sum, segment) => sum + segment.recordCount, 0),
+-        turns: segments.reduce((sum, segment) => sum + segment.turnCount, 0), toolCalls: segments.reduce((sum, segment) => sum + segment.toolCallCount, 0),
++        turns: segments.reduce((sum, segment) => sum + segment.turnCount, 0),
++        turnContexts: segments.reduce((sum, segment) => sum + segment.turnContextCount, 0),
++        humanTurns: segments.reduce((sum, segment) => sum + segment.humanTurnCount, 0),
++        assistantResponses: segments.reduce((sum, segment) => sum + segment.assistantResponseCount, 0),
++        toolCalls: segments.reduce((sum, segment) => sum + segment.toolCallCount, 0),
++        signatureWaitMs: segments.reduce((sum, segment) => sum + segment.forensics.signatureWaitMs, 0),
+         tokenDelta: tokenTotals },
+       limits: LIM, scan: found.scan,
+       lineage: { ancestors: distinct('parent'), descendants: distinct('child') },
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 2a40c327242f056dfa1ca3cb98db2ec8473af444..6487fc8cf17d8507ba14cf4db4a8bd8d85fbbf26 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -362,10 +362,26 @@ export function buildTimeline(format, records, actor, malformed) {
+     at: event.ms === null ? null : new Date(event.ms).toISOString(), actor, model: event.model,
+     usage: event.usage && { inputTokens: event.usage.input, outputTokens: event.usage.output, cacheWriteTokens: event.usage.cacheWrite, cacheReadTokens: event.usage.cacheRead },
+   }));
++  const firstStamp = stamps.length > 0 ? Math.min(...stamps) : null;
++  const lastStamp = stamps.length > 0 ? Math.max(...stamps) : null;
++  const firstHumanMs = humanIndexes.length > 0 ? events[humanIndexes[0]].ms : null;
++  const lastTurnStartMs = humanIndexes.length > 0 ? events[humanIndexes.at(-1)].ms : null;
++  const lastTurnDurationMs = humanTurns.length > 0 ? humanTurns.at(-1).durationMs : null;
++  const lastTurnEndMs = lastTurnStartMs !== null && lastTurnDurationMs !== null ? lastTurnStartMs + lastTurnDurationMs : null;
++  const turnTiming = observed && humanTurns.length > 0
++    ? {
++      preFirstTurnMs: firstStamp !== null && firstHumanMs !== null && firstHumanMs >= firstStamp ? firstHumanMs - firstStamp : null,
++      activeTurnMs: humanTurns.every((turn) => turn.durationMs !== null)
++        ? Math.max(0, humanTurns.reduce((sum, turn) => sum + turn.durationMs, 0) - signatureWaitMs)
++        : null,
++      postLastTurnMs: lastStamp !== null && lastTurnEndMs !== null && lastStamp >= lastTurnEndMs ? lastStamp - lastTurnEndMs : null,
++    }
++    : null;
+   return {
+     schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
+     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
+     toolResults: observed ? summarizeToolResults(events) : null,
++    turnTiming,
+     totals: {
+       grossMs, humanWaitMs, signatureWaitMs: observed ? signatureWaitMs : null,
+       netMs: grossMs !== null && humanWaitMs !== null ? grossMs - humanWaitMs : null,
+@@ -398,6 +414,10 @@ export function renderTimeline(timeline) {
+   if (timeline.malformedLines > 0) lines.push("", `Malformed lines skipped: ${timeline.malformedLines}`);
+   const totals = timeline.totals;
+   lines.push("", `TOTAL: run time gross ${secs(totals.grossMs)} | human wait ${secs(totals.humanWaitMs)}${totals.signatureWaitMs ? ` (of it signature wait ${secs(totals.signatureWaitMs)})` : ""} | run time net ${secs(totals.netMs)} | refusals ${na(totals.refusals)} | human turns ${na(totals.humanTurns)}`);
++  if (timeline.turnTiming !== null && timeline.turnTiming !== undefined) {
++    const tt = timeline.turnTiming;
++    lines.push(`Turn timing: pre-first-turn ${secs(tt.preFirstTurnMs)} | active turns ${secs(tt.activeTurnMs)} | post-last-turn ${secs(tt.postLastTurnMs)}`);
++  }
+   // C31-B9 (M0): after the existing lines, so those stay as they were.
+   const tool = timeline.toolResults;
+   if (tool === null) lines.push("", "Tool results: n/a (this format records no tool result)");
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 18fb429b94edb1e0316874cbbd9181bcb05d3717..51c32d20124bd40ff622d917523a54235da99af1 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -444,6 +444,9 @@ test("usage-ledger --timeline (codex rollout) counts provenance-user messages as
+     assert.equal(data.humanTurns.length, 2, "the harness insert is not a human turn");
+     assert.equal(data.humanTurns[0].chars, 5);
+     assert.deepEqual(data.totals, { grossMs: 30000, humanWaitMs: 20000, signatureWaitMs: 0, netMs: 10000, refusals: 0, humanTurns: 2 });
++    assert.deepEqual(data.turnTiming, { preFirstTurnMs: 1000, activeTurnMs: 9000, postLastTurnMs: 0 });
++    const rendered = run(["--timeline", file]);
++    assert.match(rendered.stdout, /Turn timing: pre-first-turn 1\.0 s \| active turns 9\.0 s \| post-last-turn 0\.0 s/u);
+   } finally {
+     rmSync(dir, { recursive: true, force: true });
+   }

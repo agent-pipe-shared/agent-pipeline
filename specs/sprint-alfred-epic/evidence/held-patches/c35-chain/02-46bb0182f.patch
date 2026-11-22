@@ -1,0 +1,1610 @@
+diff --git a/architecture/boundary-policy.json b/architecture/boundary-policy.json
+index 18aaf9a4280e689d49c5cac682c3b0d150b390f9..454504f13184f53b8d0cc22b06995ba49796c6a0 100644
+--- a/architecture/boundary-policy.json
++++ b/architecture/boundary-policy.json
+@@ -11,21 +11,5 @@
+       "reason": "recorded audit evidence; no product source"
+     }
+   ],
+-  "exceptions": [
+-    {
+-      "rule": "unowned-path",
+-      "path": "install-agy.mjs",
+-      "reason": "root installer entry point with no map module yet; mapping it is backlog (the-architecture-map-is-not-enforced)"
+-    },
+-    {
+-      "rule": "unowned-path",
+-      "path": "setup.mjs",
+-      "reason": "root installer entry point with no map module yet; mapping it is backlog (the-architecture-map-is-not-enforced)"
+-    },
+-    {
+-      "rule": "unowned-path",
+-      "path": "setup.test.mjs",
+-      "reason": "root installer entry point with no map module yet; mapping it is backlog (the-architecture-map-is-not-enforced)"
+-    }
+-  ]
++  "exceptions": []
+ }
+diff --git a/architecture/fitness-model.json b/architecture/fitness-model.json
+index 7a0b13aa3e70a8b56ad9f09763eaf6ebf6cb963c..fa9c9d3f0480ba1de2ee460b211eef90cfeee0df 100644
+--- a/architecture/fitness-model.json
++++ b/architecture/fitness-model.json
+@@ -147,14 +147,35 @@
+         "plugins/pipeline-core/scripts/check-backlog-state.mjs"
+       ]
+     },
++    {
++      "id": "governance",
++      "ownedPaths": [
++        "docs/operating-model.md",
++        "policies/**",
++        "roles/**",
++        "guardrails/**"
++      ],
++      "allowedDependencies": [],
++      "authorityEffects": [
++        "define-process-rules"
++      ],
++      "verificationEntryPoints": [
++        "plugins/pipeline-core/scripts/module-inventory.test.mjs"
++      ]
++    },
+     {
+       "id": "repo-tools",
+       "ownedPaths": [
+-        "scripts/**"
++        "scripts/**",
++        "install-agy.mjs",
++        "setup.mjs",
++        "setup.test.mjs"
+       ],
+       "allowedDependencies": [
+         "pipeline-core",
+         "pipeline-core-lib",
++        "pipeline-core-scripts",
++        "harness",
+         "schemas"
+       ],
+       "authorityEffects": [
+@@ -232,10 +253,30 @@
+       "to": "pipeline-core-scripts",
+       "rationale": "Test harness executes and inspects the plugin; it imports pipeline-core-scripts directly (ADR-0107)."
+     },
++    {
++      "from": "repo-tools",
++      "to": "pipeline-core",
++      "rationale": "Root installer entry point delegates to plugins/pipeline-core/install-agy.mjs (D35-2)."
++    },
+     {
+       "from": "repo-tools",
+       "to": "pipeline-core-lib",
+-      "rationale": "The repository's own operating tools import the plugin library directly (ADR-0107)."
++      "rationale": "The repository's own operating tools and root setup import the plugin library directly (ADR-0107, D35-2)."
++    },
++    {
++      "from": "repo-tools",
++      "to": "pipeline-core-scripts",
++      "rationale": "Root setup invokes plugin V3 bootstrap and toolchain preflight scripts (D35-2)."
++    },
++    {
++      "from": "repo-tools",
++      "to": "harness",
++      "rationale": "Root setup imports its split support helpers in harness/scripts (D35-2)."
++    },
++    {
++      "from": "repo-tools",
++      "to": "schemas",
++      "rationale": "Operating tools and root setup validate canonical schemas (ADR-0107, D35-2)."
+     },
+     {
+       "from": "pipeline-core-guard",
+diff --git a/architecture/map/governance.md b/architecture/map/governance.md
+index c8febadf2a67f446b66607d6069c3a2f21383e12..8267c851541af63001e733de1571d695ac9ea325 100644
+--- a/architecture/map/governance.md
++++ b/architecture/map/governance.md
+@@ -26,6 +26,8 @@ verificationEntryPoints:
+   - plugins/pipeline-core/scripts/module-inventory.test.mjs
+ adrReferences:
+   - ADR-0009
++  - ADR-0114
++  - ADR-0116
+ ---
+ 
+ # Module: governance
+diff --git a/architecture/map/harness.md b/architecture/map/harness.md
+index d1412fbe0755d8cadcbcb282bea5ef2be4abb157..ef1a632d1cea74920cf76477d2d5e24dfcca1201 100644
+--- a/architecture/map/harness.md
++++ b/architecture/map/harness.md
+@@ -33,6 +33,8 @@ verificationEntryPoints:
+   - harness/scripts/check-verify-case-completion-augmentation-policy.test.mjs
+ adrReferences:
+   - ADR-0063
++  - ADR-0107
++  - ADR-0109
+ ---
+ 
+ # Module: harness
+@@ -43,7 +45,7 @@ adrReferences:
+ - [schemas](schemas.md): The harness validates evidence against canonical schemas.
+ 
+ ## Responsibility
+-Verification runner, test orchestration, suite registration validation, and CI checks.
++Verification runner, test orchestration, suite registration validation, and CI checks. Harness scripts split below the 1,000-line bound in Candidate 34 retain their entry path and place pure-move sibling helpers (`*-c34-*.mjs`, `setup-support-part-*.mjs`) under `harness/scripts`.
+ 
+ ## Public Contracts
+ - `harness/scripts/verify.mjs`: Main test suite verification runner. It includes the staged private-identifier scanner's focused regression suite in the required local candidate checks. Registers the newer suites (recursive delete, Git author, dispatch-record liveness, design-package false-drift pin, the 24 declared onboarding case ids) and diagnoses the address root around the Verify run.
+diff --git a/architecture/map/index.md b/architecture/map/index.md
+index f4adfee24c89119abc04f015c3fec76f612fd24b..221b0bf9ba8a3c042746acb3a7366cae19e4a1e4 100644
+--- a/architecture/map/index.md
++++ b/architecture/map/index.md
+@@ -30,4 +30,4 @@ The repository is partitioned into 10 governed modules:
+ - [schemas](schemas.md): Canonical JSON schemas defining contracts, profiles, state, and receipts.
+ - [backlog](backlog.md): Sprint backlog items, evidence records, interruption baseline, and ledger history.
+ - [governance](governance.md): Canonical operating rules, agent roles, policies, and guardrails.
+-- [repo-tools](repo-tools.md): The repository's own operating tools (the top-level scripts folder), built on the plugin library.
++- [repo-tools](repo-tools.md): The repository's own operating tools (the top-level scripts folder and root setup/installer entry points), built on the plugin and harness layers.
+diff --git a/architecture/map/overview.html b/architecture/map/overview.html
+index dbc068203d9b50416c5e6312521ec972d017f0af..2c115422addc577485d37de53f3433b10841c86e 100644
+--- a/architecture/map/overview.html
++++ b/architecture/map/overview.html
+@@ -1,14 +1,14 @@
+ <!doctype html>
+ <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'">
+-<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="a189d53cc9281ca39cd08c2c6c2194defdabfeea4bcb9e63a8b7521a22815a83">
++<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="ae71cdb036388307e744b4347b88ff367d51d9d5917479b60bc4843114a18a2f">
+ <title>Architecture overview</title><style>
+ :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101a22;color:#e8f1f3}*{box-sizing:border-box}body{margin:0}a{color:#8de7d6}a:focus-visible,summary:focus-visible{outline:3px solid #ffd47c;outline-offset:3px}
+ header{padding:clamp(2rem,6vw,5rem) max(1.25rem,calc((100vw - 80rem)/2));background:linear-gradient(130deg,#173d4a,#1c2839 65%,#2c2840)}header h1{font-size:clamp(2.4rem,6vw,5rem);line-height:1.05;margin:.5rem 0 1rem}header p{max-width:70ch;color:#d0e2e3}.eyebrow{font-size:.75rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#96dfd4}
+ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contract-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem}.module,.contract,.contract-section{background:#1a2b35;border:1px solid #45616b;border-radius:1rem;padding:1.25rem;scroll-margin-top:1rem}.module:target,.contract:target{border-color:#ffd47c;box-shadow:0 0 0 2px #ffd47c}.module h2,.contract h3{overflow-wrap:anywhere}.module h2{margin:.4rem 0}.module p{margin:.5rem 0 1rem}.module .source{display:inline-block;margin-top:1rem}.small{font-size:.85rem;color:#b7c8cd;overflow-wrap:anywhere}details{border-top:1px solid #45616b;padding-top:.7rem}summary{cursor:pointer;font-weight:650}.contract-section{margin-top:2rem}.contract-grid{margin:1rem 0}.contract{background:#10242d}.contract h3{font-size:1rem;margin:0}.contract p{margin:.5rem 0 0}footer{padding:1.5rem;max-width:90rem;margin:auto;border-top:1px solid #45616b;color:#b7c8cd}code{overflow-wrap:anywhere}
+ </style></head><body><header><div class="eyebrow">Agent Pipeline · source-derived view</div><h1>Explore the architecture</h1>
+ <p>Start with a module, then follow its declared dependencies and public contracts. Keyboard links and openable details work without scripts or a server.</p>
+-<p><strong>10 governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>a189d53cc9281ca39cd08c2c6c2194defdabfeea4bcb9e63a8b7521a22815a83</code></p></header>
++<p><strong>10 governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>ae71cdb036388307e744b4347b88ff367d51d9d5917479b60bc4843114a18a2f</code></p></header>
+ <main><section aria-labelledby="modules"><h2 id="modules">Modules and dependencies</h2><div class="module-grid"><article class="module" id="module-backlog"><span class="eyebrow">Governed Module</span>
+ <h2>backlog</h2><p>Sprint backlog items, evidence records, interruption baseline, and ledger history.</p>
+ <p><strong>Uses:</strong> none declared<br><strong>Used by:</strong> none declared</p>
+@@ -23,7 +23,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ <a class="source" href="governance.md">Open authoritative concept ↗</a></article>
+ <article class="module" id="module-harness"><span class="eyebrow">Governed Module</span>
+ <h2>harness</h2><p>Verification runner, test orchestration, suite registration validation, and CI checks.</p>
+-<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a>, <a href="#module-pipeline-core-hooks">pipeline-core-hooks</a>, <a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
++<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a>, <a href="#module-pipeline-core-hooks">pipeline-core-hooks</a>, <a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> <a href="#module-repo-tools">repo-tools</a></p>
+ <p class="small">Authority effects: execute-verify-suites, read-workspace-test-tree</p>
+ <details><summary>Explore public contracts (6)</summary><ol><li><a href="#contract-harness-0">harness/scripts/verify.mjs</a></li><li><a href="#contract-harness-1">harness/scripts/check-verify-suite-registration.mjs</a></li><li><a href="#contract-harness-2">harness/scripts/check-verify-suite-append.mjs</a></li><li><a href="#contract-harness-3">harness/scripts/verify-case-completion-augmentation.mjs</a></li><li><a href="#contract-harness-4">harness/config/verify-case-completion-augmentations.v1.json</a></li><li><a href="#contract-harness-5">harness/verify-suites.json</a></li></ol></details>
+ <a class="source" href="harness.md">Open authoritative concept ↗</a></article>
+@@ -53,13 +53,13 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ <a class="source" href="pipeline-core-lib.md">Open authoritative concept ↗</a></article>
+ <article class="module" id="module-pipeline-core-scripts"><span class="eyebrow">Governed Module</span>
+ <h2>pipeline-core-scripts</h2><p>The command-line entry points of the plugin (the scripts folder), built on the plugin library and the guard layer.</p>
+-<p><strong>Uses:</strong> <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a><br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-pipeline-core">pipeline-core</a></p>
++<p><strong>Uses:</strong> <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a><br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-repo-tools">repo-tools</a></p>
+ <p class="small">Authority effects: read-write-workspace, execute-node-scripts</p>
+ <details><summary>Explore public contracts (45)</summary><ol><li><a href="#contract-pipeline-core-scripts-0">plugins/pipeline-core/scripts/bound-artifact-transfer.mjs</a></li><li><a href="#contract-pipeline-core-scripts-1">plugins/pipeline-core/scripts/greenfield-public-comparison.mjs</a></li><li><a href="#contract-pipeline-core-scripts-2">plugins/pipeline-core/scripts/bootstrap-trust-recovery.mjs</a></li><li><a href="#contract-pipeline-core-scripts-3">plugins/pipeline-core/scripts/runner-design-readiness-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-scripts-4">plugins/pipeline-core/scripts/codex-design-readiness-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-scripts-5">plugins/pipeline-core/scripts/pipeline-start-preflight.mjs</a></li><li><a href="#contract-pipeline-core-scripts-6">plugins/pipeline-core/scripts/check-private-identifiers.mjs</a></li><li><a href="#contract-pipeline-core-scripts-7">plugins/pipeline-core/scripts/ruleset-freshness.mjs</a></li><li><a href="#contract-pipeline-core-scripts-8">plugins/pipeline-core/scripts/pipeline-update-channel.mjs</a></li><li><a href="#contract-pipeline-core-scripts-9">plugins/pipeline-core/scripts/onboarding-init.mjs</a></li><li><a href="#contract-pipeline-core-scripts-10">plugins/pipeline-core/scripts/enforcement-conformance-cli.mjs</a></li><li><a href="#contract-pipeline-core-scripts-11">plugins/pipeline-core/scripts/goldfish-antigravity-host.mjs</a></li><li><a href="#contract-pipeline-core-scripts-12">plugins/pipeline-core/scripts/module-inventory.mjs</a></li><li><a href="#contract-pipeline-core-scripts-13">plugins/pipeline-core/scripts/generate-architecture-overview.mjs</a></li><li><a href="#contract-pipeline-core-scripts-14">plugins/pipeline-core/scripts/architecture-remedy.mjs</a></li><li><a href="#contract-pipeline-core-scripts-15">plugins/pipeline-core/scripts/architecture-fitness.mjs</a></li><li><a href="#contract-pipeline-core-scripts-16">plugins/pipeline-core/scripts/architecture-adoption.mjs</a></li><li><a href="#contract-pipeline-core-scripts-17">plugins/pipeline-core/scripts/architecture-baseline.mjs</a></li><li><a href="#contract-pipeline-core-scripts-18">plugins/pipeline-core/scripts/check-protected-delta.mjs</a></li><li><a href="#contract-pipeline-core-scripts-19">plugins/pipeline-core/scripts/architecture-inherited-sources.mjs</a></li><li><a href="#contract-pipeline-core-scripts-20">plugins/pipeline-core/scripts/architecture-effective-decisions.mjs</a></li><li><a href="#contract-pipeline-core-scripts-21">plugins/pipeline-core/scripts/finish-feature.mjs</a></li><li><a href="#contract-pipeline-core-scripts-22">plugins/pipeline-core/scripts/execution-plane-launch.mjs</a></li><li><a href="#contract-pipeline-core-scripts-23">plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs</a></li><li><a href="#contract-pipeline-core-scripts-24">plugins/pipeline-core/scripts/session-critic-finalizer.mjs</a></li><li><a href="#contract-pipeline-core-scripts-25">plugins/pipeline-core/scripts/codex-critic-session-route.mjs</a></li><li><a href="#contract-pipeline-core-scripts-26">plugins/pipeline-core/scripts/verify-evidence-producer.mjs</a></li><li><a href="#contract-pipeline-core-scripts-27">plugins/pipeline-core/scripts/check-critic-bound-verify.mjs</a></li><li><a href="#contract-pipeline-core-scripts-28">plugins/pipeline-core/scripts/close-coordinator.mjs</a></li><li><a href="#contract-pipeline-core-scripts-29">plugins/pipeline-core/scripts/design-advisory-admission.mjs</a></li><li><a href="#contract-pipeline-core-scripts-30">plugins/pipeline-core/scripts/design-advisory-coordinator.mjs</a></li><li><a href="#contract-pipeline-core-scripts-31">plugins/pipeline-core/scripts/model-role-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-scripts-32">plugins/pipeline-core/scripts/model-role-dispatch-select.mjs</a></li><li><a href="#contract-pipeline-core-scripts-33">plugins/pipeline-core/scripts/dispatch-record-write.mjs</a></li><li><a href="#contract-pipeline-core-scripts-34">plugins/pipeline-core/scripts/pipeline-commit.mjs</a></li><li><a href="#contract-pipeline-core-scripts-35">plugins/pipeline-core/scripts/portable-agy-authorship-export.mjs</a></li><li><a href="#contract-pipeline-core-scripts-36">plugins/pipeline-core/scripts/portable-critic-export.mjs</a></li><li><a href="#contract-pipeline-core-scripts-37">plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs</a></li><li><a href="#contract-pipeline-core-scripts-38">plugins/pipeline-core/scripts/agy-undelivered-record.mjs</a></li><li><a href="#contract-pipeline-core-scripts-39">plugins/pipeline-core/scripts/agy-host-observed-finalize.mjs</a></li><li><a href="#contract-pipeline-core-scripts-40">plugins/pipeline-core/scripts/goldfish-antigravity-live-host.mjs</a></li><li><a href="#contract-pipeline-core-scripts-41">plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-scripts-42">plugins/pipeline-core/scripts/elephant-implementation-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-scripts-43">plugins/pipeline-core/scripts/project-activation.mjs</a></li><li><a href="#contract-pipeline-core-scripts-44">plugins/pipeline-core/scripts/runner-switch.mjs</a></li></ol></details>
+ <a class="source" href="pipeline-core-scripts.md">Open authoritative concept ↗</a></article>
+ <article class="module" id="module-repo-tools"><span class="eyebrow">Governed Module</span>
+-<h2>repo-tools</h2><p>Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.</p>
+-<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
++<h2>repo-tools</h2><p>Repository-level operating tools and root setup/installer entry points for maintainers of this repository (the top-level scripts folder plus install-agy.mjs, setup.mjs and setup.test.mjs).</p>
++<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>, <a href="#module-harness">harness</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
+ <p class="small">Authority effects: read-write-workspace, execute-node-scripts</p>
+ <details><summary>Explore public contracts (0)</summary><ol><li>No contracts declared.</li></ol></details>
+ <a class="source" href="repo-tools.md">Open authoritative concept ↗</a></article>
+@@ -113,7 +113,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> Plugin runtime enforcement; Verify harness execution; JSON schema ownership; User-facing setup and cost guidance; ADR storage and decision approval.</p>
+-<p><strong>ADRs:</strong> ADR-0009.</p>
++<p><strong>ADRs:</strong> ADR-0009, ADR-0114, ADR-0116.</p>
+ <h3>Why this module depends on others</h3>
+ <p>No outgoing module dependency declared.</p>
+ </details></section>
+@@ -147,7 +147,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> Plugin runtime hooks; Schema definitions; Product capability business logic.</p>
+-<p><strong>ADRs:</strong> ADR-0063.</p>
++<p><strong>ADRs:</strong> ADR-0063, ADR-0107, ADR-0109.</p>
+ <h3>Why this module depends on others</h3>
+ <ul><li><a href="#module-pipeline-core">pipeline-core</a>: The harness runs checks against the plugin&#39;s public verification contracts.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: Rationale not documented in the concept file.</li><li><a href="#module-pipeline-core-guard">pipeline-core-guard</a>: Rationale not documented in the concept file.</li><li><a href="#module-pipeline-core-hooks">pipeline-core-hooks</a>: Rationale not documented in the concept file.</li><li><a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>: Rationale not documented in the concept file.</li><li><a href="#module-schemas">schemas</a>: The harness validates evidence against canonical schemas.</li></ul>
+ </details></section>
+@@ -169,7 +169,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> Test harness orchestration outside plugins; Root schemas store; Sprint backlog ledger tracking.</p>
+-<p><strong>ADRs:</strong> ADR-0062, ADR-0063, ADR-0099.</p>
++<p><strong>ADRs:</strong> ADR-0062, ADR-0063, ADR-0099, ADR-0107, ADR-0116.</p>
+ <h3>Why this module depends on others</h3>
+ <ul><li><a href="#module-schemas">schemas</a>: Runtime contracts and receipts are validated against canonical schemas.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The residue (the installer file) imports the plugin library.</li><li><a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>: The installer file imports one plugin script.</li></ul>
+ </details></section>
+@@ -183,7 +183,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> The rest of the plugin library; Hook entry points; Script entry points; Skills, agents, runbooks and the install files.</p>
+-<p><strong>ADRs:</strong> ADR-0107.</p>
++<p><strong>ADRs:</strong> ADR-0107, ADR-0109.</p>
+ <h3>Why this module depends on others</h3>
+ <ul><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The guard files import the plugin library and nothing above it.</li></ul>
+ </details></section>
+@@ -213,7 +213,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> The plugin library and its guard folder; Script entry points; Skills, agents, runbooks and the install files.</p>
+-<p><strong>ADRs:</strong> ADR-0107.</p>
++<p><strong>ADRs:</strong> ADR-0107, ADR-0113.</p>
+ <h3>Why this module depends on others</h3>
+ <ul><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The hooks import the plugin library.</li><li><a href="#module-pipeline-core-guard">pipeline-core-guard</a>: The hooks apply the guard classification.</li></ul>
+ </details></section>
+@@ -547,7 +547,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> The guard folder of the library; Hook entry points; Script entry points; Skills, agents, runbooks, reader inputs, the native and pins folders and the install files.</p>
+-<p><strong>ADRs:</strong> ADR-0107.</p>
++<p><strong>ADRs:</strong> ADR-0107, ADR-0108, ADR-0109, ADR-0110, ADR-0111, ADR-0112, ADR-0113, ADR-0114, ADR-0115, ADR-0116.</p>
+ <h3>Why this module depends on others</h3>
+ <p>No outgoing module dependency declared.</p>
+ </details></section>
+@@ -737,19 +737,19 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
+ </article></div>
+ <details><summary>Boundary and decision context</summary>
+ <p><strong>Not responsible for:</strong> The plugin library and its guard folder; Hook entry points; Skills, agents, runbooks and the install files.</p>
+-<p><strong>ADRs:</strong> ADR-0107.</p>
++<p><strong>ADRs:</strong> ADR-0107, ADR-0108, ADR-0109, ADR-0110, ADR-0111, ADR-0112, ADR-0114, ADR-0115, ADR-0116.</p>
+ <h3>Why this module depends on others</h3>
+ <ul><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The scripts import the plugin library.</li><li><a href="#module-pipeline-core-guard">pipeline-core-guard</a>: A few scripts apply the guard evaluation.</li></ul>
+ </details></section>
+ <section class="contract-section" aria-labelledby="section-repo-tools">
+ <h2 id="section-repo-tools"><a href="#module-repo-tools">repo-tools</a></h2>
+-<p>Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.</p>
++<p>Repository-level operating tools and root setup/installer entry points for maintainers of this repository (the top-level scripts folder plus install-agy.mjs, setup.mjs and setup.test.mjs).</p>
+ <div class="contract-grid"><p>No public contracts declared.</p></div>
+ <details><summary>Boundary and decision context</summary>
+-<p><strong>Not responsible for:</strong> Plugin runtime hooks and guards; Plugin library and plugin CLI entry points; Verify harness execution and suite registration; Schema definitions; Anything shipped to a consumer project.</p>
+-<p><strong>ADRs:</strong> ADR-0107.</p>
++<p><strong>Not responsible for:</strong> Plugin runtime hooks and guards; Plugin library and plugin CLI entry points; Verify harness execution and suite registration; Schema definitions; Anything shipped inside an installed consumer plugin bundle.</p>
++<p><strong>ADRs:</strong> ADR-0107, ADR-0109.</p>
+ <h3>Why this module depends on others</h3>
+-<ul><li><a href="#module-pipeline-core">pipeline-core</a>: The tools import the plugin library (`plugins/pipeline-core/lib`) and nothing else above it.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The plugin library is now its own layer module; the tools import it directly (ADR-0107).</li><li><a href="#module-schemas">schemas</a>: The tools may read the canonical schemas.</li></ul>
++<ul><li><a href="#module-pipeline-core">pipeline-core</a>: The root `install-agy.mjs` entry point delegates to `plugins/pipeline-core/install-agy.mjs`.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: Operating tools and root `setup.mjs` import the plugin library directly (ADR-0107).</li><li><a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>: Root `setup.mjs` calls V3 bootstrap and toolchain preflight entry points.</li><li><a href="#module-harness">harness</a>: Root `setup.mjs` imports its Candidate-34 split support modules (`harness/scripts/setup-support-part-1.mjs` and `setup-support-part-2.mjs`). Nothing in `harness` or the plugin layers imports `repo-tools`.</li><li><a href="#module-schemas">schemas</a>: Operating tools and root `setup.mjs` read and validate canonical schemas.</li></ul>
+ </details></section>
+ <section class="contract-section" aria-labelledby="section-schemas">
+ <h2 id="section-schemas"><a href="#module-schemas">schemas</a></h2>
+diff --git a/architecture/map/pipeline-core-guard.md b/architecture/map/pipeline-core-guard.md
+index 25cb085c7c3f9d779b69044a7ea7de94ef695ec2..0a5b16b498778f999c3dd1d1bd0425b0e8b781ab 100644
+--- a/architecture/map/pipeline-core-guard.md
++++ b/architecture/map/pipeline-core-guard.md
+@@ -20,6 +20,7 @@ verificationEntryPoints:
+   - plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
+ adrReferences:
+   - ADR-0107
++  - ADR-0109
+ ---
+ 
+ # Module: pipeline-core-guard
+@@ -28,7 +29,7 @@ adrReferences:
+ - [pipeline-core-lib](pipeline-core-lib.md): The guard files import the plugin library and nothing above it.
+ 
+ ## Responsibility
+-The folder `plugins/pipeline-core/lib/guard`. It sits directly above the plugin library and below the hooks and the scripts. Every direct child of the folder is protected source (`PB-GUARD-HOOKS`), so a guard split keeps new files directly under it. The layer order and the facade policy are recorded in ADR-0107.
++The folder `plugins/pipeline-core/lib/guard`. It sits directly above the plugin library and below the hooks and the scripts. Every direct child of the folder is protected source (`PB-GUARD-HOOKS`), so Candidate-34 1,000-line splits keep the contract path as a permanent facade and place pure-move sibling parts (`*-c34-*.mjs`, `*-part-*.mjs`) directly under `plugins/pipeline-core/lib/guard`. The layer order and the facade policy are recorded in ADR-0107.
+ 
+ ## Public Contracts
+ The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+diff --git a/architecture/map/pipeline-core-hooks.md b/architecture/map/pipeline-core-hooks.md
+index 5bbed2326d8cd565784cc76eb54cc78bc677c2c3..c60d9a794a59596e39a8c5e676cbf88ca52737e6 100644
+--- a/architecture/map/pipeline-core-hooks.md
++++ b/architecture/map/pipeline-core-hooks.md
+@@ -29,6 +29,7 @@ verificationEntryPoints:
+   - plugins/pipeline-core/hooks/lifecycle-denial-loop-guard.test.mjs
+ adrReferences:
+   - ADR-0107
++  - ADR-0113
+ ---
+ 
+ # Module: pipeline-core-hooks
+@@ -38,7 +39,7 @@ adrReferences:
+ - [pipeline-core-guard](pipeline-core-guard.md): The hooks apply the guard classification.
+ 
+ ## Responsibility
+-The folder `plugins/pipeline-core/hooks`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. The layer order and the facade policy are recorded in ADR-0107.
++The folder `plugins/pipeline-core/hooks`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. Hook entry points split below the 1,000-line bound in Candidate 34 retain their registered hook path as a permanent facade and keep sibling implementation parts (`*-c34-*.mjs`, `*-core.mjs`, `*-support.mjs`) directly under `plugins/pipeline-core/hooks`. The layer order and the facade policy are recorded in ADR-0107.
+ 
+ ## Public Contracts
+ The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+diff --git a/architecture/map/pipeline-core-lib.md b/architecture/map/pipeline-core-lib.md
+index 165b544af90704dbff788aab91a967e2525bd534..19caed4f5dd50adc1587eea9b520c4a1a4272aaa 100644
+--- a/architecture/map/pipeline-core-lib.md
++++ b/architecture/map/pipeline-core-lib.md
+@@ -164,6 +164,15 @@ verificationEntryPoints:
+   - plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs
+ adrReferences:
+   - ADR-0107
++  - ADR-0108
++  - ADR-0109
++  - ADR-0110
++  - ADR-0111
++  - ADR-0112
++  - ADR-0113
++  - ADR-0114
++  - ADR-0115
++  - ADR-0116
+ ---
+ 
+ # Module: pipeline-core-lib
+@@ -172,7 +181,7 @@ adrReferences:
+ None. The module is the lowest plugin layer and imports nothing from another module; it reads its own `config` and `schemas` data folders.
+ 
+ ## Responsibility
+-The files directly in `plugins/pipeline-core/lib` and the plugin's own data folders `config` and `schemas`. It is the lowest plugin layer: it imports nothing from the other layers (a lib file that needs code from a script or a hook moves that code down into lib), and it reads its own configuration and schema data. Shared pieces that a hook and a script both need live here, for example the gate-strength table core and the native Goldfish host finalizer. The layer order and the facade policy are recorded in ADR-0107.
++The files directly in `plugins/pipeline-core/lib` and the plugin's own data folders `config` and `schemas`. It is the lowest plugin layer: it imports nothing from the other layers (a lib file that needs code from a script or a hook moves that code down into lib), and it reads its own configuration and schema data. Shared pieces that a hook and a script both need live here, for example the gate-strength table core, the state-authority owner seam (`pipeline-state-authority-*-core.mjs`, ADR-0108), and the native Goldfish host finalizer. Under the permanent facade policy (ADR-0107 Decision 2, completed across Candidate 34), contract files split below the 1,000-line bound keep their stable path as a re-export facade while pure-move sibling implementation parts live directly alongside them in `plugins/pipeline-core/lib` (`*-c34-*.mjs`, `*-core.mjs`, `*-support.mjs`, `*-part-*.mjs`).
+ 
+ ## Public Contracts
+ The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+diff --git a/architecture/map/pipeline-core-scripts.md b/architecture/map/pipeline-core-scripts.md
+index 4d5e5ed0da75839a92e51c14564defd85277a964..6b25dbe9eaf4aca8df50d4f43402ce9fc65b6bbe 100644
+--- a/architecture/map/pipeline-core-scripts.md
++++ b/architecture/map/pipeline-core-scripts.md
+@@ -98,6 +98,14 @@ verificationEntryPoints:
+   - plugins/pipeline-core/scripts/phoenix-authority-revision-installed-package.test.mjs
+ adrReferences:
+   - ADR-0107
++  - ADR-0108
++  - ADR-0109
++  - ADR-0110
++  - ADR-0111
++  - ADR-0112
++  - ADR-0114
++  - ADR-0115
++  - ADR-0116
+ ---
+ 
+ # Module: pipeline-core-scripts
+@@ -107,7 +115,7 @@ adrReferences:
+ - [pipeline-core-guard](pipeline-core-guard.md): A few scripts apply the guard evaluation.
+ 
+ ## Responsibility
+-The folder `plugins/pipeline-core/scripts`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. The layer order and the facade policy are recorded in ADR-0107.
++The folder `plugins/pipeline-core/scripts`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. CLI entry points split below the 1,000-line bound in Candidate 34 retain their public script path as a permanent facade and place sibling implementation helpers (`*-c34-*.mjs`, `*-cli-support.mjs`, `*-support.mjs`) directly in `plugins/pipeline-core/scripts` (or shared domain logic in `plugins/pipeline-core/lib`). The layer order and the facade policy are recorded in ADR-0107 and ADR-0108.
+ 
+ ## Public Contracts
+ The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.
+diff --git a/architecture/map/pipeline-core.md b/architecture/map/pipeline-core.md
+index 208701a75a413cc5632e372a63739dd36f959089..01e4356c786a3d0c056f9dedc7f285cd173a5d67 100644
+--- a/architecture/map/pipeline-core.md
++++ b/architecture/map/pipeline-core.md
+@@ -26,6 +26,8 @@ adrReferences:
+   - ADR-0062
+   - ADR-0063
+   - ADR-0099
++  - ADR-0107
++  - ADR-0116
+ ---
+ 
+ # Module: pipeline-core
+diff --git a/architecture/map/repo-tools.md b/architecture/map/repo-tools.md
+index fc138aa3b461955281d2a18474de92ae7639f447..de18c85b215588d5864f1ee562d58b29af93fbfc 100644
+--- a/architecture/map/repo-tools.md
++++ b/architecture/map/repo-tools.md
+@@ -1,19 +1,24 @@
+ ---
+ type: Governed Module
+ id: repo-tools
+-responsibility: Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.
++responsibility: Repository-level operating tools and root setup/installer entry points for maintainers of this repository (the top-level scripts folder plus install-agy.mjs, setup.mjs and setup.test.mjs).
+ nonResponsibilities:
+   - Plugin runtime hooks and guards
+   - Plugin library and plugin CLI entry points
+   - Verify harness execution and suite registration
+   - Schema definitions
+-  - Anything shipped to a consumer project
++  - Anything shipped inside an installed consumer plugin bundle
+ ownedPaths:
+   - scripts/**
++  - install-agy.mjs
++  - setup.mjs
++  - setup.test.mjs
+ publicContracts: []
+ allowedDependencies:
+   - pipeline-core
+   - pipeline-core-lib
++  - pipeline-core-scripts
++  - harness
+   - schemas
+ authorityEffects:
+   - read-write-workspace
+@@ -22,21 +27,25 @@ verificationEntryPoints:
+   - plugins/pipeline-core/scripts/module-inventory.test.mjs
+ adrReferences:
+   - ADR-0107
++  - ADR-0109
+ ---
+ 
+ # Module: repo-tools
+ 
+ ## Declared module dependencies
+-- [pipeline-core](pipeline-core.md): The tools import the plugin library (`plugins/pipeline-core/lib`) and nothing else above it.
+-- [pipeline-core-lib](pipeline-core-lib.md): The plugin library is now its own layer module; the tools import it directly (ADR-0107).
+-- [schemas](schemas.md): The tools may read the canonical schemas.
++- [pipeline-core](pipeline-core.md): The root `install-agy.mjs` entry point delegates to `plugins/pipeline-core/install-agy.mjs`.
++- [pipeline-core-lib](pipeline-core-lib.md): Operating tools and root `setup.mjs` import the plugin library directly (ADR-0107).
++- [pipeline-core-scripts](pipeline-core-scripts.md): Root `setup.mjs` calls V3 bootstrap and toolchain preflight entry points.
++- [harness](harness.md): Root `setup.mjs` imports its Candidate-34 split support modules (`harness/scripts/setup-support-part-1.mjs` and `setup-support-part-2.mjs`). Nothing in `harness` or the plugin layers imports `repo-tools`.
++- [schemas](schemas.md): Operating tools and root `setup.mjs` read and validate canonical schemas.
+ 
+ ## Responsibility
+-The top-level `scripts/` folder: the repository's own operating tools (stamp, parallel and serial test runners, inventory rebaseline, derived-file refresh, delivery remeasure, clone-slice helpers and the like). It is the topmost layer together with `harness`: it imports only the plugin library and nothing imports it. The layer order and the facade policy are recorded in ADR-0107.
++The top-level `scripts/` folder together with the repository-root setup and installer entry points (`install-agy.mjs`, `setup.mjs`, `setup.test.mjs`, assigned in Candidate 35 under PO decision `D35-2`). It sits at the top of the repository dependency DAG: it may import `harness`, the plugin layers, and `schemas`, and no governed module imports it. The layer order, permanent facade policy, and test-import rule are recorded in ADR-0107 and ADR-0109.
+ 
+ ## Public Contracts
+-None. No tool of this module is a contract of another module; a tool changes its own behaviour without a map commit.
++None. No file of this module is imported by a non-test source file of another module; tools evolve without requiring cross-module contract consumers to migrate.
+ 
+ ## Verification
+-- `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map, the module's declared entry point, as for `schemas` and `governance`)
+-- Each tool is otherwise tested by the `.test.mjs` file beside it (for example `node --test scripts/run-parallel.test.mjs`).
++- `node --test plugins/pipeline-core/scripts/module-inventory.test.mjs` (module ownership of the map)
++- `node setup.test.mjs` (root setup compiler and projection invariants)
++- Each tool in `scripts/` is tested by the `.test.mjs` file beside it (for example `node --test scripts/arch-release-numbers.test.mjs`).
+diff --git a/harness/scripts/check-agents-adapter-migration.mjs b/harness/scripts/check-agents-adapter-migration.mjs
+index 72485bbcb584b4c617470630b225005d6d90ed5f..8bc81bd72f5180e4d55baa5bef37737b37dcb3d8 100644
+--- a/harness/scripts/check-agents-adapter-migration.mjs
++++ b/harness/scripts/check-agents-adapter-migration.mjs
+@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+-import { MIGRATED_AGENTS_ADAPTER_VERSIONS } from "../../setup.mjs";
++import { MIGRATED_AGENTS_ADAPTER_VERSIONS } from "./setup-support-part-1.mjs";
+ 
+ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+ export const DECLARED_ADAPTER_PATH = "AGENTS.md";
+diff --git a/harness/scripts/check-po-language-projection.mjs b/harness/scripts/check-po-language-projection.mjs
+index 40c7937ee81fef72d93c5dabd80644765b484880..39d43485804d826f4b227c8635823b60dd00e19b 100644
+--- a/harness/scripts/check-po-language-projection.mjs
++++ b/harness/scripts/check-po-language-projection.mjs
+@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { resolveAuthorityArtifactPath } from "../../plugins/pipeline-core/lib/project-authority.mjs";
+-import { validatePoFacingLanguageProjection } from "../../setup.mjs";
++import { validatePoFacingLanguageProjection } from "./setup-support-part-2.mjs";
+ 
+ const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
+ try {
+diff --git a/harness/scripts/setup-support-part-2.mjs b/harness/scripts/setup-support-part-2.mjs
+index fba9dd8367fa9dfbe6245d6196a4ac0afd288886..289167714acec3a841b387947b37f45ea7302d5a 100644
+--- a/harness/scripts/setup-support-part-2.mjs
++++ b/harness/scripts/setup-support-part-2.mjs
+@@ -1,12 +1,23 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "setup-support-part-2" (layer 1), split out of setup.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
++import { chmodSync, closeSync, constants, existsSync, fsyncSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join, relative, sep } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { createHash, randomUUID } from "node:crypto";
+-import { projectClaudeManifestRouting, projectRunnerRoutes, routingProvenance } from "../../plugins/pipeline-core/lib/routing-projection.mjs";
++import { parseYaml } from "../../plugins/pipeline-core/lib/yaml-lite.mjs";
++import { validateAgainstSchema } from "../../plugins/pipeline-core/lib/schema-lite.mjs";
++import { loadManifest, resolveHumanFacingLanguage, validateManifest } from "../../plugins/pipeline-core/lib/manifest.mjs";
++import { validatePipelineUserV2 } from "../../plugins/pipeline-core/lib/runner-profiles-v2.mjs";
++import { planRuntimeProjectionV2, readRuntimeProjectionV2Baselines } from "../../plugins/pipeline-core/lib/runtime-projection-v2.mjs";
++import { validatePipelineUserV3 } from "../../plugins/pipeline-core/lib/runner-profiles-v3.mjs";
++import { planRuntimeProjectionV3, readRuntimeProjectionV3Baselines } from "../../plugins/pipeline-core/lib/runtime-projection-v3.mjs";
++import { projectClaudeManifestRouting, projectRunnerRoutes, routingProvenance, validateDirectRouting } from "../../plugins/pipeline-core/lib/routing-projection.mjs";
+ import { PO_GATE_PROFILE_RECEIPT_RELATIVE_PATH, createPoGateProfileReceipt, derivePoGateRepositoryFingerprint, poGateProfileReceiptPath, resolvePoGateRepositoryTopology, serializePoGateProfileReceipt, validatePoGateLanguageProjection } from "../../plugins/pipeline-core/lib/po-gate-authority.mjs";
+-import { ensurePhysicalPrivateDirectory, fsyncDirectory, generatedMarker, renderReleaseSection } from "./setup-support-part-1.mjs";
++import { ensurePhysicalPrivateDirectory, fsyncDirectory, generatedMarker, renderReleaseSection, validateHumanFacingLanguage } from "./setup-support-part-1.mjs";
++
++const DEFAULT_ROOT_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
++const USER_SCHEMA_PATH = join(DEFAULT_ROOT_DIR, "pipeline.user.schema.json");
+ 
+ /** Render both runtime projections from the one v1 direct-routing source. */
+ export function renderDirectRoutingProjectionsYaml(routing) {
+@@ -187,3 +198,144 @@ export function publishPoGateProfileReceipt({
+     return { ok: false, code: "PO-PROFILE-RECEIPT-WRITE-FAILED", reason: "the common profile receipt could not be published atomically" };
+   }
+ }
++
++/**
++ * Validate the v2 source and verify that its declared I2-owned runtime
++ * projections are already current.  This is deliberately read-only: I3 owns
++ * explicit activation, while the legacy setup compiler must never regenerate
++ * a v1 source or overwrite a v2-owned projection.
++ */
++export function validateV2SourceAndRuntime(intent, rootDir = DEFAULT_ROOT_DIR) {
++  const source = "pipeline.user.yaml";
++  const intentValidation = validatePipelineUserV2(intent, { source });
++  if (!intentValidation.ok) {
++    return { ok: false, reason: "invalid-v2-source", diagnostics: intentValidation.errors };
++  }
++  let projection;
++  try {
++    projection = planRuntimeProjectionV2(intent, {
++      source,
++      baselines: readRuntimeProjectionV2Baselines(rootDir),
++    });
++  } catch (error) {
++    return { ok: false, reason: "v2-runtime-unreadable", diagnostics: [{ path: "$.runtime", code: "baseline_read", message: error.message }] };
++  }
++  if (projection.status !== "ready") {
++    return { ok: false, reason: "invalid-v2-runtime", diagnostics: projection.diagnostics ?? [] };
++  }
++  const staleTargets = projection.targets.filter((target) => target.changed).map((target) => target.path);
++  if (staleTargets.length > 0) {
++    return { ok: false, reason: "v2-runtime-drift", diagnostics: staleTargets.map((path) => ({
++      path,
++      code: "runtime_projection_drift",
++      message: "the declared v2 runtime projection is not current",
++      repair: "run the explicit runner-profile migration apply command with activation",
++    })) };
++  }
++  return { ok: true, diagnostics: [] };
++}
++
++/** Read back the complete generated V3 manifest, including optional document Policy state. */
++export function validateV3ManifestReadback(rootDir = DEFAULT_ROOT_DIR, deps = {}) {
++  const result = (deps.loadManifest ?? loadManifest)(rootDir);
++  if (result.status === "ok") return { ok: true, diagnostics: [] };
++  return {
++    ok: false,
++    reason: "invalid-v3-manifest",
++    diagnostics: [{
++      path: "$.runtime.manifest",
++      code: "manifest_readback",
++      message: "the compiled V3 manifest, document Policy, or document runtime projection is invalid",
++      repair: "repair the public source/runtime mismatch before setup or activation",
++    }],
++  };
++}
++
++/** Read-only V3 source and runtime convergence check used by normal setup. */
++export function validateV3SourceAndRuntime(intent, rootDir = DEFAULT_ROOT_DIR) {
++  const source = "pipeline.user.yaml";
++  const intentValidation = validatePipelineUserV3(intent, { source });
++  if (!intentValidation.ok) return { ok: false, reason: "invalid-v3-source", diagnostics: intentValidation.errors };
++  let projection;
++  try {
++    projection = planRuntimeProjectionV3(intent, { source, baselines: readRuntimeProjectionV3Baselines(rootDir) });
++  } catch (error) {
++    return { ok: false, reason: "v3-runtime-unreadable", diagnostics: [{ path: "$.runtime", code: "baseline_read", message: error.message }] };
++  }
++  if (projection.status !== "ready") return { ok: false, reason: "invalid-v3-runtime", diagnostics: projection.diagnostics ?? [] };
++  const staleTargets = projection.targets.filter((target) => target.changed).map((target) => target.path);
++  if (staleTargets.length > 0) {
++    return { ok: false, reason: "v3-runtime-drift", diagnostics: staleTargets.map((path) => ({
++      path,
++      code: "runtime_projection_drift",
++      message: "the declared V3 runtime projection is not current",
++      repair: "run the explicit V3 runner-profile migration apply command with activation",
++    })) };
++  }
++  const manifestReadback = validateV3ManifestReadback(rootDir);
++  if (!manifestReadback.ok) return manifestReadback;
++  return { ok: true, diagnostics: [] };
++}
++
++/**
++ * Parses and validates a generated runtime manifest through the canonical manifest authority.
++ * The CLI runs this before writing pipeline.user.yaml or any compiled target, preventing a
++ * malformed or semantically invalid projection from leaving a partial compile behind.
++ */
++export function validateCompiledPipelineYaml(text, rootDir = DEFAULT_ROOT_DIR) {
++  let manifest;
++  try {
++    manifest = parseYaml(text);
++  } catch (error) {
++    return { status: "invalid", errors: [{ reason: error.message }], warnings: [] };
++  }
++  const result = validateManifest(manifest, { rootDir });
++  if (result.status !== "ok") return result;
++  const language = resolveHumanFacingLanguage(manifest);
++  if (language.ok) return result;
++  return {
++    ...result,
++    status: "invalid",
++    errors: [{ path: "language.human_facing", expected: "an explicit compiled PO-facing language", got: "missing or unsupported", reason: language.reason }],
++  };
++}
++
++/**
++ * Check the source/runtime projection before PO-facing authoring. Consumers
++ * still derive language only from the compiled runtime value; this guard merely
++ * rejects a stale or hand-edited runtime projection rather than repairing it.
++ */
++export function validatePoFacingLanguageProjection(userYamlText, runtimeYamlText, rootDir = DEFAULT_ROOT_DIR) {
++  let source;
++  let runtime;
++  try {
++    source = parseYaml(userYamlText);
++    runtime = parseYaml(runtimeYamlText);
++  } catch (error) {
++    return { ok: false, reason: `unreadable PO-language projection: ${error.message}` };
++  }
++  if (source.schema === "pipeline.user.v3") {
++    const v3 = validateV3SourceAndRuntime(source, rootDir);
++    if (!v3.ok) return { ok: false, reason: "pipeline.user.v3 or its declared runtime projection is invalid; run the explicit V3 migration/apply workflow before PO-facing authoring" };
++  } else if (source.schema === "pipeline.user.v2") {
++    const v2 = validateV2SourceAndRuntime(source, rootDir);
++    if (!v2.ok) return { ok: false, reason: "pipeline.user.v2 or its declared runtime projection is invalid; run the explicit v2 migration/apply workflow before PO-facing authoring" };
++  } else {
++    const schema = JSON.parse(readFileSync(USER_SCHEMA_PATH, "utf8"));
++    const sourceShape = validateAgainstSchema(source, schema);
++    if (!sourceShape.valid) return { ok: false, reason: "pipeline.user.yaml is invalid; correct it before PO-facing authoring" };
++    if (!validateDirectRouting(source.routing).ok) {
++      return { ok: false, reason: "pipeline.user.yaml direct routing is invalid; correct it before PO-facing authoring" };
++    }
++  }
++  const sourceLanguage = validateHumanFacingLanguage(source.language?.human_facing);
++  if (!sourceLanguage.ok) return sourceLanguage;
++  const runtimeValidation = validateCompiledPipelineYaml(runtimeYamlText, rootDir);
++  if (runtimeValidation.status !== "ok") return { ok: false, reason: "compiled runtime language is invalid; re-run setup" };
++  const runtimeLanguage = resolveHumanFacingLanguage(runtime);
++  if (!runtimeLanguage.ok) return runtimeLanguage;
++  if (sourceLanguage.value !== runtimeLanguage.value) {
++    return { ok: false, reason: "compiled runtime language disagrees with validated pipeline.user.yaml; re-run setup before PO-facing authoring" };
++  }
++  return { ok: true, value: runtimeLanguage.value };
++}
+diff --git a/project/architecture-decisions.compiled.json b/project/architecture-decisions.compiled.json
+index 773a42c175fa4bf746c0f1998b52ef73b95235f7..934935f19d05768e461833015ae3dac8426aeb8b 100644
+--- a/project/architecture-decisions.compiled.json
++++ b/project/architecture-decisions.compiled.json
+@@ -1,397 +1,21 @@
+ {
+   "schema": "pipeline.architecture-decisions-summary.v1",
+-  "compiledAt": "2026-10-25T14:21:28.151Z",
++  "compiledAt": "2026-11-22T07:42:27.697Z",
+   "authorityStatus": "inventory-only",
+   "effectiveProjection": {
+-    "status": "advisory",
+-    "code": "ARCH-DECISION-EFFECTIVE-LEGACY-WARNING",
+-    "projectionSha256": "5935e9fa6c92119d0a2fb2a0283574479a563ccfdca6c87f3fab858b95425852",
++    "status": "blocked",
++    "code": "ARCH-DECISION-INPUT-INVALID",
++    "projectionSha256": null,
+     "decisions": [],
+     "decisionIds": [],
+     "findings": [
+       {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0001-distribution-plugin-marketplace.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0002-versioning-sha-then-semver.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0003-role-implementation-subagents.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0004-spec-rigor-tiers-ears.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0005-quality-gates-dod.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0006-model-effort-policy.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0007-workflows-ultracode-opt-in.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0008-permissions-worktree-policy.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0010-session-bootstrap.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0011-language-policy.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0012-handover-canonicalization.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0013-git-guard-union.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0014-critic-contract.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0015-self-application.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0016-git-hosting-github.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0017-push-policy-standing-approval.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0018-retro-process-elephant-authored.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0019-project-scoping-one-repo-one-elephant.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0020-el01-enforcement-goldfish-duty.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0021-prd-po-gate.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0022-light-profile-xhigh-default.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0023-elephant-context-diet.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0024-critic-staffing-data-based.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0025-haiku-research-fetcher.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0026-role-split-elephant-goldfish-critic.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0027-gate-philosophy.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0028-manifest-approach.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0029-file-handoffs-status.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0030-governance-layer.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0031-model-routing-manifest.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0032-project-doc-structure.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0033-release-promotion-phase.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0034-deploy-precedence-central-vs-project.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0035-codex-native-normal-critic.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0036-runner-honest-profiles-v2.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0037-batman-bounded-assurance.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0038-runner-neutral-advisory-v3.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0039-hawkeye-lifecycle-boundaries.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0040-advisor-consent-and-readonly-bash.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0041-po-authorized-codex-functional-equivalent.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0042-global-observation-and-document-governance.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0043-post-go-live-sprint-model.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0044-control-execution-boundary.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0045-canonical-artifact-topology.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0046-project-authority-layering.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0047-model-free-advisor-preflight-v2.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0048-local-goldfish-supervisor.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0049-gitlab-ci-constrained-remote-executor-pilot.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0050-candidate-bound-verify-run-journal.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0051-dual-runner-tri-platform-development-contract.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0052-marketplace-identity-restoration-and-local-dev-separation.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0053-setup-generator-authority-resolved-targets.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0054-arbitheon-authority-directory-and-precedence-chain.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0055-critical-human-proof-waiver.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0056-push-approval-mode.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0058-guard-maintenance-window.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0059-signed-human-guard-override.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0060-handover-placement-and-rotation.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0061-uniform-human-approval-ceremony.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0062-production-execution-and-selected-sandbox-launch.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0063-repository-directory-contract.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0065-a-voided-gate-is-re-earned-from-declared-inputs.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0066-handover-rotation-extraction-archive-hard-size-gate.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0067-tri-runner-antigravity-integration.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0068-backlog-ledger-merge-semantics.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0069-adr-numbers-are-allocated-at-acceptance.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0070-local-supervisor-state-authority.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0071-governance-event-kernel.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0072-fork-disposition-approval-proof.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0073-handover-rotation-extraction-archive-hard-size-gate.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0074-port-authorize-critical-ceremony.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0075-publication-approval-time-signature-accepted-tradeoff.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0076-global-chat-attributed-unattested-approval-mode.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0077-push-approvals-per-destination.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0078-distribution-channels-on-main.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0079-hook-bypass-is-never-agent-overridable.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0080-parallel-dispatch-slicing-enforcement.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0081-boundary-aware-impacted-verify.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0082-bounded-continuity-self-repair.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0083-governance-action-events.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0084-ci-failure-reporter-public-log-boundary.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0085-one-review-one-signature-design-approval.md"
+-      },
+-      {
+-        "code": "decision-adoption-unverified",
+-        "path": "docs/adr/0086-canonical-dab-windows-course-and-separate-legacy-api-checks.md"
+-      },
+-      {
+-        "code": "decision-adoption-unverified",
+-        "path": "docs/adr/0087-owning-verification-authenticated-controller-test-channel.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/0088-test-economy.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-b1-worker-pool-superseded-by-workflow-tool.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-claude-hook-session-owner.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-criterion-bound-regression-pins.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-critic-report-durable-write-location.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-po-acceptance-points.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-read-scope-containment-boundary.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/draft-session-cut-recommended-by-readiness.md"
+-      },
+-      {
+-        "code": "legacy-decision-without-sidecar",
+-        "path": "docs/adr/README.md"
++        "code": "input-invalid",
++        "path": null
+       }
+     ]
+   },
+-  "count": 111,
++  "count": 143,
+   "decisions": [
+     {
+       "id": "0001-distribution-plugin-marketplace",
+@@ -520,7 +144,7 @@
+       "title": "ADR-0014: Critic Contract",
+       "status": "accepted",
+       "scope": "project",
+-      "digest": "c9710854fb690790f7c24bf4e06e115278bbe9ca036e8032ad01eaed4d7f6beb",
++      "digest": "e2d9cc54e65e7dc18205fc85e3d0cb0b99deb8b8e1f6b57780a78c2a926a0f1c",
+       "supersedes": null,
+       "exception": null
+     },
+@@ -682,7 +306,7 @@
+       "title": "ADR-0032: Project Documentation Structure — Release Traceability, SBOM Convention, Living Architecture Document (GREENFIELD)",
+       "status": "accepted",
+       "scope": "project",
+-      "digest": "25363237ff37a423a873815cac1d758469a3b6d263d43ec283bc7f095e276e2d",
++      "digest": "1e2b1e1711010faac0fb66f36d88afc21b675a2d9fa0a4d586d78a45caa23c2e",
+       "supersedes": null,
+       "exception": null
+     },
+@@ -799,7 +423,7 @@
+       "title": "ADR-0045 — Canonical artifact topology",
+       "status": "accepted",
+       "scope": "project",
+-      "digest": "74dad6a8dd38b71f3706024b2ee10abfa5fb40767d5aced20fc699e8037fbf4c",
++      "digest": "766da658cb7292d4b52af7fc7502c52831723489d791915bcc2768a7ad7ad5a4",
+       "supersedes": null,
+       "exception": null
+     },
+@@ -1159,7 +783,7 @@
+       "title": "ADR-0085 — One review, one signature: simplify the design approval",
+       "status": "accepted",
+       "scope": "project",
+-      "digest": "8deca9c157604fb28b6803bfb83118d8ffa6ad6766cc8e3b0f6ca444b43b79aa",
++      "digest": "57795f0a3224209e45f962bbd6301fed0bb849d6cb175270db6f022b8c35fd7a",
+       "supersedes": null,
+       "exception": null
+     },
+@@ -1190,12 +814,264 @@
+       "supersedes": null,
+       "exception": null
+     },
++    {
++      "id": "0089-project-routing-is-user-owned",
++      "title": "ADR-0089: A project's `pipeline.user.yaml` owns its model and effort routing",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "b37ef5460ed96979c1712636b49f8ee2149f6a65940444f7730f505f6967ee96",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0090-evidence-follows-every-push-and-a-release-includes-its-push",
++      "title": "ADR-0090: The evidence follows every push, and a release includes its push",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "533d7260a23842e359326e6ca8a46a24a1c1d6e4458fa1b785b98644fe961ab1",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0091-the-software-bill-of-materials-is-part-of-every-feature-close",
++      "title": "ADR-0091: The software bill of materials is part of every feature close",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "7d3335d6cfdf114b0ae134f559c394c484b50044306b2a5e69c13b14241dc31e",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0092-the-tools-the-pipeline-needs-are-one-registry-asked-for-at-onboarding",
++      "title": "ADR-0092: The tools the Pipeline needs are one registry, asked for at onboarding",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "33adf88ec469fc8569ddabb76acad2a2809e10d12271f0a1d08612b4c1d2cd37",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it",
++      "title": "ADR-0093: A Semgrep finding blocks only when the feature introduced it",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "60319e4f8cbf4f21bc1d3a7e75e168ee27c8de46ab2adcd5643ae2c0496b36c2",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0094-the-semgrep-default-pack-blocks-the-severe-classes-in-eight-languages",
++      "title": "ADR-0094: The Semgrep default pack blocks the severe classes in eight languages",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "96bbb8995e14e0e74895d6cf244e9b4e633717354eadef1d539dabbbb9344de6",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0095-a-spec-correction-during-implementation-is-a-signed-addendum",
++      "title": "ADR-0095: A Spec correction during implementation is a signed addendum",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "b6ec4a347d4c3abbdc6502b25f067f5d6b20542bbd3bc6dea2cb7fec83796393",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close",
++      "title": "ADR-0096: A gate-definition change needs a bound proof, at commit and at close",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "a89268a53e8fefc12693fce879ba9a6eb028c0405234ff9f5ab06f77f6155092",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0097-a-pre-existing-red-check-is-repaired-by-a-maintenance-dispatch",
++      "title": "ADR-0097: A pre-existing red check is repaired by a maintenance dispatch",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "9d9dd2983a73c622fe190445f1b4b60aae86a91fabc636209c621acc26dec10f",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0098-design-checks-and-the-unpublished-review-original-have-fixed-locations",
++      "title": "ADR-0098: Design checks and the unpublished review original have fixed locations",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "7586d76dfad038f4f71f88580c47f9127dfbc837e12521e562706053499c65b7",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0099-an-antigravity-branch-result-lands-with-the-childs-own-commits",
++      "title": "ADR-0099: An Antigravity branch result lands with the child's own commits",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "67ab93a5b2fef481dcf575d662bc33d42dd76dd536b515a288be9c4c3ddfad56",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0100-configure-verify-may-replace-the-verify-command-with-one-signature",
++      "title": "ADR-0100: configure-verify may replace the verify command, with one signature",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "a345d204d629192487fa3ea78d72fde88f6ea9469aecf6bf591837f2f7278b9a",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor",
++      "title": "ADR-0101: the stage-0 fast path admits small changes with tests, at any rigor",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "2c9b5d843db13531c1eca6891a489d4ff871164a0f4f3bf017d0fbce2f0345fe",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0102-the-main-session-is-reminded-to-work-in-parallel",
++      "title": "ADR-0102: the main session is reminded to work in parallel",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "73c3ad4060a64138c36f5cf6e40d6033b39ace0c28e77336dcf57ea146cc5fa1",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0103-the-close-scans-infrastructure-files-with-trivy-and-blocks-only-new-findings",
++      "title": "ADR-0103: the close scans infrastructure files with Trivy and blocks only new findings",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "98e3f6f721a1ec6a572182f616ee3e8890b554a3f021445675030f16828d8898",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers",
++      "title": "ADR-0104: an evidence-only follower commit and what a Verify result covers",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "1762eaaee743f6cafab720409e2fa5251a3ce6e2e7cbf0ae6e82a49fe4a622ac",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review",
++      "title": "ADR-0105: a PRD may name its user documentation; the review asks and the close offers one reader review, and neither blocks",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "c3e01a34e37f981adb44b18e0577bf5667556cbda6d54ecbd6eb92b509849b95",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0106-product-acceptance-in-signature-mode-is-a-signed-proof",
++      "title": "ADR-0106: product acceptance in signature mode is a signed proof (stage 1, local)",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "af19ecec6a08bab9f259843fccb5c6ffd6947611fdbce530eace70ce0a6118f6",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0107-layer-order-facade-policy-and-test-import-rule",
++      "title": "ADR-0107: the layer order, the facade policy, no file moves, and the test-import rule (option O1)",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "25dd57c573aa41ed0131cb750e8c6ee5ef34fff39b68853939ddb13c669f9d7b",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0108-state-authority-write-seam-between-facade-and-cores",
++      "title": "ADR-0108: State-authority write seam between facade and cores",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "1c386c211d9034199356d58e775bc83feb4168148feede4a14e87ee4d2b542ff",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0109-the-boundary-check-implements-the-test-import-rule",
++      "title": "ADR-0109: the boundary check implements the test-import rule (option O1, ADR-0107 Decision 4)",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "0c392f1e32760b82da3a36d104bcc4512340da960a07686d74667ac08849365d",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0110-a-critic-round-or-split-entry-may-be-skipped-by-a-po-exception",
++      "title": "ADR-0110: a Critic round or a split entry may be skipped by a PO exception, graded PASS with the evidence of the approval mode",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "37942a9f8be4c58a4ce768e7a339d59171e0f129809ef61395614f3eca312e4d",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction",
++      "title": "ADR-0111: a residual-accepted Critic round resolves carried earlier findings once a reviewed product correction followed their origin round",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "254e57a19d6256e21c68f0c72c006d32b6b64e4bd3bc833df7a8de07fb13e279",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward",
++      "title": "ADR-0112: a post-review administration or documentation dispatch is covered by Critic carry-forward",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "514bcb707f4c5915353dfa4f49a272bd82d72fa1a6b4cf8cb314f0aabd1e5f54",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn",
++      "title": "ADR-0113: closed-feature artifacts are permanently write-protected and product edits with no active feature warn",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "fbd59ace47a29285c989e456fa9042ef264999f0850248362f0e95e67442e8c5",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules",
++      "title": "ADR-0114: Parallel Correction Goldfish Are Admitted Across Disjoint Architecture Modules",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "cb8ad712c04660d86654047956ddf590c6ca84fd2dd8ccbd76321982f1109b99",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0115-mid-flight-runner-handover-and-po-rebound-critic-packets",
++      "title": "0115 — Mid-flight runner handover and PO-rebound Critic packets",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "432a4482dd60b2a034183810fc1dd4aa730e6447cb7c1fc17f18170bf2f7b44c",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "0116-re-critic-delta-scope-and-stripped-authorship-evidence",
++      "title": "ADR-0116: Re-Critic Delta Scope Boundary and Auto-Stripped Authorship Evidence",
++      "status": "accepted",
++      "scope": "project",
++      "digest": "32900572a398afafefa148b43ff358c9808019b82c69618403f9a2f903d3d12b",
++      "supersedes": null,
++      "exception": null
++    },
+     {
+       "id": "README",
+       "title": "ADR-Index — Agent-Pipeline",
+       "status": "superseded",
+       "scope": "project",
+-      "digest": "2e9fa5a6ebe5efb28d8d515e76c4ffdca30b071d5ccabb2b6cd07f9f60143f44",
++      "digest": "aac0f68a5f4f5d2edcb36cbaac808acdc0e3746abe3aff12a7280d35b81dbb4f",
+       "supersedes": null,
+       "exception": null
+     },
+@@ -1226,6 +1102,24 @@
+       "supersedes": null,
+       "exception": null
+     },
++    {
++      "id": "draft-analysis-lane-runs-tests-in-a-scratch-clone-while-a-feature-is-approved",
++      "title": "An analysis lane runs tests in a scratch clone while a feature is approved",
++      "status": "proposed",
++      "scope": "global",
++      "digest": "83c3f528209d7cf7b5946dd8092e512023cf23e346da7dd42d474ec50e1277e7",
++      "supersedes": null,
++      "exception": null
++    },
++    {
++      "id": "draft-authority-carry-forward-and-signed-reconcile-commit",
++      "title": "Authority carries forward across features and evidence-only commits, and a signed reconcile commits its own files",
++      "status": "accepted",
++      "scope": "global",
++      "digest": "03a68c65b911dcc90bd714ceec329eef0ecea95830786ffd0df6dd3904ca49bb",
++      "supersedes": null,
++      "exception": null
++    },
+     {
+       "id": "draft-b1-worker-pool-superseded-by-workflow-tool",
+       "title": "ADR-{{NNNN}}: Nova B's own parallel worker-pool capability is superseded by the runner's Workflow tool",
+@@ -1316,6 +1210,15 @@
+       "supersedes": "0005-quality-gates-dod",
+       "exception": null
+     },
++    {
++      "id": "draft-late-binding-of-prd-and-spec-at-the-approval",
++      "title": "Bind the PRD and the Spec at the approval, not at the end of onboarding",
++      "status": "proposed",
++      "scope": "global",
++      "digest": "8d11a6ffce8531f47c858fe7330c3df367b688ed95558c3472513eb9e1a40d51",
++      "supersedes": null,
++      "exception": null
++    },
+     {
+       "id": "draft-model-family-approval-and-automatic-version-upgrades",
+       "title": "Approve model families and upgrade versions automatically",
+@@ -1325,6 +1228,15 @@
+       "supersedes": null,
+       "exception": null
+     },
++    {
++      "id": "draft-modular-design-by-default-with-size-budgets",
++      "title": "Modular design by default, with size budgets that keep modules and files small",
++      "status": "proposed",
++      "scope": "global",
++      "digest": "475ce7a5bf062c7e5b2072abb785c4679c7c7018d509e368b9719812f8c7a49b",
++      "supersedes": null,
++      "exception": null
++    },
+     {
+       "id": "draft-po-acceptance-points",
+       "title": "Draft: PO acceptance points hold only their dependent slices",
+@@ -1339,7 +1251,7 @@
+       "title": "ADR-{{NNNN}}: The read-scope containment boundary for Bash commands",
+       "status": "proposed",
+       "scope": "project",
+-      "digest": "46fc73e9e8ef87cf1940a42b5bd06548fb1e791e35acb7673099153c2914b80b",
++      "digest": "6cfb35973bb055b3e37c22914470c6d0b8c27f6d9c68581349ba2ca2030f101f",
+       "supersedes": null,
+       "exception": null
+     },
+diff --git a/setup.mjs b/setup.mjs
+index b08d99b8458d38582a29e23afaa343dd2a5f761a..318313358452c3fd81cb9789d5c6310d277c7627 100644
+--- a/setup.mjs
++++ b/setup.mjs
+@@ -8,21 +8,18 @@ import { spawnSync } from "node:child_process";
+ import { createInterface } from "node:readline/promises";
+ import { parseYaml } from "./plugins/pipeline-core/lib/yaml-lite.mjs";
+ import { validateAgainstSchema } from "./plugins/pipeline-core/lib/schema-lite.mjs";
+-import { loadManifest, loadPolicyLock, resolveHumanFacingLanguage, validateManifest } from "./plugins/pipeline-core/lib/manifest.mjs";
+-import { validatePipelineUserV2 } from "./plugins/pipeline-core/lib/runner-profiles-v2.mjs";
+-import { planRuntimeProjectionV2, readRuntimeProjectionV2Baselines } from "./plugins/pipeline-core/lib/runtime-projection-v2.mjs";
++import { loadPolicyLock } from "./plugins/pipeline-core/lib/manifest.mjs";
+ import { validatePipelineUserV3 } from "./plugins/pipeline-core/lib/runner-profiles-v3.mjs";
+-import { planRuntimeProjectionV3, readRuntimeProjectionV3Baselines } from "./plugins/pipeline-core/lib/runtime-projection-v3.mjs";
+ import { inspectProjectOnboardingV3 } from "./plugins/pipeline-core/lib/project-onboarding-v3.mjs";
+ import { validateV3BootstrapAuthority } from "./plugins/pipeline-core/scripts/v3-bootstrap-authority.mjs";
+ import { runToolchainPreflight } from "./plugins/pipeline-core/scripts/toolchain-preflight.mjs";
+ import { projectClaudeRouteInputs, validateDirectRouting } from "./plugins/pipeline-core/lib/routing-projection.mjs";
+ import { LEGACY_CALIBRATION, LEGACY_MANIFEST, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "./plugins/pipeline-core/lib/project-authority.mjs";
+ import { ADVISOR_EXPORT_CONFIGURATION_COMMAND, ADVISOR_EXPORT_DISCLOSURE, CURRENT_MIGRATED_AGENTS_ADAPTER, PIPELINE_START_AUTHORITY, RUNNER_PROFILE_V3_MIGRATION_COMMAND, answersFromParsed, applyAutonomyPreset, compilePipelineJson, compileSettingsJson, decideCompileAction, extractRecordedHash, generateAgyHooks, inspectAgentsAdapter, loadUserYamlSafe, normalizeLang, renderAdvisorExportConsent, renderAdvisorExportStatus, renderToolchainSetupReport, renderUserYaml, resolveWarnDisposition, safeSpawn, shortHash, v3MigrationRequiredMessage, validateHumanFacingLanguage, writeAdvisorExportConsentAtomic } from "./harness/scripts/setup-support-part-1.mjs";
+-import { publishPoGateProfileReceipt, renderPipelineYaml } from "./harness/scripts/setup-support-part-2.mjs";
++import { publishPoGateProfileReceipt, renderPipelineYaml, validateCompiledPipelineYaml, validateV2SourceAndRuntime, validateV3SourceAndRuntime } from "./harness/scripts/setup-support-part-2.mjs";
+ 
+ export { ADVISOR_EXPORT_CONFIGURATION_COMMAND, ADVISOR_EXPORT_DISABLED_STATUS, ADVISOR_EXPORT_DISCLOSURE, ADVISOR_EXPORT_ENABLED_STATUS, CURRENT_MIGRATED_AGENTS_ADAPTER, CURRENT_MIGRATED_AGENTS_ADAPTER_BLOB, CURRENT_MIGRATED_AGENTS_DIRTY_TRANSITION, GENERATED_MARKER_PREFIX, HUMAN_FACING_LANGUAGES, LEGACY_AGENTS_ADAPTER, MIGRATED_AGENTS_ADAPTER, MIGRATED_AGENTS_ADAPTER_BLOB, MIGRATED_AGENTS_ADAPTER_VERSIONS, MIGRATED_AGENTS_DIRTY_TRANSITION, PIPELINE_START_AUTHORITY, RUNNER_PROFILE_V2_MIGRATION_COMMAND, RUNNER_PROFILE_V3_MIGRATION_COMMAND, answersFromParsed, applyAboPreset, applyAutonomyPreset, buildDefaultAnswers, classifyAgentsAdapter, compilePipelineJson, compileSettingsJson, decideCompileAction, extractRecordedHash, generateAgyHooks, generatedMarker, inspectAgentsAdapter, loadUserYamlSafe, normalizeLang, renderAdvisorExportConsent, renderAdvisorExportStatus, renderDirectRoutingYaml, renderModelRoutingYaml, renderToolchainSetupReport, renderUserYaml, resolveRoutingAnswers, resolveWarnDisposition, shortHash, v2MigrationRequiredMessage, v3MigrationRequiredMessage, validateHumanFacingLanguage } from "./harness/scripts/setup-support-part-1.mjs";
+-export { publishPoGateProfileReceipt, renderDirectRoutingProjectionsYaml, renderPipelineYaml } from "./harness/scripts/setup-support-part-2.mjs";
++export { publishPoGateProfileReceipt, renderDirectRoutingProjectionsYaml, renderPipelineYaml, validateCompiledPipelineYaml, validatePoFacingLanguageProjection, validateV2SourceAndRuntime, validateV3ManifestReadback, validateV3SourceAndRuntime } from "./harness/scripts/setup-support-part-2.mjs";
+ 
+ const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
+ 
+@@ -95,84 +92,6 @@ export function resolveCompiledRuntimeTargets(rootDir = ROOT_DIR) {
+   };
+ }
+ 
+-/**
+- * Validate the v2 source and verify that its declared I2-owned runtime
+- * projections are already current.  This is deliberately read-only: I3 owns
+- * explicit activation, while the legacy setup compiler must never regenerate
+- * a v1 source or overwrite a v2-owned projection.
+- */
+-export function validateV2SourceAndRuntime(intent, rootDir = ROOT_DIR) {
+-  const source = "pipeline.user.yaml";
+-  const intentValidation = validatePipelineUserV2(intent, { source });
+-  if (!intentValidation.ok) {
+-    return { ok: false, reason: "invalid-v2-source", diagnostics: intentValidation.errors };
+-  }
+-  let projection;
+-  try {
+-    projection = planRuntimeProjectionV2(intent, {
+-      source,
+-      baselines: readRuntimeProjectionV2Baselines(rootDir),
+-    });
+-  } catch (error) {
+-    return { ok: false, reason: "v2-runtime-unreadable", diagnostics: [{ path: "$.runtime", code: "baseline_read", message: error.message }] };
+-  }
+-  if (projection.status !== "ready") {
+-    return { ok: false, reason: "invalid-v2-runtime", diagnostics: projection.diagnostics ?? [] };
+-  }
+-  const staleTargets = projection.targets.filter((target) => target.changed).map((target) => target.path);
+-  if (staleTargets.length > 0) {
+-    return { ok: false, reason: "v2-runtime-drift", diagnostics: staleTargets.map((path) => ({
+-      path,
+-      code: "runtime_projection_drift",
+-      message: "the declared v2 runtime projection is not current",
+-      repair: "run the explicit runner-profile migration apply command with activation",
+-    })) };
+-  }
+-  return { ok: true, diagnostics: [] };
+-}
+-
+-/** Read back the complete generated V3 manifest, including optional document Policy state. */
+-export function validateV3ManifestReadback(rootDir = ROOT_DIR, deps = {}) {
+-  const result = (deps.loadManifest ?? loadManifest)(rootDir);
+-  if (result.status === "ok") return { ok: true, diagnostics: [] };
+-  return {
+-    ok: false,
+-    reason: "invalid-v3-manifest",
+-    diagnostics: [{
+-      path: "$.runtime.manifest",
+-      code: "manifest_readback",
+-      message: "the compiled V3 manifest, document Policy, or document runtime projection is invalid",
+-      repair: "repair the public source/runtime mismatch before setup or activation",
+-    }],
+-  };
+-}
+-
+-/** Read-only V3 source and runtime convergence check used by normal setup. */
+-export function validateV3SourceAndRuntime(intent, rootDir = ROOT_DIR) {
+-  const source = "pipeline.user.yaml";
+-  const intentValidation = validatePipelineUserV3(intent, { source });
+-  if (!intentValidation.ok) return { ok: false, reason: "invalid-v3-source", diagnostics: intentValidation.errors };
+-  let projection;
+-  try {
+-    projection = planRuntimeProjectionV3(intent, { source, baselines: readRuntimeProjectionV3Baselines(rootDir) });
+-  } catch (error) {
+-    return { ok: false, reason: "v3-runtime-unreadable", diagnostics: [{ path: "$.runtime", code: "baseline_read", message: error.message }] };
+-  }
+-  if (projection.status !== "ready") return { ok: false, reason: "invalid-v3-runtime", diagnostics: projection.diagnostics ?? [] };
+-  const staleTargets = projection.targets.filter((target) => target.changed).map((target) => target.path);
+-  if (staleTargets.length > 0) {
+-    return { ok: false, reason: "v3-runtime-drift", diagnostics: staleTargets.map((path) => ({
+-      path,
+-      code: "runtime_projection_drift",
+-      message: "the declared V3 runtime projection is not current",
+-      repair: "run the explicit V3 runner-profile migration apply command with activation",
+-    })) };
+-  }
+-  const manifestReadback = validateV3ManifestReadback(rootDir);
+-  if (!manifestReadback.ok) return manifestReadback;
+-  return { ok: true, diagnostics: [] };
+-}
+-
+ /** Validates the three authorities named by the migrated pointer before any target write. */
+ export function validateAgentsAdapterMigrationAuthority({ runtimeManifestText, pipelineStartAuthority, operatingModelPresent, rootDir = ROOT_DIR } = {}) {
+   if (typeof runtimeManifestText !== "string") return { ok: false, reason: "runtime-manifest-unreadable" };
+@@ -226,69 +145,6 @@ export function migrateAgentsAdapter(rootDir = ROOT_DIR, deps = {}) {
+   return { ok: false, status: "manual-po-gate", writes: 0 };
+ }
+ 
+-/**
+- * Parses and validates a generated runtime manifest through the canonical manifest authority.
+- * The CLI runs this before writing pipeline.user.yaml or any compiled target, preventing a
+- * malformed or semantically invalid projection from leaving a partial compile behind.
+- */
+-export function validateCompiledPipelineYaml(text, rootDir = ROOT_DIR) {
+-  let manifest;
+-  try {
+-    manifest = parseYaml(text);
+-  } catch (error) {
+-    return { status: "invalid", errors: [{ reason: error.message }], warnings: [] };
+-  }
+-  const result = validateManifest(manifest, { rootDir });
+-  if (result.status !== "ok") return result;
+-  const language = resolveHumanFacingLanguage(manifest);
+-  if (language.ok) return result;
+-  return {
+-    ...result,
+-    status: "invalid",
+-    errors: [{ path: "language.human_facing", expected: "an explicit compiled PO-facing language", got: "missing or unsupported", reason: language.reason }],
+-  };
+-}
+-
+-/**
+- * Check the source/runtime projection before PO-facing authoring. Consumers
+- * still derive language only from the compiled runtime value; this guard merely
+- * rejects a stale or hand-edited runtime projection rather than repairing it.
+- */
+-export function validatePoFacingLanguageProjection(userYamlText, runtimeYamlText, rootDir = ROOT_DIR) {
+-  let source;
+-  let runtime;
+-  try {
+-    source = parseYaml(userYamlText);
+-    runtime = parseYaml(runtimeYamlText);
+-  } catch (error) {
+-    return { ok: false, reason: `unreadable PO-language projection: ${error.message}` };
+-  }
+-  if (source.schema === "pipeline.user.v3") {
+-    const v3 = validateV3SourceAndRuntime(source, rootDir);
+-    if (!v3.ok) return { ok: false, reason: "pipeline.user.v3 or its declared runtime projection is invalid; run the explicit V3 migration/apply workflow before PO-facing authoring" };
+-  } else if (source.schema === "pipeline.user.v2") {
+-    const v2 = validateV2SourceAndRuntime(source, rootDir);
+-    if (!v2.ok) return { ok: false, reason: "pipeline.user.v2 or its declared runtime projection is invalid; run the explicit v2 migration/apply workflow before PO-facing authoring" };
+-  } else {
+-    const schema = JSON.parse(readFileSync(USER_SCHEMA_PATH, "utf8"));
+-    const sourceShape = validateAgainstSchema(source, schema);
+-    if (!sourceShape.valid) return { ok: false, reason: "pipeline.user.yaml is invalid; correct it before PO-facing authoring" };
+-    if (!validateDirectRouting(source.routing).ok) {
+-      return { ok: false, reason: "pipeline.user.yaml direct routing is invalid; correct it before PO-facing authoring" };
+-    }
+-  }
+-  const sourceLanguage = validateHumanFacingLanguage(source.language?.human_facing);
+-  if (!sourceLanguage.ok) return sourceLanguage;
+-  const runtimeValidation = validateCompiledPipelineYaml(runtimeYamlText, rootDir);
+-  if (runtimeValidation.status !== "ok") return { ok: false, reason: "compiled runtime language is invalid; re-run setup" };
+-  const runtimeLanguage = resolveHumanFacingLanguage(runtime);
+-  if (!runtimeLanguage.ok) return runtimeLanguage;
+-  if (sourceLanguage.value !== runtimeLanguage.value) {
+-    return { ok: false, reason: "compiled runtime language disagrees with validated pipeline.user.yaml; re-run setup before PO-facing authoring" };
+-  }
+-  return { ok: true, value: runtimeLanguage.value };
+-}
+-
+ // ---- private overlay lock preflight -------------------------------------------------------------
+ // The ignored overlay intentionally contains only an anonymous immutable Public-Core SHA.
+ // Account/path mapping and credentials remain machine-local and are neither parsed nor

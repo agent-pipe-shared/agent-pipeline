@@ -1,0 +1,307 @@
+diff --git a/plugins/pipeline-core/hooks/codex-session-start-hint.mjs b/plugins/pipeline-core/hooks/codex-session-start-hint.mjs
+index dfd2d32fc141840546b798598aef5c727b7193cb..4ae47cf6aa6767d54a43a47e092d79b28a4df9a2 100644
+--- a/plugins/pipeline-core/hooks/codex-session-start-hint.mjs
++++ b/plugins/pipeline-core/hooks/codex-session-start-hint.mjs
+@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
+ import { inspectResumeHint, recordResumeHintConsumption, recordResumeHintDelivery } from "../lib/resume-hint.mjs";
+ import { readOnboardingIntakeCheckpoint, readOnboardingIntakeMaterialInput } from "../lib/onboarding-continuity.mjs";
+ import { decideOutput, loadStateSafe, shouldActivate } from "./post-compact-reground.mjs";
+@@ -286,4 +287,18 @@ export function main({ projectDir, exists, input, runner = null } = {}) {
+   })}\n`);
+ }
+ 
+-if (isDirectInvocation(import.meta.url)) main({ input: readStdinInput(), runner: sessionRunnerArgument(process.argv.slice(2)) });
++function cliInputWithHostSessionFallback(stdinInput, runner, env = process.env) {
++  if (runner !== "codex" || (typeof stdinInput?.session_id === "string" && stdinInput.session_id.trim() !== "")) {
++    return stdinInput;
++  }
++  const host = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
++  if (!host.ok) return stdinInput;
++  return stdinInput && typeof stdinInput === "object" && !Array.isArray(stdinInput)
++    ? { ...stdinInput, session_id: host.sessionId }
++    : { session_id: host.sessionId };
++}
++
++if (isDirectInvocation(import.meta.url)) {
++  const runner = sessionRunnerArgument(process.argv.slice(2));
++  main({ input: cliInputWithHostSessionFallback(readStdinInput(), runner), runner });
++}
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 8566a2cac67e9f89e5d0c15c9b8fa685ba59dd79..fd33ceda6a56cd8a14175a634245e609b5bd7c2b 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -476,6 +476,41 @@ export function assertJustificationEffort(modelWhy, effort) {
+   }
+ }
+ 
++const PROSE_TOOL_BUDGET_PATTERNS = Object.freeze([
++  /\b(\d+)(?:-|\s+)tool(?:-|\s+)(?:call|use)s?(?:-|\s+)budget\b/giu,
++  /\b(\d+)-(?:call|use)\s+(?:tool\s+)?budget\b/giu,
++  /\btool(?:-|\s+)(?:call|use)?s?\s*budget\s*(?:of|is|:|=)\s*≤?\s*(\d+)\b(?!\s*(?:%|percent\b))/giu,
++  /\bbudget\s+of\s+≤?\s*(\d+)\s+tool(?:-|\s+)(?:call|use)s?\b/giu,
++]);
++const PROSE_CHECKPOINT_CALL_PATTERN = /\bcheckpoint\s+at\s+(?:about\s+|~)?(?:tool\s+)?call\s+(\d+)\b/giu;
++
++export function assertConsistentProseBudget(pkg, budgetCap) {
++  if (!Number.isSafeInteger(budgetCap) || budgetCap <= 0 || !pkg || typeof pkg !== "object") return;
++  const checkpoint = Math.floor(budgetCap * 0.8);
++  const entries = [
++    ...(typeof pkg.goal === "string" ? [["goal", pkg.goal]] : []),
++    ...(Array.isArray(pkg.stops) ? pkg.stops.map((line) => ["stops", line]) : []),
++    ...(Array.isArray(pkg.forbidden) ? pkg.forbidden.map((line) => ["forbidden", line]) : []),
++  ];
++  for (const [field, text] of entries) {
++    if (typeof text !== "string") continue;
++    for (const pattern of PROSE_TOOL_BUDGET_PATTERNS) {
++      for (const match of text.matchAll(pattern)) {
++        const stated = Number(match[1]);
++        if (stated !== budgetCap) {
++          refuse("DBG-PACKAGE-BUDGET-CONTRADICTION", `package field "${field}" states tool-call budget ${stated} (${JSON.stringify(match[0])}), which contradicts section 6's authoritative cap ≤${budgetCap} tool uses (80% checkpoint at about call ${checkpoint}); repair: omit hardcoded call counts from "goal", "stops" and "forbidden" (section 6 renders the role's tool budget automatically) or align the prose with ≤${budgetCap}`);
++        }
++      }
++    }
++    for (const match of text.matchAll(PROSE_CHECKPOINT_CALL_PATTERN)) {
++      const stated = Number(match[1]);
++      if (stated !== checkpoint) {
++        refuse("DBG-PACKAGE-BUDGET-CONTRADICTION", `package field "${field}" states checkpoint call ${stated} (${JSON.stringify(match[0])}), which contradicts section 6's authoritative 80% checkpoint at about call ${checkpoint} (cap ≤${budgetCap} tool uses); repair: omit hardcoded checkpoint call counts from "goal", "stops" and "forbidden" or align with call ${checkpoint}`);
++      }
++    }
++  }
++}
++
+ // C33-FR2 (T23 (5)): a test file of the write scope other than the check is a file the dispatch may add cases to; the line that names the
+ // check says so, so the closed look of the check and the permission to add test cases do not contradict each other.
+ const TEST_FILE = /\.test\.(?:mjs|cjs|js)$/u;
+@@ -491,6 +526,7 @@ export function antigravityPathRuleParagraph(runner) {
+ 
+ export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null, lineBound = null) {
+   assertJustificationEffort(pkg.modelWhy, generated.binding?.effort);
++  assertConsistentProseBudget(pkg, skeletonToolBudget(generated.skeleton));
+   const estimateLines = pkg.estimatedToolCalls === undefined ? "" : [
+     `- Estimated tool calls for the whole test-first cycle: ${pkg.estimatedToolCalls}${budget.raised ? ` (above the requested tier's cap, so this dispatch is bound to ${generated.binding.agentType})` : ""}.`,
+     ...(budget.exceeds ? [`- Budget grant expected at the 80 % checkpoint: ${pkg.budgetRationale}.`] : []),
+diff --git a/plugins/pipeline-core/lib/resume-hint.mjs b/plugins/pipeline-core/lib/resume-hint.mjs
+index 2b3d17a2b1b99afe1ff66c6f82a90359c5719f82..aa6416639a3a200efbae377aaf9f96478cff005b 100644
+--- a/plugins/pipeline-core/lib/resume-hint.mjs
++++ b/plugins/pipeline-core/lib/resume-hint.mjs
+@@ -425,29 +425,65 @@ function writeJsonRecord(dir, filename, value, fs) {
+  * returned `cardDigest` is always the computed value even when `persisted` is false
+  * (no usable `.git` directory yet).
+  */
++const STAGED_CARD_DIGEST_DIR = "scratch";
++const STAGED_CARD_DIGEST_FILE = ".resume-hint-card-digest.json";
++
+ export function recordResumeHintCardDigest({
+   rootDir, card, now = new Date().toISOString(),
+-  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync },
++  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, unlinkSync },
+   spawnSyncFn = spawnSync,
+ } = {}) {
+   const cardDigest = computeCardDigest(card);
++  const payload = { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest, recordedAt: now };
++  const stagedPath = join(rootDir, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE);
+   const dir = resolvePrivateStateDir(rootDir, { spawnSyncFn });
+-  if (dir === null) return { cardDigest, persisted: false };
++  if (dir === null) {
++    try {
++      writeJsonRecord(join(rootDir, STAGED_CARD_DIGEST_DIR), STAGED_CARD_DIGEST_FILE, payload, fs);
++      return { cardDigest, persisted: true, stagedPreGit: true };
++    } catch { return { cardDigest, persisted: false }; }
++  }
+   try {
+-    writeJsonRecord(dir, "card-digest.json", { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest, recordedAt: now }, fs);
++    writeJsonRecord(dir, "card-digest.json", payload, fs);
++    if (typeof fs.unlinkSync === "function") {
++      try { if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath); } catch {}
++    }
+     return { cardDigest, persisted: true };
+   } catch { return { cardDigest, persisted: false }; }
+ }
+ 
+-/** Reads back the digest `capture` recorded, or null when none is available. Never throws. */
++/** Reads back the digest `capture` recorded, promoting any pre-git staged digest once `.git` exists. Never throws. */
+ export function readResumeHintCardDigest({
+   rootDir, fs = { existsSync, lstatSync, readFileSync }, spawnSyncFn = spawnSync,
+ } = {}) {
+   const dir = resolvePrivateStateDir(rootDir, { spawnSyncFn });
+-  if (dir === null) return null;
+-  const record = readJsonRecord(join(dir, "card-digest.json"), fs);
+-  if (!record || record.schema !== CARD_DIGEST_RECORD_SCHEMA || typeof record.cardDigest !== "string") return null;
+-  return record;
++  const stagedPath = join(rootDir, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE);
++  if (dir !== null) {
++    const privatePath = join(dir, "card-digest.json");
++    let hasPrivate = false;
++    try { hasPrivate = fs.existsSync(privatePath); } catch { hasPrivate = false; }
++    if (hasPrivate) {
++      const record = readJsonRecord(privatePath, fs);
++      if (!record || record.schema !== CARD_DIGEST_RECORD_SCHEMA || typeof record.cardDigest !== "string") return null;
++      return record;
++    }
++    const staged = readJsonRecord(stagedPath, fs);
++    if (!staged || staged.schema !== CARD_DIGEST_RECORD_SCHEMA || !SHA256.test(staged.cardDigest) || !validTimestamp(staged.recordedAt)) return null;
++    const normalized = { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest: staged.cardDigest, recordedAt: staged.recordedAt };
++    if (typeof fs.mkdirSync === "function" && typeof fs.openSync === "function" && typeof fs.writeFileSync === "function"
++      && typeof fs.closeSync === "function" && typeof fs.renameSync === "function") {
++      try {
++        writeJsonRecord(dir, "card-digest.json", normalized, fs);
++        if (typeof fs.unlinkSync === "function") {
++          try { fs.unlinkSync(stagedPath); } catch {}
++        }
++      } catch {}
++    }
++    return normalized;
++  }
++  const staged = readJsonRecord(stagedPath, fs);
++  if (!staged || staged.schema !== CARD_DIGEST_RECORD_SCHEMA || !SHA256.test(staged.cardDigest) || !validTimestamp(staged.recordedAt)) return null;
++  return { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest: staged.cardDigest, recordedAt: staged.recordedAt };
+ }
+ 
+ /**
+@@ -458,7 +494,7 @@ export function readResumeHintCardDigest({
+  */
+ export function recordResumeHintDelivery({
+   rootDir, sessionId, now = new Date().toISOString(),
+-  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync },
++  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync, unlinkSync },
+   spawnSyncFn = spawnSync,
+ } = {}) {
+   if (typeof sessionId !== "string" || sessionId.trim().length === 0) throw new Error("RH-DELIVERY-SESSION-ID");
+@@ -521,7 +557,7 @@ export function queryResumeHintDelivery({
+  */
+ export function recordResumeHintConsumption({
+   rootDir, sessionId, now = new Date().toISOString(),
+-  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync },
++  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync, unlinkSync },
+   spawnSyncFn = spawnSync,
+ } = {}) {
+   if (typeof sessionId !== "string" || sessionId.trim().length === 0) throw new Error("RH-CONSUME-SESSION-ID");
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 2f6fc5b1e568d754ffbdeec42591e9e111eabb92..934c890e5e4783a1f5b146589fa627f5c96073de 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3388,3 +3388,47 @@ test("C34-F5b (ADR-0114): parallelCorrection admits disjoint single-module slice
+   assert.equal(refusedCross.code, "DBG-CORRECTION-CROSSES-MODULES");
+   assert.match(refusedCross.message, /mod-a, mod-b/u);
+ });
++
++test("C35 P1-3: contradictory numeric tool-call budgets or checkpoint call numbers in package prose are refused while percentage-only and matching caps pass", async () => {
++  const { runDispatchBriefing } = await lib();
++  const deepCap = Math.min(capOf("goldfish-deep"), 80 - 15);
++  const deepCheckpoint = Math.floor(deepCap * 0.8);
++
++  const mismatchedStops = packageFixture({
++    agentType: "goldfish-deep",
++    stops: ["Stop and report a checkpoint at 80 percent of a 40-tool-call budget."],
++  });
++  const refusedBuild = runDispatchBriefing(mismatchedStops.argv, depsOf(mismatchedStops.fx));
++  assert.equal(refusedBuild.ok, false);
++  assert.equal(refusedBuild.code, "DBG-PACKAGE-BUDGET-CONTRADICTION");
++  assert.match(refusedBuild.message, new RegExp(`"stops".*40.*≤${deepCap}.*call ${deepCheckpoint}`, "u"));
++
++  const probeArgv = ["probe", "--root", mismatchedStops.fx.root, "--package", "scratch/pkg.json"];
++  const refusedProbe = runDispatchBriefing(probeArgv, depsOf(mismatchedStops.fx, {
++    observePlanApproval: () => ({ status: "eligible" }),
++    registryLock: () => ({ status: "absent" }),
++  }));
++  assert.equal(refusedProbe.ok, false);
++  assert.ok(refusedProbe.findings.some((entry) => entry.code === "DBG-PACKAGE-BUDGET-CONTRADICTION" && entry.check === "render"));
++
++  const mismatchedCheckpoint = packageFixture({
++    agentType: "goldfish-deep",
++    goal: "Deliver the slice cleanly and checkpoint at about call 20 if blocked.",
++  });
++  const refusedCheckpoint = runDispatchBriefing(mismatchedCheckpoint.argv, depsOf(mismatchedCheckpoint.fx));
++  assert.equal(refusedCheckpoint.ok, false);
++  assert.equal(refusedCheckpoint.code, "DBG-PACKAGE-BUDGET-CONTRADICTION");
++  assert.match(refusedCheckpoint.message, /"goal".*checkpoint call 20/u);
++
++  const cleanPercentage = packageFixture({
++    agentType: "goldfish-deep",
++    stops: ["Stop and report a checkpoint at 80 percent of the role budget if verification is still red."],
++  });
++  assert.equal(runDispatchBriefing(cleanPercentage.argv, depsOf(cleanPercentage.fx)).ok, true);
++
++  const matchingCap = packageFixture({
++    agentType: "goldfish-deep",
++    stops: [`Stop at 80 percent of the ${deepCap}-tool-call budget (checkpoint at about call ${deepCheckpoint}).`],
++  });
++  assert.equal(runDispatchBriefing(matchingCap.argv, depsOf(matchingCap.fx)).ok, true);
++});
+diff --git a/plugins/pipeline-core/scripts/resume-hint.test.mjs b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+index 61525f184ef70d2221d09c1b1cb1c605bbfee4dd..338e87dffac4d9b0957a147f71b1fe8d69f1afc6 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.test.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+@@ -349,3 +349,68 @@ test("C33b S1: usage leads consume and query with the required --session-id <id>
+   assert.match(missing.stderr, /consume --session-id <id> --root <project>/u);
+   assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
+ });
++
++test("C35 P1-4: pre-git capture stages cardDigest under scratch and Codex SessionStart falls back to CODEX_THREAD_ID after git init", () => {
++  const root = mkdtempSync(join(tmpdir(), "resume-hint-pre-git-"));
++  const checkScript = join(HERE, "check-resume-consumption.mjs");
++  try {
++    mkdirSync(join(root, "project"), { recursive: true });
++    writeFileSync(join(root, "project", "pipeline.yaml"), "schema: pipeline.project.v1\n", "utf8");
++    const cardFile = join(root, "pre-git-card.json");
++    writeFileSync(cardFile, JSON.stringify({
++      ...VALID_CARD,
++      intent: "Carry pre-git greenfield context across repository initialization and Codex restart.",
++    }), "utf8");
++
++    const capturedRes = run(["capture", "--root", root, "--card-file", cardFile, "--consume-card"]);
++    assert.equal(capturedRes.status, 0, capturedRes.stderr);
++    const captured = JSON.parse(capturedRes.stdout);
++    assert.match(captured.cardDigest, /^[a-f0-9]{64}$/u);
++    assert.equal(existsSync(join(root, "scratch", ".resume-hint-card-digest.json")), true);
++
++    const preGitInspect = JSON.parse(run(["inspect", "--root", root]).stdout);
++    assert.equal(preGitInspect.status, "available");
++    assert.equal(preGitInspect.cardDigest, captured.cardDigest, "inspect before git init reads the staged cardDigest");
++
++    execFileSync("git", ["init", "-q"], { cwd: root, stdio: ["ignore", "ignore", "ignore"] });
++    enrollFixtureGovernance(root);
++
++    // Signal-less or Claude invocations never adopt CODEX_THREAD_ID from env.
++    const claudeOut = execFileSync(process.execPath, [SESSION_START_HOOK, "--runner", "claude"], {
++      cwd: root,
++      input: "{}",
++      env: { ...process.env, CODEX_THREAD_ID: "codex-live-thread-ignored", CODEX_SESSION_ID: "" },
++      encoding: "utf8",
++      stdio: ["pipe", "pipe", "pipe"],
++    });
++    assert.match(JSON.parse(claudeOut).hookSpecificOutput.additionalContext, /no usable session identity/u);
++
++    // Explicit --runner codex with empty stdin session_id adopts CODEX_THREAD_ID, promotes card-digest.json and records consumption.
++    const codexEnv = { ...process.env, CODEX_THREAD_ID: "codex-live-thread-1" };
++    delete codexEnv.CODEX_SESSION_ID;
++    const codexOut = execFileSync(process.execPath, [SESSION_START_HOOK, "--runner", "codex"], {
++      cwd: root,
++      input: "{}",
++      env: codexEnv,
++      encoding: "utf8",
++      stdio: ["pipe", "pipe", "pipe"],
++    });
++    const context = JSON.parse(codexOut).hookSpecificOutput.additionalContext;
++    assert.match(context, /Resume-hint intent: Carry pre-git greenfield context across repository initialization and Codex restart\./u);
++    assert.equal(existsSync(join(root, "scratch", ".resume-hint-card-digest.json")), false, "staged pre-git digest is promoted and cleaned up");
++    assert.equal(existsSync(join(receiptsDir(root), "card-digest.json")), true);
++
++    const queried = JSON.parse(run(["query", "--root", root, "--session-id", "codex-live-thread-1"]).stdout);
++    assert.equal(queried.outcome, "consumed");
++    assert.equal(queried.cardDigest, captured.cardDigest);
++
++    const verifyCheck = execFileSync(process.execPath, [checkScript, "--root", root, "--any-session", "--json"], {
++      cwd: root,
++      encoding: "utf8",
++      stdio: ["ignore", "pipe", "pipe"],
++    });
++    assert.equal(JSON.parse(verifyCheck).code, "RH-CHECK-CONSUMED-ANY");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
