@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { MIGRATED_AGENTS_ADAPTER_VERSIONS } from "../../setup.mjs";
+import { MIGRATED_AGENTS_ADAPTER_VERSIONS } from "./setup-support-part-1.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 export const DECLARED_ADAPTER_PATH = "AGENTS.md";

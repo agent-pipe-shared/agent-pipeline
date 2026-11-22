@@ -1,14 +1,14 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; script-src 'none'; base-uri 'none'; form-action 'none'">
-<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="a189d53cc9281ca39cd08c2c6c2194defdabfeea4bcb9e63a8b7521a22815a83">
+<meta name="generated-from" content="architecture/map/index.md and concept files"><meta name="source-sha256" content="ae71cdb036388307e744b4347b88ff367d51d9d5917479b60bc4843114a18a2f">
 <title>Architecture overview</title><style>
 :root{color-scheme:dark;font:16px/1.5 system-ui,sans-serif;background:#101a22;color:#e8f1f3}*{box-sizing:border-box}body{margin:0}a{color:#8de7d6}a:focus-visible,summary:focus-visible{outline:3px solid #ffd47c;outline-offset:3px}
 header{padding:clamp(2rem,6vw,5rem) max(1.25rem,calc((100vw - 80rem)/2));background:linear-gradient(130deg,#173d4a,#1c2839 65%,#2c2840)}header h1{font-size:clamp(2.4rem,6vw,5rem);line-height:1.05;margin:.5rem 0 1rem}header p{max-width:70ch;color:#d0e2e3}.eyebrow{font-size:.75rem;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#96dfd4}
 main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contract-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,22rem),1fr));gap:1rem}.module,.contract,.contract-section{background:#1a2b35;border:1px solid #45616b;border-radius:1rem;padding:1.25rem;scroll-margin-top:1rem}.module:target,.contract:target{border-color:#ffd47c;box-shadow:0 0 0 2px #ffd47c}.module h2,.contract h3{overflow-wrap:anywhere}.module h2{margin:.4rem 0}.module p{margin:.5rem 0 1rem}.module .source{display:inline-block;margin-top:1rem}.small{font-size:.85rem;color:#b7c8cd;overflow-wrap:anywhere}details{border-top:1px solid #45616b;padding-top:.7rem}summary{cursor:pointer;font-weight:650}.contract-section{margin-top:2rem}.contract-grid{margin:1rem 0}.contract{background:#10242d}.contract h3{font-size:1rem;margin:0}.contract p{margin:.5rem 0 0}footer{padding:1.5rem;max-width:90rem;margin:auto;border-top:1px solid #45616b;color:#b7c8cd}code{overflow-wrap:anywhere}
 </style></head><body><header><div class="eyebrow">Agent Pipeline · source-derived view</div><h1>Explore the architecture</h1>
 <p>Start with a module, then follow its declared dependencies and public contracts. Keyboard links and openable details work without scripts or a server.</p>
-<p><strong>10 governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>a189d53cc9281ca39cd08c2c6c2194defdabfeea4bcb9e63a8b7521a22815a83</code></p></header>
+<p><strong>10 governed modules.</strong> Unmapped areas and runtime call edges are not represented. <a href="index.md">Read the authoritative map</a>.</p><p class="small">Source SHA-256: <code>ae71cdb036388307e744b4347b88ff367d51d9d5917479b60bc4843114a18a2f</code></p></header>
 <main><section aria-labelledby="modules"><h2 id="modules">Modules and dependencies</h2><div class="module-grid"><article class="module" id="module-backlog"><span class="eyebrow">Governed Module</span>
 <h2>backlog</h2><p>Sprint backlog items, evidence records, interruption baseline, and ledger history.</p>
 <p><strong>Uses:</strong> none declared<br><strong>Used by:</strong> none declared</p>
@@ -23,7 +23,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 <a class="source" href="governance.md">Open authoritative concept ↗</a></article>
 <article class="module" id="module-harness"><span class="eyebrow">Governed Module</span>
 <h2>harness</h2><p>Verification runner, test orchestration, suite registration validation, and CI checks.</p>
-<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a>, <a href="#module-pipeline-core-hooks">pipeline-core-hooks</a>, <a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
+<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a>, <a href="#module-pipeline-core-hooks">pipeline-core-hooks</a>, <a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> <a href="#module-repo-tools">repo-tools</a></p>
 <p class="small">Authority effects: execute-verify-suites, read-workspace-test-tree</p>
 <details><summary>Explore public contracts (6)</summary><ol><li><a href="#contract-harness-0">harness/scripts/verify.mjs</a></li><li><a href="#contract-harness-1">harness/scripts/check-verify-suite-registration.mjs</a></li><li><a href="#contract-harness-2">harness/scripts/check-verify-suite-append.mjs</a></li><li><a href="#contract-harness-3">harness/scripts/verify-case-completion-augmentation.mjs</a></li><li><a href="#contract-harness-4">harness/config/verify-case-completion-augmentations.v1.json</a></li><li><a href="#contract-harness-5">harness/verify-suites.json</a></li></ol></details>
 <a class="source" href="harness.md">Open authoritative concept ↗</a></article>
@@ -53,13 +53,13 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 <a class="source" href="pipeline-core-lib.md">Open authoritative concept ↗</a></article>
 <article class="module" id="module-pipeline-core-scripts"><span class="eyebrow">Governed Module</span>
 <h2>pipeline-core-scripts</h2><p>The command-line entry points of the plugin (the scripts folder), built on the plugin library and the guard layer.</p>
-<p><strong>Uses:</strong> <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a><br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-pipeline-core">pipeline-core</a></p>
+<p><strong>Uses:</strong> <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-guard">pipeline-core-guard</a><br><strong>Used by:</strong> <a href="#module-harness">harness</a>, <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-repo-tools">repo-tools</a></p>
 <p class="small">Authority effects: read-write-workspace, execute-node-scripts</p>
 <details><summary>Explore public contracts (45)</summary><ol><li><a href="#contract-pipeline-core-scripts-0">plugins/pipeline-core/scripts/bound-artifact-transfer.mjs</a></li><li><a href="#contract-pipeline-core-scripts-1">plugins/pipeline-core/scripts/greenfield-public-comparison.mjs</a></li><li><a href="#contract-pipeline-core-scripts-2">plugins/pipeline-core/scripts/bootstrap-trust-recovery.mjs</a></li><li><a href="#contract-pipeline-core-scripts-3">plugins/pipeline-core/scripts/runner-design-readiness-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-scripts-4">plugins/pipeline-core/scripts/codex-design-readiness-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-scripts-5">plugins/pipeline-core/scripts/pipeline-start-preflight.mjs</a></li><li><a href="#contract-pipeline-core-scripts-6">plugins/pipeline-core/scripts/check-private-identifiers.mjs</a></li><li><a href="#contract-pipeline-core-scripts-7">plugins/pipeline-core/scripts/ruleset-freshness.mjs</a></li><li><a href="#contract-pipeline-core-scripts-8">plugins/pipeline-core/scripts/pipeline-update-channel.mjs</a></li><li><a href="#contract-pipeline-core-scripts-9">plugins/pipeline-core/scripts/onboarding-init.mjs</a></li><li><a href="#contract-pipeline-core-scripts-10">plugins/pipeline-core/scripts/enforcement-conformance-cli.mjs</a></li><li><a href="#contract-pipeline-core-scripts-11">plugins/pipeline-core/scripts/goldfish-antigravity-host.mjs</a></li><li><a href="#contract-pipeline-core-scripts-12">plugins/pipeline-core/scripts/module-inventory.mjs</a></li><li><a href="#contract-pipeline-core-scripts-13">plugins/pipeline-core/scripts/generate-architecture-overview.mjs</a></li><li><a href="#contract-pipeline-core-scripts-14">plugins/pipeline-core/scripts/architecture-remedy.mjs</a></li><li><a href="#contract-pipeline-core-scripts-15">plugins/pipeline-core/scripts/architecture-fitness.mjs</a></li><li><a href="#contract-pipeline-core-scripts-16">plugins/pipeline-core/scripts/architecture-adoption.mjs</a></li><li><a href="#contract-pipeline-core-scripts-17">plugins/pipeline-core/scripts/architecture-baseline.mjs</a></li><li><a href="#contract-pipeline-core-scripts-18">plugins/pipeline-core/scripts/check-protected-delta.mjs</a></li><li><a href="#contract-pipeline-core-scripts-19">plugins/pipeline-core/scripts/architecture-inherited-sources.mjs</a></li><li><a href="#contract-pipeline-core-scripts-20">plugins/pipeline-core/scripts/architecture-effective-decisions.mjs</a></li><li><a href="#contract-pipeline-core-scripts-21">plugins/pipeline-core/scripts/finish-feature.mjs</a></li><li><a href="#contract-pipeline-core-scripts-22">plugins/pipeline-core/scripts/execution-plane-launch.mjs</a></li><li><a href="#contract-pipeline-core-scripts-23">plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs</a></li><li><a href="#contract-pipeline-core-scripts-24">plugins/pipeline-core/scripts/session-critic-finalizer.mjs</a></li><li><a href="#contract-pipeline-core-scripts-25">plugins/pipeline-core/scripts/codex-critic-session-route.mjs</a></li><li><a href="#contract-pipeline-core-scripts-26">plugins/pipeline-core/scripts/verify-evidence-producer.mjs</a></li><li><a href="#contract-pipeline-core-scripts-27">plugins/pipeline-core/scripts/check-critic-bound-verify.mjs</a></li><li><a href="#contract-pipeline-core-scripts-28">plugins/pipeline-core/scripts/close-coordinator.mjs</a></li><li><a href="#contract-pipeline-core-scripts-29">plugins/pipeline-core/scripts/design-advisory-admission.mjs</a></li><li><a href="#contract-pipeline-core-scripts-30">plugins/pipeline-core/scripts/design-advisory-coordinator.mjs</a></li><li><a href="#contract-pipeline-core-scripts-31">plugins/pipeline-core/scripts/model-role-bootstrap.mjs</a></li><li><a href="#contract-pipeline-core-scripts-32">plugins/pipeline-core/scripts/model-role-dispatch-select.mjs</a></li><li><a href="#contract-pipeline-core-scripts-33">plugins/pipeline-core/scripts/dispatch-record-write.mjs</a></li><li><a href="#contract-pipeline-core-scripts-34">plugins/pipeline-core/scripts/pipeline-commit.mjs</a></li><li><a href="#contract-pipeline-core-scripts-35">plugins/pipeline-core/scripts/portable-agy-authorship-export.mjs</a></li><li><a href="#contract-pipeline-core-scripts-36">plugins/pipeline-core/scripts/portable-critic-export.mjs</a></li><li><a href="#contract-pipeline-core-scripts-37">plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs</a></li><li><a href="#contract-pipeline-core-scripts-38">plugins/pipeline-core/scripts/agy-undelivered-record.mjs</a></li><li><a href="#contract-pipeline-core-scripts-39">plugins/pipeline-core/scripts/agy-host-observed-finalize.mjs</a></li><li><a href="#contract-pipeline-core-scripts-40">plugins/pipeline-core/scripts/goldfish-antigravity-live-host.mjs</a></li><li><a href="#contract-pipeline-core-scripts-41">plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-scripts-42">plugins/pipeline-core/scripts/elephant-implementation-dispatch.mjs</a></li><li><a href="#contract-pipeline-core-scripts-43">plugins/pipeline-core/scripts/project-activation.mjs</a></li><li><a href="#contract-pipeline-core-scripts-44">plugins/pipeline-core/scripts/runner-switch.mjs</a></li></ol></details>
 <a class="source" href="pipeline-core-scripts.md">Open authoritative concept ↗</a></article>
 <article class="module" id="module-repo-tools"><span class="eyebrow">Governed Module</span>
-<h2>repo-tools</h2><p>Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.</p>
-<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
+<h2>repo-tools</h2><p>Repository-level operating tools and root setup/installer entry points for maintainers of this repository (the top-level scripts folder plus install-agy.mjs, setup.mjs and setup.test.mjs).</p>
+<p><strong>Uses:</strong> <a href="#module-pipeline-core">pipeline-core</a>, <a href="#module-pipeline-core-lib">pipeline-core-lib</a>, <a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>, <a href="#module-harness">harness</a>, <a href="#module-schemas">schemas</a><br><strong>Used by:</strong> none declared</p>
 <p class="small">Authority effects: read-write-workspace, execute-node-scripts</p>
 <details><summary>Explore public contracts (0)</summary><ol><li>No contracts declared.</li></ol></details>
 <a class="source" href="repo-tools.md">Open authoritative concept ↗</a></article>
@@ -113,7 +113,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> Plugin runtime enforcement; Verify harness execution; JSON schema ownership; User-facing setup and cost guidance; ADR storage and decision approval.</p>
-<p><strong>ADRs:</strong> ADR-0009.</p>
+<p><strong>ADRs:</strong> ADR-0009, ADR-0114, ADR-0116.</p>
 <h3>Why this module depends on others</h3>
 <p>No outgoing module dependency declared.</p>
 </details></section>
@@ -147,7 +147,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> Plugin runtime hooks; Schema definitions; Product capability business logic.</p>
-<p><strong>ADRs:</strong> ADR-0063.</p>
+<p><strong>ADRs:</strong> ADR-0063, ADR-0107, ADR-0109.</p>
 <h3>Why this module depends on others</h3>
 <ul><li><a href="#module-pipeline-core">pipeline-core</a>: The harness runs checks against the plugin&#39;s public verification contracts.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: Rationale not documented in the concept file.</li><li><a href="#module-pipeline-core-guard">pipeline-core-guard</a>: Rationale not documented in the concept file.</li><li><a href="#module-pipeline-core-hooks">pipeline-core-hooks</a>: Rationale not documented in the concept file.</li><li><a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>: Rationale not documented in the concept file.</li><li><a href="#module-schemas">schemas</a>: The harness validates evidence against canonical schemas.</li></ul>
 </details></section>
@@ -169,7 +169,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> Test harness orchestration outside plugins; Root schemas store; Sprint backlog ledger tracking.</p>
-<p><strong>ADRs:</strong> ADR-0062, ADR-0063, ADR-0099.</p>
+<p><strong>ADRs:</strong> ADR-0062, ADR-0063, ADR-0099, ADR-0107, ADR-0116.</p>
 <h3>Why this module depends on others</h3>
 <ul><li><a href="#module-schemas">schemas</a>: Runtime contracts and receipts are validated against canonical schemas.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The residue (the installer file) imports the plugin library.</li><li><a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>: The installer file imports one plugin script.</li></ul>
 </details></section>
@@ -183,7 +183,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> The rest of the plugin library; Hook entry points; Script entry points; Skills, agents, runbooks and the install files.</p>
-<p><strong>ADRs:</strong> ADR-0107.</p>
+<p><strong>ADRs:</strong> ADR-0107, ADR-0109.</p>
 <h3>Why this module depends on others</h3>
 <ul><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The guard files import the plugin library and nothing above it.</li></ul>
 </details></section>
@@ -213,7 +213,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> The plugin library and its guard folder; Script entry points; Skills, agents, runbooks and the install files.</p>
-<p><strong>ADRs:</strong> ADR-0107.</p>
+<p><strong>ADRs:</strong> ADR-0107, ADR-0113.</p>
 <h3>Why this module depends on others</h3>
 <ul><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The hooks import the plugin library.</li><li><a href="#module-pipeline-core-guard">pipeline-core-guard</a>: The hooks apply the guard classification.</li></ul>
 </details></section>
@@ -547,7 +547,7 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> The guard folder of the library; Hook entry points; Script entry points; Skills, agents, runbooks, reader inputs, the native and pins folders and the install files.</p>
-<p><strong>ADRs:</strong> ADR-0107.</p>
+<p><strong>ADRs:</strong> ADR-0107, ADR-0108, ADR-0109, ADR-0110, ADR-0111, ADR-0112, ADR-0113, ADR-0114, ADR-0115, ADR-0116.</p>
 <h3>Why this module depends on others</h3>
 <p>No outgoing module dependency declared.</p>
 </details></section>
@@ -737,19 +737,19 @@ main{max-width:90rem;margin:auto;padding:2rem 1.25rem 5rem}.module-grid,.contrac
 </article></div>
 <details><summary>Boundary and decision context</summary>
 <p><strong>Not responsible for:</strong> The plugin library and its guard folder; Hook entry points; Skills, agents, runbooks and the install files.</p>
-<p><strong>ADRs:</strong> ADR-0107.</p>
+<p><strong>ADRs:</strong> ADR-0107, ADR-0108, ADR-0109, ADR-0110, ADR-0111, ADR-0112, ADR-0114, ADR-0115, ADR-0116.</p>
 <h3>Why this module depends on others</h3>
 <ul><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The scripts import the plugin library.</li><li><a href="#module-pipeline-core-guard">pipeline-core-guard</a>: A few scripts apply the guard evaluation.</li></ul>
 </details></section>
 <section class="contract-section" aria-labelledby="section-repo-tools">
 <h2 id="section-repo-tools"><a href="#module-repo-tools">repo-tools</a></h2>
-<p>Repository-level operating tools for the maintainers of this repository (the top-level scripts folder), built on the plugin library.</p>
+<p>Repository-level operating tools and root setup/installer entry points for maintainers of this repository (the top-level scripts folder plus install-agy.mjs, setup.mjs and setup.test.mjs).</p>
 <div class="contract-grid"><p>No public contracts declared.</p></div>
 <details><summary>Boundary and decision context</summary>
-<p><strong>Not responsible for:</strong> Plugin runtime hooks and guards; Plugin library and plugin CLI entry points; Verify harness execution and suite registration; Schema definitions; Anything shipped to a consumer project.</p>
-<p><strong>ADRs:</strong> ADR-0107.</p>
+<p><strong>Not responsible for:</strong> Plugin runtime hooks and guards; Plugin library and plugin CLI entry points; Verify harness execution and suite registration; Schema definitions; Anything shipped inside an installed consumer plugin bundle.</p>
+<p><strong>ADRs:</strong> ADR-0107, ADR-0109.</p>
 <h3>Why this module depends on others</h3>
-<ul><li><a href="#module-pipeline-core">pipeline-core</a>: The tools import the plugin library (`plugins/pipeline-core/lib`) and nothing else above it.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: The plugin library is now its own layer module; the tools import it directly (ADR-0107).</li><li><a href="#module-schemas">schemas</a>: The tools may read the canonical schemas.</li></ul>
+<ul><li><a href="#module-pipeline-core">pipeline-core</a>: The root `install-agy.mjs` entry point delegates to `plugins/pipeline-core/install-agy.mjs`.</li><li><a href="#module-pipeline-core-lib">pipeline-core-lib</a>: Operating tools and root `setup.mjs` import the plugin library directly (ADR-0107).</li><li><a href="#module-pipeline-core-scripts">pipeline-core-scripts</a>: Root `setup.mjs` calls V3 bootstrap and toolchain preflight entry points.</li><li><a href="#module-harness">harness</a>: Root `setup.mjs` imports its Candidate-34 split support modules (`harness/scripts/setup-support-part-1.mjs` and `setup-support-part-2.mjs`). Nothing in `harness` or the plugin layers imports `repo-tools`.</li><li><a href="#module-schemas">schemas</a>: Operating tools and root `setup.mjs` read and validate canonical schemas.</li></ul>
 </details></section>
 <section class="contract-section" aria-labelledby="section-schemas">
 <h2 id="section-schemas"><a href="#module-schemas">schemas</a></h2>

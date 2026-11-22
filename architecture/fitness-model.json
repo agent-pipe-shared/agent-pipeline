@@ -148,13 +148,34 @@
       ]
     },
     {
+      "id": "governance",
+      "ownedPaths": [
+        "docs/operating-model.md",
+        "policies/**",
+        "roles/**",
+        "guardrails/**"
+      ],
+      "allowedDependencies": [],
+      "authorityEffects": [
+        "define-process-rules"
+      ],
+      "verificationEntryPoints": [
+        "plugins/pipeline-core/scripts/module-inventory.test.mjs"
+      ]
+    },
+    {
       "id": "repo-tools",
       "ownedPaths": [
-        "scripts/**"
+        "scripts/**",
+        "install-agy.mjs",
+        "setup.mjs",
+        "setup.test.mjs"
       ],
       "allowedDependencies": [
         "pipeline-core",
         "pipeline-core-lib",
+        "pipeline-core-scripts",
+        "harness",
         "schemas"
       ],
       "authorityEffects": [
@@ -234,8 +255,28 @@
     },
     {
       "from": "repo-tools",
+      "to": "pipeline-core",
+      "rationale": "Root installer entry point delegates to plugins/pipeline-core/install-agy.mjs (D35-2)."
+    },
+    {
+      "from": "repo-tools",
       "to": "pipeline-core-lib",
-      "rationale": "The repository's own operating tools import the plugin library directly (ADR-0107)."
+      "rationale": "The repository's own operating tools and root setup import the plugin library directly (ADR-0107, D35-2)."
+    },
+    {
+      "from": "repo-tools",
+      "to": "pipeline-core-scripts",
+      "rationale": "Root setup invokes plugin V3 bootstrap and toolchain preflight scripts (D35-2)."
+    },
+    {
+      "from": "repo-tools",
+      "to": "harness",
+      "rationale": "Root setup imports its split support helpers in harness/scripts (D35-2)."
+    },
+    {
+      "from": "repo-tools",
+      "to": "schemas",
+      "rationale": "Operating tools and root setup validate canonical schemas (ADR-0107, D35-2)."
     },
     {
       "from": "pipeline-core-guard",

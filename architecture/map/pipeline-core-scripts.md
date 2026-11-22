@@ -98,6 +98,14 @@ verificationEntryPoints:
   - plugins/pipeline-core/scripts/phoenix-authority-revision-installed-package.test.mjs
 adrReferences:
   - ADR-0107
+  - ADR-0108
+  - ADR-0109
+  - ADR-0110
+  - ADR-0111
+  - ADR-0112
+  - ADR-0114
+  - ADR-0115
+  - ADR-0116
 ---
 
 # Module: pipeline-core-scripts
@@ -107,7 +115,7 @@ adrReferences:
 - [pipeline-core-guard](pipeline-core-guard.md): A few scripts apply the guard evaluation.
 
 ## Responsibility
-The folder `plugins/pipeline-core/scripts`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. The layer order and the facade policy are recorded in ADR-0107.
+The folder `plugins/pipeline-core/scripts`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. CLI entry points split below the 1,000-line bound in Candidate 34 retain their public script path as a permanent facade and place sibling implementation helpers (`*-c34-*.mjs`, `*-cli-support.mjs`, `*-support.mjs`) directly in `plugins/pipeline-core/scripts` (or shared domain logic in `plugins/pipeline-core/lib`). The layer order and the facade policy are recorded in ADR-0107 and ADR-0108.
 
 ## Public Contracts
 The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.

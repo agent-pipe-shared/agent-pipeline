@@ -30,4 +30,4 @@ The repository is partitioned into 10 governed modules:
 - [schemas](schemas.md): Canonical JSON schemas defining contracts, profiles, state, and receipts.
 - [backlog](backlog.md): Sprint backlog items, evidence records, interruption baseline, and ledger history.
 - [governance](governance.md): Canonical operating rules, agent roles, policies, and guardrails.
-- [repo-tools](repo-tools.md): The repository's own operating tools (the top-level scripts folder), built on the plugin library.
+- [repo-tools](repo-tools.md): The repository's own operating tools (the top-level scripts folder and root setup/installer entry points), built on the plugin and harness layers.

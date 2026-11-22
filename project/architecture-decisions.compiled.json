@@ -1,397 +1,21 @@
 {
   "schema": "pipeline.architecture-decisions-summary.v1",
-  "compiledAt": "2026-10-25T14:21:28.151Z",
+  "compiledAt": "2026-11-22T07:42:27.697Z",
   "authorityStatus": "inventory-only",
   "effectiveProjection": {
-    "status": "advisory",
-    "code": "ARCH-DECISION-EFFECTIVE-LEGACY-WARNING",
-    "projectionSha256": "5935e9fa6c92119d0a2fb2a0283574479a563ccfdca6c87f3fab858b95425852",
+    "status": "blocked",
+    "code": "ARCH-DECISION-INPUT-INVALID",
+    "projectionSha256": null,
     "decisions": [],
     "decisionIds": [],
     "findings": [
       {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0001-distribution-plugin-marketplace.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0002-versioning-sha-then-semver.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0003-role-implementation-subagents.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0004-spec-rigor-tiers-ears.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0005-quality-gates-dod.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0006-model-effort-policy.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0007-workflows-ultracode-opt-in.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0008-permissions-worktree-policy.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0010-session-bootstrap.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0011-language-policy.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0012-handover-canonicalization.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0013-git-guard-union.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0014-critic-contract.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0015-self-application.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0016-git-hosting-github.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0017-push-policy-standing-approval.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0018-retro-process-elephant-authored.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0019-project-scoping-one-repo-one-elephant.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0020-el01-enforcement-goldfish-duty.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0021-prd-po-gate.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0022-light-profile-xhigh-default.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0023-elephant-context-diet.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0024-critic-staffing-data-based.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0025-haiku-research-fetcher.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0026-role-split-elephant-goldfish-critic.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0027-gate-philosophy.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0028-manifest-approach.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0029-file-handoffs-status.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0030-governance-layer.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0031-model-routing-manifest.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0032-project-doc-structure.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0033-release-promotion-phase.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0034-deploy-precedence-central-vs-project.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0035-codex-native-normal-critic.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0036-runner-honest-profiles-v2.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0037-batman-bounded-assurance.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0038-runner-neutral-advisory-v3.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0039-hawkeye-lifecycle-boundaries.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0040-advisor-consent-and-readonly-bash.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0041-po-authorized-codex-functional-equivalent.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0042-global-observation-and-document-governance.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0043-post-go-live-sprint-model.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0044-control-execution-boundary.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0045-canonical-artifact-topology.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0046-project-authority-layering.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0047-model-free-advisor-preflight-v2.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0048-local-goldfish-supervisor.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0049-gitlab-ci-constrained-remote-executor-pilot.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0050-candidate-bound-verify-run-journal.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0051-dual-runner-tri-platform-development-contract.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0052-marketplace-identity-restoration-and-local-dev-separation.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0053-setup-generator-authority-resolved-targets.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0054-arbitheon-authority-directory-and-precedence-chain.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0055-critical-human-proof-waiver.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0056-push-approval-mode.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0057-runner-platform-support-is-an-implementation-obligation.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0058-guard-maintenance-window.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0059-signed-human-guard-override.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0060-handover-placement-and-rotation.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0061-uniform-human-approval-ceremony.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0062-production-execution-and-selected-sandbox-launch.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0063-repository-directory-contract.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0065-a-voided-gate-is-re-earned-from-declared-inputs.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0066-handover-rotation-extraction-archive-hard-size-gate.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0067-tri-runner-antigravity-integration.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0068-backlog-ledger-merge-semantics.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0069-adr-numbers-are-allocated-at-acceptance.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0070-local-supervisor-state-authority.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0071-governance-event-kernel.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0072-fork-disposition-approval-proof.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0073-handover-rotation-extraction-archive-hard-size-gate.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0074-port-authorize-critical-ceremony.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0075-publication-approval-time-signature-accepted-tradeoff.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0076-global-chat-attributed-unattested-approval-mode.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0077-push-approvals-per-destination.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0078-distribution-channels-on-main.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0079-hook-bypass-is-never-agent-overridable.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0080-parallel-dispatch-slicing-enforcement.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0081-boundary-aware-impacted-verify.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0082-bounded-continuity-self-repair.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0083-governance-action-events.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0084-ci-failure-reporter-public-log-boundary.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0085-one-review-one-signature-design-approval.md"
-      },
-      {
-        "code": "decision-adoption-unverified",
-        "path": "docs/adr/0086-canonical-dab-windows-course-and-separate-legacy-api-checks.md"
-      },
-      {
-        "code": "decision-adoption-unverified",
-        "path": "docs/adr/0087-owning-verification-authenticated-controller-test-channel.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/0088-test-economy.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-b1-worker-pool-superseded-by-workflow-tool.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-claude-hook-session-owner.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-criterion-bound-regression-pins.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-critic-report-durable-write-location.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-po-acceptance-points.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-read-scope-containment-boundary.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/draft-session-cut-recommended-by-readiness.md"
-      },
-      {
-        "code": "legacy-decision-without-sidecar",
-        "path": "docs/adr/README.md"
+        "code": "input-invalid",
+        "path": null
       }
     ]
   },
-  "count": 111,
+  "count": 143,
   "decisions": [
     {
       "id": "0001-distribution-plugin-marketplace",
@@ -520,7 +144,7 @@
       "title": "ADR-0014: Critic Contract",
       "status": "accepted",
       "scope": "project",
-      "digest": "c9710854fb690790f7c24bf4e06e115278bbe9ca036e8032ad01eaed4d7f6beb",
+      "digest": "e2d9cc54e65e7dc18205fc85e3d0cb0b99deb8b8e1f6b57780a78c2a926a0f1c",
       "supersedes": null,
       "exception": null
     },
@@ -682,7 +306,7 @@
       "title": "ADR-0032: Project Documentation Structure — Release Traceability, SBOM Convention, Living Architecture Document (GREENFIELD)",
       "status": "accepted",
       "scope": "project",
-      "digest": "25363237ff37a423a873815cac1d758469a3b6d263d43ec283bc7f095e276e2d",
+      "digest": "1e2b1e1711010faac0fb66f36d88afc21b675a2d9fa0a4d586d78a45caa23c2e",
       "supersedes": null,
       "exception": null
     },
@@ -799,7 +423,7 @@
       "title": "ADR-0045 — Canonical artifact topology",
       "status": "accepted",
       "scope": "project",
-      "digest": "74dad6a8dd38b71f3706024b2ee10abfa5fb40767d5aced20fc699e8037fbf4c",
+      "digest": "766da658cb7292d4b52af7fc7502c52831723489d791915bcc2768a7ad7ad5a4",
       "supersedes": null,
       "exception": null
     },
@@ -1159,7 +783,7 @@
       "title": "ADR-0085 — One review, one signature: simplify the design approval",
       "status": "accepted",
       "scope": "project",
-      "digest": "8deca9c157604fb28b6803bfb83118d8ffa6ad6766cc8e3b0f6ca444b43b79aa",
+      "digest": "57795f0a3224209e45f962bbd6301fed0bb849d6cb175270db6f022b8c35fd7a",
       "supersedes": null,
       "exception": null
     },
@@ -1191,11 +815,263 @@
       "exception": null
     },
     {
+      "id": "0089-project-routing-is-user-owned",
+      "title": "ADR-0089: A project's `pipeline.user.yaml` owns its model and effort routing",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "b37ef5460ed96979c1712636b49f8ee2149f6a65940444f7730f505f6967ee96",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0090-evidence-follows-every-push-and-a-release-includes-its-push",
+      "title": "ADR-0090: The evidence follows every push, and a release includes its push",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "533d7260a23842e359326e6ca8a46a24a1c1d6e4458fa1b785b98644fe961ab1",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0091-the-software-bill-of-materials-is-part-of-every-feature-close",
+      "title": "ADR-0091: The software bill of materials is part of every feature close",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "7d3335d6cfdf114b0ae134f559c394c484b50044306b2a5e69c13b14241dc31e",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0092-the-tools-the-pipeline-needs-are-one-registry-asked-for-at-onboarding",
+      "title": "ADR-0092: The tools the Pipeline needs are one registry, asked for at onboarding",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "33adf88ec469fc8569ddabb76acad2a2809e10d12271f0a1d08612b4c1d2cd37",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0093-a-semgrep-finding-blocks-only-when-the-feature-introduced-it",
+      "title": "ADR-0093: A Semgrep finding blocks only when the feature introduced it",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "60319e4f8cbf4f21bc1d3a7e75e168ee27c8de46ab2adcd5643ae2c0496b36c2",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0094-the-semgrep-default-pack-blocks-the-severe-classes-in-eight-languages",
+      "title": "ADR-0094: The Semgrep default pack blocks the severe classes in eight languages",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "96bbb8995e14e0e74895d6cf244e9b4e633717354eadef1d539dabbbb9344de6",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0095-a-spec-correction-during-implementation-is-a-signed-addendum",
+      "title": "ADR-0095: A Spec correction during implementation is a signed addendum",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "b6ec4a347d4c3abbdc6502b25f067f5d6b20542bbd3bc6dea2cb7fec83796393",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0096-a-gate-definition-change-needs-a-bound-proof-at-commit-and-at-close",
+      "title": "ADR-0096: A gate-definition change needs a bound proof, at commit and at close",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "a89268a53e8fefc12693fce879ba9a6eb028c0405234ff9f5ab06f77f6155092",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0097-a-pre-existing-red-check-is-repaired-by-a-maintenance-dispatch",
+      "title": "ADR-0097: A pre-existing red check is repaired by a maintenance dispatch",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "9d9dd2983a73c622fe190445f1b4b60aae86a91fabc636209c621acc26dec10f",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0098-design-checks-and-the-unpublished-review-original-have-fixed-locations",
+      "title": "ADR-0098: Design checks and the unpublished review original have fixed locations",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "7586d76dfad038f4f71f88580c47f9127dfbc837e12521e562706053499c65b7",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0099-an-antigravity-branch-result-lands-with-the-childs-own-commits",
+      "title": "ADR-0099: An Antigravity branch result lands with the child's own commits",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "67ab93a5b2fef481dcf575d662bc33d42dd76dd536b515a288be9c4c3ddfad56",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0100-configure-verify-may-replace-the-verify-command-with-one-signature",
+      "title": "ADR-0100: configure-verify may replace the verify command, with one signature",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "a345d204d629192487fa3ea78d72fde88f6ea9469aecf6bf591837f2f7278b9a",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor",
+      "title": "ADR-0101: the stage-0 fast path admits small changes with tests, at any rigor",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "2c9b5d843db13531c1eca6891a489d4ff871164a0f4f3bf017d0fbce2f0345fe",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0102-the-main-session-is-reminded-to-work-in-parallel",
+      "title": "ADR-0102: the main session is reminded to work in parallel",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "73c3ad4060a64138c36f5cf6e40d6033b39ace0c28e77336dcf57ea146cc5fa1",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0103-the-close-scans-infrastructure-files-with-trivy-and-blocks-only-new-findings",
+      "title": "ADR-0103: the close scans infrastructure files with Trivy and blocks only new findings",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "98e3f6f721a1ec6a572182f616ee3e8890b554a3f021445675030f16828d8898",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers",
+      "title": "ADR-0104: an evidence-only follower commit and what a Verify result covers",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "1762eaaee743f6cafab720409e2fa5251a3ce6e2e7cbf0ae6e82a49fe4a622ac",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review",
+      "title": "ADR-0105: a PRD may name its user documentation; the review asks and the close offers one reader review, and neither blocks",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "c3e01a34e37f981adb44b18e0577bf5667556cbda6d54ecbd6eb92b509849b95",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0106-product-acceptance-in-signature-mode-is-a-signed-proof",
+      "title": "ADR-0106: product acceptance in signature mode is a signed proof (stage 1, local)",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "af19ecec6a08bab9f259843fccb5c6ffd6947611fdbce530eace70ce0a6118f6",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0107-layer-order-facade-policy-and-test-import-rule",
+      "title": "ADR-0107: the layer order, the facade policy, no file moves, and the test-import rule (option O1)",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "25dd57c573aa41ed0131cb750e8c6ee5ef34fff39b68853939ddb13c669f9d7b",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0108-state-authority-write-seam-between-facade-and-cores",
+      "title": "ADR-0108: State-authority write seam between facade and cores",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "1c386c211d9034199356d58e775bc83feb4168148feede4a14e87ee4d2b542ff",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0109-the-boundary-check-implements-the-test-import-rule",
+      "title": "ADR-0109: the boundary check implements the test-import rule (option O1, ADR-0107 Decision 4)",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "0c392f1e32760b82da3a36d104bcc4512340da960a07686d74667ac08849365d",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0110-a-critic-round-or-split-entry-may-be-skipped-by-a-po-exception",
+      "title": "ADR-0110: a Critic round or a split entry may be skipped by a PO exception, graded PASS with the evidence of the approval mode",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "37942a9f8be4c58a4ce768e7a339d59171e0f129809ef61395614f3eca312e4d",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction",
+      "title": "ADR-0111: a residual-accepted Critic round resolves carried earlier findings once a reviewed product correction followed their origin round",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "254e57a19d6256e21c68f0c72c006d32b6b64e4bd3bc833df7a8de07fb13e279",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward",
+      "title": "ADR-0112: a post-review administration or documentation dispatch is covered by Critic carry-forward",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "514bcb707f4c5915353dfa4f49a272bd82d72fa1a6b4cf8cb314f0aabd1e5f54",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn",
+      "title": "ADR-0113: closed-feature artifacts are permanently write-protected and product edits with no active feature warn",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "fbd59ace47a29285c989e456fa9042ef264999f0850248362f0e95e67442e8c5",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules",
+      "title": "ADR-0114: Parallel Correction Goldfish Are Admitted Across Disjoint Architecture Modules",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "cb8ad712c04660d86654047956ddf590c6ca84fd2dd8ccbd76321982f1109b99",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0115-mid-flight-runner-handover-and-po-rebound-critic-packets",
+      "title": "0115 — Mid-flight runner handover and PO-rebound Critic packets",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "432a4482dd60b2a034183810fc1dd4aa730e6447cb7c1fc17f18170bf2f7b44c",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "0116-re-critic-delta-scope-and-stripped-authorship-evidence",
+      "title": "ADR-0116: Re-Critic Delta Scope Boundary and Auto-Stripped Authorship Evidence",
+      "status": "accepted",
+      "scope": "project",
+      "digest": "32900572a398afafefa148b43ff358c9808019b82c69618403f9a2f903d3d12b",
+      "supersedes": null,
+      "exception": null
+    },
+    {
       "id": "README",
       "title": "ADR-Index — Agent-Pipeline",
       "status": "superseded",
       "scope": "project",
-      "digest": "2e9fa5a6ebe5efb28d8d515e76c4ffdca30b071d5ccabb2b6cd07f9f60143f44",
+      "digest": "aac0f68a5f4f5d2edcb36cbaac808acdc0e3746abe3aff12a7280d35b81dbb4f",
       "supersedes": null,
       "exception": null
     },
@@ -1223,6 +1099,24 @@
       "status": "proposed",
       "scope": "global",
       "digest": "ad0abc3a453afdc56ce803903836907381caa8429c253228e03be88839354b06",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-analysis-lane-runs-tests-in-a-scratch-clone-while-a-feature-is-approved",
+      "title": "An analysis lane runs tests in a scratch clone while a feature is approved",
+      "status": "proposed",
+      "scope": "global",
+      "digest": "83c3f528209d7cf7b5946dd8092e512023cf23e346da7dd42d474ec50e1277e7",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-authority-carry-forward-and-signed-reconcile-commit",
+      "title": "Authority carries forward across features and evidence-only commits, and a signed reconcile commits its own files",
+      "status": "accepted",
+      "scope": "global",
+      "digest": "03a68c65b911dcc90bd714ceec329eef0ecea95830786ffd0df6dd3904ca49bb",
       "supersedes": null,
       "exception": null
     },
@@ -1317,11 +1211,29 @@
       "exception": null
     },
     {
+      "id": "draft-late-binding-of-prd-and-spec-at-the-approval",
+      "title": "Bind the PRD and the Spec at the approval, not at the end of onboarding",
+      "status": "proposed",
+      "scope": "global",
+      "digest": "8d11a6ffce8531f47c858fe7330c3df367b688ed95558c3472513eb9e1a40d51",
+      "supersedes": null,
+      "exception": null
+    },
+    {
       "id": "draft-model-family-approval-and-automatic-version-upgrades",
       "title": "Approve model families and upgrade versions automatically",
       "status": "proposed",
       "scope": "global",
       "digest": "5c394fb8a1b2d756ea713323f917108f01e53042acc2512ad115a89984efabff",
+      "supersedes": null,
+      "exception": null
+    },
+    {
+      "id": "draft-modular-design-by-default-with-size-budgets",
+      "title": "Modular design by default, with size budgets that keep modules and files small",
+      "status": "proposed",
+      "scope": "global",
+      "digest": "475ce7a5bf062c7e5b2072abb785c4679c7c7018d509e368b9719812f8c7a49b",
       "supersedes": null,
       "exception": null
     },
@@ -1339,7 +1251,7 @@
       "title": "ADR-{{NNNN}}: The read-scope containment boundary for Bash commands",
       "status": "proposed",
       "scope": "project",
-      "digest": "46fc73e9e8ef87cf1940a42b5bd06548fb1e791e35acb7673099153c2914b80b",
+      "digest": "6cfb35973bb055b3e37c22914470c6d0b8c27f6d9c68581349ba2ca2030f101f",
       "supersedes": null,
       "exception": null
     },

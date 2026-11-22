@@ -11,21 +11,5 @@
       "reason": "recorded audit evidence; no product source"
     }
   ],
-  "exceptions": [
-    {
-      "rule": "unowned-path",
-      "path": "install-agy.mjs",
-      "reason": "root installer entry point with no map module yet; mapping it is backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "unowned-path",
-      "path": "setup.mjs",
-      "reason": "root installer entry point with no map module yet; mapping it is backlog (the-architecture-map-is-not-enforced)"
-    },
-    {
-      "rule": "unowned-path",
-      "path": "setup.test.mjs",
-      "reason": "root installer entry point with no map module yet; mapping it is backlog (the-architecture-map-is-not-enforced)"
-    }
-  ]
+  "exceptions": []
 }

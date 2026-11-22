@@ -26,6 +26,8 @@ verificationEntryPoints:
   - plugins/pipeline-core/scripts/module-inventory.test.mjs
 adrReferences:
   - ADR-0009
+  - ADR-0114
+  - ADR-0116
 ---
 
 # Module: governance

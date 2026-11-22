@@ -33,6 +33,8 @@ verificationEntryPoints:
   - harness/scripts/check-verify-case-completion-augmentation-policy.test.mjs
 adrReferences:
   - ADR-0063
+  - ADR-0107
+  - ADR-0109
 ---
 
 # Module: harness
@@ -43,7 +45,7 @@ adrReferences:
 - [schemas](schemas.md): The harness validates evidence against canonical schemas.
 
 ## Responsibility
-Verification runner, test orchestration, suite registration validation, and CI checks.
+Verification runner, test orchestration, suite registration validation, and CI checks. Harness scripts split below the 1,000-line bound in Candidate 34 retain their entry path and place pure-move sibling helpers (`*-c34-*.mjs`, `setup-support-part-*.mjs`) under `harness/scripts`.
 
 ## Public Contracts
 - `harness/scripts/verify.mjs`: Main test suite verification runner. It includes the staged private-identifier scanner's focused regression suite in the required local candidate checks. Registers the newer suites (recursive delete, Git author, dispatch-record liveness, design-package false-drift pin, the 24 declared onboarding case ids) and diagnoses the address root around the Verify run.

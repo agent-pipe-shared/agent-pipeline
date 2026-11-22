@@ -26,6 +26,8 @@ adrReferences:
   - ADR-0062
   - ADR-0063
   - ADR-0099
+  - ADR-0107
+  - ADR-0116
 ---
 
 # Module: pipeline-core

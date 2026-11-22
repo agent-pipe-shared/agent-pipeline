@@ -164,6 +164,15 @@ verificationEntryPoints:
   - plugins/pipeline-core/lib/architecture-prospective-companion.test.mjs
 adrReferences:
   - ADR-0107
+  - ADR-0108
+  - ADR-0109
+  - ADR-0110
+  - ADR-0111
+  - ADR-0112
+  - ADR-0113
+  - ADR-0114
+  - ADR-0115
+  - ADR-0116
 ---
 
 # Module: pipeline-core-lib
@@ -172,7 +181,7 @@ adrReferences:
 None. The module is the lowest plugin layer and imports nothing from another module; it reads its own `config` and `schemas` data folders.
 
 ## Responsibility
-The files directly in `plugins/pipeline-core/lib` and the plugin's own data folders `config` and `schemas`. It is the lowest plugin layer: it imports nothing from the other layers (a lib file that needs code from a script or a hook moves that code down into lib), and it reads its own configuration and schema data. Shared pieces that a hook and a script both need live here, for example the gate-strength table core and the native Goldfish host finalizer. The layer order and the facade policy are recorded in ADR-0107.
+The files directly in `plugins/pipeline-core/lib` and the plugin's own data folders `config` and `schemas`. It is the lowest plugin layer: it imports nothing from the other layers (a lib file that needs code from a script or a hook moves that code down into lib), and it reads its own configuration and schema data. Shared pieces that a hook and a script both need live here, for example the gate-strength table core, the state-authority owner seam (`pipeline-state-authority-*-core.mjs`, ADR-0108), and the native Goldfish host finalizer. Under the permanent facade policy (ADR-0107 Decision 2, completed across Candidate 34), contract files split below the 1,000-line bound keep their stable path as a re-export facade while pure-move sibling implementation parts live directly alongside them in `plugins/pipeline-core/lib` (`*-c34-*.mjs`, `*-core.mjs`, `*-support.mjs`, `*-part-*.mjs`).
 
 ## Public Contracts
 The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.

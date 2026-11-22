@@ -29,6 +29,7 @@ verificationEntryPoints:
   - plugins/pipeline-core/hooks/lifecycle-denial-loop-guard.test.mjs
 adrReferences:
   - ADR-0107
+  - ADR-0113
 ---
 
 # Module: pipeline-core-hooks
@@ -38,7 +39,7 @@ adrReferences:
 - [pipeline-core-guard](pipeline-core-guard.md): The hooks apply the guard classification.
 
 ## Responsibility
-The folder `plugins/pipeline-core/hooks`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. The layer order and the facade policy are recorded in ADR-0107.
+The folder `plugins/pipeline-core/hooks`. Hooks and scripts are peers: neither imports the other, and a piece both need lives in the plugin library. Hook entry points split below the 1,000-line bound in Candidate 34 retain their registered hook path as a permanent facade and keep sibling implementation parts (`*-c34-*.mjs`, `*-core.mjs`, `*-support.mjs`) directly under `plugins/pipeline-core/hooks`. The layer order and the facade policy are recorded in ADR-0107.
 
 ## Public Contracts
 The contract files are listed in the front matter above; their descriptions are kept in the Public Contracts section of [pipeline-core](pipeline-core.md), which was not changed.

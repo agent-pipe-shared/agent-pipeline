@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { resolveAuthorityArtifactPath } from "../../plugins/pipeline-core/lib/project-authority.mjs";
-import { validatePoFacingLanguageProjection } from "../../setup.mjs";
+import { validatePoFacingLanguageProjection } from "./setup-support-part-2.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
 try {

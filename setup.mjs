@@ -8,21 +8,18 @@ import { spawnSync } from "node:child_process";
 import { createInterface } from "node:readline/promises";
 import { parseYaml } from "./plugins/pipeline-core/lib/yaml-lite.mjs";
 import { validateAgainstSchema } from "./plugins/pipeline-core/lib/schema-lite.mjs";
-import { loadManifest, loadPolicyLock, resolveHumanFacingLanguage, validateManifest } from "./plugins/pipeline-core/lib/manifest.mjs";
-import { validatePipelineUserV2 } from "./plugins/pipeline-core/lib/runner-profiles-v2.mjs";
-import { planRuntimeProjectionV2, readRuntimeProjectionV2Baselines } from "./plugins/pipeline-core/lib/runtime-projection-v2.mjs";
+import { loadPolicyLock } from "./plugins/pipeline-core/lib/manifest.mjs";
 import { validatePipelineUserV3 } from "./plugins/pipeline-core/lib/runner-profiles-v3.mjs";
-import { planRuntimeProjectionV3, readRuntimeProjectionV3Baselines } from "./plugins/pipeline-core/lib/runtime-projection-v3.mjs";
 import { inspectProjectOnboardingV3 } from "./plugins/pipeline-core/lib/project-onboarding-v3.mjs";
 import { validateV3BootstrapAuthority } from "./plugins/pipeline-core/scripts/v3-bootstrap-authority.mjs";
 import { runToolchainPreflight } from "./plugins/pipeline-core/scripts/toolchain-preflight.mjs";
 import { projectClaudeRouteInputs, validateDirectRouting } from "./plugins/pipeline-core/lib/routing-projection.mjs";
 import { LEGACY_CALIBRATION, LEGACY_MANIFEST, NEUTRAL_CALIBRATION, NEUTRAL_MANIFEST, resolveAuthorityArtifactPath, resolveProjectAuthorityPaths } from "./plugins/pipeline-core/lib/project-authority.mjs";
 import { ADVISOR_EXPORT_CONFIGURATION_COMMAND, ADVISOR_EXPORT_DISCLOSURE, CURRENT_MIGRATED_AGENTS_ADAPTER, PIPELINE_START_AUTHORITY, RUNNER_PROFILE_V3_MIGRATION_COMMAND, answersFromParsed, applyAutonomyPreset, compilePipelineJson, compileSettingsJson, decideCompileAction, extractRecordedHash, generateAgyHooks, inspectAgentsAdapter, loadUserYamlSafe, normalizeLang, renderAdvisorExportConsent, renderAdvisorExportStatus, renderToolchainSetupReport, renderUserYaml, resolveWarnDisposition, safeSpawn, shortHash, v3MigrationRequiredMessage, validateHumanFacingLanguage, writeAdvisorExportConsentAtomic } from "./harness/scripts/setup-support-part-1.mjs";
-import { publishPoGateProfileReceipt, renderPipelineYaml } from "./harness/scripts/setup-support-part-2.mjs";
+import { publishPoGateProfileReceipt, renderPipelineYaml, validateCompiledPipelineYaml, validateV2SourceAndRuntime, validateV3SourceAndRuntime } from "./harness/scripts/setup-support-part-2.mjs";
 
 export { ADVISOR_EXPORT_CONFIGURATION_COMMAND, ADVISOR_EXPORT_DISABLED_STATUS, ADVISOR_EXPORT_DISCLOSURE, ADVISOR_EXPORT_ENABLED_STATUS, CURRENT_MIGRATED_AGENTS_ADAPTER, CURRENT_MIGRATED_AGENTS_ADAPTER_BLOB, CURRENT_MIGRATED_AGENTS_DIRTY_TRANSITION, GENERATED_MARKER_PREFIX, HUMAN_FACING_LANGUAGES, LEGACY_AGENTS_ADAPTER, MIGRATED_AGENTS_ADAPTER, MIGRATED_AGENTS_ADAPTER_BLOB, MIGRATED_AGENTS_ADAPTER_VERSIONS, MIGRATED_AGENTS_DIRTY_TRANSITION, PIPELINE_START_AUTHORITY, RUNNER_PROFILE_V2_MIGRATION_COMMAND, RUNNER_PROFILE_V3_MIGRATION_COMMAND, answersFromParsed, applyAboPreset, applyAutonomyPreset, buildDefaultAnswers, classifyAgentsAdapter, compilePipelineJson, compileSettingsJson, decideCompileAction, extractRecordedHash, generateAgyHooks, generatedMarker, inspectAgentsAdapter, loadUserYamlSafe, normalizeLang, renderAdvisorExportConsent, renderAdvisorExportStatus, renderDirectRoutingYaml, renderModelRoutingYaml, renderToolchainSetupReport, renderUserYaml, resolveRoutingAnswers, resolveWarnDisposition, shortHash, v2MigrationRequiredMessage, v3MigrationRequiredMessage, validateHumanFacingLanguage } from "./harness/scripts/setup-support-part-1.mjs";
-export { publishPoGateProfileReceipt, renderDirectRoutingProjectionsYaml, renderPipelineYaml } from "./harness/scripts/setup-support-part-2.mjs";
+export { publishPoGateProfileReceipt, renderDirectRoutingProjectionsYaml, renderPipelineYaml, validateCompiledPipelineYaml, validatePoFacingLanguageProjection, validateV2SourceAndRuntime, validateV3ManifestReadback, validateV3SourceAndRuntime } from "./harness/scripts/setup-support-part-2.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 
@@ -95,84 +92,6 @@ export function resolveCompiledRuntimeTargets(rootDir = ROOT_DIR) {
   };
 }
 
-/**
- * Validate the v2 source and verify that its declared I2-owned runtime
- * projections are already current.  This is deliberately read-only: I3 owns
- * explicit activation, while the legacy setup compiler must never regenerate
- * a v1 source or overwrite a v2-owned projection.
- */
-export function validateV2SourceAndRuntime(intent, rootDir = ROOT_DIR) {
-  const source = "pipeline.user.yaml";
-  const intentValidation = validatePipelineUserV2(intent, { source });
-  if (!intentValidation.ok) {
-    return { ok: false, reason: "invalid-v2-source", diagnostics: intentValidation.errors };
-  }
-  let projection;
-  try {
-    projection = planRuntimeProjectionV2(intent, {
-      source,
-      baselines: readRuntimeProjectionV2Baselines(rootDir),
-    });
-  } catch (error) {
-    return { ok: false, reason: "v2-runtime-unreadable", diagnostics: [{ path: "$.runtime", code: "baseline_read", message: error.message }] };
-  }
-  if (projection.status !== "ready") {
-    return { ok: false, reason: "invalid-v2-runtime", diagnostics: projection.diagnostics ?? [] };
-  }
-  const staleTargets = projection.targets.filter((target) => target.changed).map((target) => target.path);
-  if (staleTargets.length > 0) {
-    return { ok: false, reason: "v2-runtime-drift", diagnostics: staleTargets.map((path) => ({
-      path,
-      code: "runtime_projection_drift",
-      message: "the declared v2 runtime projection is not current",
-      repair: "run the explicit runner-profile migration apply command with activation",
-    })) };
-  }
-  return { ok: true, diagnostics: [] };
-}
-
-/** Read back the complete generated V3 manifest, including optional document Policy state. */
-export function validateV3ManifestReadback(rootDir = ROOT_DIR, deps = {}) {
-  const result = (deps.loadManifest ?? loadManifest)(rootDir);
-  if (result.status === "ok") return { ok: true, diagnostics: [] };
-  return {
-    ok: false,
-    reason: "invalid-v3-manifest",
-    diagnostics: [{
-      path: "$.runtime.manifest",
-      code: "manifest_readback",
-      message: "the compiled V3 manifest, document Policy, or document runtime projection is invalid",
-      repair: "repair the public source/runtime mismatch before setup or activation",
-    }],
-  };
-}
-
-/** Read-only V3 source and runtime convergence check used by normal setup. */
-export function validateV3SourceAndRuntime(intent, rootDir = ROOT_DIR) {
-  const source = "pipeline.user.yaml";
-  const intentValidation = validatePipelineUserV3(intent, { source });
-  if (!intentValidation.ok) return { ok: false, reason: "invalid-v3-source", diagnostics: intentValidation.errors };
-  let projection;
-  try {
-    projection = planRuntimeProjectionV3(intent, { source, baselines: readRuntimeProjectionV3Baselines(rootDir) });
-  } catch (error) {
-    return { ok: false, reason: "v3-runtime-unreadable", diagnostics: [{ path: "$.runtime", code: "baseline_read", message: error.message }] };
-  }
-  if (projection.status !== "ready") return { ok: false, reason: "invalid-v3-runtime", diagnostics: projection.diagnostics ?? [] };
-  const staleTargets = projection.targets.filter((target) => target.changed).map((target) => target.path);
-  if (staleTargets.length > 0) {
-    return { ok: false, reason: "v3-runtime-drift", diagnostics: staleTargets.map((path) => ({
-      path,
-      code: "runtime_projection_drift",
-      message: "the declared V3 runtime projection is not current",
-      repair: "run the explicit V3 runner-profile migration apply command with activation",
-    })) };
-  }
-  const manifestReadback = validateV3ManifestReadback(rootDir);
-  if (!manifestReadback.ok) return manifestReadback;
-  return { ok: true, diagnostics: [] };
-}
-
 /** Validates the three authorities named by the migrated pointer before any target write. */
 export function validateAgentsAdapterMigrationAuthority({ runtimeManifestText, pipelineStartAuthority, operatingModelPresent, rootDir = ROOT_DIR } = {}) {
   if (typeof runtimeManifestText !== "string") return { ok: false, reason: "runtime-manifest-unreadable" };
@@ -224,69 +143,6 @@ export function migrateAgentsAdapter(rootDir = ROOT_DIR, deps = {}) {
   }
   if (adapter.status === "absent" || adapter.status === "migrated") return { ok: true, status: adapter.status, writes: 0 };
   return { ok: false, status: "manual-po-gate", writes: 0 };
-}
-
-/**
- * Parses and validates a generated runtime manifest through the canonical manifest authority.
- * The CLI runs this before writing pipeline.user.yaml or any compiled target, preventing a
- * malformed or semantically invalid projection from leaving a partial compile behind.
- */
-export function validateCompiledPipelineYaml(text, rootDir = ROOT_DIR) {
-  let manifest;
-  try {
-    manifest = parseYaml(text);
-  } catch (error) {
-    return { status: "invalid", errors: [{ reason: error.message }], warnings: [] };
-  }
-  const result = validateManifest(manifest, { rootDir });
-  if (result.status !== "ok") return result;
-  const language = resolveHumanFacingLanguage(manifest);
-  if (language.ok) return result;
-  return {
-    ...result,
-    status: "invalid",
-    errors: [{ path: "language.human_facing", expected: "an explicit compiled PO-facing language", got: "missing or unsupported", reason: language.reason }],
-  };
-}
-
-/**
- * Check the source/runtime projection before PO-facing authoring. Consumers
- * still derive language only from the compiled runtime value; this guard merely
- * rejects a stale or hand-edited runtime projection rather than repairing it.
- */
-export function validatePoFacingLanguageProjection(userYamlText, runtimeYamlText, rootDir = ROOT_DIR) {
-  let source;
-  let runtime;
-  try {
-    source = parseYaml(userYamlText);
-    runtime = parseYaml(runtimeYamlText);
-  } catch (error) {
-    return { ok: false, reason: `unreadable PO-language projection: ${error.message}` };
-  }
-  if (source.schema === "pipeline.user.v3") {
-    const v3 = validateV3SourceAndRuntime(source, rootDir);
-    if (!v3.ok) return { ok: false, reason: "pipeline.user.v3 or its declared runtime projection is invalid; run the explicit V3 migration/apply workflow before PO-facing authoring" };
-  } else if (source.schema === "pipeline.user.v2") {
-    const v2 = validateV2SourceAndRuntime(source, rootDir);
-    if (!v2.ok) return { ok: false, reason: "pipeline.user.v2 or its declared runtime projection is invalid; run the explicit v2 migration/apply workflow before PO-facing authoring" };
-  } else {
-    const schema = JSON.parse(readFileSync(USER_SCHEMA_PATH, "utf8"));
-    const sourceShape = validateAgainstSchema(source, schema);
-    if (!sourceShape.valid) return { ok: false, reason: "pipeline.user.yaml is invalid; correct it before PO-facing authoring" };
-    if (!validateDirectRouting(source.routing).ok) {
-      return { ok: false, reason: "pipeline.user.yaml direct routing is invalid; correct it before PO-facing authoring" };
-    }
-  }
-  const sourceLanguage = validateHumanFacingLanguage(source.language?.human_facing);
-  if (!sourceLanguage.ok) return sourceLanguage;
-  const runtimeValidation = validateCompiledPipelineYaml(runtimeYamlText, rootDir);
-  if (runtimeValidation.status !== "ok") return { ok: false, reason: "compiled runtime language is invalid; re-run setup" };
-  const runtimeLanguage = resolveHumanFacingLanguage(runtime);
-  if (!runtimeLanguage.ok) return runtimeLanguage;
-  if (sourceLanguage.value !== runtimeLanguage.value) {
-    return { ok: false, reason: "compiled runtime language disagrees with validated pipeline.user.yaml; re-run setup before PO-facing authoring" };
-  }
-  return { ok: true, value: runtimeLanguage.value };
 }
 
 // ---- private overlay lock preflight -------------------------------------------------------------
