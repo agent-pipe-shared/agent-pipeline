@@ -388,6 +388,10 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
   put("ask the PO to run a command the agent is admitted to run, and never describe a");
   put("preparation step as \"PO only\". When a guard names an external operator for the");
   put("signature, hand over exactly that one line, then continue after the PO reports back.");
+  put("Before handing any signing command to the PO, relay its plain-language purpose");
+  put("(what is approved, what the signature binds, what happens after signing, and what");
+  put("happens without signing, from `signaturePurpose` or the printed `Purpose:` block)");
+  put("in the PO's language, never paraphrased into a different meaning.");
   put("Do not change the tracked or untracked tree between handing over a tree-bound");
   put("signature command and its return.");
   put();

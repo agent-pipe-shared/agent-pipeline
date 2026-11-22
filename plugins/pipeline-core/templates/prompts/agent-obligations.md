@@ -254,6 +254,10 @@ passphrase entry) is the PO's. Never hand the PO a list of preparation commands,
 ask the PO to run a command the agent is admitted to run, and never describe a
 preparation step as "PO only". When a guard names an external operator for the
 signature, hand over exactly that one line, then continue after the PO reports back.
+Before handing any signing command to the PO, relay its plain-language purpose
+(what is approved, what the signature binds, what happens after signing, and what
+happens without signing, from `signaturePurpose` or the printed `Purpose:` block)
+in the PO's language, never paraphrased into a different meaning.
 Do not change the tracked or untracked tree between handing over a tree-bound
 signature command and its return.
 

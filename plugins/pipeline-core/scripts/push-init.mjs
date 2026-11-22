@@ -713,6 +713,7 @@ function drivePushInitCore({
     humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
     signatureCommand: {
       executedByDriver: false,
+      ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),
       note: "Run this at the PO's own attended terminal. This driver never executes it and cannot -- "
         + "see this file's header comment and its own test suite for the guard-level backstop.",
       lines: prepare.lines.authorize,

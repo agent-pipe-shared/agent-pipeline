@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareAdoptionAuthority } from "../lib/architecture-adoption-authority.mjs";
+import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
 import { STATE_ADOPTION_REQUIRED, STATE_DEFERRED, PIPELINE_STATE_SCRIPT, greenfieldMaterializationPending, resolveAdoptionState, generateAdoptionProposal, applyAdoptionDecision, checkPlanningAdoptionDisposition } from "../lib/architecture-adoption-state.mjs";
 export { DEFAULT_ROOT, SCHEMA_ADOPTION_STATE, SCHEMA_ADOPTION_PROPOSAL, STATE_ADOPTION_REQUIRED, STATE_APPROVED_SCOPED, STATE_DEFERRED, STATE_PARTIAL, STATE_MATERIALIZATION_REQUIRED, greenfieldMaterializationPending, adoptionRequiredRationale, resolveAdoptionState, generateAdoptionProposal, applyAdoptionDecision, checkPlanningAdoptionDisposition } from "../lib/architecture-adoption-state.mjs";
 
@@ -180,6 +181,7 @@ function runCli() {
         }
         console.error(`adoption request written: ${path.relative(rootDir, outTarget).split(path.sep).join("/")}`);
       }
+      console.error(`Purpose: ${signaturePurposeForRepo(rootDir, "architecture-adoption").text}`);
       process.stdout.write(bytes);
       break;
     }

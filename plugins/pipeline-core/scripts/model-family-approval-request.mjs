@@ -13,6 +13,7 @@ import { verifyModelFamilyAuthority } from "../lib/model-family-authority.mjs";
 import { registeredFunctionalTaskRoutes } from "../lib/model-role-route-source.mjs";
 import { registeredModelFamilyTaskRoutes } from "../lib/model-family-route-source.mjs";
 import { validateAdapterContract } from "../lib/model-family-discovery.mjs";
+import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
 
 export const MODEL_FAMILY_APPROVAL_REQUEST_SCHEMA = "pipeline.model-family-approval-request.v1";
 const RUNNERS = ["codex", "claude", "antigravity"];
@@ -475,6 +476,7 @@ function main() {
       const requestPath = writeRequestExclusive(options.rootDir, result.request);
       process.stdout.write(`${JSON.stringify({ ok: true, code: result.code, intentSha256: result.intentSha256,
         requestPath, mappingPreview: result.mappingPreview,
+        signaturePurpose: signaturePurposeForRepo(options.rootDir, "model-family-approval"),
         nextCommand: `node plugins/pipeline-core/scripts/po-human-approval.mjs sign-intent --repo-root ${options.rootDir} --request ${relative(options.rootDir, requestPath).split(sep).join("/")}` }, null, 2)}\n`);
     } else process.stdout.write(`${JSON.stringify({ ok: true, code: result.code,
       intentSha256: result.intentSha256, request: result.request }, null, 2)}\n`);

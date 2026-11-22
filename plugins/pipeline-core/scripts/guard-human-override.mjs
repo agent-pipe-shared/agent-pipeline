@@ -32,7 +32,7 @@ import {
 } from "../lib/governance-hgo-consumption-action.mjs";
 // `render-copy-safe` remains a backward-compatible view of the same shared
 // renderer now used in the default hook hand-off.
-import { placeholder, renderHumanCopySafeCommand, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+import { placeholder, renderHumanCopySafeCommand, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs"; import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 
 const SCRIPT = fileURLToPath(import.meta.url);
@@ -517,8 +517,9 @@ export function main(argv = process.argv.slice(2), io = {}, options = {}) {
       // (`authorizeBySignatureCommand`, with the full proof path) is an agent action in the JSON
       // channel only; the proof path is never printed into the operator block, whose lines stay
       // within the copy-safe bound no matter how long the key directory path is.
+      const purposeLines = signatureHandoverPurpose({ kind: "guard-override", language: (() => { try { for (const r of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) { const p = resolve(parsed.repo, r); if (existsSync(p)) { const v = JSON.parse(readFileSync(p, "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") return v; } } } catch {} return "en"; })() }).lines.join("\n");
       write(hasReadiness ? `${JSON.stringify(output)}\n` : `${JSON.stringify(output, null, 2)}\n`);
-      writeError(`${signIntent}\n\nThis is the only command you run.\nThe agent imports the signed proof itself:\nit runs authorizeBySignatureCommand of the JSON output.\n`);
+      writeError(`${signIntent}\n\n${purposeLines}\n\nThis is the only command you run.\nThe agent imports the signed proof itself:\nit runs authorizeBySignatureCommand of the JSON output.\n`);
       return 0;
     }
     if (command === "refreeze-plan") {

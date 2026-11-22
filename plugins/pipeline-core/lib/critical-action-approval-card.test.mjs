@@ -310,3 +310,88 @@ test("C30I-S5: a long finding list or change list is bounded and says how many w
   assert.match(text, /and 4 more/u);
   assert.ok(!text.includes("F-14"));
 });
+
+test("C34-SIG: every signature kind carries a plain-language handover purpose in en and de with approves, binds, afterSigning and withoutSigning", () => {
+  const expectedKinds = [
+    ...CARD_KINDS,
+    ...cardModule.CEREMONY_CARD_KINDS,
+    "feature-acceptance",
+    "sbom-override",
+    "critic-po-exception",
+    "bootstrap-plan-acknowledgement",
+    "architecture-adoption",
+    "model-family-approval",
+    "po-key-setup",
+  ];
+  assert.deepEqual([...cardModule.SIGNATURE_HANDOVER_KINDS].sort(), [...expectedKinds].sort());
+  assert.equal(cardModule.signatureHandoverPurpose({ kind: "no-such-kind" }), null);
+
+  for (const kind of expectedKinds) {
+    const en = cardModule.signatureHandoverPurpose({ kind, language: "en" });
+    const de = cardModule.signatureHandoverPurpose({ kind, language: "de" });
+    assert.ok(en && de, `${kind}: both en and de must exist`);
+    assert.notEqual(en.text, de.text, `${kind}: en and de must be distinct`);
+    for (const [lang, purpose] of [["en", en], ["de", de]]) {
+      for (const field of ["approves", "binds", "afterSigning", "withoutSigning", "text"]) {
+        assert.equal(typeof purpose[field], "string", `${kind}/${lang}/${field}`);
+        assert.ok(purpose[field].length >= 20, `${kind}/${lang}/${field} non-trivial`);
+        assert.doesNotMatch(purpose[field], /undefined|\bnull\b|NaN|<[a-z-]+>|sign-intent|authorize-by-signature|authorize-critical|Step:|POSIX:|PowerShell:/u, `${kind}/${lang}/${field} plain language without command tokens`);
+      }
+      assert.equal(purpose.lines.every((line) => line.length > 0 && line.length <= 72), true, `${kind}/${lang} lines fit 72 columns`);
+    }
+    assert.match(de.text, /Sie|Ihr/u, `${kind}: German purpose addresses the PO formally`);
+    assert.doesNotMatch(en.text, /\b(Sie|Ihr|nicht|und)\b/u, `${kind}: English purpose contains no German words`);
+  }
+});
+
+test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or prints signaturePurpose / Purpose", async () => {
+  const { readdirSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const pluginRoot = fileURLToPath(new URL("..", import.meta.url));
+  const EMITTERS = Object.freeze({
+    "scripts/finish-feature.mjs": ["sbom-override", "feature-acceptance", "feature-package-reconcile"],
+    "lib/critic-po-exception-host.mjs": ["critic-po-exception"],
+    "scripts/session-critic-finalizer.mjs": ["criticPoExceptionSignaturePurpose"],
+    "scripts/pipeline-state.mjs": ["design-approval", "prepared.signaturePurpose"],
+    "scripts/push-prepare.mjs": ['signaturePurposeForRepo(dir, "push")'],
+    "scripts/push-init.mjs": ["prepare.report.signaturePurpose"],
+    "scripts/guard-human-override.mjs": ['kind: "guard-override"'],
+    "scripts/architecture-adoption.mjs": ['signaturePurposeForRepo(rootDir, "architecture-adoption")'],
+    "scripts/model-family-approval-request.mjs": ['signaturePurposeForRepo(options.rootDir, "model-family-approval")'],
+    "scripts/release-preflight-cli.mjs": ["prepared.signaturePurpose"],
+    "lib/onboarding-continuity.mjs": ['kind: "bootstrap-plan-acknowledgement"'],
+    "lib/po-human-approval-core.mjs": ["signaturePurposeForRepo(rest.repoRoot, kind)"],
+  });
+
+  for (const [rel, markers] of Object.entries(EMITTERS)) {
+    const source = readFileSync(join(pluginRoot, rel), "utf8");
+    for (const marker of markers) {
+      assert.ok(source.includes(marker), `${rel} must wire purpose disclosure (${marker})`);
+    }
+  }
+
+  // Enumerate all non-test files in scripts/ and lib/ that build a user-copy-only sign-intent or authorize-critical command
+  // via renderPoTerminalCommand or authorizeCriticalPushCommand / prepareAuthorizeCriticalLine, and ensure each is in EMITTERS
+  // (excluding copy-safe-command.mjs itself, signed-proof-wait.mjs which only echoes an already-handed command on timeout/stale,
+  // and human-terminal-action-catalog.mjs whose catalog entries carry non-empty entry.purpose validated by HTA-CATALOG-ENTRY-PURPOSE).
+  const EXEMPT = new Set([
+    "lib/copy-safe-command.mjs",
+    "lib/signed-proof-wait.mjs",
+    "lib/human-terminal-action-catalog.mjs",
+    "scripts/po-human-approval.mjs",
+    "scripts/signing-ceremony.mjs",
+    "scripts/measure-tofu-push-e2e.mjs",
+  ]);
+  for (const dir of ["scripts", "lib"]) {
+    for (const name of readdirSync(join(pluginRoot, dir))) {
+      if (!name.endsWith(".mjs") || name.endsWith(".test.mjs") || name.endsWith(".fixture.mjs")) continue;
+      const rel = `${dir}/${name}`;
+      if (EXEMPT.has(rel)) continue;
+      const source = readFileSync(join(pluginRoot, rel), "utf8");
+      const emitsSigningCommand = /renderPoTerminalCommand\(|prepareAuthorizeCriticalLine\(|authorizeCriticalPushCommand\(/u.test(source);
+      if (emitsSigningCommand) {
+        assert.ok(Object.hasOwn(EMITTERS, rel), `unlisted signing-command emitter ${rel} must attach signaturePurpose`);
+      }
+    }
+  }
+});

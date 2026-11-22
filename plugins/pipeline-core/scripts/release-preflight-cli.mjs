@@ -604,7 +604,7 @@ export function prepareReleasePreflightAuthorizeLine({
     kind: "release-preflight", candidate: observed.candidate, subject: observed.subject,
     repoRoot: root, featureId: observed.lifecycleInput.featureId, plan, spec, expiresAt: resolvedExpiry,
   });
-  return { command: prepared.command, argv: prepared.argv, subjectSha256: prepared.subjectSha256, expiresAt: resolvedExpiry, candidate: observed.candidate };
+  return { command: prepared.command, argv: prepared.argv, subjectSha256: prepared.subjectSha256, expiresAt: resolvedExpiry, candidate: observed.candidate, signaturePurpose: prepared.signaturePurpose };
 }
 
 export function buildReleasePreflight({

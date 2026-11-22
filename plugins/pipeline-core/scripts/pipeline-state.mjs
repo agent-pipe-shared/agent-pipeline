@@ -495,7 +495,7 @@ import {
   verifyDesignWorkflowPackageApproval,
 } from "../lib/design-workflow-approval.mjs";
 import { architectureCommitStep, materializeArchitectureDesign as materializeArchitectureDesignSource } from "../lib/architecture-design.mjs";
-import { boundedCopySafeCommand, placeholder, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+import { boundedCopySafeCommand, placeholder, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs"; import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { publishRuntimeNextAction as publishRuntimeNextActionSource } from "../lib/runtime-handover-projection.mjs";
 import {
   applyLegacyV2RevocationRecovery,
@@ -3126,7 +3126,7 @@ function authorizeCriticalLineMessage(dir, base, kind, candidate, subject, deps 
     const spec = `${dirname(plan).split(sep).join("/")}/spec.md`;
     const expiresAt = new Date((Date.parse((deps.now ?? (() => new Date().toISOString()))()) || Date.now()) + 3_600_000).toISOString();
     const prepared = prepareAuthorizeCriticalLine({ kind, candidate, subject, repoRoot: realpathSync(resolve(dir)), featureId, plan, spec, expiresAt });
-    return `Signing line for the PO (plugin-built, relay verbatim; --subject-sha256 ${prepared.subjectSha256} is computed from the prepared ${kind} subject): ${prepared.command}`;
+    return `${prepared.signaturePurpose ? `${prepared.signaturePurpose.text} ` : ""}Signing line for the PO (plugin-built, relay verbatim; --subject-sha256 ${prepared.subjectSha256} is computed from the prepared ${kind} subject): ${prepared.command}`;
   } catch { return null; }
 }
 
@@ -4178,7 +4178,7 @@ function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
       if (!observed.ok) {
         if (observed.code !== "DAB-APPROVAL-PROOF-INVALID") return { kind: "repair-required", code: observed.code, mutation: false, requiresConfirmation: false, guidance: "Recheck sources and use present-plan --review-receipt." };
         const signDesign = boundedCopySafeCommand({ executable: process.execPath, argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, presentation.designApprovalRequestPath)], forceCopyCommand: true });
-        return { kind: "command", ...signDesign, invocation: "user-copy-only", executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true,
+        return { kind: "command", ...signDesign, invocation: "user-copy-only", executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true, signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
           // G20-30: the exact proof path and the agent's own bounded wait; the PO reports nothing back after signing. P2-6: poNow names this same command.
           ...awaitSignatureFields({ root: resolve(dir), proofPath: presentation.designApprovalRequestPath.replace("request-", "proof-"), signCommand: signDesign }) };
       }
@@ -4271,8 +4271,8 @@ function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
             "sign-intent", "--repo-root", dir, "--request", state.planPresentation.designWorkflowApprovalRequestPath],
           forceCopyCommand: true });
         return { kind: "command", ...rendered, invocation: "user-copy-only",
-          executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true,
-          guidance: `The final complete package requires its exact PO signature (${signed.code}). Review the bound package and use the returned copyCommand in your attended terminal. This one approval includes any proposed Advisor-only exception. Then inspect again.`,
+          executionBoundary: "human-terminal", mutation: true, requiresConfirmation: true, signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
+          guidance: `The final complete package requires its exact PO signature (${signed.code}). Relay signaturePurpose to the PO first, review the bound package and use the returned copyCommand in your attended terminal. This one approval includes any proposed Advisor-only exception. Then inspect again.`,
           expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] } };
       }
       return { kind: "command", executable: process.execPath,
@@ -11882,9 +11882,9 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
         console.log(`Exact PO request: ${approvalRequestPath}.`);
         const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
         // G20-16: the PO's step is rendered for the PO's own terminal, bounded, never as one long line.
-        if (mode?.mode === "signature") console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: "PO signs the design approval",
+        if (mode?.mode === "signature") { console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`); console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({ label: "PO signs the design approval",
           executable: process.execPath,
-          argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text);
+          argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, approvalRequestPath)] }).text); }
         else console.log(`Next: approve-plan --by <name> --design-approval-request ${approvalRequestPath}`);
         // G20-30: the agent waits for the signature itself; the PO is not asked to report back.
         if (mode?.mode === "signature") console.log(`Agent, after handing over the signing command above (the PO reports nothing back): ${proofCommandText(proofWaitCommand(resolve(dir), approvalRequestPath.replace("request-", "proof-")))}`);

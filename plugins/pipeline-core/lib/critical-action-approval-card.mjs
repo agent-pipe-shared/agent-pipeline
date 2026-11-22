@@ -310,3 +310,335 @@ export function criticalActionApprovalCard({ kind, candidate, expiresAt, feature
     CARD_END_LINE,
   ];
 }
+
+// C34-SIG (PO requirement 2026-11-21): every signing-command handover carries a plain-language purpose disclosure in the PO's language
+// stating (1) what is approved, (2) what the signature binds, (3) what happens after signing, and (4) what happens without signing.
+const HANDOVER_PURPOSES = Object.freeze({
+  push: {
+    en: {
+      approves: "Approves pushing the prepared repository commit to the target remote and branch.",
+      binds: "Binds the exact commit, repository tree, remote, destination ref, threat model digest, and expiry window.",
+      afterSigning: "After you sign, the agent records the push approval and pushes only that prepared commit to that destination.",
+      withoutSigning: "If you do not sign, nothing is pushed and the repository stays local only.",
+    },
+    de: {
+      approves: "Genehmigt das Pushen des vorbereiteten Commits an das gewählte Remote und den Ziel-Branch.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, Remote, Ziel-Ref, Threat-Model-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur übernimmt der Agent die Push-Freigabe und pusht ausschließlich diesen vorbereiteten Commit an dieses Ziel.",
+      withoutSigning: "Wenn Sie nicht signieren, wird nichts gepusht und alle Commits bleiben rein lokal.",
+    },
+  },
+  deploy: {
+    en: {
+      approves: "Approves deploying the prepared commit to the designated deployment target.",
+      binds: "Binds the exact commit, repository tree, deployment subject digest, and expiry window.",
+      afterSigning: "After you sign, the agent may execute the deployment for this exact commit and target.",
+      withoutSigning: "If you do not sign, no deployment runs and the target environment stays unchanged.",
+    },
+    de: {
+      approves: "Genehmigt das Deployment des vorbereiteten Commits auf das vorgesehene Zielsystem.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, den Deployment-Subject-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur darf der Agent genau diesen Commit auf das gebundene Ziel deployen.",
+      withoutSigning: "Wenn Sie nicht signieren, findet kein Deployment statt und die Zielumgebung bleibt unverändert.",
+    },
+  },
+  publication: {
+    en: {
+      approves: "Approves publishing the prepared release or package artifact from the current commit.",
+      binds: "Binds the exact commit, repository tree, publication subject digest, and expiry window.",
+      afterSigning: "After you sign, the agent may publish only the artifact bound to this commit and subject.",
+      withoutSigning: "If you do not sign, nothing is published externally.",
+    },
+    de: {
+      approves: "Genehmigt die Veröffentlichung des vorbereiteten Pakets oder Artefakts aus dem aktuellen Commit.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, den Veröffentlichungs-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur darf der Agent ausschließlich das gebundene Artefakt veröffentlichen.",
+      withoutSigning: "Wenn Sie nicht signieren, wird nichts nach außen veröffentlicht.",
+    },
+  },
+  "feature-package-reconcile": {
+    en: {
+      approves: "Approves reconciling the feature package manifest and bound implementation result onto the current commit.",
+      binds: "Binds the exact feature identifier, commit, repository tree, reconcile subject digest, and expiry window.",
+      afterSigning: "After you sign, the agent records the package reconcile so feature close can proceed.",
+      withoutSigning: "If you do not sign, the feature package stays unreconciled and close remains paused.",
+    },
+    de: {
+      approves: "Genehmigt den Abgleich des Feature-Pakets samt gebundenem Umsetzungsergebnis auf den aktuellen Commit.",
+      binds: "Bindet exakt die Feature-Kennung, den Commit, den Repository-Tree, den Abgleichs-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur hält der Agent den Paket-Abgleich fest, sodass der Feature-Abschluss weiterlaufen kann.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt das Paket unabgeglichen und der Abschluss pausiert.",
+    },
+  },
+  "release-preflight": {
+    en: {
+      approves: "Approves preparing a release preflight candidate and taking it to the final release gates.",
+      binds: "Binds the exact commit, repository tree, target version, lifecycle manifest digest, and expiry window.",
+      afterSigning: "After you sign, the agent prepares the release preflight bundle without publishing anything yet.",
+      withoutSigning: "If you do not sign, no release preflight bundle is prepared.",
+    },
+    de: {
+      approves: "Genehmigt die Vorbereitung eines Release-Preflight-Kandidaten bis zu den abschließenden Release-Gates.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, die Zielversion, den Lifecycle-Manifest-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur erstellt der Agent den Release-Preflight, veröffentlicht jedoch noch nichts.",
+      withoutSigning: "Wenn Sie nicht signieren, wird kein Release-Preflight vorbereitet.",
+    },
+  },
+  "interruption-promotion": {
+    en: {
+      approves: "Approves promoting the measured interruption baseline to become the active repository baseline.",
+      binds: "Binds the exact commit, repository tree, measured baseline digest, measurement window, and expiry window.",
+      afterSigning: "After you sign, the agent promotes those exact baseline bytes as the active baseline.",
+      withoutSigning: "If you do not sign, the existing baseline remains in force.",
+    },
+    de: {
+      approves: "Genehmigt die Übernahme der gemessenen Unterbrechungs-Baseline als aktive Baseline des Projekts.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, den Baseline-Digest, das Messfenster sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur aktiviert der Agent genau diese gemessene Baseline.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt die bisherige Baseline unverändert gültig.",
+    },
+  },
+  "accept-residual-critic-findings": {
+    en: {
+      approves: "Approves carrying the listed non-blocker Critic findings as accepted residual risk for this candidate.",
+      binds: "Binds the exact commit, repository tree, Critic packet receipt digest, listed findings, and expiry window.",
+      afterSigning: "After you sign, the agent records the residual acceptance so feature close can continue on this candidate.",
+      withoutSigning: "If you do not sign, the Critic findings remain open and the candidate must be corrected before close.",
+    },
+    de: {
+      approves: "Genehmigt das Weitertragen der aufgeführten nicht-blockierenden Critic-Feststellungen als akzeptiertes Restrisiko.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, den Critic-Paket-Digest, die benannten Feststellungen sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur speichert der Agent die Restrisiko-Annahme, sodass der Abschluss für diesen Kandidaten weitergehen kann.",
+      withoutSigning: "Wenn Sie nicht signieren, bleiben die Feststellungen offen und müssen vor dem Abschluss behoben werden.",
+    },
+  },
+  "acknowledge-caller-authored-critic": {
+    en: {
+      approves: "Acknowledges that the Critic verdict for this packet was supplied via caller-authored fallback rather than an isolated child stop.",
+      binds: "Binds the exact commit, repository tree, Critic packet identifier, receipt digest, and expiry window.",
+      afterSigning: "After you sign, the agent records your acknowledgement while preserving the fallback label in the close audit.",
+      withoutSigning: "If you do not sign, feature close stays held until an independent Critic run or acknowledgement is provided.",
+    },
+    de: {
+      approves: "Bestätigt Ihre Kenntnisnahme, dass das Critic-Urteil dieses Pakets über den Caller-Fallback statt über einen isolierten Subagent-Stopp kam.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, die Paket-Kennung, den Beleg-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur hält der Agent Ihre Kenntnisnahme unter Beibehaltung der Fallback-Kennzeichnung fest.",
+      withoutSigning: "Wenn Sie nicht signieren, pausiert der Abschluss bis zu einem unabhängigen Critic-Lauf oder Ihrer Kenntnisnahme.",
+    },
+  },
+  "spec-addendum": {
+    en: {
+      approves: "Approves a bounded Spec addendum correcting the approved specification during implementation without reopening design.",
+      binds: "Binds the exact commit, repository tree, addendum digest, original specification digest, and expiry window.",
+      afterSigning: "After you sign, the agent records the approved addendum and schedules the next Critic review against it.",
+      withoutSigning: "If you do not sign, the specification remains unchanged and the addendum does not take effect.",
+    },
+    de: {
+      approves: "Genehmigt einen begrenzten Spec-Nachtrag zur Korrektur der freigegebenen Spezifikation während der Umsetzung.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, den Nachtrags-Digest, den Spec-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur verbucht der Agent den Nachtrag als freigegeben, damit die nächste Critic-Runde dagegen prüft.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt die ursprüngliche Spezifikation unverändert bestehen.",
+    },
+  },
+  "acknowledge-gate-definition-changes": {
+    en: {
+      approves: "Acknowledges gate-definition file changes in this feature's commit range that carry no separate gate proof.",
+      binds: "Binds the exact commit, repository tree, feature identifier, listed gate-definition changes, and expiry window.",
+      afterSigning: "After you sign, the agent records the acknowledgement so feature close can move past the gate-change check.",
+      withoutSigning: "If you do not sign, feature close stays held at the unproven gate-definition changes.",
+    },
+    de: {
+      approves: "Bestätigt Ihre Kenntnisnahme von Änderungen an Gate-Definitionen im Feature-Bereich ohne separaten Nachweis.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, die Feature-Kennung, die Änderungsliste sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur vermerkt der Agent die Kenntnisnahme, sodass der Feature-Abschluss fortgesetzt werden kann.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt der Abschluss an den unbewiesenen Gate-Änderungen stehen.",
+    },
+  },
+  "acknowledge-maintenance-red-check": {
+    en: {
+      approves: "Acknowledges checks without a Spec criterion that were already failing before this feature started.",
+      binds: "Binds the exact commit, repository tree, feature identifier, failing check digest, and expiry window.",
+      afterSigning: "After you sign, a maintenance dispatch may repair those failing test or tooling checks under this plan approval.",
+      withoutSigning: "If you do not sign, maintenance dispatches remain blocked from touching those pre-existing red checks.",
+    },
+    de: {
+      approves: "Bestätigt Ihre Kenntnisnahme von Prüfungen ohne Spec-Kriterium, die bereits vor diesem Feature rot waren.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, die Feature-Kennung, den Prüfungs-Digest sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur darf eine Wartungs-Dispatch diese Prüfungen in Test- oder Werkzeugpfaden reparieren.",
+      withoutSigning: "Wenn Sie nicht signieren, bleiben Wartungs-Dispatches für diese vorbestehenden roten Prüfungen gesperrt.",
+    },
+  },
+  "replace-verify-command": {
+    en: {
+      approves: "Approves replacing the project's calibrated verify command with the newly tested command.",
+      binds: "Binds the exact commit, repository tree, new verify command string, target calibration file digests, and expiry window.",
+      afterSigning: "After you sign, the calibration writer updates only the bound calibration files with those exact bytes.",
+      withoutSigning: "If you do not sign, the calibrated verify command remains unchanged.",
+    },
+    de: {
+      approves: "Genehmigt den Austausch des kalibrierten Verify-Befehls gegen den neu geprüften Befehl.",
+      binds: "Bindet exakt diesen Commit, den Repository-Tree, den neuen Befehlsstring, die Kalibrierungs-Digests sowie das Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur schreibt das Werkzeug ausschließlich die gebundenen Kalibrierungsdateien.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt der bisherige Verify-Befehl unverändert.",
+    },
+  },
+  "design-approval": {
+    en: {
+      approves: "Approves the reviewed PRD and Spec design package so implementation can begin.",
+      binds: "Binds the exact feature identifier, PRD and Spec digests, companion files, readiness review receipts, and candidate commit.",
+      afterSigning: "After you sign, the agent consumes the proof to unlock implementation dispatches under this exact design package.",
+      withoutSigning: "If you do not sign, the plan stays unapproved and implementation writes remain blocked.",
+    },
+    de: {
+      approves: "Gibt das geprüfte Design-Paket aus PRD und Spec frei, damit die Umsetzung starten kann.",
+      binds: "Bindet exakt die Feature-Kennung, die PRD- und Spec-Digests, Begleitdateien, Prüfberichte sowie den aktuellen Commit.",
+      afterSigning: "Nach Ihrer Signatur verbraucht der Agent den Nachweis und schaltet die Umsetzungsphase für dieses Paket frei.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt das Design ohne Freigabe und Umsetzungs-Änderungen bleiben gesperrt.",
+    },
+  },
+  "guard-override": {
+    en: {
+      approves: "Approves a single retry of one specific tool call that a safety guard denied.",
+      binds: "Binds the exact denied request digest, repository commit and tree, eligible paths, tool class, and short expiry window.",
+      afterSigning: "After you sign, the agent imports the proof to arm a one-time override consumed by that exact retry.",
+      withoutSigning: "If you do not sign, the guard denial stands and the blocked call cannot run.",
+    },
+    de: {
+      approves: "Genehmigt genau eine einmalige Wiederholung eines konkreten, von einem Sicherheits-Guard abgelehnten Aufrufs.",
+      binds: "Bindet exakt den abgelehnten Request-Digest, Commit und Tree, die zulässigen Pfade, die Werkzeugklasse sowie das kurze Ablauffenster.",
+      afterSigning: "Nach Ihrer Signatur importiert der Agent den Nachweis für genau eine Ausführung dieses identischen Aufrufs.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt die Guard-Ablehnung bestehen und der Aufruf wird nicht ausgeführt.",
+    },
+  },
+  "feature-acceptance": {
+    en: {
+      approves: "Approves final product acceptance of the verified feature candidate so feature close can complete.",
+      binds: "Binds the exact feature identifier, verified candidate commit and tree, Critic course key, open checks, and started note.",
+      afterSigning: "After you sign, the close driver records the signed acceptance and writes the final close commit and audit bundle.",
+      withoutSigning: "If you do not sign, the feature stays open and you may either inspect further or record a decline for correction.",
+    },
+    de: {
+      approves: "Erteilt die abschließende Produktabnahme für den verifizierten Feature-Kandidaten zum Abschluss des Features.",
+      binds: "Bindet exakt die Feature-Kennung, Commit und Tree des Kandidaten, den Critic-Verlauf, offene Prüfungen sowie die Startnotiz.",
+      afterSigning: "Nach Ihrer Signatur verbucht der Close-Treiber die Abnahme und erstellt den Abschluss-Commit samt Audit-Bundle.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt das Feature offen; Sie können weiter prüfen oder Änderungen zur Korrektur anfordern.",
+    },
+  },
+  "sbom-override": {
+    en: {
+      approves: "Approves overriding the listed Software Bill of Materials lockfile or dependency findings for this close candidate.",
+      binds: "Binds the exact feature identifier, blocked SBOM findings, and current candidate commit and tree.",
+      afterSigning: "After you sign, the close driver records the signed SBOM override in the evidence bundle and continues feature close.",
+      withoutSigning: "If you do not sign, feature close stays stopped until the lockfile or SBOM gap is repaired.",
+    },
+    de: {
+      approves: "Genehmigt eine Ausnahme für die aufgeführten SBOM- oder Lockfile-Befunde dieses Abschluss-Kandidaten.",
+      binds: "Bindet exakt die Feature-Kennung, die blockierenden SBOM-Befunde sowie Commit und Tree des aktuellen Kandidaten.",
+      afterSigning: "Nach Ihrer Signatur dokumentiert der Close-Treiber die Ausnahme im SBOM-Beleg und setzt den Abschluss fort.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt der Abschluss gestoppt, bis die SBOM- oder Lockfile-Lücke behoben ist.",
+    },
+  },
+  "critic-po-exception": {
+    en: {
+      approves: "Approves skipping a Critic round or split entry by explicit Product Owner exception.",
+      binds: "Binds the exact Critic packet identifier, skipped scope or entry, open findings, and candidate commit and tree.",
+      afterSigning: "After you sign, the finalizer records the exception receipt as passed with open findings so the workflow can proceed.",
+      withoutSigning: "If you do not sign, the Critic round or split entry remains required before finalization.",
+    },
+    de: {
+      approves: "Genehmigt das Überspringen einer Critic-Runde oder eines Split-Teils per ausdrücklicher PO-Ausnahme.",
+      binds: "Bindet exakt die Critic-Paket-Kennung, den übersprungenen Umfang, offene Befunde sowie Commit und Tree des Kandidaten.",
+      afterSigning: "Nach Ihrer Signatur verbucht der Finalizer die Ausnahme als bestanden mit offenen Befunden, sodass weitergearbeitet werden kann.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt der reguläre Critic-Lauf vor dem Finalisieren erforderlich.",
+    },
+  },
+  "bootstrap-plan-acknowledgement": {
+    en: {
+      approves: "Approves the initial staging PRD, architecture design block, and Spec created during project onboarding.",
+      binds: "Binds the exact repository root, staging PRD and Spec digests, and onboarding acknowledgement intent digest.",
+      afterSigning: "After you sign, onboarding binds the approved initial design package and unlocks normal pipeline readiness.",
+      withoutSigning: "If you do not sign, onboarding stays at the acknowledgement step and implementation remains locked.",
+    },
+    de: {
+      approves: "Bestätigt das initiale Staging-PRD samt Architektur-Block und Staging-Spec aus dem Projekt-Onboarding.",
+      binds: "Bindet exakt das Projektverzeichnis, die Digests von Staging-PRD und Spec sowie den Onboarding-Intent-Digest.",
+      afterSigning: "Nach Ihrer Signatur bindet das Onboarding das Startpaket fest ein und schaltet die reguläre Einsatzbereitschaft frei.",
+      withoutSigning: "Wenn Sie nicht signieren, verbleibt das Onboarding im Bestätigungsschritt und die Umsetzung bleibt gesperrt.",
+    },
+  },
+  "architecture-adoption": {
+    en: {
+      approves: "Approves the repository's architecture adoption disposition, scope, rationale, and review date.",
+      binds: "Binds the exact adoption decision, scope, rationale, review or expiry date, decision timestamp, and repository candidate.",
+      afterSigning: "After you sign, applying the proof writes the signed adoption state into architecture/adoption-state.json.",
+      withoutSigning: "If you do not sign, architecture/adoption-state.json is not updated and the prior adoption state remains.",
+    },
+    de: {
+      approves: "Genehmigt den Architektur-Adoptionsstatus samt Geltungsbereich, Begründung und Wiedervorlagedatum.",
+      binds: "Bindet exakt die Adoptions-Entscheidung, den Umfang, die Begründung, das Prüfdatum, den Zeitstempel sowie den Commit.",
+      afterSigning: "Nach Ihrer Signatur schreibt der Apply-Schritt den signierten Status nach architecture/adoption-state.json.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt architecture/adoption-state.json unverändert auf dem bisherigen Stand.",
+    },
+  },
+  "model-family-approval": {
+    en: {
+      approves: "Approves admitting a model family and its role routing assignments for this repository.",
+      binds: "Binds the exact repository root, request identifier, role-mapping assignments, adapter contract digests, and intent digest.",
+      afterSigning: "After you sign, the host store admits the signed model-family mapping for dispatches in this repository.",
+      withoutSigning: "If you do not sign, the unapproved model family remains refused for governed dispatches.",
+    },
+    de: {
+      approves: "Genehmigt die Zulassung einer Modellfamilie samt Rollen-Zuordnung für dieses Projekt.",
+      binds: "Bindet exakt das Projektverzeichnis, die Anfrage-Kennung, die Rollen-Zuordnungen, Vertrags-Digests sowie den Intent-Digest.",
+      afterSigning: "Nach Ihrer Signatur lässt der Host-Speicher diese Modellfamilien-Zuordnung für Dispatches im Projekt zu.",
+      withoutSigning: "Wenn Sie nicht signieren, bleibt die nicht freigegebene Modellfamilie für gesteuerte Dispatches gesperrt.",
+    },
+  },
+  "po-key-setup": {
+    en: {
+      approves: "Initializes or registers your personal Ed25519 signing key directory outside the repository.",
+      binds: "Binds your operator name, key reference, and public-key trust anchor in the external key directory and machine config.",
+      afterSigning: "After completion, your public trust anchor can be enrolled in the project while your private key stays outside the repo.",
+      withoutSigning: "If you do not run it, no signing key is configured and signature-gated approvals remain unavailable.",
+    },
+    de: {
+      approves: "Erstellt oder registriert Ihr persönliches Ed25519-Signaturschlüssel-Verzeichnis außerhalb des Projekts.",
+      binds: "Bindet Ihren Namen, die Schlüssel-Referenz sowie den öffentlichen Vertrauensanker im externen Schlüsselordner.",
+      afterSigning: "Nach Ausführung kann der öffentliche Vertrauensanker im Projekt hinterlegt werden, während der private Schlüssel extern bleibt.",
+      withoutSigning: "Wenn Sie den Schritt nicht ausführen, ist kein Signaturschlüssel eingerichtet und Signatur-Gates bleiben nicht nutzbar.",
+    },
+  },
+});
+
+export const SIGNATURE_HANDOVER_KINDS = Object.freeze(Object.keys(HANDOVER_PURPOSES));
+
+export function wrapSignaturePurposeLines(text, maxColumns = 72) {
+  const words = String(text ?? "").trim().split(/\s+/u).filter(Boolean);
+  if (words.length === 0) return [];
+  const out = [];
+  let current = words[0];
+  for (let i = 1; i < words.length; i += 1) {
+    const candidate = `${current} ${words[i]}`;
+    if (candidate.length <= maxColumns) current = candidate;
+    else { out.push(current); current = words[i]; }
+  }
+  out.push(current);
+  return Object.freeze(out);
+}
+
+export function signatureHandoverPurpose({ kind, language = "en" } = {}) {
+  if (!Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
+  const lang = language === "de" ? "de" : "en";
+  const entry = HANDOVER_PURPOSES[kind][lang];
+  const text = `${entry.approves} ${entry.binds} ${entry.afterSigning} ${entry.withoutSigning}`;
+  return Object.freeze({
+    kind,
+    language: lang,
+    approves: entry.approves,
+    binds: entry.binds,
+    afterSigning: entry.afterSigning,
+    withoutSigning: entry.withoutSigning,
+    text,
+    lines: wrapSignaturePurposeLines(text, 72),
+  });
+}

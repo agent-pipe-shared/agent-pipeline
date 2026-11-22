@@ -10,8 +10,26 @@ import { fileURLToPath } from "node:url";
 import { criticalActionSubjectSha256, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
 import { SPEC_ADDENDUM_KIND } from "./spec-addendum.mjs";
 import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
+import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { boundedCopySafeCommandForBash } from "./human-command-render.mjs";
 import { own, text } from "./po-human-approval-read.mjs";
+
+export function resolveRepoSignatureLanguage(repoRoot) {
+  if (typeof repoRoot !== "string" || repoRoot === "") return "en";
+  for (const rel of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) {
+    try {
+      const target = join(resolve(repoRoot), rel);
+      if (!existsSync(target)) continue;
+      const lang = JSON.parse(readFileSync(target, "utf8"))?.continuity?.runtime?.humanFacingLanguage;
+      if (lang === "de" || lang === "en") return lang;
+    } catch { /* fall back to English */ }
+  }
+  return "en";
+}
+
+export function signaturePurposeForRepo(repoRoot, kind) {
+  return signatureHandoverPurpose({ kind, language: resolveRepoSignatureLanguage(repoRoot) });
+}
 
 // NVA-WINPATH-1 (backlog/items/2026-08-17-po-human-approval-outside-check-uses-a-posix-only-
 // separator-on-windows.md): mirrors guard-human-override.mjs's own externalJson() fix for the
@@ -178,7 +196,8 @@ export function authorizeCriticalReleasePreflightCommand(input = {}) {
  */
 export function prepareAuthorizeCriticalLine({ kind, candidate, subject, ...rest } = {}) {
   const subjectSha256 = criticalActionSubjectSha256({ kind, candidate, subject });
-  return { ...authorizeCriticalActionCommand({ kind, subjectSha256, ...rest }), kind, subjectSha256, subject, candidate };
+  const signaturePurpose = signaturePurposeForRepo(rest.repoRoot, kind);
+  return { ...authorizeCriticalActionCommand({ kind, subjectSha256, ...rest }), kind, subjectSha256, subject, candidate, signaturePurpose };
 }
 
 function renderAuthorizeCriticalCommand(name, {

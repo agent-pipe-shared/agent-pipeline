@@ -20,7 +20,7 @@ import {
 } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { derivePatterns, inspectAddedLines } from "./check-private-identifiers-core.mjs";
-import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+import { isSuccessfulSpawn } from "./successful-spawn.mjs"; import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { stagingDesignNeedsAuthoring } from "./design-authoring.mjs";
 import {inspectSourceOwnedControlledMethodDispatchHandle} from "./controlled-continuity-method-dispatch.mjs";
 import {executeSourceOwnedAfkHostTransaction,readSourceOwnedAfkProjectionSettlementSelector,readSourceOwnedAfkProjectionSettlement,isCurrentSourceOwnedAfkProjectionAttempt} from "./afk-transaction-host.mjs";
@@ -5475,6 +5475,7 @@ function observeBootstrapAcknowledgementProofVerification(plan, deps = {}) {
 }
 
 function bootstrapAcknowledgementSignAction(plan) {
+  let lang = "en"; try { for (const r of [".agent-pipeline/pipeline-state.json", ".claude/pipeline-state.json"]) if (existsSync(join(plan.root, r))) { const v = JSON.parse(readFileSync(join(plan.root, r), "utf8"))?.continuity?.runtime?.humanFacingLanguage; if (v === "de" || v === "en") { lang = v; break; } } } catch {}
   return {
     kind: "external-operator",
     executionBoundary: "attended-external-tool",
@@ -5483,6 +5484,7 @@ function bootstrapAcknowledgementSignAction(plan) {
     requiresConfirmation: true,
     executable: process.execPath,
     argv: [join(dirname(DEFAULT_ONBOARDING_SCRIPT), "po-human-approval.mjs"), "sign-intent", "--repo-root", plan.root, "--request", plan.requestPath],
+    signaturePurpose: signatureHandoverPurpose({ kind: "bootstrap-plan-acknowledgement", language: lang }),
     expected: { schema: "pipeline.po-approval-proof.v1", intentSha256: plan.intentSha256 },
   };
 }

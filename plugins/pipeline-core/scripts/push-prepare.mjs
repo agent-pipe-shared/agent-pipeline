@@ -58,6 +58,7 @@ import { CALIBRATION_PATHS, LEGACY_STATE, NEUTRAL_STATE, resolveAuthorityArtifac
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { exportHandoverQueue, sliceQueueLocation } from "../lib/slice-queue-location.mjs";
 import { authorizeCriticalPushCommand, criticalPushScratchArtifactPaths, parseHumanArgs, resolvePoKeyDirectory } from "./po-human-approval.mjs";
+import { signaturePurposeForRepo } from "../lib/po-human-approval-core.mjs";
 import { projectDir, readState, run as pipelineStateRun, statePath } from "./pipeline-state.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes } from "../lib/evidence-freshness-codes.mjs";
@@ -1041,7 +1042,9 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
     argv: slim ? ["-C", dir, "push", remote, `${sourceRef}:${destination}`] : ["push", remote, `HEAD:${destination}`],
   });
 
+  const signaturePurpose = signaturePurposeForRepo(dir, "push");
   report.subjectSha256 = subjectSha256;
+  report.signaturePurpose = signaturePurpose;
   // G20-30: the signature lands in the scratch mirror this report already names; the agent waits for that one file itself
   // (the PO reports nothing back) and then runs the approve-push line below. G20-76: the mirror name is one fixed fingerprint per
   // repository, so the wait carries the prepared subject and ends only for a proof whose request carries exactly it.
@@ -1060,8 +1063,9 @@ export function pushPrepareReport(argv, deps = {}, options = {}) {
       ].join("\n"),
       authorize: [
         "Human signature: authorizes only this prepared remote push.",
-    "The configured approval directory is resolved automatically.",
-    "It is not printed, and no second apply is needed.",
+        "The configured approval directory is resolved automatically.",
+        "It is not printed, and no second apply is needed.",
+        ...signaturePurpose.lines,
         ...authorizeCommand.text.split("\n"),
       ],
       approvePush: approveCommand.text.split("\n"),
