@@ -2,6 +2,8 @@
 // Host-boundary orchestrator: publish the per-user central agy snapshot, retire workspace Pipeline
 // registrations, then refresh the agy managed copy from the snapshot through the real refresh host.
 // Library only; callers (installer source kind, update verb) are wired in a later slice.
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { publishAgySnapshot } from './agy-central-snapshot.mjs';
 import {
   createAntigravityRefreshHost,
@@ -21,7 +23,9 @@ export async function installAgyFromCentralSnapshot({
   configRoot,
   workspaceRoot,
   deps,
+  cliPath = null,
   runCli,
+  allowCliAbsent = false,
   writeInstalledReceipt,
 } = {}) {
   // The published snapshot carries the Antigravity runner model lines (agy-central-snapshot.mjs), so Antigravity 1.4.2 validates it.
@@ -43,13 +47,15 @@ export async function installAgyFromCentralSnapshot({
       approvedSourceRoot: snapshot.root,
       scope: 'global',
       globalChangeApproved: true,
+      cliPath,
       runCli,
+      allowCliAbsent,
       writeInstalledReceipt: receiptWriter,
     });
     const plan = host.prepare();
     if (plan.status !== 'prepared') {
-      const refusal = { status: 'refused', reason: plan.reason ?? 'ATR-UNAVAILABLE' };
-      return { status: refusal.status, reason: refusal.reason, snapshot, refresh: refusal };
+      const refusal = { status: 'refused', reason: plan.reason ?? 'ATR-UNAVAILABLE', ...(plan.guidance ? { guidance: plan.guidance } : {}) };
+      return { status: refusal.status, reason: refusal.reason, ...(plan.guidance ? { guidance: plan.guidance } : {}), snapshot, refresh: refusal };
     }
   } catch (error) {
     const refusal = { status: 'refused', reason: hostCode(error) };
@@ -67,10 +73,17 @@ export async function installAgyFromCentralSnapshot({
   } catch (error) {
     refresh = { status: 'refused', reason: hostCode(error) };
   }
-  return { status: refresh.status, reason: refresh.reason ?? null, snapshot, refresh };
+  return { status: refresh.status, reason: refresh.reason ?? null, ...(refresh.guidance ? { guidance: refresh.guidance } : {}), snapshot, refresh };
 }
 
-export async function applyAgyCentralSnapshotAfterUpdate({ resolveCliPath = resolveAntigravityCliPath, ...options } = {}) {
-  if (!resolveCliPath()) return { status: 'skipped', reason: 'AGY-CLI-ABSENT', snapshot: null, refresh: null };
-  return installAgyFromCentralSnapshot(options);
+export async function applyAgyCentralSnapshotAfterUpdate({ resolveCliPath = resolveAntigravityCliPath, allowCliAbsent, ...options } = {}) {
+  const cliPath = resolveCliPath();
+  if (!cliPath) {
+    const hasGlobalRegistry = typeof options.configRoot === 'string' && existsSync(join(options.configRoot, 'config', 'plugins.json'));
+    if (allowCliAbsent === true || (allowCliAbsent !== false && hasGlobalRegistry)) {
+      return installAgyFromCentralSnapshot({ ...options, cliPath: null, allowCliAbsent: true });
+    }
+    return { status: 'skipped', reason: 'AGY-CLI-ABSENT', snapshot: null, refresh: null };
+  }
+  return installAgyFromCentralSnapshot({ ...options, cliPath });
 }

@@ -303,8 +303,15 @@ const RUNNER_MANIFEST_PROFILES = Object.freeze({
   codex: Object.freeze({ path: MANIFEST_PATH, name: "pipeline-core" }),
   claude: Object.freeze({ path: ".claude-plugin/plugin.json", name: "pipeline-core" }),
   // `viewTransform`: an Antigravity install may be the generated runner view (agents/*.md model lines mapped through one closed
-  // table). Such a copy is accepted ONLY as exactly the deterministic transform of the approved source; see observe().
-  antigravity: Object.freeze({ path: "plugin.json", name: "agent-pipeline-core", normalizedName: "pipeline-core", viewTransform: transformAgyRunnerAgent }),
+  // table) OR the per-user central snapshot (same transform, excluding .git/tests/fixtures/*.test.mjs, plus deterministic snapshot.json).
+  // Such a copy is accepted ONLY as the exact deterministic transform of the approved source; see observe().
+  antigravity: Object.freeze({
+    path: "plugin.json",
+    name: "agent-pipeline-core",
+    normalizedName: "pipeline-core",
+    viewTransform: transformAgyRunnerAgent,
+    centralSnapshot: true,
+  }),
 });
 
 function parseManifest(snapshot, side, hostPluginVersion, profile = RUNNER_MANIFEST_PROFILES.codex) {
@@ -361,6 +368,49 @@ function transformedSnapshot(source, transform) {
   } catch { return null; }
 }
 
+function centralSnapshotOf(source, transform) {
+  try {
+    const excludedDirs = new Set([".git", "tests", "fixtures"]);
+    const isExcluded = (relPath) => {
+      const segments = relPath.split("/");
+      if (segments.some((segment) => excludedDirs.has(segment))) return true;
+      return segments[segments.length - 1].endsWith(".test.mjs");
+    };
+    const items = [];
+    for (const { path, sha256, byteLength, bytes } of source.files) {
+      if (isExcluded(path)) continue;
+      const next = transform(path, bytes);
+      if (next === bytes) items.push({ path, sha256, byteLength });
+      else items.push({ path, sha256: createHash("sha256").update(next).digest("hex"), byteLength: next.length });
+    }
+    items.sort((a, b) => lexical(a.path, b.path));
+    const manifestBytes = Buffer.from(`${JSON.stringify({
+      schema: "pipeline.agy-snapshot.v1",
+      owner: "pipeline-core",
+      inventory: items.map(({ path, sha256 }) => ({ path, sha256 })),
+    })}\n`);
+    const content = [
+      ...items,
+      {
+        path: "snapshot.json",
+        sha256: createHash("sha256").update(manifestBytes).digest("hex"),
+        byteLength: manifestBytes.length,
+      },
+    ].sort((a, b) => lexical(a.path, b.path));
+    const dirSet = new Set();
+    for (const { path } of content) {
+      const parts = path.split("/");
+      for (let i = 1; i < parts.length; i++) dirSet.add(parts.slice(0, i).join("/"));
+    }
+    const directories = [...dirSet].sort(lexical);
+    return {
+      directories,
+      content,
+      contentSha256: createHash("sha256").update(JSON.stringify(content)).digest("hex"),
+    };
+  } catch { return null; }
+}
+
 function rejected(code) {
   return { schema: SCHEMA, status: "rejected", reasonCodes: [code] };
 }
@@ -390,7 +440,12 @@ function observe(input = {}, deps = {}, hostPlugin = undefined, profile = RUNNER
     const matches = (expected) => sameSnapshot(expected, installed) && expected.contentSha256 === installed.contentSha256;
     if (!matches(source)) {
       const viewOfSource = typeof profile.viewTransform === "function" ? transformedSnapshot(source, profile.viewTransform) : null;
-      if (viewOfSource === null || !matches(viewOfSource)) fail("SNT-A2-CONTENT-MISMATCH");
+      const snapshotOfSource = profile.centralSnapshot === true && typeof profile.viewTransform === "function"
+        ? centralSnapshotOf(source, profile.viewTransform)
+        : null;
+      if ((viewOfSource === null || !matches(viewOfSource)) && (snapshotOfSource === null || !matches(snapshotOfSource))) {
+        fail("SNT-A2-CONTENT-MISMATCH");
+      }
     }
     return {
       schema: SCHEMA,

@@ -6,7 +6,7 @@ import { resolve } from "node:path";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { writeLocalDevelopmentInstalledPluginReceipt, writeClaudeRegistryInstalledPluginReceipt, writeCodexRegistryInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
-export { HOST_RESULT_SCHEMA, INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY, INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS, readExternalInstalledPluginReceipt, verifyLocalDevelopmentInstalledPluginReceipt, resolveCodexRegistrySource, resolveClaudeRegistryBinding, resolveAntigravityRegistryInstalledRoot, writeCodexRegistryInstalledPluginReceipt, installedPluginAttestationSetupCommand, readInstalledPluginAttestationSetup, writeClaudeRegistryInstalledPluginReceipt, writeLocalDevelopmentInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
+export { HOST_RESULT_SCHEMA, INSTALLED_PLUGIN_ATTESTATION_SETUP_BOUNDARY, INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, DEFAULT_INSTALLED_PLUGIN_PROTECTED_PATHS, readExternalInstalledPluginReceipt, verifyLocalDevelopmentInstalledPluginReceipt, resolveCodexRegistrySource, resolveClaudeRegistryBinding, resolveAntigravityRegistryInstalledRoot, writeCodexRegistryInstalledPluginReceipt, installedPluginAttestationSetupCommand, readInstalledPluginAttestationSetup, writeClaudeRegistryInstalledPluginReceipt, writeLocalDevelopmentInstalledPluginReceipt, writeUnattestedLocalCopyInstalledPluginReceipt } from "../lib/installed-plugin-attestation-host-core.mjs";
 
 function parse(argv) {
   if (!["write-local", "write-local-from-registry", "write-local-from-codex-registry"].includes(argv[0])) return null;

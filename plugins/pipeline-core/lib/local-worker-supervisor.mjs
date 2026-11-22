@@ -8,7 +8,7 @@ import { existsSync, lstatSync, opendirSync, readFileSync, rmSync, unlinkSync } 
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { localWorkerPoolDigest } from "./local-worker-pool.mjs";
 import { validateLocalSupervisorState } from "./local-supervisor-state.mjs";
-import { FIXTURE_WORKER, LOCAL_WORKER_SUPERVISOR_CANCEL_SCHEMA, LOCAL_WORKER_SUPERVISOR_PLAN_SCHEMA, LOCAL_WORKER_SUPERVISOR_RECORD_SCHEMA, LOCAL_WORKER_SUPERVISOR_RESULT_SCHEMA, MAX_RESULT_FILE_BYTES, MAX_WORKERS, TERMINAL, atomicWriteJson, canonicalLocalWorkerSupervisorJson, clone, createJsonExclusive, createWorkspace, exact, id, loadAnchor, localWorkerSupervisorSha256, localWorkerSupervisorWorkerRequestSha256, monotonicMs, nodeExecutable, observeSource, overlappingWritePaths, planDigest, readBoundedJson, readLocalWorkerProcessIdentity, readProcIdentity, runGit, safeInteger, safePath, sameProcess, sameProcessWithoutNonce, secureDirectory, securePrivateDirectory, sha, sourceGitReadback, sourceStatusDigest, syncDirectory, unsignedDigest, validProcessIdentity, validWorkerRequest, validateLocalWorkerSupervisorRecord, validateLocalWorkerSupervisorRequest, validateStateRoot } from "./local-worker-supervisor-core.mjs";
+import { FIXTURE_WORKER, fixtureWorkerPath, LOCAL_WORKER_SUPERVISOR_CANCEL_SCHEMA, LOCAL_WORKER_SUPERVISOR_PLAN_SCHEMA, LOCAL_WORKER_SUPERVISOR_RECORD_SCHEMA, LOCAL_WORKER_SUPERVISOR_RESULT_SCHEMA, MAX_RESULT_FILE_BYTES, MAX_WORKERS, TERMINAL, atomicWriteJson, canonicalLocalWorkerSupervisorJson, clone, createJsonExclusive, createWorkspace, exact, id, loadAnchor, localWorkerSupervisorSha256, localWorkerSupervisorWorkerRequestSha256, monotonicMs, nodeExecutable, observeSource, overlappingWritePaths, planDigest, readBoundedJson, readLocalWorkerProcessIdentity, readProcIdentity, runGit, safeInteger, safePath, sameProcess, sameProcessWithoutNonce, secureDirectory, securePrivateDirectory, sha, sourceGitReadback, sourceStatusDigest, syncDirectory, unsignedDigest, validProcessIdentity, validWorkerRequest, validateLocalWorkerSupervisorRecord, validateLocalWorkerSupervisorRequest, validateStateRoot } from "./local-worker-supervisor-core.mjs";
 
 export { LOCAL_WORKER_SUPERVISOR_CANCEL_SCHEMA, LOCAL_WORKER_SUPERVISOR_PLAN_SCHEMA, LOCAL_WORKER_SUPERVISOR_RECORD_SCHEMA, LOCAL_WORKER_SUPERVISOR_REQUEST_SCHEMA, LOCAL_WORKER_SUPERVISOR_REQUEST_VALIDATION_CONTRACT, LOCAL_WORKER_SUPERVISOR_RESULT_SCHEMA, canonicalLocalWorkerSupervisorJson, localWorkerSupervisorPackageSha256, localWorkerSupervisorSha256, localWorkerSupervisorWorkerRequestSha256, readLocalWorkerProcessIdentity, validateLocalWorkerSupervisorRecord, validateLocalWorkerSupervisorRequest, validateLocalWorkerSupervisorResult } from "./local-worker-supervisor-core.mjs";
 
@@ -164,7 +164,7 @@ export function buildLocalWorkerLaunch({ request, worker, workspacePath } = {}) 
       launch: {
         command: request.runner.executable,
         args: [
-          FIXTURE_WORKER,
+          fixtureWorkerPath(),
           "--task-id", worker.taskId,
           "--subject-sha256", worker.subjectSha256,
           "--write-path", writePath,
@@ -782,7 +782,7 @@ function cleanupLocalWorkerSupervisorUnregistered({
 }
 
 export function localWorkerSupervisorFixturePath() {
-  return FIXTURE_WORKER;
+  return fixtureWorkerPath();
 }
 
 const workerAuthorityOwners=new Map(),workerAuthorityPorts=new WeakMap(),workerAuthorityReposByRoot=new Map();

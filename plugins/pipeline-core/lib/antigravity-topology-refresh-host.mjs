@@ -5,11 +5,13 @@ import {mkdirSync,lstatSync,realpathSync,openSync,closeSync,writeFileSync,fsyncS
 import {join,dirname,resolve,isAbsolute,relative,sep} from 'node:path';
 import {homedir} from 'node:os';
 import {randomUUID} from 'node:crypto';
-import {observeAntigravityPluginTopology,observeAntigravityLoadedTopology,readAntigravityPhysicalJson,antigravityTopologySha256,supportsAntigravityPluginCliVersion,antigravityManagedPluginRoot,antigravityPathAbsent,antigravityRegistryEntries,antigravityWorkspaceRelativePath,ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE} from './antigravity-plugin-topology.mjs';
+import {observeAntigravityPluginTopology,observeAntigravityLoadedTopology,readAntigravityPhysicalJson,antigravityTopologySha256,supportsAntigravityPluginCliVersion,antigravityManagedPluginRoot,antigravityPathAbsent,antigravityRegistryEntries,antigravityWorkspaceRelativePath,sameAntigravityCanonicalPath,ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE,ANTIGRAVITY_CLI_REQUIRED_TO_RETIRE_MANAGED_GUIDANCE} from './antigravity-plugin-topology.mjs';
 import {rewriteAntigravityJsonBytes} from './antigravity-json-spans.mjs';
 import {createHash} from 'node:crypto';
 const NAME='agent-pipeline-core';
-function directory(path){if(!isAbsolute(path)||resolve(path)!==path||realpathSync(path)!==path||!lstatSync(path).isDirectory())throw Error('ATR-DIRECTORY');}
+export const ANTIGRAVITY_CLI_DEFAULT_TIMEOUT_MS=20_000;
+export const ANTIGRAVITY_CLI_INSTALL_TIMEOUT_MS=180_000;
+function directory(path){if(!isAbsolute(path)||!sameAntigravityCanonicalPath(resolve(path),path)||!sameAntigravityCanonicalPath(realpathSync(path),path)||!lstatSync(path).isDirectory())throw Error('ATR-DIRECTORY');}
 function read(path){try{const f=readAntigravityPhysicalJson(path);return {status:'observed',...f};}catch(e){if(e.code==='ENOENT')return {status:'absent',sha256:null,value:null};throw Error('ATR-PHYSICAL-READ');}}
 function write(path,bytes,expectedSha256){
  const parent=dirname(path);if(!existsSync(parent)){directory(dirname(parent));mkdirSync(parent,{mode:0o700});}directory(parent);
@@ -33,7 +35,7 @@ function templates(root){
  function visit(v,location=[],group=null){if(v&&typeof v==='object'){
    if(Object.hasOwn(v,'matcher')){if(typeof v.matcher!=='string'||!v.matcher.length||!Array.isArray(v.hooks))throw Error('ATR-HOOK-MATCHER');group={event:location.filter(k=>typeof k==='string').at(-1),matcher:v.matcher};}
    if(typeof v.command==='string'){const c=command(v.command);if(!c||!/^hooks\/[a-z0-9-]+\.mjs$/.test(c.path))throw Error('ATR-HOOK-TEMPLATE');
-    const path=join(root,c.path);const st=lstatSync(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||realpathSync(path)!==path)throw Error('ATR-HOOK-SCRIPT');const key=c.path+'\0'+(c.arg??'');set.add(key);
+    const path=join(root,c.path);const st=lstatSync(path);if(!st.isFile()||st.isSymbolicLink()||st.nlink!==1||!sameAntigravityCanonicalPath(realpathSync(path),path))throw Error('ATR-HOOK-SCRIPT');const key=c.path+'\0'+(c.arg??'');set.add(key);
     const event=hookEvent(location),binding=event+'\0'+key;
     if(group){if(set.unconditional.has(binding)||set.matchers.has(binding)&&set.matchers.get(binding)!==group.matcher)throw Error('ATR-HOOK-MATCHER');set.matchers.set(binding,group.matcher);}
     else{if(set.matchers.has(binding))throw Error('ATR-HOOK-MATCHER');set.unconditional.add(binding);}}
@@ -92,7 +94,7 @@ function wiring(observation,configRoot,workspaceRoot){
 }
 // D79: the tracked workspace registry never carries a machine path. A relative (tracked, path-free) entry is never a second root, never rewritten, never removed.
 const conflicting=(registry,root)=>registry.entries.some(e=>e.status==='observed'&&e.relative!==true&&e.root!==root);
-const refusal=(schema,e,extra={})=>{const reason=/^ATR-[A-Z-]+$/.test(e.message)?e.message:'ATR-UNAVAILABLE';return {schema,status:'refused',reason,...(reason==='ATR-WORKSPACE-SOURCE-OUTSIDE'?{guidance:ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE}:{}),...extra};};
+const refusal=(schema,e,extra={})=>{const reason=/^ATR-[A-Z-]+$/.test(e.message)?e.message:'ATR-UNAVAILABLE';const guidance=reason==='ATR-WORKSPACE-SOURCE-OUTSIDE'?ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE:reason==='ATR-CLI-REQUIRED-TO-RETIRE-MANAGED'?ANTIGRAVITY_CLI_REQUIRED_TO_RETIRE_MANAGED_GUIDANCE:null;return {schema,status:'refused',reason,...(guidance!==null?{guidance}:{}),...(e?.diagnostic?{diagnostic:e.diagnostic}:{}),...extra};};
 // What one registry needs, or null when it is bound. Global: exactly the source root. Workspace: no absolute Pipeline entry, plus (workspace scope only) a tracked relative entry naming the source, appended as the repo-relative path.
 function registryChange(observation,selected,scope,workspaceRoot){
  const {tracked,pipeline,dangling}=antigravityRegistryEntries(observation.registries[selected]),source=observation.source;
@@ -112,7 +114,7 @@ function registryBound(final,selected,scope,source){
  if(selected==='global')return pipeline.every(e=>e.root===source.root)&&(selected!==scope||pipeline.length===1);
  return pipeline.length===0&&(selected!==scope||tracked.some(e=>e.root===source.root));
 }
-function physicalCli(path){if(typeof path!=='string'||!isAbsolute(path)||resolve(path)!==path||!lstatSync(path).isFile())throw Error('ATR-CLI');return realpathSync(path);}
+function physicalCli(path){if(typeof path!=='string'||!isAbsolute(path)||!sameAntigravityCanonicalPath(resolve(path),path)||!lstatSync(path).isFile())throw Error('ATR-CLI');return realpathSync(path);}
 export function resolveAntigravityCliPath(){const r=spawnSync(process.platform==='win32'?'where.exe':'which',['agy'],{encoding:'utf8',timeout:5000,maxBuffer:65536});if(r.status!==0||r.error)return null;try{return physicalCli(r.stdout.trim().split(/\r?\n/)[0]);}catch{return null;}}
 export function observeAntigravityLoadedTopologyWithWiring(args){
  const result=observeAntigravityLoadedTopology(args);if(result.status==='unavailable')return result;
@@ -136,25 +138,27 @@ export function removeAntigravityWorkspaceRegistration({workspaceRoot,expectedSh
   const after=observeAntigravityWorkspaceBindings({workspaceRoot});if(after.status!=='observed'||after.ownedIndexes.length)throw Error('ATR-REGISTRY-READBACK');return {status:'removed'};
  }catch{return {status:'refused',reason:'ATR-WORKSPACE-REGISTRY-UNVERIFIABLE'};}
 }
-export function createAntigravityRefreshHost({configRoot,workspaceRoot,approvedSourceRoot,scope,globalChangeApproved=false,cliPath=null,runCli,writeInstalledReceipt,beforeFinalReadback}={}){
+export function createAntigravityRefreshHost({configRoot,workspaceRoot,approvedSourceRoot,scope,globalChangeApproved=false,cliPath=null,runCli,allowCliAbsent=false,writeInstalledReceipt,beforeFinalReadback}={}){
  directory(configRoot);directory(workspaceRoot);directory(approvedSourceRoot);
  if(!['global','workspace'].includes(scope))throw Error('ATR-SCOPE');
  if(runCli!==undefined&&typeof runCli!=='function')throw Error('ATR-SEALED-CLI');
  if(beforeFinalReadback!==undefined&&typeof beforeFinalReadback!=='function')throw Error('ATR-SEALED-OBSERVER');
  // injected function is a sealed host dependency, never read from stdin/JSON.
- const invoke=runCli??((argv)=>{if(configRoot!==join(homedir(),'.gemini'))return {status:'unavailable'};const path=physicalCli(cliPath);const r=spawnSync(path,argv,{encoding:'utf8',timeout:20000,maxBuffer:65536});return r.error||r.signal||r.status!==0?{status:'failed'}:{status:'ok',version:argv[0]==='--version'?r.stdout.trim():null};});
+ const invoke=runCli??((argv)=>{if(!sameAntigravityCanonicalPath(configRoot,join(homedir(),'.gemini')))return {status:'unavailable'};if(cliPath===null)return {status:'absent'};const path=physicalCli(cliPath);const timeout=argv[0]==='plugin'&&argv[1]==='install'?ANTIGRAVITY_CLI_INSTALL_TIMEOUT_MS:ANTIGRAVITY_CLI_DEFAULT_TIMEOUT_MS;const r=spawnSync(path,argv,{encoding:'utf8',timeout,maxBuffer:262144});return r.error||r.signal||r.status!==0?{status:'failed',signal:r.signal??null,errorCode:r.error?.code??null,exitStatus:r.status??null,stderr:(r.stderr||'').trim().slice(0,400)||null}:{status:'ok',version:argv[0]==='--version'?r.stdout.trim():null};});
+ const checkCli=()=>{if(allowCliAbsent&&runCli===undefined&&cliPath===null)return false;const version=invoke(['--version']);if(version?.status==='ok'&&supportsAntigravityPluginCliVersion(version.version))return true;if(allowCliAbsent&&version?.status==='absent')return false;throw Error('ATR-CLI-CAPABILITY');};
  const args={configRoot,workspaceRoot,approvedSourceRoot},plans=new WeakMap();let active=false;
  const host={prepare(){
   try{
-   const version=invoke(['--version']);if(version?.status!=='ok'||!supportsAntigravityPluginCliVersion(version.version))throw Error('ATR-CLI-CAPABILITY');
+   const cliAvailable=checkCli();
    const observation=observeAntigravityPluginTopology(args);
    if(observation.source.status!=='observed'||observation.managed.status==='unavailable'||observation.importState.status==='unavailable'||Object.values(observation.registries).some(r=>r.status==='unavailable'))throw Error('ATR-TOPOLOGY-UNVERIFIABLE');
    const hooks=wiring(observation,configRoot,workspaceRoot),copy=observation.managed.candidates[0];
    if(observation.managed.candidates.length>1||observation.importState.entries.length>1||(!!copy)!==(observation.importState.entries.length===1))throw Error('ATR-MANAGED-IMPORT-AMBIGUOUS');
+   if(!cliAvailable&&copy)throw Error('ATR-CLI-REQUIRED-TO-RETIRE-MANAGED');
    // A matching managed copy may remain active even for a workspace binding.
    // Its external attestation is written below after the exact final readback.
    // Only a stale copy requires a global lifecycle change.
-   const retire=!!copy&&copy.content.sha256!==observation.source.content.sha256,install=scope==='global'&&(!copy||retire);
+   const retire=cliAvailable&&!!copy&&copy.content.sha256!==observation.source.content.sha256,install=cliAvailable&&scope==='global'&&(!copy||retire);
    const other=scope==='global'?'workspace':'global';
    if(conflicting(observation.registries[other],observation.source.root)&&!globalChangeApproved)throw Error('ATR-OTHER-SCOPE-CONFLICT');
    if((retire||install||hooks.some(h=>h.scope==='global'&&h.changes)||scope==='global')&&!globalChangeApproved)throw Error('ATR-GLOBAL-SCOPE');
@@ -163,7 +167,7 @@ export function createAntigravityRefreshHost({configRoot,workspaceRoot,approvedS
    const validation=()=>({kind:'cli',argv:Object.freeze(['plugin','validate',observation.source.root])}),actions=[];if(retire&&install)actions.push(validation());if(retire)actions.push({kind:'cli',argv:Object.freeze(['plugin','uninstall',NAME])});if(install)actions.push(validation(),{kind:'cli',argv:Object.freeze(['plugin','install',observation.source.root])});
    for(const h of hooks)if(h.changes)actions.push({kind:'owned-wiring-rebind',scope:h.scope,path:h.path,sha256:h.sha256,changes:h.changes,preserveForeignBytes:true});
    for(const selected of globalChangeApproved?[scope,other]:[scope]){const r=observation.registries[selected];if(registryChange(observation,selected,scope,workspaceRoot)!==null)actions.push({kind:'owned-registry-rebind',scope:selected,path:r.path,sha256:r.sha256,preserveForeignBytes:true});}
-   const plan=Object.freeze({schema:'pipeline.antigravity-refresh-plan.v2',status:'prepared',scope,globalChangeApproved,sourceRoot:observation.source.root,sourceContentSha256:observation.source.content.sha256,observationSha256:antigravityTopologySha256(observation),actions:Object.freeze(actions.map(Object.freeze)),requiresFreshExecutingSession:true});plans.set(plan,plan.observationSha256);return plan;
+   const plan=Object.freeze({schema:'pipeline.antigravity-refresh-plan.v2',status:'prepared',scope,globalChangeApproved,cliMode:cliAvailable?'cli':'direct',sourceRoot:observation.source.root,sourceContentSha256:observation.source.content.sha256,observationSha256:antigravityTopologySha256(observation),actions:Object.freeze(actions.map(Object.freeze)),requiresFreshExecutingSession:true});plans.set(plan,plan.observationSha256);return plan;
   }catch(e){return Object.freeze(refusal('pipeline.antigravity-refresh-plan.v2',e));}
  },apply(plan){
   const bound=plans.get(plan);if(!bound)return {schema:'pipeline.antigravity-refresh-result.v1',status:'refused',reason:'ATR-UNOWNED-PLAN',completed:[]};
@@ -172,16 +176,17 @@ export function createAntigravityRefreshHost({configRoot,workspaceRoot,approvedS
  },refresh(){
   if(active)return {status:'refused',reason:'ATR-REENTRANT'};active=true;const completed=[];let changed=false;
   try{
-   const version=invoke(['--version']);if(version?.status!=='ok'||!supportsAntigravityPluginCliVersion(version.version))throw Error('ATR-CLI-CAPABILITY');
+   const cliAvailable=checkCli();
    let observation=observeAntigravityPluginTopology(args);
    if(observation.source.status!=='observed'||observation.managed.status==='unavailable'||observation.importState.status==='unavailable'||Object.values(observation.registries).some(r=>r.status==='unavailable'))throw Error('ATR-TOPOLOGY-UNVERIFIABLE');
    const source=observation.source,managed=observation.managed.candidates,imports=observation.importState.entries;
    if(managed.length>1||imports.length>1||(managed.length===1)!==(imports.length===1))throw Error('ATR-MANAGED-IMPORT-AMBIGUOUS');
+   if(!cliAvailable&&managed.length>0)throw Error('ATR-CLI-REQUIRED-TO-RETIRE-MANAGED');
    const hookPlans=wiring(observation,configRoot,workspaceRoot);
    const other=scope==='workspace'?'global':'workspace';
    if(conflicting(observation.registries[other],source.root)&&!globalChangeApproved)throw Error('ATR-OTHER-SCOPE-CONFLICT');
-   const retire=managed.length===1&&managed[0].content.sha256!==source.content.sha256;
-   const install=scope==='global'&&(managed.length===0||retire);
+   const retire=cliAvailable&&managed.length===1&&managed[0].content.sha256!==source.content.sha256;
+   const install=cliAvailable&&scope==='global'&&(managed.length===0||retire);
    const globalWiring=hookPlans.some(p=>p.scope==='global'&&p.changes>0);
    if((retire||install||globalWiring||scope==='global')&&!globalChangeApproved)throw Error('ATR-GLOBAL-SCOPE');
    if(scope==='workspace'&&antigravityWorkspaceRelativePath(workspaceRoot,source.root)===null)throw Error('ATR-WORKSPACE-SOURCE-OUTSIDE');
@@ -195,7 +200,7 @@ export function createAntigravityRefreshHost({configRoot,workspaceRoot,approvedS
    const foreignImports=initialImport.value?.imports?.filter(e=>e?.name!==NAME)??[];
    const foreignImportKeys=Object.fromEntries(Object.entries(initialImport.value??{}).filter(([key])=>key!=='imports'));
    // mutates=false marks a read-only CLI step (validate): its failure changed nothing, so the result stays "refused". A null label keeps a preflight out of `completed`.
-   function cli(argv,label,mutates=true){recheck();if(mutates)changed=true;const r=invoke(Object.freeze([...argv]));if(r?.status!=='ok')throw Error('ATR-CLI-FAILED');if(label!==null)completed.push(label);observation=observeAntigravityPluginTopology(args);checkpoint=antigravityTopologySha256(observation);if(observation.source.content?.sha256!==source.content.sha256)throw Error('ATR-SOURCE-DRIFT');
+   function cli(argv,label,mutates=true){recheck();if(mutates)changed=true;const r=invoke(Object.freeze([...argv]));if(r?.status!=='ok')throw Object.assign(Error('ATR-CLI-FAILED'),{diagnostic:{argv:[...argv],signal:r?.signal??null,errorCode:r?.errorCode??null,exitStatus:r?.exitStatus??null,stderr:r?.stderr??null}});if(label!==null)completed.push(label);observation=observeAntigravityPluginTopology(args);checkpoint=antigravityTopologySha256(observation);if(observation.source.content?.sha256!==source.content.sha256)throw Error('ATR-SOURCE-DRIFT');
     if(Object.entries(observation.registries).some(([key,r])=>r.sha256!==registryDigests[key]))throw Error('ATR-CLI-REGISTRY-DRIFT');
     const now=read(join(configRoot,'config','import_manifest.json'));
     if(antigravityTopologySha256(now.value?.imports?.filter(e=>e?.name!==NAME)??[])!==antigravityTopologySha256(foreignImports)||Object.entries(foreignImportKeys).some(([key,value])=>!Object.hasOwn(now.value??{},key)||antigravityTopologySha256(now.value[key])!==antigravityTopologySha256(value)))throw Error('ATR-CLI-FOREIGN-IMPORT-DRIFT');
@@ -221,13 +226,15 @@ export function createAntigravityRefreshHost({configRoot,workspaceRoot,approvedS
    const final=observeAntigravityPluginTopology(args);if(final.source.content?.sha256!==source.content.sha256||!registryBound(final,scope,scope,source))throw Error('ATR-FINAL-READBACK');
    if(registryPlans.some(({selected})=>!registryBound(final,selected,scope,source)))throw Error('ATR-FINAL-READBACK');
    if(wiring(final,configRoot,workspaceRoot).some(p=>p.changes>0))throw Error('ATR-FINAL-WIRING-READBACK');
-   if(scope==='global'&&!final.managed.candidates[0])throw Error('ATR-FINAL-READBACK');
+   if(scope==='global'&&cliAvailable&&!final.managed.candidates[0])throw Error('ATR-FINAL-READBACK');
    if(final.managed.candidates.length){
     const copy=final.managed.candidates[0];if(copy.content.sha256!==source.content.sha256)throw Error('ATR-FINAL-READBACK');
     if(typeof writeInstalledReceipt!=='function')throw Error('ATR-ATTESTATION-UNAVAILABLE');
     const r=writeInstalledReceipt({provider:'antigravity',plugin:{name:'pipeline-core',version:source.version},sourcePluginRoot:source.root,installedPluginRoot:copy.root});if(r?.status!=='written')throw Error('ATR-ATTESTATION-FAILED');
+   }else if(scope==='global'&&!cliAvailable&&typeof writeInstalledReceipt==='function'){
+    const r=writeInstalledReceipt({provider:'antigravity',plugin:{name:'pipeline-core',version:source.version},sourcePluginRoot:source.root,installedPluginRoot:source.root});if(r?.status!=='written')throw Error('ATR-ATTESTATION-FAILED');
    }
-   return {schema:'pipeline.antigravity-refresh-result.v1',status:'refreshed',completed,changed,sourceContentSha256:source.content.sha256,finalTopologySha256:antigravityTopologySha256(final),requiresFreshExecutingSession:true};
+   return {schema:'pipeline.antigravity-refresh-result.v1',status:'refreshed',cliMode:cliAvailable?'cli':'direct',completed,changed,sourceContentSha256:source.content.sha256,finalTopologySha256:antigravityTopologySha256(final),requiresFreshExecutingSession:true};
   }catch(e){return {...refusal('pipeline.antigravity-refresh-result.v1',e,{completed,requiresFreshExecutingSession:true}),status:changed?'partial':'refused'};}
   finally{active=false;}
  }};return Object.freeze(host);

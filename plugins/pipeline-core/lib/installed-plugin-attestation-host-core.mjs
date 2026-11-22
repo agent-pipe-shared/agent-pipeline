@@ -81,7 +81,7 @@ function requestValid(request) {
   return exact(request, ["schema", "provider", "plugin", "sourceClass", "physicalRootPathSha256", "physicalRootIdentitySha256", "installedContentSha256", "protectedGraphSha256"])
     && request.schema === REQUEST_SCHEMA && ID.test(request.provider ?? "")
     && exact(request.plugin, ["name", "version"]) && ID.test(request.plugin.name ?? "") && VERSION.test(request.plugin.version ?? "")
-    && request.sourceClass === "local-development"
+    && (request.sourceClass === "local-development" || request.sourceClass === "unattested-local-copy")
     && [request.physicalRootPathSha256, request.physicalRootIdentitySha256, request.installedContentSha256, request.protectedGraphSha256].every((value) => SHA256.test(value ?? ""));
 }
 
@@ -101,6 +101,11 @@ function locatorName(binding) {
 }
 
 function locatorValid(value, binding) {
+  if (value?.schema === "pipeline.installed-plugin-unattested-locator.v1") {
+    return exact(value, ["schema", "provider", "plugin", "installedRootPathSha256", "sourceClass"])
+      && value.sourceClass === "unattested-local-copy"
+      && canonical({ provider: value.provider, plugin: value.plugin, installedRootPathSha256: value.installedRootPathSha256 }) === canonical(binding);
+  }
   return exact(value, ["schema", "provider", "plugin", "installedRootPathSha256", "sourcePluginRoot", "sourcePluginRootSha256"])
     && value.schema === "pipeline.installed-plugin-source-locator.v1"
     && canonical({ provider: value.provider, plugin: value.plugin, installedRootPathSha256: value.installedRootPathSha256 }) === canonical(binding)
@@ -202,10 +207,11 @@ export function verifyLocalDevelopmentInstalledPluginReceipt(input, {
       || BigInt(locatorAuthority.receiptIdentity.gid) !== installedOwner.gid) throw new Error("IPA-HOST-LOCATOR-OWNER");
     const locator = JSON.parse(Buffer.from(locatorAuthority.receiptBytes).toString("utf8"));
     if (!locatorValid(locator, binding)) throw new Error("IPA-HOST-LOCATOR");
+    const isUnattested = locator.schema === "pipeline.installed-plugin-unattested-locator.v1";
     if (normalized.provider === "antigravity") {
       const topology = observeAntigravityLoadedTopology({ loadedPluginRoot: normalized.installedPluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: antigravityWorkspaceRoot });
       if (topology.status !== "current") throw new Error("IPA-HOST-LOCATOR-SOURCE");
-      if (topology.sourcePluginRoot !== locator.sourcePluginRoot) {
+      if (!isUnattested && topology.sourcePluginRoot !== locator.sourcePluginRoot) {
         // A registered marketplace mirror and managed copy may both derive from
         // the same approved Git source. Revalidate the physical registered copy,
         // then verify the loaded copy against that source below. No gitless root
@@ -217,7 +223,7 @@ export function verifyLocalDevelopmentInstalledPluginReceipt(input, {
     }
     if (["antigravity", "claude"].includes(normalized.provider)) {
       if (realpathSync(normalized.registryInstalledPluginRoot) !== realpathSync(normalized.installedPluginRoot)) throw new Error("IPA-HOST-LOCATOR-INSTALLED");
-    } else if (realpathSync(normalized.registrySourcePluginRoot) !== locator.sourcePluginRoot) {
+    } else if (!isUnattested && realpathSync(normalized.registrySourcePluginRoot) !== locator.sourcePluginRoot) {
       const registryCopy = observe({
         sourcePluginRoot: locator.sourcePluginRoot,
         installedPluginRoot: normalized.registrySourcePluginRoot,
@@ -231,7 +237,9 @@ export function verifyLocalDevelopmentInstalledPluginReceipt(input, {
     return verify({
       provider: normalized.provider, plugin: normalized.plugin,
       installedPluginRoot: normalized.installedPluginRoot,
-      source: { class: "local-development", sourcePluginRoot: locator.sourcePluginRoot },
+      source: isUnattested
+        ? { class: "unattested-local-copy" }
+        : { class: "local-development", sourcePluginRoot: locator.sourcePluginRoot },
       protectedPaths,
     }, {
       observeLocal: observe,
@@ -506,6 +514,89 @@ export function writeLocalDevelopmentInstalledPluginReceipt(input, {
     return {
       schema: HOST_RESULT_SCHEMA, status: "written", provider: normalized.provider,
       plugin: normalized.plugin, receiptId: verification.receiptId,
+      requestSha256: hash(canonical(verification.request)),
+    };
+  } catch {
+    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-OPERATION" };
+  }
+}
+
+/**
+ * Explicit opt-in receipt writer for a standalone gitless local copy (no Git checkout present).
+ * Never claims `local-development` Git provenance; writes an honest `unattested-local-copy`
+ * receipt verified against the physical installed tree and protected-file graph.
+ */
+export function writeUnattestedLocalCopyInstalledPluginReceipt(input, {
+  receiptDirectory = defaultReceiptDirectory(input?.provider),
+  platform = process.platform,
+} = {}) {
+  const protectedPaths = input?.protectedPaths ?? INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER[input?.provider];
+  const normalized = {
+    provider: input?.provider,
+    plugin: input?.plugin,
+    installedPluginRoot: input?.installedPluginRoot,
+    protectedPaths,
+  };
+  if (!Object.hasOwn(INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER, normalized.provider)
+    || !ID.test(normalized.plugin?.name ?? "") || !VERSION.test(normalized.plugin?.version ?? "")
+    || typeof normalized.installedPluginRoot !== "string" || !isAbsolute(normalized.installedPluginRoot)
+    || !Array.isArray(protectedPaths) || protectedPaths.length === 0 || !protectedPaths.every((path) => SAFE_PATH.test(path))
+    || new Set(protectedPaths).size !== protectedPaths.length || [...protectedPaths].sort().join("\0") !== protectedPaths.join("\0")) {
+    return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: "IPA-HOST-INPUT" };
+  }
+  try {
+    const installedRoot = realpathSync(normalized.installedPluginRoot);
+    const directory = assertExternalDirectory(receiptDirectory, installedRoot, installedRoot, platform);
+    const binding = locatorBinding({ ...normalized, installedPluginRoot: installedRoot });
+    const locator = {
+      schema: "pipeline.installed-plugin-unattested-locator.v1",
+      ...binding,
+      sourceClass: "unattested-local-copy",
+    };
+    const locatorPath = writeAtomic(directory.path, locatorName(binding), Buffer.from(`${JSON.stringify(locator)}\n`), platform);
+    let writtenPath = null;
+    const verification = verifyInstalledPluginAttestation({
+      provider: normalized.provider,
+      plugin: normalized.plugin,
+      installedPluginRoot: installedRoot,
+      source: { class: "unattested-local-copy" },
+      protectedPaths,
+    }, {
+      platform,
+      readExternalReceipt(request) {
+        const protectedFiles = protectedPaths.map((path) => {
+          const snapshot = readFileSync(join(installedRoot, path));
+          return { path, sha256: hash(snapshot) };
+        });
+        const unsigned = {
+          schema: RECEIPT_SCHEMA,
+          provider: request.provider,
+          plugin: request.plugin,
+          installed: {
+            physicalRootPathSha256: request.physicalRootPathSha256,
+            physicalRootIdentitySha256: request.physicalRootIdentitySha256,
+            contentSha256: request.installedContentSha256,
+          },
+          source: { class: "unattested-local-copy", note: "explicit-operator-gitless-copy" },
+          protected: { graphSha256: request.protectedGraphSha256, files: protectedFiles },
+        };
+        const receipt = { ...unsigned, receiptId: hash(canonical(unsigned)) };
+        writtenPath = writeAtomic(directory.path, receiptName(request), Buffer.from(`${JSON.stringify(receipt)}\n`), platform);
+        return readAuthorityFile(writtenPath, platform);
+      },
+    });
+    if (verification.status !== "verified") {
+      if (writtenPath !== null) rmSync(writtenPath, { force: true });
+      rmSync(locatorPath, { force: true });
+      return { schema: HOST_RESULT_SCHEMA, status: "rejected", reason: verification.reasonCodes[0] };
+    }
+    return {
+      schema: HOST_RESULT_SCHEMA,
+      status: "written",
+      sourceClass: "unattested-local-copy",
+      provider: normalized.provider,
+      plugin: normalized.plugin,
+      receiptId: verification.receiptId,
       requestSha256: hash(canonical(verification.request)),
     };
   } catch {

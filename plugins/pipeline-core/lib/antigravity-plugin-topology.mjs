@@ -7,8 +7,14 @@ import {parseStrictJson,canonicalizeJson} from './governance-event.mjs';
 
 export const AGY_TOPOLOGY_SCHEMA='pipeline.antigravity-plugin-topology.v1';
 export const AGY_FILE_LIMIT=262144, AGY_TREE_BYTES=67108864, AGY_TREE_FILES=4096;
+export const ANTIGRAVITY_CLI_REQUIRED_TO_RETIRE_MANAGED_GUIDANCE='Repair: reinstall the agy CLI (>= 1.2.12) to retire the existing managed copy in ~/.gemini/config/plugins/agent-pipeline-core, or remove that stale managed directory manually (Global Discovery takes precedence over ~/.gemini/config/plugins.json) and rerun the installer.';
 const PUBLIC_FILE_LIMIT=2097152;
 const snapshots=new WeakMap(), hash=b=>createHash('sha256').update(b).digest('hex');
+export function sameAntigravityCanonicalPath(left,right,platform=process.platform){
+  if(typeof left!=='string'||typeof right!=='string')return false;
+  if(platform==='win32'||platform==='darwin')return left.toLowerCase()===right.toLowerCase();
+  return left===right;
+}
 export function supportsAntigravityPluginCliVersion(version){
   if(typeof version!=='string')return false;
   const match=/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/.exec(version);
@@ -23,7 +29,7 @@ const freeze=v=>{if(v&&typeof v==='object'){for(const x of Object.values(v))free
 function same(a,b){return a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeNs===b.mtimeNs&&a.ctimeNs===b.ctimeNs;}
 function names(path,max){const dir=opendirSync(path),result=[];try{let entry;while((entry=dir.readSync())!==null){if(result.length>=max)throw Error('AT-DIRECTORY-BOUND');result.push(entry.name);}return result.sort();}finally{dir.closeSync();}}
 function physicalDirectory(path){
-  if(typeof path!=='string'||!isAbsolute(path)||resolve(path)!==path||realpathSync(path)!==path)throw Error('AT-ALIAS');
+  if(typeof path!=='string'||!isAbsolute(path)||!sameAntigravityCanonicalPath(resolve(path),path)||!sameAntigravityCanonicalPath(realpathSync(path),path))throw Error('AT-ALIAS');
   const st=lstatSync(path);if(!st.isDirectory()||st.isSymbolicLink())throw Error('AT-DIRECTORY');return path;
 }
 // Bounded actual FD read, not an unbounded readFile followed by a size check.
@@ -32,7 +38,7 @@ function file(path,limit=AGY_FILE_LIMIT){
   try{
     const before=lstatSync(path,{bigint:true});
     if(!before.isFile()||before.isSymbolicLink()||before.nlink!==1n||before.size>BigInt(limit))throw Error('AT-FILE');
-    fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW);const opened=fstatSync(fd,{bigint:true});
+    fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0));const opened=fstatSync(fd,{bigint:true});
     if(!same(before,opened))throw Error('AT-DRIFT');
     const buf=Buffer.alloc(limit+1);let n=0,r;
     while(n<buf.length&&(r=readSync(fd,buf,n,buf.length-n,null))>0)n+=r;
@@ -134,26 +140,28 @@ export function observeAntigravityPluginTopology({configRoot,workspaceRoot,appro
 }
 // Metadata plan only. Host admission/CLI invocation/atomic registry application
 // and subsequent independent observation remain separate trusted responsibilities.
-export function planAntigravityTopologyRefresh({observation,scope,globalChangeApproved=false,cliVersion}){
+export function planAntigravityTopologyRefresh({observation,scope,globalChangeApproved=false,cliVersion,allowCliAbsent=false}){
   const binding=snapshots.get(observation);if(!binding)throw Error('AT-NOT-PHYSICAL-OBSERVATION');
   const held=(reason,guidance=null)=>freeze({schema:'pipeline.antigravity-refresh-plan.v1',status:'held',reason,...(guidance===null?{}:{guidance}),observationSha256:binding.digest,actions:[]});
   if(!['workspace','global'].includes(scope))return held('AT-SCOPE');
-  if(!supportsAntigravityPluginCliVersion(cliVersion))return held('AT-CLI-CAPABILITY-UNOBSERVED');
+  const cliAbsent=allowCliAbsent&&(cliVersion===null||cliVersion===undefined);
+  if(!cliAbsent&&!supportsAntigravityPluginCliVersion(cliVersion))return held('AT-CLI-CAPABILITY-UNOBSERVED');
   if(observation.source.status!=='observed'||observation.managed.status==='unavailable'||observation.importState.status==='unavailable'||Object.values(observation.registries).some(r=>r.status==='unavailable')||observation.wiring.some(w=>w.status==='unavailable'||w.status==='observed'))return held('AT-UNVERIFIABLE-SURFACE');
   const managed=observation.managed.candidates,imports=observation.importState.entries;
   if(managed.length>1||imports.length>1||(imports.length===1&&managed.length!==1)||(managed.length===1&&imports.length!==1))return held('AT-MANAGED-IMPORT-AMBIGUOUS');
+  if(cliAbsent&&managed.length>0)return held('AT-CLI-REQUIRED-TO-RETIRE-MANAGED',ANTIGRAVITY_CLI_REQUIRED_TO_RETIRE_MANAGED_GUIDANCE);
   const desired=observation.source,old=managed[0];
   const other=observation.registries[scope==='global'?'workspace':'global'];
   // A tracked, path-free (relative) entry is never a second root.
   if(other.entries.some(e=>e.status==='observed'&&e.relative!==true&&e.root!==desired.root))return held('AT-OTHER-SCOPE-PIPELINE-CONFLICT');
-  const needsManaged=scope==='global'&&(!old||old.content.sha256!==desired.content.sha256);
+  const needsManaged=!cliAbsent&&scope==='global'&&(!old||old.content.sha256!==desired.content.sha256);
   // A managed copy is global. Per-project intent never silently retires it.
   if((needsManaged||(scope==='workspace'&&old))&&!globalChangeApproved)return held('AT-GLOBAL-CHANGE-REQUIRES-EXPLICIT-SCOPE');
   // D79: the workspace registry is tracked, so it only ever carries a repo-relative path; a source outside the workspace has none.
   const workspacePath=scope==='workspace'?antigravityWorkspaceRelativePath(binding.workspaceRoot,desired.root):null;
   if(scope==='workspace'&&workspacePath===null)return held('AT-WORKSPACE-SOURCE-OUTSIDE',ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE);
   const actions=[];
-  if(needsManaged||(scope==='workspace'&&old)){
+  if(!cliAbsent&&(needsManaged||(scope==='workspace'&&old))){
     // A replaced managed copy is retired only after the source validates, so the plan validates first and again before the install (same order as the host prepare()).
     if(old&&scope==='global')actions.push({kind:'cli',argv:['plugin','validate',desired.root]});
     if(old)actions.push({kind:'cli',argv:['plugin','uninstall',binding.pluginName]});

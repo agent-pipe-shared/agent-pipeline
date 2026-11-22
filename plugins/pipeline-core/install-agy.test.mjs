@@ -641,7 +641,7 @@ test("Agy --yes without --refresh is refused with a repair, before any interacti
   const parsed = installerModule.parseInstallerArguments(["--yes"]);
   assert.match(parsed.error, /--yes is accepted only together with --refresh/u);
   assert.match(parsed.error, /Repair:/u);
-  assert.deepEqual(installerModule.parseInstallerArguments(["--refresh", "--yes"]), { help: false, refresh: true, yes: true });
+  assert.deepEqual(installerModule.parseInstallerArguments(["--refresh", "--yes"]), { help: false, refresh: true, yes: true, allowUnattestedLocalCopy: false });
   const run = spawnSync(process.execPath, [fileURLToPath(new URL("./install-agy.mjs", import.meta.url)), "--yes"], { encoding: "utf8", timeout: 20000, input: "" });
   assert.equal(run.status, 1);
   assert.match(run.stderr, /Repair:/u);
@@ -702,4 +702,196 @@ test("C30I-S1A the three split skills name every reference file they depend on, 
   const opening = critic.slice(critic.indexOf("# critic-review"), critic.indexOf("# critic-review") + 4000);
   assert.match(opening, /MANDATORY[^\n]*dispatched Critic[^\n]*references\/critic-protocol\.md|references\/critic-protocol\.md[^\n]*MANDATORY/u, "the dispatched Critic is told in the opening lines to read the protocol reference");
   assert.match(opening, /references\/coordinator-course\.md/u, "the Coordinator reference is named in the opening lines");
+});
+
+test("C39: CLI-less Antigravity Desktop App 2.0 / IDE mode supports global (Option A) and workspace installs, preserves foreign entries byte-identically, and blocks stale managed copies", async (t) => {
+  const { createAntigravityRefreshHost, ANTIGRAVITY_CLI_INSTALL_TIMEOUT_MS, ANTIGRAVITY_CLI_DEFAULT_TIMEOUT_MS } = await import("./lib/antigravity-topology-refresh-host.mjs");
+  const { observeAntigravityPluginTopology, observeAntigravityLoadedTopology, planAntigravityTopologyRefresh, sameAntigravityCanonicalPath } = await import("./lib/antigravity-plugin-topology.mjs");
+
+  assert.equal(ANTIGRAVITY_CLI_INSTALL_TIMEOUT_MS, 180_000);
+  assert.equal(ANTIGRAVITY_CLI_DEFAULT_TIMEOUT_MS, 20_000);
+  assert.equal(sameAntigravityCanonicalPath("d:\\Dev\\Plugin", "D:\\dev\\plugin", "win32"), true);
+  assert.equal(sameAntigravityCanonicalPath("/Users/Dev/Plugin", "/users/dev/plugin", "darwin"), true);
+  assert.equal(sameAntigravityCanonicalPath("/home/Dev/Plugin", "/home/dev/plugin", "linux"), false);
+
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c39-agy-desktop-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const configRoot = join(base, "home", ".gemini");
+  const workspaceRoot = join(base, "my project dir");
+  const sourceRoot = join(base, "plugin space dir", "pipeline-core");
+  const foreignRoot = join(base, "foreign-plugin");
+  mkdirSync(join(configRoot, "config"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(workspaceRoot, ".agents"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(sourceRoot, "hooks"), { recursive: true, mode: 0o700 });
+  mkdirSync(foreignRoot, { recursive: true, mode: 0o700 });
+  writeFileSync(join(sourceRoot, "plugin.json"), `${JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0", description: "test" })}\n`, { mode: 0o600 });
+  writeFileSync(join(sourceRoot, "hooks.json"), `${JSON.stringify({ "pipeline-core": { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "node hooks/antigravity-pretool-guard.mjs" }] }] } })}\n`, { mode: 0o600 });
+  writeFileSync(join(sourceRoot, "hooks", "antigravity-pretool-guard.mjs"), "export default true;\n", { mode: 0o600 });
+  writeFileSync(join(foreignRoot, "plugin.json"), `${JSON.stringify({ name: "other-plugin", version: "1.0.0" })}\n`, { mode: 0o600 });
+
+  const globalPluginsPath = join(configRoot, "config", "plugins.json");
+  const foreignEntry = `  { "path": ${JSON.stringify(foreignRoot)}, "keepFormatting":   true }`;
+  writeFileSync(globalPluginsPath, `{\n  "entries": [\n${foreignEntry}\n  ]\n}\n`, { mode: 0o600 });
+  const importManifestPath = join(configRoot, "config", "import_manifest.json");
+  const initialImportBytes = Buffer.from('{\n  "imports": [\n    { "name": "other-plugin", "source": "/foreign" }\n  ]\n}\n');
+  writeFileSync(importManifestPath, initialImportBytes, { mode: 0o600 });
+
+  // 1. Planner admits CLI-less global Option A when managed.length === 0
+  const obs = observeAntigravityPluginTopology({ configRoot, workspaceRoot, approvedSourceRoot: sourceRoot });
+  const planned = planAntigravityTopologyRefresh({ observation: obs, scope: "global", globalChangeApproved: true, cliVersion: null, allowCliAbsent: true });
+  assert.equal(planned.status, "prepared");
+  assert.equal(planned.actions.some((a) => a.kind === "cli"), false);
+  assert.equal(planned.actions.some((a) => a.kind === "registry-rebind" && a.scope === "global"), true);
+
+  // 2. Host refreshes globally without agy CLI (Option A), keeps foreign entries & import_manifest byte-identical, writes receipt
+  let receiptCalls = 0;
+  const host = createAntigravityRefreshHost({
+    configRoot,
+    workspaceRoot,
+    approvedSourceRoot: sourceRoot,
+    scope: "global",
+    globalChangeApproved: true,
+    cliPath: null,
+    allowCliAbsent: true,
+    writeInstalledReceipt: (input) => {
+      receiptCalls++;
+      assert.equal(input.installedPluginRoot, sourceRoot);
+      return { status: "written" };
+    },
+  });
+  const hostPlan = host.prepare();
+  assert.equal(hostPlan.status, "prepared");
+  assert.equal(hostPlan.cliMode, "direct");
+  const refreshed = host.apply(hostPlan);
+  assert.equal(refreshed.status, "refreshed", JSON.stringify(refreshed));
+  assert.equal(refreshed.cliMode, "direct");
+  assert.equal(receiptCalls, 1);
+  assert.ok(readFileSync(globalPluginsPath, "utf8").includes(foreignEntry), "foreign plugins.json entry must stay byte-identical");
+  assert.deepEqual(readFileSync(importManifestPath), initialImportBytes, "import_manifest.json must stay byte-identical");
+
+  // 3. Loaded topology readback reports current/direct in CLI-less Option A
+  const loaded = observeAntigravityLoadedTopology({ loadedPluginRoot: sourceRoot, configRoot, workspaceRoot });
+  assert.equal(loaded.status, "current", JSON.stringify(loaded));
+  assert.equal(loaded.loadedKind, "direct");
+
+  // 4. Stale managed copy without agy CLI is refused with ATR-CLI-REQUIRED-TO-RETIRE-MANAGED
+  const managedCopy = join(configRoot, "config", "plugins", "agent-pipeline-core");
+  mkdirSync(join(managedCopy, "hooks"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(managedCopy, "plugin.json"), `${JSON.stringify({ name: "agent-pipeline-core", version: "0.6.0", description: "old" })}\n`, { mode: 0o600 });
+  writeFileSync(join(managedCopy, "hooks.json"), `${JSON.stringify({ "pipeline-core": { PreToolUse: [{ matcher: "run_command", hooks: [{ type: "command", command: "node hooks/antigravity-pretool-guard.mjs" }] }] } })}\n`, { mode: 0o600 });
+  writeFileSync(join(managedCopy, "hooks", "antigravity-pretool-guard.mjs"), "export default false;\n", { mode: 0o600 });
+  writeFileSync(importManifestPath, `${JSON.stringify({ imports: [{ name: "agent-pipeline-core", source: sourceRoot }] })}\n`, { mode: 0o600 });
+  const staleObs = observeAntigravityPluginTopology({ configRoot, workspaceRoot, approvedSourceRoot: sourceRoot });
+  assert.equal(planAntigravityTopologyRefresh({ observation: staleObs, scope: "global", globalChangeApproved: true, cliVersion: null, allowCliAbsent: true }).reason, "AT-CLI-REQUIRED-TO-RETIRE-MANAGED");
+  const blockedPlan = host.prepare();
+  assert.equal(blockedPlan.status, "refused");
+  assert.equal(blockedPlan.reason, "ATR-CLI-REQUIRED-TO-RETIRE-MANAGED");
+  assert.match(blockedPlan.guidance ?? "", /Global Discovery takes precedence/u);
+});
+
+test("C39: explicit unattested-local-copy tier supports gitless copies without relaxing default Git attestation", async (t) => {
+  const { writeUnattestedLocalCopyInstalledPluginReceipt, INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER } = await import("./lib/installed-plugin-attestation-host-core.mjs");
+  const { verifyInstalledPluginAttestation } = await import("./lib/installed-plugin-attestation.mjs");
+
+  const parsed = installerModule.parseInstallerArguments(["--allow-unattested-local-copy"]);
+  assert.equal(parsed.allowUnattestedLocalCopy, true);
+  assert.equal(parsed.refresh, false);
+  const usage = installerModule.installerUsageLines().join("\n");
+  assert.match(usage, /--allow-unattested-local-copy/u);
+  assert.match(usage, /PIPELINE_LOCAL_MARKETPLACE/u);
+  assert.match(installerModule.postInstallGuidanceLines("win32").join("\n"), /where\.exe node/u);
+  assert.match(installerModule.postInstallGuidanceLines("darwin").join("\n"), /Finder\/Dock/u);
+
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c39-gitless-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const pluginDir = join(base, "standalone-copy");
+  const receiptDir = join(base, "receipts");
+  mkdirSync(join(pluginDir, "hooks"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(pluginDir, "skills", "critic-review"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(pluginDir, "plugin.json"), `${JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0", description: "gitless" })}\n`, { mode: 0o600 });
+  writeFileSync(join(pluginDir, "hooks.json"), "{}\n", { mode: 0o600 });
+  writeFileSync(join(pluginDir, "hooks", "antigravity-pretool-guard.mjs"), "export default 1;\n", { mode: 0o600 });
+  writeFileSync(join(pluginDir, "hooks", "antigravity-start-hint.mjs"), "export default 2;\n", { mode: 0o600 });
+  writeFileSync(join(pluginDir, "skills", "critic-review", "SKILL.md"), "# critic\n", { mode: 0o600 });
+
+  // Default (allowUnattestedLocalCopy = false) stays strictly refused
+  const strictRefused = installerModule.resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: pluginDir, cwd: base });
+  assert.equal(strictRefused.status, "rejected");
+  assert.equal(strictRefused.reason, "ATR-SOURCE-CANDIDATE-UNAVAILABLE");
+
+  // Explicit opt-in returns unattested-local-copy and writes a verifiable receipt
+  const optedIn = installerModule.resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: pluginDir, cwd: base, allowUnattestedLocalCopy: true });
+  assert.equal(optedIn.status, "unattested-local-copy");
+  assert.equal(optedIn.sourceClass, "unattested-local-copy");
+
+  const written = writeUnattestedLocalCopyInstalledPluginReceipt({
+    provider: "antigravity",
+    plugin: { name: "pipeline-core", version: "0.7.0" },
+    installedPluginRoot: pluginDir,
+  }, { receiptDirectory: receiptDir });
+  assert.equal(written.status, "written", JSON.stringify(written));
+  assert.equal(written.sourceClass, "unattested-local-copy");
+
+  // Tampering a protected file invalidates the unattested-local-copy receipt
+  writeFileSync(join(pluginDir, "hooks", "antigravity-pretool-guard.mjs"), "export default 999;\n", { mode: 0o600 });
+  const { readExternalInstalledPluginReceipt } = await import("./lib/installed-plugin-attestation-host-core.mjs");
+  const tampered = verifyInstalledPluginAttestation({
+    provider: "antigravity",
+    plugin: { name: "pipeline-core", version: "0.7.0" },
+    installedPluginRoot: pluginDir,
+    source: { class: "unattested-local-copy" },
+    protectedPaths: INSTALLED_PLUGIN_PROTECTED_PATHS_BY_PROVIDER.antigravity,
+  }, { readExternalReceipt: (request) => readExternalInstalledPluginReceipt(request, { receiptDirectory: receiptDir }) });
+  assert.equal(tampered.status, "rejected");
+});
+
+test("C39: Central Snapshot excludes fixtures without crashing local-worker-supervisor-core and passes observeRunnerPublicCoreIdentity", async (t) => {
+  const { publishAgySnapshot } = await import("./lib/agy-central-snapshot.mjs");
+  const { observeRunnerPublicCoreIdentity } = await import("./lib/public-core-observation.mjs");
+  const { FIXTURE_WORKER } = await import("./lib/local-worker-supervisor-core.mjs");
+  assert.equal(typeof FIXTURE_WORKER, "string");
+  assert.match(FIXTURE_WORKER, /local-worker-supervisor-worker\.mjs$/u);
+
+  const repoRoot = realpathSync(fileURLToPath(new URL("../..", import.meta.url)));
+  const pluginSrc = join(repoRoot, "plugins", "pipeline-core");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "c39-central-snap-")));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const snapshot = publishAgySnapshot({
+    sourcePluginRoot: pluginSrc,
+    attestationSourceRoot: pluginSrc,
+    deps: { env: { ...process.env, PIPELINE_MACHINE_PLANE_DIR: base } },
+  });
+  assert.equal(existsSync(join(snapshot.root, "snapshot.json")), true);
+  assert.equal(existsSync(join(snapshot.root, "scripts", "fixtures")), false);
+  // Importing local-worker-supervisor-core.mjs from the fixture-less central snapshot must not throw ENOENT!
+  const imported = await import(new URL(`file://${join(snapshot.root, "lib", "local-worker-supervisor-core.mjs")}`).href);
+  assert.equal(typeof imported.fixtureWorkerPath, "function");
+
+  // Self-contained clean Git repo fixture proves observeRunnerPublicCoreIdentity("antigravity", ...) accepts Central Snapshot
+  // (excluding tests/fixtures/*.test.mjs + adding deterministic snapshot.json) and rejects any tampered byte.
+  const gitRepo = join(base, "repo");
+  const fakePlugin = join(gitRepo, "plugins", "pipeline-core");
+  mkdirSync(join(fakePlugin, "agents"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(fakePlugin, "tests"), { recursive: true, mode: 0o700 });
+  mkdirSync(join(fakePlugin, "scripts", "fixtures"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(fakePlugin, "plugin.json"), `${JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0", description: "snap" })}\n`, { mode: 0o600 });
+  writeFileSync(join(fakePlugin, "agents", "critic.md"), "---\nname: critic\nmodel: sonnet\ntools: [Read, Grep]\n---\n# Critic\n", { mode: 0o600 });
+  writeFileSync(join(fakePlugin, "tests", "ignored.test.mjs"), "export const x = 1;\n", { mode: 0o600 });
+  writeFileSync(join(fakePlugin, "scripts", "fixtures", "fixture.mjs"), "export const f = 1;\n", { mode: 0o600 });
+  const git = (...args) => spawnSync("git", args, { cwd: gitRepo, encoding: "utf8", shell: false });
+  assert.equal(git("init", "-q", "-b", "main").status, 0);
+  assert.equal(git("remote", "add", "origin", "https://github.com/example/agent-pipeline.git").status, 0);
+  assert.equal(git("add", "-A").status, 0);
+  assert.equal(git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init").status, 0);
+  const snap2 = publishAgySnapshot({
+    sourcePluginRoot: fakePlugin,
+    attestationSourceRoot: fakePlugin,
+    deps: { env: { ...process.env, PIPELINE_MACHINE_PLANE_DIR: join(base, "mp2") } },
+  });
+  const observed = observeRunnerPublicCoreIdentity("antigravity", { sourcePluginRoot: fakePlugin, installedPluginRoot: snap2.root });
+  assert.equal(observed.status, "ready", JSON.stringify(observed));
+  writeFileSync(join(snap2.root, "agents", "critic.md"), "# tampered\n", { mode: 0o600 });
+  const tampered = observeRunnerPublicCoreIdentity("antigravity", { sourcePluginRoot: fakePlugin, installedPluginRoot: snap2.root });
+  assert.equal(tampered.status, "rejected");
+  assert.deepEqual(tampered.reasonCodes, ["SNT-A2-CONTENT-MISMATCH"]);
 });

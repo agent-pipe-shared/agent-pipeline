@@ -38,7 +38,11 @@ export const LOCAL_WORKER_SUPERVISOR_REQUEST_VALIDATION_CONTRACT = Object.freeze
   semanticRules: LOCAL_WORKER_SUPERVISOR_SEMANTIC_RULES,
 });
 
-export const FIXTURE_WORKER = realpathSync(fileURLToPath(new URL("../scripts/fixtures/local-worker-supervisor-worker.mjs", import.meta.url)));
+// Resolved lazily on first use (never realpathSync at module import) so Central Snapshot installs
+// that exclude scripts/fixtures/ never crash hooks with ENOENT during top-level import.
+export const FIXTURE_WORKER = fileURLToPath(new URL("../scripts/fixtures/local-worker-supervisor-worker.mjs", import.meta.url));
+let fixtureWorkerMemo = null;
+export const fixtureWorkerPath = () => (fixtureWorkerMemo ??= realpathSync(FIXTURE_WORKER));
 
 // Resolved on first use, not at import: a consumer that only imports this module (for example an installed package
 // read under Node's permission model with reads limited to the package) must not need read access to the Node binary.

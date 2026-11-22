@@ -96,6 +96,9 @@ function validateInput(input) {
   if (exact(input.source, ["class", "sourcePluginRoot"]) && input.source.class === "local-development") {
     return typeof input.source.sourcePluginRoot === "string" && isAbsolute(input.source.sourcePluginRoot);
   }
+  if (exact(input.source, ["class"]) && input.source.class === "unattested-local-copy") {
+    return true;
+  }
   return exact(input.source, ["class"]) && input.source.class === "signed-release";
 }
 
@@ -128,6 +131,8 @@ function sourceValid(value, sourceClass) {
   if (sourceClass === "local-development") return exact(value, ["class", "repository", "branch", "commit", "tree"])
     && value.class === sourceClass && typeof value.repository === "string" && value.repository.length > 0
     && typeof value.branch === "string" && value.branch.length > 0 && OID.test(value.commit ?? "") && OID.test(value.tree ?? "");
+  if (sourceClass === "unattested-local-copy") return exact(value, ["class", "note"])
+    && value.class === sourceClass && value.note === "explicit-operator-gitless-copy";
   return exact(value, ["class", "envelope"]) && value.class === "signed-release";
 }
 
@@ -184,7 +189,7 @@ export function verifyInstalledPluginAttestation(input = {}, {
     const windows = platform === "win32";
     if (input.source.class === "signed-release" && trustedHostPolicy === null) return unavailable("IPA-RELEASE-POLICY-UNAVAILABLE");
     if (input.source.class === "signed-release" && !releasePolicyValid(trustedHostPolicy, input)) return rejected("IPA-RELEASE-POLICY");
-    if (input.source.class === "local-development" && trustedHostPolicy !== null) return rejected("IPA-LOCAL-AUTHORITY-SHAPE");
+    if ((input.source.class === "local-development" || input.source.class === "unattested-local-copy") && trustedHostPolicy !== null) return rejected("IPA-LOCAL-AUTHORITY-SHAPE");
     const installed = snapshot(input.installedPluginRoot);
     const rootIdentity = capturedIdentity(installed.rootIdentity);
     const initialPhysicalTreeIdentity = physicalTreeIdentity(installed);
@@ -244,6 +249,9 @@ export function verifyInstalledPluginAttestation(input = {}, {
     if (input.source.class === "local-development") {
       if (authority.releaseAttestation !== null) return rejected("IPA-LOCAL-AUTHORITY-SHAPE");
       if (canonical(receipt.source) !== canonical({ class: "local-development", ...localObservation.candidate })) return rejected("IPA-LOCAL-PROVENANCE-MISMATCH");
+    } else if (input.source.class === "unattested-local-copy") {
+      if (authority.releaseAttestation !== null) return rejected("IPA-LOCAL-AUTHORITY-SHAPE");
+      if (canonical(receipt.source) !== canonical({ class: "unattested-local-copy", note: "explicit-operator-gitless-copy" })) return rejected("IPA-LOCAL-PROVENANCE-MISMATCH");
     } else {
       const releaseClaimsSha256 = hash(canonical({
         provider: receipt.provider, plugin: receipt.plugin, installed: receipt.installed,

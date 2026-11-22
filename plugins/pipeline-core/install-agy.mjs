@@ -6,28 +6,33 @@ import { basename, join, dirname, isAbsolute, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import readline from "node:readline";
 import { isDirectInvocation } from "./lib/entrypoint.mjs";
-import { writeLocalDevelopmentInstalledPluginReceipt } from "./scripts/installed-plugin-attestation-host.mjs";
+import { writeLocalDevelopmentInstalledPluginReceipt, writeUnattestedLocalCopyInstalledPluginReceipt } from "./scripts/installed-plugin-attestation-host.mjs";
 import { homedir } from "node:os";
-import { createAntigravityRefreshHost, resolveAntigravityCliPath } from "./lib/antigravity-topology-refresh-host.mjs";
-import { ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE, antigravityWorkspaceRelativePath, observeAntigravityPluginTopology } from "./lib/antigravity-plugin-topology.mjs";
+import { ANTIGRAVITY_CLI_DEFAULT_TIMEOUT_MS, ANTIGRAVITY_CLI_INSTALL_TIMEOUT_MS, createAntigravityRefreshHost, resolveAntigravityCliPath } from "./lib/antigravity-topology-refresh-host.mjs";
+import { ANTIGRAVITY_WORKSPACE_SOURCE_OUTSIDE_GUIDANCE, antigravityWorkspaceRelativePath, observeAntigravityPluginTopology, sameAntigravityCanonicalPath } from "./lib/antigravity-plugin-topology.mjs";
 import { observeRunnerPublicCoreIdentity, snapshotPhysicalPluginRoot } from "./lib/public-core-observation.mjs";
 import { installAgyFromCentralSnapshot as installAgyFromCentralSnapshotDefault } from "./lib/agy-central-refresh.mjs";
 import { execFileSync as nodeExecFileSync, spawnSync } from "node:child_process";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
-const LOCAL_MARKETPLACE = join(process.env.HOME || process.env.USERPROFILE, "agent-pipeline-local-marketplace");
+const LOCAL_MARKETPLACE = (typeof process.env.PIPELINE_LOCAL_MARKETPLACE === "string" && isAbsolute(process.env.PIPELINE_LOCAL_MARKETPLACE))
+  ? resolve(process.env.PIPELINE_LOCAL_MARKETPLACE)
+  : join(process.env.HOME || process.env.USERPROFILE || homedir(), "agent-pipeline-local-marketplace");
 const hasMarketplace = existsSync(join(LOCAL_MARKETPLACE, "plugins", "pipeline-core"));
 
 export function installerUsageLines() {
   return [
-    "Usage: node install-agy.mjs [--refresh [--yes]]",
+    "Usage: node install-agy.mjs [--refresh [--yes]] [--allow-unattested-local-copy]",
     "",
     "--refresh (developer entry): sync the local marketplace copy from this approved directory, remediate the global Agy topology, then read it back.",
     "--refresh prints the exact plan first and asks for confirmation; --yes skips only that question and is accepted only together with --refresh.",
-    "Run this from an approved Agent-Pipeline plugin directory while your shell is in the project Antigravity will govern.",
+    "--allow-unattested-local-copy: explicit opt-in for installing from a standalone gitless copy (writes an unattested-local-copy receipt instead of requiring a matching local Git checkout).",
+    "PIPELINE_LOCAL_MARKETPLACE: optional absolute path overriding the default ~/agent-pipeline-local-marketplace directory.",
+    "Run this from an approved Agent-Pipeline plugin directory while your shell is in the project Antigravity will govern (Windows PowerShell/CMD, macOS, Linux/WSL).",
     "The interactive installer defaults to that approved directory. A local marketplace copy is an explicit pre-release development choice.",
+    "Works with Antigravity Desktop App 2.0, Antigravity IDE, and Antigravity CLI. When the `agy` CLI is absent, direct registration via ~/.gemini/config/plugins.json (Option A) or .agents/plugins.json is used without editing CLI-owned metadata.",
     "The installer checks physical managed/import/registry/wiring topology and readback; it does not prove GitHub origin or release authenticity.",
-    "Global refresh uses the installed Agy CLI; CLI-owned metadata is never hand-edited. A fresh executing session remains required.",
+    "A fresh executing session remains required after installation or refresh.",
   ];
 }
 
@@ -43,16 +48,21 @@ export function selectPluginSource({ answer = "", scriptDir = SCRIPT_DIR, market
 }
 
 export function postInstallGuidanceLines(platform = process.platform) {
+  const pathCheck = platform === "win32"
+    ? "Run in PowerShell or Command Prompt: where.exe node (verify GUI apps also see Node in User/System PATH)."
+    : platform === "darwin"
+      ? "Run: command -v node (note: Finder/Dock-launched Antigravity Desktop/IDE may not inherit nvm/fnm/Homebrew PATH from ~/.zshrc; ensure node is on the GUI launch PATH)."
+      : "Run: command -v node (for WSL, keep Linux and Windows paths separate per host).";
   return [
     "=== Environment verification ===",
-    "The pipeline's hooks require `node` in the PATH of the Antigravity host.",
+    "The pipeline's hooks require `node` in the PATH of the Antigravity host (Desktop App 2.0, IDE, or CLI).",
     "If Antigravity starts from an IDE, desktop launcher, or service, verify that host PATH directly.",
-    platform === "win32" ? "Run in PowerShell or Command Prompt: where.exe node" : "Run: command -v node",
+    pathCheck,
     "If node is absent, correct the launcher or host PATH, then fully restart Antigravity.",
     "Do not create a global sudo symlink merely for this plugin.",
     "",
     "=== Recommended next step ===",
-    "Restart Antigravity, open this workspace, then invoke /pipeline-core:pipeline-start.",
+    "Fully restart Antigravity (Desktop App, IDE, or CLI), open this workspace, then invoke /pipeline-core:pipeline-start.",
     "Optional autonomous tool policy stays runner-local and grants no plan, release, remote, or human authority.",
   ];
 }
@@ -68,12 +78,12 @@ export function attestAntigravityMarketplaceCopy({ sourcePluginRoot, installedPl
 }
 
 function isPipelineRegistration(path, currentRoot) {
-  if (path === currentRoot) return true;
-  if (!isAbsolute(path) || resolve(path) !== path) return false;
+  if (sameAntigravityCanonicalPath(path, currentRoot)) return true;
+  if (!isAbsolute(path) || !sameAntigravityCanonicalPath(resolve(path), path)) return false;
   const pipelineShaped = path.endsWith(`${sep}plugins${sep}pipeline-core`);
   try {
     const info = lstatSync(path);
-    if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path) {
+    if (!info.isDirectory() || info.isSymbolicLink() || !sameAntigravityCanonicalPath(realpathSync(path), path)) {
       if (pipelineShaped) throw new Error("Unverifiable existing Pipeline registration");
       return false;
     }
@@ -93,11 +103,11 @@ function isPipelineRegistration(path, currentRoot) {
 
 /** Replace this plugin's registry binding while retaining unrelated entries. */
 export function updatePluginRegistry({ targetFile, corePluginPath }) {
-  if (typeof corePluginPath !== "string" || !isAbsolute(corePluginPath) || resolve(corePluginPath) !== corePluginPath) {
+  if (typeof corePluginPath !== "string" || !isAbsolute(corePluginPath) || !sameAntigravityCanonicalPath(resolve(corePluginPath), corePluginPath)) {
     throw new Error("Unsafe Pipeline plugin path");
   }
   const sourceInfo = lstatSync(corePluginPath);
-  if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink() || realpathSync(corePluginPath) !== corePluginPath) {
+  if (!sourceInfo.isDirectory() || sourceInfo.isSymbolicLink() || !sameAntigravityCanonicalPath(realpathSync(corePluginPath), corePluginPath)) {
     throw new Error("Unsafe Pipeline plugin path");
   }
   const manifestPath = join(corePluginPath, "plugin.json");
@@ -117,12 +127,12 @@ export function updatePluginRegistry({ targetFile, corePluginPath }) {
     throw new Error("Unverifiable Pipeline source manifest");
   }
 
-  if (typeof targetFile !== "string" || !isAbsolute(targetFile) || resolve(targetFile) !== targetFile) {
+  if (typeof targetFile !== "string" || !isAbsolute(targetFile) || !sameAntigravityCanonicalPath(resolve(targetFile), targetFile)) {
     throw new Error("Unsafe plugin registry path");
   }
   const parent = dirname(targetFile);
   const parentInfo = lstatSync(parent);
-  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || realpathSync(parent) !== parent) {
+  if (!parentInfo.isDirectory() || parentInfo.isSymbolicLink() || !sameAntigravityCanonicalPath(realpathSync(parent), parent)) {
     throw new Error("Unsafe plugin registry parent");
   }
   // D79: `<workspace>/.agents/plugins.json` is a tracked file, so it only ever carries a repo-relative path, never a machine path.
@@ -277,13 +287,21 @@ export function refreshAntigravityGlobalFromRunnerView(options, dependencies = {
 }
 
 export function refreshAntigravityInstallation(options, dependencies = {}) {
+  const unattested = options?.sourceClass === "unattested-local-copy";
   const receiptSourceRoot = options.attestationSourceRoot ?? options.approvedSourceRoot;
-  if (receiptSourceRoot !== options.approvedSourceRoot) {
+  if (!unattested && receiptSourceRoot !== options.approvedSourceRoot) {
     const checked = verifyAntigravityInstallerSource({ configRoot: options.configRoot, workspaceRoot: options.workspaceRoot, sourcePluginRoot: options.approvedSourceRoot, attestationSourceRoot: receiptSourceRoot, scope: options.scope }, dependencies);
     if (checked.status === "rejected") return { schema: "pipeline.antigravity-refresh-result.v1", status: "refused", reason: checked.reason, ...(checked.reasonCodes ? { reasonCodes: checked.reasonCodes } : {}), completed: [] };
   }
-  const receiptWriter = dependencies.writeInstalledReceipt ?? writeLocalDevelopmentInstalledPluginReceipt;
-  const host = createAntigravityRefreshHost({ ...options, ...dependencies, writeInstalledReceipt: input => receiptWriter({ ...input, sourcePluginRoot: receiptSourceRoot }) });
+  const receiptWriter = dependencies.writeInstalledReceipt
+    ?? (unattested ? writeUnattestedLocalCopyInstalledPluginReceipt : writeLocalDevelopmentInstalledPluginReceipt);
+  const host = createAntigravityRefreshHost({
+    ...options,
+    ...dependencies,
+    writeInstalledReceipt: (input) => unattested
+      ? receiptWriter(input)
+      : receiptWriter({ ...input, sourcePluginRoot: receiptSourceRoot }),
+  });
   const plan = host.prepare();
   if (plan.status !== "prepared") return { schema: "pipeline.antigravity-refresh-result.v1", status: "refused", reason: plan.reason, ...(plan.guidance ? { guidance: plan.guidance } : {}), completed: [] };
   return host.apply(plan);
@@ -305,7 +323,7 @@ export function describeInstallerSourceRefusal(result) {
  * the invoking directory (`cwd`, resolved to its Git toplevel). Each candidate
  * still has to pass the full observer below.
  */
-export function resolveAntigravityInstallerAttestationSource({ sourcePluginRoot, discoveryPluginRoot = sourcePluginRoot, cwd = process.cwd() }, {
+export function resolveAntigravityInstallerAttestationSource({ sourcePluginRoot, discoveryPluginRoot = sourcePluginRoot, cwd = process.cwd(), allowUnattestedLocalCopy = false, platform = process.platform }, {
   execFileSync = nodeExecFileSync,
   observeSource = observeRunnerPublicCoreIdentity,
   snapshotSource = snapshotPhysicalPluginRoot,
@@ -315,6 +333,7 @@ export function resolveAntigravityInstallerAttestationSource({ sourcePluginRoot,
   catch (error) {
     return { status: "rejected", reason: "ATR-SOURCE-PHYSICAL-UNAVAILABLE", reasonCodes: [error.code ?? "SNT-A2-INTERNAL-ERROR"] };
   }
+  const checkModeBits = platform !== "win32";
   const roots = [discoveryPluginRoot];
   const git = (directory, args) => execFileSync("git", args, {
     cwd: directory, shell: false, encoding: "utf8",
@@ -353,9 +372,9 @@ export function resolveAntigravityInstallerAttestationSource({ sourcePluginRoot,
       const current = snapshotSource(sourcePluginRoot);
       const sameTree = (left, right) => left.contentSha256 === right.contentSha256
         && left.files.length === right.files.length
-        && left.files.every((file, index) => file.path === right.files[index].path && file.identity.mode === right.files[index].identity.mode)
+        && left.files.every((file, index) => file.path === right.files[index].path && (!checkModeBits || file.identity.mode === right.files[index].identity.mode))
         && left.directoryIdentities.length === right.directoryIdentities.length
-        && left.directoryIdentities.every((directory, index) => directory.path === right.directoryIdentities[index].path && directory.identity.mode === right.directoryIdentities[index].identity.mode);
+        && left.directoryIdentities.every((directory, index) => directory.path === right.directoryIdentities[index].path && (!checkModeBits || directory.identity.mode === right.directoryIdentities[index].identity.mode));
       if (!sameTree(selected, current)) return { status: "rejected", reason: "ATR-SOURCE-PHYSICAL-UNAVAILABLE", reasonCodes: ["SNT-A2-PLUGIN-CHANGED"] };
       if (!sameTree(candidate, current)) {
         reasonCodes.push("ATR-SOURCE-CANDIDATE-MODE-MISMATCH");
@@ -365,13 +384,21 @@ export function resolveAntigravityInstallerAttestationSource({ sourcePluginRoot,
       // or changed Git/physical binding to the existing local-development tier.
       const final = observeSource("antigravity", { sourcePluginRoot: root, installedPluginRoot: sourcePluginRoot });
       if (final?.status === "ready" && JSON.stringify(final) === JSON.stringify(observed)) {
-        return { status: "attestable-source", attestationSourceRoot: root, candidate: final.candidate };
+        return { status: "attestable-source", sourceClass: "local-development", attestationSourceRoot: root, candidate: final.candidate };
       }
       reasonCodes.push(...(final?.reasonCodes ?? ["SNT-A2-PLUGIN-CHANGED"]));
     } catch (error) { reasonCodes.push(error.code ?? "SNT-A2-INTERNAL-ERROR"); }
   }
+  if (allowUnattestedLocalCopy === true) {
+    return {
+      status: "unattested-local-copy",
+      sourceClass: "unattested-local-copy",
+      attestationSourceRoot: sourcePluginRoot,
+      candidate: null,
+    };
+  }
   if (discoveryUnavailable) reasonCodes.push("ATR-SOURCE-CANDIDATE-DISCOVERY-UNAVAILABLE");
-  return { status: "rejected", reason: "ATR-SOURCE-CANDIDATE-UNAVAILABLE", reasonCodes: [...new Set(reasonCodes)], guidance: ANTIGRAVITY_INSTALLER_SOURCE_REPAIR };
+  return { status: "rejected", reason: "ATR-SOURCE-CANDIDATE-UNAVAILABLE", reasonCodes: [...new Set(reasonCodes)], guidance: `${ANTIGRAVITY_INSTALLER_SOURCE_REPAIR} To explicitly install a standalone gitless copy without a matching Git checkout, pass --allow-unattested-local-copy.` };
 }
 
 /** Check that any copy which may execute can receive a source-bound receipt. */
@@ -401,13 +428,18 @@ export function verifyAntigravityInstallerSource({ configRoot, workspaceRoot, so
 /** Parse the installer's own flags. An unknown flag or `--yes` without `--refresh` is a refusal that names its repair. */
 export function parseInstallerArguments(argv = []) {
   const flags = new Set(argv);
-  const known = new Set(["--help", "-h", "--refresh", "--yes"]);
+  const known = new Set(["--help", "-h", "--refresh", "--yes", "--allow-unattested-local-copy"]);
   const unknown = argv.filter((a) => !known.has(a));
   if (unknown.length > 0) return { error: `Unknown option: ${unknown[0]}. Repair: run with --help to list the accepted options.` };
   if (flags.has("--yes") && !flags.has("--refresh")) {
     return { error: "--yes is accepted only together with --refresh. Repair: add --refresh (developer entry), or drop --yes and answer the installer prompts." };
   }
-  return { help: flags.has("--help") || flags.has("-h"), refresh: flags.has("--refresh"), yes: flags.has("--yes") };
+  return {
+    help: flags.has("--help") || flags.has("-h"),
+    refresh: flags.has("--refresh"),
+    yes: flags.has("--yes"),
+    allowUnattestedLocalCopy: flags.has("--allow-unattested-local-copy"),
+  };
 }
 
 /** The exact remediation plan as text lines, from a prepared host plan; nothing here changes anything. */
@@ -482,36 +514,60 @@ export function readbackLines(observation) {
 export async function runCentralSnapshotInstall({
   sourcePluginRoot,
   attestationSourceRoot = sourcePluginRoot,
+  sourceClass = "local-development",
   configRoot,
   workspaceRoot,
   deps,
+  cliPath = null,
   runCli,
+  allowCliAbsent = false,
   installAgyFromCentralSnapshot = installAgyFromCentralSnapshotDefault,
-  writeInstalledReceipt = writeLocalDevelopmentInstalledPluginReceipt,
+  writeInstalledReceipt,
 } = {}) {
+  const unattested = sourceClass === "unattested-local-copy";
+  const writer = writeInstalledReceipt
+    ?? (unattested ? writeUnattestedLocalCopyInstalledPluginReceipt : writeLocalDevelopmentInstalledPluginReceipt);
   return installAgyFromCentralSnapshot({
     sourcePluginRoot,
     attestationSourceRoot,
     configRoot,
     workspaceRoot,
     deps,
+    cliPath,
     runCli,
-    writeInstalledReceipt: (input) => writeInstalledReceipt({ ...input, sourcePluginRoot: input.attestationSourceRoot }),
+    allowCliAbsent,
+    writeInstalledReceipt: (input) => unattested
+      ? writer(input)
+      : writer({ ...input, sourcePluginRoot: input.attestationSourceRoot }),
   });
 }
 
-function centralSnapshotRunCli(configRoot) {
+function centralSnapshotRunCli(configRoot, cliPath = resolveAntigravityCliPath()) {
   return (argv) => {
-    if (configRoot !== join(homedir(), ".gemini")) return { status: "unavailable" };
-    const r = spawnSync(resolveAntigravityCliPath(), argv, { encoding: "utf8", timeout: 20000, maxBuffer: 65536 });
-    return r.error || r.signal || r.status !== 0 ? { status: "failed" } : { status: "ok", version: argv[0] === "--version" ? r.stdout.trim() : null };
+    if (!sameAntigravityCanonicalPath(configRoot, join(homedir(), ".gemini"))) return { status: "unavailable" };
+    if (cliPath === null) return { status: "absent" };
+    const timeout = argv[0] === "plugin" && argv[1] === "install"
+      ? ANTIGRAVITY_CLI_INSTALL_TIMEOUT_MS
+      : ANTIGRAVITY_CLI_DEFAULT_TIMEOUT_MS;
+    const r = spawnSync(cliPath, argv, { encoding: "utf8", timeout, maxBuffer: 262144 });
+    return r.error || r.signal || r.status !== 0
+      ? { status: "failed", signal: r.signal ?? null, errorCode: r.error?.code ?? null, exitStatus: r.status ?? null, stderr: (r.stderr || "").trim().slice(0, 400) || null }
+      : { status: "ok", version: argv[0] === "--version" ? r.stdout.trim() : null };
   };
 }
 
-export function runInteractiveInstaller() {
+export function runInteractiveInstaller({ allowUnattestedLocalCopy = false } = {}) {
 const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+const detectedCliPath = resolveAntigravityCliPath();
+const cliAbsent = detectedCliPath === null;
 console.log("\n=== Antigravity Pipeline Installer ===\n");
+if (cliAbsent) {
+  console.log("agy CLI not detected — using direct Antigravity Desktop/IDE installation mode (Option A: ~/.gemini/config/plugins.json or .agents/plugins.json).");
+}
 if (hasMarketplace) console.log(`Detected local development marketplace: ${LOCAL_MARKETPLACE}`);
+if (allowUnattestedLocalCopy) {
+  console.log("Gitless opt-in enabled (--allow-unattested-local-copy): if no matching Git checkout exists, an unattested-local-copy receipt will be written.");
+}
 console.log("Source approval is your decision: this installer does not prove GitHub origin or release authenticity.");
 
 rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Marketplace (${LOCAL_MARKETPLACE}) or (3) Central agy snapshot (global, per-user)? [Default: 1]: `, (sourceAnswer) => {
@@ -527,14 +583,23 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
     const configRoot = join(homedir(), ".gemini");
     Promise.resolve()
       .then(() => {
-        const sourceCheck = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: selectedSource.pluginRoot, discoveryPluginRoot: SCRIPT_DIR });
+        const sourceCheck = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: selectedSource.pluginRoot, discoveryPluginRoot: SCRIPT_DIR, allowUnattestedLocalCopy });
         if (sourceCheck.status === "rejected") throw new Error(describeInstallerSourceRefusal(sourceCheck));
         if (!existsSync(configRoot)) mkdirSync(configRoot, { mode: 0o700 });
-        return runCentralSnapshotInstall({ sourcePluginRoot: selectedSource.pluginRoot, attestationSourceRoot: sourceCheck.attestationSourceRoot, configRoot, workspaceRoot: process.cwd(), runCli: centralSnapshotRunCli(configRoot) });
+        return runCentralSnapshotInstall({
+          sourcePluginRoot: selectedSource.pluginRoot,
+          attestationSourceRoot: sourceCheck.attestationSourceRoot,
+          sourceClass: sourceCheck.sourceClass ?? "local-development",
+          configRoot,
+          workspaceRoot: process.cwd(),
+          cliPath: detectedCliPath,
+          runCli: centralSnapshotRunCli(configRoot, detectedCliPath),
+          allowCliAbsent: cliAbsent,
+        });
       })
       .then((result) => {
         console.log(JSON.stringify(result));
-        if (result.status !== "refreshed") throw new Error(result.reason ?? "ATR-REFRESH-UNAVAILABLE");
+        if (result.status !== "refreshed") throw new Error(describeInstallerSourceRefusal({ guidance: result.guidance, reason: result.reason ?? "ATR-REFRESH-UNAVAILABLE" }));
         console.log("\nSuccess! Pipeline installed from the central agy snapshot (global).");
         for (const line of postInstallGuidanceLines()) console.log(line);
       })
@@ -552,7 +617,7 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
   console.log("Antigravity may retain a managed imported copy alongside path registries; both are observed before refresh.");
   console.log("Where would you like to install the pipeline?\n");
   console.log("  1) Workspace-Local (Recommended for teams - writes .agents/plugins.json)");
-  console.log("  2) Global topology refresh (updates managed copy, owned global wiring/registry; removes a machine-path Pipeline entry from this workspace's tracked .agents/plugins.json, a relative entry stays)\n");
+  console.log("  2) Global topology refresh (updates managed copy when agy CLI is installed, or registers the runner view directly in ~/.gemini/config/plugins.json for Desktop App/IDE)\n");
 
   rl.question("Select option (1 or 2): ", (answer) => {
     let targetFile;
@@ -560,7 +625,7 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
       const agentsDir = join(process.cwd(), ".agents");
       targetFile = join(agentsDir, "plugins.json");
     } else if (answer.trim() === "2") {
-      const globalDir = join(process.env.HOME || process.env.USERPROFILE, ".gemini", "config");
+      const globalDir = join(process.env.HOME || process.env.USERPROFILE || homedir(), ".gemini", "config");
       targetFile = join(globalDir, "plugins.json");
     } else {
       console.log("Invalid selection. Exiting.");
@@ -569,15 +634,28 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
     }
 
     try {
-      const binding = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: corePluginPath, discoveryPluginRoot: SCRIPT_DIR });
+      const binding = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: corePluginPath, discoveryPluginRoot: SCRIPT_DIR, allowUnattestedLocalCopy });
       if (binding.status === "rejected") throw new Error(describeInstallerSourceRefusal(binding));
       const configRoot = join(homedir(), ".gemini");
       if (!existsSync(configRoot)) mkdirSync(configRoot, { mode: 0o700 });
       const attestationSourceRoot = binding.attestationSourceRoot;
-      const sourceCheck = verifyAntigravityInstallerSource({ configRoot, workspaceRoot: process.cwd(), sourcePluginRoot: corePluginPath, attestationSourceRoot, scope: answer.trim() === "2" ? "global" : "workspace" });
-      if (sourceCheck.status === "rejected") throw new Error(`${sourceCheck.reason}${sourceCheck.reasonCodes ? `: ${sourceCheck.reasonCodes.join(", ")}` : ""}`);
+      const sourceClass = binding.sourceClass ?? "local-development";
+      if (sourceClass !== "unattested-local-copy") {
+        const sourceCheck = verifyAntigravityInstallerSource({ configRoot, workspaceRoot: process.cwd(), sourcePluginRoot: corePluginPath, attestationSourceRoot, scope: answer.trim() === "2" ? "global" : "workspace" });
+        if (sourceCheck.status === "rejected") throw new Error(`${sourceCheck.reason}${sourceCheck.reasonCodes ? `: ${sourceCheck.reasonCodes.join(", ")}` : ""}`);
+      }
       // Option 2 validates and installs the generated Antigravity runner view; option 1 keeps registering the shared source.
-      const refreshOptions = { configRoot, workspaceRoot: process.cwd(), approvedSourceRoot: corePluginPath, attestationSourceRoot, scope: answer.trim() === "2" ? "global" : "workspace", globalChangeApproved: answer.trim() === "2", cliPath: resolveAntigravityCliPath() };
+      const refreshOptions = {
+        configRoot,
+        workspaceRoot: process.cwd(),
+        approvedSourceRoot: corePluginPath,
+        attestationSourceRoot,
+        sourceClass,
+        scope: answer.trim() === "2" ? "global" : "workspace",
+        globalChangeApproved: answer.trim() === "2",
+        cliPath: detectedCliPath,
+        allowCliAbsent: cliAbsent,
+      };
       const result = answer.trim() === "2" ? refreshAntigravityGlobalFromRunnerView(refreshOptions) : refreshAntigravityInstallation(refreshOptions);
       console.log(JSON.stringify(result));
       if (result.status !== "refreshed") throw new Error(describeInstallerSourceRefusal({ guidance: result.guidance, reason: result.reason ?? "ATR-REFRESH-UNAVAILABLE" }));
@@ -591,18 +669,21 @@ rl.question(`Use (1) Approved Plugin Directory (${SCRIPT_DIR}) or (2) Local Mark
     if (useMarketplace) {
       // Keep the selected physical marketplace registration. Managed copies carry
       // a receipt back to the approved Git checkout, after exact copy readback.
-      console.log("Local marketplace copy verified against the approved Git checkout; exact selected root remains registered.");
+      console.log("Local marketplace copy verified; exact selected root remains registered.");
     }
 
     console.log(`\nSuccess! Pipeline registered in: ${targetFile}`);
 
-    rl.question("\nEnable Autonomous Execution Mode (auto-apply edits & safe commands without prompt)? [y/N]: ", (autoAnswer) => {
+    const autoPrompt = answer.trim() === "1"
+      ? "\nEnable Autonomous Execution Mode in workspace .agents/settings.json (auto-apply edits & safe commands without prompt)? [y/N]: "
+      : "\nEnable Autonomous Execution Mode in ~/.gemini/antigravity-cli/settings.json (applies to `agy` CLI only; for Antigravity Desktop App 2.0 / IDE configure permissions in the App UI)? [y/N]: ";
+    rl.question(autoPrompt, (autoAnswer) => {
       const normalizedAutoAnswer = autoAnswer.trim().toLowerCase();
       const enableAuto = normalizedAutoAnswer === "y" || normalizedAutoAnswer === "yes";
       if (enableAuto) {
         const settingsFile = answer.trim() === "1"
           ? join(process.cwd(), ".agents", "settings.json")
-          : join(process.env.HOME || process.env.USERPROFILE, ".gemini", "antigravity-cli", "settings.json");
+          : join(process.env.HOME || process.env.USERPROFILE || homedir(), ".gemini", "antigravity-cli", "settings.json");
         try {
           mkdirSync(dirname(settingsFile), { recursive: true });
           updateAutonomousSettings({ targetFile: settingsFile });
@@ -631,16 +712,34 @@ if (isDirectInvocation(import.meta.url)) {
   } else if (parsed.refresh) {
     const configRoot = join(homedir(), ".gemini");
     const workspaceRoot = process.cwd();
+    const detectedCliPath = resolveAntigravityCliPath();
     const marketplaceCopy = join(LOCAL_MARKETPLACE, "plugins", "pipeline-core");
     const syncTo = hasMarketplace && resolve(marketplaceCopy) !== resolve(SCRIPT_DIR) ? marketplaceCopy : null;
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
     const options = () => {
-      const binding = resolveAntigravityInstallerAttestationSource({ sourcePluginRoot: SCRIPT_DIR, discoveryPluginRoot: SCRIPT_DIR });
+      const binding = resolveAntigravityInstallerAttestationSource({
+        sourcePluginRoot: SCRIPT_DIR,
+        discoveryPluginRoot: SCRIPT_DIR,
+        allowUnattestedLocalCopy: parsed.allowUnattestedLocalCopy,
+      });
       if (binding.status === "rejected") throw new Error(describeInstallerSourceRefusal(binding));
-      return { configRoot, workspaceRoot, approvedSourceRoot: SCRIPT_DIR, attestationSourceRoot: binding.attestationSourceRoot, scope: "global", globalChangeApproved: true, cliPath: resolveAntigravityCliPath() };
+      return {
+        configRoot,
+        workspaceRoot,
+        approvedSourceRoot: SCRIPT_DIR,
+        attestationSourceRoot: binding.attestationSourceRoot,
+        sourceClass: binding.sourceClass ?? "local-development",
+        scope: "global",
+        globalChangeApproved: true,
+        cliPath: detectedCliPath,
+        allowCliAbsent: detectedCliPath === null,
+      };
     };
     try {
       if (!existsSync(configRoot)) mkdirSync(configRoot, { mode: 0o700 });
+      if (detectedCliPath === null) {
+        console.log("agy CLI not detected — using direct Antigravity Desktop/IDE refresh mode (Option A: ~/.gemini/config/plugins.json).");
+      }
       runDeveloperRefresh({
         yes: parsed.yes, syncFrom: syncTo ? SCRIPT_DIR : null, syncTo,
         prepare: () => createAntigravityRefreshHost(options()).prepare(),
@@ -655,6 +754,7 @@ if (isDirectInvocation(import.meta.url)) {
       rl.close();
     }
   } else {
-    runInteractiveInstaller();
+    if (parsed.allowUnattestedLocalCopy) runInteractiveInstaller({ allowUnattestedLocalCopy: true });
+    else runInteractiveInstaller();
   }
 }
