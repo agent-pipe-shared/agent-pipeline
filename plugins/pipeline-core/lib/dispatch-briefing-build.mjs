@@ -476,6 +476,41 @@ export function assertJustificationEffort(modelWhy, effort) {
   }
 }
 
+const PROSE_TOOL_BUDGET_PATTERNS = Object.freeze([
+  /\b(\d+)(?:-|\s+)tool(?:-|\s+)(?:call|use)s?(?:-|\s+)budget\b/giu,
+  /\b(\d+)-(?:call|use)\s+(?:tool\s+)?budget\b/giu,
+  /\btool(?:-|\s+)(?:call|use)?s?\s*budget\s*(?:of|is|:|=)\s*≤?\s*(\d+)\b(?!\s*(?:%|percent\b))/giu,
+  /\bbudget\s+of\s+≤?\s*(\d+)\s+tool(?:-|\s+)(?:call|use)s?\b/giu,
+]);
+const PROSE_CHECKPOINT_CALL_PATTERN = /\bcheckpoint\s+at\s+(?:about\s+|~)?(?:tool\s+)?call\s+(\d+)\b/giu;
+
+export function assertConsistentProseBudget(pkg, budgetCap) {
+  if (!Number.isSafeInteger(budgetCap) || budgetCap <= 0 || !pkg || typeof pkg !== "object") return;
+  const checkpoint = Math.floor(budgetCap * 0.8);
+  const entries = [
+    ...(typeof pkg.goal === "string" ? [["goal", pkg.goal]] : []),
+    ...(Array.isArray(pkg.stops) ? pkg.stops.map((line) => ["stops", line]) : []),
+    ...(Array.isArray(pkg.forbidden) ? pkg.forbidden.map((line) => ["forbidden", line]) : []),
+  ];
+  for (const [field, text] of entries) {
+    if (typeof text !== "string") continue;
+    for (const pattern of PROSE_TOOL_BUDGET_PATTERNS) {
+      for (const match of text.matchAll(pattern)) {
+        const stated = Number(match[1]);
+        if (stated !== budgetCap) {
+          refuse("DBG-PACKAGE-BUDGET-CONTRADICTION", `package field "${field}" states tool-call budget ${stated} (${JSON.stringify(match[0])}), which contradicts section 6's authoritative cap ≤${budgetCap} tool uses (80% checkpoint at about call ${checkpoint}); repair: omit hardcoded call counts from "goal", "stops" and "forbidden" (section 6 renders the role's tool budget automatically) or align the prose with ≤${budgetCap}`);
+        }
+      }
+    }
+    for (const match of text.matchAll(PROSE_CHECKPOINT_CALL_PATTERN)) {
+      const stated = Number(match[1]);
+      if (stated !== checkpoint) {
+        refuse("DBG-PACKAGE-BUDGET-CONTRADICTION", `package field "${field}" states checkpoint call ${stated} (${JSON.stringify(match[0])}), which contradicts section 6's authoritative 80% checkpoint at about call ${checkpoint} (cap ≤${budgetCap} tool uses); repair: omit hardcoded checkpoint call counts from "goal", "stops" and "forbidden" or align with call ${checkpoint}`);
+      }
+    }
+  }
+}
+
 // C33-FR2 (T23 (5)): a test file of the write scope other than the check is a file the dispatch may add cases to; the line that names the
 // check says so, so the closed look of the check and the permission to add test cases do not contradict each other.
 const TEST_FILE = /\.test\.(?:mjs|cjs|js)$/u;
@@ -491,6 +526,7 @@ export function antigravityPathRuleParagraph(runner) {
 
 export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null, lineBound = null) {
   assertJustificationEffort(pkg.modelWhy, generated.binding?.effort);
+  assertConsistentProseBudget(pkg, skeletonToolBudget(generated.skeleton));
   const estimateLines = pkg.estimatedToolCalls === undefined ? "" : [
     `- Estimated tool calls for the whole test-first cycle: ${pkg.estimatedToolCalls}${budget.raised ? ` (above the requested tier's cap, so this dispatch is bound to ${generated.binding.agentType})` : ""}.`,
     ...(budget.exceeds ? [`- Budget grant expected at the 80 % checkpoint: ${pkg.budgetRationale}.`] : []),

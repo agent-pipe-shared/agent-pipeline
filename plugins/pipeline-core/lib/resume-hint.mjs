@@ -425,29 +425,65 @@ function writeJsonRecord(dir, filename, value, fs) {
  * returned `cardDigest` is always the computed value even when `persisted` is false
  * (no usable `.git` directory yet).
  */
+const STAGED_CARD_DIGEST_DIR = "scratch";
+const STAGED_CARD_DIGEST_FILE = ".resume-hint-card-digest.json";
+
 export function recordResumeHintCardDigest({
   rootDir, card, now = new Date().toISOString(),
-  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync },
+  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, unlinkSync },
   spawnSyncFn = spawnSync,
 } = {}) {
   const cardDigest = computeCardDigest(card);
+  const payload = { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest, recordedAt: now };
+  const stagedPath = join(rootDir, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE);
   const dir = resolvePrivateStateDir(rootDir, { spawnSyncFn });
-  if (dir === null) return { cardDigest, persisted: false };
+  if (dir === null) {
+    try {
+      writeJsonRecord(join(rootDir, STAGED_CARD_DIGEST_DIR), STAGED_CARD_DIGEST_FILE, payload, fs);
+      return { cardDigest, persisted: true, stagedPreGit: true };
+    } catch { return { cardDigest, persisted: false }; }
+  }
   try {
-    writeJsonRecord(dir, "card-digest.json", { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest, recordedAt: now }, fs);
+    writeJsonRecord(dir, "card-digest.json", payload, fs);
+    if (typeof fs.unlinkSync === "function") {
+      try { if (fs.existsSync(stagedPath)) fs.unlinkSync(stagedPath); } catch {}
+    }
     return { cardDigest, persisted: true };
   } catch { return { cardDigest, persisted: false }; }
 }
 
-/** Reads back the digest `capture` recorded, or null when none is available. Never throws. */
+/** Reads back the digest `capture` recorded, promoting any pre-git staged digest once `.git` exists. Never throws. */
 export function readResumeHintCardDigest({
   rootDir, fs = { existsSync, lstatSync, readFileSync }, spawnSyncFn = spawnSync,
 } = {}) {
   const dir = resolvePrivateStateDir(rootDir, { spawnSyncFn });
-  if (dir === null) return null;
-  const record = readJsonRecord(join(dir, "card-digest.json"), fs);
-  if (!record || record.schema !== CARD_DIGEST_RECORD_SCHEMA || typeof record.cardDigest !== "string") return null;
-  return record;
+  const stagedPath = join(rootDir, STAGED_CARD_DIGEST_DIR, STAGED_CARD_DIGEST_FILE);
+  if (dir !== null) {
+    const privatePath = join(dir, "card-digest.json");
+    let hasPrivate = false;
+    try { hasPrivate = fs.existsSync(privatePath); } catch { hasPrivate = false; }
+    if (hasPrivate) {
+      const record = readJsonRecord(privatePath, fs);
+      if (!record || record.schema !== CARD_DIGEST_RECORD_SCHEMA || typeof record.cardDigest !== "string") return null;
+      return record;
+    }
+    const staged = readJsonRecord(stagedPath, fs);
+    if (!staged || staged.schema !== CARD_DIGEST_RECORD_SCHEMA || !SHA256.test(staged.cardDigest) || !validTimestamp(staged.recordedAt)) return null;
+    const normalized = { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest: staged.cardDigest, recordedAt: staged.recordedAt };
+    if (typeof fs.mkdirSync === "function" && typeof fs.openSync === "function" && typeof fs.writeFileSync === "function"
+      && typeof fs.closeSync === "function" && typeof fs.renameSync === "function") {
+      try {
+        writeJsonRecord(dir, "card-digest.json", normalized, fs);
+        if (typeof fs.unlinkSync === "function") {
+          try { fs.unlinkSync(stagedPath); } catch {}
+        }
+      } catch {}
+    }
+    return normalized;
+  }
+  const staged = readJsonRecord(stagedPath, fs);
+  if (!staged || staged.schema !== CARD_DIGEST_RECORD_SCHEMA || !SHA256.test(staged.cardDigest) || !validTimestamp(staged.recordedAt)) return null;
+  return { schema: CARD_DIGEST_RECORD_SCHEMA, cardDigest: staged.cardDigest, recordedAt: staged.recordedAt };
 }
 
 /**
@@ -458,7 +494,7 @@ export function readResumeHintCardDigest({
  */
 export function recordResumeHintDelivery({
   rootDir, sessionId, now = new Date().toISOString(),
-  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync },
+  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync, unlinkSync },
   spawnSyncFn = spawnSync,
 } = {}) {
   if (typeof sessionId !== "string" || sessionId.trim().length === 0) throw new Error("RH-DELIVERY-SESSION-ID");
@@ -521,7 +557,7 @@ export function queryResumeHintDelivery({
  */
 export function recordResumeHintConsumption({
   rootDir, sessionId, now = new Date().toISOString(),
-  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync },
+  fs = { existsSync, lstatSync, mkdirSync, openSync, writeFileSync, closeSync, renameSync, readFileSync, unlinkSync },
   spawnSyncFn = spawnSync,
 } = {}) {
   if (typeof sessionId !== "string" || sessionId.trim().length === 0) throw new Error("RH-CONSUME-SESSION-ID");

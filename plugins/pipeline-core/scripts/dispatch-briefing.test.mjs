@@ -3388,3 +3388,47 @@ test("C34-F5b (ADR-0114): parallelCorrection admits disjoint single-module slice
   assert.equal(refusedCross.code, "DBG-CORRECTION-CROSSES-MODULES");
   assert.match(refusedCross.message, /mod-a, mod-b/u);
 });
+
+test("C35 P1-3: contradictory numeric tool-call budgets or checkpoint call numbers in package prose are refused while percentage-only and matching caps pass", async () => {
+  const { runDispatchBriefing } = await lib();
+  const deepCap = Math.min(capOf("goldfish-deep"), 80 - 15);
+  const deepCheckpoint = Math.floor(deepCap * 0.8);
+
+  const mismatchedStops = packageFixture({
+    agentType: "goldfish-deep",
+    stops: ["Stop and report a checkpoint at 80 percent of a 40-tool-call budget."],
+  });
+  const refusedBuild = runDispatchBriefing(mismatchedStops.argv, depsOf(mismatchedStops.fx));
+  assert.equal(refusedBuild.ok, false);
+  assert.equal(refusedBuild.code, "DBG-PACKAGE-BUDGET-CONTRADICTION");
+  assert.match(refusedBuild.message, new RegExp(`"stops".*40.*≤${deepCap}.*call ${deepCheckpoint}`, "u"));
+
+  const probeArgv = ["probe", "--root", mismatchedStops.fx.root, "--package", "scratch/pkg.json"];
+  const refusedProbe = runDispatchBriefing(probeArgv, depsOf(mismatchedStops.fx, {
+    observePlanApproval: () => ({ status: "eligible" }),
+    registryLock: () => ({ status: "absent" }),
+  }));
+  assert.equal(refusedProbe.ok, false);
+  assert.ok(refusedProbe.findings.some((entry) => entry.code === "DBG-PACKAGE-BUDGET-CONTRADICTION" && entry.check === "render"));
+
+  const mismatchedCheckpoint = packageFixture({
+    agentType: "goldfish-deep",
+    goal: "Deliver the slice cleanly and checkpoint at about call 20 if blocked.",
+  });
+  const refusedCheckpoint = runDispatchBriefing(mismatchedCheckpoint.argv, depsOf(mismatchedCheckpoint.fx));
+  assert.equal(refusedCheckpoint.ok, false);
+  assert.equal(refusedCheckpoint.code, "DBG-PACKAGE-BUDGET-CONTRADICTION");
+  assert.match(refusedCheckpoint.message, /"goal".*checkpoint call 20/u);
+
+  const cleanPercentage = packageFixture({
+    agentType: "goldfish-deep",
+    stops: ["Stop and report a checkpoint at 80 percent of the role budget if verification is still red."],
+  });
+  assert.equal(runDispatchBriefing(cleanPercentage.argv, depsOf(cleanPercentage.fx)).ok, true);
+
+  const matchingCap = packageFixture({
+    agentType: "goldfish-deep",
+    stops: [`Stop at 80 percent of the ${deepCap}-tool-call budget (checkpoint at about call ${deepCheckpoint}).`],
+  });
+  assert.equal(runDispatchBriefing(matchingCap.argv, depsOf(matchingCap.fx)).ok, true);
+});

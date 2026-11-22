@@ -349,3 +349,68 @@ test("C33b S1: usage leads consume and query with the required --session-id <id>
   assert.match(missing.stderr, /consume --session-id <id> --root <project>/u);
   assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
 });
+
+test("C35 P1-4: pre-git capture stages cardDigest under scratch and Codex SessionStart falls back to CODEX_THREAD_ID after git init", () => {
+  const root = mkdtempSync(join(tmpdir(), "resume-hint-pre-git-"));
+  const checkScript = join(HERE, "check-resume-consumption.mjs");
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project", "pipeline.yaml"), "schema: pipeline.project.v1\n", "utf8");
+    const cardFile = join(root, "pre-git-card.json");
+    writeFileSync(cardFile, JSON.stringify({
+      ...VALID_CARD,
+      intent: "Carry pre-git greenfield context across repository initialization and Codex restart.",
+    }), "utf8");
+
+    const capturedRes = run(["capture", "--root", root, "--card-file", cardFile, "--consume-card"]);
+    assert.equal(capturedRes.status, 0, capturedRes.stderr);
+    const captured = JSON.parse(capturedRes.stdout);
+    assert.match(captured.cardDigest, /^[a-f0-9]{64}$/u);
+    assert.equal(existsSync(join(root, "scratch", ".resume-hint-card-digest.json")), true);
+
+    const preGitInspect = JSON.parse(run(["inspect", "--root", root]).stdout);
+    assert.equal(preGitInspect.status, "available");
+    assert.equal(preGitInspect.cardDigest, captured.cardDigest, "inspect before git init reads the staged cardDigest");
+
+    execFileSync("git", ["init", "-q"], { cwd: root, stdio: ["ignore", "ignore", "ignore"] });
+    enrollFixtureGovernance(root);
+
+    // Signal-less or Claude invocations never adopt CODEX_THREAD_ID from env.
+    const claudeOut = execFileSync(process.execPath, [SESSION_START_HOOK, "--runner", "claude"], {
+      cwd: root,
+      input: "{}",
+      env: { ...process.env, CODEX_THREAD_ID: "codex-live-thread-ignored", CODEX_SESSION_ID: "" },
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    assert.match(JSON.parse(claudeOut).hookSpecificOutput.additionalContext, /no usable session identity/u);
+
+    // Explicit --runner codex with empty stdin session_id adopts CODEX_THREAD_ID, promotes card-digest.json and records consumption.
+    const codexEnv = { ...process.env, CODEX_THREAD_ID: "codex-live-thread-1" };
+    delete codexEnv.CODEX_SESSION_ID;
+    const codexOut = execFileSync(process.execPath, [SESSION_START_HOOK, "--runner", "codex"], {
+      cwd: root,
+      input: "{}",
+      env: codexEnv,
+      encoding: "utf8",
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    const context = JSON.parse(codexOut).hookSpecificOutput.additionalContext;
+    assert.match(context, /Resume-hint intent: Carry pre-git greenfield context across repository initialization and Codex restart\./u);
+    assert.equal(existsSync(join(root, "scratch", ".resume-hint-card-digest.json")), false, "staged pre-git digest is promoted and cleaned up");
+    assert.equal(existsSync(join(receiptsDir(root), "card-digest.json")), true);
+
+    const queried = JSON.parse(run(["query", "--root", root, "--session-id", "codex-live-thread-1"]).stdout);
+    assert.equal(queried.outcome, "consumed");
+    assert.equal(queried.cardDigest, captured.cardDigest);
+
+    const verifyCheck = execFileSync(process.execPath, [checkScript, "--root", root, "--any-session", "--json"], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    assert.equal(JSON.parse(verifyCheck).code, "RH-CHECK-CONSUMED-ANY");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});

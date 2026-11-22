@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
 import { inspectResumeHint, recordResumeHintConsumption, recordResumeHintDelivery } from "../lib/resume-hint.mjs";
 import { readOnboardingIntakeCheckpoint, readOnboardingIntakeMaterialInput } from "../lib/onboarding-continuity.mjs";
 import { decideOutput, loadStateSafe, shouldActivate } from "./post-compact-reground.mjs";
@@ -286,4 +287,18 @@ export function main({ projectDir, exists, input, runner = null } = {}) {
   })}\n`);
 }
 
-if (isDirectInvocation(import.meta.url)) main({ input: readStdinInput(), runner: sessionRunnerArgument(process.argv.slice(2)) });
+function cliInputWithHostSessionFallback(stdinInput, runner, env = process.env) {
+  if (runner !== "codex" || (typeof stdinInput?.session_id === "string" && stdinInput.session_id.trim() !== "")) {
+    return stdinInput;
+  }
+  const host = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
+  if (!host.ok) return stdinInput;
+  return stdinInput && typeof stdinInput === "object" && !Array.isArray(stdinInput)
+    ? { ...stdinInput, session_id: host.sessionId }
+    : { session_id: host.sessionId };
+}
+
+if (isDirectInvocation(import.meta.url)) {
+  const runner = sessionRunnerArgument(process.argv.slice(2));
+  main({ input: cliInputWithHostSessionFallback(readStdinInput(), runner), runner });
+}
