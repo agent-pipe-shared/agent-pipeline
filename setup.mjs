@@ -940,8 +940,7 @@ export function resolveWarnDisposition({ force, interactive }) {
 
 // ---- compile targets (pure builders; I/O happens in the caller) ---------------------------------
 /** @param {object|null} existing - previously-parsed settings.json, or null if absent/corrupt */
-export 
-function generateAgyHooks(rootDir) {
+export function generateAgyHooks(rootDir) {
   const hooksDir = join(rootDir, ".agents");
   if (!existsSync(hooksDir)) mkdirSync(hooksDir, { recursive: true });
   const pluginRoot = "plugins/pipeline-core";

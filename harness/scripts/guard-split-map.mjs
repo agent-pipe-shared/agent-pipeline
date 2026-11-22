@@ -1,304 +1,20 @@
 // SPDX-License-Identifier: SUL-1.0
-/**
- * guard-split-map.mjs -- the extractor behind plan stage S2 (splitting the guard monolith).
- *
- * Plan: specs/sprint-alfred-epic/design/s2-guard-split-plan.md (sections 2-4). Hand-copying
- * thousands of lines is the failure mode this tool exists to remove: it reads the base blob
- * (`git show <sha>:<path>`), splits it into top-level declarations, and either emits one
- * target module or proves that a candidate tree is a pure move of the base.
- *
- * Modes (node built-ins only; no shell; the base blob is read through spawnSync):
- *   extract       --base <sha> --module <name> --out <file>
- *       Emit one module. Declarations are byte-identical to the base except the three
- *       whitelisted transforms: (a) a leading `export ` where a declaration gained a
- *       cross-module consumer (or was exported in the base), (b) the import.meta.url
- *       specifier depth (`new URL("<rel>", import.meta.url)` and
- *       `resolve(dirname(fileURLToPath(import.meta.url)), "<rel>")` are rebased from the
- *       source directory to the module directory), (c) a computed import header.
- *       `--module facade` emits the facade: header, imports, base-surface re-exports, the
- *       depth-0 statements of the base (verbatim, in order) and the facade-mapped declarations.
- *   check         --base <sha> --dir <dir> [--facade <file>] [--out <result.json>] [--complete]
- *       Prove that every base declaration appears exactly once across the modules found in
- *       <dir>, byte-identical modulo the whitelist. Exit 1 on any miss, duplicate, byte
- *       difference, misplaced or unknown declaration. Modules whose file is absent are
- *       "not yet extracted" (partial-coverage mode) unless --complete is given. <dir> is a
- *       repository root when <dir>/<moduleDir> exists ("tree" layout, the facade is only read
- *       through --facade), otherwise a flat directory of <module>.mjs files (facade.mjs).
- *   graph         --base <sha> [--out <result.json>]
- *       Assert the layering of the map: every cross-module reference points at a strictly
- *       lower layer, and the module graph has no cycle. Prints the per-module import surface.
- *   export-surface --file <path> [--out <file>]
- *       Sorted export names with typeof (runtime import of the file).
- *   list          --base <sha>
- *       The declaration inventory (line range, kind, export flag, size) of the base blob.
- * Common options: --repo <dir> (default: this repository), --map <file> (default:
- * harness/guard-split-map.json).
- *
- * The map (harness/guard-split-map.json) is data: { source, baseSha, moduleDir, facade,
- * modules: { <name>: { layer } }, declarations: { <declaration name>: <module> } }.
- * Depth-0 statements of the base (the early exit, the direct invocation, the re-export
- * list) are not declarations; they always belong to the facade.
- */
+
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve as resolvePath } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DEFAULT_MAP, DEFAULT_SOURCE, collectIdents, collectLocals, isId, isP, lex, parsePattern, skipExpression } from "../lib/guard-split-map-lexer.mjs";
 
-const DEFAULT_MAP = "harness/guard-split-map.json";
-const DEFAULT_SOURCE = "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs";
-
-// ---------------------------------------------------------------------------------------
-// Lexer: tokens only (comments and whitespace are skipped, template expressions are lexed as
-// code). Enough JavaScript for a ES-module file: strings, templates, regex literals, numbers.
-// ---------------------------------------------------------------------------------------
-
-const PUNCTUATORS = [
-  "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=",
-  "?.", "??", "=>", "==", "!=", "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<", ">>", "**",
-];
-const REGEX_PRECEDING_KEYWORDS = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
-const isIdStart = (c) => /[A-Za-z_$]/.test(c) || c > "\u007f";
-const isIdPart = (c) => /[A-Za-z0-9_$]/.test(c) || c > "\u007f";
-
-export function lex(src) {
-  const tokens = [];
-  const n = src.length;
-  let i = 0;
-  let prev = null;
-  if (src.startsWith("#!")) while (i < n && src[i] !== "\n") i++;
-
-  const push = (t, v, s, e) => {
-    const tok = { t, v, s, e };
-    tokens.push(tok);
-    prev = tok;
-  };
-  const regexAllowed = () => {
-    if (prev === null) return true;
-    if (prev.t === "num" || prev.t === "str" || prev.t === "tpl" || prev.t === "re") return false;
-    if (prev.t === "id") return REGEX_PRECEDING_KEYWORDS.has(prev.v);
-    return !(prev.v === ")" || prev.v === "]" || prev.v === "}");
-  };
-  function lexTemplate() {
-    const s = i;
-    i++;
-    const tok = { t: "tpl", v: "`", s, e: s + 1 };
-    tokens.push(tok);
-    while (i < n) {
-      const c = src[i];
-      if (c === "\\") { i += 2; continue; }
-      if (c === "`") { i++; break; }
-      if (c === "$" && src[i + 1] === "{") {
-        i += 2;
-        prev = null;
-        lexCode(true);
-        continue;
-      }
-      i++;
-    }
-    tok.e = i;
-    prev = tok;
-  }
-  function lexCode(untilBrace) {
-    let depth = 0;
-    while (i < n) {
-      const c = src[i];
-      if (c === " " || c === "\t" || c === "\n" || c === "\r") { i++; continue; }
-      if (c === "/" && src[i + 1] === "/") { while (i < n && src[i] !== "\n") i++; continue; }
-      if (c === "/" && src[i + 1] === "*") {
-        const close = src.indexOf("*/", i + 2);
-        if (close < 0) throw new Error("unterminated block comment");
-        i = close + 2;
-        continue;
-      }
-      const s = i;
-      if (isIdStart(c)) {
-        i++;
-        while (i < n && isIdPart(src[i])) i++;
-        push("id", src.slice(s, i), s, i);
-        continue;
-      }
-      if (/[0-9]/.test(c) || (c === "." && /[0-9]/.test(src[i + 1] ?? ""))) {
-        i++;
-        while (i < n && (/[0-9A-Za-z_.]/.test(src[i]) || ((src[i] === "+" || src[i] === "-") && /[eE]/.test(src[i - 1]) && !/^0[xX]/.test(src.slice(s, i))))) i++;
-        push("num", src.slice(s, i), s, i);
-        continue;
-      }
-      if (c === '"' || c === "'") {
-        i++;
-        while (i < n && src[i] !== c) {
-          if (src[i] === "\\") i++;
-          i++;
-        }
-        i++;
-        push("str", src.slice(s, i), s, i);
-        continue;
-      }
-      if (c === "`") { lexTemplate(); continue; }
-      if (c === "/" && regexAllowed()) {
-        i++;
-        let inClass = false;
-        while (i < n) {
-          const d = src[i];
-          if (d === "\\") { i += 2; continue; }
-          if (d === "\n") throw new Error(`unterminated regex literal at offset ${s}`);
-          if (d === "[") inClass = true;
-          else if (d === "]") inClass = false;
-          else if (d === "/" && !inClass) break;
-          i++;
-        }
-        i++;
-        while (i < n && isIdPart(src[i])) i++;
-        push("re", src.slice(s, i), s, i);
-        continue;
-      }
-      let v = c;
-      for (const p of PUNCTUATORS) {
-        if (src.startsWith(p, i)) { v = p; break; }
-      }
-      i += v.length;
-      if (v === "{") depth++;
-      if (v === "}") {
-        if (untilBrace && depth === 0) return;
-        depth--;
-      }
-      push("p", v, s, i);
-    }
-  }
-  lexCode(false);
-  return tokens;
-}
-
-// ---------------------------------------------------------------------------------------
-// Binding patterns, references and locals
-// ---------------------------------------------------------------------------------------
-
-const isP = (tok, v) => tok !== undefined && tok.t === "p" && tok.v === v;
-const isId = (tok, v) => tok !== undefined && tok.t === "id" && (v === undefined || tok.v === v);
-
-function skipExpression(tokens, k) {
-  let depth = 0;
-  for (; k < tokens.length; k++) {
-    const t = tokens[k];
-    if (t.t !== "p") continue;
-    if (t.v === "(" || t.v === "[" || t.v === "{") depth++;
-    else if (t.v === ")" || t.v === "]" || t.v === "}") {
-      if (depth === 0) return k;
-      depth--;
-    } else if ((t.v === "," || t.v === ";") && depth === 0) return k;
-  }
-  return k;
-}
-
-function skipBalanced(tokens, k) {
-  let depth = 0;
-  for (; k < tokens.length; k++) {
-    const t = tokens[k];
-    if (t.t !== "p") continue;
-    if (t.v === "(" || t.v === "[" || t.v === "{") depth++;
-    else if (t.v === ")" || t.v === "]" || t.v === "}") {
-      depth--;
-      if (depth === 0) return k + 1;
-    }
-  }
-  return k;
-}
-
-/** Parses one binding target at tokens[k] (identifier or destructuring pattern); returns the index after it. */
-function parsePattern(tokens, k, out) {
-  const t = tokens[k];
-  if (isId(t)) { out.push(t.v); return k + 1; }
-  if (!(isP(t, "{") || isP(t, "["))) throw new Error(`unsupported binding pattern at token ${k}`);
-  const object = t.v === "{";
-  const close = object ? "}" : "]";
-  k++;
-  while (!isP(tokens[k], close)) {
-    if (isP(tokens[k], ",")) { k++; continue; }
-    if (isP(tokens[k], "...")) { k = parsePattern(tokens, k + 1, out); continue; }
-    if (object) {
-      const keyTok = tokens[k];
-      k = isP(keyTok, "[") ? skipBalanced(tokens, k) : k + 1;
-      if (isP(tokens[k], ":")) k = parsePattern(tokens, k + 1, out);
-      else if (isId(keyTok)) out.push(keyTok.v);
-    } else {
-      k = parsePattern(tokens, k, out);
-    }
-    if (isP(tokens[k], "=")) k = skipExpression(tokens, k + 1);
-  }
-  return k + 1;
-}
-
-function parseParams(tokens, openIdx, out) {
-  let k = openIdx + 1;
-  while (k < tokens.length && !isP(tokens[k], ")")) {
-    if (isP(tokens[k], ",")) { k++; continue; }
-    if (isP(tokens[k], "...")) k++;
-    k = parsePattern(tokens, k, out);
-    if (isP(tokens[k], "=")) k = skipExpression(tokens, k + 1);
-  }
-}
-
-function collectLocals(tokens, a, b) {
-  const locals = [];
-  for (let k = a; k <= b; k++) {
-    const t = tokens[k];
-    try {
-      if (isId(t, "const") || isId(t, "let") || isId(t, "var")) parsePattern(tokens, k + 1, locals);
-      else if (isId(t, "function")) {
-        let m = k + 1;
-        if (isP(tokens[m], "*")) m++;
-        if (isId(tokens[m])) m++;
-        if (isP(tokens[m], "(")) parseParams(tokens, m, locals);
-      } else if (isId(t, "catch") && isP(tokens[k + 1], "(")) parseParams(tokens, k + 1, locals);
-      else if (isP(t, "=>")) {
-        const before = tokens[k - 1];
-        if (isId(before)) locals.push(before.v);
-        else if (isP(before, ")")) {
-          let depth = 0;
-          let m = k - 1;
-          for (; m >= a; m--) {
-            if (isP(tokens[m], ")")) depth++;
-            else if (isP(tokens[m], "(")) { depth--; if (depth === 0) break; }
-          }
-          if (m >= a) parseParams(tokens, m, locals);
-        }
-      }
-    } catch {
-      // locals are informational (shadow-candidate flagging); a pattern we cannot parse is skipped
-    }
-  }
-  return new Set(locals);
-}
-
-/** Identifier references of tokens[a..b]: no property names, no object keys (a ternary colon is not a key). */
-function collectIdents(tokens, a, b) {
-  const idents = new Set();
-  const stack = [{ ch: "", ternary: 0 }];
-  for (let k = a; k <= b; k++) {
-    const t = tokens[k];
-    const top = stack[stack.length - 1];
-    if (t.t === "p") {
-      if (t.v === "(" || t.v === "[" || t.v === "{") stack.push({ ch: t.v, ternary: 0 });
-      else if (t.v === ")" || t.v === "]" || t.v === "}") { if (stack.length > 1) stack.pop(); }
-      else if (t.v === "?") top.ternary++;
-      else if (t.v === ":" && top.ternary > 0) top.ternary--;
-      continue;
-    }
-    if (t.t !== "id") continue;
-    const before = tokens[k - 1];
-    const after = tokens[k + 1];
-    if (isP(before, ".") || isP(before, "?.")) continue;
-    if (isP(after, ":") && top.ch === "{" && top.ternary === 0 && !isId(before, "case")) continue;
-    idents.add(t.v);
-  }
-  return idents;
-}
+export { lex } from "../lib/guard-split-map-lexer.mjs";
 
 // ---------------------------------------------------------------------------------------
 // Top-level scan: imports, declarations, statements
 // ---------------------------------------------------------------------------------------
 
 const DECLARATION_KEYWORDS = new Set(["function", "class", "const", "let", "var"]);
+
 const LINE_START_KEYWORDS = new Set(["function", "class", "const", "let", "var", "import", "export"]);
 
 function declarationNames(tokens, declIdx, declKind) {
@@ -618,6 +334,7 @@ function rewriteSpecifier(spec, sourceDir, targetDir) {
 }
 
 const moduleFilePath = (map, name) => (name === "facade" ? map.facade : posix.join(map.moduleDir, `${name}.mjs`));
+
 const moduleDirOf = (map, name) => (name === "facade" ? posix.dirname(map.facade) : map.moduleDir);
 
 function moduleUnits(model, plan, name) {
@@ -717,6 +434,7 @@ export function extractModule(model, map, moduleName) {
 // ---------------------------------------------------------------------------------------
 
 const snippet = (text, at) => text.slice(Math.max(0, at - 30), at + 70);
+
 function firstDifference(a, b) {
   const n = Math.min(a.length, b.length);
   let i = 0;

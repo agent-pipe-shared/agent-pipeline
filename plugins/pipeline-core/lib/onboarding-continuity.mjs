@@ -20,7 +20,8 @@ import {
 } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { derivePatterns, inspectAddedLines } from "./check-private-identifiers-core.mjs";
-import { isSuccessfulSpawn } from "./successful-spawn.mjs"; import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
+import { isSuccessfulSpawn } from "./successful-spawn.mjs";
+import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
 import { stagingDesignNeedsAuthoring } from "./design-authoring.mjs";
 import {inspectSourceOwnedControlledMethodDispatchHandle} from "./controlled-continuity-method-dispatch.mjs";
 import {executeSourceOwnedAfkHostTransaction,readSourceOwnedAfkProjectionSettlementSelector,readSourceOwnedAfkProjectionSettlement,isCurrentSourceOwnedAfkProjectionAttempt} from "./afk-transaction-host.mjs";

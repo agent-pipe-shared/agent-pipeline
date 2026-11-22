@@ -495,7 +495,8 @@ import {
   verifyDesignWorkflowPackageApproval,
 } from "../lib/design-workflow-approval.mjs";
 import { architectureCommitStep, materializeArchitectureDesign as materializeArchitectureDesignSource } from "../lib/architecture-design.mjs";
-import { boundedCopySafeCommand, placeholder, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs"; import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
+import { boundedCopySafeCommand, placeholder, renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
 import { publishRuntimeNextAction as publishRuntimeNextActionSource } from "../lib/runtime-handover-projection.mjs";
 import {
   applyLegacyV2RevocationRecovery,
