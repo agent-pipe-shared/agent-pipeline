@@ -1,0 +1,253 @@
+diff --git a/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs b/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+index 671e7898ac2ece97f495b26c0183ce44d68ebfce..4bfde4d18f1f872950c89a5f95cf65db23239caf 100644
+--- a/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
++++ b/plugins/pipeline-core/lib/critic-verify-lifecycle.test.mjs
+@@ -1076,3 +1076,14 @@ test("C33A a po-exception receipt records and reads through the Verify lifecycle
+   assert.throws(() => readCriticVerifyLifecycle({ gitCommonDir: common, id: recorded.receipt.id, candidate, evidencePath: "evidence/verify.json", evidence }, deps),
+     error => error.code === "CVL-CPE-APPROVAL-MISSING");
+ });
++
++// C34-RES: CVL-CRITIC-FAILED surfaces the exact internal verifier refusal code instead of masking RESIDUAL-PROOF-STATE-AUTHORITY or RESIDUAL-PROOF-EXPIRED.
++test("C34-RES CVL-CRITIC-FAILED surfaces exact residual verifier refusal codes in its message", t => {
++  const { failed, deps } = residualSetup([finding("minor-1", "minor")]);
++  for (const code of ["RESIDUAL-PROOF-STATE-AUTHORITY", "RESIDUAL-PROOF-EXPIRED"]) {
++    assert.throws(
++      () => record(fixture(t), failed, { ...deps, verifyResidualAcceptanceFn: () => ({ authorized: false, code }) }),
++      (err) => err.code === "CVL-CRITIC-FAILED" && err.message.includes(`(cause: ${code})`),
++    );
++  }
++});
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization-read.mjs b/plugins/pipeline-core/lib/critical-action-authorization-read.mjs
+index a5efc710cfc4183bd5104e094f0810d211d7b02b..e57b801a33f0c6d6892f40dac66aba7e2af9231f 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization-read.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization-read.mjs
+@@ -117,24 +117,43 @@ export function criticalActionAuthority({ state, kind, candidate, projectDir, gi
+     const gate = state?.planApproval?.poGateAuthority;
+     return { source: "active", featureId: state.activeFeature.id, planSha256: gate?.planSha256, specSha256: gate?.specSha256 };
+   }
+-  if (kind !== "push" || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return NO_AUTHORITY;
++  if ((kind !== "push" && kind !== RESIDUAL_KIND) || typeof projectDir !== "string" || !validCandidate(candidate) || !Array.isArray(state?.closedFeatures)) return NO_AUTHORITY;
+   try {
+     const rows = state.closedFeatures
+       .filter((entry) => object(entry) && CLOSED_FEATURE_ID.test(entry.id ?? "") && CLOSED_PLAN_PATH.test(entry.planPath ?? "")
+         && !entry.planPath.split("/").some((part) => part === "." || part === "..") && COMMIT_OID.test(entry.forCommit ?? "")
+         && Number.isFinite(Date.parse(entry.closedAt)))
+       .map((entry) => ({ entry, at: Date.parse(entry.closedAt) }));
+-    const latest = Math.max(...rows.map((row) => row.at));
+-    const chosen = rows.filter((row) => row.at === latest);
+-    if (rows.length === 0 || chosen.length !== 1) return NO_AUTHORITY;
+-    const { id, planPath, forCommit } = chosen[0].entry;
++    if (rows.length === 0) return NO_AUTHORITY;
+     const git = (args) => gitFn("git", ["-C", projectDir, ...args], { encoding: "buffer", maxBuffer: 64 * 1024 * 1024, shell: false });
+-    if (git(["merge-base", "--is-ancestor", forCommit, candidate.commit]).status !== 0) return NO_AUTHORITY;
+     const sha = (path) => {
+       const shown = git(["show", `${candidate.commit}:${path}`]);
+       return shown.status === 0 && Buffer.isBuffer(shown.stdout) ? createHash("sha256").update(shown.stdout).digest("hex") : undefined;
+     };
+-    const specPath = `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
++    const specPathOf = (planPath) => `${planPath.includes("/") ? planPath.slice(0, planPath.lastIndexOf("/") + 1) : ""}spec.md`;
++    if (kind === RESIDUAL_KIND) {
++      // C34-RES: re-verifying a recorded residual acceptance after close-feature cleared activeFeature. `candidate` is the reviewed commit (before or at close),
++      // so it must be an ancestor of `forCommit` and carry that feature's PRD + sibling spec.md; among qualifying closed features the earliest close is the feature that owned it.
++      const qualifying = [];
++      for (const row of rows) {
++        const { id, planPath, forCommit } = row.entry;
++        if (git(["merge-base", "--is-ancestor", candidate.commit, forCommit]).status !== 0) continue;
++        const specPath = specPathOf(planPath);
++        const planSha256 = sha(planPath);
++        const specSha256 = planSha256 ? sha(specPath) : undefined;
++        if (planSha256 && specSha256) qualifying.push({ at: row.at, value: { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } });
++      }
++      if (qualifying.length === 0) return NO_AUTHORITY;
++      const earliest = Math.min(...qualifying.map((row) => row.at));
++      const chosen = qualifying.filter((row) => row.at === earliest);
++      return chosen.length === 1 ? chosen[0].value : NO_AUTHORITY;
++    }
++    const latest = Math.max(...rows.map((row) => row.at));
++    const chosen = rows.filter((row) => row.at === latest);
++    if (chosen.length !== 1) return NO_AUTHORITY;
++    const { id, planPath, forCommit } = chosen[0].entry;
++    if (git(["merge-base", "--is-ancestor", forCommit, candidate.commit]).status !== 0) return NO_AUTHORITY;
++    const specPath = specPathOf(planPath);
+     const planSha256 = sha(planPath);
+     const specSha256 = sha(specPath);
+     return planSha256 && specSha256 ? { source: "closed", featureId: id, planPath, specPath, planSha256, specSha256 } : NO_AUTHORITY;
+@@ -314,7 +333,7 @@ export function authorizeRecordedResidualAcceptance({
+   if (recordRefusal !== null) return { authorized: false, code: `${prefix}-${recordRefusal}` };
+ 
+   const verified = verifySignedAction({
+-    state, kind: RESIDUAL_KIND, prefix, candidate, recorded, anchors: trust.anchors, now,
++    state, kind: RESIDUAL_KIND, prefix, candidate, recorded, anchors: trust.anchors, now, projectDir,
+     subject: { criticReceiptSha256, findings: residualFindingList(findings), ...(approval.reasonClass === undefined ? {} : { reasonClass: approval.reasonClass }) },
+   });
+   if (!verified.ok) return { authorized: false, code: verified.code };
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.test.mjs b/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
+index 43a5ee42924feb03ac98dd6c62ac0850d2c684b9..50cfcf58f990b4f6de0ae546964a4734fdd2bb46 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.test.mjs
+@@ -675,6 +675,7 @@ try {
+   // D227: `reasonClass` sets both the class the subject was signed with and the class the record carries; `signedClass` /
+   // `recordClass` override one side to prove the binding both ways. Absent (undefined) adds no key, so every older case is unchanged.
+   const raRecord = ({ key, findings = RA_FINDINGS, receipt = RA_RECEIPT, candidate = { commit: COMMIT, tree: TREE }, signWith = key.privateKey,
++    featureId = "demo-feature", planSha256 = PLAN_SHA, specSha256 = SPEC_SHA,
+     reasonClass, signedClass = reasonClass, recordClass = reasonClass }) => {
+     const action = {
+       kind: RA_KIND,
+@@ -682,7 +683,7 @@ try {
+       expiresAt: EXPIRES,
+     };
+     const intent = createPoApprovalIntent({
+-      kind: "critical-action", featureId: "demo-feature", planSha256: PLAN_SHA, specSha256: SPEC_SHA, candidate,
++      kind: "critical-action", featureId, planSha256, specSha256, candidate,
+       policyRevision: "critical-human-proof-v1", subjectSha256: criticalActionSha256(action), decision: "approved",
+     });
+     const proof = {
+@@ -941,7 +942,83 @@ try {
+     const later = { commit: f.git("rev-parse", "HEAD"), tree: f.git("rev-parse", "HEAD^{tree}") };
+     const laterRecord = approvalRecord({ key, threatModel: f.threatModel, candidate: later, planSha256: f.planSha256, specSha256: f.specSha256 });
+     assert.notEqual(call(f.root, closedState(laterRecord, [closedEntry(f)]), { candidate: later }).authorized, true, "a spec that is not in the candidate tree");
+-    assert.equal(criticalActionAuthority({ state: { closedFeatures: [closedEntry(f)] }, kind: "deploy", candidate: f.candidate, projectDir: f.root }).source, "none", "only a push uses a closed feature");
++    assert.equal(criticalActionAuthority({ state: { closedFeatures: [closedEntry(f)] }, kind: "deploy", candidate: f.candidate, projectDir: f.root }).source, "none", "only push and residual acceptance use a closed feature");
++  });
++
++  // C34-RES: post-close verification of an already-signed residual Critic acceptance (`accept-residual-critic-findings`).
++  // After `close-feature` clears `activeFeature` and `planApproval`, release/push Verify re-verifies the private residual record
++  // bound to the reviewed commit R (`R` is an ancestor of `forCommit`). Authority resolves from the closed feature that owned `R`.
++  check("CF3 post-close signed residual acceptance verifies against the closed feature that owned the reviewed commit without re-signing", () => {
++    const { key, root } = raSigRoot();
++    const git = (...args) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
++    git("init", "--quiet");
++    mkdirSync(join(root, "specs", "prior"), { recursive: true });
++    writeFileSync(join(root, "specs", "prior", "prd.md"), "# Prior PRD\n");
++    writeFileSync(join(root, "specs", "prior", "spec.md"), "# Prior Spec\n");
++    git("add", "-A");
++    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "close prior feature");
++    const priorCloseCommit = git("rev-parse", "HEAD");
++
++    const prd = "# Onboarding PRD\n";
++    const spec = "# Onboarding Spec\n";
++    mkdirSync(join(root, "specs", "onboarding"), { recursive: true });
++    writeFileSync(join(root, "specs", "onboarding", "prd.md"), prd);
++    writeFileSync(join(root, "specs", "onboarding", "spec.md"), spec);
++    writeFileSync(join(root, "app.mjs"), "export const v = 1;\n");
++    git("add", "-A");
++    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "reviewed candidate R");
++    const reviewed = { commit: git("rev-parse", "HEAD"), tree: git("rev-parse", "HEAD^{tree}") };
++    const planSha256 = sha256Of(prd);
++    const specSha256 = sha256Of(spec);
++
++    // Signed while onboarding-f1 was active, over its exact planSha256 + specSha256 + reviewed candidate R.
++    const record = raRecord({ key, candidate: reviewed, featureId: "onboarding-f1", planSha256, specSha256 });
++
++    // Feature closes at descendant commit C, then a post-close handover commit D follows, then a later feature F2 opens and closes at E.
++    mkdirSync(join(root, "docs"), { recursive: true });
++    writeFileSync(join(root, "docs", "close.md"), "closed\n");
++    git("add", "-A");
++    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "close onboarding-f1");
++    const onboardingCloseCommit = git("rev-parse", "HEAD");
++
++    mkdirSync(join(root, "specs", "later"), { recursive: true });
++    writeFileSync(join(root, "specs", "later", "prd.md"), "# Later PRD\n");
++    writeFileSync(join(root, "specs", "later", "spec.md"), "# Later Spec\n");
++    git("add", "-A");
++    git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "close later feature");
++    const laterCloseCommit = git("rev-parse", "HEAD");
++
++    const postCloseState = {
++      closedFeatures: [
++        { id: "prior-f0", planPath: "specs/prior/prd.md", closedAt: "2026-10-01T10:00:00.000Z", closedBy: "PO", forCommit: priorCloseCommit },
++        { id: "onboarding-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: onboardingCloseCommit },
++        { id: "later-f2", planPath: "specs/later/prd.md", closedAt: "2026-11-21T22:00:00.000Z", closedBy: "PO", forCommit: laterCloseCommit },
++      ],
++      residualAcceptance: { lastAccepted: record },
++      criticalProofConsumption: [{ proofSha256: record.criticalProof.proofSha256, kind: "accept-residual-critic-findings", consumedAt: NOW }],
++    };
++
++    const verified = raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed });
++    assert.equal(verified.code, "RESIDUAL-PROOF-VERIFIED", JSON.stringify(verified));
++    assert.equal(verified.authorized, true);
++
++    // Negative controls: expired, tampered finding, unconsumed proof, untrusted key, non-ancestor forCommit, or ambiguous closedAt all fail closed.
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed, now: "2099-01-01T00:00:00.000Z" }).code, "RESIDUAL-PROOF-EXPIRED");
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, { ...postCloseState, criticalProofConsumption: [] }, { candidate: reviewed }).code, "RESIDUAL-PROOF-NOT-CONSUMED");
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, postCloseState, { candidate: reviewed, findings: [{ id: "f".repeat(64), severity: "minor" }] }).code, "RESIDUAL-PROOF-BINDING-MISMATCH");
++    const nonAncestorState = {
++      ...postCloseState,
++      closedFeatures: [{ id: "onboarding-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: priorCloseCommit }],
++    };
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, nonAncestorState, { candidate: reviewed }).code, "RESIDUAL-PROOF-STATE-AUTHORITY");
++    const ambiguousState = {
++      ...postCloseState,
++      closedFeatures: [
++        { id: "onboarding-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: onboardingCloseCommit },
++        { id: "duplicate-f1", planPath: "specs/onboarding/prd.md", closedAt: "2026-11-21T20:00:00.000Z", closedBy: "PO", forCommit: onboardingCloseCommit },
++      ],
++    };
++    assert.equal(raCall(authorizeRecordedResidualAcceptance, root, ambiguousState, { candidate: reviewed }).code, "RESIDUAL-PROOF-STATE-AUTHORITY");
+   });
+ 
+   process.stdout.write(`\n${checks}/${checks} critical-action authorization checks passed\n`);
+diff --git a/plugins/pipeline-core/lib/review-admission-read.mjs b/plugins/pipeline-core/lib/review-admission-read.mjs
+index e54c795f51b9f0ba6e0204e98d98c47ffbfa9f07..27c9e86dc248a56108ab8aab17b66acedf8c452e 100644
+--- a/plugins/pipeline-core/lib/review-admission-read.mjs
++++ b/plugins/pipeline-core/lib/review-admission-read.mjs
+@@ -1190,30 +1190,32 @@ export function residualFindingId(finding) {
+ 
+ // A failed receipt qualifies only through a PO acceptance bound to the exact open findings, all minor.
+ // Returns the record fragment, or null (the caller keeps CVL-CRITIC-FAILED) on any shortfall.
+-function residualAcceptanceFor({ common, criticPacketId, critic, criticReceiptSha256 }, deps) {
++function residualAcceptanceOutcome({ common, criticPacketId, critic, criticReceiptSha256 }, deps) {
+   const acceptance = deps.residualAcceptance;
+-  if (acceptance === undefined || acceptance === null || typeof deps.verifyResidualAcceptanceFn !== "function") return null;
++  if (acceptance === undefined || acceptance === null || typeof deps.verifyResidualAcceptanceFn !== "function") return { fragment: null, refusalCode: null };
+   try {
+     const readOpen = deps.readOpenFindingsFn ?? (({ controlRoot, packetId }) => readConsumedCandidateResult({ controlRoot, packetId }).result.verdict.findings);
+     const open = readOpen({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId: criticPacketId });
+     if (!Array.isArray(open) || open.length === 0 || open.length !== critic.findingCount
+-      || !open.every(finding => finding !== null && typeof finding === "object" && (finding.severity === "minor" || finding.severity === "major"))) return null;
+-    // D227: a major is accepted only when the acceptance names the reason class; a minor-only list carries none; a blocker never qualifies.
+-    if (residualReasonClassRefusal(open, acceptance.reasonClass) !== null) return null;
++      || !open.every(finding => finding !== null && typeof finding === "object" && (finding.severity === "minor" || finding.severity === "major"))) return { fragment: null, refusalCode: "RESIDUAL-OPEN-FINDINGS-INVALID" };
++    const classRefusal = residualReasonClassRefusal(open, acceptance.reasonClass);
++    if (classRefusal !== null) return { fragment: null, refusalCode: `RESIDUAL-PROOF-${classRefusal}` };
+     const withMajor = open.some(finding => finding.severity === "major");
+     const expected = open.map(finding => ({ id: residualFindingId(finding), severity: finding.severity }))
+       .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+     if (acceptance.candidate?.commit !== critic.candidate.commit || acceptance.candidate?.tree !== critic.candidate.tree
+       || acceptance.criticReceiptSha256 !== criticReceiptSha256
+-      || canonicalJson(acceptance.findings) !== canonicalJson(expected)) return null;
++      || canonicalJson(acceptance.findings) !== canonicalJson(expected)) return { fragment: null, refusalCode: "RESIDUAL-PROOF-BINDING-MISMATCH" };
+     const verdict = deps.verifyResidualAcceptanceFn({ acceptance, candidate: { ...critic.candidate }, criticReceiptSha256, findings: expected,
+       ...(acceptance.reasonClass === undefined ? {} : { reasonClass: acceptance.reasonClass }) });
+-    if (verdict?.authorized !== true || typeof verdict.mode !== "string" || verdict.mode.length === 0) return null;
+-    // A minor-only fragment keeps its exact four keys (it is part of recorded v3 lifecycle receipts); only an accepted major adds the class.
+-    return Object.freeze(withMajor
++    if (verdict?.authorized !== true || typeof verdict.mode !== "string" || verdict.mode.length === 0) {
++      return { fragment: null, refusalCode: typeof verdict?.code === "string" && verdict.code.length > 0 ? verdict.code : null };
++    }
++    const fragment = Object.freeze(withMajor
+       ? { basis: RESIDUAL_ACCEPTANCE_CLASS_BASIS, mode: verdict.mode, acceptanceSha256: bytesSha256(canonicalJson(acceptance)), findings: expected, reasonClass: acceptance.reasonClass }
+       : { basis: RESIDUAL_ACCEPTANCE_BASIS, mode: verdict.mode, acceptanceSha256: bytesSha256(canonicalJson(acceptance)), findings: expected });
+-  } catch { return null; }
++    return { fragment, refusalCode: null };
++  } catch { return { fragment: null, refusalCode: "RESIDUAL-READ-FAILED" }; }
+ }
+ 
+ /**
+@@ -1254,11 +1256,13 @@ export function readBoundConsumedCriticReceipt({ gitCommonDir, criticPacketId, c
+   const criticReceiptSha256 = bytesSha256(canonicalJson(critic));
+   let residual = null;
+   if (failedReceipt) {
+-    residual = residualAcceptanceFor({ common, criticPacketId, critic, criticReceiptSha256 }, deps);
++    const outcome = residualAcceptanceOutcome({ common, criticPacketId, critic, criticReceiptSha256 }, deps);
++    residual = outcome.fragment;
+     if (residual === null) {
+-      // N36: with an acceptance on record the usual cause is that it no longer verifies (the signature window is short), not that none exists.
++      // N36 + C34-RES: surface the exact verifier refusal code alongside the repair so post-close or expiry causes are never masked.
+       if (deps.residualAcceptance !== undefined && deps.residualAcceptance !== null) {
+-        cvlFail("CVL-CRITIC-FAILED", `Critic findings remain unresolved and the recorded PO residual acceptance no longer verifies (most often it has expired, the signature window is short, or it does not match the open findings); capture it again with pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet ${criticPacketId} and approve it again, then retry`);
++        const causeClause = outcome.refusalCode ? ` (cause: ${outcome.refusalCode})` : "";
++        cvlFail("CVL-CRITIC-FAILED", `Critic findings remain unresolved and the recorded PO residual acceptance no longer verifies${causeClause} (most often it has expired, the signature window is short, or it does not match the open findings); capture it again with pipeline-state.mjs approve-residual-acceptance --by <name> --critic-packet ${criticPacketId} and approve it again, then retry`);
+       }
+       cvlFail("CVL-CRITIC-FAILED", "Critic findings remain unresolved; Verify cannot attest this candidate. Correct them through a dispatch and run a Critic delta round on the new candidate; only minor findings, or a major no commit can correct, can instead get a PO residual acceptance (pipeline-state.mjs approve-residual-acceptance, the PO's own attended step), and a statement in chat is not one.");
+     }

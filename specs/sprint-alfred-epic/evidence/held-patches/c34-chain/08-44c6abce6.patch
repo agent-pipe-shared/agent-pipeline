@@ -1,0 +1,938 @@
+diff --git a/pipeline.user.yaml b/pipeline.user.yaml
+index 0a0e98eccd5a6717ddfd67c0a4c6bb5fc6563707..ee5f1c77af1febd7c514d85acf1c334663a1f24a 100644
+--- a/pipeline.user.yaml
++++ b/pipeline.user.yaml
+@@ -5,7 +5,7 @@ autonomy:
+   branch_model: "feature-branch"
+   push_policy: "gated"
+   wip_limit: 3
+-core_registry_sha256: "4514c3fd02184102b46206a5e01ce6eab4edbc6756206fab3aeab47287ed9ea7"
++core_registry_sha256: "637c10fc28f29675412f12d834faa2b7bde64185429ca72e358e1d6a44476f34"
+ critic_export:
+   mode: "allowlisted"
+   rules:
+@@ -57,7 +57,7 @@ routing:
+         runner: "antigravity"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.1-pro-high"
++          value: "gemini-4-carbon-high"
+         state: "unavailable"
+         status: "pipeline.antigravity-sandbox-execution-receipt.v1"
+       claude:
+@@ -150,7 +150,7 @@ routing:
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.8-flash-high"
++          value: "gemini-4-neon-high"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+@@ -171,11 +171,11 @@ routing:
+         unavailable: "defer"
+     implement:
+       antigravity:
+-        effort: "medium"
++        effort: "high"
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.8-flash-medium"
++          value: "gemini-4-hydrogen-high"
+         state: "opt-in"
+         unavailable: "defer"
+       claude:
+@@ -200,7 +200,7 @@ routing:
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.8-flash-low"
++          value: "gemini-4-hydrogen-low"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+@@ -225,7 +225,7 @@ routing:
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.8-flash-medium"
++          value: "gemini-4-hydrogen-medium"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+@@ -250,7 +250,7 @@ routing:
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.8-flash-high"
++          value: "gemini-4-neon-high"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+@@ -275,7 +275,7 @@ routing:
+         evidence: "dispatch-receipt"
+         selector:
+           kind: "model-id"
+-          value: "gemini-3.8-flash-high"
++          value: "gemini-4-neon-high"
+         state: "unavailable"
+         unavailable: "defer"
+       claude:
+@@ -302,7 +302,7 @@ routing:
+           evidence: "dispatch-receipt"
+           selector:
+             kind: "model-id"
+-            value: "gemini-3.1-pro-high"
++            value: "gemini-4-carbon-high"
+           state: "unavailable"
+           unavailable: "defer"
+         claude:
+@@ -327,7 +327,7 @@ routing:
+           evidence: "dispatch-receipt"
+           selector:
+             kind: "model-id"
+-            value: "gemini-3.8-flash-high"
++            value: "gemini-4-neon-high"
+           state: "unavailable"
+           unavailable: "defer"
+         claude:
+@@ -353,7 +353,7 @@ routing:
+           evidence: "dispatch-receipt"
+           selector:
+             kind: "model-id"
+-            value: "gemini-3.1-pro-high"
++            value: "gemini-4-carbon-high"
+           state: "unavailable"
+           unavailable: "defer"
+         claude:
+@@ -378,7 +378,7 @@ routing:
+           evidence: "dispatch-receipt"
+           selector:
+             kind: "model-id"
+-            value: "gemini-3.8-flash-high"
++            value: "gemini-4-neon-high"
+           state: "unavailable"
+           unavailable: "defer"
+         claude:
+@@ -404,7 +404,7 @@ routing:
+           evidence: "dispatch-receipt"
+           selector:
+             kind: "model-id"
+-            value: "gemini-3.8-flash-high"
++            value: "gemini-4-neon-high"
+           state: "unavailable"
+           unavailable: "defer"
+         claude:
+@@ -429,7 +429,7 @@ routing:
+           evidence: "dispatch-receipt"
+           selector:
+             kind: "model-id"
+-            value: "gemini-3.8-flash-high"
++            value: "gemini-4-neon-high"
+           state: "unavailable"
+           unavailable: "defer"
+         claude:
+diff --git a/plugins/pipeline-core/config/model-list-prices.json b/plugins/pipeline-core/config/model-list-prices.json
+index d4470ad04d7152b0bf9c75b18a1bb70e6c089f71..3cbd37a2451caf1fd88da7dd524a62213c36831a 100644
+--- a/plugins/pipeline-core/config/model-list-prices.json
++++ b/plugins/pipeline-core/config/model-list-prices.json
+@@ -1,12 +1,16 @@
+ {
+   "$comment": "List-price table for the ESTIMATED dollar half of the Antigravity and Codex token rows of plugins/pipeline-core/scripts/usage-ledger.mjs (--row ... --antigravity-transcript|--codex-rollout). US dollars per million tokens. cachedInput null = cached tokens are priced at the input price (an upper bound). A model name is matched by the longest listed name that is a prefix of the observed or configured name (tier and effort suffixes such as -medium, -high, -low, -tiered-high are dropped first). Check every value against the vendor pages before relying on it; this table is NOT the Claude price table (scripts/model-prices.json, policies/model-policy.md section 6).",
+-  "asOf": "2026-11-19",
+-  "source": "third-party list-price trackers, 2026-11-19; not verified against the vendor page; estimate",
++  "asOf": "2026-11-21",
++  "source": "third-party list-price trackers, 2026-11-21; not verified against the vendor page; estimate",
+   "note": "Every value is an estimate with low confidence. Vendor pages win: when a vendor page and this table disagree, the vendor page is right and this table is to be corrected.",
+   "models": {
+     "gpt-5.3-codex": { "input": 1.75, "cachedInput": 0.175, "output": 14.0, "note": "low confidence; API dollar list price, not ChatGPT credits" },
+     "gpt-5.2-codex": { "input": 1.75, "cachedInput": 0.175, "output": 14.0, "note": "low confidence; API dollar list price, not ChatGPT credits" },
+     "gpt-5-codex": { "input": 1.25, "cachedInput": null, "output": 10.0, "note": "low confidence; no cached-input price listed, cached tokens are priced at the input price (upper bound); API dollar list price, not ChatGPT credits" },
++    "gemini-4-carbon": { "input": 2.0, "cachedInput": 0.2, "output": 12.0, "note": "low confidence estimate; Gemini 4 frontier tier placeholder pending verified vendor API rate card" },
++    "gemini-4-argon": { "input": 2.0, "cachedInput": 0.2, "output": 12.0, "note": "low confidence estimate; Gemini 4 frontier tier placeholder pending verified vendor API rate card" },
++    "gemini-4-neon": { "input": 1.5, "cachedInput": 0.15, "output": 7.5, "note": "low confidence estimate; Gemini 4 worker tier placeholder pending verified vendor API rate card" },
++    "gemini-4-hydrogen": { "input": 1.5, "cachedInput": 0.15, "output": 7.5, "note": "low confidence estimate; Gemini 4 worker/efficient tier placeholder pending verified vendor API rate card" },
+     "gemini-3.8-flash": { "input": 1.5, "cachedInput": 0.15, "output": 7.5, "note": "low confidence; two conflicting listings exist, the higher one is used (PO decision 2026-11-19), the introductory 0.75 / 3.75 listing is not used" },
+     "gemini-3.6-flash": { "input": 1.5, "cachedInput": 0.15, "output": 7.5, "note": "low confidence; two conflicting listings exist, the higher one is used (PO decision 2026-11-19), the introductory 0.75 / 3.75 listing is not used" },
+     "gemini-3.1-pro": { "input": 2.0, "cachedInput": 0.2, "output": 12.0, "note": "low confidence; listed for prompts up to 200K context" },
+diff --git a/plugins/pipeline-core/config/runner-mappings.json b/plugins/pipeline-core/config/runner-mappings.json
+index 7ff87a46d69885598ec54d0f1fcf4863ec8fa33d..08618dd02e7f189c3f02fa0fa17730e3c4e0ee72 100644
+--- a/plugins/pipeline-core/config/runner-mappings.json
++++ b/plugins/pipeline-core/config/runner-mappings.json
+@@ -43,25 +43,31 @@
+     },
+     "antigravity": {
+       "capabilities": {
+-        "design": "gemini-3.1-pro-high",
+-        "implement": "gemini-3.8-flash-high",
+-        "mechanic": "gemini-3.8-flash-low",
+-        "deep": "gemini-3.8-flash-high",
+-        "review": "gemini-3.1-pro-high"
++        "design": "gemini-4-carbon-high",
++        "implement": "gemini-4-hydrogen-high",
++        "mechanic": "gemini-4-hydrogen-low",
++        "deep": "gemini-4-neon-high",
++        "review": "gemini-4-neon-high"
+       },
+       "aliases": {
+         "flash-high": "gemini-3.8-flash-high",
+         "flash-medium": "gemini-3.8-flash-medium",
+         "flash-low": "gemini-3.8-flash-low",
+-        "pro-high": "gemini-3.1-pro-high",
+-        "pro-low": "gemini-3.1-pro-low"
++        "pro-high": "gemini-4-carbon-high",
++        "pro-low": "gemini-4-carbon-low",
++        "carbon-high": "gemini-4-carbon-high",
++        "neon-high": "gemini-4-neon-high",
++        "neon-medium": "gemini-4-neon-medium",
++        "hydrogen-high": "gemini-4-hydrogen-high",
++        "hydrogen-medium": "gemini-4-hydrogen-medium",
++        "hydrogen-low": "gemini-4-hydrogen-low"
+       },
+       "directSelectors": {
+-        "design": { "kind": "model-id", "value": "gemini-3.1-pro-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "review": { "kind": "model-id", "value": "gemini-3.1-pro-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "implement": { "kind": "model-id", "value": "gemini-3.8-flash-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "mechanic": { "kind": "model-id", "value": "gemini-3.8-flash-low", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
+-        "deep": { "kind": "model-id", "value": "gemini-3.8-flash-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" }
++        "design": { "kind": "model-id", "value": "gemini-4-carbon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "review": { "kind": "model-id", "value": "gemini-4-neon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "implement": { "kind": "model-id", "value": "gemini-4-hydrogen-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "mechanic": { "kind": "model-id", "value": "gemini-4-hydrogen-low", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" },
++        "deep": { "kind": "model-id", "value": "gemini-4-neon-high", "resolutionStatus": "observed-model-id", "resolutionEvidence": "agy-models" }
+       },
+       "effortMode": "identity"
+     }
+diff --git a/plugins/pipeline-core/config/runner-profiles-v3.json b/plugins/pipeline-core/config/runner-profiles-v3.json
+index 7dcb23c7d4cf724aaf612354d809584de6537612..accfc16f591b5417260a1632587d00b431f768a4 100644
+--- a/plugins/pipeline-core/config/runner-profiles-v3.json
++++ b/plugins/pipeline-core/config/runner-profiles-v3.json
+@@ -36,7 +36,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.1-pro-high"
++            "value": "gemini-4-carbon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -68,7 +68,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -102,7 +102,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.1-pro-high"
++            "value": "gemini-4-carbon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -134,7 +134,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -168,7 +168,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -200,7 +200,7 @@
+           "state": "unavailable",
+           "selector": {
+             "kind": "model-id",
+-            "value": "gemini-3.8-flash-high"
++            "value": "gemini-4-neon-high"
+           },
+           "effort": "high",
+           "unavailable": "defer",
+@@ -235,9 +235,9 @@
+         "state": "opt-in",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-medium"
++          "value": "gemini-4-hydrogen-high"
+         },
+-        "effort": "medium",
++        "effort": "high",
+         "unavailable": "defer",
+         "evidence": "dispatch-receipt"
+       }
+@@ -267,7 +267,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-low"
++          "value": "gemini-4-hydrogen-low"
+         },
+         "effort": "low",
+         "unavailable": "defer",
+@@ -299,7 +299,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-high"
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -331,7 +331,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-high"
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -427,7 +427,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-high"
++          "value": "gemini-4-neon-high"
+         },
+         "effort": "high",
+         "unavailable": "defer",
+@@ -459,7 +459,7 @@
+         "state": "unavailable",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.8-flash-medium"
++          "value": "gemini-4-hydrogen-medium"
+         },
+         "effort": "medium",
+         "unavailable": "defer",
+@@ -515,7 +515,7 @@
+         "runner": "antigravity",
+         "selector": {
+           "kind": "model-id",
+-          "value": "gemini-3.1-pro-high"
++          "value": "gemini-4-carbon-high"
+         },
+         "effort": "high",
+         "isolation": "selected-sandbox-network-open-read-only",
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index ad0cc9125a2915a6c19f708e8cc0bb4e03fce045..12cf60ae4e95eaef277e3b2f0df6eee5ee7d590c 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -12,9 +12,9 @@
+ //   * the alias (Model) is only in the parent's call; every child call carries the RESOLVED modelName. MEASURED (M4c/M10, 2026-11-07): the
+ //     alias does NOT select a model -- `flash` AND `pro` both resolved to `gemini-3.8-flash-tiered`, and a child launched WITHOUT a Model
+ //     inherits the main session's model (`gemini-4-argon-medium`). The child's modelName is therefore only COMPARED with the registry's
+-//     Antigravity cell for its duty and RECORDED (G20-43, PO 2026-11-07: record instead of refuse); a mismatch is never a denial. The routing
+-//     is: goldfish-implementor flash medium, goldfish-deep flash high, goldfish-mechanic flash low (all Model `flash`), the Critic inherits
+-//     (no Model);
++//     Antigravity cell for its duty and RECORDED (G20-43, PO 2026-11-07; C34 Gemini 4 update: record instead of refuse); a mismatch is never a
++//     denial. The routing is: goldfish-implementor gemini-4-hydrogen-high, goldfish-deep gemini-4-neon-high, goldfish-mechanic
++//     gemini-4-hydrogen-low (all Model `flash`), the Critic inherits (no Model);
+ //   * invoke_subagent args are FLAT (TypeName, Role, Prompt, Model, Workspace) and may be JSON-string-encoded ("\"flash\"").
+ //
+ // Measured by the M4b run (scratch/agy-m4b-findings.md, specs/sprint-alfred-epic/evidence/held-patches/w258-c20-agy-native-isolation.notes.md):
+@@ -128,9 +128,9 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+   // G20-43: the resolved model is RECORDED next to the expected registry cell and never refused. The host's Model alias does not select a
+   // model (measured), so a refusal here only blocked every happy-path child with a repair nobody could run.
+   const resolved = input?.modelName ?? null;
+-  // C23 (Antigravity greenfield report): the host names the configured model family with its own alias (gemini-3-flash-agent for gemini-3.8-flash-medium), so a notice on every child call
+-  // said nothing the reader could act on. The same family is recorded as tier-match, and only another family earns the notice.
+-  const tierOf = (value) => { const name = normalizeModel(value); return /flash.?lite/u.test(name) ? "flash-lite" : /flash/u.test(name) ? "flash" : /(?:^|-)pro(?:-|$)/u.test(name) ? "pro" : null; };
++  // C23 / C34 (Antigravity greenfield F4a): the host names the configured model family with its own alias (e.g. gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high), so a notice
++  // on every child call said nothing the reader could act on. Gemini 4 neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
++  const tierOf = (value) => { const name = normalizeModel(value); return /flash.?lite/u.test(name) ? "flash-lite" : /(?:flash|neon|hydrogen)/u.test(name) ? "flash" : /(?:^|-)(?:pro|carbon|argon)(?:-|$)/u.test(name) ? "pro" : null; };
+   const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOf(resolved) !== null && tierOf(resolved) === tierOf(expected.value) ? "tier-match" : "mismatch";
+   const modelCheck = { status, resolved, expected };
+   if (status !== "mismatch") return { ok: true, attributed, modelCheck };
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs
+index 9a77f88270b545ade3147439531346fe5d298420..bd4b2e950631b586d4b35659dee47232c6018e88 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-native-goldfish-dispatch-needs-consent-and-has-no-parent-binding.test.mjs
+@@ -200,14 +200,17 @@ test("G20-43: a child whose resolved modelName differs from the selected model i
+     assert.equal(matched.modelCheck.status, "match");
+     assert.equal(matched.notice, undefined);
+     assert.doesNotMatch(runAdapter(fx, right).stderr, /agy-native-child-model-mismatch/u);
+-    // C23: the host's alias of the configured family is recorded as a tier match, without a notice on every child call; another family still gets it.
+-    const family = (expected, resolved) => expected.replace(/flash.*|pro.*/u, "") + resolved;
+-    const tierName = selectedModel("implement").includes("pro") ? "pro" : "flash";
+-    const sameFamily = payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: family(selectedModel("implement"), `${tierName}-agent`), toolCall: childCall });
+-    const tiered = evaluateNativeChildCall(sameFamily);
+-    assert.equal(tiered.modelCheck.status, "tier-match", JSON.stringify(tiered.modelCheck));
+-    assert.equal(tiered.notice, undefined);
+-    assert.doesNotMatch(runAdapter(fx, sameFamily).stderr, /agy-native-child-model-mismatch/u);
++    // C23 / C34 (F4a, QG-04 restated): the host's alias of the configured family (e.g. gemini-4-hydrogen-tiered-high or gemini-3-flash-agent) is recorded as a tier match, without a notice; another family (carbon/pro) still gets it.
++    for (const resolvedAlias of ["gemini-4-hydrogen-tiered-high", "gemini-4-neon-medium", "gemini-3-flash-agent"]) {
++      const sameFamily = payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: resolvedAlias, toolCall: childCall });
++      const tiered = evaluateNativeChildCall(sameFamily);
++      assert.equal(tiered.modelCheck.status, "tier-match", `${resolvedAlias}: ${JSON.stringify(tiered.modelCheck)}`);
++      assert.equal(tiered.notice, undefined);
++      assert.doesNotMatch(runAdapter(fx, sameFamily).stderr, /agy-native-child-model-mismatch/u);
++    }
++    const proMismatch = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "gemini-4-carbon-high", toolCall: childCall }));
++    assert.equal(proMismatch.modelCheck.status, "mismatch");
++    assert.match(proMismatch.notice, /AGY-NATIVE-CHILD-MODEL-NOTICE/u);
+     // Every other check still governs: an ambiguous binding is still refused whatever the model.
+     mkdirSync(join(fx.brain, "44444444-dddd-4ddd-8ddd-000000000004"), { recursive: true });
+     descriptor(fx, CHILD, "goldfish-implementor", "SUBAGENT_STATE_ALIVE", "44444444-dddd-4ddd-8ddd-000000000004");
+@@ -216,14 +219,14 @@ test("G20-43: a child whose resolved modelName differs from the selected model i
+   } finally { rmSync(fx.base, { recursive: true, force: true }); }
+ });
+ 
+-// G20-43 routing (PO 2026-11-07): the Critic inherits the session model (no Model parameter); implementor = flash medium, deep = flash high,
+-// mechanic = flash low. The Model alias exists only for the three Goldfish roles and is always `flash`.
+-test("G20-43: the registry routes implementor flash-medium, deep flash-high, mechanic flash-low and the Critic to the session model", async () => {
++// G20-43 / C34 routing (QG-04 restated, PO 2026-11-21): the Critic inherits the session model (no Model parameter); implementor = gemini-4-hydrogen-high,
++// deep = gemini-4-neon-high, mechanic = gemini-4-hydrogen-low. The Model alias exists only for the three Goldfish roles and is always `flash`.
++test("G20-43: the registry routes implementor hydrogen-high, deep neon-high, mechanic hydrogen-low and the Critic to the session model", async () => {
+   const route = (duty) => registeredFunctionalTaskRoutes().taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === `duty.${duty}`);
+   const cell = (duty) => ({ selector: route(duty).selector ?? route(duty).cell.selector, effort: route(duty).effort ?? route(duty).cell.effort });
+-  assert.deepEqual([cell("implement").selector.value, cell("implement").effort], ["gemini-3.8-flash-medium", "medium"]);
+-  assert.deepEqual([cell("deep").selector.value, cell("deep").effort], ["gemini-3.8-flash-high", "high"]);
+-  assert.deepEqual([cell("mechanic").selector.value, cell("mechanic").effort], ["gemini-3.8-flash-low", "low"]);
++  assert.deepEqual([cell("implement").selector.value, cell("implement").effort], ["gemini-4-hydrogen-high", "high"]);
++  assert.deepEqual([cell("deep").selector.value, cell("deep").effort], ["gemini-4-neon-high", "high"]);
++  assert.deepEqual([cell("mechanic").selector.value, cell("mechanic").effort], ["gemini-4-hydrogen-low", "low"]);
+   for (const duty of ["implement", "deep", "mechanic"]) assert.equal(route(duty).nativeTier, "flash", duty);
+   for (const duty of ["critic_normal", "critic_high_risk"]) {
+     assert.equal(cell(duty).selector.value, "inherit", duty);
+@@ -773,7 +776,7 @@ test("M4b: the guard admits the take-over command as an exact argv shape, nothin
+   ]) assert.equal(admitted(args), false, args);
+ });
+ 
+-// C31-B6 / L15: the notice named no repair. A real mismatch (an unknown family) now says what to do for both ways it can happen.
++// C31-B6 / L15 (QG-04 restated for C34 F4a): a real mismatch (another tier or unknown family) says what to do for both ways it can happen; gemini-4-hydrogen-tiered-high is now a tier-match.
+ test("C31-B6: the child model notice names both repairs; a tier match still earns no notice", async () => {
+   const fx = brainFixture();
+   try {
+@@ -781,14 +784,13 @@ test("C31-B6: the child model notice names both repairs; a tier match still earn
+     writeFileSync(join(fx.workspace, "x.txt"), "x\n");
+     const { evaluateNativeChildCall } = await loadModule();
+     const childCall = { name: "view_file", args: { AbsolutePath: join(fx.workspace, "x.txt") } };
+-    const odd = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "gemini-4-hydrogen-tiered-high", toolCall: childCall }));
++    const odd = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "claude-sonnet-5-5-medium", toolCall: childCall }));
+     assert.equal(odd.modelCheck.status, "mismatch");
+     assert.ok(odd.notice.includes('Model: "flash"'), odd.notice);
+     assert.match(odd.notice, /inherit/u);
+     assert.match(odd.notice, /modelCheck/u);
+     assert.equal(odd.notice.includes("\n"), false, "one notice line");
+-    const tierName = selectedModel("implement").includes("pro") ? "pro" : "flash";
+-    const same = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: selectedModel("implement").replace(/flash.*|pro.*/u, "") + `${tierName}-agent`, toolCall: childCall }));
++    const same = evaluateNativeChildCall(payload(fx, { conversationId: CHILD, lastUserInput: "", modelName: "gemini-4-hydrogen-tiered-high", toolCall: childCall }));
+     assert.equal(same.modelCheck.status, "tier-match");
+     assert.equal(same.notice, undefined);
+   } finally { rmSync(fx.base, { recursive: true, force: true }); }
+diff --git a/plugins/pipeline-core/lib/runner-profile-migration-v3.mjs b/plugins/pipeline-core/lib/runner-profile-migration-v3.mjs
+index 840f4e108a2d7d0fce449bf8f5c69ea75de8a682..e4853efd869d78b5e8dddeb8bd086b74860df036 100644
+--- a/plugins/pipeline-core/lib/runner-profile-migration-v3.mjs
++++ b/plugins/pipeline-core/lib/runner-profile-migration-v3.mjs
+@@ -79,11 +79,28 @@ const READ_DUTY_PREDECESSOR_REGISTRY_SHA256 = "12ec7be9e63630f0c3621761b2efb41f5
+ // it was refused (`frozen_mapping`) with no runnable repair. Since C23 routing is project-owned, so the refresh only fills what such a
+ // project lacks and keeps its values. An UNKNOWN digest (possibly a newer Core) keeps the refusal, so an
+ // older installed plugin still never rewrites a newer project's routes. Add the outgoing digest here whenever the registry changes.
++const GEMINI3_PREDECESSOR_REGISTRY_SHA256 = "4514c3fd02184102b46206a5e01ce6eab4edbc6756206fab3aeab47287ed9ea7";
+ const KNOWN_OLDER_REGISTRY_SHA256 = Object.freeze(new Set([
+   "c1641d49dc6e651e0ddbd19583322a067a4c8a2031275b94b10e70810bbcf0ac",
+   // C23: the registry before the shipped default of the Claude deep duty became `high`.
+   "20ee1ddb3fc4d717cc3fd93e6f22898611cb1737c41601fda1ed0d48cb4a9d4a",
++  // C34: the registry before Antigravity routes moved from Gemini 3 (retired gemini-3.1-pro-*) to Gemini 4.
++  GEMINI3_PREDECESSOR_REGISTRY_SHA256,
+ ]));
++const GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({
++  "profiles.epic.design_phase": ["gemini-3.1-pro-high", "high"],
++  "profiles.epic.execution_phase": ["gemini-3.8-flash-high", "high"],
++  "profiles.feature.design_phase": ["gemini-3.1-pro-high", "high"],
++  "profiles.feature.execution_phase": ["gemini-3.8-flash-high", "high"],
++  "profiles.mini.design_phase": ["gemini-3.8-flash-high", "high"],
++  "profiles.mini.execution_phase": ["gemini-3.8-flash-high", "high"],
++  "duties.implement": ["gemini-3.8-flash-medium", "medium"],
++  "duties.mechanic": ["gemini-3.8-flash-low", "low"],
++  "duties.deep": ["gemini-3.8-flash-high", "high"],
++  "duties.test_author": ["gemini-3.8-flash-high", "high"],
++  "duties.readiness": ["gemini-3.8-flash-high", "high"],
++  "duties.read": ["gemini-3.8-flash-medium", "medium"],
++});
+ const OID = /^[0-9a-f]{40}$/u;
+ const PLUGIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/u;
+ const PLUGIN_VERSION = /^[A-Za-z0-9][A-Za-z0-9.+_-]{0,127}$/u;
+@@ -100,34 +117,11 @@ const LEGACY_CLASSIFIER_BASELINES = Object.freeze({
+   ".codex/agents/critic-high-risk.toml": codexCustomAgentSeed("critic-high-risk"),
+   ".codex/agents/consult-advisor.toml": "",
+ });
+-// These seeds exist only in authenticated legacy -> V3 planning memory. They
+-// contain the minimum syntax required by the byte-preserving renderer and are
+-// never written before the V3-owned values replace them. The settings target
+-// is preserve-only for existing bytes; when it is absent, the resolver below
+-// obtains the fresh onboarding permission seed from its single owner.
++// These seeds exist only in authenticated legacy -> V3 planning memory for cold first materialization.
+ const LEGACY_V3_RUNTIME_SEEDS = Object.freeze({
+-  // Legacy consumer onboarding supports a project with no generated runtime
+-  // projections. These are renderer inputs only: planning keeps them in
+-  // memory, reports absent preimages, and the existing activation transaction
+-  // is the sole writer. Do not reuse the Slim Overlay calibration here; a
+-  // legacy project must derive its public runtime projection from its source.
+   ".claude/settings.json": "{}\n",
+   ".claude/pipeline.json": "{}\n",
+-  // The runtime manifest seed is deliberately ABSENT here: it is not this
+-  // dictionary's to restate. `.claude/pipeline.yaml` is a preserve-only
+-  // target for the YAML renderer (replaceClaudeTarget() in
+-  // runtime-projection-v3.mjs owns only modelRouting/criticExport/
+-  // session.keep_awake/language.human_facing; its `gates:` chapter is never
+-  // computed -- whatever the baseline seed carries for `gates:` is exactly
+-  // what a freshly materialized project keeps). A second, gates-less literal
+-  // here previously let a legacy migration with no prior `.claude/pipeline.yaml`
+-  // (an intentionally supported "cold" first materialization, see the comment
+-  // above) write a manifest with NO gates chapter at all -- unlike the
+-  // host-managed-Codex branch below, that write is never filtered out, so it
+-  // reaches disk (backlog/items/2026-08-08-two-manifest-literals-still-bypass-
+-  // the-single-seed-owner.md, wave-2 investigation, 2026-08-18). resolveLegacyRuntimeSeed()
+-  // below routes this one key through freshManifestBytes() instead, the same
+-  // single owner slimRuntimeSeed() already uses for slim V3 initialization.
++  // `.claude/pipeline.yaml` is resolved via resolveLegacyRuntimeSeed() -> freshManifestBytes().
+   ".codex/config.toml": "",
+   ".codex/agents/implementor.toml": codexCustomAgentSeed("implementor"),
+   ".codex/agents/critic.toml": codexCustomAgentSeed("critic"),
+@@ -223,39 +217,10 @@ function slimRuntimeSeed(relative, { overlayCalibration = true, rootDir, deps }
+   if (relative === ".claude/settings.json" && !overlayCalibration) return freshSettingsJsonBytes();
+   return SLIM_V3_RUNTIME_SEEDS[relative];
+ }
+-// Direction 2 of backlog/items/2026-08-08-two-manifest-literals-still-bypass-
+-// the-single-seed-owner.md asked whether "what does a fresh project get"
+-// (SLIM_V3_RUNTIME_SEEDS / slimRuntimeSeed() above) and "what does an
+-// existing project's absent target get repaired to" (LEGACY_V3_RUNTIME_SEEDS
+-// / resolveLegacyRuntimeSeed() above) should collapse into one seed table,
+-// now that both already resolve `.claude/pipeline.yaml` from the same single
+-// owner, freshManifestBytes(). Investigated for this fix and NOT unified,
+-// because the divergence that is left is meaningful, not accidental
+-// duplication: slimRuntimeSeed() answers a fresh-initialization question
+-// that has no legacy-repair analogue -- "is THIS caller the private overlay
+-// activating itself" (the `overlayCalibration` parameter, see the comment
+-// above this function) -- and returns the overlay's own committed
+-// calibration literal for that one caller (private-overlay-activation.mjs)
+-// or freshCalibrationBytes() for every other slim caller. A legacy v0/v1/v2
+-// source or a host-managed-Codex v3 project is, by definition, never a
+-// private overlay activating itself: it is an EXISTING consumer project
+-// whose absent target is being repaired, not a project choosing its own
+-// calibration identity at first materialization. resolveLegacyRuntimeSeed()
+-// therefore has nothing to branch on for `.claude/pipeline.json` and
+-// correctly falls back to the flat `"{}\n"` placeholder LEGACY_V3_RUNTIME_
+-// SEEDS carries for every legacy/repair caller alike. The two seed tables
+-// also fire under different trigger conditions (sourceKind alone selects
+-// the legacy/host-managed-Codex branch in runtimeBaselines(); the slim
+-// branch additionally requires the caller's explicit
+-// `initializeMissingRuntimeForSlimV3` opt-in). Folding both tables into one
+-// function would mean plumbing the overlay-activation distinction into code
+-// paths where it is meaningless (legacy/repair) or silently dropping it --
+-// exactly the "one function answering both questions" shape the item warned
+-// would make a future literal feel unsafe to remove. So the two concepts
+-// stay separate tables on purpose; only the sub-question they actually share
+-// -- which `gates` chapter `.claude/pipeline.yaml` gets -- is unified, and it
+-// already is, through freshManifestBytes() in both resolveLegacyRuntimeSeed()
+-// and slimRuntimeSeed().
++// slimRuntimeSeed() and resolveLegacyRuntimeSeed() remain separate tables on purpose:
++// slimRuntimeSeed() gates `.claude/pipeline.json` on `overlayCalibration` for first-time
++// private-overlay vs consumer initialization, whereas legacy/repair callers never initialize
++// an overlay calibration. Both share freshManifestBytes() for `.claude/pipeline.yaml`.
+ 
+ class IntentionalMigrationInterruption extends Error {
+   constructor(target) { super(`intentional interruption after ${target}`); this.name = "IntentionalMigrationInterruption"; }
+@@ -517,6 +482,22 @@ function refreshKnownV3RegistryDelta(parsed) {
+     const delta = present ? surface.staleDelta : surface.absentDelta;
+     compatibilityDeltas.push({ name: delta.name, path: surface.path, from: delta.from, to: delta.to });
+   }
++  if (previousBinding === GEMINI3_PREDECESSOR_REGISTRY_SHA256 && isObject(candidate.routing)) {
++    let upgradedCells = false;
++    for (const [slotPath, [oldModel, oldEffort]] of Object.entries(GEMINI3_ANTIGRAVITY_DEFAULTS)) {
++      const parts = slotPath.split(".");
++      const cell = parts.length === 3 ? candidate.routing.profiles?.[parts[1]]?.[parts[2]]?.antigravity : candidate.routing.duties?.[parts[1]]?.antigravity;
++      const target = parts.length === 3 ? registry.profiles?.[parts[1]]?.[parts[2]]?.antigravity : registry.duties?.[parts[1]]?.antigravity;
++      if (isObject(cell) && isObject(target) && cell.selector?.kind === "model-id" && cell.selector.value === oldModel && cell.effort === oldEffort) {
++        cell.selector = clone(target.selector);
++        cell.effort = target.effort;
++        upgradedCells = true;
++      }
++    }
++    if (upgradedCells && !compatibilityDeltas.some((entry) => entry.path === "routing")) {
++      compatibilityDeltas.push({ name: "closed-v3-routing-registry-refresh", path: "routing", from: "previous-public-core-registry", to: "current-public-core-registry" });
++    }
++  }
+ 
+   if (compatibilityDeltas.length === 0) return null;
+   const validation = validatePipelineUserV3(candidate, { source: SOURCE_FILE });
+diff --git a/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs b/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs
+index 999055384f2e87b0b0c825846e559c756b6d6e94..49d03e049e5b357ccc71ab2dffe636841c06665d 100644
+--- a/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs
+@@ -2076,10 +2076,50 @@ record("a later Codex activation adds only the Codex targets and shows no false
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++record("C34: a Gemini-3-pinned project migrates pin and default Antigravity cells to Gemini 4 while keeping custom overrides and open split packets intact", () => {
++  const GEMINI3_PIN = "4514c3fd02184102b46206a5e01ce6eab4edbc6756206fab3aeab47287ed9ea7";
++  const intent = v3Intent();
++  intent.core_registry_sha256 = GEMINI3_PIN;
++  intent.routing.profiles.epic.design_phase.antigravity.selector = { kind: "model-id", value: "gemini-3.1-pro-high" };
++  intent.routing.profiles.feature.design_phase.antigravity.selector = { kind: "model-id", value: "gemini-3.1-pro-high" };
++  intent.routing.profiles.epic.execution_phase.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-high" };
++  intent.routing.duties.advisory.antigravity.selector = { kind: "model-id", value: "gemini-3.1-pro-high" };
++  intent.routing.duties.implement.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-medium" };
++  intent.routing.duties.implement.antigravity.effort = "medium";
++  intent.routing.duties.mechanic.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-low" };
++  // Custom non-default user override on read.antigravity must survive untouched:
++  intent.routing.duties.read.antigravity.selector = { kind: "model-id", value: "gemini-3.8-flash-low" };
++  intent.routing.duties.read.antigravity.effort = "low";
++  const root = fixture(yaml(intent));
++  try {
++    mkdirSync(join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32)), { recursive: true });
++    writeFileSync(join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32), "split.json"), '{"entries":["e1","e2"]}\n');
++    const inspection = inspectRunnerProfileMigrationV3({ rootDir: root });
++    assert.equal(inspection.status, "ready");
++    assert.equal(inspection.sourceKind, "v3-refresh");
++    const plan = planRunnerProfileMigrationV3({ rootDir: root });
++    assert.equal(plan.status, "ready");
++    assert.equal(applyRunnerProfileMigrationV3(plan, { rootDir: root, activate: true }).status, "applied");
++    const upgraded = parseYaml(readFileSync(join(root, "pipeline.user.yaml"), "utf8"));
++    assert.equal(upgraded.core_registry_sha256, RUNNER_PROFILES_V3_REGISTRY_SHA256);
++    assert.equal(upgraded.routing.profiles.epic.design_phase.antigravity.selector.value, "gemini-4-carbon-high");
++    assert.equal(upgraded.routing.profiles.epic.execution_phase.antigravity.selector.value, "gemini-4-neon-high");
++    assert.equal(upgraded.routing.duties.advisory.antigravity.selector.value, "gemini-4-carbon-high");
++    assert.equal(upgraded.routing.duties.implement.antigravity.selector.value, "gemini-4-hydrogen-high");
++    assert.equal(upgraded.routing.duties.implement.antigravity.effort, "high");
++    assert.equal(upgraded.routing.duties.mechanic.antigravity.selector.value, "gemini-4-hydrogen-low");
++    assert.equal(upgraded.routing.duties.read.antigravity.selector.value, "gemini-3.8-flash-low", "custom project override preserved");
++    assert.equal(upgraded.routing.duties.read.antigravity.effort, "low");
++    assert.equal(existsSync(join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32), "split.json")), true, "open split packet untouched");
++    assert.equal(planRunnerProfileMigrationV3({ rootDir: root }).status, "noop");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ // QG-04 restated (C20 G20-44): 60 -> 61, the known-older-registry refresh case was added; no case removed.
+ // QG-04 restated (C23): 61 -> 63, two additive-refresh cases were added (a refresh keeps changed values and fills a removed cell; a
+ // valid project that differs from the registry is not rewritten); no case removed.
+-assert.equal(cases.length, 63, "the complete runner profile migration corpus must be registered before execution begins");
++// QG-04 restated (C34): 63 -> 64, added Gemini 3 -> Gemini 4 pin + default-cell migration with open split packet preservation.
++assert.equal(cases.length, 64, "the complete runner profile migration corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+index b5ab6c3c271a82015a734f6c026ac762a0641281..a462b56bae34444d13c6865cd0d3fdec93611a78 100644
+--- a/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
++++ b/plugins/pipeline-core/lib/runner-profiles-v3.test.mjs
+@@ -85,19 +85,21 @@ const cases = [
+       "test-author.antigravity": route(registry.duties.test_author.antigravity),
+     }, {
+       "epic.design.codex": "gpt-6-sol / xhigh", "epic.design.claude": "opus / xhigh",
+-      "epic.design.antigravity": "gemini-3.1-pro-high / high",
++      // QG-04 restated (C34, PO tile 2026-11-21): the Antigravity routes move to Gemini 4 (gemini-3.1-pro is no longer offered by `agy models`):
++      // design and advisory Carbon, the main session's execution and the deep, test-author and readiness duties Neon, implement, mechanic and read Hydrogen.
++      "epic.design.antigravity": "gemini-4-carbon-high / high",
+       "epic.execution.codex": "gpt-6-sol / medium", "epic.execution.claude": "opus / medium",
+-      "epic.execution.antigravity": "gemini-3.8-flash-high / high",
++      "epic.execution.antigravity": "gemini-4-neon-high / high",
+       "feature.design.codex": "gpt-6-sol / high", "feature.design.claude": "opus / high",
+-      "feature.design.antigravity": "gemini-3.1-pro-high / high",
++      "feature.design.antigravity": "gemini-4-carbon-high / high",
+       "feature.execution.codex": "gpt-6-sol / medium", "feature.execution.claude": "opus / medium",
+-      "feature.execution.antigravity": "gemini-3.8-flash-high / high",
++      "feature.execution.antigravity": "gemini-4-neon-high / high",
+       "mini.design.codex": "gpt-6-sol / medium", "mini.design.claude": "opus / medium",
+-      "mini.design.antigravity": "gemini-3.8-flash-high / high",
++      "mini.design.antigravity": "gemini-4-neon-high / high",
+       "mini.execution.codex": "gpt-6-sol / medium", "mini.execution.claude": "opus / medium",
+-      "mini.execution.antigravity": "gemini-3.8-flash-high / high",
++      "mini.execution.antigravity": "gemini-4-neon-high / high",
+       "advisory.codex": "gpt-6-sol / max", "advisory.claude": "opus / not-applicable",
+-      "advisory.antigravity": "gemini-3.1-pro-high / high",
++      "advisory.antigravity": "gemini-4-carbon-high / high",
+       "advisory.claude.consult": "opus / max",
+       "critic-high-risk.codex": "gpt-6-sol / max", "critic-high-risk.claude": "opus / max",
+       // G20-43 (PO 2026-11-07): the Antigravity Critic inherits the session model (no Model alias selects a model on the host).
+@@ -107,17 +109,17 @@ const cases = [
+       // QG-04 restated (C23, PO tile 2026-11-09, D184): the shipped default effort of the Claude deep duty is high (was medium). A
+       // project keeps its own value; this pin is the seed a new project starts from.
+       "deep.codex": "gpt-6-sol / medium", "deep.claude": "sonnet / high",
+-      "deep.antigravity": "gemini-3.8-flash-high / high",
++      "deep.antigravity": "gemini-4-neon-high / high",
+       "implement.codex": "gpt-6-luna / high", "implement.claude": "sonnet / medium",
+-      "implement.antigravity": "gemini-3.8-flash-medium / medium",
++      "implement.antigravity": "gemini-4-hydrogen-high / high",
+       "mechanic.codex": "gpt-6-luna / high", "mechanic.claude": "haiku / high",
+-      "mechanic.antigravity": "gemini-3.8-flash-low / low", // G20-43: mechanic = flash low (was flash medium)
++      "mechanic.antigravity": "gemini-4-hydrogen-low / low", // G20-43: mechanic = the low variant of the implement family
+       "readiness.codex": "gpt-6-luna / high", "readiness.claude": "sonnet / high",
+-      "readiness.antigravity": "gemini-3.8-flash-high / high",
++      "readiness.antigravity": "gemini-4-neon-high / high",
+       "read.codex": "gpt-6-luna / medium", "read.claude": "haiku / medium",
+-      "read.antigravity": "gemini-3.8-flash-medium / medium",
++      "read.antigravity": "gemini-4-hydrogen-medium / medium",
+       "test-author.codex": "gpt-6-sol / medium", "test-author.claude": "opus / medium",
+-      "test-author.antigravity": "gemini-3.8-flash-high / high",
++      "test-author.antigravity": "gemini-4-neon-high / high",
+     });
+   }],
+   ["complete V3 intent is accepted", () => assert.equal(validatePipelineUserV3(completeIntent()).ok, true)],
+diff --git a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+index 01ae738411a2582c18ae0945626e3e5f6c4ac8a0..fe68270ff1236cac210b0309951f6f4cbc787ecf 100644
+--- a/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
++++ b/plugins/pipeline-core/scripts/check-routing-projections.test.mjs
+@@ -210,23 +210,25 @@ try {
+ }
+ 
+ check("RP37 Antigravity runner provider is google", expectedProviderForRunner("antigravity") === "google");
+-check("RP38 current V3 Antigravity duties keep Pro design and distinct Flash-high/medium routes",
+-  v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-3.1-pro-high"
+-  && v3Registry.duties.implement.antigravity.selector.value === "gemini-3.8-flash-medium"
+-  && v3Registry.duties.implement.antigravity.effort === "medium"
+-  // G20-43 (PO 2026-11-07): mechanic = flash low (was flash medium); the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
+-  && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-3.8-flash-low"
++// QG-04 restated (C34, PO tile 2026-11-21): Gemini 4 routes; design Carbon, implement Hydrogen high, mechanic Hydrogen low.
++check("RP38 current V3 Antigravity duties keep a Carbon design route and distinct Hydrogen high/low routes",
++  v3Registry.profiles.epic.design_phase.antigravity.selector.value === "gemini-4-carbon-high"
++  && v3Registry.duties.implement.antigravity.selector.value === "gemini-4-hydrogen-high"
++  && v3Registry.duties.implement.antigravity.effort === "high"
++  // G20-43 (PO 2026-11-07): mechanic is the low variant; the Antigravity Critic inherits the session model (was gemini-3.8-flash-high).
++  && v3Registry.duties.mechanic.antigravity.selector.value === "gemini-4-hydrogen-low"
+   && v3Registry.duties.mechanic.antigravity.effort === "low"
+   && v3Registry.duties.critic_normal.antigravity.selector.value === "inherit"
+ );
+ check("RP39 Antigravity aliases resolve accurately",
+-  projectRunnerAssignment("antigravity", { model: "flash-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "implement", effort: "high" }).model
++  // QG-04 restated (C34, PO tile 2026-11-21): implement is Hydrogen high, so its alias is hydrogen-high (flash-high stays a plain alias).
++  projectRunnerAssignment("antigravity", { model: "hydrogen-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "implement", effort: "high" }).model
+   && projectRunnerAssignment("antigravity", { model: "pro-high", effort: "high" }).model === projectRunnerAssignment("antigravity", { capability: "design", effort: "high" }).model
+ );
+ check("RP40 Antigravity direct routes validate against observed model-ids",
+   validateDirectRoute({
+     runner: "antigravity",
+-    selector: { kind: "model-id", value: "gemini-3.1-pro-high" },
++    selector: { kind: "model-id", value: "gemini-4-carbon-high" },
+     effort: "high",
+     unavailability: "defer",
+     evidenceRequirement: "dispatch-receipt",
+diff --git a/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs b/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs
+index 8f642f2b1c6592c155a74c6e03949c2761715900..b634792edc9934f22a0aab3a9b1dce3aeea4e048 100644
+--- a/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.mjs
+@@ -25,8 +25,8 @@ export const ELEPHANT_AGY_IMPLEMENTATION_REQUEST_SCHEMA = "pipeline.role-dispatc
+ const SHA = /^[a-f0-9]{64}$/u;
+ const SESSION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/u;
+ const IMPLEMENTATION_ROLES = new Set(["pipeline-core:goldfish-implementor", "pipeline-core:goldfish-mechanic"]);
+-const APPROVED_IMPLEMENT_MODEL = "gemini-3.8-flash-medium";
+-const APPROVED_IMPLEMENT_EFFORT = "medium";
++const APPROVED_IMPLEMENT_MODEL = "gemini-4-hydrogen-high";
++const APPROVED_IMPLEMENT_EFFORT = "high";
+ const canonical = (value) => JSON.stringify(value, Object.keys(value ?? {}).sort());
+ const sha256 = (value) => createHash("sha256").update(Buffer.isBuffer(value) ? value : String(value), "utf8").digest("hex");
+ 
+diff --git a/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.test.mjs b/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.test.mjs
+index a04ed51ea5ba3fae5cd70b8ef1ddfbfed621fb7c..e1cc8da0d09af45a2465567d008e5c14ca4b01e1 100644
+--- a/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/elephant-agy-implementation-dispatch.test.mjs
+@@ -21,7 +21,7 @@ function fixture(role) {
+   writeFileSync(request, JSON.stringify(packet(role)));
+   const stored = { subjectSha256: sha, mode: "chat", subject: { fallbackPolicy: "none" } };
+   const common = {
+-    routeAuthority: () => ({ runner: "antigravity", provider: "google", requestedModel: "gemini-3.8-flash-medium", effort: "medium", routePolicySha256: "e".repeat(64) }),
++    routeAuthority: () => ({ runner: "antigravity", provider: "google", requestedModel: "gemini-4-hydrogen-high", effort: "high", routePolicySha256: "e".repeat(64) }),
+     preflightRoleDispatch: ({ packet: value }) => ({ status: "prepared", packet: value, candidate: value.candidate }),
+     loadLiveSession: () => ({ ok: true, session: { id: "session-1", descriptorSha256: sha }, descriptor: { repo: { primaryRoot: root, commonDir: root } } }),
+     loadStoredConsent: () => ({ record: stored, descriptor: { repo: { primaryRoot: root, commonDir: root } } }),
+@@ -49,15 +49,15 @@ test("sealed route derives every execution choice and binds its closed receipt",
+   const value = fixture(); let sealed = null;
+   const result = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/out.json", sessionId: "session-1", descriptorSha256: sha }, {
+     ...value.common,
+-    runLiveHost: async (request) => { sealed = request; return { status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED", observed: { provider: null, model: "gemini-3.8-flash-medium", effectiveSandbox: "unknown" }, result: { path: "results/out.json", sha256: "f".repeat(64) }, record: { target: `evidence/dispatch-record-${request.packet.dispatchId}.json`, sha256: "e".repeat(64), attemptId: "attempt-1", authorship: "not-applicable" }, launcherCalls: 1, modelCalls: 1 }; },
++    runLiveHost: async (request) => { sealed = request; return { status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED", observed: { provider: null, model: "gemini-4-hydrogen-high", effectiveSandbox: "unknown" }, result: { path: "results/out.json", sha256: "f".repeat(64) }, record: { target: `evidence/dispatch-record-${request.packet.dispatchId}.json`, sha256: "e".repeat(64), attemptId: "attempt-1", authorship: "not-applicable" }, launcherCalls: 1, modelCalls: 1 }; },
+   });
+-  assert.equal(sealed.requestedModel, "gemini-3.8-flash-medium"); assert.equal(sealed.effort, "medium"); assert.equal(sealed.consent, "stored"); assert.equal(sealed.scope.role, "pipeline-core:goldfish-implementor");
++  assert.equal(sealed.requestedModel, "gemini-4-hydrogen-high"); assert.equal(sealed.effort, "high"); assert.equal(sealed.consent, "stored"); assert.equal(sealed.scope.role, "pipeline-core:goldfish-implementor");
+   assert.equal(result.status, "completed-undelivered"); assert.equal(result.route.provider, "google"); assert.equal(result.binding.inputSha256.length, 64); assert.equal(result.authority.fallbackPolicy, "none");
+   assert.equal(result.observed.identityEvidence, "host-observed-model");
+   assert.equal(result.record.target, `evidence/dispatch-record-${result.dispatchId}.json`);
+   const pending = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/pending.json", sessionId: "session-1", descriptorSha256: sha }, {
+     ...value.common,
+-    runLiveHost: async () => ({ status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED", observed: { model: "gemini-3.8-flash-medium" }, result: { path: "results/pending.json", sha256: "e".repeat(64) }, launcherCalls: 1, modelCalls: 1 }),
++    runLiveHost: async () => ({ status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED", observed: { model: "gemini-4-hydrogen-high" }, result: { path: "results/pending.json", sha256: "e".repeat(64) }, launcherCalls: 1, modelCalls: 1 }),
+   });
+   assert.equal(pending.status, "final-pending-host-commit");
+   assert.equal(pending.observed.identityEvidence, "host-observed-model");
+@@ -72,7 +72,7 @@ test("sealed route derives every execution choice and binds its closed receipt",
+   const missingModelCall = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/no-call.json", sessionId: "session-1", descriptorSha256: sha }, {
+     ...value.common,
+     runLiveHost: async () => ({ status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED",
+-      observed: { model: "gemini-3.8-flash-medium" }, modelCalls: 0, launcherCalls: 0 }),
++      observed: { model: "gemini-4-hydrogen-high" }, modelCalls: 0, launcherCalls: 0 }),
+   });
+   assert.equal(missingModelCall.status, "recovery-required");
+   assert.equal(missingModelCall.code, "AGY-ELEPHANT-HOST-MODEL-UNVERIFIED");
+@@ -81,7 +81,7 @@ test("sealed route derives every execution choice and binds its closed receipt",
+       resultPath: `results/${suffix}-calls.json`, sessionId: "session-1", descriptorSha256: sha }, {
+       ...value.common,
+       runLiveHost: async () => ({ status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED",
+-        observed: { model: "gemini-3.8-flash-medium" }, modelCalls, launcherCalls: 1 }),
++        observed: { model: "gemini-4-hydrogen-high" }, modelCalls, launcherCalls: 1 }),
+     });
+     assert.equal(invalidCount.status, "recovery-required");
+     assert.equal(invalidCount.code, "AGY-ELEPHANT-HOST-MODEL-UNVERIFIED");
+@@ -102,14 +102,14 @@ test("sealed route derives every execution choice and binds its closed receipt",
+   const launchedFailure = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request,
+     resultPath: "results/launched-failure.json", sessionId: "session-1", descriptorSha256: sha }, {
+     ...value.common, runLiveHost: async () => ({ status: "unavailable", code: "AGY-TRANSPORT-FAILED",
+-      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-3.8-flash-medium" } }),
++      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-4-hydrogen-high" } }),
+   });
+   assert.equal(launchedFailure.status, "recovery-required");
+   assert.equal(launchedFailure.code, "AGY-ELEPHANT-LAUNCHED-NONFINAL");
+   const interrupted = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request,
+     resultPath: "results/interrupted.json", sessionId: "session-1", descriptorSha256: sha }, {
+     ...value.common, runLiveHost: async () => ({ status: "interrupted-recorded", code: "AGY-INTERRUPTION-RECORDED",
+-      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-3.8-flash-medium" },
++      launcherCalls: 1, modelCalls: 1, observed: { model: "gemini-4-hydrogen-high" },
+       record: { target: "evidence/dispatch-record-agy-implementation-1.json", sha256: "f".repeat(64),
+         attemptId: "1".repeat(32), authorship: "not-applicable" } }),
+   });
+@@ -126,7 +126,7 @@ test("sealed route derives every execution choice and binds its closed receipt",
+   const missingRecord = await dispatchElephantAgyImplementation({ root: value.root, dispatchRequestPath: value.request, resultPath: "results/missing-record.json", sessionId: "session-1", descriptorSha256: sha }, {
+     ...value.common,
+     runLiveHost: async () => ({ status: "completed-undelivered", code: "AGY-SESSION-FINAL-UNDELIVERED",
+-      observed: { model: "gemini-3.8-flash-medium" }, record: null, launcherCalls: 1, modelCalls: 1 }),
++      observed: { model: "gemini-4-hydrogen-high" }, record: null, launcherCalls: 1, modelCalls: 1 }),
+   });
+   assert.equal(missingRecord.status, "recovery-required");
+   assert.equal(missingRecord.code, "AGY-UNDELIVERED-RECORD-UNVERIFIED");
+@@ -146,10 +146,10 @@ test("invalid optional model-role state visibly falls back to the consent-bound
+     resultPath: "results/model-role.json", sessionId: "session-1", descriptorSha256: sha };
+   const runLiveHost = async (sealed) => {
+     launches += 1;
+-    assert.equal(sealed.requestedModel, "gemini-3.8-flash-medium");
++    assert.equal(sealed.requestedModel, "gemini-4-hydrogen-high");
+     assert.equal(sealed.routePolicySha256, "e".repeat(64));
+     return { status: "final-pending-host-commit", code: "AGY-SESSION-FINAL-VALIDATED",
+-      observed: { model: "gemini-3.8-flash-medium" }, modelCalls: 1, launcherCalls: 1 };
++      observed: { model: "gemini-4-hydrogen-high" }, modelCalls: 1, launcherCalls: 1 };
+   };
+   const wrong = await dispatchElephantAgyImplementation(args, { ...value.common,
+     modelRoleStore: { inspect: () => ({ ok: true, status: "present" }),
+@@ -157,7 +157,7 @@ test("invalid optional model-role state visibly falls back to the consent-bound
+     runLiveHost });
+   assert.equal(wrong.status, "final-pending-host-commit");
+   assert.equal(wrong.modelRoleDiagnostic, "AGY-MODEL-ROLE-NOT-BOUND");
+-  assert.equal(wrong.route.requestedModel, "gemini-3.8-flash-medium");
++  assert.equal(wrong.route.requestedModel, "gemini-4-hydrogen-high");
+   const unsafe = await dispatchElephantAgyImplementation(args, { ...value.common,
+     modelRoleStore: { inspect: () => ({ ok: false, code: "MODEL-ROLE-STORE-UNAVAILABLE" }) },
+     runLiveHost });
+@@ -185,7 +185,7 @@ test("invalid optional model-role state visibly falls back to the consent-bound
+ test("one admitted Agy session selects its approved replacement model before scope and consent binding", async () => {
+   const value = fixture();
+   const source = functionalTaskRoutesForRunner(registeredFunctionalTaskRoutes(), "antigravity");
+-  const modelFor = ({ role, effort }) => role === "worker" && effort === "medium"
++  const modelFor = ({ role, effort }) => role === "worker" && effort === "high"
+     ? "gemini-approved-next-worker" : `agy-${role}-${effort}`;
+   const proposal = prepareModelRoleHostBootstrap({ sessionId: "session-1",
+     candidateCommit: "b".repeat(40), observedAt: "2026-09-26T00:00:00.000Z",
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index e57eaa42159e2a4176a97eb5111485b2a644b8f4..18fb429b94edb1e0316874cbbd9181bcb05d3717 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -712,11 +712,12 @@ const codexRollout = (model, total) => [
+ 
+ test("C31-B11 the list-price table is labelled as an estimate and holds the decided entries", () => {
+   const table = JSON.parse(readFileSync(PRICE_TABLE_PATH, "utf8"));
+-  assert.equal(table.asOf, "2026-11-19");
+-  assert.match(table.source, /third-party list-price trackers, 2026-11-19; not verified against the vendor page; estimate/);
++  assert.equal(table.asOf, "2026-11-21");
++  assert.match(table.source, /third-party list-price trackers, 2026-11-21; not verified against the vendor page; estimate/);
+   assert.match(table.note, /vendor pages win/i);
+   const expected = {
+     "gpt-5.3-codex": [1.75, 0.175, 14], "gpt-5.2-codex": [1.75, 0.175, 14], "gpt-5-codex": [1.25, null, 10],
++    "gemini-4-carbon": [2, 0.2, 12], "gemini-4-argon": [2, 0.2, 12], "gemini-4-neon": [1.5, 0.15, 7.5], "gemini-4-hydrogen": [1.5, 0.15, 7.5],
+     "gemini-3.8-flash": [1.5, 0.15, 7.5], "gemini-3.6-flash": [1.5, 0.15, 7.5], "gemini-3.1-pro": [2, 0.2, 12], "gemini-3.1-flash-lite": [0.25, 0.025, 1.5],
+   };
+   assert.deepEqual(Object.keys(table.models).sort(), Object.keys(expected).sort());
+@@ -733,8 +734,8 @@ test("C31-B11 usage-ledger --row --codex-rollout estimates the dollar half of a
+     const result = run(["--row", "S1/B11", "--codex-rollout", file], { cwd: dir });
+     assert.equal(result.status, 0, result.stderr);
+     const out = result.stdout;
+-    assert.match(out, /^- gpt-5\.3-codex \(model source: observed\): 4\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 2\.000\.000 cache-read -> approx \$17,85 \(estimate from list price, 2026-11-19; cached tokens at 0\.175 USD per 1M \(listed cached-input price\)\)$/m);
+-    assert.match(out, /^TOTAL approx \$17,85 \(estimate from list price, 2026-11-19\)$/m);
++    assert.match(out, /^- gpt-5\.3-codex \(model source: observed\): 4\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 2\.000\.000 cache-read -> approx \$17,85 \(estimate from list price, 2026-11-21; cached tokens at 0\.175 USD per 1M \(listed cached-input price\)\)$/m);
++    assert.match(out, /^TOTAL approx \$17,85 \(estimate from list price, 2026-11-21\)$/m);
+     assert.match(out, /ESTIMATE from third-party list prices/);
+     assert.doesNotMatch(out, /unavailable|price unknown/);
+     for (const text of [out, result.stderr]) assert.doesNotMatch(text, new RegExp(`${escapeRe(dir)}|/work/project|session\\.jsonl`), "no path");
+@@ -749,7 +750,7 @@ test("C31-B11 usage-ledger --row --codex-rollout drops the effort suffix and pri
+   try {
+     const result = run(["--row", "S1/B11", "--codex-rollout", file], { cwd: dir });
+     assert.equal(result.status, 0, result.stderr);
+-    assert.match(result.stdout, /^- gpt-5-codex-high \(model source: observed\): .* -> approx \$12,50 \(estimate from list price, 2026-11-19; cached tokens at the input price, 1\.25 USD per 1M \(no cached price listed, upper bound\)\)$/m);
++    assert.match(result.stdout, /^- gpt-5-codex-high \(model source: observed\): .* -> approx \$12,50 \(estimate from list price, 2026-11-21; cached tokens at the input price, 1\.25 USD per 1M \(no cached price listed, upper bound\)\)$/m);
+   } finally {
+     rmSync(dir, { recursive: true, force: true });
+   }
+@@ -775,8 +776,8 @@ test("C31-B11 usage-ledger --row --antigravity-transcript --model prices the ste
+     const result = run(["--row", "S1/B11", "--antigravity-transcript", file, "--model", "gemini-3.8-flash-medium"], { cwd: dir });
+     assert.equal(result.status, 0, result.stderr);
+     const out = result.stdout;
+-    assert.match(out, /^- gemini-3\.8-flash-medium \(model source: argument\): 2\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 1\.000\.000 cache-read -> approx \$10,65 \(estimate from list price, 2026-11-19; cached tokens at 0\.15 USD per 1M \(listed cached-input price\), counted in addition to input\)$/m);
+-    assert.match(out, /^TOTAL approx \$10,65 \(estimate from list price, 2026-11-19\)$/m);
++    assert.match(out, /^- gemini-3\.8-flash-medium \(model source: argument\): 2\.000\.000 in \/ 1\.000\.000 out \/ n\/a cache-write \/ 1\.000\.000 cache-read -> approx \$10,65 \(estimate from list price, 2026-11-21; cached tokens at 0\.15 USD per 1M \(listed cached-input price\), counted in addition to input\)$/m);
++    assert.match(out, /^TOTAL approx \$10,65 \(estimate from list price, 2026-11-21\)$/m);
+     assert.match(out, /ESTIMATE from third-party list prices/);
+     assert.doesNotMatch(out, /unavailable/);
+   } finally {
+@@ -790,7 +791,7 @@ test("C31-B11 usage-ledger --row --antigravity-transcript picks the LONGEST list
+   try {
+     const result = run(["--row", "S1/B11", "--antigravity-transcript", file, "--model", "gemini-3.1-flash-lite-low"], { cwd: dir });
+     assert.equal(result.status, 0, result.stderr);
+-    assert.match(result.stdout, /-> approx \$1,85 \(estimate from list price, 2026-11-19; cached tokens at 0\.025 USD per 1M/);
++    assert.match(result.stdout, /-> approx \$1,85 \(estimate from list price, 2026-11-21; cached tokens at 0\.025 USD per 1M/);
+   } finally {
+     rmSync(dir, { recursive: true, force: true });
+   }
+@@ -821,7 +822,7 @@ test("C31-B11 usage-ledger --row --antigravity-transcript names the configured i
+     const result = run(["--row", "S1/B11", "--antigravity-transcript", file], { cwd: root });
+     assert.equal(result.status, 0, result.stderr);
+     assert.match(result.stdout, new RegExp(`^- ${escapeRe(model)} \\(model source: configured route\\): `, "m"));
+-    assert.match(result.stdout, /-> (approx \$[0-9.,]+ \(estimate from list price, 2026-11-19;|\$ unavailable \(no list price for )/);
++    assert.match(result.stdout, /-> (approx \$[0-9.,]+ \(estimate from list price, 2026-11-21;|\$ unavailable \(no list price for )/);
+     const overridden = run(["--row", "S1/B11", "--antigravity-transcript", file, "--model", "gemini-3.1-pro"], { cwd: root });
+     assert.match(overridden.stdout, /^- gemini-3\.1-pro \(model source: argument\): .* -> approx \$14,00 \(estimate/m, "the argument wins over the configured route: 1M x 2.00 + 0 + 1M x 12.00 = 14.00");
+   } finally {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+index 6c8d0774c01c2c34beea97cfe893d052281ae9d1..420b4e29f10e20baf15a24f29c7d39bc71707b52 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+@@ -44,11 +44,13 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
+   (`AGY-NATIVE-BRAIN-WRITE`).
+ - **Model (measured M4c/M10, G20-43).** The alias exists only in the parent call and does NOT select a model on the host: `flash` AND `pro`
+   both resolved to `gemini-3.8-flash-tiered` (the child's hook payload `modelName`), and a child launched WITHOUT a Model inherits the main
+-  session's model (`gemini-4-argon-medium` measured). Routing (PO 2026-11-07): `goldfish-implementor` = flash medium, `goldfish-deep` =
+-  flash high, `goldfish-mechanic` = flash low, all dispatched with `Model: "flash"`; the Critic inherits (pass NO `Model`; an explicit
+-  alias on a Critic is refused by guard-dispatch with the repair "omit Model"). The guard compares the child's `modelName` with the
+-  registry's Antigravity cell for its duty and RECORDS the result (`modelCheck` in the verdict) with one stderr notice line
+-  (`agy-native-child-model-mismatch`) on a mismatch; it never denies for a model mismatch.
++  session's model (`gemini-4-argon-medium` measured). Routing (PO 2026-11-21, Gemini 4): `goldfish-implementor` = `gemini-4-hydrogen-high`
++  (effort high), `goldfish-deep` = `gemini-4-neon-high`, `goldfish-mechanic` = `gemini-4-hydrogen-low` (`read` = `gemini-4-hydrogen-medium`,
++  `readiness` / `test_author` = `gemini-4-neon-high`, design / `advisory` = `gemini-4-carbon-high`), with the three Goldfish roles dispatched
++  with `Model: "flash"` (Gemini 4 `neon`/`hydrogen` match `flash` and `carbon`/`argon` match `pro` in `tierOf`, including `-tiered-*` host
++  variants); the Critic inherits (pass NO `Model`; an explicit alias on a Critic is refused by guard-dispatch with the repair "omit Model").
++  The guard compares the child's `modelName` with the registry's Antigravity cell for its duty and RECORDS the result (`modelCheck` in the
++  verdict) with one stderr notice line (`agy-native-child-model-mismatch`) on a mismatch; it never denies for a model mismatch.
+ - **Isolation (measured, M4b).** A code-writing child is dispatched with `Workspace: "branch"` (every other value, absent included, is
+   refused: `AGY-NATIVE-WORKSPACE-NOT-ISOLATED`). The host then creates a real git worktree of the project below
+   `<home>/.gemini/antigravity-cli/worktrees/<parentConversationId>/subagent-<...>` on a new branch of the same name, cut from the parent's

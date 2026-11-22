@@ -1,0 +1,283 @@
+diff --git a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+index b1b40448dbad497a3184d0ac7aef684ef7aacca8..6396f01096e7899b4907876b86dc0763e42579d0 100644
+--- a/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-start-preflight-observe-core.mjs
+@@ -8,7 +8,7 @@
+ import { existsSync, readFileSync } from "node:fs";
+ import { homedir } from "node:os";
+ import { dirname, isAbsolute, resolve } from "node:path";
+-import { fileURLToPath } from "node:url";
++import { fileURLToPath, pathToFileURL } from "node:url";
+ import { loadManifestSafe, resolveHumanFacingLanguage } from "./manifest.mjs";
+ import { onboardingConsentQuestion } from "./onboarding-consent-scope.mjs";
+ import { measureBootstrapPayload } from "./bootstrap-payload-budget.mjs";
+@@ -110,49 +110,40 @@ function onboardingConsentFields({ rootDir, scriptUrl }) {
+   };
+ }
+ 
+-export function observePipelineStartPreflight({
+-  env = process.env,
+-  pluginList,
+-  read = readFileSync,
+-  scriptUrl = PIPELINE_START_PREFLIGHT_SCRIPT_URL,
+-  cwd = process.cwd(),
+-  observeGovernanceScopeFn = observeGovernanceScope,
+-  knownMarketplaces = readClaudeKnownMarketplaces,
+-  observeAntigravityHardEnforcementFn = observeAntigravityHardEnforcement,
+-  observeAntigravityLoadedTopologyFn = observeAntigravityLoadedTopology,
+-  antigravityConfigRoot = resolve(homedir(), ".gemini"),
+-  observePrePushHookInstallationFn = observePrePushHookInstallation,
+-  observeUnseenPushToRemoteFn = observeUnseenPushToRemote,
+-  requireProjectOnboardingReadyFn = requireProjectOnboardingReady,
+-  observeArchitectureAdoptionOrientationFn = observeArchitectureAdoptionOrientation,
+-  inspectEffectiveArchitectureDecisionsFn = inspectArchitectureDecisionContinuity,
+-  observeContinuityAuthorityDriftFn = observeContinuityAuthorityDrift,
+-  checkCloneProvisioningFn = checkCloneProvisioning,
+-  assessWindowsAuthorityReadinessFn = assessWindowsAuthorityReadiness,
+-  windowsAuthorityPlatform = process.platform,
+-  verifyLocalInstalledPluginReceiptFn = verifyLocalDevelopmentInstalledPluginReceipt,
+-  resolveCodexAttestationSourceFn = resolveCodexAttestationSourceForPreflight,
+-  antigravityPluginRegistries = () => [
+-    resolve(cwd, ".agents", "plugins.json"),
+-    resolve(homedir(), ".gemini", "config", "plugins.json"),
+-  ].flatMap((path) => { try { return [read(path, "utf8")]; } catch { return []; } }),
+-  observe,
+-  // PHX-WP-AAC01-MULTISESSION: identifies which already-registered session
+-  // descriptor (if any) is "this" call's own, so it is excluded from the
+-  // concurrent-session scan below. Undefined/null for every production
+-  // caller today (ordinary bootstrap does not yet register a descriptor of
+-  // its own -- see the module-level open-follow-up note at the bottom of
+-  // this file); callers that DO register one may pass its sessionId here.
+-  currentSessionId = null,
+-  // HOOKREFRESH (Rulings 67, 70): the declared session role. Only "goldfish" and "critic" are
+-  // exempt from refresh enforcement; an absent or unrecognised value is the Elephant (strict default).
+-  role = "elephant",
+-  // HOOKREFRESH (Ruling 69): optional model-role readback seam. When it is a function the preflight
+-  // calls it once and carries the outcome as `modelRoleBootstrap`; a thenable result makes the return
+-  // value a Promise of the envelope. Without the seam the return value stays a plain object.
+-  runModelRoleBootstrapFn,
+-  attestationReceiptDirectory = undefined,
+-} = {}) {
++export function observePipelineStartPreflight(rawOptions = {}) {
++  const {
++    env = process.env,
++    pluginList,
++    read = readFileSync,
++    scriptUrl = PIPELINE_START_PREFLIGHT_SCRIPT_URL,
++    cwd = process.cwd(),
++    observeGovernanceScopeFn = observeGovernanceScope,
++    knownMarketplaces = readClaudeKnownMarketplaces,
++    observeAntigravityHardEnforcementFn = observeAntigravityHardEnforcement,
++    observeAntigravityLoadedTopologyFn = observeAntigravityLoadedTopology,
++    antigravityConfigRoot = resolve(homedir(), ".gemini"),
++    observePrePushHookInstallationFn = observePrePushHookInstallation,
++    observeUnseenPushToRemoteFn = observeUnseenPushToRemote,
++    requireProjectOnboardingReadyFn = requireProjectOnboardingReady,
++    observeArchitectureAdoptionOrientationFn = observeArchitectureAdoptionOrientation,
++    inspectEffectiveArchitectureDecisionsFn = inspectArchitectureDecisionContinuity,
++    observeContinuityAuthorityDriftFn = observeContinuityAuthorityDrift,
++    checkCloneProvisioningFn = checkCloneProvisioning,
++    assessWindowsAuthorityReadinessFn = assessWindowsAuthorityReadiness,
++    windowsAuthorityPlatform = process.platform,
++    verifyLocalInstalledPluginReceiptFn = verifyLocalDevelopmentInstalledPluginReceipt,
++    resolveCodexAttestationSourceFn = resolveCodexAttestationSourceForPreflight,
++    antigravityPluginRegistries = () => [
++      resolve(cwd, ".agents", "plugins.json"),
++      resolve(homedir(), ".gemini", "config", "plugins.json"),
++    ].flatMap((path) => { try { return [read(path, "utf8")]; } catch { return []; } }),
++    observe,
++    currentSessionId = null,
++    role = "elephant",
++    runModelRoleBootstrapFn,
++    attestationReceiptDirectory = undefined,
++    _reboundToInstalledView = false,
++  } = rawOptions ?? {};
+   // Repository enrollment precedes distribution/onboarding/housekeeping work.
+   // An installed runner plugin or unrelated AGENTS.md does not opt this root in.
+   let governanceScope;
+@@ -239,6 +230,18 @@ export function observePipelineStartPreflight({
+   const antigravityTopology = version && runner === "antigravity"
+     ? observeAntigravityLoadedTopologyFn({ loadedPluginRoot: pluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: cwd })
+     : null;
++  if (!_reboundToInstalledView && version && runner === "antigravity" && selfApplicationGit
++    && resolve(pluginRoot) === resolve(cwd, "plugins", "pipeline-core")
++    && antigravityTopology?.status === "refresh-required" && antigravityTopology.loadedKind === "unknown"
++    && typeof antigravityTopology.sourcePluginRoot === "string") {
++    const installedScript = resolve(antigravityTopology.sourcePluginRoot, "scripts/pipeline-start-preflight.mjs");
++    const installedTopology = existsSync(installedScript)
++      ? observeAntigravityLoadedTopologyFn({ loadedPluginRoot: antigravityTopology.sourcePluginRoot, configRoot: antigravityConfigRoot, workspaceRoot: cwd })
++      : null;
++    if (installedTopology?.status === "current") {
++      return observePipelineStartPreflight({ ...(rawOptions ?? {}), _reboundToInstalledView: true, scriptUrl: pathToFileURL(installedScript).href });
++    }
++  }
+   const registryInstalledPluginRoot = version && runner === "antigravity" && !pluginRootHasSelfApplicationGit(pluginRoot)
+     ? antigravityTopology?.status === "current" && antigravityTopology.loadedPluginRoot === pluginRoot ? pluginRoot : null
+     : null;
+@@ -817,7 +820,15 @@ export function observePipelineStartPreflight({
+       : resultStatus === "hook-provisioning-blocked"
+       ? null
+       : resultStatus === "antigravity-topology-refresh-required"
+-      ? { kind: "command", executable: "node", argv: [resolve(antigravityTopology?.sourcePluginRoot ?? pluginRoot, "install-agy.mjs")], mutation: true, requiresConfirmation: true, executionBoundary: "host", expected: { schema: "pipeline.antigravity-refresh-result.v1", status: "refreshed" } }
++      ? {
++          kind: "command",
++          executable: "node",
++          argv: [resolve(antigravityTopology?.sourcePluginRoot && (pluginRootHasSelfApplicationGit(antigravityTopology.sourcePluginRoot) || !selfApplicationGit) ? antigravityTopology.sourcePluginRoot : pluginRoot, "install-agy.mjs")],
++          mutation: true,
++          requiresConfirmation: true,
++          executionBoundary: "host",
++          expected: { schema: "pipeline.antigravity-refresh-result.v1", status: "refreshed" },
++        }
+       : status === "plugin-attestation-required"
+       ? installedPluginAttestation.setupAction ?? null
+       : status === "ready" || status === "plugin-refresh-required" && projectOnboardingNotReady
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index a25958f8fcc1c6c1c88f7b9d823e08b34ac0a7f2..a22d2ff8b765e4c2ee35bb9acd3adaf3f25b32c2 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -371,7 +371,13 @@ export async function observeAgyStartHintField({
+   loadedPluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), ".."),
+ } = {}) {
+   try {
+-    const hint = await observeHint({ workspaceRoot: cwd, configRoot, loadedPluginRoot });
++    let hint = await observeHint({ workspaceRoot: cwd, configRoot, loadedPluginRoot });
++    // C34-A1: when preflight is invoked from a repository checkout's own plugins/pipeline-core directory, check the registered installed runner view.
++    if (hint?.governed === true && hint.loaded?.status === "refresh-required" && hint.loaded.loadedKind === "unknown"
++      && resolve(loadedPluginRoot) === resolve(cwd, "plugins", "pipeline-core") && typeof hint.loaded.sourcePluginRoot === "string") {
++      const installed = await observeHint({ workspaceRoot: cwd, configRoot, loadedPluginRoot: hint.loaded.sourcePluginRoot });
++      if (installed?.loaded?.status === "current") hint = installed;
++    }
+     if (hint?.governed !== true || hint.loaded?.status === "current") return null;
+     return hint;
+   } catch {
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 89856566cafe9c293997bb2ed84526ff7cb3cea3..49bbc01f8afe25bcbf2df02e77447d2ec7001511 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -2828,3 +2828,64 @@ test("C31-B10: the printed preflight line carries the notice only for a stale or
+     for (const fixture of [stale, equal, absent]) rmSync(fixture.root, { recursive: true, force: true });
+   }
+ });
++
++test("C34-A1: checkout-invoked Antigravity preflight rebinds to a current registered runner view and never emits a gitless runner-view install-agy.mjs action", async () => {
++  const base = realpathSync(mkdtempSync(join(tmpdir(), "c34-a1-agy-checkout-")));
++  try {
++    const repo = join(base, "repo");
++    const checkoutPluginRoot = join(repo, "plugins", "pipeline-core");
++    const runnerViewRoot = join(base, "agy-runner-view", "view-1234");
++    mkdirSync(join(checkoutPluginRoot, "scripts"), { recursive: true });
++    mkdirSync(join(runnerViewRoot, "scripts"), { recursive: true });
++    writeFileSync(join(checkoutPluginRoot, "scripts", "pipeline-start-preflight.mjs"), "// checkout preflight\n");
++    writeFileSync(join(runnerViewRoot, "scripts", "pipeline-start-preflight.mjs"), "// view preflight\n");
++    execFileSync("git", ["init", "--quiet", repo], { stdio: "ignore" });
++    const checkoutScriptUrl = new URL(`file://${checkoutPluginRoot}/scripts/pipeline-start-preflight.mjs`).href;
++
++    const rebound = preflight({
++      env: { ANTIGRAVITY_AGENT: "1" },
++      cwd: repo,
++      scriptUrl: checkoutScriptUrl,
++      pluginList: () => JSON.stringify({ installed: [{ name: "agent-pipeline-core", version: "0.7.0", source: "local-development" }] }),
++      read: () => JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0" }),
++      observeAntigravityHardEnforcementFn: () => ({ observed: true }),
++      observeAntigravityLoadedTopologyFn: ({ loadedPluginRoot }) => loadedPluginRoot === runnerViewRoot
++        ? { status: "current", loadedKind: "registered-source", loadedPluginRoot: runnerViewRoot, sourcePluginRoot: runnerViewRoot }
++        : { status: "refresh-required", loadedKind: "unknown", loadedPluginRoot, sourcePluginRoot: runnerViewRoot },
++      verifyLocalInstalledPluginReceiptFn: () => ({ schema: "pipeline.installed-plugin-attestation-verification.v1", status: "verified", reasonCodes: [] }),
++    });
++    assert.equal(rebound.status, "ready");
++    assert.equal(rebound.pluginRoot, runnerViewRoot);
++
++    const staleView = preflight({
++      env: { ANTIGRAVITY_AGENT: "1" },
++      cwd: repo,
++      scriptUrl: checkoutScriptUrl,
++      pluginList: () => JSON.stringify({ installed: [{ name: "agent-pipeline-core", version: "0.7.0", source: "local-development" }] }),
++      read: () => JSON.stringify({ name: "agent-pipeline-core", version: "0.7.0" }),
++      observeAntigravityHardEnforcementFn: () => ({ observed: true }),
++      observeAntigravityLoadedTopologyFn: ({ loadedPluginRoot }) => ({
++        status: "refresh-required",
++        loadedKind: loadedPluginRoot === runnerViewRoot ? "registered-source" : "unknown",
++        loadedPluginRoot,
++        sourcePluginRoot: runnerViewRoot,
++      }),
++    });
++    assert.equal(staleView.status, "antigravity-topology-refresh-required");
++    assert.equal(staleView.nextAction.argv[0], join(checkoutPluginRoot, "install-agy.mjs"), "never points at the gitless runner-view install-agy.mjs");
++
++    const hintWhenViewCurrent = await preflightModule.observeAgyStartHintField({
++      cwd: repo,
++      loadedPluginRoot: checkoutPluginRoot,
++      observeHint: async ({ loadedPluginRoot }) => ({
++        governed: true,
++        loaded: loadedPluginRoot === runnerViewRoot
++          ? { status: "current", loadedKind: "registered-source", sourcePluginRoot: runnerViewRoot }
++          : { status: "refresh-required", loadedKind: "unknown", sourcePluginRoot: runnerViewRoot },
++      }),
++    });
++    assert.equal(hintWhenViewCurrent, null);
++  } finally {
++    rmSync(base, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index dc36741e2467128b95c29feb12ed9b1868c1986c..581fa774b96d2ab19ecd62f4116706bb32cf55f0 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -255,6 +255,12 @@ export function prepareCriticDispatch(input, deps = {}) {
+       },
+     };
+   });
++  const codexCriticLaunch = briefing.runner !== "codex" ? null : {
++    preflightOncePerMachine: `node ${HERE.replace(/\\/gu, "/")}/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute-codex-path> --receipt <absolute-new-scratch-receipt-path>`,
++    launchRoute: `node ${HERE.replace(/\\/gu, "/")}/codex-critic-launch-route.mjs --role critic --receipt <that-absolute-receipt-path>`,
++    highRiskRole: "critic-high-risk",
++    spawnRule: "Pass the printed agentType (critic or critic-high-risk when the sandbox receipt passed, default only when the host has no usable sandbox) as agent_type on spawn_agent; never omit agent_type, because default produces caller-authored-fallback instead of a native Source return.",
++  };
+   const admitCommand = (value.admitCommand ?? []).map((part) => part.replace("${PIPELINE_PLUGIN_ROOT}/scripts/", `${HERE.replace(/\\/gu, "/")}/`));
+   return outcome(verb, "ready", {
+     packetId: value.admitRequest.packetId, candidate: value.candidate?.commit ?? candidate,
+@@ -262,11 +268,14 @@ export function prepareCriticDispatch(input, deps = {}) {
+     next: { requestPath: ADMIT_REQUEST_FILE, placeholders: admitRequestPlaceholderPaths(value.admitRequest), admitCommand,
+       briefings: briefing.files.map(({ path, entryId, placeholders, limitation }) => ({ path, entryId, placeholders, ...(limitation === undefined ? {} : { limitation }) })),
+       ...(agyNativeRequests === null ? {} : { agyNativeRequests }),
++      ...(codexCriticLaunch === null ? {} : { codexCriticLaunch }),
+       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
+       briefingUse: briefing.runner === "antigravity"
+         ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
+-        : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
+-          + "On Claude hand the briefing over as a pointer instead of retyping it: run `prepare-dispatch.mjs critic-fill --root <root> --briefing <file> --fill MODEL_ID=<concrete model id> --fill EFFORT=<effort>` and pass the printed promptPointer (two lines) as the whole prompt of the Agent call; the dispatch guard verifies the file against its marker and every later check judges the expanded text. The Antigravity and Codex carriers still carry the full text.",
++        : briefing.runner === "codex"
++          ? "After admit, each briefing file is the full prompt of one fresh Codex Critic spawn_agent call; replace only its <FILL ...> values and add nothing. Before the first Critic on this machine, run `codex-sandbox-preflight.mjs --run --kind intermediate` to write a receipt under scratch/, then run `codex-critic-launch-route.mjs --role critic --receipt <that absolute receipt>` (or `--role critic-high-risk` for higher effort) and pass the printed `agentType` (`critic` or `critic-high-risk`) explicitly as `agent_type` on `spawn_agent` (see `next.codexCriticLaunch`); omitting `agent_type` or `--receipt` falls back to `default` (`caller-authored-fallback`, requiring PO acknowledgement at close)."
++          : "After admit, each briefing file is the prompt of one fresh Critic dispatch, verbatim; replace only its <FILL ...> values. Add nothing to it: no earlier round, no verdict, no explanation (critic-review.md, fail-closed reference boundary). "
++            + "On Claude hand the briefing over as a pointer instead of retyping it: run `prepare-dispatch.mjs critic-fill --root <root> --briefing <file> --fill MODEL_ID=<concrete model id> --fill EFFORT=<effort>` and pass the printed promptPointer (two lines) as the whole prompt of the Agent call; the dispatch guard verifies the file against its marker and every later check judges the expanded text. The Antigravity and Codex carriers still carry the full text.",
+       nextStep: value.nextStep,
+       ...(value.taskIdResolution === undefined ? {} : { taskIdResolution: value.taskIdResolution }), ...(value.split === undefined ? {} : { split: value.split }) },
+   });
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 6c200ff48539e847ee61670f39e52623f3d724b5..f91c384ec3886fe33a523a0da57817cf2f17e1e3 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -712,3 +712,23 @@ test("C31-C1 B3: an unknown verb has no usage line to show and still names the r
+   assert.ok(bytes(result.stop.repair) < REPAIR_LIMIT);
+   assert.match(result.stop.repair, /node <plugin-root>\/scripts\/prepare-dispatch\.mjs --help/u);
+ });
++
++test("C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and explicit agent_type spawn guidance", () => {
++  const commit = "d".repeat(40);
++  const steps = stub({ "git log": { status: 0, stdout: `${commit}\n`, stderr: "" }, "critic-dispatch-preflight.mjs": ok(PACKET_READY), "git rev-list": REV_LIST });
++  const result = prepareCriticDispatch(CRITIC, {
++    mkdir: () => {},
++    writeFile: () => {},
++    exists: (path) => !String(path).endsWith("finalization-request.json"),
++    readFile: (path) => String(path).endsWith("pipeline.user.yaml") ? JSON.stringify({ runner: "codex" }) : SAME_CANDIDATE,
++    runCommand: steps.runCommand,
++    env: { CODEX_THREAD_ID: "codex-thread-1" },
++  });
++  assert.equal(result.status, "ready");
++  assert.ok(result.next.codexCriticLaunch);
++  assert.match(result.next.codexCriticLaunch.preflightOncePerMachine, /codex-sandbox-preflight\.mjs --run --kind intermediate/u);
++  assert.match(result.next.codexCriticLaunch.launchRoute, /codex-critic-launch-route\.mjs --role critic --receipt/u);
++  assert.equal(result.next.codexCriticLaunch.highRiskRole, "critic-high-risk");
++  assert.match(result.next.briefingUse, /agent_type/u);
++  assert.match(result.next.briefingUse, /caller-authored-fallback/u);
++});

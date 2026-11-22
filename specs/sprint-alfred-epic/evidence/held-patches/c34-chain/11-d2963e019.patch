@@ -1,0 +1,256 @@
+diff --git a/docs/adr/0116-re-critic-delta-scope-and-stripped-authorship-evidence.md b/docs/adr/0116-re-critic-delta-scope-and-stripped-authorship-evidence.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..49a4a6b32477b9053d6ed0a28c427ffabd4afc07
+--- /dev/null
++++ b/docs/adr/0116-re-critic-delta-scope-and-stripped-authorship-evidence.md
+@@ -0,0 +1,27 @@
++# ADR-0116: Re-Critic Delta Scope Boundary and Auto-Stripped Authorship Evidence
++
++- **Status:** Accepted
++- **Date:** 2026-11-22
++- **Deciders:** Product Owner, Pipeline Architecture
++
++## Context
++
++Greenfield end-of-feature reviews on Codex and Claude exhibited excessive Re-Critic delta rounds compared to Antigravity:
++
++1. **Asymmetric template slicing across carriers:** `criticTemplateBody()` strips everything above `COPY EVERYTHING BELOW THIS LINE` when building Claude and Codex briefings, whereas Antigravity receives the 9-line reference envelope and reads `templates/prompts/critic-review.md` from line 1. The Re-Critic delta-only scope rule lived only in Coordinator item 4 above the copy marker, while Phase A below the marker received `AC_IDS: "all in the spec"` and instructed the Critic to flag `"listed files untouched"` even on `Review ordinal >= 2`.
++2. **Hardcoded `DISPATCH_LIST_PATH: "none"` causing `trajectory_verdict: "not verifiable"` round failures:** `renderBody()` (used only for Claude and Codex) hardcoded `DISPATCH_LIST_PATH: "none (no stripped dispatch record is among the evidence paths)"`. Strict models followed the authorship note literally and emitted `trajectory_verdict: "not verifiable"`, which `critic-round-pass.mjs` grades as a round failure even when `findings` has zero blockers and zero majors.
++
++## Decision
++
++1. **Move the Re-Critic delta boundary into the Critic-visible body (`## Phase A`):** When `Re-critic (MP-07)` and `Review ordinal >= 2` are present, the Critic examines only the enumerated delta commits, their fixes, and direct regressions in touched call paths, without re-auditing untouched cleared criteria or flagging untouched spec files outside the delta.
++2. **Auto-strip matching dispatch records during `prepare-dispatch.mjs critic`:** Matching repository dispatch records for the reviewed commit range are stripped via `stripDispatchRecordForCritic()` into `scratch/critic-briefing/<range>/stripped-dispatch/*.stripped.json` and wired into `DISPATCH_LIST_PATH`.
++3. **Delta round authorship fallback:** On `Review ordinal >= 2`, `renderBody()` scopes `AC_IDS` to touched criteria/regressions and, when no stripped projection exists on disk, instructs the Critic to verify `Dispatch:` commit trailers alongside deterministic verify evidence rather than failing the round with `trajectory_verdict: "not verifiable"` solely for absent stripped projections.
++
++## Consequences
++
++- **Positive:** Eliminates false `trajectory_verdict: "not verifiable"` round failures and whole-spec re-hunts on Codex and Claude delta rounds, aligning all three runners on the "one full Critic, then diff-only Re-Critic" contract.
++- **Negative / Trade-offs:** Editing `templates/prompts/critic-review.md` updates the vendored copy and `codex-isolated-critic-protected-preimage.v1.json` in lockstep.
++
++## Rejected Alternatives
++
++- **Relax `critic-round-pass.mjs` to pass `not verifiable` globally:** Rejected; full rounds with genuinely unverifiable evidence must continue to fail closed.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index d83827a6d242271bf46f5aeb4e25f7ee86b988fa..ffe92318741380427def7323ed71ef877716a311 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -225,6 +225,8 @@ Architecture Decision Records der Agent-Pipeline. Die ADRs formalisieren das kan
+ | [0082](0082-bounded-continuity-self-repair.md) | Beschädigte Kontinuität erhält eine beweiserhaltende, digest-gebundene Selbstreparatur für gemeinsam genutzte Close-Evidence-Pfade | akzeptiert | 2026-09-12 |
+ | [0083](0083-governance-action-events.md) | Governance-Aktionen ohne Dispatch verwenden einen eigenen geschlossenen Payload im Lifecycle-Stream | akzeptiert | 2026-09-12 |
+ 
++| [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic-Delta-Scopegrenze und automatisch gestrippte Authorship-Nachweise | akzeptiert | 2026-11-22 |
++
+ ## Wiedervorlagen
+ 
+ | ADR | Termin / Trigger |
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index 2a87f40cebd9ba3965a281f0a2d6115eb5761e05..d73b487a6a23cbcf31a7a3ee0291444b5bb14dc0 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -321,6 +321,7 @@
+           "docs/adr/0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md",
+           "docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md",
+           "docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md",
++          "docs/adr/0116-re-critic-delta-scope-and-stripped-authorship-evidence.md",
+           "docs/adr/README.md"
+         ]
+       },
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 657aeaddc0b0bac8840e7e05525b0645dcb43d9b..354ea948db6c8942444b82104116460c08c62855 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -80,7 +80,7 @@ const ordinalOf = (preflight) => {
+  * - projectName: the project name for the confirmation line
+  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
+  */
+-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, runner = "claude", root = null, projectName, reviewPaths = null }) {
++export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
+   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
+   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
+   const entries = Array.isArray(preflight.split?.entries) && preflight.split.entries.length > 0 ? preflight.split.entries : [null];
+@@ -92,7 +92,7 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
+     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
+     const rendered = runner === "antigravity"
+       ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry })
+-      : renderBody({ templateText, facts, commits, bindingsPath, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
++      : renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
+@@ -120,7 +120,7 @@ function untracedRiskIds(root, specPath) {
+   } catch { return []; }
+ }
+ 
+-function renderBody({ templateText, facts, commits, bindingsPath, ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
++function renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
+   const placeholders = [];
+   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
+   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
+@@ -140,7 +140,11 @@ function renderBody({ templateText, facts, commits, bindingsPath, ordinal, promp
+     LAST_SHA: commits[commits.length - 1],
+     REVIEWED_DIFF_SNAPSHOT_PATH: "not applicable (committed range)",
+     CORRECTION_INPUT_BINDINGS_PATH_OR_NOT_APPLICABLE: bindingsPath ?? "not applicable",
+-    DISPATCH_LIST_PATH: "none (no stripped dispatch record is among the evidence paths)",
++    DISPATCH_LIST_PATH: Array.isArray(strippedDispatchPaths) && strippedDispatchPaths.length > 0
++      ? strippedDispatchPaths.map((p) => `\`${p}\``).join(", ")
++      : ordinal !== null
++        ? "none in evidence paths (Re-Critic delta round: verify authorship from each delta commit's Dispatch: trailer and deterministic verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
++        : "none (no stripped dispatch record is among the evidence paths)",
+     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
+     EVIDENCE_PATHS: list(facts.evidence, "none"),
+     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
+@@ -154,7 +158,9 @@ function renderBody({ templateText, facts, commits, bindingsPath, ordinal, promp
+     TOOL_BUDGET: paths === null ? "≤30 tool uses" : `≤${criticToolBudget(paths.length)} tool uses`,
+     PROJECT_NAME: projectName,
+     CALIBRATION_FILE: "n/a",
+-    AC_IDS: "all in the spec",
++    AC_IDS: ordinal !== null
++      ? "only criteria touched by this correction diff and direct regressions of the fixed findings (Re-Critic delta round; do not re-audit untouched cleared criteria or flag listed files untouched outside this delta)"
++      : "all in the spec",
+     RISK_ZONES: "per calibration",
+     VERDICT_REQUESTED: "yes — pass/fail required",
+   };
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index f4ba880c2417b3ca48bf37d01a2cf83962998e62..dd8afb9763bccae51fe842677c63988e395bfbf4 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -134,3 +134,38 @@ test("a template without the hint line is refused with the template-shape code,
+ test("the vendored template copy stays byte-identical to the canonical one", () => {
+   assert.equal(readFileSync(fileURLToPath(VENDORED_URL), "utf8"), readFileSync(fileURLToPath(CANONICAL_URL), "utf8"));
+ });
++
++test("C34-DELTA: Re-Critic delta rounds (ordinal >= 2) scope AC_IDS to the correction diff, bind stripped dispatch records, and trigger zero contamination findings", () => {
++  const deltaPreflight = {
++    ...preflight(),
++    coordinatorOnly: { courseAdmission: { round: 2 } },
++  };
++  const withStripped = renderCriticBriefings({
++    preflight: deltaPreflight,
++    templateText: readFileSync(fileURLToPath(VENDORED_URL), "utf8"),
++    commits: [BASE, HEAD],
++    strippedDispatchPaths: ["scratch/critic-briefing/aaaaaaaaaaaa-bbbbbbbbbbbb/stripped-dispatch/dispatch-record-FIX1.stripped.json"],
++    runner: "codex",
++    root: null,
++    projectName: "p",
++  }).briefings[0].text;
++  assert.match(withStripped, /Re-critic \(MP-07\):/u);
++  assert.match(withStripped, /Review ordinal: 2/u);
++  assert.match(withStripped, /only criteria touched by this correction diff/u);
++  assert.match(withStripped, /dispatch-record-FIX1\.stripped\.json/u);
++  assert.match(withStripped, /Re-Critic delta boundary \(mandatory when/u);
++  const contam1 = dispatchFindings({ subagentType: "critic", prompt: withStripped }).findings.filter((f) => f.code.startsWith("DISPATCH-CONTAMINATION-"));
++  assert.deepEqual(contam1, []);
++
++  const withoutStripped = renderCriticBriefings({
++    preflight: deltaPreflight,
++    templateText: readFileSync(fileURLToPath(VENDORED_URL), "utf8"),
++    commits: [BASE, HEAD],
++    runner: "claude",
++    root: null,
++    projectName: "p",
++  }).briefings[0].text;
++  assert.match(withoutStripped, /never set trajectory_verdict to 'not verifiable' solely for absent stripped projections/u);
++  const contam2 = dispatchFindings({ subagentType: "critic", prompt: withoutStripped }).findings.filter((f) => f.code.startsWith("DISPATCH-CONTAMINATION-"));
++  assert.deepEqual(contam2, []);
++});
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index abe684fe44404c983f1adec4a57c379590b1b036..7be13a47051a828fb1bfcbe8d4bfb5fe17570d4e 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -40,7 +40,7 @@
+     },
+     {
+       "path": "templates/prompts/critic-review.md",
+-      "rawSha256": "87dc026dbc04d8601a2d984ccee647c7e08453ac00fe7793b54e7f0feb38872e"
++      "rawSha256": "2b1570c79ffbc8097382bcc56f6f97fadfd67a5258c3d0638d161e6b06906e83"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 581fa774b96d2ab19ecd62f4116706bb32cf55f0..5eeec1e2e975c423054d98a71689851ea4cbe65d 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -14,6 +14,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { admitRequestPlaceholderPaths } from "../lib/session-critic-finalizer-read.mjs";
+ import { createHash } from "node:crypto";
+ import { fillCriticBriefing, renderCriticBriefings } from "../lib/critic-briefing-build.mjs";
++import { stripDispatchRecordForCritic } from "../lib/dispatch-record-strip-for-critic.mjs";
++import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
+ import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+@@ -363,10 +365,33 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
+   }
+   const listed = gitOutput(run, ["rev-list", "--reverse", `${base}..${head}`]);
+   const commits = listed === "" ? [] : listed.split(/\r?\n/u).map((line) => line.trim()).filter(Boolean);
++  const strippedDispatchPaths = [];
++  if (deps.runCommand === undefined && exists(resolve(root, ".git"))) {
++    try {
++      const commitSet = new Set(commits);
++      const scanned = walkDispatchRecordsForReview(root, []).records ?? [];
++      const matching = scanned.filter(({ record }) => {
++        if (!record || typeof record !== "object") return false;
++        if (typeof record.candidateCommit === "string" && commitSet.has(record.candidateCommit)) return true;
++        if (Array.isArray(record.commits) && record.commits.some((c) => typeof c === "string" && [...commitSet].some((full) => full.startsWith(c) || c.startsWith(full)))) return true;
++        return false;
++      });
++      for (const { path: relRecPath, record } of matching.slice(0, 24)) {
++        try {
++          const stripped = stripDispatchRecordForCritic(record);
++          const safeName = basename(relRecPath).replace(/\.json$/iu, ".stripped.json");
++          const outRel = `${folder}/stripped-dispatch/${safeName}`;
++          (deps.mkdir ?? mkdirSync)(dirname(resolve(root, outRel)), { recursive: true });
++          (deps.writeFile ?? writeFileSync)(resolve(root, outRel), `${JSON.stringify(stripped, null, 2)}\n`, "utf8");
++          strippedDispatchPaths.push(outRel);
++        } catch { /* skip record that lacks strippable safe fields */ }
++      }
++    } catch { /* non-fatal: fall back to trailer-based authorship guidance */ }
++  }
+   const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   let rendered;
+   try {
+-    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
++    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
+   } catch (error) {
+     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
+   }
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index a22ac65ed3f5ff804fe58d987bcfbd90f860d56f..edbdcd04fb0631f02d9e93ab04fcda05fd4dc7a5 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -446,6 +446,8 @@ real defect you find makes you more useful. Ask "Why do you think that?" of
+ every claim in the report — then answer it from the artifacts, not from
+ goodwill. Argue to learn, not to win.
+ 
++**Delta-round Re-Critic delta boundary (mandatory when `Re-critic (MP-07)` and `Review ordinal` >= 2 are present):** examine ONLY the enumerated correction commits (`FIRST_SHA^..LAST_SHA`), their fixes, and direct regressions in touched call paths. Read unchanged direct contracts only to understand the delta; do NOT reopen untouched cleared areas, do NOT run another whole-spec/current-artifact hunt, and do NOT flag "listed files untouched" outside this correction diff. When `DISPATCH_LIST_PATH` carries no stripped record on a Re-Critic delta round whose commits carry valid `Dispatch:` trailers and passing deterministic `EVIDENCE_PATHS` checks, grade `trajectory_verdict` as `consistent` (disclosing trailer-based authorship verification in `trajectory_evidence`), never `not verifiable` solely for absent stripped projections.
++
+ Hunt systematically, in this order:
+ 
+ 1. **Spec fidelity:** For each acceptance criterion ({{AC_IDS or "all in the
+diff --git a/specs/sprint-alfred-epic/plans/candidate-34-plan-2026-11-21.md b/specs/sprint-alfred-epic/plans/candidate-34-plan-2026-11-21.md
+index ac061513005af837243cbaf067f0825edd2db413..574d72739b926e59250eb910c16fc1b145c01916 100644
+--- a/specs/sprint-alfred-epic/plans/candidate-34-plan-2026-11-21.md
++++ b/specs/sprint-alfred-epic/plans/candidate-34-plan-2026-11-21.md
+@@ -316,7 +316,7 @@ pattern; C.1 follows as the first protected series; C.4 runs last (guard-adjacen
+   - Scheduled in **candidate 34** before wave 1: `F2` (closed-feature artefacts permanently write-protected; product-code edits with no active feature admitted with a warning), `F4a` (Gemini 4 routing + `tierOf` + registry-pin migration), `F5b` (parallel Correction Goldfish along disjoint modules), raw dispatch evidence in local audit bundles + parallel worktree authorship in `agy-native-integrate.mjs`, signature purpose disclosures across all signing emitters, and sanctioned mid-flight runner handover.
+ - **Codex greenfield run & Antigravity bootstrap (`backlog/items/2026-11-21-codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root.md`):**
+   - Shipped in interim **candidate 33b**: `G1` (verified private residual-acceptance reader in `finish-feature.mjs`), `G2` / `ADR-0112` (post-review administration/documentation dispatches covered by Critic carry-forward), `G3` / `ADR-0111` (carried earlier findings resolved under PO-accepted terminal round after reviewed product correction).
+-  - Scheduled in **candidate 34** before wave 1: `G4` (explicit Codex Critic launch guidance and `codexCriticLaunch` metadata in `prepare-dispatch.mjs critic`), `A1` (checkout-invoked `pipeline-start-preflight.mjs` on Antigravity never emits a gitless runner-view `install-agy.mjs` repair).
++  - Scheduled in **candidate 34** before wave 1: `G4` (explicit Codex Critic launch guidance and `codexCriticLaunch` metadata in `prepare-dispatch.mjs critic`), `A1` (checkout-invoked `pipeline-start-preflight.mjs` on Antigravity never emits a gitless runner-view `install-agy.mjs` repair), `C34-RES` (post-close `RESIDUAL-PROOF-STATE-AUTHORITY` resolved via `closedFeatures` ancestor authority + exact cause code surfaced in `CVL-CRITIC-FAILED`), `C34-DELTA` / `ADR-0116` (Re-Critic delta boundary below copy marker, delta-scoped `AC_IDS`, and auto-stripped dispatch records in `prepare-dispatch.mjs critic`), and `C34-EL01` (deterministic PreToolUse `ADR-0101` Stage-0 <=3 files / <=60 lines enforcement across Claude, Codex and Antigravity + `guard-dispatch` branch isolation & liveness O(1) queue cache).
+ 
+ **Peer-project Critic round report (2026-11-21, round 2b: 32 entries, build 700f405, six fresh re-runs and seven grants or repairs).**
+ PO demand: exactly one full Critic round per candidate, then diff checks only.
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index a22ac65ed3f5ff804fe58d987bcfbd90f860d56f..edbdcd04fb0631f02d9e93ab04fcda05fd4dc7a5 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -446,6 +446,8 @@ real defect you find makes you more useful. Ask "Why do you think that?" of
+ every claim in the report — then answer it from the artifacts, not from
+ goodwill. Argue to learn, not to win.
+ 
++**Delta-round Re-Critic delta boundary (mandatory when `Re-critic (MP-07)` and `Review ordinal` >= 2 are present):** examine ONLY the enumerated correction commits (`FIRST_SHA^..LAST_SHA`), their fixes, and direct regressions in touched call paths. Read unchanged direct contracts only to understand the delta; do NOT reopen untouched cleared areas, do NOT run another whole-spec/current-artifact hunt, and do NOT flag "listed files untouched" outside this correction diff. When `DISPATCH_LIST_PATH` carries no stripped record on a Re-Critic delta round whose commits carry valid `Dispatch:` trailers and passing deterministic `EVIDENCE_PATHS` checks, grade `trajectory_verdict` as `consistent` (disclosing trailer-based authorship verification in `trajectory_evidence`), never `not verifiable` solely for absent stripped projections.
++
+ Hunt systematically, in this order:
+ 
+ 1. **Spec fidelity:** For each acceptance criterion ({{AC_IDS or "all in the

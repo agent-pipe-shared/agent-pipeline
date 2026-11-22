@@ -1,0 +1,886 @@
+diff --git a/docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md b/docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..d428f4a0e8fd71b251b7e1919da83871e1464538
+--- /dev/null
++++ b/docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md
+@@ -0,0 +1,30 @@
++# 0115 — Mid-flight runner handover and PO-rebound Critic packets
++
++- **Status:** accepted
++- **Date:** 2026-11-21
++- **Context:** Operators routinely work across Claude Code, Codex, and Google Antigravity on the same governed repository — most often when a provider hits rate or session limits during a large split Critic round or mid-feature implementation. Previously, git-committed artifacts (`project/pipeline-state.json`, `pipeline.user.yaml`, approved PRDs/Specs, consumed Critic receipts, registered review lineage, and Verify evidence) carried over naturally, whereas an **open claimed session Critic packet** (`.git/agent-pipeline/critic-packets/<packetId>/`) was cryptographically bound to the originating runner (`packet.route.runner`, `claim.body.adapter`, `sessionBinding.sessionId`, and each child's `source-return-<sha>.json` `claimant` + `packetDigest`). Switching from Claude Code to Antigravity mid-round forced discarding all already-settled module Critic returns and paying for a brand-new full split round, or resorting to manual edits inside `.git/agent-pipeline/`.
++
++## Decision
++
++1. **Sanctioned inspection and three-bucket classification (`runner-switch.mjs inspect`):** `plugins/pipeline-core/scripts/runner-switch.mjs inspect --root <repo> --to <claude|codex|antigravity>` inspects repository state and `.git/agent-pipeline/critic-packets/` read-only and classifies every artifact into:
++   - `carries-over`: committed feature/plan state, routing authority, consumed Critic receipts, and Verify runs;
++   - `rebindWithPoApproval`: open claimed session Critic packets bound to another runner, listing settled vs missing split entries;
++   - `restartOnTargetRunner`: runner-local session bootstrap and any uncommitted in-flight subagent dispatches.
++2. **PO-gated open Critic packet rebind (`prepare-rebind` + `apply-rebind`):**
++   - `prepare-rebind` writes a closed, digest-bound request (`pipeline.runner-switch-rebind-request.v1`) in `scratch/runner-switch-rebind-request-<intent16>.json` binding `featureId`, `packetId`, `priorPacketDigest`, `candidate` (`commit`, `tree`), `fromRunner`, `toRoute`, `targetSessionId`, `settledEntries` (`entryId` + `verdictSha256`), `reason`, and `expiresAt`, and prints the copy-safe `po-human-approval.mjs sign-intent --request` block together with the localized `signaturePurpose` (`runner-switch-packet-rebind`).
++   - `apply-rebind` verifies the PO's detached Ed25519 proof against `project/critical-human-proof.json` in signature mode (or records explicit `chat-attributed-unattested` approval in chat mode), refuses if the packet drifted from `priorPacketDigest` or left `claimed` phase, writes an audit record to `.git/agent-pipeline/critical-approvals/approvals/runner-switch-packet-rebind/`, and atomically re-seals `packet.json` (stripping any source-runner-specific `modelRole`), `claim.json`, `state.json`, generic/feature batch reservations, `session-admission.json`, and existing settled `source-return-*.json` bindings (`packetDigest`, `claimant`, `sessionId`, `expiresAtMs`) while keeping every child `verdict` and `verdictSha256` byte-identical.
++3. **Only missing entries run on the target runner:** After `apply-rebind`, the target runner dispatches fresh Critics only for the remaining missing split entries, merges via `critic-split-merge.mjs --packet <packetId>`, and finalizes via `session-critic-finalizer.mjs finalize` with `independence: "source-issued-origin"`.
++
++## Consequences
++
++- Operators can switch between Claude Code, Codex, and Antigravity mid-round without losing settled module Critic verdicts or tampering with `.git/agent-pipeline/`.
++- No agent can self-rebind a Critic packet across runners without PO authorization (`RSW-PROOF-REQUIRED` in signature mode), and any packet mutation between `prepare-rebind` and `apply-rebind` fails closed (`RSW-PACKET-DRIFT`).
++
++## Discarded alternatives
++
++- **Automatic silent rebind on bootstrap without PO approval:** Rejected; changing the runner and session bound to an open Critic packet alters the provenance envelope of an active gate and requires an explicit PO decision.
++- **Releasing the open packet and starting a new round:** Rejected for mid-split switches; wastes all settled child Critic runs and hits `SCF-RANGE-ALREADY-ADMITTED` on full-round ranges.
++
++## Resubmission
++
++Revisit if native cross-runner subagent attestation introduces runner-signed child receipts that carry their original runner identity independently of the packet claim.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 2007a02ac0f0965b0113d07aaa448a17ec5d80ca..d83827a6d242271bf46f5aeb4e25f7ee86b988fa 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -121,6 +121,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0112](0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md) | A post-review administration or documentation dispatch is covered by Critic carry-forward from the final passed or residual-accepted Critic round, named explicitly in coverage readback | accepted | 2026-11-21 |
+ | [0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md) | Closed-feature artifacts (`spec.md`, PRD, acceptance file) are permanently write-protected; product-code edits with no active feature are admitted with a warning naming feature start or `mini`, while handover/backlog/docs stay silent | accepted | 2026-11-21 |
+ | [0114](0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md) | Parallel Correction Goldfish are admitted when every finding is local to one module and architecture ownership separates the modules; `dispatch-briefing.mjs` enforces module-local non-overlapping ownership, otherwise one Correction Goldfish takes the batch | accepted | 2026-11-21 |
++| [0115](0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md) | Mid-flight runner handover classifies state across Claude, Codex and Antigravity and rebinds open claimed Critic packets (preserving settled split returns) only with PO approval (`runner-switch.mjs`) | accepted | 2026-11-21 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index d5fb446ef53e98dfeb72a3a743ea3e5a64bbbf17..2a87f40cebd9ba3965a281f0a2d6115eb5761e05 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -320,6 +320,7 @@
+           "docs/adr/0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md",
+           "docs/adr/0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md",
+           "docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md",
++          "docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md",
+           "docs/adr/README.md"
+         ]
+       },
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+index be93178e71fe0dfb9ab61c391f97d1e524e101ff..936cbe979146c490f04ed1214754c8d8f068ed08 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+@@ -608,6 +608,20 @@ const HANDOVER_PURPOSES = Object.freeze({
+       withoutSigning: "Wenn Sie den Schritt nicht ausführen, ist kein Signaturschlüssel eingerichtet und Signatur-Gates bleiben nicht nutzbar.",
+     },
+   },
++  "runner-switch-packet-rebind": {
++    en: {
++      approves: "Approves rebinding an open Critic packet and its settled child returns to the target runner after a mid-flight runner switch.",
++      binds: "Binds the exact packet identifier, candidate commit and tree, source and target runner routes, settled return digests, reason, and expiry.",
++      afterSigning: "After you sign, runner-switch apply-rebind transfers packet ownership so only missing entries run on the target runner before finalization.",
++      withoutSigning: "If you do not sign, the open Critic packet stays bound to the original runner and cannot finalize from the new runner.",
++    },
++    de: {
++      approves: "Genehmigt die Übernahme eines offenen Critic-Pakets samt bereits vorliegender Teil-Urteile auf den Ziel-Runner nach einem Runner-Wechsel.",
++      binds: "Bindet exakt Paket-Kennung, Kandidaten-Commit und Tree, Quell- und Ziel-Route, Digests erledigter Rückläufe, Begründung sowie Ablaufzeit.",
++      afterSigning: "Nach Ihrer Signatur überträgt runner-switch apply-rebind das Paket auf den Ziel-Runner, sodass nur fehlende Teile dort nachlaufen müssen.",
++      withoutSigning: "Wenn Sie nicht signieren, bleibt das offene Critic-Paket an den ursprünglichen Runner gebunden und ist im neuen Runner nicht abschließbar.",
++    },
++  },
+ });
+ 
+ export const SIGNATURE_HANDOVER_KINDS = Object.freeze(Object.keys(HANDOVER_PURPOSES));
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+index 71acb2b40ec40d1dc376b1607ab6ad80dfa9de0f..0ceb4d264802a236d9b13e482b7b537f34bc6af5 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+@@ -322,6 +322,7 @@ test("C34-SIG: every signature kind carries a plain-language handover purpose in
+     "architecture-adoption",
+     "model-family-approval",
+     "po-key-setup",
++    "runner-switch-packet-rebind",
+   ];
+   assert.deepEqual([...cardModule.SIGNATURE_HANDOVER_KINDS].sort(), [...expectedKinds].sort());
+   assert.equal(cardModule.signatureHandoverPurpose({ kind: "no-such-kind" }), null);
+diff --git a/plugins/pipeline-core/lib/critical-action-authorization.mjs b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+index 164ef77d511394ecb162f272fbdb4895bd88c657..da2a652880e8cb6a1dad91d1e7b0163174d244fd 100644
+--- a/plugins/pipeline-core/lib/critical-action-authorization.mjs
++++ b/plugins/pipeline-core/lib/critical-action-authorization.mjs
+@@ -210,7 +210,8 @@ const CRITICAL_APPROVAL_SLOTS = Object.freeze({ push: "pushApproval", "feature-p
+   // ADR-0100: the PO approval of one verify command replacement; read by subject digest by the configure-verify replace route.
+   "replace-verify-command": "verifyReplacementApproval",
+   // G20-42: the consumer release approval (release-preflight-cli.mjs writes it for a ready record; guard-push reads it for the version tag push).
+-  "release-preflight": "releasePreflightApproval" });
++  "release-preflight": "releasePreflightApproval",
++  "runner-switch-packet-rebind": "runnerSwitchPacketRebindApproval" });
+ 
+ export function criticalApprovalStoreRoot(gitCommonDir) {
+   return join(resolve(gitCommonDir), "agent-pipeline", "critical-approvals");
+diff --git a/plugins/pipeline-core/lib/po-human-approval-core.mjs b/plugins/pipeline-core/lib/po-human-approval-core.mjs
+index 36784b4a4adfb0727bf97f87f7f1a6ad2e473ebe..fa57af0dc0cce322a805712023769e9135c36b09 100644
+--- a/plugins/pipeline-core/lib/po-human-approval-core.mjs
++++ b/plugins/pipeline-core/lib/po-human-approval-core.mjs
+@@ -9,9 +9,10 @@ import { basename, dirname, isAbsolute, join, posix as posixPath, resolve, win32
+ import { fileURLToPath } from "node:url";
+ import { criticalActionSubjectSha256, GATE_CHANGE_ACKNOWLEDGEMENT_KIND, MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND, VERIFY_REPLACEMENT_KIND } from "./critical-action-approval-request.mjs";
+ import { SPEC_ADDENDUM_KIND } from "./spec-addendum.mjs";
+-import { boundedCopySafeCommand } from "./copy-safe-command.mjs";
++import { boundedCopySafeCommand, renderPoTerminalCommand } from "./copy-safe-command.mjs";
+ import { signatureHandoverPurpose } from "./critical-action-approval-card.mjs";
+ import { boundedCopySafeCommandForBash } from "./human-command-render.mjs";
++import { canonical as canonicalIntentJson, createPoApprovalIntent } from "./po-approval-proof.mjs";
+ import { own, text } from "./po-human-approval-read.mjs";
+ 
+ export function resolveRepoSignatureLanguage(repoRoot) {
+@@ -285,3 +286,60 @@ export function readPoHumanApprovalAuthority({ repoRoot, directory } = {}) {
+     return { status: "failed", schema: "pipeline.po-human-authority-readback.v1", code: "PO-HUMAN-AUTHORITY-UNAVAILABLE" };
+   }
+ }
++
++export const RUNNER_SWITCH_REBIND_KIND = "runner-switch-packet-rebind";
++export const RUNNER_SWITCH_REBIND_REQUEST_SCHEMA = "pipeline.runner-switch-rebind-request.v1";
++const RSW_RUNNERS = new Set(["claude", "codex", "antigravity"]);
++const RSW_ROUTE_KEYS = ["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"];
++const RSW_OID = /^[a-f0-9]{40,64}$/u;
++const RSW_SHA = /^[a-f0-9]{64}$/u;
++const RSW_PACKET = /^[a-f0-9]{32}$/u;
++const RSW_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{1,79}$/u;
++const rswExact = (v, keys) => v !== null && typeof v === "object" && !Array.isArray(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
++const rswRouteOk = (r) => rswExact(r, RSW_ROUTE_KEYS) && RSW_RUNNERS.has(r.runner) && RSW_ROUTE_KEYS.every((k) => typeof r[k] === "string" && r[k].trim() === r[k] && r[k].length > 0 && r[k].length <= 128);
++
++export function createRunnerSwitchRebindRequest(spec = {}) {
++  const { featureId, packetId, priorPacketDigest, candidate, fromRunner, toRoute, targetSessionId, settledEntries, reason, expiresAt } = spec ?? {};
++  const fid = typeof featureId === "string" && /^[a-z0-9][a-z0-9._-]{1,63}$/iu.test(featureId) ? featureId : "unscoped-review";
++  if (!RSW_PACKET.test(packetId ?? "") || !RSW_SHA.test(priorPacketDigest ?? "") || !rswExact(candidate, ["commit", "tree"])
++    || !RSW_OID.test(candidate.commit ?? "") || !RSW_OID.test(candidate.tree ?? "") || candidate.commit === candidate.tree
++    || !RSW_RUNNERS.has(fromRunner) || !rswRouteOk(toRoute) || fromRunner === toRoute.runner || !RSW_ID.test(targetSessionId ?? "")
++    || !Array.isArray(settledEntries) || !settledEntries.every((e) => rswExact(e, ["entryId", "verdictSha256"]) && typeof e.entryId === "string" && e.entryId.length > 0 && RSW_SHA.test(e.verdictSha256))
++    || typeof reason !== "string" || reason.trim().length < 3 || reason.length > 500 || /[\u0000-\u001f\u007f]/u.test(reason)
++    || typeof expiresAt !== "string" || !Number.isFinite(Date.parse(expiresAt)) || new Date(Date.parse(expiresAt)).toISOString() !== expiresAt) {
++    return Object.freeze({ ok: false, code: "RSW-REBIND-INPUT", message: "runner-switch packet rebind request fields are incomplete or invalid" });
++  }
++  const normalizedEntries = [...settledEntries].map((e) => ({ entryId: e.entryId, verdictSha256: e.verdictSha256 })).sort((a, b) => a.entryId.localeCompare(b.entryId));
++  const subject = { schema: RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, featureId: fid, packetId, priorPacketDigest, fromRunner, toRoute: { ...toRoute }, targetSessionId, settledEntries: normalizedEntries, reason: reason.trim(), expiresAt };
++  const subjectSha256 = createHash("sha256").update(canonicalIntentJson(subject)).digest("hex");
++  const approvalIntent = createPoApprovalIntent({ kind: RUNNER_SWITCH_REBIND_KIND, featureId: fid, planSha256: subjectSha256, specSha256: subjectSha256, candidate: { commit: candidate.commit, tree: candidate.tree }, policyRevision: "runner-switch-rebind-1", subjectSha256, decision: "rebind-critic-packet" });
++  return Object.freeze({ ok: true, request: { schema: RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId: fid, packetId, priorPacketDigest, candidate: { commit: candidate.commit, tree: candidate.tree }, fromRunner, toRoute: { ...toRoute }, targetSessionId, settledEntries: normalizedEntries, reason: reason.trim(), expiresAt } });
++}
++
++export function describeRunnerSwitchRebindRequest(record, intentSha256) {
++  const keys = ["schema", "intentSha256", "approvalIntent", "featureId", "packetId", "priorPacketDigest", "candidate", "fromRunner", "toRoute", "targetSessionId", "settledEntries", "reason", "expiresAt"];
++  if (!rswExact(record, keys) || record.schema !== RUNNER_SWITCH_REBIND_REQUEST_SCHEMA) return null;
++  const built = createRunnerSwitchRebindRequest(record);
++  if (!built.ok || canonicalIntentJson(built.request) !== canonicalIntentJson(record) || built.request.intentSha256 !== intentSha256) return null;
++  const req = built.request;
++  return {
++    resolved: true,
++    lines: [
++      "action: rebind an open Critic packet across a mid-flight runner switch",
++      `feature: ${req.featureId}`,
++      `Critic packet: ${req.packetId} (prior digest ${req.priorPacketDigest})`,
++      `candidate commit: ${req.candidate.commit}`,
++      `candidate tree: ${req.candidate.tree}`,
++      `runner transition: ${req.fromRunner} -> ${req.toRoute.runner} (${req.toRoute.adapter}, model ${req.toRoute.modelTier} at ${req.toRoute.effortTier})`,
++      `target session id: ${req.targetSessionId}`,
++      `settled child returns preserved: ${req.settledEntries.length === 0 ? "none" : req.settledEntries.map((e) => `${e.entryId}:${e.verdictSha256.slice(0, 12)}`).join(", ")}`,
++      `reason: ${req.reason}`,
++      `expires at: ${req.expiresAt}`,
++    ],
++  };
++}
++
++export function runnerSwitchRebindSignBlock({ root, requestPath }) {
++  return renderPoTerminalCommand({ label: "PO signs packet rebind", executable: process.execPath,
++    argv: [fileURLToPath(new URL("../scripts/po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", root, "--request", requestPath] }).text;
++}
+diff --git a/plugins/pipeline-core/lib/runner-switch.mjs b/plugins/pipeline-core/lib/runner-switch.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..33b9c00f37c3bad6ce94fda5f7b0209226f81199
+--- /dev/null
++++ b/plugins/pipeline-core/lib/runner-switch.mjs
+@@ -0,0 +1,454 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C34-RSW (ADR-0115): sanctioned mid-flight runner handover inspection and PO-approved open Critic packet rebind.
++ *
++ * Classifies repository and private control-plane artifacts across `claude`, `codex`, and `antigravity` into:
++ * - `carries-over`: git-committed feature state, plan/design approvals, consumed Critic receipts, lineage, and Verify runs;
++ * - `rebind-with-po-approval`: open claimed session Critic packets (including split packets with settled child Source returns);
++ * - `restart-on-target-runner`: runner-local session locks and unfinished in-flight subagent dispatches without a committed commit.
++ *
++ * `applyRunnerSwitchPacketRebind` requires a valid PO detached Ed25519 proof (in signature mode) or explicit chat attribution (in chat
++ * mode), records the approval in the private critical-approvals store, and atomically updates the open packet's route, session binding,
++ * claim, state, reservation digests, session admission, and settled child Source return bindings without rewriting any child verdict.
++ */
++import { createHash } from "node:crypto";
++import { spawnSync } from "node:child_process";
++import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import {
++  RUNNER_SWITCH_REBIND_KIND,
++  RUNNER_SWITCH_REBIND_REQUEST_SCHEMA,
++  createRunnerSwitchRebindRequest,
++  describeRunnerSwitchRebindRequest,
++  runnerSwitchRebindSignBlock,
++  signaturePurposeForRepo,
++} from "./po-human-approval-core.mjs";
++import { readHumanApprovalMode, verifyAgainstTrustAnchors } from "./critical-human-proof-policy-read.mjs";
++import { localOperatorAnchorFor, trustAnchorsFor } from "./critical-action-authorization-read.mjs";
++import { readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "./critical-action-authorization.mjs";
++import { PACKET_ID, RECORD_SCHEMA, SESSION_ADMISSION_SCHEMA, SESSION_PACKET_BINDING_SCHEMA, SESSION_REVIEW_TTL_SECONDS, STATE_SCHEMA, bindingsFor, canonicalJson, currentState, packetContext, recordBody, sha256 } from "./critic-packet-preflight-read.mjs";
++import { CRITIC_SOURCE_RETURN_FILE, CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, readAdmittedSplit, readCriticSourceReturn, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
++import { resolveV3DutyRoute } from "./critic-route-v3.mjs";
++import { sha256Canonical } from "./review-economy.mjs";
++
++export { RUNNER_SWITCH_REBIND_KIND, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, createRunnerSwitchRebindRequest, describeRunnerSwitchRebindRequest };
++export const RUNNER_SWITCH_INSPECTION_SCHEMA = "pipeline.runner-switch-inspection.v1";
++export const RUNNER_SWITCH_PREPARE_SCHEMA = "pipeline.runner-switch-rebind-prepared.v1";
++export const RUNNER_SWITCH_APPLY_SCHEMA = "pipeline.runner-switch-rebind-applied.v1";
++
++const RUNNERS = new Set(["claude", "codex", "antigravity"]);
++const ROUTE_KEYS = ["routeId", "runner", "adapter", "provider", "modelTier", "effortTier"];
++const DEFAULT_ADAPTER = Object.freeze({ claude: "claude-subagent", codex: "codex-spawn-agent", antigravity: "antigravity-invoke-subagent" });
++const DEFAULT_PROVIDER = Object.freeze({ claude: "anthropic", codex: "openai", antigravity: "google" });
++const CHAT_ATTRIBUTION_UNATTESTED = "chat-attributed-unattested";
++const SESSION_ASSURANCE = "functional-equivalent-read-only; OS isolation not asserted";
++
++export class RunnerSwitchError extends Error {
++  constructor(code, message) { super(`${code}: ${message}`); this.name = "RunnerSwitchError"; this.code = code; }
++}
++const fail = (code, message) => { throw new RunnerSwitchError(code, message); };
++const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
++const exactKeys = (v, keys) => isObject(v) && Object.keys(v).length === keys.length && keys.every((k) => Object.hasOwn(v, k));
++
++function gitCommonDirOf(root) {
++  const res = spawnSync("git", ["-C", root, "rev-parse", "--git-common-dir"], { encoding: "utf8", shell: false, timeout: 5000 });
++  if (res.status !== 0) fail("RSW-GIT", "repository git common directory is unavailable");
++  return realpathSync(resolve(root, res.stdout.trim()));
++}
++
++function readProjectState(root) {
++  for (const rel of [join("project", "pipeline-state.json"), join(".agent-pipeline", "pipeline-state.json"), join(".claude", "pipeline-state.json")]) {
++    try {
++      const p = join(root, rel);
++      if (existsSync(p)) return { path: rel.replace(/\\/gu, "/"), state: JSON.parse(readFileSync(p, "utf8")) };
++    } catch { /* try next */ }
++  }
++  return { path: null, state: {} };
++}
++
++function defaultTargetRoute(root, toRunner, trigger = "T1", explicitRoute = null) {
++  if (!RUNNERS.has(toRunner)) fail("RSW-RUNNER", `unsupported target runner ${JSON.stringify(toRunner)}; expected claude, codex or antigravity`);
++  if (explicitRoute !== null) {
++    if (!exactKeys(explicitRoute, ROUTE_KEYS) || explicitRoute.runner !== toRunner) fail("RSW-ROUTE", "explicit target route must hold exact route keys for the target runner");
++    return { ...explicitRoute };
++  }
++  const dutyId = trigger === "T1" || trigger === "T2" ? "critic_high_risk" : "critic_normal";
++  let modelTier = toRunner === "antigravity" ? "gemini-4-carbon-high" : toRunner === "codex" ? "gpt-6-sol" : "opus";
++  let effortTier = toRunner === "antigravity" ? "high" : "max";
++  try {
++    const resolved = resolveV3DutyRoute({ rootDir: root, dutyId, runner: toRunner });
++    modelTier = resolved.model;
++    effortTier = resolved.effort;
++  } catch { /* fall back to canonical runner defaults when repository has no committed pipeline.user.yaml */ }
++  return {
++    routeId: `${toRunner}-${dutyId.replace(/^critic_/u, "critic-")}`,
++    runner: toRunner,
++    adapter: DEFAULT_ADAPTER[toRunner],
++    provider: DEFAULT_PROVIDER[toRunner],
++    modelTier,
++    effortTier,
++  };
++}
++
++function writeAtomicPrivate(path, value) {
++  const tmp = `${path}.rsw-${process.pid}-${Date.now()}`;
++  writeFileSync(tmp, canonicalJson(value), { mode: 0o600 });
++  if (process.platform !== "win32") chmodSync(tmp, 0o600);
++  renameSync(tmp, path);
++}
++
++function inspectOpenCriticPackets(controlRoot, toRunner) {
++  if (!existsSync(controlRoot)) return [];
++  const out = [];
++  for (const packetId of readdirSync(controlRoot).filter((name) => PACKET_ID.test(name)).sort()) {
++    try {
++      const { packetDir, packet } = packetContext(controlRoot, packetId, { allowLegacyPreAssurance: true });
++      const state = currentState(packetDir, packet);
++      if (state.phase !== "claimed" || state.revision !== 2 || packet.request?.sessionBinding === undefined) continue;
++      const admission = JSON.parse(readFileSync(join(packetDir, "session-admission.json"), "utf8"));
++      const split = admission.splitSha256 === undefined ? null : readAdmittedSplit(packetDir, admission.splitSha256);
++      const fromRunner = packet.route?.runner ?? "unknown";
++      let settledEntries = [];
++      let missingEntries = [];
++      if (split !== null && split !== undefined) {
++        const rawReturns = readCriticSplitSourceReturns({ controlRoot, packetId });
++        const settled = settleSplitReturns(rawReturns, split);
++        settledEntries = settled.map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 })).sort((a, b) => a.entryId.localeCompare(b.entryId));
++        const have = new Set(settledEntries.map((e) => e.entryId));
++        missingEntries = split.entries.filter((e) => !have.has(e.id)).map((e) => e.id);
++      } else {
++        const single = readCriticSourceReturn({ controlRoot, packetId });
++        if (single !== null) settledEntries = [{ entryId: "single", verdictSha256: single.verdictSha256 }];
++        else missingEntries = ["single"];
++      }
++      out.push({
++        packetId,
++        packetDigest: sha256(canonicalJson(packet)),
++        fromRunner,
++        toRunner,
++        candidate: { commit: packet.candidate.commit, tree: packet.candidate.tree },
++        trigger: packet.request.trigger ?? "T1",
++        split: split !== null && split !== undefined,
++        settledEntries,
++        missingEntries,
++        disposition: fromRunner === toRunner ? "carries-over" : "rebind-with-po-approval",
++      });
++    } catch { /* skip unreadable packet */ }
++  }
++  return out;
++}
++
++export function inspectRunnerSwitch({ rootDir, toRunner }) {
++  const root = realpathSync(resolve(rootDir));
++  if (!RUNNERS.has(toRunner)) fail("RSW-RUNNER", `unsupported target runner ${JSON.stringify(toRunner)}`);
++  const commonDir = gitCommonDirOf(root);
++  const { path: statePath, state } = readProjectState(root);
++  const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++  const openPackets = inspectOpenCriticPackets(controlRoot, toRunner);
++  const carriesOver = [];
++  if (statePath !== null) carriesOver.push({ kind: "pipeline-state", path: statePath, activeFeature: state?.activeFeature?.id ?? null, planApproved: state?.planApproved === true });
++  if (existsSync(join(root, "pipeline.user.yaml"))) carriesOver.push({ kind: "routing-authority", path: "pipeline.user.yaml" });
++  return Object.freeze({
++    schema: RUNNER_SWITCH_INSPECTION_SCHEMA,
++    toRunner,
++    carriesOver,
++    rebindWithPoApproval: openPackets.filter((p) => p.disposition === "rebind-with-po-approval"),
++    alreadyOnTargetRunner: openPackets.filter((p) => p.disposition === "carries-over"),
++    restartOnTargetRunner: [
++      { kind: "session-bootstrap", action: "Start a fresh session in the target runner and invoke pipeline-core:pipeline-start." },
++      { kind: "in-flight-uncommitted-subagents", action: "Any uncommitted Goldfish or Critic subagent still running in the prior runner cannot migrate live; dispatch missing slices or missing Critic entries on the target runner." },
++    ],
++  });
++}
++
++export function prepareRunnerSwitchPacketRebind({ rootDir, packetId, toRunner, targetSessionId, reason, expiresAt = null, explicitRoute = null, now = new Date() }) {
++  const root = realpathSync(resolve(rootDir));
++  if (!PACKET_ID.test(packetId ?? "")) fail("RSW-PACKET", "packetId must be a 32-hex Critic packet id");
++  const commonDir = gitCommonDirOf(root);
++  const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++  const { packetDir, packet } = packetContext(controlRoot, packetId, { allowLegacyPreAssurance: true });
++  const state = currentState(packetDir, packet);
++  if (state.phase !== "claimed" || state.revision !== 2 || packet.request?.sessionBinding === undefined) {
++    fail("RSW-PACKET-PHASE", `packet ${packetId} is in phase ${state.phase} (revision ${state.revision}); only an open claimed session packet can be rebound`);
++  }
++  const fromRunner = packet.route?.runner;
++  if (!RUNNERS.has(fromRunner)) fail("RSW-PACKET-RUNNER", "packet carries no known source runner");
++  if (fromRunner === toRunner) fail("RSW-SAME-RUNNER", `packet ${packetId} is already bound to runner ${toRunner}`);
++  const toRoute = defaultTargetRoute(root, toRunner, packet.request.trigger ?? "T1", explicitRoute);
++  const admission = JSON.parse(readFileSync(join(packetDir, "session-admission.json"), "utf8"));
++  const split = admission.splitSha256 === undefined ? null : readAdmittedSplit(packetDir, admission.splitSha256);
++  const settledEntries = split !== null && split !== undefined
++    ? settleSplitReturns(readCriticSplitSourceReturns({ controlRoot, packetId }), split).map((r) => ({ entryId: r.entryId, verdictSha256: r.verdictSha256 }))
++    : (() => { const s = readCriticSourceReturn({ controlRoot, packetId }); return s === null ? [] : [{ entryId: "single", verdictSha256: s.verdictSha256 }]; })();
++  const { state: projectState } = readProjectState(root);
++  const featureId = projectState?.activeFeature?.id ?? "unscoped-review";
++  const expiry = expiresAt ?? new Date(now.getTime() + 60 * 60 * 1000).toISOString();
++  const built = createRunnerSwitchRebindRequest({
++    featureId,
++    packetId,
++    priorPacketDigest: sha256(canonicalJson(packet)),
++    candidate: { commit: packet.candidate.commit, tree: packet.candidate.tree },
++    fromRunner,
++    toRoute,
++    targetSessionId,
++    settledEntries,
++    reason,
++    expiresAt: expiry,
++  });
++  if (!built.ok) fail(built.code, built.message);
++  const requestPath = `scratch/runner-switch-rebind-request-${built.request.intentSha256.slice(0, 16)}.json`;
++  const absRequest = join(root, ...requestPath.split("/"));
++  mkdirSync(dirname(absRequest), { recursive: true });
++  writeFileSync(absRequest, `${JSON.stringify(built.request, null, 2)}\n`, { mode: 0o600 });
++  const mode = readHumanApprovalMode(root, { legacyKind: "push" }).mode;
++  const signaturePurpose = signaturePurposeForRepo(root, RUNNER_SWITCH_REBIND_KIND);
++  const poCommand = mode === "chat" ? null : runnerSwitchRebindSignBlock({ root, requestPath });
++  return Object.freeze({
++    schema: RUNNER_SWITCH_PREPARE_SCHEMA,
++    status: "request-written",
++    mode,
++    packetId,
++    fromRunner,
++    toRunner,
++    requestPath,
++    intentSha256: built.request.intentSha256,
++    settledEntryCount: built.request.settledEntries.length,
++    ...(poCommand === null ? {} : { poCommand, signaturePurpose }),
++  });
++}
++
++
++
++function resealBatchReservationsForPacket(controlRoot, packetId, newPacketDigest, newClaimSha256) {
++  const batchesRoot = join(controlRoot, "generic-batches");
++  let updatedGenericSourceSha256 = null;
++  if (!existsSync(batchesRoot)) return updatedGenericSourceSha256;
++  for (const batchId of readdirSync(batchesRoot)) {
++    const batchDir = join(batchesRoot, batchId);
++    const regPath = join(batchDir, "registration.json");
++    if (!existsSync(regPath)) continue;
++    let registration;
++    try { registration = JSON.parse(readFileSync(regPath, "utf8")); } catch { continue; }
++    for (const file of readdirSync(batchDir).filter((f) => f.endsWith("-admission.json") && !f.startsWith("released-"))) {
++      const p = join(batchDir, file);
++      const r = JSON.parse(readFileSync(p, "utf8"));
++      if (r.packetId === packetId) {
++        r.packetDigest = newPacketDigest;
++        r.claimSha256 = newClaimSha256;
++        writeAtomicPrivate(p, r);
++      }
++    }
++    const membersDir = join(batchDir, "members");
++    if (!existsSync(membersDir)) continue;
++    for (const memberSha of readdirSync(membersDir)) {
++      const mDir = join(membersDir, memberSha);
++      const mJsonPath = join(mDir, "member.json");
++      let memberVal = null;
++      if (existsSync(mJsonPath)) { try { memberVal = JSON.parse(readFileSync(mJsonPath, "utf8")); } catch { memberVal = null; } }
++      else { try { memberVal = JSON.parse(readFileSync(join(batchDir, "members", `${memberSha}.json`), "utf8")); } catch { memberVal = null; } }
++      if (!existsSync(mDir) || memberVal === null) continue;
++    }
++    for (const entry of readdirSync(membersDir, { withFileTypes: true })) {
++      if (entry.isFile() && entry.name.endsWith(".json")) {
++        const memberSha = entry.name.slice(0, -5);
++        const memberVal = JSON.parse(readFileSync(join(membersDir, entry.name), "utf8"));
++        for (const file of readdirSync(batchDir).filter((f) => f.endsWith("-admission.json") && !f.startsWith("released-"))) {
++          const p = join(batchDir, file);
++          const r = JSON.parse(readFileSync(p, "utf8"));
++          if (r.packetId === packetId && r.memberSha256 === memberSha) {
++            const full = r.mode === "delta" ? JSON.parse(readFileSync(join(batchDir, "full-admission.json"), "utf8")) : null;
++            r.packetDigest = newPacketDigest;
++            r.claimSha256 = newClaimSha256;
++            r.sourceSha256 = sha256Canonical({ registration: (() => { const { registrationSha256: _s, ...rest } = registration; return registration; })(), member: memberVal, full, parent: r.parent ?? null, packetDigest: newPacketDigest });
++            writeAtomicPrivate(p, r);
++            updatedGenericSourceSha256 = r.sourceSha256;
++          }
++        }
++      } else if (entry.isDirectory()) {
++        const mDir = join(membersDir, entry.name);
++        const mFile = join(mDir, "member.json");
++        if (!existsSync(mFile)) continue;
++        const memberVal = JSON.parse(readFileSync(mFile, "utf8"));
++        for (const file of readdirSync(mDir).filter((f) => f.endsWith("-admission.json") && !f.startsWith("released-"))) {
++          const p = join(mDir, file);
++          const r = JSON.parse(readFileSync(p, "utf8"));
++          if (r.packetId === packetId) {
++            const full = r.mode === "delta" ? JSON.parse(readFileSync(join(mDir, "full-admission.json"), "utf8")) : null;
++            r.packetDigest = newPacketDigest;
++            r.claimSha256 = newClaimSha256;
++            r.sourceSha256 = sha256Canonical({ registration, member: memberVal, full, parent: r.parent ?? null, packetDigest: newPacketDigest });
++            writeAtomicPrivate(p, r);
++            updatedGenericSourceSha256 = r.sourceSha256;
++          }
++        }
++      }
++    }
++  }
++  return updatedGenericSourceSha256;
++}
++
++export function applyRunnerSwitchPacketRebind({ rootDir, requestPath, proofPath = null, by = null, now = new Date(), readApprovalModeFn = readHumanApprovalMode }) {
++  const root = realpathSync(resolve(rootDir));
++  const absReq = resolve(root, requestPath);
++  if (!existsSync(absReq)) fail("RSW-REQUEST-MISSING", `rebind request ${requestPath} does not exist`);
++  const rawReq = JSON.parse(readFileSync(absReq, "utf8"));
++  const described = describeRunnerSwitchRebindRequest(rawReq, rawReq?.intentSha256);
++  if (described === null) fail("RSW-REQUEST-INVALID", "rebind request does not validate or re-derive to its intent digest");
++  if (!(now instanceof Date) || !(now.getTime() < Date.parse(rawReq.expiresAt))) fail("RSW-EXPIRED", "rebind request has expired; prepare a fresh request");
++
++  const mode = readApprovalModeFn(root, { legacyKind: "push" }).mode;
++  let approvalRecord;
++  if (mode === "chat") {
++    const actor = typeof by === "string" && by.trim() !== "" ? by.trim() : null;
++    approvalRecord = { kind: RUNNER_SWITCH_REBIND_KIND, mode: CHAT_ATTRIBUTION_UNATTESTED, forCommit: rawReq.candidate.commit, packetId: rawReq.packetId, intentSha256: rawReq.intentSha256, approvedAt: now.toISOString(), expiresAt: rawReq.expiresAt, request: rawReq, ...(actor === null ? {} : { approvedBy: actor }) };
++  } else {
++    const derivedProof = proofPath === null ? absReq.replace(/-request-([a-f0-9]{16}\.json)$/u, "-proof-$1") : resolve(root, proofPath);
++    if (!existsSync(derivedProof)) fail("RSW-PROOF-REQUIRED", "signature mode requires the PO's detached proof from po-human-approval.mjs sign-intent --request");
++    const proof = JSON.parse(readFileSync(derivedProof, "utf8"));
++    const trust = trustAnchorsFor(root, "RSW-PROOF");
++    if (!trust.ok) fail(trust.code ?? "RSW-PROOF-POLICY", "critical-human-proof policy is invalid");
++    const localAnchor = localOperatorAnchorFor(trust, {});
++    if (trust.pinOnSuccess && localAnchor === null) fail("RSW-PROOF-UNTRUSTED", "no committed trust anchor or local operator key is configured");
++    const verified = verifyAgainstTrustAnchors({ intent: rawReq.approvalIntent, anchors: trust.anchors, proof });
++    if (verified.verified !== true) fail(verified.code === "PO-APPROVAL-TRUST-MISMATCH" ? "RSW-PROOF-UNTRUSTED" : "RSW-PROOF-INVALID", "the PO proof does not verify over this exact runner-switch rebind request");
++    if (trust.pinOnSuccess && verified.signer?.publicKeySha256 !== localAnchor.publicKeySha256) fail("RSW-PROOF-UNTRUSTED", "the signer does not match this machine's operator key");
++    approvalRecord = { kind: RUNNER_SWITCH_REBIND_KIND, mode: "signature", forCommit: rawReq.candidate.commit, packetId: rawReq.packetId, intentSha256: rawReq.intentSha256, approvedAt: now.toISOString(), expiresAt: rawReq.expiresAt, criticalProof: { proofSha256: verified.proofSha256, keyReference: proof.keyReference }, request: rawReq };
++  }
++
++  const commonDir = gitCommonDirOf(root);
++  const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++  const { packetDir, packet } = packetContext(controlRoot, rawReq.packetId, { allowLegacyPreAssurance: true });
++  const state = currentState(packetDir, packet);
++  if (state.phase !== "claimed" || state.revision !== 2) fail("RSW-PACKET-PHASE", "packet is no longer an open claimed packet");
++  if (sha256(canonicalJson(packet)) !== rawReq.priorPacketDigest) fail("RSW-PACKET-DRIFT", "packet changed after prepare-rebind; prepare and sign a fresh rebind request");
++
++  const storedApproval = writeCriticalApproval({ gitCommonDir: resolveCriticalApprovalCommonDir(root), kind: RUNNER_SWITCH_REBIND_KIND, approval: approvalRecord });
++  if (!storedApproval.ok) fail(storedApproval.code ?? "RSW-APPROVAL-STORE", "failed to record runner-switch approval (or proof was replayed)");
++
++  const preflightSha256 = packet.request.sessionBinding.preflightSha256;
++  const nextBinding = {
++    schema: SESSION_PACKET_BINDING_SCHEMA,
++    sessionId: rawReq.targetSessionId,
++    preflightSha256,
++    assurance: SESSION_ASSURANCE,
++    freshContext: true,
++    historyInherited: false,
++    mayDelegate: false,
++  };
++  const nextPacket = {
++    ...packet,
++    route: { ...rawReq.toRoute, assurance: SESSION_ASSURANCE, projectionDigest: preflightSha256 },
++    request: { ...packet.request, sessionBinding: nextBinding },
++  };
++  nextPacket.bindings = bindingsFor(nextPacket);
++  const newPacketDigest = sha256(canonicalJson(nextPacket));
++
++  const claimTs = now.toISOString();
++  const preparedState = recordBody(nextPacket, 1, null, "prepared", { code: "CPP-PREPARED" }, nextPacket.createdAt);
++  const oldClaim = JSON.parse(readFileSync(join(packetDir, "claim.json"), "utf8"));
++  const nextClaimBody = { ...oldClaim.body, adapter: rawReq.toRoute.adapter };
++  const nextClaim = {
++    schema: RECORD_SCHEMA,
++    packetId: rawReq.packetId,
++    packetDigest: newPacketDigest,
++    revision: 2,
++    priorStateDigest: sha256(canonicalJson(preparedState)),
++    timestamp: claimTs,
++    phase: "claimed",
++    body: nextClaimBody,
++  };
++  const nextState = recordBody(nextPacket, 2, nextClaim.priorStateDigest, "claimed", nextClaimBody, claimTs);
++  const newClaimSha256 = sha256(canonicalJson(nextClaim));
++  const updatedGenericSource = resealBatchReservationsForPacket(controlRoot, rawReq.packetId, newPacketDigest, newClaimSha256);
++
++  const oldAdmission = JSON.parse(readFileSync(join(packetDir, "session-admission.json"), "utf8"));
++  const nextAdmission = {
++    schema: SESSION_ADMISSION_SCHEMA,
++    packetId: rawReq.packetId,
++    packetDigest: newPacketDigest,
++    claimSha256: newClaimSha256,
++    sessionId: rawReq.targetSessionId,
++    preflightSha256,
++    courseSourceSha256: updatedGenericSource ?? oldAdmission.courseSourceSha256,
++    courseDecisionSha256: oldAdmission.courseDecisionSha256,
++    ...(oldAdmission.splitSha256 === undefined ? {} : { splitSha256: oldAdmission.splitSha256 }),
++    createdAt: claimTs,
++  };
++
++  writeAtomicPrivate(join(packetDir, "packet.json"), nextPacket);
++  writeAtomicPrivate(join(packetDir, "claim.json"), nextClaim);
++  writeAtomicPrivate(join(packetDir, "state.json"), nextState);
++  writeAtomicPrivate(join(packetDir, "session-admission.json"), nextAdmission);
++
++  const expiresAtMs = Date.parse(claimTs) + SESSION_REVIEW_TTL_SECONDS * 1000;
++  const claimant = { runner: rawReq.toRoute.runner, adapter: rawReq.toRoute.adapter };
++  let reboundReturnCount = 0;
++  if (oldAdmission.splitSha256 !== undefined) {
++    const split = readAdmittedSplit(packetDir, oldAdmission.splitSha256);
++    const existingFiles = readdirSync(packetDir).filter((f) => /^source-return-[a-f0-9]{64}\.json$/u.test(f));
++    const rawRecords = existingFiles.map((f) => ({ file: f, record: JSON.parse(readFileSync(join(packetDir, f), "utf8")) }));
++    const settled = settleSplitReturns(rawRecords.map((x) => x.record), split);
++    const keepSha = new Set(settled.map((r) => r.verdictSha256));
++    for (const { file, record } of rawRecords) {
++      if (!keepSha.has(record.verdictSha256)) { rmSync(join(packetDir, file), { force: true }); continue; }
++      const updated = {
++        schema: CRITIC_SPLIT_SOURCE_RETURN_SCHEMA,
++        issuer: "source",
++        packetId: rawReq.packetId,
++        packetDigest: newPacketDigest,
++        claimant,
++        sessionId: rawReq.targetSessionId,
++        verdictSha256: record.verdictSha256,
++        issuedAtMs: Math.min(record.issuedAtMs, now.getTime()),
++        expiresAtMs,
++        splitSha256: record.splitSha256,
++        entryId: record.entryId,
++        verdict: record.verdict,
++        ...(record.childSha256 === undefined ? {} : { childSha256: record.childSha256 }),
++      };
++      writeAtomicPrivate(join(packetDir, file), updated);
++      reboundReturnCount += 1;
++    }
++  } else if (existsSync(join(packetDir, CRITIC_SOURCE_RETURN_FILE))) {
++    const single = JSON.parse(readFileSync(join(packetDir, CRITIC_SOURCE_RETURN_FILE), "utf8"));
++    writeAtomicPrivate(join(packetDir, CRITIC_SOURCE_RETURN_FILE), {
++      ...single,
++      packetDigest: newPacketDigest,
++      claimant,
++      sessionId: rawReq.targetSessionId,
++      issuedAtMs: Math.min(single.issuedAtMs, now.getTime()),
++      expiresAtMs,
++    });
++    reboundReturnCount = 1;
++  }
++
++  let finalizeRequestUpdated = false;
++  for (const reqRel of ["critic-admit-request.json", "session-critic-finalization-request.json"]) {
++    const admitReqPath = join(root, "scratch", reqRel);
++    if (!existsSync(admitReqPath)) continue;
++    try {
++      const admitReq = JSON.parse(readFileSync(admitReqPath, "utf8"));
++      if (admitReq?.packetId === rawReq.packetId) {
++        admitReq.route = { ...rawReq.toRoute };
++        admitReq.sessionId = rawReq.targetSessionId;
++        writeFileSync(admitReqPath, `${JSON.stringify(admitReq, null, 2)}\n`, "utf8");
++        finalizeRequestUpdated = true;
++      }
++    } catch { /* best-effort scratch request sync */ }
++  }
++
++  return Object.freeze({
++    schema: RUNNER_SWITCH_APPLY_SCHEMA,
++    status: "rebound",
++    mode,
++    packetId: rawReq.packetId,
++    fromRunner: rawReq.fromRunner,
++    toRunner: rawReq.toRoute.runner,
++    targetRoute: rawReq.toRoute,
++    targetSessionId: rawReq.targetSessionId,
++    packetDigest: newPacketDigest,
++    reboundReturnCount,
++    finalizeRequestUpdated,
++    recordedApprovals: readPrivateApprovals(resolveCriticalApprovalCommonDir(root), RUNNER_SWITCH_REBIND_KIND).length,
++  });
++}
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index bf0388be0add15845a38a20a7f02eecc82f6be4d..f1cde08770ea31fe60669a34b0bc326bd54a8c36 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -66,7 +66,7 @@ import { CRITIC_PO_EXCEPTION_REQUEST_SCHEMA, describeCriticPoExceptionRequest }
+ import { resolveTrustedSystemExecutable, trustedToolRepairHint } from "../lib/trusted-tool-resolution.mjs";
+ import { PO_APPROVAL_DIRECTORY_ENV, own, text, resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
+ export { resolvePoKeyDirectory } from "../lib/po-human-approval-read.mjs";
+-import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath } from "../lib/po-human-approval-core.mjs";
++import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
+ export {
+   outside,
+   authorizeCriticalPushCommand,
+@@ -2743,6 +2743,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
+       case CRITIC_PO_EXCEPTION_REQUEST_SCHEMA:
+         record = describeCriticPoExceptionRequest(scratchRequestRecord, intentSha256);
+         invalidRequest = "the Critic PO exception request does not bind its exact feature, packet, range, scope, reason, open findings and intent digest: the request file was changed after it was written; delete it and rerun session-critic-finalizer.mjs po-exception-request with the same spec, which writes a fresh request. Nothing was signed"; break;
++      case RUNNER_SWITCH_REBIND_REQUEST_SCHEMA:
++        record = describeRunnerSwitchRebindRequest(scratchRequestRecord, intentSha256);
++        invalidRequest = "the runner-switch packet rebind request does not bind its exact packet, candidate, target route, settled returns and intent digest"; break;
+       case DESIGN_WORKFLOW_APPROVAL_REQUEST_SCHEMA:
+         fail("PO-HUMAN-REQUEST-RETIRED: use the current source-owned design approval request"); break;
+       default:
+@@ -2754,19 +2757,14 @@ function executeHumanApprovalCore(args, dependencies = {}) {
+     }
+     if (invalidRequest !== null && (record === null || record.resolved !== true)) fail(invalidRequest);
+     if (portableAgyAuthorship !== null) {
+-      const checkPortable = dependencies.checkPortableAgyAuthorshipRequest
+-        ?? checkPortableAgyAuthorshipRequestOnHost;
+-      if (checkPortable({ repository, requestPath: portableRequestPath,
+-        taskId: scratchRequestRecord.subject.taskId, intentSha256 }) !== true) {
++      const checkPortable = dependencies.checkPortableAgyAuthorshipRequest ?? checkPortableAgyAuthorshipRequestOnHost;
++      if (checkPortable({ repository, requestPath: portableRequestPath, taskId: scratchRequestRecord.subject.taskId, intentSha256 }) !== true) {
+         fail("the portable Agy authorship request is not bound to a current local host and Critic PASS");
+       }
+     }
+     if (portableCriticExport !== null) {
+-      const checkPortable = dependencies.checkPortableCriticExportRequest
+-        ?? checkPortableCriticExportRequestOnHost;
+-      if (checkPortable({ repository, requestPath: portableRequestPath,
+-        packetId: scratchRequestRecord.subject.producer.packetId,
+-        intentSha256 }) !== true) {
++      const checkPortable = dependencies.checkPortableCriticExportRequest ?? checkPortableCriticExportRequestOnHost;
++      if (checkPortable({ repository, requestPath: portableRequestPath, packetId: scratchRequestRecord.subject.producer.packetId, intentSha256 }) !== true) {
+         fail("the portable Critic export request is not bound to a current consumed private Critic review");
+       }
+     }
+diff --git a/plugins/pipeline-core/scripts/runner-switch.mjs b/plugins/pipeline-core/scripts/runner-switch.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7ebd6554fa9e3215d9c2c1a90a1d11dd42d60715
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/runner-switch.mjs
+@@ -0,0 +1,84 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * CLI for sanctioned mid-flight runner handover (`C34-RSW`, ADR-0115).
++ *
++ * Usage:
++ *   node runner-switch.mjs inspect --root <repo> --to <claude|codex|antigravity>
++ *   node runner-switch.mjs prepare-rebind --root <repo> --packet <packetId> --to <claude|codex|antigravity> --session-id <id> --reason <text> [--route-json <file>] [--expires-at <ISO>]
++ *   node runner-switch.mjs apply-rebind --root <repo> --request <scratch/runner-switch-rebind-request-*.json> [--proof <path>] [--by <name>]
++ */
++import { readFileSync } from "node:fs";
++import { resolve } from "node:path";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import {
++  RunnerSwitchError,
++  applyRunnerSwitchPacketRebind,
++  inspectRunnerSwitch,
++  prepareRunnerSwitchPacketRebind,
++} from "../lib/runner-switch.mjs";
++
++const USAGE = [
++  "Usage: runner-switch.mjs inspect --root <repo> --to <claude|codex|antigravity>",
++  "       runner-switch.mjs prepare-rebind --root <repo> --packet <32-hex> --to <claude|codex|antigravity> --session-id <id> --reason <text> [--route-json <file>] [--expires-at <ISO-8601>]",
++  "       runner-switch.mjs apply-rebind --root <repo> --request <scratch/runner-switch-rebind-request-*.json> [--proof <path>] [--by <name>]",
++].join("\n");
++
++export function runRunnerSwitchCli(argv, deps = {}) {
++  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
++    return { exitCode: 0, stdout: `${USAGE}\n`, stderr: "" };
++  }
++  const [verb, ...rest] = argv;
++  if (!["inspect", "prepare-rebind", "apply-rebind"].includes(verb)) {
++    return { exitCode: 2, stdout: "", stderr: `${JSON.stringify({ status: "rejected", code: "RSW-USAGE", message: USAGE })}\n` };
++  }
++  const flags = {};
++  for (let i = 0; i < rest.length; i += 2) {
++    const flag = rest[i], value = rest[i + 1];
++    if (!flag?.startsWith("--") || value === undefined) {
++      return { exitCode: 2, stdout: "", stderr: `${JSON.stringify({ status: "rejected", code: "RSW-USAGE", message: `invalid flag ${JSON.stringify(flag)}; ${USAGE}` })}\n` };
++    }
++    flags[flag.slice(2)] = value;
++  }
++  if (!flags.root) {
++    return { exitCode: 2, stdout: "", stderr: `${JSON.stringify({ status: "rejected", code: "RSW-USAGE", message: "--root is required" })}\n` };
++  }
++  try {
++    let out;
++    if (verb === "inspect") {
++      out = inspectRunnerSwitch({ rootDir: flags.root, toRunner: flags.to });
++    } else if (verb === "prepare-rebind") {
++      const explicitRoute = flags["route-json"] ? JSON.parse(readFileSync(resolve(flags.root, flags["route-json"]), "utf8")) : null;
++      out = prepareRunnerSwitchPacketRebind({
++        rootDir: flags.root,
++        packetId: flags.packet,
++        toRunner: flags.to,
++        targetSessionId: flags["session-id"],
++        reason: flags.reason,
++        expiresAt: flags["expires-at"] ?? null,
++        explicitRoute,
++        ...(deps.now ? { now: deps.now } : {}),
++      });
++    } else {
++      out = applyRunnerSwitchPacketRebind({
++        rootDir: flags.root,
++        requestPath: flags.request,
++        proofPath: flags.proof ?? null,
++        by: flags.by ?? null,
++        ...(deps.now ? { now: deps.now } : {}),
++        ...(deps.readApprovalModeFn ? { readApprovalModeFn: deps.readApprovalModeFn } : {}),
++      });
++    }
++    return { exitCode: 0, stdout: `${JSON.stringify(out, null, 2)}\n`, stderr: "" };
++  } catch (error) {
++    const code = error instanceof RunnerSwitchError ? error.code : "RSW-INTERNAL";
++    return { exitCode: 2, stdout: "", stderr: `${JSON.stringify({ status: "rejected", code, message: String(error?.message ?? error) })}\n` };
++  }
++}
++
++if (isDirectInvocation(import.meta.url)) {
++  const res = runRunnerSwitchCli(process.argv.slice(2));
++  process.stdout.write(res.stdout);
++  process.stderr.write(res.stderr);
++  process.exitCode = res.exitCode;
++}
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index a80d90ddcd58f7aa934165476a7d0b6beed5aaa3..278da682af62b3d421be64dbad35ca790722ec6c 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3495,3 +3495,96 @@ test("C30F-G4C (c) the course input built for the reservation carries successorO
+   assert.equal(given.successorOf, "feature-a-predecessor");
+   assert.deepEqual({ ...given, successorOf: undefined }, { ...absent, successorOf: undefined });
+ });
++
++// C34-RSW (ADR-0115): mid-flight runner handover rebinds an open split Critic packet from Claude to Antigravity only with PO approval,
++// preserves settled child Source returns, dispatches only the missing entry on Antigravity, and finalizes as source-issued-origin.
++test("C34-RSW mid-flight runner switch: open Claude split packet with 2 settled returns rebinds to Antigravity with PO Ed25519 signature and finalizes after only the missing entry returns", async () => {
++  const { generateKeyPairSync, sign } = await import("node:crypto");
++  const { issueCriticSourceReturnFromMessage } = await import("../lib/critic-source-return.mjs");
++  const { runRunnerSwitchCli } = await import("./runner-switch.mjs");
++  const kids = ["api", "core", "shared"].map((id) => [id, g2072Child(id)]);
++  const fx = g2072Fixture();
++  try {
++    const { publicKey, privateKey } = generateKeyPairSync("ed25519");
++    const pubPem = publicKey.export({ type: "spki", format: "pem" });
++    const privPem = privateKey.export({ type: "pkcs8", format: "pem" });
++    const pubSha = createHash("sha256").update(pubPem).digest("hex");
++    mkdirSync(join(fx.root, "project"), { recursive: true });
++    writeFileSync(join(fx.root, "project", "critical-human-proof.json"), `${JSON.stringify({
++      schema: "pipeline.critical-human-proof-policy.v3",
++      requiredKinds: ["push", "deploy", "publication"],
++      waivedKinds: [],
++      trustAnchors: [{ keyReference: "po-rsw-1", publicKeySha256: pubSha }],
++    }, null, 2)}\n`);
++
++    const admitted = g2072Admit(fx);
++    g2072Hook(fx, criticReturn(kids[0][1]), { agent_id: "claude-api" });
++    g2072Hook(fx, criticReturn(kids[1][1]), { agent_id: "claude-core" });
++    assert.equal(g2072Records(admitted).length, 2);
++
++    const inspected = runRunnerSwitchCli(["inspect", "--root", fx.root, "--to", "antigravity"]);
++    assert.equal(inspected.exitCode, 0, inspected.stderr);
++    const inspection = JSON.parse(inspected.stdout);
++    assert.equal(inspection.rebindWithPoApproval.length, 1);
++    assert.equal(inspection.rebindWithPoApproval[0].packetId, admitted.packetId);
++    assert.equal(inspection.rebindWithPoApproval[0].fromRunner, "codex");
++    assert.deepEqual(inspection.rebindWithPoApproval[0].settledEntries.map((e) => e.entryId), ["api", "core"]);
++    assert.deepEqual(inspection.rebindWithPoApproval[0].missingEntries, ["shared"]);
++
++    const prepared = runRunnerSwitchCli([
++      "prepare-rebind", "--root", fx.root, "--packet", admitted.packetId,
++      "--to", "antigravity", "--session-id", "agy-session-rsw-1",
++      "--reason", "Provider session limit reached mid-split; continuing on Antigravity.",
++    ]);
++    assert.equal(prepared.exitCode, 0, prepared.stderr);
++    const prepOut = JSON.parse(prepared.stdout);
++    assert.equal(prepOut.mode, "signature");
++    assert.equal(prepOut.settledEntryCount, 2);
++    assert.ok(typeof prepOut.poCommand === "string" && prepOut.poCommand.includes("sign-intent"));
++    assert.equal(prepOut.signaturePurpose?.kind, "runner-switch-packet-rebind");
++
++    // Without a PO proof, apply-rebind refuses and leaves the Claude packet untouched.
++    const unapproved = runRunnerSwitchCli(["apply-rebind", "--root", fx.root, "--request", prepOut.requestPath]);
++    assert.equal(unapproved.exitCode, 2);
++    assert.equal(JSON.parse(unapproved.stderr).code, "RSW-PROOF-REQUIRED");
++
++    // Sign with the enrolled PO Ed25519 key and apply the rebind.
++    const reqJson = JSON.parse(readFileSync(join(fx.root, prepOut.requestPath), "utf8"));
++    const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: reqJson.intentSha256, keyReference: "po-rsw-1", publicKey: pubPem, signatureBase64: sign(null, Buffer.from(reqJson.intentSha256, "utf8"), privateKey).toString("base64") };
++    const proofRel = prepOut.requestPath.replace("-request-", "-proof-");
++    writeFileSync(join(fx.root, proofRel), `${JSON.stringify(proof, null, 2)}\n`, { mode: 0o600 });
++
++    const applied = runRunnerSwitchCli(["apply-rebind", "--root", fx.root, "--request", prepOut.requestPath]);
++    assert.equal(applied.exitCode, 0, applied.stderr);
++    const appOut = JSON.parse(applied.stdout);
++    assert.equal(appOut.status, "rebound");
++    assert.equal(appOut.toRunner, "antigravity");
++    assert.equal(appOut.reboundReturnCount, 2);
++    assert.equal(appOut.recordedApprovals, 1);
++
++    // Emit ONLY the missing `shared` child return on Antigravity; `api` and `core` are NOT re-run.
++    const agyReturn = issueCriticSourceReturnFromMessage({
++      commonDir: join(fx.root, ".git"),
++      runner: "antigravity",
++      text: criticReturn(kids[2][1]),
++      child: "agy-child-shared",
++      stepIdx: 1,
++    });
++    assert.equal(agyReturn.status, "issued", JSON.stringify(agyReturn));
++    assert.equal(g2072Records(admitted).length, 3);
++
++    const merged = spawnSync(process.execPath, [MERGE_SCRIPT, "--root", fx.root, "--packet", admitted.packetId, "--out", "evidence/critic-verdict.json"], { encoding: "utf8" });
++    assert.equal(merged.status, 0, merged.stderr);
++
++    // Update the finalize request's route and sessionId to match the rebound Antigravity session.
++    const finReq = JSON.parse(readFileSync(join(fx.root, admitted.requestPath), "utf8"));
++    finReq.route = appOut.targetRoute;
++    finReq.sessionId = appOut.targetSessionId;
++    const reboundReqPath = writeScratchRequest(fx, "finalize-rebound.json", finReq);
++    const finalized = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", reboundReqPath]);
++    assert.equal(finalized.exitCode, 0, JSON.stringify(finalized.output));
++    assert.equal(finalized.output.status, "completed");
++    assert.equal(finalized.output.independence, "source-issued-origin");
++    assert.equal(finalized.output.receipt.session.id, "agy-session-rsw-1");
++  } finally { cleanup(fx); }
++});

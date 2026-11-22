@@ -1,0 +1,787 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index e7784b7df58fcdaf69bd328bd82f3793a7df2fde..3122d350fb89e9838a02175299d62d3fc141f3b1 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -1,10 +1,10 @@
+ // SPDX-License-Identifier: SUL-1.0
+ /** Candidate-bound, offline-verifiable audit bundle service. */
+ import { createHash, verify as cryptoVerify } from "node:crypto";
+-import { readFileSync, readdirSync } from "node:fs";
++import { lstatSync, readFileSync, readdirSync } from "node:fs";
+ import { copyFile, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+ import { isAbsolute, join, relative, resolve, sep } from "node:path";
+-import { denyPrivateAbsolutePaths } from "./dispatch-record.mjs";
++import { denyPrivateAbsolutePaths, projectRedactedDispatchRecord, validateDispatchRecord } from "./dispatch-record.mjs";
+ import { canonicalSha256, canonicalizeJson, parseStrictJson } from "./governance-event.mjs";
+ import { validateFeaturePackage } from "./feature-package-topology.mjs";
+ import { resolveEffectiveOrganizationPolicy } from "./organization-policy.mjs";
+@@ -25,7 +25,7 @@ function evidenceSection(manifest) {
+   const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:"));
+   // C28: the dispatch projection is its own section, printed after the reports.
+   const projections = manifest.evidence.items.filter((entry) => entry.item === "dispatch-projection");
+-  const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's text with its digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). A private key or secret-shaped value is never copied.\n\n${projections.map(line).join("\n")}\n`;
++  const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). In the local checkout, the git-ignored \`local-raw/\` subdirectory carries the raw \`evidence/dispatch-record-*.json\` and \`evidence/*-red-evidence.txt\` files so \`audit-bundle.mjs verify\` checks the redacted projection against them; only the redacted projection is pushed, so no host path or private key reaches the remote.\n\n${projections.map(line).join("\n")}\n`;
+   // C28c: the software bill of materials is its own section: the close's record, then the two documents it names.
+   const sboms = manifest.evidence.items.filter((entry) => entry.item.startsWith("sbom"));
+   const sbomText = sboms.length === 0 ? "" : `\n## Software bill of materials\n\nThe close reads the lockfiles pinned in the repository (JavaScript, Python, Go, Rust, JVM, .NET, Ruby, PHP, Dart, Swift, Elixir, C/C++ and committed CycloneDX files) and records the components in CycloneDX 1.6 and SPDX 2.3; the component list carries no dependency edges. \`SBOM-NOT-APPLICABLE\` means no component was found, with the reason in the record. \`SBOM-OVERRIDDEN\` means the PO signed an override of a blocked state; the record names every finding it covered and the signing key, and the signed request and proof travel in the bundle (\`AB-SBOM-OVERRIDE\` is the verifier's finding when the signature or its binding does not hold; whether the key is the project's is decided at the close, so compare the key reference with the project's policy): the SBOM is then incomplete by that decision, not by accident.\n\n${sboms.map(line).join("\n")}\n`;
+@@ -221,16 +221,119 @@ const gateChangesCode = (record) => (record.changes.some((change) => typeof chan
+ // and no absolute host path or private key is anywhere in the file, so a producer that skipped the redaction is found even when the artifact digest is consistent with the manifest.
+ // C28e (Codex test run, PO 2026-11-13): a close now writes `digest-only` (no text, the source digest only); bundles with carried or redacted texts still verify.
+ const DISPATCH_PROJECTION_SCHEMA = "pipeline.close-dispatch-projection.v1"; const BRIEFING_STATUSES = new Set(["carried", "redacted", "gap", "digest-only"]);
++export const LOCAL_RAW_DISPATCH_SCHEMA = "pipeline.audit-bundle-local-raw.v1";
++const LOCAL_RAW_DIR = "local-raw";
++function sourceRefShape(ref) {
++  return ref === null || (exact(ref, ["path", "sha256"]) && typeof ref.path === "string" && !isAbsolute(ref.path) && !ref.path.includes("\\") && SHA.test(ref.sha256));
++}
+ function dispatchProjectionHolds(bytes) {
+   const value = jsonOrNull(bytes);
+   if (value === null || typeof value !== "object" || value.schema !== DISPATCH_PROJECTION_SCHEMA || !Array.isArray(value.dispatches) || !Array.isArray(value.gaps)) return false;
+   try { denyPrivateAbsolutePaths(value, "projection"); } catch { return false; }
+   if (/PRIVATE KEY/u.test(bytes.toString("utf8"))) return false;
+   return value.dispatches.every((entry) => entry !== null && typeof entry === "object" && typeof entry.taskId === "string" && entry.record !== null && typeof entry.record === "object" && entry.briefing !== null && typeof entry.briefing === "object"
++    && (entry.recordSource === undefined || sourceRefShape(entry.recordSource))
++    && (entry.redEvidenceSource === undefined || sourceRefShape(entry.redEvidenceSource))
+     && BRIEFING_STATUSES.has(entry.briefing.status) && (entry.briefing.status === "gap" ? entry.briefing.text === null && entry.briefing.textSha256 === null
+       : entry.briefing.status === "digest-only" ? entry.briefing.text === null && entry.briefing.textSha256 === null && /^[a-f0-9]{64}$/u.test(entry.briefing.sourceSha256 ?? "")
+         : typeof entry.briefing.text === "string" && entry.briefing.textSha256 === digest(Buffer.from(entry.briefing.text, "utf8"))));
+ }
++
++async function copyLocalRawDispatchEvidence(root, output, plan) {
++  const projItem = plan.evidence?.items?.find((entry) => entry.item === "dispatch-projection" && entry.status === "carried");
++  const projArtifact = projItem ? plan.artifacts.find((entry) => entry.bundlePath === projItem.bundlePath) : null;
++  if (!projArtifact) return;
++  const projection = jsonOrNull(await readFile(rootPath(root, projArtifact.sourcePath, "AB-SOURCE")));
++  if (!projection || !Array.isArray(projection.dispatches)) return;
++  const staged = [];
++  for (const entry of projection.dispatches) {
++    if (!/^[A-Za-z0-9._-]+$/u.test(entry.taskId ?? "")) continue;
++    for (const [kind, ref, localName] of [
++      ["dispatch-record", entry.recordSource ?? null, `dispatch-record-${entry.taskId}.json`],
++      ["red-evidence", entry.redEvidenceSource ?? null, `${entry.taskId}-red-evidence.txt`],
++    ]) {
++      if (!ref || !sourceRefShape(ref)) continue;
++      let source; try { source = rootPath(root, ref.path, "AB-SOURCE"); } catch { continue; }
++      let bytes;
++      try {
++        const info = lstatSync(source);
++        if (!info.isFile() || info.isSymbolicLink()) continue;
++        bytes = await readFile(source);
++      } catch (error) { if (error?.code === "ENOENT") continue; throw error; }
++      if (digest(bytes) !== ref.sha256) fail("AB-SOURCE-DIGEST", `Raw ${kind} at ${ref.path} drifted from dispatch-projection digest.`);
++      staged.push({ taskId: entry.taskId, kind, sourcePath: ref.path, path: `${LOCAL_RAW_DIR}/${localName}`, sha256: ref.sha256, bytes });
++    }
++  }
++  if (staged.length === 0) return;
++  const rawDir = join(output, LOCAL_RAW_DIR);
++  await mkdir(rawDir, { recursive: false });
++  await writeFile(join(rawDir, ".gitignore"), "*\n", { encoding: "utf8", flag: "wx", mode: 0o644 });
++  for (const item of staged) await writeFile(join(output, item.path), item.bytes, { flag: "wx", mode: 0o600 });
++  const index = { schema: LOCAL_RAW_DISPATCH_SCHEMA, candidate: plan.candidate, files: staged.map(({ taskId, kind, sourcePath, path, sha256 }) => ({ taskId, kind, sourcePath, path, sha256 })) };
++  await writeFile(join(rawDir, "index.json"), `${canonicalizeJson(index)}\n`, { encoding: "utf8", flag: "wx", mode: 0o600 });
++}
++
++function localRawDispatchFindings(root, manifest, projectionBytes) {
++  const rawDir = join(root, LOCAL_RAW_DIR);
++  try {
++    const info = lstatSync(rawDir);
++    if (!info.isDirectory() || info.isSymbolicLink()) return ["AB-RAW-DISPATCH-INDEX"];
++  } catch (error) {
++    return error?.code === "ENOENT" ? [] : ["AB-RAW-DISPATCH-INDEX"];
++  }
++  let index;
++  try { index = parseStrictJson(readFileSync(join(rawDir, "index.json"))); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
++  if (!exact(index, ["schema", "candidate", "files"]) || index.schema !== LOCAL_RAW_DISPATCH_SCHEMA
++    || !sameCandidate(index.candidate, manifest.candidate ?? {}) || !Array.isArray(index.files)
++    || !index.files.every((f) => exact(f, ["taskId", "kind", "sourcePath", "path", "sha256"]) && /^[A-Za-z0-9._-]+$/u.test(f.taskId)
++      && (f.kind === "dispatch-record" || f.kind === "red-evidence") && typeof f.sourcePath === "string"
++      && /^local-raw\/[A-Za-z0-9._-]+\.(?:json|txt)$/u.test(f.path) && SHA.test(f.sha256))) {
++    return ["AB-RAW-DISPATCH-INDEX"];
++  }
++  const findings = [];
++  const expectedNames = new Set([".gitignore", "index.json", ...index.files.map((f) => f.path.slice(`${LOCAL_RAW_DIR}/`.length))]);
++  let actualNames = [];
++  try { actualNames = readdirSync(rawDir); } catch { return ["AB-RAW-DISPATCH-INDEX"]; }
++  if (actualNames.some((name) => !expectedNames.has(name))) findings.push("AB-RAW-DISPATCH-INDEX");
++  const rawByKey = new Map();
++  for (const file of index.files) {
++    const key = `${file.kind}:${file.taskId}`;
++    if (rawByKey.has(key)) { findings.push("AB-RAW-DISPATCH-INDEX"); continue; }
++    let bytes;
++    try {
++      const target = join(root, file.path);
++      const info = lstatSync(target);
++      if (!info.isFile() || info.isSymbolicLink()) { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
++      bytes = readFileSync(target);
++    } catch { findings.push(`AB-RAW-DISPATCH-MISSING ${file.path}`); continue; }
++    if (digest(bytes) !== file.sha256) { findings.push(`AB-RAW-DISPATCH-DIGEST ${file.path}`); continue; }
++    rawByKey.set(key, { ...file, bytes });
++  }
++  const projection = jsonOrNull(projectionBytes);
++  if (!projection || !Array.isArray(projection.dispatches)) return findings;
++  for (const dispatch of projection.dispatches) {
++    if (dispatch.recordSource !== null && dispatch.recordSource !== undefined) {
++      const raw = rawByKey.get(`dispatch-record:${dispatch.taskId}`);
++      if (!raw) findings.push(`AB-RAW-DISPATCH-MISSING local-raw/dispatch-record-${dispatch.taskId}.json`);
++      else if (raw.sourcePath !== dispatch.recordSource.path || raw.sha256 !== dispatch.recordSource.sha256) {
++        findings.push(`AB-RAW-DISPATCH-DIGEST ${raw.path}`);
++      } else {
++        let reprojected = null;
++        try { reprojected = projectRedactedDispatchRecord(validateDispatchRecord(parseStrictJson(raw.bytes))); } catch { reprojected = null; }
++        if (reprojected === null || canonicalizeJson(reprojected) !== canonicalizeJson(dispatch.record)) {
++          findings.push(`AB-RAW-DISPATCH-PROJECTION-MISMATCH ${dispatch.taskId}`);
++        }
++      }
++    }
++    if (dispatch.redEvidenceSource !== null && dispatch.redEvidenceSource !== undefined) {
++      const rawRed = rawByKey.get(`red-evidence:${dispatch.taskId}`);
++      if (!rawRed || rawRed.sourcePath !== dispatch.redEvidenceSource.path || rawRed.sha256 !== dispatch.redEvidenceSource.sha256) {
++        findings.push(`AB-RAW-RED-EVIDENCE ${dispatch.taskId}`);
++      }
++    }
++  }
++  return findings;
++}
+ const TRACE_SCHEMA = "pipeline.human-approval-trace.v1"; const TRACE_STATUSES = new Set(["traced", "attribution-only", "untraceable"]);
+ const PROOF_SCHEMA = "pipeline.po-approval-proof.v1";
+ function evidenceShape(value) {
+@@ -384,6 +487,7 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
+   for (const artifact of plan.artifacts) { const source = rootPath(root, artifact.sourcePath, "AB-SOURCE"); const bytes = await readFile(source); if (digest(bytes) !== artifact.sha256) fail("AB-SOURCE-DIGEST"); await copyFile(source, join(output, artifact.bundlePath)); }
+   const baseManifest = { schema: "pipeline.audit-bundle-manifest.v1", bundleId: plan.bundleId, candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, artifacts: plan.artifacts.map((entry) => ({ path: entry.bundlePath, sourcePath: entry.sourcePath, sha256: entry.sha256 })), ...(hasExportMetadata(plan) ? { exportMetadata: plan.exportMetadata } : {}), ...(Object.hasOwn(plan, "evidence") ? { evidence: plan.evidence } : {}), ...(Object.hasOwn(plan, "proofs") ? { proofs: proofsManifest(plan.proofs) } : {}), ...(Object.hasOwn(plan, "evidenceIndex") ? { evidenceIndex: plan.evidenceIndex } : {}) };
+   if (Object.hasOwn(plan, "proofs")) { await mkdir(join(output, "proofs")); for (const entry of plan.proofs) await writeFile(join(output, entry.bundlePath), proofBytes(entry.proof), { flag: "wx", mode: 0o644 }); }
++  await copyLocalRawDispatchEvidence(root, output, plan);
+   const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit), "utf8");
+   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
+   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
+@@ -413,6 +517,7 @@ function evidenceFindings(root, manifest) {
+     if (item.item === "dispatch-projection" && item.bundlePath !== null) {
+       let bytes = null; try { bytes = readFileSync(join(root, item.bundlePath)); } catch { bytes = null; }
+       if (bytes === null || !dispatchProjectionHolds(bytes)) findings.push("AB-DISPATCH-PROJECTION");
++      else findings.push(...localRawDispatchFindings(root, manifest, bytes));
+     }
+     // C28c: the SBOM record must be a valid close record whose carried documents are exactly those it names, by digest; each document must hold its profile.
+     if (item.item === "sbom" && item.bundlePath !== null) {
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index efffa4c5d9016c08e6470e265dbc7967a5331bfc..2097d27b67a31e50e94712793437e03daa3823ec 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -724,3 +724,94 @@ test("C30K-K15 stage 2: the maintainer reference names the close's evidence keys
+   const guide = read("audit-bundles.md");
+   assert.match(guide, /consistent, not complete/u);
+ });
++
++test("C34-AUD part 1: local audit bundle carries git-ignored raw dispatch records and RED evidence, verifies projection against them, and verifies standalone without local-raw/", async () => {
++  const input = fixture();
++  mkdirSync(join(input.root, "evidence"), { recursive: true });
++  const rawRecord = {
++    schema: "pipeline.dispatch-record.v4",
++    runner: "claude",
++    taskId: "D-RAW",
++    agentType: "goldfish-implementor",
++    model: "claude-sonnet-5",
++    effort: "medium",
++    rulesetSha: "r".repeat(64),
++    dispatcher: "Elephant",
++    candidateCommit: CANDIDATE.commit,
++    resultSha256: sha(Buffer.from("Completed D-RAW cleanly.\n", "utf8")),
++    outcome: "succeeded",
++    commits: [CANDIDATE.commit],
++    log: [{ phase: "implement", toolUseCount: 4 }],
++    report: { text: "Completed D-RAW cleanly.\n", changedFiles: ["plugins/pipeline-core/lib/x.mjs"] },
++    outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "authored-commit" },
++    criticRequired: {
++      schema: "pipeline.critic-required-decision.v1",
++      trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } },
++      appliedRow: "T1",
++    },
++  };
++  const rawRecordBytes = `${JSON.stringify(rawRecord, null, 2)}\n`;
++  const rawRedBytes = "FAIL at file:///home/someone/private-checkout/plugins/pipeline-core/lib/x.test.mjs:14:5\n";
++  writeFileSync(join(input.root, "evidence", "dispatch-record-D-RAW.json"), rawRecordBytes);
++  writeFileSync(join(input.root, "evidence", "D-RAW-red-evidence.txt"), rawRedBytes);
++
++  const closeInputs = readCloseDispatchInputs(input.root);
++  const projection = projectCloseDispatches({ featureId: FEATURE_ID, ...closeInputs });
++  assert.equal(projection.dispatches.length, 1);
++  assert.deepEqual(projection.dispatches[0].recordSource, { path: "evidence/dispatch-record-D-RAW.json", sha256: sha(rawRecordBytes) });
++  assert.deepEqual(projection.dispatches[0].redEvidenceSource, { path: "evidence/D-RAW-red-evidence.txt", sha256: sha(rawRedBytes) });
++  assert.equal(JSON.stringify(projection).includes("/home/someone"), false, "no host path enters the tracked projection");
++
++  const plan = projectionBundle(input, projection);
++  const bundleDir = join(input.root, "audit-bundles", FEATURE_ID, CANDIDATE.commit);
++  mkdirSync(join(input.root, "audit-bundles", FEATURE_ID), { recursive: true });
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: `audit-bundles/${FEATURE_ID}/${CANDIDATE.commit}`, plan });
++
++  // Local raw files exist and are completely ignored by git status so finish-feature never stages or pushes them.
++  assert.equal(readFileSync(join(bundleDir, "local-raw", ".gitignore"), "utf8"), "*\n");
++  assert.equal(readFileSync(join(bundleDir, "local-raw", "dispatch-record-D-RAW.json"), "utf8"), rawRecordBytes);
++  assert.equal(readFileSync(join(bundleDir, "local-raw", "D-RAW-red-evidence.txt"), "utf8"), rawRedBytes);
++  execFileSync("git", ["-C", input.root, "init", "--quiet"], { stdio: "pipe" });
++  const trackedStatus = execFileSync("git", ["-C", input.root, "status", "--porcelain=v1", "--untracked-files=all", "--", `audit-bundles/${FEATURE_ID}`], { encoding: "utf8" });
++  assert.equal(trackedStatus.includes("local-raw"), false, `local-raw must stay ignored by git:\n${trackedStatus}`);
++
++  // Local verification checks both manifest and raw records against projection.
++  assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
++
++  // Tampering raw dispatch record fails verification.
++  writeFileSync(join(bundleDir, "local-raw", "dispatch-record-D-RAW.json"), `${rawRecordBytes} `);
++  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.some((f) => f.startsWith("AB-RAW-DISPATCH-DIGEST")));
++  writeFileSync(join(bundleDir, "local-raw", "dispatch-record-D-RAW.json"), rawRecordBytes);
++
++  // Tampering raw RED evidence fails verification.
++  writeFileSync(join(bundleDir, "local-raw", "D-RAW-red-evidence.txt"), "changed\n");
++  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.some((f) => f.startsWith("AB-RAW-DISPATCH-DIGEST")));
++  writeFileSync(join(bundleDir, "local-raw", "D-RAW-red-evidence.txt"), rawRedBytes);
++
++  // Adding an unindexed file in local-raw fails verification.
++  writeFileSync(join(bundleDir, "local-raw", "stray.txt"), "stray\n");
++  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.includes("AB-RAW-DISPATCH-INDEX"));
++  unlinkSync(join(bundleDir, "local-raw", "stray.txt"));
++
++  // A projection whose record disagrees with the raw record is caught even when manifest + README hashes are recomputed.
++  const manifestPath = join(bundleDir, "manifest.json");
++  const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
++  const projBundleRel = manifest.evidence.items.find((entry) => entry.item === "dispatch-projection").bundlePath;
++  const tamperedProj = structuredClone(projection);
++  tamperedProj.dispatches[0].record.outcome = "failed";
++  const tamperedBytes = closeDispatchProjectionBytes(tamperedProj);
++  writeFileSync(join(bundleDir, projBundleRel), tamperedBytes);
++  manifest.artifacts.find((entry) => entry.path === projBundleRel).sha256 = sha(tamperedBytes);
++  delete manifest.readmeSha256;
++  writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
++  assert.ok((await verifyAuditBundle({ bundleRoot: bundleDir })).findings.includes("AB-RAW-DISPATCH-PROJECTION-MISMATCH D-RAW"));
++
++  // Restore valid projection & manifest, then remove local-raw/ (simulating a remote clone after push): standalone verification passes.
++  const origBytes = closeDispatchProjectionBytes(projection);
++  writeFileSync(join(bundleDir, projBundleRel), origBytes);
++  manifest.artifacts.find((entry) => entry.path === projBundleRel).sha256 = sha(origBytes);
++  writeFileSync(manifestPath, `${JSON.stringify(manifest)}\n`);
++  assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
++  rmSync(join(bundleDir, "local-raw"), { recursive: true, force: true });
++  assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
++});
+diff --git a/plugins/pipeline-core/lib/dispatch-record.mjs b/plugins/pipeline-core/lib/dispatch-record.mjs
+index fd1679202526ffbc79469100d6b9e538a9c36138..290c5c2c9841b324e8c5fcb6af7e2341380dc35f 100644
+--- a/plugins/pipeline-core/lib/dispatch-record.mjs
++++ b/plugins/pipeline-core/lib/dispatch-record.mjs
+@@ -314,3 +314,31 @@ export function dispatchRecordSha256(record) {
+   const canonical = `${JSON.stringify(validateDispatchRecord(record), null, 2)}\n`;
+   return createHash("sha256").update(canonical).digest("hex");
+ }
++
++/** Pure redacted projection of a validated dispatch record, shared by durable-evidence and audit-bundle raw verification. */
++export function projectRedactedDispatchRecord(record) {
++  const kind = record.outcomeClassification?.kind ?? null;
++  const fields = {
++    schema: "pipeline.durable-dispatch-evidence.v1",
++    taskId: record.taskId,
++    recordSchema: record.schema,
++    runner: record.runner ?? null,
++    agentType: record.agentType,
++    model: record.model,
++    effort: record.effort,
++    rulesetSha: record.rulesetSha,
++    dispatcher: record.dispatcher,
++    candidateCommit: record.candidateCommit,
++    commits: [...record.commits],
++    outcome: record.outcome,
++    outcomeKind: kind,
++    assurance: record.schema === "pipeline.dispatch-record.v4" ? (kind === "authored-commit" ? "host-observed" : kind) : "recorded-unlabelled",
++    resultSha256: record.resultSha256 ?? null,
++    changedFiles: [...(record.report?.changedFiles ?? [])],
++    criticDisposition: record.criticRequired ? "required" : record.criticSkip ? "skipped" : null,
++  };
++  const maskDeep = (value) => (typeof value === "string" ? maskPrivateAbsolutePaths(value)
++    : Array.isArray(value) ? value.map(maskDeep)
++      : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, entry]) => [k, maskDeep(entry)])) : value);
++  return maskDeep(fields);
++}
+diff --git a/plugins/pipeline-core/lib/durable-evidence.mjs b/plugins/pipeline-core/lib/durable-evidence.mjs
+index 367a38027f46c272ffe6506b42444e5c4e68a58e..fa9d48bc7d1eb30351ae4790546e81f8a621cbb0 100644
+--- a/plugins/pipeline-core/lib/durable-evidence.mjs
++++ b/plugins/pipeline-core/lib/durable-evidence.mjs
+@@ -22,7 +22,7 @@ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, wr
+ import { spawnSync } from "node:child_process";
+ import { join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+-import { denyPrivateAbsolutePaths, isTerminalOutcome, maskPrivateAbsolutePaths, validateDispatchRecord } from "./dispatch-record.mjs";
++import { denyPrivateAbsolutePaths, isTerminalOutcome, maskPrivateAbsolutePaths, projectRedactedDispatchRecord, validateDispatchRecord } from "./dispatch-record.mjs";
+ import { traceHumanApprovals } from "./human-approval-trace.mjs";
+ import { canonical } from "./po-approval-proof.mjs";
+ 
+@@ -167,26 +167,45 @@ function projectedBriefing(record, hits) {
+   // project cannot change and with no review route. The digest of the briefing bytes stays the durable, verifiable reference.
+   return { status: "digest-only", code: null, sourceSha256: hit.sha256, textSha256: null, text: null };
+ }
+-/** `records` are validated terminal dispatch records (`{ record }`), `briefings` the map `scanBriefings` returns. A dispatch whose briefing names another feature's item is not this feature's. */
+-export function projectCloseDispatches({ featureId, records = [], briefings = new Map() } = {}) {
++/** `records` are validated terminal dispatch records (`{ record }`), `briefings` the map `scanBriefings` returns, `redEvidence` optional `<taskId>-red-evidence.txt` digests. */
++export function projectCloseDispatches({ featureId, records = [], briefings = new Map(), redEvidence = new Map() } = {}) {
+   const dispatches = []; const gaps = []; let omitted = 0;
+   for (const { record, source = null } of [...records].sort((left, right) => (left.record.taskId < right.record.taskId ? -1 : left.record.taskId > right.record.taskId ? 1 : 0))) {
+     const hits = briefings.get(record.taskId) ?? [];
+     if (hits.some((hit) => typeof hit.itemId === "string" && !hit.itemId.startsWith(`${featureId}.`))) continue;
+     if (dispatches.length >= PROJECTION_MAX_DISPATCHES) { omitted += 1; continue; }
+-    const { briefing: unusedBriefing, source: unusedSource, ...fields } = dispatchEntry(record, null, null);
+-    // C29 R13 (AGY run 3; PO tile 2026-11-13 "proofs into the audit bundle"): the record file stays git-ignored under evidence/, so the projection names the digest of
+-    // its exact bytes; an auditor holding the local file can check it against the bundle. Null only for a caller that passed no source (never the close's own reader).
+     const recordSource = source !== null && typeof source.path === "string" && digest(source.sha256) !== null ? { path: source.path, sha256: source.sha256 } : null;
+-    dispatches.push({ taskId: record.taskId, record: maskDeep(fields), recordSource, briefing: projectedBriefing(record, hits) });
++    const red = redEvidence instanceof Map ? redEvidence.get(record.taskId) ?? null : null;
++    const redEvidenceSource = red !== null && typeof red.path === "string" && digest(red.sha256) !== null ? { path: red.path, sha256: red.sha256 } : undefined;
++    dispatches.push({
++      taskId: record.taskId,
++      record: projectRedactedDispatchRecord(record),
++      recordSource,
++      ...(redEvidenceSource === undefined ? {} : { redEvidenceSource }),
++      briefing: projectedBriefing(record, hits),
++    });
+   }
+   if (omitted > 0) gaps.push({ code: "DISPATCH-LIST-TRUNCATED", count: omitted });
+   return { schema: CLOSE_DISPATCH_PROJECTION_SCHEMA, featureId, dispatches, gaps };
+ }
+ export function closeDispatchProjectionBytes(projection) { return jsonBytes(projection); }
+-/** The completed dispatch records and the briefings found in scratch/, for `projectCloseDispatches` (read-only). */
++function readRedEvidenceSources(root) {
++  const found = new Map();
++  for (const name of listNames(join(root, "evidence"), /^[A-Za-z0-9._-]+-red-evidence\.txt$/u)) {
++    const taskId = name.slice(0, -"-red-evidence.txt".length);
++    const path = `evidence/${name}`;
++    try { const bytes = readBounded(join(root, path)); found.set(taskId, { path, sha256: sha(bytes) }); } catch { /* skip unreadable */ }
++  }
++  return found;
++}
++/** The completed dispatch records, RED evidence files and briefings found in scratch/, for `projectCloseDispatches` (read-only). */
+ export function readCloseDispatchInputs(root) {
+-  return { records: readDispatchSources(resolve(root)).completed.map(({ path, bytes, record }) => ({ record, source: { path, sha256: sha(bytes) } })), briefings: scanBriefings(resolve(root)) };
++  const resolved = resolve(root);
++  return {
++    records: readDispatchSources(resolved).completed.map(({ path, bytes, record }) => ({ record, source: { path, sha256: sha(bytes) } })),
++    briefings: scanBriefings(resolved),
++    redEvidence: readRedEvidenceSources(resolved),
++  };
+ }
+ function briefingFor(record, scanned) {
+   if (digest(record.attestation?.briefingSha256) !== null) return { sha256: record.attestation.briefingSha256, path: null, source: "attestation" };
+diff --git a/plugins/pipeline-core/scripts/agy-native-integrate.mjs b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+index 63c9472cced509242b18055ee2d9a6115a215bea..40834d4e55b6dc9115b60e5b13f35bff8fb4df27 100644
+--- a/plugins/pipeline-core/scripts/agy-native-integrate.mjs
++++ b/plugins/pipeline-core/scripts/agy-native-integrate.mjs
+@@ -24,7 +24,8 @@
+  */
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import { join, posix, resolve, isAbsolute, relative } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+@@ -39,8 +40,12 @@ const SYNTAX = "plan|apply --root <root> --branch <subagent-...> --allowed-path
+ const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u; // the same token the recovery route accepts
+ const MAX_COMMITS = 200;
+ 
+-const git = (cwd, args, input) => {
+-  const res = spawnSync("git", args, { cwd, encoding: "utf8", shell: false, timeout: 60_000, maxBuffer: 1 << 28, ...(input === undefined ? {} : { input }) });
++const git = (cwd, args, input, extraEnv = null) => {
++  const res = spawnSync("git", args, {
++    cwd, encoding: "utf8", shell: false, timeout: 60_000, maxBuffer: 1 << 28,
++    ...(input === undefined ? {} : { input }),
++    ...(extraEnv === null ? {} : { env: { ...process.env, ...extraEnv } }),
++  });
+   return { ok: res.status === 0, out: String(res.stdout ?? ""), err: String(res.stderr ?? "") };
+ };
+ const sha = (value) => createHash("sha256").update(value).digest("hex");
+@@ -141,26 +146,24 @@ export function plan(options) {
+   }
+   const planSha256 = sha(JSON.stringify({ head: head.out.trim(), tip: tip.out.trim(), base: base.out.trim(), paths, patchSha256: sha(patch.out) }));
+   const applyArgv = ["node", SELF, "apply", "--root", root, "--branch", options.branch, ...allowed.flatMap((p) => ["--allowed-path", p]), "--expect-sha256", planSha256];
+-  const fastForward = fastForwardFacts(root, head.out.trim(), base.out.trim(), tip.out.trim(), allowed);
++  const authored = validateBranchAuthoredCommits(root, base.out.trim(), tip.out.trim(), allowed);
++  const fastForward = fastForwardFacts(head.out.trim(), base.out.trim(), authored);
+   if (fastForward.eligible) fastForward.next = [...applyArgv, "--keep-authorship", fastForward.dispatchId].map(shellWord).join(" ");
++  const replayAuthorship = replayAuthorshipFacts(root, head.out.trim(), base.out.trim(), authored);
++  if (replayAuthorship.eligible) replayAuthorship.next = [...applyArgv, "--keep-authorship", replayAuthorship.dispatchId].map(shellWord).join(" ");
+   return { schema: PLAN_SCHEMA, status: "ready", code: "AGYI-READY", root, branch: options.branch, head: head.out.trim(), tip: tip.out.trim(),
+-    base: base.out.trim(), commits: Number(commits.out.trim()), paths, planSha256, refusals: [], fastForward,
+-    // C30d: the one-call route for a branch that cannot fast-forward (a second parallel slice): take-over, dispatch-trailer commit and the typed attested record. `applyOnly` is the
++    base: base.out.trim(), commits: Number(commits.out.trim()), paths, planSha256, refusals: [], fastForward, replayAuthorship,
++    // C30d: the one-call fallback route when a branch cannot keep its metadata: take-over, dispatch-trailer commit and the typed attested record. `applyOnly` is the
+     // plain take-over that leaves the change uncommitted in the working tree.
+     next: `${applyArgv.map(shellWord).join(" ")} --commit-dispatch-id <the briefed dispatch id> --briefing <the generated briefing file> --handback <the file holding the child's hand-back text>`,
+     applyOnly: applyArgv.map(shellWord).join(" ") };
+ }
+ 
+ /**
+- * C29 R5 (ADR-0099): whether the child's own commits can land unchanged. Only when the branch was cut from the current HEAD (a fast-forward, no
+- * rewrite) and every commit carries exactly one `Dispatch: <id> (goldfish)` trailer, the same id throughout, and `AI-Assisted: true`. A
+- * fast-forward runs no commit-msg hook, so the trailers are checked here, per commit. Every commit must also stay inside the briefed scope on its
+- * own: the plan's scope check reads only the net diff, and a commit that touched an outside path which a later one removed would land in history
+- * unchanged, where nothing may rewrite it and the attested writer refuses it. Anything else keeps the patch route.
++ * Validates that every commit in `base..tip` carries `Dispatch: <id> (goldfish)` (one dispatch id), `AI-Assisted: true`, and touches only `allowed` paths.
+  */
+-function fastForwardFacts(root, head, base, tip, allowed) {
++function validateBranchAuthoredCommits(root, base, tip, allowed) {
+   const no = (reason) => ({ eligible: false, reason });
+-  if (base !== head) return no("HEAD moved on since the child's branch was cut, so its commits cannot land unchanged; the patch route below applies");
+   const listed = git(root, ["rev-list", "--reverse", `${base}..${tip}`]);
+   if (!listed.ok) return no("the branch's commits are not readable");
+   const chain = listed.out.split("\n").filter(Boolean);
+@@ -183,11 +186,78 @@ function fastForwardFacts(root, head, base, tip, allowed) {
+   return { eligible: true, dispatchId, commits: chain };
+ }
+ 
++function fastForwardFacts(head, base, authored) {
++  if (base !== head) return { eligible: false, reason: "HEAD moved on since the child's branch was cut, so its commits cannot land unchanged; use replayAuthorship (--keep-authorship) when eligible, else the patch route below" };
++  return authored.eligible ? { eligible: true, dispatchId: authored.dispatchId, commits: authored.commits } : { eligible: false, reason: authored.reason };
++}
++
++/**
++ * C34-AUD: checks whether a branch's validated commits can keep their original commit metadata when replayed onto HEAD (parallel wave sibling branches).
++ * Uses a temporary GIT_INDEX_FILE so nothing in .git/index, refs or the working tree is touched during `plan`.
++ */
++function replayAuthorshipFacts(root, head, base, authored) {
++  if (!authored.eligible) return { eligible: false, reason: authored.reason };
++  if (base === head) return { eligible: true, mode: "fast-forward", dispatchId: authored.dispatchId, commits: authored.commits };
++  const tempDir = mkdtempSync(join(tmpdir(), "agyi-replay-check-"));
++  const indexEnv = { GIT_INDEX_FILE: join(tempDir, "index") };
++  try {
++    if (!git(root, ["read-tree", head], undefined, indexEnv).ok) {
++      return { eligible: false, reason: "HEAD tree could not be loaded into a temporary index" };
++    }
++    let prev = base;
++    for (const commit of authored.commits) {
++      const diff = git(root, ["diff", "--binary", "--full-index", "--no-renames", prev, commit]);
++      if (!diff.ok) return { eligible: false, reason: `diff of ${commit.slice(0, 12)} could not be read` };
++      if (diff.out !== "" && !git(root, ["apply", "--cached", "-"], diff.out, indexEnv).ok) {
++        return { eligible: false, reason: `commit ${commit.slice(0, 12)} does not apply cleanly onto HEAD individually` };
++      }
++      prev = commit;
++    }
++    return { eligible: true, mode: "rebased-commits", dispatchId: authored.dispatchId, commits: authored.commits };
++  } finally {
++    rmSync(tempDir, { recursive: true, force: true });
++  }
++}
++
++function replayChainOntoHead(root, head, base, chain) {
++  const tempDir = mkdtempSync(join(tmpdir(), "agyi-replay-apply-"));
++  const indexEnv = { GIT_INDEX_FILE: join(tempDir, "index") };
++  try {
++    if (!git(root, ["read-tree", head], undefined, indexEnv).ok) return { ok: false, err: "HEAD tree read-tree failed" };
++    let parent = head;
++    let prev = base;
++    const created = [];
++    for (const commit of chain) {
++      const meta = git(root, ["log", "-1", "--format=%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI", commit]);
++      const msg = git(root, ["log", "-1", "--format=%B", commit]);
++      const diff = git(root, ["diff", "--binary", "--full-index", "--no-renames", prev, commit]);
++      if (!meta.ok || !msg.ok || !diff.ok) return { ok: false, err: `metadata or diff of ${commit.slice(0, 12)} unreadable` };
++      const [an, ae, ai, cn, ce, ci] = meta.out.trimEnd().split("\0");
++      if (diff.out !== "" && !git(root, ["apply", "--cached", "-"], diff.out, indexEnv).ok) {
++        return { ok: false, err: `commit ${commit.slice(0, 12)} failed to apply onto HEAD` };
++      }
++      const tree = git(root, ["write-tree"], undefined, indexEnv);
++      if (!tree.ok) return { ok: false, err: `write-tree failed for ${commit.slice(0, 12)}` };
++      const built = git(root, ["commit-tree", tree.out.trim(), "-p", parent, "-F", "-"], msg.out, {
++        GIT_AUTHOR_NAME: an, GIT_AUTHOR_EMAIL: ae, GIT_AUTHOR_DATE: ai,
++        GIT_COMMITTER_NAME: cn || an, GIT_COMMITTER_EMAIL: ce || ae, GIT_COMMITTER_DATE: ci || ai,
++      });
++      if (!built.ok) return { ok: false, err: String(built.err).trim() || `commit-tree failed for ${commit.slice(0, 12)}` };
++      parent = built.out.trim();
++      created.push(parent);
++      prev = commit;
++    }
++    return { ok: true, tip: parent, commits: created };
++  } finally {
++    rmSync(tempDir, { recursive: true, force: true });
++  }
++}
++
+ /**
+  * What the child's branch delivered, per path: the blob at its tip, null for a deletion. Written before the working tree changes, so a failed
+  * write leaves nothing applied; an apply that fails afterwards leaves a record no working tree matches. The commit route requires a match.
+  */
+-function recordIntegration(planned) {
++function recordIntegration(planned, extra = {}) {
+   const commonDir = resolveGitCommonDir(planned.root);
+   if (!commonDir) throw new Error("the git common directory is not resolvable");
+   const blobs = {};
+@@ -197,7 +267,7 @@ function recordIntegration(planned) {
+   }
+   const directory = integratedDirectory(commonDir);
+   mkdirSync(directory, { recursive: true });
+-  writeFileSync(join(directory, `${planned.tip}.json`), `${JSON.stringify({ schema: INTEGRATED_SCHEMA, branch: planned.branch, tip: planned.tip, base: planned.base, blobs }, null, 2)}\n`, "utf8");
++  writeFileSync(join(directory, `${planned.tip}.json`), `${JSON.stringify({ schema: INTEGRATED_SCHEMA, branch: planned.branch, tip: planned.tip, base: planned.base, blobs, ...extra }, null, 2)}\n`, "utf8");
+ }
+ 
+ /** True when one taken-over child branch delivered exactly the working-tree content of every path. Unreadable records never match. */
+@@ -232,7 +302,10 @@ export function apply(options) {
+       refusals: [refuse("AGYI-PLAN-DIGEST-MISMATCH", "HEAD, the branch or the change moved since plan", `run plan again and use its new planSha256: ${["node", SELF, "plan", "--root", planned.root, "--branch", planned.branch, ...options.allowed.flatMap((p) => ["--allowed-path", p])].map(shellWord).join(" ")}`)] };
+   }
+   if (options.keepAuthorship != null) return landWithAuthorship(planned, options.keepAuthorship);
+-  try { recordIntegration(planned); } catch (error) {
++  const fallbackReason = planned.replayAuthorship?.eligible === true
++    ? "patch route (--commit-dispatch-id) selected instead of --keep-authorship"
++    : (planned.replayAuthorship?.reason ?? planned.fastForward?.reason ?? "branch metadata could not be kept");
++  try { recordIntegration(planned, { landedMode: "patch", ...(options.commitDispatchId ? { dispatchId: options.commitDispatchId } : {}), authorshipFallbackReason: fallbackReason }); } catch (error) {
+     return { ...planned, status: "refused", code: "AGYI-RECORD-FAILED", paths: [],
+       refusals: [refuse("AGYI-RECORD-FAILED", `the take-over record could not be written (${error?.code ?? error?.name ?? "Error"})`, "nothing was written to the working tree; repair the git directory's permissions and plan again")] };
+   }
+@@ -243,35 +316,46 @@ export function apply(options) {
+       refusals: [refuse("AGYI-APPLY-FAILED", String(applied.err).trim().split("\n").slice(-2).join(" | "), "nothing was written (git apply is all-or-nothing); plan again")] };
+   }
+   const next = `the child's change is now in the working tree, uncommitted: commit it with the existing recovery route: node ${shellWord(RECOVER)} plan --root ${shellWord(planned.root)} --dispatch-id <the briefed dispatch id> ${planned.paths.map((p) => `--allowed-path ${shellWord(p)}`).join(" ")}, then the same command as apply with the --expect-sha256 digest it printed`;
+-  if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", next };
++  if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, next };
+   const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
+-  return { ...planned, status: "applied", code: "AGYI-APPLIED", commit,
++  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit,
+     next: commit.status !== "committed" ? next
+       : commit.record ? "nothing left to do for this child: its change is committed with the dispatch trailer and the typed orchestrator-attested dispatch record is written (not host-observed evidence)"
+         : "its change is committed with the dispatch trailer; no dispatch record is written (the briefing and hand-back files were not passed): write it with dispatch-record-write.mjs --attested-request, or pass --briefing and --handback next time" };
+ }
+ 
+ /**
+- * C29 R5 (ADR-0099): land the child's own commits unchanged (`git merge --ff-only`, atomic: it refuses before touching anything). Authorship,
+- * trailers and tree stay the child's, so the D40b scan finds the Goldfish's own `Dispatch:` commit. The take-over record is written first, as
+- * on the patch route. No dispatch record is written here: `next` names the attested writer over exactly these commits, which labels the record
+- * orchestrator-attested (no host observation), as every take-over of a runner without a host return is.
++ * C29 R5 (ADR-0099) + C34-AUD: land the child's commits keeping their original authorship and trailers — by fast-forward when `base === head`,
++ * or by atomic commit-tree replay onto `HEAD` when a parallel sibling branch already moved `HEAD`.
+  */
+ function landWithAuthorship(planned, dispatchId) {
+   const refused = (code, message, next) => ({ ...planned, status: "refused", code, paths: [], refusals: [refuse(code, message, next)] });
+-  if (!planned.fastForward?.eligible) return refused("AGYI-FAST-FORWARD-UNAVAILABLE", planned.fastForward?.reason ?? "the branch cannot land unchanged", `use the patch route instead: ${planned.next}`);
+-  if (planned.fastForward.dispatchId !== dispatchId) {
+-    return refused("AGYI-FAST-FORWARD-DISPATCH-MISMATCH", `the branch's commits carry Dispatch: ${planned.fastForward.dispatchId}, not the briefed ${dispatchId}`,
++  const replay = planned.replayAuthorship;
++  if (!planned.fastForward?.eligible && !replay?.eligible) {
++    return refused("AGYI-FAST-FORWARD-UNAVAILABLE", replay?.reason ?? planned.fastForward?.reason ?? "the branch cannot land with authorship", `use the patch route instead: ${planned.next}`);
++  }
++  const branchDispatchId = planned.fastForward?.eligible ? planned.fastForward.dispatchId : replay.dispatchId;
++  if (branchDispatchId !== dispatchId) {
++    return refused("AGYI-FAST-FORWARD-DISPATCH-MISMATCH", `the branch's commits carry Dispatch: ${branchDispatchId}, not the briefed ${dispatchId}`,
+       "pass the briefed dispatch id; a branch that carries another id is not this dispatch's result");
+   }
+-  try { recordIntegration(planned); } catch (error) {
++  const mode = planned.fastForward?.eligible ? "fast-forward" : "rebased-commits";
++  let targetTip = planned.tip;
++  let landedCommits = planned.fastForward?.eligible ? planned.fastForward.commits : replay.commits;
++  if (mode === "rebased-commits") {
++    const built = replayChainOntoHead(planned.root, planned.head, planned.base, replay.commits);
++    if (!built.ok) return refused("AGYI-REPLAY-FAILED", built.err, `use the patch route instead: ${planned.next}`);
++    targetTip = built.tip;
++    landedCommits = built.commits;
++  }
++  try { recordIntegration(planned, { landedMode: mode, dispatchId, landedCommits, originalCommits: replay.commits }); } catch (error) {
+     return refused("AGYI-RECORD-FAILED", `the take-over record could not be written (${error?.code ?? error?.name ?? "Error"})`, "nothing was landed; repair the git directory's permissions and plan again");
+   }
+-  const landed = git(planned.root, ["merge", "--ff-only", "--quiet", planned.tip]);
++  const landed = git(planned.root, ["merge", "--ff-only", "--quiet", targetTip]);
+   if (!landed.ok) return refused("AGYI-FAST-FORWARD-FAILED", String(landed.err).trim().split("\n").slice(-2).join(" | "), "nothing was landed (a fast-forward is all-or-nothing); plan again");
+   const recordWriter = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
+-  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { commits: planned.fastForward.commits, dispatchId },
+-    next: `the child's commits are on HEAD unchanged. Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(planned.fastForward.commits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --repo-root ${shellWord(planned.root)} --attested-request <that file>` };
++  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId },
++    next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --repo-root ${shellWord(planned.root)} --attested-request <that file>` };
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-write.mjs b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+index 4d1104b3cbb4df76d5bc4a516137969fe21b5751..1e11c659bbd271550e431f4fa536f96bc6a246fc 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-write.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-write.mjs
+@@ -2,9 +2,12 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import { execFileSync } from "node:child_process";
+ import { createHash } from "node:crypto";
++import { readFileSync, readdirSync } from "node:fs";
++import { join } from "node:path";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { ROLE_TO_AGENT } from "../lib/native-goldfish-host-return.mjs";
+-import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
++import { MODEL_ASSURANCE_DECLARED_UNOBSERVED, DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, maskPrivateAbsolutePaths, reportSha256, validateDispatchRecord, validatePreviousDispatchRecord } from "../lib/dispatch-record.mjs";
++import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { criticDispositionAddendumPath, validateCriticDispositionAddendum } from "../lib/critic-disposition-addendum.mjs";
+ import { parseStrictJson } from "../lib/governance-event.mjs";
+ import { criticAddendumBindingFinding, evaluateRepositoryCriticSkipCoverage, walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+@@ -85,6 +88,27 @@ export function readAttestedBriefingBlock(briefingBytes) {
+   return block;
+ }
+ 
++function readAgyBranchIntegrationLog(root, dispatchId, commits) {
++  try {
++    const commonDir = resolveGitCommonDir(root);
++    if (!commonDir) return null;
++    const dir = join(commonDir, "agent-pipeline", "run", "agy-native-integrated");
++    for (const name of readdirSync(dir).filter((entry) => /^[a-f0-9]{40,64}\.json$/u.test(entry)).sort()) {
++      let rec;
++      try { rec = JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { continue; }
++      if (rec?.schema !== "pipeline.agy-native-integrated.v1") continue;
++      if (Array.isArray(rec.landedCommits) && JSON.stringify(rec.landedCommits) === JSON.stringify(commits)) {
++        return { phase: "branch-integration", toolUseCount: 0, note: `worker branch commit metadata preserved (${rec.landedMode === "fast-forward" ? "fast-forward" : "rebased-commits"})` };
++      }
++      if (rec.landedMode === "patch" && rec.dispatchId === dispatchId) {
++        const clean = maskPrivateAbsolutePaths(String(rec.authorshipFallbackReason ?? "branch metadata could not be kept")).replace(/[\u0000-\u001f\u007f]/gu, " ").trim().slice(0, 200);
++        return { phase: "branch-integration", toolUseCount: 0, note: `orchestrator-committed fallback: ${clean}` };
++      }
++    }
++  } catch { /* absent integration directory: no branch-integration note */ }
++  return null;
++}
++
+ /**
+  * D56 Elephant-side CLI mode. Reconstructs the full orchestrator-attested v4 record from three inputs only: the generated
+  * Goldfish briefing, the hand-back text the Elephant received, and the commit chain. Every other field is refused, never defaulted.
+@@ -124,13 +148,17 @@ export function runAttestedRequest({ repoRoot, attestedRequestPath }, dependenci
+   const outside = [...changed].filter((path) => !inAllowedScope(path, block.allowedPaths));
+   if (outside.length !== 0) fail("attested-scope", `commit paths outside the briefed allowedPaths: ${outside.join(", ")}. allowedPaths holds exact files (a directory is resolved to the files it held when the briefing was generated, so a file created later is outside). repair: generate a new briefing whose --path list names every one of these files (node <plugin-root>/scripts/dispatch-briefing.mjs binding ... --path <file>), then pass that briefing in the attested request`);
+   const report = { text, changedFiles: [...changed].sort() };
++  const branchLog = block.runner === "antigravity" ? readAgyBranchIntegrationLog(root, block.dispatchId, request.commits) : null;
+   const record = {
+     schema: DISPATCH_RECORD_SCHEMA, runner: block.runner, taskId: block.dispatchId, agentType: block.agentType, model: block.model, effort: block.effort,
+     rulesetSha: block.rulesetSha, dispatcher: "Elephant", candidateCommit: request.commits[request.commits.length - 1], resultSha256: reportSha256(text),
+     outcome: "completed-orchestrator-attested", commits: [...request.commits],
+-    log: [{ phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
+-      ? "tool-use count and worker model not observed"
+-      : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" }], report,
++    log: [
++      { phase: "orchestrator-attested", toolUseCount: 0, note: block.runner === "claude"
++        ? "tool-use count and worker model not observed"
++        : "tool-use count and worker model not observed; model and effort are the briefing's declaration, not an observation" },
++      ...(branchLog === null ? [] : [branchLog]),
++    ], report,
+     criticRequired: block.criticDecision,
+     outcomeClassification: { schema: "pipeline.dispatch-outcome-classification.v1", kind: "orchestrator-attested" },
+     // 17 (PO 2026-11-01): for a runner whose model nothing in this repository can observe (only Claude agent frontmatter attests a
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index cfee4403fe20007e8beae7cf12cfe1566efe4459..446c10c888f4be0e5f61ebce833a6736395d1a1c 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -396,3 +396,102 @@ test("C33-FR1: a dispatch that is not running does not block the landing (dispat
+     assert.equal(plan.json.status, "ready");
+   } finally { cleanup(root); }
+ });
++
++test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with each branch's own authorship, and a fallback branch records why metadata could not be kept", async () => {
++  const integrate = await import("./agy-native-integrate.mjs");
++  const writer = await import("./dispatch-record-write.mjs");
++  const { root } = fixture({ pending: false, stop: false });
++  try {
++    git(root, "checkout", "-q", "--", ".");
++    git(root, "clean", "-fdq");
++    const waveBase = git(root, "rev-parse", "HEAD");
++    mkdirSync(join(root, "evidence"), { recursive: true });
++    mkdirSync(join(root, "scratch"), { recursive: true });
++
++    const makeBriefing = (dispatchId, allowedPath) => {
++      const block = {
++        schema: "pipeline.native-goldfish-host-briefing.v3",
++        dispatchId,
++        candidateCommit: waveBase,
++        runner: "antigravity",
++        role: "pipeline-core:goldfish-implementor",
++        agentType: "goldfish-implementor",
++        model: "flash",
++        effort: "medium",
++        rulesetSha: "r".repeat(64),
++        allowedPaths: [allowedPath],
++        criticDecision: {
++          schema: "pipeline.critic-required-decision.v1",
++          trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 1, riskClass: "medium", riskFlag: false, diff: { mechanical: false, architecture: true, guardrails: false, security: false } },
++          appliedRow: "T1",
++        },
++      };
++      const rel = `scratch/briefing-${dispatchId}.md`;
++      writeFileSync(join(root, rel), `Read obligations.\n\n<!-- pipeline-native-goldfish-host-commit:v3\n${JSON.stringify(block)}\n-->\n\n### 1. Goal\nDeliver ${dispatchId}.\n`);
++      const hb = `scratch/handback-${dispatchId}.txt`;
++      writeFileSync(join(root, hb), `Delivered ${dispatchId} cleanly.\n`);
++      return { briefingPath: rel, handbackPath: hb };
++    };
++
++    // Cut all three parallel wave branches from the SAME base commit before any branch is integrated.
++    const branches = [
++      { id: "WAVE-1", branch: "subagent-wave-1", file: "allowed/w1.mjs", author: "Child One", email: "c1@example.invalid", date: "2026-11-21T10:01:00Z" },
++      { id: "WAVE-2", branch: "subagent-wave-2", file: "allowed/w2.mjs", author: "Child Two", email: "c2@example.invalid", date: "2026-11-21T10:02:00Z" },
++      { id: "WAVE-3", branch: "subagent-wave-3", file: "allowed/w3.mjs", author: "Child Three", email: "c3@example.invalid", date: "2026-11-21T10:03:00Z" },
++    ];
++    for (const b of branches) {
++      const wtDir = join(root, "scratch", b.branch);
++      git(root, "worktree", "add", "-q", "-b", b.branch, wtDir, waveBase);
++      mkdirSync(join(wtDir, "allowed"), { recursive: true });
++      writeFileSync(join(wtDir, b.file), `export const id = "${b.id}";\n`);
++      const addRes = spawnSync("git", ["-C", wtDir, "add", b.file], { encoding: "utf8" });
++      assert.equal(addRes.status, 0, addRes.stderr);
++      const commitRes = spawnSync("git", [
++        "-C", wtDir, "-c", `user.name=${b.author}`, "-c", `user.email=${b.email}`,
++        "commit", "-q", "-m", `feat: deliver ${b.id}`, "-m", `AI-Assisted: true\nDispatch: ${b.id} (goldfish)`,
++      ], { encoding: "utf8", env: { ...process.env, GIT_AUTHOR_DATE: b.date, GIT_COMMITTER_DATE: b.date } });
++      assert.equal(commitRes.status, 0, commitRes.stderr);
++      git(root, "worktree", "remove", "--force", wtDir);
++    }
++
++    // Integrate all three branches sequentially onto the advancing HEAD; each keeps its own child authorship!
++    for (let i = 0; i < branches.length; i += 1) {
++      const b = branches[i];
++      const planned = integrate.plan({ root, branch: b.branch, allowed: [b.file], expect: null });
++      assert.equal(planned.status, "ready", JSON.stringify(planned));
++      assert.equal(planned.replayAuthorship.eligible, true, JSON.stringify(planned.replayAuthorship));
++      assert.equal(planned.replayAuthorship.mode, i === 0 ? "fast-forward" : "rebased-commits");
++      if (i > 0) assert.equal(planned.fastForward.eligible, false, "fastForward stays false once HEAD moved");
++      const landed = integrate.apply({ root, branch: b.branch, allowed: [b.file], expect: planned.planSha256, keepAuthorship: b.id });
++      assert.equal(landed.status, "landed", JSON.stringify(landed));
++      assert.equal(landed.landed.mode, i === 0 ? "fast-forward" : "rebased-commits");
++      assert.equal(git(root, "log", "-1", "--format=%an <%ae> @ %aI"), `${b.author} <${b.email}> @ ${b.date}`);
++      assert.doesNotMatch(git(root, "log", "-1", "--format=%B"), /Commit-Act: orchestrator/u);
++
++      const { briefingPath, handbackPath } = makeBriefing(b.id, b.file);
++      const reqRel = `scratch/attested-${b.id}.json`;
++      writeFileSync(join(root, reqRel), JSON.stringify({ schema: "pipeline.dispatch-attested-request.v1", briefingPath, handbackPath, commits: landed.landed.commits }));
++      const recReceipt = writer.runAttestedRequest({ repoRoot: root, attestedRequestPath: reqRel });
++      const persisted = JSON.parse(readFileSync(join(root, recReceipt.target), "utf8"));
++      assert.ok(persisted.log.some((entry) => entry.phase === "branch-integration" && entry.note.includes(`preserved (${i === 0 ? "fast-forward" : "rebased-commits"})`)), JSON.stringify(persisted.log));
++    }
++
++    // Fourth branch without a Dispatch trailer cannot keep metadata and records why in both integrate output and dispatch record.
++    const wt4 = join(root, "scratch", "subagent-wave-4");
++    git(root, "worktree", "add", "-q", "-b", "subagent-wave-4", wt4, waveBase);
++    writeFileSync(join(wt4, "allowed", "w4.mjs"), "export const id = 'WAVE-4';\n");
++    git(wt4, "add", "allowed/w4.mjs");
++    git(wt4, "commit", "-q", "-m", "untrailed child commit");
++    git(root, "worktree", "remove", "--force", wt4);
++
++    const { briefingPath: b4, handbackPath: h4 } = makeBriefing("WAVE-4", "allowed/w4.mjs");
++    const plan4 = integrate.plan({ root, branch: "subagent-wave-4", allowed: ["allowed/w4.mjs"], expect: null });
++    assert.equal(plan4.replayAuthorship.eligible, false);
++    const applied4 = integrate.apply({ root, branch: "subagent-wave-4", allowed: ["allowed/w4.mjs"], expect: plan4.planSha256, commitDispatchId: "WAVE-4", briefing: b4, handback: h4 });
++    assert.equal(applied4.status, "applied", JSON.stringify(applied4));
++    assert.equal(applied4.authorshipPreserved, false);
++    assert.match(applied4.authorshipFallbackReason, /Dispatch: <id> \(goldfish\)/u);
++    const persisted4 = JSON.parse(readFileSync(join(root, "evidence", "dispatch-record-WAVE-4.json"), "utf8"));
++    assert.ok(persisted4.log.some((entry) => entry.phase === "branch-integration" && /orchestrator-committed fallback: .*Dispatch: <id> \(goldfish\)/u.test(entry.note)), JSON.stringify(persisted4.log));
++  } finally { cleanup(root); }
++});
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+index a191c379645737f5ef660a61e0ea5cfa2dd9d3ab..6c8d0774c01c2c34beea97cfe893d052281ae9d1 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md
+@@ -72,12 +72,13 @@ transport only. Do not `define_subagent` a Pipeline role yourself; `dispatch-bri
+   same command as `apply` with the `--expect-sha256` digest it printed. `apply` writes the branch's net change into the working tree,
+   uncommitted and unstaged; it refuses a path outside the briefed scope, a path with local changes and a change that no longer applies. The
+   commit is then the existing recovery route (`scripts/goldfish-host-commit-recover.mjs plan|apply`). When `plan` reports
+-  `fastForward.eligible` (the branch was cut from the current HEAD and every commit carries the briefed `Dispatch: <id> (goldfish)`
+-  trailer), run its `fastForward.next` instead: `apply ... --keep-authorship <id>` lands the child's own commits unchanged (ADR-0099), and
+-  its `next` names the attested record over exactly those commits. Every other branch, typically the second of two parallel slices whose HEAD a
+-  sibling already moved, takes the one-call route that `plan`'s `next` prints: `apply ... --commit-dispatch-id <briefed id> --briefing
+-  <generated briefing file> --handback <file holding the child's hand-back text>` takes the change over, commits it with the dispatch trailer
+-  and writes the typed orchestrator-attested record in one call (`applyOnly` in the plan is the plain take-over without a commit). The host
++  `replayAuthorship.eligible` (either `fastForward.eligible` for the first branch cut from HEAD, or `mode: "rebased-commits"` for sibling
++  parallel branches whose commits carry `Dispatch: <id> (goldfish)` and `AI-Assisted: true` and apply cleanly onto HEAD), run
++  `replayAuthorship.next` (`apply ... --keep-authorship <id>`): it lands every branch of the wave with the child's own commit metadata
++  and authorship (ADR-0099, C34-AUD), and its `next` names the attested record over the landed commits. Only when `replayAuthorship.eligible`
++  is `false` does a branch take the one-call fallback route that `plan`'s `next` prints: `apply ... --commit-dispatch-id <briefed id> --briefing
++  <generated briefing file> --handback <file holding the child's hand-back text>`, which commits with `Commit-Act: orchestrator` and records
++  the fallback reason in the dispatch record (`applyOnly` in the plan is the plain take-over without a commit). The host
+   owns the worktree and the branch; do not remove them. To see what the child committed, stay in the project root: `git log <the child's branch>` and `git show
+   <the child's branch>` read the shared object database, so no `git -C <worktree>` is needed. The tool budget is field 6 of the generated
+   briefing and `guard-dispatch` reads it from there; nothing else is passed on the call. Neither step needs a look into the guard sources.

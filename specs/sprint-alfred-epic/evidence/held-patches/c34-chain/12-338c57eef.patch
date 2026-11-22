@@ -1,0 +1,552 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 8ca8a4fca64cb1782b8d942d7483f3c49011cefb..a27b65be704534f47e7ddae8cb38936c740864d4 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -50,6 +50,7 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
++import { evaluateSlicingGuard } from "./guard-slicing.mjs";
+ import {
+   antigravityArtifactHostContext, antigravityArtifactLayoutIsValid, crossRepositoryDenialReason,
+   sweepAntigravityHostHandoffs, writeAntigravityHostHandoff,
+@@ -58,10 +59,6 @@ import { isAntigravityCloseCommand, recordAntigravityCloseSession } from "../lib
+ import { TRANSCRIPT_RECOVERY_SCRIPT } from "../lib/guard/constants.mjs";
+ import { resolveSanctionedScriptInvocation, sanctionedTranscriptRecoveryArgs } from "../lib/guard/sanctioned-args-scripts.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+-// Repository admission precedes hook input hardening and all governed effects.
+-
+-
+-
+ const { commandDisclosureFields } = humanGuardOverrideInternals;
+ 
+ const DEBUG_PREFIX = "[pipeline.agy-pretool.v1]";
+@@ -82,9 +79,8 @@ const LIFECYCLE_GUARD_BUDGET = Object.freeze({
+ const STDIN_TIMEOUT_MS = 1_000;
+ const STDIN_MAX_BYTES = 1024 * 1024;
+ const NESTED_GUARD_BUDGETS = Object.freeze({
+-  "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET,
+-  "guard-push.mjs": { capMs: 16_000, reserveMs: 6_000 },
+-  default: { capMs: 8_000, reserveMs: 5_000 },
++  "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET, "guard-dispatch.mjs": { capMs: 22_000, reserveMs: 4_000 },
++  "guard-push.mjs": { capMs: 16_000, reserveMs: 6_000 }, default: { capMs: 8_000, reserveMs: 5_000 },
+ });
+ let completed = false;
+ 
+@@ -141,10 +137,7 @@ export function deny(reason, debug = undefined) {
+   completed = true;
+   if (debug) diagnostic(debug.code, debug.fields);
+   process.stderr.write(`BLOCKED: ${reason}\n`);
+-  process.stdout.write(`${JSON.stringify({
+-    decision: "deny",
+-    reason,
+-  })}\n`);
++  process.stdout.write(`${JSON.stringify({ decision: "deny", reason })}\n`);
+   process.exit(2);
+ }
+ 
+@@ -948,11 +941,8 @@ export async function runAntigravityPreToolGuard(rawInput) {
+     const guard = fileURLToPath(new URL(`./${guardName}`, import.meta.url));
+     const result = boundedSpawn(process.execPath, [guard], {
+       cwd: projectRoot,
+-      env: {
+-        ...process.env,
+-        CLAUDE_PROJECT_DIR: projectRoot,
+-        PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
+-      },
++      env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot, PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
++        PIPELINE_SUBAGENT_CALL: (childWorktree.status === "governed" || Boolean(nativeChild?.attributed)) ? "1" : "0" },
+       encoding: "utf8",
+       input: payload,
+     }, NESTED_GUARD_BUDGETS[guardName] ?? NESTED_GUARD_BUDGETS.default);
+@@ -996,6 +986,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
+     }
+     runNestedGuard(guardName, canonicalPayload, toolInput);
+   }
++  if ((toolName === "Task" || toolName === "Agent") && denials.length === 0 && childWorktree.status !== "governed" && !nativeChild?.attributed) {
++    const slicing = evaluateSlicingGuard({ tool_name: input?.toolCall?.name === "invoke_subagent" ? "invoke_subagent" : toolName,
++      tool_input: { ...toolInput, ...(Array.isArray(normalized.nativeSubagents) ? { Subagents: normalized.nativeSubagents } : {}) },
++      session_id: hookSessionId, transcript_path: typeof input?.artifactDirectoryPath === "string" ? join(input.artifactDirectoryPath, ".system_generated", "logs", "transcript.jsonl") : undefined }, { rootDir: projectRoot });
++    if (slicing.stdout) { try { const adv = JSON.parse(slicing.stdout)?.hookSpecificOutput?.additionalContext; if (adv) warnings.push(adv); } catch {} }
++  }
+ 
+   // The active Antigravity parent calls its built-in invoke_subagent tool. Pipeline never
+   // starts another `agy` process. Once the ordinary role-policy checks pass, require the whole
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 24a8b7c8b9b122ca6c0c158d8c07f4da074facb0..ffdd4777b8c48414010ef8a4e08e06042d29976e 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2052,4 +2052,25 @@ check("G20-48 an item-governed generated Antigravity Goldfish invoke_subagent is
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++check("C34-EL01: Antigravity pretool guard configures dedicated guard-dispatch budget and enforces Stage-0 >60-line limit", () => {
++  const source = readFileSync(adapter, "utf8");
++  assert.match(source, /"guard-dispatch\.mjs":\s*\{\s*capMs:\s*22_000,\s*reserveMs:\s*4_000\s*\}/u);
++  const root = nativeFixture();
++  try {
++    mkdirSync(join(root, "project"), { recursive: true });
++    mkdirSync(join(root, "specs", "feat-s0"), { recursive: true });
++    writeFileSync(join(root, "project", "pipeline-state.json"), JSON.stringify({
++      schema: "pipeline.state.v0", planApproved: true,
++      activeFeature: { id: "feat-s0", phase: "implementation", planPath: "specs/feat-s0/prd.md" },
++    }));
++    writeFileSync(join(root, "specs", "feat-s0", "spec.md"), "# Spec without risk row\n");
++    const bigContent = Array.from({ length: 65 }, (_, i) => `export const line${i} = ${i};`).join("\n");
++    const denied = decision(run({
++      toolCall: { name: "write_file", args: { Path: join(root, "src", "too-large.mjs"), Content: bigContent } },
++    }, root));
++    assert.equal(denied.decision, "deny");
++    assert.match(denied.reason, /GUARD-EL01-STAGE0-EXCEEDED/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index 7c1aad06b50344aa4ed35b977a8bbd23d01a66dd..d86f4e22f44cf37287194f6a85a374a6e3088c9d 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -386,7 +386,7 @@ const guardNames = toolName === "Bash"
+   : toolName === "apply_patch"
+     ? ["guard-apply-patch.mjs"]
+     : ["Edit", "Write"].includes(toolName)
+-      ? ["guard-testpath.mjs", "guard-devplan.mjs", "guard-gate-strength.mjs"]
++      ? ["guard-testpath.mjs", "guard-devplan.mjs", "guard-gate-strength.mjs", "guard-el01-tripwire.mjs"]
+       : [];
+ 
+ const denials = [];
+@@ -412,6 +412,7 @@ for (const guardName of guardNames) {
+       ...process.env,
+       CLAUDE_PROJECT_DIR: projectRoot,
+       PIPELINE_REQUIRE_TYPED_HUMAN_OVERRIDE: "1",
++      PIPELINE_SUBAGENT_CALL: (typeof input?.agent_id === "string" && input.agent_id !== "" && hasActiveSessionAttestation(projectRoot, null, input.agent_id)) ? "1" : "0",
+     },
+     encoding: "utf8",
+     input: rawInput,
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index b4b2b9179c345cf72a29878ad24f5974d3ad3d44..e16f32f9531d2b5dfa8abcdfe87f35c013525abb 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -45,7 +45,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 42;
++const totalChecks = 43;
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -1617,6 +1617,23 @@ check("lifecycle-not-ready denial does not advertise a human override ceremony",
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++check("C34-EL01: Codex apply_patch and Write enforce EL-01 Stage-0 bounds (>3 non-exempt files refused)", () => {
++  const root = readyLifecycleFixture("chat");
++  try {
++    const patch = [
++      "*** Begin Patch",
++      "*** Add File: src/s1.mjs", "+export const s1 = 1;",
++      "*** Add File: src/s2.mjs", "+export const s2 = 2;",
++      "*** Add File: src/s3.mjs", "+export const s3 = 3;",
++      "*** Add File: src/s4.mjs", "+export const s4 = 4;",
++      "*** End Patch",
++    ].join("\n");
++    const denied = decision(run({ tool_name: "apply_patch", tool_input: { command: patch } }, root));
++    assert.equal(denied.permissionDecision, "deny");
++    assert.match(denied.permissionDecisionReason, /GUARD-EL01-STAGE0-EXCEEDED/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ if (Number.isInteger(shardIndex)) {
+   process.stdout.write(`${JSON.stringify({ results: shardResults })}\n`);
+   process.disconnect?.();
+diff --git a/plugins/pipeline-core/hooks/guard-apply-patch.mjs b/plugins/pipeline-core/hooks/guard-apply-patch.mjs
+index d0900c7e27b1b27764480f2a207315853e789ee5..b36a9434b49518962423cba0004c0c129b7e4685 100644
+--- a/plugins/pipeline-core/hooks/guard-apply-patch.mjs
++++ b/plugins/pipeline-core/hooks/guard-apply-patch.mjs
+@@ -16,6 +16,7 @@ const GUARDS = [
+   { path: fileURLToPath(new URL("./guard-testpath.mjs", import.meta.url)), args: [], lane: "parallel" },
+   { path: fileURLToPath(new URL("./guard-devplan.mjs", import.meta.url)), args: [], lane: "parallel" },
+   { path: fileURLToPath(new URL("./guard-gate-strength.mjs", import.meta.url)), args: [], lane: "parallel" },
++  { path: fileURLToPath(new URL("./guard-el01-tripwire.mjs", import.meta.url)), args: [], lane: "parallel" },
+   // Authoritative, not inferred (ADR-0051): guard-lifecycle-ready.mjs is
+   // reachable only through this script, which is itself spawned only from
+   // codex-pretool-guard.mjs (a Codex-only hook target, registered in no hook
+@@ -42,13 +43,13 @@ function killGuardProcess(child) {
+   try { child.kill("SIGKILL"); } catch {}
+ }
+ 
+-function runGuard({ path, args, input }) {
++function runGuard({ path, args, input, extraEnv }) {
+   return new Promise((resolve) => {
+     let settled = false;
+     let stderr = "";
+     const child = spawn(process.execPath, [path, ...args], {
+       cwd: process.cwd(),
+-      env: process.env,
++      env: extraEnv ? { ...process.env, ...extraEnv } : process.env,
+       stdio: ["pipe", "ignore", "pipe"],
+       detached: process.platform !== "win32",
+     });
+@@ -237,6 +238,9 @@ const jobs = paths.flatMap(({ filePath, patchContainsAcknowledgementMarker }) =>
+       tool_input: { file_path: filePath, patchContainsAcknowledgementMarker },
+       }),
+ })));
++const patchChangedLines = lines.reduce((n, l) => ((l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---") ? n + 1 : n), 0);
++const patchExtraEnv = { PIPELINE_APPLY_PATCH_PATHS: JSON.stringify(paths.map((p) => p.filePath)), PIPELINE_APPLY_PATCH_LINES: String(patchChangedLines) };
++for (const job of jobs) job.extraEnv = patchExtraEnv;
+ let exitCode = 0;
+ const stderr = [];
+ const results = await runGuardJobs(jobs);
+diff --git a/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs b/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs
+index e8b4e998c3ee3b228621ce577bd734e265da98ff..413707b703f2dbe00c23e289be8759c4c34f5fa0 100644
+--- a/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs
+@@ -314,7 +314,8 @@ check("valid Add/Update/Delete/Move paths are extracted and checked", () => {
+   ].join("\n");
+   const result = run(patch, { root: readyIdleGuardFixture() });
+   assert.equal(result.status, 0, result.stderr);
+-  assert.equal(result.stderr, "");
++  assert.match(result.stderr, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
++  assert.doesNotMatch(result.stderr, /docs\/new\.md|docs\/obsolete\.md/u);
+ });
+ 
+ check("every extracted path is subjected to the configured write guard", () => {
+@@ -682,7 +683,7 @@ check("EOF01 canonical Update and renamed Update terminate at exact End of File"
+   for (const move of [[], ["*** Move to: src/new.mjs"]]) {
+     const parsed = parseEofPatch(["*** Begin Patch", "*** Update File: src/old.mjs", ...move, "@@", "-old", "+new", "*** End of File", "*** End Patch"].join("\n"));
+     assert.deepEqual(Array.from(parsed.paths, p => p.filePath), move.length ? ["src/old.mjs", "src/new.mjs"] : ["src/old.mjs"]);
+-    assert.equal(parsed.jobs.length, parsed.paths.length * 4);
++    assert.equal(parsed.jobs.length, parsed.paths.length * 5);
+   }
+ });
+ 
+@@ -711,7 +712,7 @@ check("EOF04 unknown headers and all original path checks remain closed", () =>
+ check("EOF05 terminal marker resets only at a new file operation", () => {
+   const parsed = parseEofPatch(["*** Begin Patch", "*** Update File: src/a.mjs", "@@ first", "+first", "*** End of File", "*** Update File: src/b.mjs", "@@", "+second", "*** End of File", "*** Add File: docs/new.md", "+new", "*** End Patch"].join("\n"));
+   assert.deepEqual(Array.from(parsed.paths, p => p.filePath), ["src/a.mjs", "src/b.mjs", "docs/new.md"]);
+-  assert.equal(parsed.jobs.length, 12);
++  assert.equal(parsed.jobs.length, 15);
+   assert.throws(() => parseEofPatch("*** Begin Patch\n*** Update File: src/a.mjs\n@@\n+first\n@@\n*** End of File\n*** End Patch"), /misplaced/);
+ });
+ 
+@@ -727,7 +728,7 @@ check("EOF06 terminal EOF preserves plain Update acknowledgement facts and prote
+     assert.equal(parsed.paths[0].patchContainsAcknowledgementMarker, true);
+     for (const path of parsed.paths) {
+       const jobs = parsed.jobs.filter(job => job.filePath === path.filePath);
+-      assert.equal(jobs.length, 4);
++      assert.equal(jobs.length, 5);
+       for (const job of jobs) {
+         const input = JSON.parse(job.input);
+         assert.equal(input.tool_name, "Edit");
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 3c5b54cda86859d1350e21dd938e1af344eb2ba5..5c918a698fc4499db74bcff4a8271cd545d36afd 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -910,7 +910,7 @@ if (isDirectInvocation(import.meta.url)) {
+     }
+   }
+   const productive = evaluated.filter(({ policy }) => requiresGovernedItemAdmission(policy));
+-  const isolatedCall = toolInput.isolation === "worktree" || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
++  const isolatedCall = toolInput.isolation === "worktree" || toolInput.workspace === "branch" || (Array.isArray(toolInput.Subagents) && toolInput.Subagents.length > 0 && toolInput.Subagents.every((e) => e?.Workspace === "branch")) || /isolation\s*:\s*['"`]worktree/u.test(String(toolInput.script ?? ""));
+   const second = blocked.length === 0 && productive.length > 0 && !isolatedCall ? spawnSync(process.execPath, [LIVENESS_SCRIPT, "--root", routeRoot, "--second-writer", productive.map(({ dispatch }) => parseDispatchSlice(dispatch.prompt).sliceId).filter(Boolean).join(",") || "-"], { encoding: "utf8", stdio: ["ignore", "ignore", "pipe"], timeout: 30000 }) : null;
+   if (second) { process.stderr.write(second.stderr || (second.status === 0 ? "" : "WARNING (guard-dispatch): GUARD-DISPATCH-SECOND-WRITER-UNJUDGED: the second-writer check could not run; this dispatch is admitted without it (ALF-K39, D110).\n")); if (second.status === 2) process.exit(2); }
+   // K93: write scopes of one call and of the open dispatch records must be disjoint, queue or not (enforce by default).
+diff --git a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+index 0b95ff5c7eafe72b976f20ab8fddd2e7abd6fd48..8c6dd4d4698241fab0c52c4e356293b7d5abc8d4 100644
+--- a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
++++ b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+@@ -160,8 +160,9 @@
+  *
+  * VERIFY: node plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
+  */
+-import { existsSync, readdirSync, readFileSync } from "node:fs";
+-import { isAbsolute, join, posix, relative, resolve } from "node:path";
++import { spawnSync } from "node:child_process";
++import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
++import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+ 
+ import {
+   LEGACY_STATE,
+@@ -176,6 +177,8 @@ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir:
+ 
+ 
+ const EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/items/", ".claude/"];
++const STAGE0_MAX_FILES = 3;
++const STAGE0_MAX_LINES = 60;
+ const DISPATCH_RECORD_BASENAME = /^dispatch-record(-[^/]*)?\.json$/i;
+ const SKIP_DIR = /^(?:\.|node_modules$|coverage$|dist$|build$)/;
+ const SHA256 = /^[a-f0-9]{64}$/i;
+@@ -296,13 +299,22 @@ function findOpenDispatchRecord(rootDir) {
+ 
+ // ---- read tool input (fail-open) --------------------------------------------------
+ let filePath = "";
++let parsedInput = null;
+ try {
+-  const input = JSON.parse(readFileSync(0, "utf8"));
+-  filePath = writeTargetPath(input?.tool_input, String(input?.tool_name ?? ""));
++  parsedInput = JSON.parse(readFileSync(0, "utf8"));
++  filePath = writeTargetPath(parsedInput?.tool_input, String(parsedInput?.tool_name ?? ""));
+ } catch {
+   process.exit(0); // fail-open: guard is a safety net, not a prison
+ }
+ if (!filePath) process.exit(0);
++// Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude subagent transcript layout).
++if (
++  process.env.PIPELINE_SUBAGENT_CALL === "1"
++  || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
++  || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
++) {
++  process.exit(0);
++}
+ 
+ const projectDir = process.env.CLAUDE_PROJECT_DIR || process.cwd();
+ 
+@@ -323,9 +335,120 @@ relPath = posix.normalize(relPath.replace(/\\/g, "/"));
+ const normalizedPath = normalize(relPath);
+ const baseName = relPath.split("/").pop() ?? "";
+ 
++// Detect nested git checkouts inside scratch/ (e.g. scratch/agent-out/<slice>/clone/...) so Stage-0 / EL-01 cannot be bypassed via scratch clones.
++let nestedGitRoot = null;
++if (normalizedPath.startsWith("scratch/")) {
++  const scratchRoot = resolve(projectDir, "scratch");
++  let cursor = dirname(resolve(projectDir, relPath));
++  while (cursor.startsWith(scratchRoot) && cursor.length > scratchRoot.length) {
++    if (existsSync(join(cursor, ".git"))) {
++      nestedGitRoot = cursor;
++      break;
++    }
++    const parent = dirname(cursor);
++    if (parent === cursor) break;
++    cursor = parent;
++  }
++}
++const evalDir = nestedGitRoot ?? projectDir;
++const evalRelPath = nestedGitRoot
++  ? posix.normalize(relative(nestedGitRoot, resolve(projectDir, relPath)).replace(/\\/g, "/"))
++  : relPath;
++const normalizedEvalPath = normalize(evalRelPath);
++const evalBaseName = evalRelPath.split("/").pop() ?? "";
++
++function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
++  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
++  const base = norm.split("/").pop() ?? "";
++  if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
++  if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
++  if (allowPlainScratch && norm.startsWith("scratch/")) return true;
++  return false;
++}
++
++function estimateIncomingDeltaLines(toolName, toolInput) {
++  if (process.env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
++    const n = Number.parseInt(process.env.PIPELINE_APPLY_PATCH_LINES, 10);
++    return Number.isFinite(n) && n >= 0 ? n : 0;
++  }
++  const name = String(toolName ?? "");
++  const inp = toolInput && typeof toolInput === "object" ? toolInput : {};
++  if (name === "Write") {
++    const text = String(inp.content ?? inp.CodeContent ?? "");
++    return text === "" ? 0 : text.split(/\r?\n/).length;
++  }
++  const oldLines = String(inp.old_string ?? inp.TargetContent ?? "").split(/\r?\n/).filter((l) => l !== "");
++  const newLines = String(inp.new_string ?? inp.ReplacementContent ?? "").split(/\r?\n/).filter((l) => l !== "");
++  const counts = new Map();
++  for (const line of oldLines) counts.set(line, (counts.get(line) ?? 0) + 1);
++  let shared = 0;
++  for (const line of newLines) {
++    const c = counts.get(line) ?? 0;
++    if (c > 0) { shared++; counts.set(line, c - 1); }
++  }
++  return (oldLines.length - shared) + (newLines.length - shared);
++}
++
++function measureStage0Footprint(rootDir, targetRelPath, toolName, toolInput) {
++  const touched = new Set([posix.normalize(targetRelPath)]);
++  if (process.env.PIPELINE_APPLY_PATCH_PATHS) {
++    try {
++      for (const raw of JSON.parse(process.env.PIPELINE_APPLY_PATCH_PATHS)) {
++        const clean = posix.normalize(String(raw ?? "").replace(/\\/g, "/"));
++        if (!isStage0ExemptPath(clean, { allowPlainScratch: true })) touched.add(clean);
++      }
++    } catch { /* ignore malformed env */ }
++  }
++  let gitDiffLines = 0;
++  const targetAlreadyDirty = new Set();
++  if (existsSync(join(rootDir, ".git"))) {
++    const st = spawnSync("git", ["-C", rootDir, "status", "--porcelain", "-uall"], { encoding: "utf8", timeout: 3_000 });
++    if (st.status === 0 && st.stdout) {
++      for (const rawLine of st.stdout.split(/\r?\n/)) {
++        if (rawLine.length < 4) continue;
++        const code = rawLine.slice(0, 2);
++        let entryPath = rawLine.slice(3).trim();
++        const arrow = entryPath.indexOf(" -> ");
++        if (arrow >= 0) entryPath = entryPath.slice(arrow + 4).trim();
++        entryPath = entryPath.replace(/^"|"$/g, "");
++        const clean = posix.normalize(entryPath.replace(/\\/g, "/"));
++        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
++        touched.add(clean);
++        targetAlreadyDirty.add(clean);
++        if (code === "??") {
++          try {
++            const abs = join(rootDir, clean);
++            const sz = statSync(abs).size;
++            if (sz > 64 * 1024) gitDiffLines += STAGE0_MAX_LINES + 1;
++            else gitDiffLines += readFileSync(abs, "utf8").split(/\r?\n/).length;
++          } catch { /* ignore */ }
++        }
++      }
++    }
++    let numstat = spawnSync("git", ["-C", rootDir, "diff", "HEAD", "--numstat"], { encoding: "utf8", timeout: 3_000 });
++    if (numstat.status !== 0) {
++      numstat = spawnSync("git", ["-C", rootDir, "diff", "--numstat"], { encoding: "utf8", timeout: 3_000 });
++    }
++    if (numstat.status === 0 && numstat.stdout) {
++      for (const rawLine of numstat.stdout.split(/\r?\n/)) {
++        const parts = rawLine.split("\t");
++        if (parts.length < 3) continue;
++        const clean = posix.normalize(parts.slice(2).join("\t").trim().replace(/\\/g, "/"));
++        if (isStage0ExemptPath(clean, { allowPlainScratch: true })) continue;
++        const add = Number.parseInt(parts[0], 10);
++        const del = Number.parseInt(parts[1], 10);
++        if (Number.isFinite(add)) gitDiffLines += add;
++        if (Number.isFinite(del)) gitDiffLines += del;
++      }
++    }
++  }
++  const incoming = estimateIncomingDeltaLines(toolName, toolInput);
++  return { files: touched.size, lines: gitDiffLines + incoming, touched: [...touched].sort() };
++}
++
+ // ---- exemptions: EL-01's own permitted set, plus the bootstrap exemption -----------
+-if (DISPATCH_RECORD_BASENAME.test(baseName)) process.exit(0);
+-if (EXEMPT_PREFIXES.some((prefix) => normalizedPath.startsWith(normalize(prefix)))) process.exit(0);
++if (DISPATCH_RECORD_BASENAME.test(evalBaseName)) process.exit(0);
++if (EXEMPT_PREFIXES.some((prefix) => normalizedEvalPath.startsWith(normalize(prefix)))) process.exit(0);
+ 
+ // ---- state: nothing to enforce is allowed; evidence that cannot be read is not --------
+ // PO decision D86 (2026-10-22): the tripwire must not fail open on conditions it cannot
+@@ -438,7 +561,23 @@ if (!unevaluable) {
+   }
+ }
+ 
+-if (!unevaluable && riskClass !== "high") process.exit(0); // EL-01's "no risk flag set" criterion holds
++if (!unevaluable && riskClass !== "high") {
++  // Plain non-clone scratch/ orchestration files (briefings, request packets, scratch notes) are exempt when risk !== high.
++  if (nestedGitRoot === null && normalizedPath.startsWith("scratch/")) process.exit(0);
++  const footprint = measureStage0Footprint(evalDir, evalRelPath, parsedInput?.tool_name, parsedInput?.tool_input);
++  if (footprint.files <= STAGE0_MAX_FILES && footprint.lines <= STAGE0_MAX_LINES) {
++    process.exit(0); // Within ADR-0101 Stage-0 fast-path bounds (<= 3 non-exempt files and <= 60 changed lines)
++  }
++  const openForStage0 = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
++  if (openForStage0) process.exit(0);
++  emit(2, [
++    `BLOCKED (guard-el01-tripwire, plugin pipeline-core): GUARD-EL01-STAGE0-EXCEEDED: orchestrator-session write exceeds the EL-01 Stage-0 fast-path bounds (ADR-0101: at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines).`,
++    `Feature: "${feature.id}" (risk class: ${riskClass ?? "absent"}, spec: ${specPath})`,
++    `File: ${filePath}${nestedGitRoot ? ` (nested checkout: ${evalDir})` : ""}`,
++    `Measured Stage-0 footprint: ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}), ${footprint.lines} changed line(s) (limits: <=${STAGE0_MAX_FILES} files, <=${STAGE0_MAX_LINES} lines).`,
++    `Sanctioned route: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) instead of editing multi-file or >60-line changes directly in Elephant.`,
++  ]);
++}
+ 
+ // The one write that must stay possible while the state file is unreadable is the repair of
+ // that file itself: refusing it would make the refusal unrepairable by the agent.
+@@ -452,7 +591,7 @@ if (unevaluable?.selfRepairable && normalizedPath === normalize(posix.normalize(
+ if (boundSpecUnreadable && normalizedPath.startsWith("scratch/")) process.exit(0);
+ 
+ // ---- dispatch-record match: the PO-adopted, independently-checkable signal ---------
+-const openRecord = findOpenDispatchRecord(projectDir);
++const openRecord = findOpenDispatchRecord(evalDir) || (evalDir !== projectDir ? findOpenDispatchRecord(projectDir) : null);
+ if (openRecord) process.exit(0);
+ 
+ // ---- verdict ------------------------------------------------------------------------
+diff --git a/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs b/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
+index 2972dfadce11af23bf575aa9096ee2447bc9a41b..e264a12bcee913aae02fc18d63504036b6df3581 100644
+--- a/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
+@@ -376,6 +376,67 @@ function halfMovedDir(prefix, siblingSpec) {
+   });
+ }
+ 
++// ---- TP-12: ADR-0101 Stage-0 file-count (>3 files), line-count (>60 lines), nested scratch clone, and subagent carrier ---
++{
++  const dir = freshGovernedDir("stage0-bounds");
++  writeJson(join(dir, "project", "pipeline-state.json"), stateWithFeature({
++    specPath: "specs/phx-example/spec.md",
++    planPath: "specs/phx-example/prd_example.md",
++    viaContinuity: true,
++  }));
++  writeText(join(dir, "specs", "phx-example", "spec.md"), "# Spec: No risk row\n");
++  writeText(join(dir, "src", "f1.mjs"), "export const a = 1;\n");
++  writeText(join(dir, "src", "f2.mjs"), "export const b = 2;\n");
++  writeText(join(dir, "src", "f3.mjs"), "export const c = 3;\n");
++  // 3 dirty files + editing a 4th non-exempt file -> exceeds Stage-0 3-file bound!
++  check("TP-12a BLOCK: >3 non-exempt files without open dispatch record exceeds Stage-0", "Edit", "src/f4.mjs", BLOCK, {
++    projectDir: dir,
++    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
++  });
++  // Subagent carrier env admits the same write
++  const subRes = spawnSync(process.execPath, [GUARD], {
++    input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: "src/f4.mjs", old_string: "a", new_string: "b" } }),
++    encoding: "utf8",
++    env: { ...process.env, CLAUDE_PROJECT_DIR: dir, PIPELINE_SUBAGENT_CALL: "1" },
++  });
++  if (subRes.status !== ALLOW) {
++    failures.push(`TP-12b: expected subagent carrier ALLOW, got ${subRes.status}`);
++  } else {
++    pass++;
++    console.log("PASS  TP-12b ALLOW: authenticated PIPELINE_SUBAGENT_CALL=1 bypasses Elephant tripwire");
++  }
++  // >60 lines Write in a fresh low-risk repo -> exceeds Stage-0 60-line bound
++  const dirLines = freshGovernedDir("stage0-lines");
++  writeJson(join(dirLines, "project", "pipeline-state.json"), stateWithFeature({
++    specPath: "specs/phx-example/spec.md",
++    planPath: "specs/phx-example/prd_example.md",
++    viaContinuity: true,
++  }));
++  writeText(join(dirLines, "specs", "phx-example", "spec.md"), SPEC_LOW);
++  const bigRes = spawnSync(process.execPath, [GUARD], {
++    input: JSON.stringify({ tool_name: "Write", tool_input: { file_path: "src/big.mjs", content: Array.from({ length: 65 }, (_, i) => `export const v${i} = ${i};`).join("\n") } }),
++    encoding: "utf8",
++    env: { ...process.env, CLAUDE_PROJECT_DIR: dirLines },
++  });
++  if (bigRes.status !== BLOCK || !(bigRes.stderr ?? "").includes("GUARD-EL01-STAGE0-EXCEEDED")) {
++    failures.push(`TP-12c: expected >60-line Write BLOCK, got ${bigRes.status}: ${bigRes.stderr}`);
++  } else {
++    pass++;
++    console.log("PASS  TP-12c BLOCK: >60-line Write in low-risk feature exceeds Stage-0");
++  }
++  // Nested git clone inside scratch/ is NOT exempt as plain scratch/
++  const nestedClone = join(dirLines, "scratch", "agent-out", "slice1", "clone");
++  mkdirSync(nestedClone, { recursive: true });
++  spawnSync("git", ["init", "-q"], { cwd: nestedClone, encoding: "utf8" });
++  writeText(join(nestedClone, "src", "c1.mjs"), "export const x1 = 1;\n");
++  writeText(join(nestedClone, "src", "c2.mjs"), "export const x2 = 2;\n");
++  writeText(join(nestedClone, "src", "c3.mjs"), "export const x3 = 3;\n");
++  check("TP-12d BLOCK: nested git clone under scratch/ enforces Stage-0 file limit", "Write", "scratch/agent-out/slice1/clone/src/c4.mjs", BLOCK, {
++    projectDir: dirLines,
++    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED", "nested checkout"],
++  });
++}
++
+ // ---- Cleanup (restore) -----------------------------------------------------------------
+ for (const dir of ALL_DIRS) {
+   try {
+diff --git a/plugins/pipeline-core/scripts/dispatch-record-liveness.mjs b/plugins/pipeline-core/scripts/dispatch-record-liveness.mjs
+index f3cadb9af2b0b5bf352b8d1abe7bcf4e807733c8..f658719db7db76c4c8b8dff99d19b3a38a982e4f 100644
+--- a/plugins/pipeline-core/scripts/dispatch-record-liveness.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-record-liveness.mjs
+@@ -27,8 +27,12 @@ import { scopesOverlap } from "../lib/slice-queue.mjs";
+ 
+ const short = (error) => String(error?.message ?? error).replace(/[\u0000-\u001f\u007f]+/gu, " ").slice(0, 240);
+ 
+-/** The governed queue row of an id, or null (no governed queue, or no such row). */
+-const governedQueueRow = (root, id) => { const governed = resolveGovernedItemQueue({ root }); return governed.status === "required" ? governed.normalized.slices.find((row) => row.id === id) ?? null : null; };
++/** The governed queue row of an id, or null (cached per root so 70 open records resolve the queue once instead of 70 times). */
++let cachedQueueRoot = null, cachedQueueResult = null;
++const governedQueueRow = (root, id) => {
++  if (cachedQueueRoot !== root) { cachedQueueRoot = root; cachedQueueResult = resolveGovernedItemQueue({ root }); }
++  return cachedQueueResult.status === "required" ? cachedQueueResult.normalized.slices.find((row) => row.id === id) ?? null : null;
++};
+ 
+ function parse(argv) {
+   const flags = {};

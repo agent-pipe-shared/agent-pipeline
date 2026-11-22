@@ -1,0 +1,697 @@
+diff --git a/PIPELINE_FLOW.md b/PIPELINE_FLOW.md
+index f13204950319f642d568cd984844a0334667c88c..7c17ccdcabccd51be8720bd632c26762edf00eb3 100644
+--- a/PIPELINE_FLOW.md
++++ b/PIPELINE_FLOW.md
+@@ -254,7 +254,7 @@ follows the close boundary under its own evidence and approval rules.
+ |---|---|---|---|
+ | Deterministic gate is red with a known product cause | Goldfish, then Elephant. | One automatic product retry at the same cause (two total attempts). | A passing retry returns to the deterministic gate/normal review. A second failure opens a human course decision. |
+ | Trusted environment fault before product work | Elephant. | One narrow, fresh environment failover with frozen authority and no delegation. | On success resume bounded work; on another fault or an unproven cause, stop for a course decision. |
+-| Critic finding needs semantic correction | One fresh Correction Goldfish owns the batch. | Same owner through all findings, fixes and delta reviews, within the [review budget](docs/usage.md#deliver-work-after-readiness). | Stop on PASS. Exhausted budgets use the existing stop/course path; no renamed batch or direct self-acceptance resets the limit. |
++| Critic finding needs semantic correction | One fresh Correction Goldfish owns the batch (or parallel module-scoped Correction Goldfish when every finding is local to one architecture-separated module, ADR-0114). | Coherent batch repair (or integrated module-disjoint corrections) and delta reviews within the [review budget](docs/usage.md#deliver-work-after-readiness). | Stop on PASS. Exhausted budgets use the existing stop/course path; no renamed batch or direct self-acceptance resets the limit. |
+ | Spec, scope, evidence, or authority drift | Elephant and human as needed. | Re-plan or re-approve; never carry stale approval into a changed contract. | Return to triage, Spec, readiness, or approval — whichever became stale. |
+ | Unknown cause, repeated signature, exhausted budget, or conflict | Human decision-maker. | Continue with a new direction, defer, or stop. | No unbounded retry loop and no success claim without required evidence. |
+ 
+diff --git a/docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md b/docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..fe112a1bc0f3af4786e4d2407d199e16d34c7b4b
+--- /dev/null
++++ b/docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md
+@@ -0,0 +1,38 @@
++# ADR-0114: Parallel Correction Goldfish Are Admitted Across Disjoint Architecture Modules
++
++- **Status:** accepted
++- **Date:** 2026-11-21
++- **Deciders:** Product Owner
++- **References:** `docs/operating-model.md` §4 step 5, `PIPELINE_FLOW.md`, `plugins/pipeline-core/lib/correction-module-scope.mjs`, `plugins/pipeline-core/lib/dispatch-briefing-build.mjs`, `plugins/pipeline-core/scripts/dispatch-briefing.mjs`, `backlog/items/2026-11-21-antigravity-greenfield-findings-for-candidate-34.md` (F5b)
++
++## Context
++
++In the batch-Critic delivery model, one fresh Correction Goldfish owns the coherent repair of all accepted Critic findings in a frozen delivery batch. That rule prevents uncoordinated per-finding edits on shared files and preserves batch review lineage.
++
++During the 2026-11-21 Antigravity greenfield run on Candidate 33 (`F5b`), the Critic's findings fell cleanly into three distinct architecture modules whose owned paths were disjoint. Running three module-scoped Correction Goldfish in parallel across worktrees repaired all findings in one wave and passed the single integrated delta Critic review cleanly, whereas serializing all three modules into one worker would have risked tool-budget exhaustion and tripled wall-clock latency.
++
++Without a mechanical boundary check, however, allowing arbitrary parallel correction slices would re-open cross-module collisions and unowned file edits.
++
++## Decision
++
++1. **Single Correction Goldfish remains the default.** When any Critic finding crosses module boundaries, touches unowned or ambiguously owned paths, or the repository has fewer than two architecture-owned modules, one fresh Correction Goldfish owns the entire batch's findings, tests, fixes, and targeted checks.
++2. **Parallel module-scoped Correction Goldfish are admitted under disjoint architecture ownership.** When every finding in each slice is local to a single module and architecture ownership (`architecture/map` or `modulePlan`) separates the modules without overlapping `ownedPaths`, parallel Correction Goldfish (one per affected module) may be dispatched for that round and integrated before the single batch correction-diff Critic review.
++3. **Mechanical briefing check (`parallelCorrection: true` / `--parallel-correction`).** `dispatch-briefing.mjs` (`binding`, `build`, `probe`) validates parallel correction briefings via `lib/correction-module-scope.mjs`:
++   - Requires an architecture ownership cut of at least two modules (`DBG-CORRECTION-OWNERSHIP-REQUIRED`).
++   - Requires every path in `allowedPaths` to resolve unambiguously to a single module (`DBG-CORRECTION-MODULE-UNOWNED`, `DBG-CORRECTION-CROSSES-MODULES`).
++   - Refuses overlapping module `ownedPaths` or a running sibling dispatch touching the same module (`DBG-CORRECTION-MODULE-OVERLAP`).
++4. **Batch review lineage stays intact.** Parallel module corrections integrate into one candidate before a single correction-diff Critic review over `(priorReviewedCandidate..newIntegratedCandidate]`; they never split or reset the batch review course.
++
++## Consequences
++
++- Multi-module feature batches whose Critic findings are module-local repair in parallel at bounded per-slice context cost while keeping one integrated delta Critic review.
++- Any slice that reaches across modules or lacks separated ownership is refused at briefing time with a concrete repair pointing back to single-owner batch correction.
++
++## Discarded Alternatives
++
++- **Keep strict single Correction Goldfish unconditionally:** forces large multi-module correction rounds through sequential budget grants despite clean module boundaries.
++- **Allow per-finding parallel Correction Goldfish without architecture ownership verification:** permits two slices to collide semantically inside one module even when their declared file lists look disjoint.
++
++## Resubmission
++
++Revisit only if module contract-level coupling requires cross-module lockstep checks beyond `ownedPaths` separation.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 5475dbbb1b29cfc253e986021dd30c36d2cd134e..2007a02ac0f0965b0113d07aaa448a17ec5d80ca 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -120,6 +120,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0111](0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md) | A residual-accepted Critic round resolves carried earlier findings once a reviewed product correction followed their origin round; `finish-feature` reads the verified private residual acceptance store | accepted | 2026-11-21 |
+ | [0112](0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md) | A post-review administration or documentation dispatch is covered by Critic carry-forward from the final passed or residual-accepted Critic round, named explicitly in coverage readback | accepted | 2026-11-21 |
+ | [0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md) | Closed-feature artifacts (`spec.md`, PRD, acceptance file) are permanently write-protected; product-code edits with no active feature are admitted with a warning naming feature start or `mini`, while handover/backlog/docs stay silent | accepted | 2026-11-21 |
++| [0114](0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md) | Parallel Correction Goldfish are admitted when every finding is local to one module and architecture ownership separates the modules; `dispatch-briefing.mjs` enforces module-local non-overlapping ownership, otherwise one Correction Goldfish takes the batch | accepted | 2026-11-21 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
+diff --git a/docs/guard-maintenance-window-threat-model.md b/docs/guard-maintenance-window-threat-model.md
+index 7ff79915778e34c9501e5567e7229a26fcc192a7..b1080d9b7ae11615c9ba0016e9df11d928383d89 100644
+--- a/docs/guard-maintenance-window-threat-model.md
++++ b/docs/guard-maintenance-window-threat-model.md
+@@ -935,6 +935,19 @@ write, nothing retired or healed. They import kernel paths only (`lib/dispatch-r
+ themselves kernel paths. A failure of the check is an advisory, never a silent pass and never a
+ refusal; only an owner judged alive refuses a second writer.
+ 
++Candidates 33a and 33b add four first-party leaf modules imported by kernel-listed entry points:
++`plugins/pipeline-core/lib/critic-po-exception.mjs` (the PO exception request, disclosure and
++verification leaf imported by `scripts/po-human-approval.mjs`, `scripts/audit-pack.mjs`,
++`scripts/session-critic-finalizer.mjs`, and `lib/review-admission-read.mjs`),
++`plugins/pipeline-core/lib/critic-po-exception-host.mjs` (the private approval-store and scratch
++ports of `scripts/session-critic-finalizer.mjs`),
++`plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs` (the read-only post-review
++administration/documentation carry-forward evaluator imported by `lib/review-admission-read.mjs`,
++ADR-0112), and `plugins/pipeline-core/lib/security-remote-identity.mjs` (the push-remote
++repository digest resolver imported by `scripts/push-init.mjs`). All four import only Node
++builtins and existing kernel modules, so no maintenance window can alter PO-exception verification,
++carry-forward eligibility, or push-remote scan binding.
++
+ ## Threats and controls
+ 
+ | Threat | Control |
+diff --git a/docs/operating-model.md b/docs/operating-model.md
+index 50ad0c54717a486deeb9edd1cd484251f65effcc..3fd6c6602dcaee2b0d0281d5988e85f29594e231 100644
+--- a/docs/operating-model.md
++++ b/docs/operating-model.md
+@@ -305,12 +305,16 @@ normative shape is:
+ 
+    The original item owner ends after targeted-green delivery and integration.
+    If the full Critic finds corrections, assign one fresh Correction Goldfish
+-   to the whole coherent batch. That owner carries the findings through test
+-   cases, fixes, targeted checks and subsequent correction-diff findings in
+-   the same context until genuine PASS or an explicit PO decision (no count
+-   of review rounds refuses a correction-diff review on its own, D190).
+-   Do not create one correction dispatch per item; keep the original batch,
+-   members and review lineage fixed.
++   to the whole coherent batch by default; parallel Correction Goldfish (one
++   per affected module, briefed with `parallelCorrection: true`) are admitted
++   when every finding is local to one module and architecture ownership
++   separates the modules (ADR-0114). Otherwise one Correction Goldfish takes
++   the whole batch and carries the findings through test cases, fixes, targeted
++   checks and subsequent correction-diff findings until genuine PASS or an
++   explicit PO decision (no count of review rounds refuses a correction-diff
++   review on its own, D190). Never create unowned per-finding dispatches or
++   reset the original batch, members and review lineage; integrate parallel
++   module corrections before the single batch correction-diff Critic review.
+ 
+    The Elephant SHALL treat an absent early progress message as neutral, not as
+    a worker failure. Before interrupting a dispatched worker, it SHALL allow a
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index fc9aad80cf032f435e1b074b39b58011e296469d..d5fb446ef53e98dfeb72a3a743ea3e5a64bbbf17 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -319,6 +319,7 @@
+           "docs/adr/0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md",
+           "docs/adr/0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md",
+           "docs/adr/0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md",
++          "docs/adr/0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md",
+           "docs/adr/README.md"
+         ]
+       },
+diff --git a/harness/checklists/critic-review.md b/harness/checklists/critic-review.md
+index 1f655aaf4cdb6685e68bb5b1d6ad6f2c2254915f..8bd5d59182f68091e8101ed4190d613d78e1ca86 100644
+--- a/harness/checklists/critic-review.md
++++ b/harness/checklists/critic-review.md
+@@ -35,7 +35,7 @@
+ - [ ] Findings failing the evidence bar or skip rule rejected with a short note
+ - [ ] EVERY blocker/major dispositioned: fix in a fresh Correction Goldfish dispatch for the complete declared batch / reject with justification / escalate to the PO
+ - [ ] Before re-dispatch: harness checklist first — briefing? context? tools/permissions? hooks? (G2/P1)
+-- [ ] Correction ownership: one fresh Correction Goldfish owns the complete declared batch through its fixes and targeted retests, through every correction-diff round after the initial full review until genuine PASS or an explicit PO decision (D190: no round count); preserve the batch identity across rounds and restarts, with no reset by renaming or repartitioning. A full request after round 1 requires the applicable PO course gate.
++- [ ] Correction ownership: one fresh Correction Goldfish owns the complete declared batch by default (parallel module-scoped Correction Goldfish are admitted only when every finding is local to one module and architecture ownership separates the modules, ADR-0114) through its fixes and targeted retests, integrated before one batch correction-diff round until genuine PASS or an explicit PO decision (D190: no round count); preserve the batch identity across rounds and restarts, with no reset by renaming or repartitioning. A full request after round 1 requires the applicable PO course gate.
+ - [ ] Batch review: declare meaningful acceptance-criterion and evidence scope before implementation items begin, then freeze membership after Main integration and its tests. Dispatch one full Critic review for the integrated batch and a fresh Critic context for a correction-diff review only when its review trigger applies; never dispatch a Critic automatically per mini-item.
+ - [ ] Gate decision recorded: trigger row, dispositions, cycle count; telemetry line for the Critic run
+ - [ ] Shadow metrics, when available, bind this gate/cycle to exact candidate and tool/runner/schema versions; unavailable values are `unknown`, never zero, and do not change the verdict
+diff --git a/plugins/pipeline-core/docs/operating-model.md b/plugins/pipeline-core/docs/operating-model.md
+index 50ad0c54717a486deeb9edd1cd484251f65effcc..3fd6c6602dcaee2b0d0281d5988e85f29594e231 100644
+--- a/plugins/pipeline-core/docs/operating-model.md
++++ b/plugins/pipeline-core/docs/operating-model.md
+@@ -305,12 +305,16 @@ normative shape is:
+ 
+    The original item owner ends after targeted-green delivery and integration.
+    If the full Critic finds corrections, assign one fresh Correction Goldfish
+-   to the whole coherent batch. That owner carries the findings through test
+-   cases, fixes, targeted checks and subsequent correction-diff findings in
+-   the same context until genuine PASS or an explicit PO decision (no count
+-   of review rounds refuses a correction-diff review on its own, D190).
+-   Do not create one correction dispatch per item; keep the original batch,
+-   members and review lineage fixed.
++   to the whole coherent batch by default; parallel Correction Goldfish (one
++   per affected module, briefed with `parallelCorrection: true`) are admitted
++   when every finding is local to one module and architecture ownership
++   separates the modules (ADR-0114). Otherwise one Correction Goldfish takes
++   the whole batch and carries the findings through test cases, fixes, targeted
++   checks and subsequent correction-diff findings until genuine PASS or an
++   explicit PO decision (no count of review rounds refuses a correction-diff
++   review on its own, D190). Never create unowned per-finding dispatches or
++   reset the original batch, members and review lineage; integrate parallel
++   module corrections before the single batch correction-diff Critic review.
+ 
+    The Elephant SHALL treat an absent early progress message as neutral, not as
+    a worker failure. Before interrupting a dispatched worker, it SHALL allow a
+diff --git a/plugins/pipeline-core/lib/correction-module-scope.mjs b/plugins/pipeline-core/lib/correction-module-scope.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..7cd1762a4976027f15f9bb461b455b3721d08857
+--- /dev/null
++++ b/plugins/pipeline-core/lib/correction-module-scope.mjs
+@@ -0,0 +1,136 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C34-F5b (ADR-0114): parallel Correction Goldfish ownership check.
++ *
++ * One fresh Correction Goldfish owns a batch's Critic findings by default. Parallel Correction
++ * Goldfish are admitted only when every finding in each slice is local to one architecture module
++ * and architecture ownership separates the modules (no multi-module slice, no unowned/ambiguous
++ * path, and no overlap with any sibling module's ownedPaths or running dispatch's module).
++ */
++import path from "node:path";
++import { loadMapBundle, pathMatchesPattern } from "./architecture-module-inventory.mjs";
++import { readPrdModules } from "./module-dispatch-scope.mjs";
++import { scopesOverlap } from "./slice-queue.mjs";
++
++const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec"]);
++const isTestPath = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file)
++  || /(?:^|\/)test_[^/]+$/u.test(file) || file.split("/").slice(0, -1).some((seg) => TEST_DIRS.has(seg));
++const testStem = (file) => path.posix.basename(file).replace(/\.[^./]+$/u, "").replace(/\.(?:test|spec)$/u, "").replace(/_test$/u, "").replace(/^test_/u, "");
++
++function directOwners(relPath, modules) {
++  let best = -1;
++  let owners = [];
++  for (const mod of modules) {
++    let len = -1;
++    for (const pattern of mod.ownedPaths ?? []) {
++      if (pathMatchesPattern(relPath, pattern)) len = Math.max(len, pattern.length);
++    }
++    if (len < 0) continue;
++    if (len > best) { best = len; owners = [mod]; }
++    else if (len === best && !owners.some((entry) => entry.id === mod.id)) owners.push(mod);
++  }
++  return owners;
++}
++
++function ownersForScopePath(relPath, modules, sourceStemModules) {
++  const direct = directOwners(relPath, modules);
++  if (direct.length > 0 || !isTestPath(relPath)) return direct;
++  const declared = modules.filter((mod) => (mod.verificationEntryPoints ?? []).includes(relPath));
++  if (declared.length > 0) return declared;
++  const stem = testStem(relPath);
++  const dirs = relPath.split("/").slice(0, -1);
++  const ids = new Set(modules.filter((mod) => mod.id === stem || dirs.includes(mod.id)).map((mod) => mod.id));
++  for (const id of sourceStemModules.get(stem) ?? []) ids.add(id);
++  return modules.filter((mod) => ids.has(mod.id));
++}
++
++function resolveArchitectureModules(root, { modulePlan, loadMap = loadMapBundle, readPrd = readPrdModules }) {
++  if (typeof modulePlan === "string" && modulePlan !== "") {
++    const prd = readPrd(root, modulePlan);
++    if (!prd.ok) return { ok: false, code: prd.code, message: prd.message };
++    return { ok: true, modules: prd.modules };
++  }
++  try {
++    const bundle = loadMap(root);
++    if (bundle?.indexFileExists && bundle.ok && Array.isArray(bundle.modules)) {
++      return { ok: true, modules: bundle.modules };
++    }
++  } catch { /* handled below */ }
++  return { ok: true, modules: [] };
++}
++
++export function validateParallelCorrectionScope({
++  root,
++  dispatchId,
++  allowedPaths = [],
++  runningDispatches = [],
++  modulePlan = undefined,
++  loadMap = loadMapBundle,
++  readPrd = readPrdModules,
++} = {}) {
++  const resolved = resolveArchitectureModules(root, { modulePlan, loadMap, readPrd });
++  if (!resolved.ok) return resolved;
++  const { modules } = resolved;
++  if (!Array.isArray(modules) || modules.length < 2) {
++    return {
++      ok: false,
++      code: "DBG-CORRECTION-OWNERSHIP-REQUIRED",
++      message: `parallel Correction Goldfish ${dispatchId} requires an architecture ownership cut of at least two modules (architecture/map or modulePlan), and none is available; repair: assign one fresh Correction Goldfish to the whole coherent batch (omit parallelCorrection / --parallel-correction), or materialize architecture/map first`,
++    };
++  }
++  const sourceStemModules = new Map();
++  for (const file of allowedPaths) {
++    if (isTestPath(file)) continue;
++    const owners = directOwners(file, modules);
++    if (owners.length === 1) {
++      const stem = testStem(file);
++      sourceStemModules.set(stem, (sourceStemModules.get(stem) ?? new Set()).add(owners[0].id));
++    }
++  }
++  const touchedModules = new Set();
++  for (const file of allowedPaths) {
++    const owners = ownersForScopePath(file, modules, sourceStemModules);
++    if (owners.length !== 1) {
++      const why = owners.length === 0 ? "belongs to no module's ownedPaths" : `is owned ambiguously by ${owners.map((m) => m.id).sort().join(" and ")}`;
++      return {
++        ok: false,
++        code: "DBG-CORRECTION-MODULE-UNOWNED",
++        message: `parallel Correction Goldfish ${dispatchId} includes ${file}, which ${why}; parallel correction is admitted only when every path belongs unambiguously to one module; repair: assign one fresh Correction Goldfish to the whole batch (omit parallelCorrection / --parallel-correction)`,
++      };
++    }
++    touchedModules.add(owners[0].id);
++  }
++  if (touchedModules.size !== 1) {
++    const list = [...touchedModules].sort().join(", ");
++    return {
++      ok: false,
++      code: "DBG-CORRECTION-CROSSES-MODULES",
++      message: `parallel Correction Goldfish ${dispatchId} spans multiple architecture modules (${list}); parallel correction is admitted only when every finding in the slice is local to one module and architecture ownership separates the modules (ADR-0114); repair: assign one fresh Correction Goldfish to the whole coherent batch (omit parallelCorrection / --parallel-correction), or narrow each parallel slice to one module`,
++    };
++  }
++  const [moduleId] = touchedModules;
++  const ownModule = modules.find((mod) => mod.id === moduleId);
++  for (const other of modules) {
++    if (other.id === moduleId) continue;
++    if (scopesOverlap(allowedPaths, other.ownedPaths ?? []) || scopesOverlap(ownModule.ownedPaths ?? [], other.ownedPaths ?? [])) {
++      return {
++        ok: false,
++        code: "DBG-CORRECTION-MODULE-OVERLAP",
++        message: `parallel Correction Goldfish ${dispatchId} in module ${moduleId} shares overlapping ownedPaths with module ${other.id}; architecture ownership does not separate the modules (ADR-0114); repair: assign one fresh Correction Goldfish to the whole batch (omit parallelCorrection / --parallel-correction)`,
++      };
++    }
++  }
++  for (const entry of runningDispatches) {
++    if (!entry || entry.dispatchId === dispatchId || !Array.isArray(entry.writeScope) || entry.writeScope.length === 0) continue;
++    const siblingTouchesOwn = scopesOverlap(entry.writeScope, ownModule.ownedPaths ?? [])
++      || entry.writeScope.some((file) => ownersForScopePath(file, modules, new Map()).some((mod) => mod.id === moduleId));
++    if (siblingTouchesOwn) {
++      return {
++        ok: false,
++        code: "DBG-CORRECTION-MODULE-OVERLAP",
++        message: `parallel Correction Goldfish ${dispatchId} targets module ${moduleId}, which running dispatch ${entry.dispatchId} already touches; at most one parallel Correction Goldfish may own a module at a time (ADR-0114); repair: assign one fresh Correction Goldfish to the whole batch, or wait until ${entry.dispatchId} has a terminal dispatch record`,
++      };
++    }
++  }
++  return { ok: true, moduleId };
++}
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 5453bddf67ecf8a3b3eed223c9bbc6e606b24f86..8566a2cac67e9f89e5d0c15c9b8fa685ba59dd79 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -38,14 +38,14 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
+ export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
+ const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
+ const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
+-const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck"]);
++const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection"]);
+ // C23 (Antigravity greenfield report: five attempts at the package fields): the help text is built from the lists the validator uses, so it cannot drift from them.
+ export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIEFING_PACKAGE_SCHEMA}):
+   required strings: ${REQUIRED_STRINGS.join(", ")}
+   required lists of strings: ${REQUIRED_LISTS.join(", ")}
+   optional strings: ${OPTIONAL_STRINGS.join(", ")}
+   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
+-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath })`;
++  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)`;
+ // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
+ const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
+ const VISUAL_QUESTION_MAX = 300;
+@@ -140,6 +140,9 @@ export function validateBriefingPackage(pkg) {
+   if (pkg.estimatedToolCalls !== undefined && (!Number.isSafeInteger(pkg.estimatedToolCalls) || pkg.estimatedToolCalls < 1)) {
+     note("DBG-PACKAGE-FIELD-TYPE", `package field "estimatedToolCalls" must be a positive integer when present; repair: give the estimated tool calls of the whole test-first cycle`);
+   }
++  if (pkg.parallelCorrection !== undefined && typeof pkg.parallelCorrection !== "boolean") {
++    note("DBG-PACKAGE-FIELD-TYPE", `package field "parallelCorrection" must be a boolean when present; repair: set "parallelCorrection": true for a single-module parallel correction slice (ADR-0114), or omit it when one Correction Goldfish owns the batch`);
++  }
+   if (problems.length === 1) refuse(problems[0].code, problems[0].message);
+   if (problems.length > 1) {
+     refuse(problems[0].code, `the package has ${problems.length} field problems, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")}`);
+@@ -572,7 +575,7 @@ ${pkg.stops ? `${bullets(pkg.stops)}\n` : ""}
+ ${meta.replace("Worktree: {{WORKTREE}}.", worktreeLine(pkg.runner))}- Model justification: ${pkg.modelWhy ?? "n/a — role default"}.
+ ${estimateLines}- Profile: standard. Closing allowance +5 for closing only.
+ - Never end a turn voluntarily while budget remains and work is unfinished; never background a job and end the turn before holding its result.
+-- Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.
++- Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
+ `;
+   if ((body.match(GENERATOR_MARKER_ANY) ?? []).length !== 0) {
+     refuse("DBG-PACKAGE-MARKER-IN-TEXT", "the package text contains the generator marker; repair: remove it from the package fields");
+diff --git a/plugins/pipeline-core/lib/guard-maintenance-window.mjs b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+index 4f27e642a002e771d81076322be820f36c4027e1..86d9343e4761ed9517c52b281b26af4a2047642d 100644
+--- a/plugins/pipeline-core/lib/guard-maintenance-window.mjs
++++ b/plugins/pipeline-core/lib/guard-maintenance-window.mjs
+@@ -1087,20 +1087,17 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
+   "plugins/pipeline-core/lib/sbom-lockfile-readers.mjs",
+   // Candidate 28e (GMWKC01): the tool registry and the deferral module scripts/toolchain-preflight.mjs imports.
+   "plugins/pipeline-core/lib/toolchain-registry.mjs", "plugins/pipeline-core/lib/toolchain-deferrals.mjs",
+-  // Candidate 29a (GMWKC01): the leaf modules candidate 28e's Spec addendum and PO-only reopen-design added to kernel imports
+-  // (lib/guard-devplan-policy.mjs, lib/guard/denial-route.mjs, lib/feature-package-registration.mjs, lib/critic-course-admission.mjs,
+-  // scripts/pipeline-state.mjs, scripts/po-human-approval.mjs).
++  // Candidate 29a (GMWKC01): Spec addendum, PO-only reopen-design and feature-id leaves imported by kernel modules.
+   "plugins/pipeline-core/lib/reopen-design-po-step.mjs", "plugins/pipeline-core/lib/spec-addendum.mjs",
+   "plugins/pipeline-core/lib/feature-id.mjs",
+-  // Candidate 29c (GMWKC01): the private-state write guard (hooks/guard-gate-strength.mjs), the gate-definition change walk
+-  // (ADR-0096) and the maintenance delivery (ADR-0097), imported by scripts/pipeline-state.mjs, scripts/po-human-approval.mjs
+-  // and lib/native-goldfish-host-state.mjs, plus the commit split the walk imports.
++  // Candidate 29c (GMWKC01): private-state write guard, gate-definition change walk (ADR-0096), maintenance delivery (ADR-0097) and commit split.
+   "plugins/pipeline-core/lib/private-state-write-guard.mjs", "plugins/pipeline-core/lib/gate-definition-changes.mjs",
+   "plugins/pipeline-core/lib/maintenance-delivery.mjs", "plugins/pipeline-core/lib/close-commit-split.mjs",
+-  // Candidate 29d (K-34, GMWKC01): lib/native-goldfish-host-state.mjs reads a sibling's stop outcome to refuse its unproven host commit by name.
+-  "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs",
+-  // Candidate 29d (ADR-0100, GMWKC01): the verify-command replacement, imported by scripts/pipeline-state.mjs and scripts/po-human-approval.mjs.
+-  "plugins/pipeline-core/lib/verify-replacement.mjs",
++  // Candidate 29d (K-34, ADR-0100, GMWKC01): sibling stop-outcome reader and verify-command replacement.
++  "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs", "plugins/pipeline-core/lib/verify-replacement.mjs",
++  // Candidate 33a/33b closure repair (GMWKC01): Critic PO exception, carry-forward reader and push remote identity leaves.
++  "plugins/pipeline-core/lib/critic-po-exception.mjs", "plugins/pipeline-core/lib/critic-po-exception-host.mjs",
++  "plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs", "plugins/pipeline-core/lib/security-remote-identity.mjs",
+ ]);
+ 
+ // The "plugins/pipeline-core/..." entries above are written against whatever
+diff --git a/plugins/pipeline-core/roles/elephant.md b/plugins/pipeline-core/roles/elephant.md
+index c00376c1848cb5bf05f7ecf27a54e0d7322220c6..28e9e6d8993fbfcbfc9d99575cc6029979851aaf 100644
+--- a/plugins/pipeline-core/roles/elephant.md
++++ b/plugins/pipeline-core/roles/elephant.md
+@@ -365,7 +365,7 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
+ ### EL-30 (MUST) — Consume valid targeted evidence at integration
+ 
+ - **Rule:** Before the first item dispatch, predeclare a meaningful delivery batch and its review unit. Integrate each item into Main, then freeze actual members and integrated scope before the batch Critic; item completion does not automatically trigger a Critic. Verify delivery identity, actual diff, reported commands, machine-written evidence and source/dependency bindings. Never rerun valid targeted checks as a routine acceptance step. The Elephant may rerun only affected targeted checks when it manually resolves an integration conflict. Missing or invalid evidence, or relevant dependency drift outside that conflict-resolution act, goes to the appropriate Goldfish for testing or requalification: the same item owner before integration, or a correction/requalification owner after integration. The Elephant does not run ordinary targeted tests itself.
+-- **Correction ownership:** The original item owner ends after targeted-green delivery and integration. If the batch Critic finds corrections, assign one fresh Correction Goldfish the whole coherent batch. It owns findings, test cases, fixes, targeted checks and the findings of every following correction-diff review in the same context until genuine PASS or an explicit PO decision; no review count ends the course on its own. Do not fan findings into one fix dispatch per item or reset the original batch review budget.
++- **Correction ownership:** The original item owner ends after targeted-green delivery and integration. If the batch Critic finds corrections, assign one fresh Correction Goldfish the whole coherent batch by default; parallel Correction Goldfish (one per affected module, `parallelCorrection: true`) are admitted only when every finding is local to one module and architecture ownership separates the modules (ADR-0114), integrated before one batch correction-diff review. Otherwise one Correction Goldfish owns findings, test cases, fixes, targeted checks and subsequent correction-diff findings until genuine PASS or an explicit PO decision; no review count ends the course on its own. Never fan findings into arbitrary per-item dispatches or reset the original batch review lineage.
+ - **Why:** The item owner carries analysis through targeted green; one batch correction owner then keeps related findings and fixes together. Integration checks catch interactions across the meaningful batch instead of repeating unchanged item-level work.
+ - **Check:** The record shows the batch predeclared before the first item dispatch and freezes actual members/scope before Critic. It maps each outcome to evidence and dependency fingerprints; any Elephant rerun names the manual conflict resolution and affected checks. It binds any correction/requalification owner and each review to the same frozen batch and exact consecutive candidate range.
+ 
+diff --git a/plugins/pipeline-core/roles/goldfish.md b/plugins/pipeline-core/roles/goldfish.md
+index ad111789a9fd07a63fa69b499a76778d1fd34cfa..b64525300ca54d1c9a6026dddb2141fccb3a80a9 100644
+--- a/plugins/pipeline-core/roles/goldfish.md
++++ b/plugins/pipeline-core/roles/goldfish.md
+@@ -121,7 +121,7 @@ Six mandatory sections, in this order (report language: English, ADR-0011):
+   3. **Report-last-act:** the six-section prose report is **written into the same dispatch record** (field `report`) as your last act **before** you return it as text, and `outcome` is overwritten from `"committed-pending-report"` to the true final classification (`completed`, `blocked`, `partial`, ...). Ordering for a write task: commit → checkpoint (step 2) → ... → last commit's checkpoint → overwrite `outcome` + write `report` → return the report. A truncated final message then costs only the prose, never the deliverable or the authorship-binding evidence.
+ - **Why:** seven long dispatches in one 2026-08-07/08 block ended with a fragment of working narration instead of their report; the work existed every time, two had already committed. A dispatch whose report is lost has, from the dispatcher's side, produced an unverified diff — which is no delivery at all (P4).
+ - **No new capability:** this is a persistence and honesty duty only. You already write the dispatch record; nothing here grants a tool, a permission, or a wider scope, and a persisted draft never becomes a substitute for the returned report.
+-- **Independent Critic is a meaningful-batch gate, not one per item:** the Elephant predeclares a meaningful delivery batch and review unit before the first item dispatch, then freezes actual members and integrated scope before the full review. Item completion does not automatically trigger a Critic. Your targeted-green delivery remains distinct from batch review and PO acceptance. If the batch needs corrections, one fresh Correction Goldfish owns the coherent batch's findings, test cases, fixes and targeted checks through the allowed delta reviews; there is no fix dispatch per item. Preserve the original batch and its review course: one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (D190: no round count). This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; source/runtime qualification is still required before claiming enforcement.
++- **Independent Critic is a meaningful-batch gate, not one per item:** the Elephant predeclares a meaningful delivery batch and review unit before the first item dispatch, then freezes actual members and integrated scope before the full review. Item completion does not automatically trigger a Critic. Your targeted-green delivery remains distinct from batch review and PO acceptance. If the batch needs corrections, one fresh Correction Goldfish owns the coherent batch's findings, test cases, fixes and targeted checks by default (parallel Correction Goldfish are admitted only when every finding is local to one module and architecture ownership separates the modules, ADR-0114); there is no arbitrary fix dispatch per item. Preserve the original batch and its review course: one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (D190: no round count). This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; source/runtime qualification is still required before claiming enforcement.
+ - **If you are resumed** after a truncated final, the resume message is **procedural only** — it names what remains and nothing about the work's quality. Finish, emit the report in the mandatory format, scope every claim to what you actually ran, and say plainly what you did not reach. Never extrapolate the unreached part.
+ - **Why condensed:** the report returns into the Elephant's context — it must carry decisions and evidence, not noise. Why "Deliberately not changed": it protects scope discipline while preserving observations that would otherwise be lost.
+ - **Check:** Format check by the Elephant at the gate; missing evidence section = automatic rework.
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index ed3a02cbc289884dcc3f58c289855a5e7cedd5fa..26de96e4fc2951deb25fb7222b8deac664861510 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -31,15 +31,11 @@
+  * checkout (open dispatch record, owner not provably gone); an overlap is DBG-SCOPE-OVERLAP, naming the dispatch,
+  * the overlapping paths and the repair. The overlap predicate is the pure `scopesOverlap` of lib/slice-queue.mjs.
+  *
+- * PO decision D75 (A): a briefing for an item whose earlier attempt the governed queue cancelled as wrong-premise is
+- * refused DBG-RECON-REQUIRED unless it carries a recon note (package field `reconNote`, flag `--recon-note`), a
+- * non-empty file under scratch/ or specs/; the refusal names the slice, the earlier attempt and the repair. K106: the
+- * duty ends once any slice of the same item is delivered (integrated, the lib's only completed-delivery status).
++ * PO decision D75 (A): an item whose earlier attempt was cancelled as wrong-premise requires a recon note (package field
++ * `reconNote` or `--recon-note`) under scratch/ or specs/ until a slice of the same item is integrated (K106).
+  *
+- * The generator calls no model and runs no mutating git command. `binding` writes no file and
+- * leaves the judgment fields (goal, context, DoD, forbidden, stop) as template placeholders;
+- * `build` (PO decision D78) fills them from a closed package through
+- * lib/dispatch-briefing-build.mjs and writes at most the one `--out` file under scratch/.
++ * The generator calls no model and runs no mutating git command. `binding` writes no file and leaves judgment fields as
++ * placeholders; `build` (D78) fills them from a closed package and writes at most the `--out` file under scratch/.
+  */
+ import { createHash } from "node:crypto";
+ import { execFileSync } from "node:child_process";
+@@ -56,7 +52,7 @@ const cliArguments = process.argv.slice(2);
+ const cliHelp = directInvocation && cliArguments.some(argument => argument === "--help" || argument === "-h");
+ const USAGE = `Usage:
+   node <plugin-root>/scripts/dispatch-briefing.mjs --help | -h
+-  node <plugin-root>/scripts/dispatch-briefing.mjs binding --dispatch-id <id> --item <slug> --agent-type <type> --model-id <model> --check <test-path> [--path <path>]... [--maintenance]
++   node <plugin-root>/scripts/dispatch-briefing.mjs binding --dispatch-id <id> --item <slug> --agent-type <type> --model-id <model> --check <test-path> [--path <path>]... [--maintenance] [--parallel-correction]
+   node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]
+   node <plugin-root>/scripts/dispatch-briefing.mjs probe --package <package.json> [--root <directory>]
+ 
+@@ -65,7 +61,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
+   required lists of strings: paths, context, targeted
+   optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
+   optional lists of strings: newFiles, forbidden, stops, facts
+-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath })
++  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)
+ 
+ probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
+   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
+@@ -156,6 +152,7 @@ const { continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources } =
+ const sessionAuthorityRegistry = cliHelp ? {} : await import("../lib/session-authority-registry.mjs");
+ const { inspectSignedDescriptorCustodyRepository } = cliHelp ? {} : await import("../lib/worktree-lifecycle.mjs");
+ const { deliversModuleSlice, moduleDispatchScope, readPrdModules } = cliHelp ? {} : await import("../lib/module-dispatch-scope.mjs");
++const { validateParallelCorrectionScope } = cliHelp ? {} : await import("../lib/correction-module-scope.mjs");
+ const { loadMapBundle } = cliHelp ? {} : await import("./module-inventory.mjs");
+ const { inspectSpecJourneys } = cliHelp ? {} : await import("../lib/spec-journey-coverage.mjs");
+ const { owningModules } = cliHelp ? {} : await import("./architecture-boundary-check.mjs");
+@@ -200,8 +197,8 @@ const DUTY_ROUTE_OF_AGENT = Object.freeze({
+ // The environment keys through which `resolveActiveRunner` (pipeline-start-preflight.mjs) learns the runner of a process.
+ const RUNNER_SIGNAL_KEYS = Object.freeze(["CLAUDECODE", "ANTIGRAVITY_AGENT", "AI_AGENT"]);
+ const REPEATED_FLAGS = Object.freeze({ "--path": "paths" });
+-// ADR-0097 (K-28): a flag without a value. `--maintenance` binds a red check that no Spec criterion covers instead of a criterion.
+-const BOOLEAN_FLAGS = Object.freeze({ "--maintenance": "maintenance" });
++// ADR-0097 / ADR-0114: flags without a value (`--maintenance` binds a pre-existing red check; `--parallel-correction` checks module-disjoint correction ownership).
++const BOOLEAN_FLAGS = Object.freeze({ "--maintenance": "maintenance", "--parallel-correction": "parallelCorrection" });
+ const REQUIRED_FLAGS = Object.freeze(["--dispatch-id", "--item", "--agent-type", "--model-id", "--check"]);
+ const READ_ONLY_GIT = new Set(["rev-parse", "status"]);
+ const OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+@@ -1106,9 +1103,12 @@ export function generateDispatchBinding(options, deps = {}) {
+   if (unreadable.length > 0) {
+     warnings.push({ code: "DBG-RUNNING-SCOPE-UNKNOWN", message: `the write scope of running dispatch(es) ${unreadable.map((entry) => entry.dispatchId).join(", ")} could not be read (no governed queue row and no generated briefing under scratch/), so this binding was not checked against them; confirm the scopes are disjoint before dispatching` });
+   }
++  if (options.parallelCorrection === true) {
++    const checked = validateParallelCorrectionScope({ root, dispatchId, allowedPaths, runningDispatches: others, modulePlan: options.modulePlan, loadMap: deps.loadMapBundle, readPrd: deps.readPrdModules });
++    if (!checked.ok) soft(checked.code, checked.message);
++  }
+ 
+-  // PF-61: a background Goldfish whose host commit failed at SubagentStop left a diagnostic nobody else reads (SubagentStop
+-  // surfaces no stderr). Non-blocking: never refuses and never deletes the file; the next successful completion removes it.
++  // PF-61: non-blocking stop-failure diagnostics of background Goldfish; removed on next successful completion.
+   const stopFailures = (deps.stopFailures ?? defaultStopFailures)(root);
+   const stopEntries = (Array.isArray(stopFailures) ? stopFailures : [])
+     .filter((entry) => entry && typeof entry === "object" && entry.schema === STOP_FAILURE_SCHEMA && typeof entry.dispatchId === "string" && typeof entry.code === "string")
+@@ -1516,11 +1516,11 @@ export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds,
+ function packageBindingOptions(root, pkg, agentType) {
+   return {
+     root, dispatchId: pkg.id, item: pkg.item, agentType, modelId: pkg.modelId,
+-    // PF-68 (PO decision 2026-10-29): a file the dispatch creates and declares under newFiles is part of the write scope.
+     check: pkg.check, paths: [...new Set([...pkg.paths, ...(pkg.newFiles ?? [])])], spec: pkg.spec, criterion: pkg.criterion, reconNote: pkg.reconNote, runner: pkg.runner,
+-    // The package carries the same escalation act as the --effort-escalation flag; the binding is its only validator.
+     ...(pkg.effortEscalation === undefined ? {} : { effortEscalation: pkg.effortEscalation }),
+     ...(pkg.documentationModule === undefined ? {} : { documentationModule: pkg.documentationModule }),
++    ...(pkg.modulePlan === undefined ? {} : { modulePlan: pkg.modulePlan }),
++    ...(pkg.parallelCorrection === true ? { parallelCorrection: true } : {}),
+   };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 526fa40675553801b47f1f9c0f3d51ab82ce340a..2f6fc5b1e568d754ffbdeec42591e9e111eabb92 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3341,3 +3341,50 @@ test("C33b S3 + F3 + F4b: DBG-PACKAGE-PATH-MISSING states both paths and newFile
+   assert.match(dod, /File-length bound \(`architecture\/boundary-policy\.json`\): keep every owned file at or below 900 lines/u);
+   assert.ok(dod.includes(`\`${PATH_A}\` ≤ 1200`), dod);
+ });
++
++test("C34-F5b (ADR-0114): parallelCorrection admits disjoint single-module slices and refuses multi-module, overlapping or mapless correction slices", async () => {
++  const { runDispatchBriefing } = await lib();
++  const mapBundle = (modules) => () => ({ ok: true, indexFileExists: true, modules, errors: [] });
++  const separatedMap = mapBundle([
++    { id: "mod-a", ownedPaths: ["plugins/x/**"] },
++    { id: "mod-b", ownedPaths: ["plugins/y/**"] },
++  ]);
++
++  // 1. Non-boolean parallelCorrection is refused as DBG-PACKAGE-FIELD-TYPE.
++  const badType = packageFixture({ parallelCorrection: "yes" });
++  assert.equal(runDispatchBriefing(badType.argv, depsOf(badType.fx)).code, "DBG-PACKAGE-FIELD-TYPE");
++
++  // 2. Without an architecture ownership cut (<2 modules), parallelCorrection is refused DBG-CORRECTION-OWNERSHIP-REQUIRED.
++  const noMap = packageFixture({ parallelCorrection: true });
++  const refusedNoMap = runDispatchBriefing(noMap.argv, depsOf(noMap.fx, { loadMapBundle: () => ({ ok: true, indexFileExists: false, modules: [], errors: [] }) }));
++  assert.equal(refusedNoMap.ok, false);
++  assert.equal(refusedNoMap.code, "DBG-CORRECTION-OWNERSHIP-REQUIRED");
++  assert.match(refusedNoMap.message, /assign one fresh Correction Goldfish/u);
++
++  // 3. Single-module slice with disjoint sibling in mod-b is admitted and renders the ADR-0114 metadata bullet.
++  const valid = packageFixture({ parallelCorrection: true });
++  const built = runDispatchBriefing(valid.argv, depsOf(valid.fx, {
++    loadMapBundle: separatedMap,
++    runningDispatches: () => [{ dispatchId: "CORR-B", writeScope: ["plugins/y/other.mjs"] }],
++  }));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
++  assert.match(built.text, /Parallel module correction \(ADR-0114\)/u);
++
++  // 4. Running sibling in the SAME module (even on a different file!) is refused DBG-CORRECTION-MODULE-OVERLAP.
++  const sameModuleSibling = packageFixture({ parallelCorrection: true });
++  const refusedSibling = runDispatchBriefing(sameModuleSibling.argv, depsOf(sameModuleSibling.fx, {
++    loadMapBundle: separatedMap,
++    runningDispatches: () => [{ dispatchId: "CORR-A2", writeScope: ["plugins/x/another-file.mjs"] }],
++  }));
++  assert.equal(refusedSibling.ok, false);
++  assert.equal(refusedSibling.code, "DBG-CORRECTION-MODULE-OVERLAP");
++  assert.match(refusedSibling.message, /CORR-A2/u);
++
++  // 5. Slice spanning mod-a and mod-b is refused DBG-CORRECTION-CROSSES-MODULES.
++  const crossPath = "plugins/y/other.mjs";
++  const cross = packageFixture({ paths: [PATH_A, crossPath], newFiles: [crossPath], parallelCorrection: true });
++  const refusedCross = runDispatchBriefing(cross.argv, depsOf(cross.fx, { loadMapBundle: separatedMap }));
++  assert.equal(refusedCross.ok, false);
++  assert.equal(refusedCross.code, "DBG-CORRECTION-CROSSES-MODULES");
++  assert.match(refusedCross.message, /mod-a, mod-b/u);
++});
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index 90c22587da0f7ae5c2ccda69c169e69352e5e4f5..a22ac65ed3f5ff804fe58d987bcfbd90f860d56f 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -115,8 +115,10 @@ USAGE (Elephant)
+    implementation items begin and freeze its membership after Main integration
+    and its tests. The initial architecture/security review covers that integrated
+    batch as `full`; do not dispatch a Critic automatically per mini-item. Every
+-   correction belongs to one fresh Correction Goldfish that keeps ownership of
+-   the batch through targeted fixes and retests. Re-review only when the batch's
++   correction belongs to one fresh Correction Goldfish for the batch by default
++   (or parallel module-scoped Correction Goldfish when every finding is local to
++   one architecture-separated module, ADR-0114) through targeted fixes and
++   retests. Re-review only when the batch's
+    review trigger applies, in a fresh Critic context, on the exact immediately
+    previous reviewed commit through the new integrated correction candidate.
+    The full review examines
+diff --git a/plugins/pipeline-core/templates/prompts/elephant-kickoff.md b/plugins/pipeline-core/templates/prompts/elephant-kickoff.md
+index 8b56474e899b4b9a05058851f87160799c2083f9..cb0be22df47f3f2098d90aec7e47fa15f6e2973c 100644
+--- a/plugins/pipeline-core/templates/prompts/elephant-kickoff.md
++++ b/plugins/pipeline-core/templates/prompts/elephant-kickoff.md
+@@ -146,8 +146,11 @@ You orchestrate; you do not implement.
+   independent Critic, then correction-diff reviews until genuine PASS or an
+   explicit PO decision (no round count); no full rerun, rename or split resets
+   the course. If corrections are needed, assign one fresh Correction Goldfish to
+-  the whole coherent batch for findings, tests, fixes and targeted checks in one
+-  context through PASS or that PO decision. Do not fan the batch into per-item fix dispatches.
++  the whole coherent batch by default (parallel module-scoped Correction
++  Goldfish with `parallelCorrection: true` are admitted only when every finding
++  is local to one module and architecture ownership separates the modules,
++  ADR-0114) for findings, tests, fixes and targeted checks through PASS or that
++  PO decision. Do not fan the batch into arbitrary per-item fix dispatches.
+ - **Architecture/design choices.** Present material choices as concise Chat
+   tiles with options, tradeoffs and a recommendation. Preserve my selections,
+   scope and decision lineage in the same fixed design submission. Its one
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index 312c77669e8523529f566c1c162b1c55543b8ba1..b03e44b7ff7119350c072f460da657f5b7b005bb 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -399,7 +399,7 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
+   When the preflight readback declares `roleScope.testCommands.route` = `host-boundary-from-first-call`, submit every DoD / targeted / quick check at that host boundary from the first call: never sandbox first, never probe both views (`templates/prompts/agent-obligations.md` §7).
+ - Quick check: {{QUICK_CHECK_ROUTE: actual configured command, configuration/source reference, scope and owner; otherwise "missing — unknown, no quick PASS" or "invalid — report the exact source/validation problem"}}. Do not invent a command from a lifecycle profile named `quick`, run an invalid route, or report an absent command as PASS. Missing quick configuration does not remove the targeted checks above.
+ - Required broader checks: {{BROADER_CHECKS_AND_OWNER: concrete commands and owners required by governing rigor, security or architecture scope; otherwise "none beyond the checks already listed"}}. Retain actual requirements without adding a universal pre-candidate Full Verify gate.
+-- Final integrated Verify — Coordinator owner, after the local candidate exists: {{FINAL_INTEGRATED_VERIFY_COMMAND_AND_SCOPE: actual configured command and final integrated scope; for this repository use `node harness/scripts/verify.mjs --mode candidate`, never substitute impacted work evidence for full candidate evidence}}. The Coordinator must run and capture this required check on the integrated candidate; worker targeted/quick results do not certify it. Whole Verify after local candidate preparation remains permitted. The predeclared meaningful batch gets one full Critic, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count); no full rerun or batch reset. If corrections are needed, one fresh Correction Goldfish owns the coherent batch through targeted GREEN.
++- Final integrated Verify — Coordinator owner, after the local candidate exists: {{FINAL_INTEGRATED_VERIFY_COMMAND_AND_SCOPE: actual configured command and final integrated scope; for this repository use `node harness/scripts/verify.mjs --mode candidate`, never substitute impacted work evidence for full candidate evidence}}. The Coordinator must run and capture this required check on the integrated candidate; worker targeted/quick results do not certify it. Whole Verify after local candidate preparation remains permitted. The predeclared meaningful batch gets one full Critic, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count); no full rerun or batch reset. If corrections are needed, one fresh Correction Goldfish owns the coherent batch by default (or parallel module-scoped Correction Goldfish when every finding is local to one architecture-separated module, ADR-0114) through targeted GREEN.
+ - Check evidence must be machine-written output (file/log written by the script,
+   never prose you compose), with command, scope, owner and actual exit. Capture
+   each executed check with `node plugins/pipeline-core/scripts/capture-evidence.mjs
+@@ -524,7 +524,7 @@ Stop and report (do not keep iterating) when ANY of these occurs:
+   4. **What the same outcome's recovery pointer needs** to finish the rest: missing context, the assumption that proved wrong, or the resource checkpoint needed (`nextBriefingAdjustments: string[]`). Do not prescribe a new item owner or split solely because the budget ended. Preserve the original outcome/batch identity, owner and attempt history across resume.
+   Label the report as a closing-allowance handover in section 6 (open items / triggered stop conditions) so the dispatcher can tell it apart from a completed run at a glance.
+ - **Dispatch record (standard evidence):** write `evidence/dispatch-record-{{TASK_ID}}.json` — the `evidence/` directory at the REPOSITORY ROOT (a sibling of `plugins/` and `specs/`), never a `specs/**/evidence/` directory. Use `schema: "pipeline.dispatch-record.v4"` and include the existing required fields plus `outcomeClassification`. Its closed shape is `{ "schema": "pipeline.dispatch-outcome-classification.v1", "kind": "authored-commit" | "read-only" | "stopped-without-commit" }`. `authored-commit` preserves the normal terminal commit binding. `read-only` requires `outcome: "read-only-completed"`; `stopped-without-commit` requires `outcome: "stopped-without-commit"`. Both require an empty `commits` array, bind the inspected `candidateCommit`, and bind `resultSha256` to the exact UTF-8 bytes of `report.text`; neither can attest commit authorship. Never invent a commit, use a legacy downgrade, or camouflage a terminal result as in progress. Existing v3 and v2 records remain readable historical evidence and are never rewritten. The opening record uses `outcome: "in-progress"`, `kind: "authored-commit"`, an empty `commits` array, `resultSha256: null`, and `report: null`. `report` remains an object with `text` and `changedFiles`.
+-- **Critic is a batch gate, not an item-completion gate.** Before the first item dispatch, the Elephant predeclares a meaningful batch and review unit; after integration, it freezes actual members and integrated scope before the full review. Item completion does not automatically trigger Critic. Do not create a per-item Critic requirement or close item acceptance from targeted-green alone. The Elephant owns one full Critic review, then correction-diff reviews for the frozen batch until genuine PASS or an explicit PO decision (no round count); preserve exact lineage. If corrections are needed, one fresh Correction Goldfish owns the coherent batch's findings, tests, fixes and targeted checks through the allowed follow-up reviews; do not split it into one correction task per item. This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; qualify each source/runtime combination before claiming enforcement. Your report says `targeted delivery: green|blocked` and leaves batch review/acceptance pending until the Elephant records its result.
++- **Critic is a batch gate, not an item-completion gate.** Before the first item dispatch, the Elephant predeclares a meaningful batch and review unit; after integration, it freezes actual members and integrated scope before the full review. Item completion does not automatically trigger Critic. Do not create a per-item Critic requirement or close item acceptance from targeted-green alone. The Elephant owns one full Critic review, then correction-diff reviews for the frozen batch until genuine PASS or an explicit PO decision (no round count); preserve exact lineage. If corrections are needed, one fresh Correction Goldfish owns the coherent batch's findings, tests, fixes and targeted checks by default (parallel module-scoped Correction Goldfish with `parallelCorrection: true` are admitted only when every finding is local to one module and architecture ownership separates the modules, ADR-0114); do not split it into arbitrary per-item correction tasks. This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; qualify each source/runtime combination before claiming enforcement. Your report says `targeted delivery: green|blocked` and leaves batch review/acceptance pending until the Elephant records its result.
+ - **`agentType` (NVA-BL-78 — derive the model, do not hand-type it twice).** `agentType` MUST hold the exact `subagent_type` this dispatch invoked (e.g. `"goldfish-implementor"`, `"goldfish-deep"`, `"goldfish-mechanic"`) — the one value a dispatcher cannot plausibly mistype, because it is the same string that selected which agent ran. Field 6's `model`/`effort` values are then DERIVED FROM that agent's own definition file (`plugins/pipeline-core/agents/<agentType>.md` frontmatter), not independently hand-typed against it: fill them from the definition, not from memory or habit. `plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs` cross-checks `agentType` against the recorded `model`/`effort` and downgrades a disagreement to FAIL, classification `model-mismatch` — a briefing that names a model the invoked agent's definition does not provide is caught, not decorative.
+ - **Explicit override (the genuine MP-05/MP-07 case, distinguishable from an accidental typo).** A briefing MAY still dispatch at a deviating model/effort — escalating work to the design tier with a stated MP-05 rationale (a Critic escalates only as the one batched critical architecture/security review of MP-07). Declare it as its own record field, VERBATIM shape, never folded into `model`/`effort` themselves: `"modelOverride": { "model": "{{CONCRETE_MODEL}}", "effort": "{{EFFORT}}", "rationale": "{{MP-05/MP-07 JUSTIFICATION}}" }`. A `modelOverride` missing a non-empty `rationale` is treated as an unlabelled mismatch, not an honoured override — the rationale is what makes it an explicit act rather than a silent deviation.
+ - **Create the dispatch record FIRST, before any other work.** Start it from `node <plugin-root>/scripts/init-dispatch-record.mjs --briefing <this briefing file>`, which prints the valid opening record with the digests read from the binding block. Write the v4 record as your opening act with `taskId`, `model`, `rulesetSha`, `dispatcher`, `outcome: "in-progress"`, `outcomeClassification.kind: "authored-commit"`, an empty `log`, and all other fields required by the current supported schema. Immediately read it back once to confirm it exists on disk before proceeding. The current per-dispatch review field is not authority to launch a Critic for every item: before the first item dispatch, the Coordinator declares the review unit; actual members and integrated scope are frozen after integration. The current record/runtime must be migrated before this batch contract can be claimed as enforced; do not invent or omit schema fields to work around that gap.
+diff --git a/roles/elephant.md b/roles/elephant.md
+index c00376c1848cb5bf05f7ecf27a54e0d7322220c6..28e9e6d8993fbfcbfc9d99575cc6029979851aaf 100644
+--- a/roles/elephant.md
++++ b/roles/elephant.md
+@@ -365,7 +365,7 @@ PO target: at most 10 % of the Elephant's main-thread context is pipeline admini
+ ### EL-30 (MUST) — Consume valid targeted evidence at integration
+ 
+ - **Rule:** Before the first item dispatch, predeclare a meaningful delivery batch and its review unit. Integrate each item into Main, then freeze actual members and integrated scope before the batch Critic; item completion does not automatically trigger a Critic. Verify delivery identity, actual diff, reported commands, machine-written evidence and source/dependency bindings. Never rerun valid targeted checks as a routine acceptance step. The Elephant may rerun only affected targeted checks when it manually resolves an integration conflict. Missing or invalid evidence, or relevant dependency drift outside that conflict-resolution act, goes to the appropriate Goldfish for testing or requalification: the same item owner before integration, or a correction/requalification owner after integration. The Elephant does not run ordinary targeted tests itself.
+-- **Correction ownership:** The original item owner ends after targeted-green delivery and integration. If the batch Critic finds corrections, assign one fresh Correction Goldfish the whole coherent batch. It owns findings, test cases, fixes, targeted checks and the findings of every following correction-diff review in the same context until genuine PASS or an explicit PO decision; no review count ends the course on its own. Do not fan findings into one fix dispatch per item or reset the original batch review budget.
++- **Correction ownership:** The original item owner ends after targeted-green delivery and integration. If the batch Critic finds corrections, assign one fresh Correction Goldfish the whole coherent batch by default; parallel Correction Goldfish (one per affected module, `parallelCorrection: true`) are admitted only when every finding is local to one module and architecture ownership separates the modules (ADR-0114), integrated before one batch correction-diff review. Otherwise one Correction Goldfish owns findings, test cases, fixes, targeted checks and subsequent correction-diff findings until genuine PASS or an explicit PO decision; no review count ends the course on its own. Never fan findings into arbitrary per-item dispatches or reset the original batch review lineage.
+ - **Why:** The item owner carries analysis through targeted green; one batch correction owner then keeps related findings and fixes together. Integration checks catch interactions across the meaningful batch instead of repeating unchanged item-level work.
+ - **Check:** The record shows the batch predeclared before the first item dispatch and freezes actual members/scope before Critic. It maps each outcome to evidence and dependency fingerprints; any Elephant rerun names the manual conflict resolution and affected checks. It binds any correction/requalification owner and each review to the same frozen batch and exact consecutive candidate range.
+ 
+diff --git a/roles/goldfish.md b/roles/goldfish.md
+index ad111789a9fd07a63fa69b499a76778d1fd34cfa..b64525300ca54d1c9a6026dddb2141fccb3a80a9 100644
+--- a/roles/goldfish.md
++++ b/roles/goldfish.md
+@@ -121,7 +121,7 @@ Six mandatory sections, in this order (report language: English, ADR-0011):
+   3. **Report-last-act:** the six-section prose report is **written into the same dispatch record** (field `report`) as your last act **before** you return it as text, and `outcome` is overwritten from `"committed-pending-report"` to the true final classification (`completed`, `blocked`, `partial`, ...). Ordering for a write task: commit → checkpoint (step 2) → ... → last commit's checkpoint → overwrite `outcome` + write `report` → return the report. A truncated final message then costs only the prose, never the deliverable or the authorship-binding evidence.
+ - **Why:** seven long dispatches in one 2026-08-07/08 block ended with a fragment of working narration instead of their report; the work existed every time, two had already committed. A dispatch whose report is lost has, from the dispatcher's side, produced an unverified diff — which is no delivery at all (P4).
+ - **No new capability:** this is a persistence and honesty duty only. You already write the dispatch record; nothing here grants a tool, a permission, or a wider scope, and a persisted draft never becomes a substitute for the returned report.
+-- **Independent Critic is a meaningful-batch gate, not one per item:** the Elephant predeclares a meaningful delivery batch and review unit before the first item dispatch, then freezes actual members and integrated scope before the full review. Item completion does not automatically trigger a Critic. Your targeted-green delivery remains distinct from batch review and PO acceptance. If the batch needs corrections, one fresh Correction Goldfish owns the coherent batch's findings, test cases, fixes and targeted checks through the allowed delta reviews; there is no fix dispatch per item. Preserve the original batch and its review course: one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (D190: no round count). This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; source/runtime qualification is still required before claiming enforcement.
++- **Independent Critic is a meaningful-batch gate, not one per item:** the Elephant predeclares a meaningful delivery batch and review unit before the first item dispatch, then freezes actual members and integrated scope before the full review. Item completion does not automatically trigger a Critic. Your targeted-green delivery remains distinct from batch review and PO acceptance. If the batch needs corrections, one fresh Correction Goldfish owns the coherent batch's findings, test cases, fixes and targeted checks by default (parallel Correction Goldfish are admitted only when every finding is local to one module and architecture ownership separates the modules, ADR-0114); there is no arbitrary fix dispatch per item. Preserve the original batch and its review course: one full review, then correction-diff reviews until genuine PASS or an explicit PO decision (D190: no round count). This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; source/runtime qualification is still required before claiming enforcement.
+ - **If you are resumed** after a truncated final, the resume message is **procedural only** — it names what remains and nothing about the work's quality. Finish, emit the report in the mandatory format, scope every claim to what you actually ran, and say plainly what you did not reach. Never extrapolate the unreached part.
+ - **Why condensed:** the report returns into the Elephant's context — it must carry decisions and evidence, not noise. Why "Deliberately not changed": it protects scope discipline while preserving observations that would otherwise be lost.
+ - **Check:** Format check by the Elephant at the gate; missing evidence section = automatic rework.
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index 90c22587da0f7ae5c2ccda69c169e69352e5e4f5..a22ac65ed3f5ff804fe58d987bcfbd90f860d56f 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -115,8 +115,10 @@ USAGE (Elephant)
+    implementation items begin and freeze its membership after Main integration
+    and its tests. The initial architecture/security review covers that integrated
+    batch as `full`; do not dispatch a Critic automatically per mini-item. Every
+-   correction belongs to one fresh Correction Goldfish that keeps ownership of
+-   the batch through targeted fixes and retests. Re-review only when the batch's
++   correction belongs to one fresh Correction Goldfish for the batch by default
++   (or parallel module-scoped Correction Goldfish when every finding is local to
++   one architecture-separated module, ADR-0114) through targeted fixes and
++   retests. Re-review only when the batch's
+    review trigger applies, in a fresh Critic context, on the exact immediately
+    previous reviewed commit through the new integrated correction candidate.
+    The full review examines
+diff --git a/templates/prompts/elephant-kickoff.md b/templates/prompts/elephant-kickoff.md
+index 8b56474e899b4b9a05058851f87160799c2083f9..cb0be22df47f3f2098d90aec7e47fa15f6e2973c 100644
+--- a/templates/prompts/elephant-kickoff.md
++++ b/templates/prompts/elephant-kickoff.md
+@@ -146,8 +146,11 @@ You orchestrate; you do not implement.
+   independent Critic, then correction-diff reviews until genuine PASS or an
+   explicit PO decision (no round count); no full rerun, rename or split resets
+   the course. If corrections are needed, assign one fresh Correction Goldfish to
+-  the whole coherent batch for findings, tests, fixes and targeted checks in one
+-  context through PASS or that PO decision. Do not fan the batch into per-item fix dispatches.
++  the whole coherent batch by default (parallel module-scoped Correction
++  Goldfish with `parallelCorrection: true` are admitted only when every finding
++  is local to one module and architecture ownership separates the modules,
++  ADR-0114) for findings, tests, fixes and targeted checks through PASS or that
++  PO decision. Do not fan the batch into arbitrary per-item fix dispatches.
+ - **Architecture/design choices.** Present material choices as concise Chat
+   tiles with options, tradeoffs and a recommendation. Preserve my selections,
+   scope and decision lineage in the same fixed design submission. Its one
+diff --git a/templates/prompts/goldfish-task.md b/templates/prompts/goldfish-task.md
+index 312c77669e8523529f566c1c162b1c55543b8ba1..b03e44b7ff7119350c072f460da657f5b7b005bb 100644
+--- a/templates/prompts/goldfish-task.md
++++ b/templates/prompts/goldfish-task.md
+@@ -399,7 +399,7 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
+   When the preflight readback declares `roleScope.testCommands.route` = `host-boundary-from-first-call`, submit every DoD / targeted / quick check at that host boundary from the first call: never sandbox first, never probe both views (`templates/prompts/agent-obligations.md` §7).
+ - Quick check: {{QUICK_CHECK_ROUTE: actual configured command, configuration/source reference, scope and owner; otherwise "missing — unknown, no quick PASS" or "invalid — report the exact source/validation problem"}}. Do not invent a command from a lifecycle profile named `quick`, run an invalid route, or report an absent command as PASS. Missing quick configuration does not remove the targeted checks above.
+ - Required broader checks: {{BROADER_CHECKS_AND_OWNER: concrete commands and owners required by governing rigor, security or architecture scope; otherwise "none beyond the checks already listed"}}. Retain actual requirements without adding a universal pre-candidate Full Verify gate.
+-- Final integrated Verify — Coordinator owner, after the local candidate exists: {{FINAL_INTEGRATED_VERIFY_COMMAND_AND_SCOPE: actual configured command and final integrated scope; for this repository use `node harness/scripts/verify.mjs --mode candidate`, never substitute impacted work evidence for full candidate evidence}}. The Coordinator must run and capture this required check on the integrated candidate; worker targeted/quick results do not certify it. Whole Verify after local candidate preparation remains permitted. The predeclared meaningful batch gets one full Critic, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count); no full rerun or batch reset. If corrections are needed, one fresh Correction Goldfish owns the coherent batch through targeted GREEN.
++- Final integrated Verify — Coordinator owner, after the local candidate exists: {{FINAL_INTEGRATED_VERIFY_COMMAND_AND_SCOPE: actual configured command and final integrated scope; for this repository use `node harness/scripts/verify.mjs --mode candidate`, never substitute impacted work evidence for full candidate evidence}}. The Coordinator must run and capture this required check on the integrated candidate; worker targeted/quick results do not certify it. Whole Verify after local candidate preparation remains permitted. The predeclared meaningful batch gets one full Critic, then correction-diff reviews until genuine PASS or an explicit PO decision (no round count); no full rerun or batch reset. If corrections are needed, one fresh Correction Goldfish owns the coherent batch by default (or parallel module-scoped Correction Goldfish when every finding is local to one architecture-separated module, ADR-0114) through targeted GREEN.
+ - Check evidence must be machine-written output (file/log written by the script,
+   never prose you compose), with command, scope, owner and actual exit. Capture
+   each executed check with `node plugins/pipeline-core/scripts/capture-evidence.mjs
+@@ -524,7 +524,7 @@ Stop and report (do not keep iterating) when ANY of these occurs:
+   4. **What the same outcome's recovery pointer needs** to finish the rest: missing context, the assumption that proved wrong, or the resource checkpoint needed (`nextBriefingAdjustments: string[]`). Do not prescribe a new item owner or split solely because the budget ended. Preserve the original outcome/batch identity, owner and attempt history across resume.
+   Label the report as a closing-allowance handover in section 6 (open items / triggered stop conditions) so the dispatcher can tell it apart from a completed run at a glance.
+ - **Dispatch record (standard evidence):** write `evidence/dispatch-record-{{TASK_ID}}.json` — the `evidence/` directory at the REPOSITORY ROOT (a sibling of `plugins/` and `specs/`), never a `specs/**/evidence/` directory. Use `schema: "pipeline.dispatch-record.v4"` and include the existing required fields plus `outcomeClassification`. Its closed shape is `{ "schema": "pipeline.dispatch-outcome-classification.v1", "kind": "authored-commit" | "read-only" | "stopped-without-commit" }`. `authored-commit` preserves the normal terminal commit binding. `read-only` requires `outcome: "read-only-completed"`; `stopped-without-commit` requires `outcome: "stopped-without-commit"`. Both require an empty `commits` array, bind the inspected `candidateCommit`, and bind `resultSha256` to the exact UTF-8 bytes of `report.text`; neither can attest commit authorship. Never invent a commit, use a legacy downgrade, or camouflage a terminal result as in progress. Existing v3 and v2 records remain readable historical evidence and are never rewritten. The opening record uses `outcome: "in-progress"`, `kind: "authored-commit"`, an empty `commits` array, `resultSha256: null`, and `report: null`. `report` remains an object with `text` and `changedFiles`.
+-- **Critic is a batch gate, not an item-completion gate.** Before the first item dispatch, the Elephant predeclares a meaningful batch and review unit; after integration, it freezes actual members and integrated scope before the full review. Item completion does not automatically trigger Critic. Do not create a per-item Critic requirement or close item acceptance from targeted-green alone. The Elephant owns one full Critic review, then correction-diff reviews for the frozen batch until genuine PASS or an explicit PO decision (no round count); preserve exact lineage. If corrections are needed, one fresh Correction Goldfish owns the coherent batch's findings, tests, fixes and targeted checks through the allowed follow-up reviews; do not split it into one correction task per item. This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; qualify each source/runtime combination before claiming enforcement. Your report says `targeted delivery: green|blocked` and leaves batch review/acceptance pending until the Elephant records its result.
++- **Critic is a batch gate, not an item-completion gate.** Before the first item dispatch, the Elephant predeclares a meaningful batch and review unit; after integration, it freezes actual members and integrated scope before the full review. Item completion does not automatically trigger Critic. Do not create a per-item Critic requirement or close item acceptance from targeted-green alone. The Elephant owns one full Critic review, then correction-diff reviews for the frozen batch until genuine PASS or an explicit PO decision (no round count); preserve exact lineage. If corrections are needed, one fresh Correction Goldfish owns the coherent batch's findings, tests, fixes and targeted checks by default (parallel module-scoped Correction Goldfish with `parallelCorrection: true` are admitted only when every finding is local to one module and architecture ownership separates the modules, ADR-0114); do not split it into arbitrary per-item correction tasks. This policy is intended across Claude Code, Codex and Antigravity, supported platforms and consumer repositories; qualify each source/runtime combination before claiming enforcement. Your report says `targeted delivery: green|blocked` and leaves batch review/acceptance pending until the Elephant records its result.
+ - **`agentType` (NVA-BL-78 — derive the model, do not hand-type it twice).** `agentType` MUST hold the exact `subagent_type` this dispatch invoked (e.g. `"goldfish-implementor"`, `"goldfish-deep"`, `"goldfish-mechanic"`) — the one value a dispatcher cannot plausibly mistype, because it is the same string that selected which agent ran. Field 6's `model`/`effort` values are then DERIVED FROM that agent's own definition file (`plugins/pipeline-core/agents/<agentType>.md` frontmatter), not independently hand-typed against it: fill them from the definition, not from memory or habit. `plugins/pipeline-core/scripts/dispatch-authorship-verify.mjs` cross-checks `agentType` against the recorded `model`/`effort` and downgrades a disagreement to FAIL, classification `model-mismatch` — a briefing that names a model the invoked agent's definition does not provide is caught, not decorative.
+ - **Explicit override (the genuine MP-05/MP-07 case, distinguishable from an accidental typo).** A briefing MAY still dispatch at a deviating model/effort — escalating work to the design tier with a stated MP-05 rationale (a Critic escalates only as the one batched critical architecture/security review of MP-07). Declare it as its own record field, VERBATIM shape, never folded into `model`/`effort` themselves: `"modelOverride": { "model": "{{CONCRETE_MODEL}}", "effort": "{{EFFORT}}", "rationale": "{{MP-05/MP-07 JUSTIFICATION}}" }`. A `modelOverride` missing a non-empty `rationale` is treated as an unlabelled mismatch, not an honoured override — the rationale is what makes it an explicit act rather than a silent deviation.
+ - **Create the dispatch record FIRST, before any other work.** Start it from `node <plugin-root>/scripts/init-dispatch-record.mjs --briefing <this briefing file>`, which prints the valid opening record with the digests read from the binding block. Write the v4 record as your opening act with `taskId`, `model`, `rulesetSha`, `dispatcher`, `outcome: "in-progress"`, `outcomeClassification.kind: "authored-commit"`, an empty `log`, and all other fields required by the current supported schema. Immediately read it back once to confirm it exists on disk before proceeding. The current per-dispatch review field is not authority to launch a Critic for every item: before the first item dispatch, the Coordinator declares the review unit; actual members and integrated scope are frozen after integration. The current record/runtime must be migrated before this batch contract can be claimed as enforced; do not invent or omit schema fields to work around that gap.
