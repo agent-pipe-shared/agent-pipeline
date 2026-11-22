@@ -753,7 +753,7 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and re
   const readerSteps = stub({
     "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-delta-snapshot.v1", deltaEligible: true, changedFiles: ["README.md"], docsetSha256: "f".repeat(64) }),
   });
-  const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1"], {
+  const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1", "--checker", "tools/check-doc-reader-binding.mjs"], {
     exists: () => true,
     runCommand: readerSteps.runCommand,
   });

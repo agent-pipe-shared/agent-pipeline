@@ -437,7 +437,7 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "critic-fill": { "--root": "root", "--briefing": "briefing" },
   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
-  "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit" },
+  "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
   critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
 
 export function prepareDesignReviewDispatch(input, deps = {}) {
@@ -475,13 +475,20 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
 }
 
 export function prepareReaderReviewDispatch(input, deps = {}) {
-  const { root, featureId, candidate, previousRound = null, previousCommit = null } = input;
+  const { root, featureId, candidate, previousRound = null, previousCommit = null, checkerPath = null } = input;
   if (!featureId || !candidate || !COMMIT.test(candidate)) {
     return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
   }
-  const checker = resolve(root, "harness/scripts/check-doc-reader-binding.mjs");
-  if (!(deps.exists ?? existsSync)(checker)) {
-    return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "harness/scripts/check-doc-reader-binding.mjs not found in --root" }, "PREP-READER-CHECKER-MISSING");
+  const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
+  let resolvedRelChecker = checkerPath;
+  if (resolvedRelChecker === null) {
+    const listed = runCmd("git", ["-C", root, "ls-files"]);
+    const matches = String(listed.stdout ?? "").split(/\r?\n/u).filter((line) => /(?:^|\/)check-doc-reader-binding\.mjs$/u.test(line));
+    resolvedRelChecker = matches.length === 1 ? matches[0] : null;
+  }
+  const checker = resolvedRelChecker === null ? null : resolve(root, resolvedRelChecker);
+  if (checker === null || !(deps.exists ?? existsSync)(checker)) {
+    return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "tracked check-doc-reader-binding.mjs script not found in --root" }, "PREP-READER-CHECKER-MISSING");
   }
   const args = [checker, "--root", root, "--candidate", candidate, "--feature-id", featureId];
   const isDelta = previousRound !== null || previousCommit !== null;
@@ -492,7 +499,7 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
   } else {
     args.push("--snapshot");
   }
-  const ran = (deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 })))(process.execPath, args);
+  const ran = runCmd(process.execPath, args);
   const parsed = lastJson(ran.stdout);
   if (ran.status !== 0 || parsed === null) {
     return stopped("reader-review", "snapshot", { code: "PREP-READER-SNAPSHOT-FAILED", reason: String(ran.stderr || ran.stdout || "snapshot failed").trim() }, "PREP-READER-SNAPSHOT-FAILED");
