@@ -1,0 +1,738 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 4a5a6574e46730df840d0c2a1e9d8cfee2973354..c947c953c98e7cf67264213c648695d03946904b 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -109,7 +109,7 @@ const ordinalOf = (preflight) => {
+  * - projectName: the project name for the confirmation line
+  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
+  */
+-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
++export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
+   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
+   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
+   const entries = Array.isArray(preflight.split?.entries) && preflight.split.entries.length > 0 ? preflight.split.entries : [null];
+@@ -120,8 +120,8 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
+     const facts = reviewFacts(preflight, entry);
+     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
+     const rendered = runner === "antigravity"
+-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal, reviewPaths })
+-      : renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
++      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, trigger, root, entry, ordinal, reviewPaths })
++      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
+@@ -149,7 +149,7 @@ function untracedRiskIds(root, specPath) {
+   } catch { return []; }
+ }
+ 
+-function renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
++function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
+   const placeholders = [];
+   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
+   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
+@@ -175,7 +175,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, strippedDispat
+         ? "none in evidence paths (Re-Critic delta round: verify authorship from each delta commit's Dispatch: trailer and deterministic verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
+         : "none (no stripped dispatch record is among the evidence paths)",
+     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
+-    EVIDENCE_PATHS: list(facts.evidence, "none"),
++    EVIDENCE_PATHS: list([...facts.evidence, ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
+     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
+     RULESET_SHA: facts.rulesetSha,
+     CRITICALITY_MODEL: rationale === null ? "standard → review-tier model" : "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model",
+@@ -269,8 +269,7 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
+     if (name === null) {
+       if (/Tool budget.*≤\d+ tool uses\./u.test(line)) {
+         if (ordinal !== null) {
+-          lines.push(`Batch scope (MP-07): ${facts.base}..${facts.candidate}`);
+-          lines.push(`re-critic: ${facts.base}..${facts.candidate}`);
++          lines.push(`delta-range: ${facts.base}..${facts.candidate}`);
+           lines.push(`ordinal: ${ordinal}`);
+         }
+         lines.push(line.replace(/≤\d+ tool uses\./u, `≤${budgetCap} tool uses.`));
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index ff532f92f26d58f61c1670b0f688535a2c9f6ede..7d8a2dfa7c7ee93f11702eed4342d9baf402f6ac 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -197,7 +197,7 @@ test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dyn
+     }).briefings[0].text;
+ 
+     assert.match(rendered, /≤85 tool uses\./u, "20 paths scale Antigravity Critic envelope to 85 tool uses");
+-    assert.match(rendered, new RegExp(`^re-critic: ${BASE}\\.\\.${HEAD}$`, "mu"));
++    assert.match(rendered, new RegExp(`^delta-range: ${BASE}\\.\\.${HEAD}$`, "mu"));
+     assert.match(rendered, /^ordinal: 2$/mu);
+     assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "rendered delta envelope contains zero prose trigger words");
+ 
+diff --git a/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs b/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..0ac44de0c46f297452744971c50a4e6440a234ca
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs
+@@ -0,0 +1,141 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C37-ENFORCE-SURGICAL-CRITIC-DELTA: Pure, deterministic, idempotent hunk-confinement core for
++ * Round >= 2 Delta Critic verdicts (`CRL-DELTA-FINDING-OUTSIDE-HUNKS`).
++ *
++ * Imports ZERO fs or child_process modules so `critic-source-return.mjs` and `session-critic-finalizer.mjs`
++ * share the exact same pure function and seal identical `verdictSha256` digests across Claude, Codex,
++ * and Antigravity.
++ */
++
++export const CRITIC_DELTA_TARGETS_SCHEMA = "pipeline.critic-delta-targets.v1";
++export const DELTA_HUNK_CONTEXT_MARGIN = 15;
++export const QUARANTINE_NOTE_PREFIX = "CRL-DELTA-FINDING-OUTSIDE-HUNKS:";
++
++const PARTIAL_REVIEW = /pass\/fail withheld|partial review/iu;
++// Matches repo-relative file citations such as `src/foo.ts:42`, `src/foo.ts:42-50`, or `lib/bar.mjs` (requires a slash or known code/doc extension).
++const FILE_LINE_CITATION = /(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+|[A-Za-z0-9_-]+\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|cs|rb|php|sh|json|ya?ml|toml|md))(?::(\d+)(?:-(\d+))?)?(?![A-Za-z0-9_/-])/gu;
++
++/** Parse `{ path, lineStart, lineEnd }[]` citations from a finding's `evidence` and `gap` strings. */
++export function extractFindingCitations(finding) {
++  const text = `${String(finding?.evidence ?? "")}\n${String(finding?.gap ?? "")}`;
++  const citations = [];
++  for (const match of text.matchAll(FILE_LINE_CITATION)) {
++    const path = match[1].replace(/^\.\//u, "");
++    if (path.startsWith("http") || path.includes("..")) continue;
++    const start = match[2] !== undefined ? Number(match[2]) : null;
++    const end = match[3] !== undefined ? Number(match[3]) : start;
++    citations.push({
++      path,
++      lineStart: Number.isSafeInteger(start) && start > 0 ? start : null,
++      lineEnd: Number.isSafeInteger(end) && end >= (start ?? 1) ? end : (Number.isSafeInteger(start) ? start : null),
++    });
++  }
++  return citations;
++}
++
++function rangesOverlap(aStart, aEnd, bStart, bEnd, margin = DELTA_HUNK_CONTEXT_MARGIN) {
++  return aStart <= bEnd + margin && aEnd >= Math.max(1, bStart - margin);
++}
++
++/**
++ * Decide whether a single finding on a Delta round (`round >= 2`, `impactAmbiguous !== true`) falls inside
++ * the changed diff hunks (`±15` lines), a declared `directConsequencePaths` call site, or a prior open target.
++ */
++export function isFindingWithinDeltaScope(finding, deltaScope) {
++  if (!deltaScope || typeof deltaScope !== "object") return true;
++  const changedPaths = Array.isArray(deltaScope.changedPaths) ? deltaScope.changedPaths : [];
++  if (changedPaths.length === 0) return true;
++  const citations = extractFindingCitations(finding);
++  if (citations.length === 0) return true;
++
++  const changedSet = new Set(changedPaths);
++  const directSet = new Set(Array.isArray(deltaScope.directConsequencePaths) ? deltaScope.directConsequencePaths : []);
++  const targets = Array.isArray(deltaScope.targets) ? deltaScope.targets : [];
++  const hunksByPath = new Map();
++  for (const hunk of Array.isArray(deltaScope.diffHunks) ? deltaScope.diffHunks : []) {
++    if (typeof hunk?.path !== "string") continue;
++    const list = hunksByPath.get(hunk.path) ?? [];
++    list.push(hunk);
++    hunksByPath.set(hunk.path, list);
++  }
++
++  // 1. Direct consequence call site or prior open target path/line match is always in scope.
++  for (const cite of citations) {
++    if (directSet.has(cite.path)) return true;
++    for (const target of targets) {
++      if (target?.path === cite.path) {
++        if (cite.lineStart === null || target.lineStart === null || target.lineStart === undefined) return true;
++        if (rangesOverlap(cite.lineStart, cite.lineEnd ?? cite.lineStart, target.lineStart, target.lineEnd ?? target.lineStart)) return true;
++      }
++    }
++  }
++
++  // 2. At least one cited path must belong to `changedPaths`.
++  const touchedCitations = citations.filter((cite) => changedSet.has(cite.path));
++  if (touchedCitations.length === 0) return false;
++
++  // 3. When explicit line numbers AND diff hunks exist for all touched citations, require at least one to overlap a hunk (±15 lines).
++  const checkableWithLines = touchedCitations.filter((cite) => cite.lineStart !== null && (hunksByPath.get(cite.path)?.length ?? 0) > 0);
++  const touchedWithoutLinesOrHunks = touchedCitations.filter((cite) => cite.lineStart === null || (hunksByPath.get(cite.path)?.length ?? 0) === 0);
++  if (touchedWithoutLinesOrHunks.length > 0) return true;
++
++  for (const cite of checkableWithLines) {
++    const hunks = hunksByPath.get(cite.path) ?? [];
++    for (const hunk of hunks) {
++      const newStart = Number.isSafeInteger(hunk.newStart) ? hunk.newStart : 1;
++      const newEnd = newStart + Math.max(1, Number.isSafeInteger(hunk.newLines) ? hunk.newLines : 1) - 1;
++      const oldStart = Number.isSafeInteger(hunk.oldStart) ? hunk.oldStart : newStart;
++      const oldEnd = oldStart + Math.max(1, Number.isSafeInteger(hunk.oldLines) ? hunk.oldLines : 1) - 1;
++      if (rangesOverlap(cite.lineStart, cite.lineEnd ?? cite.lineStart, newStart, newEnd)
++        || rangesOverlap(cite.lineStart, cite.lineEnd ?? cite.lineStart, oldStart, oldEnd)) {
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++/**
++ * Pure, idempotent delta verdict confinement: strips out-of-hunk newly opened findings on Delta rounds,
++ * records a single prose-free audit note in `deliberately_not_flagged`, and recomputes `pass` when all
++ * remaining blocker/major findings were out-of-hunk noise.
++ */
++export function constrainDeltaVerdictToDiffHunks(verdict, deltaScope) {
++  if (!verdict || typeof verdict !== "object" || !Array.isArray(verdict.findings) || !deltaScope || typeof deltaScope !== "object") {
++    return { verdict, quarantinedOutOfScopeCount: 0 };
++  }
++  const kept = [];
++  let newlyQuarantined = 0;
++  for (const finding of verdict.findings) {
++    if (isFindingWithinDeltaScope(finding, deltaScope)) kept.push(finding);
++    else newlyQuarantined += 1;
++  }
++  const existingNotes = Array.isArray(verdict.deliberately_not_flagged) ? verdict.deliberately_not_flagged : [];
++  const priorNoteMatch = existingNotes.map((entry) => /^CRL-DELTA-FINDING-OUTSIDE-HUNKS: (\d+) /u.exec(String(entry))).find(Boolean);
++  const priorQuarantined = priorNoteMatch ? Number(priorNoteMatch[1]) : 0;
++  const totalQuarantined = priorQuarantined + newlyQuarantined;
++  if (newlyQuarantined === 0) {
++    return { verdict, quarantinedOutOfScopeCount: totalQuarantined };
++  }
++  const cleanedNotes = existingNotes.filter((entry) => !String(entry).startsWith(QUARANTINE_NOTE_PREFIX));
++  const rangeLabel = `${String(deltaScope.base ?? "").slice(0, 12)}..${String(deltaScope.candidate ?? "").slice(0, 12)}`;
++  cleanedNotes.push(`${QUARANTINE_NOTE_PREFIX} ${totalQuarantined} out-of-hunk finding(s) outside diff ${rangeLabel} quarantined by enforcement layer`);
++
++  const hasBlocking = kept.some(({ severity }) => severity === "blocker" || severity === "major");
++  const violations = Array.isArray(verdict.briefing_violations) ? verdict.briefing_violations : [];
++  const partial = PARTIAL_REVIEW.test(`${verdict.trajectory_evidence ?? ""}\n${cleanedNotes.join("\n")}`);
++  const nextPass = verdict.pass === true
++    ? true
++    : (!hasBlocking && violations.length === 0 && verdict.trajectory_verdict === "consistent" && !partial);
++
++  return {
++    verdict: {
++      ...verdict,
++      findings: kept,
++      deliberately_not_flagged: cleanedNotes,
++      pass: nextPass,
++    },
++    quarantinedOutOfScopeCount: totalQuarantined,
++  };
++}
+diff --git a/plugins/pipeline-core/lib/critic-delta-targets.mjs b/plugins/pipeline-core/lib/critic-delta-targets.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..ac841f92d6eab19a147d39d256e73d5d601473d4
+--- /dev/null
++++ b/plugins/pipeline-core/lib/critic-delta-targets.mjs
+@@ -0,0 +1,162 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C37-ENFORCE-SURGICAL-CRITIC-DELTA: Derives the strictly structural, prose-free `delta-targets.json`
++ * manifest (`pipeline.critic-delta-targets.v1`) and private packet `delta-scope.json` for Round >= 2
++ * Delta Critic reviews.
++ *
++ * Contains ZERO finding prose, ZERO Elephant rationale, and ZERO implementor commentary, preserving
++ * 100% Critic sandbox isolation (`CRITIC-FAIL-CLOSED`) and anti-contamination compliance.
++ */
++import { spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
++import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import {
++  CRITIC_DELTA_TARGETS_SCHEMA,
++  constrainDeltaVerdictToDiffHunks,
++  extractFindingCitations,
++} from "./critic-delta-confinement-core.mjs";
++
++export { CRITIC_DELTA_TARGETS_SCHEMA, constrainDeltaVerdictToDiffHunks };
++export const DELTA_SCOPE_FILE = "delta-scope.json";
++
++const CRITERION_TOKEN = /\b(AC-\d+|R-\d+|ADR-\d{3,4}|MP-\d+|GIT-\d+)\b/u;
++const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/u;
++
++/** Extract `{ path, oldStart, oldLines, newStart, newLines }[]` and `changedPaths` from `git diff --unified=0`. */
++export function extractGitDiffHunks(root, base, candidate, excludedPaths = new Set()) {
++  if (typeof root !== "string" || typeof base !== "string" || typeof candidate !== "string") {
++    return { changedPaths: [], diffHunks: [] };
++  }
++  const res = spawnSync(
++    "git",
++    ["-C", root, "-c", "core.quotepath=false", "diff", "--unified=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", base, candidate],
++    { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 64 * 1024 * 1024 },
++  );
++  if (res.status !== 0 || typeof res.stdout !== "string") return { changedPaths: [], diffHunks: [] };
++
++  const changedSet = new Set();
++  const diffHunks = [];
++  let currentPath = null;
++  for (const line of res.stdout.split(/\r?\n/u)) {
++    if (line.startsWith("+++ b/")) {
++      const p = line.slice("+++ b/".length).trim();
++      currentPath = excludedPaths.has(p) ? null : p;
++      if (currentPath !== null) changedSet.add(currentPath);
++      continue;
++    }
++    if (line.startsWith("+++ /dev/null")) {
++      currentPath = null;
++      continue;
++    }
++    if (line.startsWith("--- a/") && currentPath === null) {
++      const oldP = line.slice("--- a/".length).trim();
++      if (!excludedPaths.has(oldP)) changedSet.add(oldP);
++      continue;
++    }
++    if (currentPath === null) continue;
++    const m = HUNK_HEADER.exec(line);
++    if (m !== null) {
++      diffHunks.push({
++        path: currentPath,
++        oldStart: Number(m[1]),
++        oldLines: m[2] === undefined ? 1 : Number(m[2]),
++        newStart: Number(m[3]),
++        newLines: m[4] === undefined ? 1 : Number(m[4]),
++      });
++    }
++  }
++  return { changedPaths: [...changedSet].sort(), diffHunks };
++}
++
++/** Convert raw parent Critic findings into prose-free structural target coordinates. */
++export function sanitizePriorFindingsToTargets(parentPacketId, rawFindings = []) {
++  const prefix = typeof parentPacketId === "string" && parentPacketId.length >= 8 ? parentPacketId.slice(0, 12) : "prior";
++  const targets = [];
++  for (let i = 0; i < (Array.isArray(rawFindings) ? rawFindings.length : 0); i += 1) {
++    const f = rawFindings[i];
++    if (!f || typeof f !== "object") continue;
++    const citations = extractFindingCitations(f);
++    const primary = citations[0] ?? { path: null, lineStart: null, lineEnd: null };
++    const critMatch = CRITERION_TOKEN.exec(String(f.spec_ref ?? ""));
++    targets.push({
++      id: `CRF-${prefix}-${i + 1}`,
++      severity: ["blocker", "major", "minor"].includes(f.severity) ? f.severity : "major",
++      path: primary.path,
++      lineStart: primary.lineStart,
++      lineEnd: primary.lineEnd,
++      criterionId: critMatch ? critMatch[1] : null,
++    });
++  }
++  return targets;
++}
++
++/** Locate the consumed parent packet whose `candidate.commit === base` to extract structural prior targets. */
++export function findConsumedParentFindings(controlRoot, baseCommit) {
++  if (typeof controlRoot !== "string" || !existsSync(controlRoot) || typeof baseCommit !== "string") {
++    return { parentPacketId: null, findings: [] };
++  }
++  try {
++    for (const name of readdirSync(controlRoot).sort()) {
++      if (!/^[a-f0-9]{32}$/u.test(name)) continue;
++      const resultPath = join(controlRoot, name, "result.json");
++      if (!existsSync(resultPath)) continue;
++      const parsed = JSON.parse(readFileSync(resultPath, "utf8"));
++      const body = parsed?.body ?? parsed;
++      if (body?.candidate?.commit === baseCommit && Array.isArray(body?.verdict?.findings)) {
++        return { parentPacketId: name, findings: body.verdict.findings };
++      }
++    }
++  } catch {
++    /* non-fatal */
++  }
++  return { parentPacketId: null, findings: [] };
++}
++
++/** Build the deterministic, prose-free `pipeline.critic-delta-targets.v1` manifest. */
++export function deriveCriticDeltaTargets({
++  root,
++  base,
++  candidate,
++  round = 2,
++  controlRoot = null,
++  excludedPaths = new Set(),
++  directConsequencePaths = [],
++} = {}) {
++  const { changedPaths, diffHunks } = extractGitDiffHunks(root, base, candidate, excludedPaths);
++  const parent = findConsumedParentFindings(controlRoot, base);
++  const targets = sanitizePriorFindingsToTargets(parent.parentPacketId, parent.findings);
++  const core = {
++    schema: CRITIC_DELTA_TARGETS_SCHEMA,
++    round,
++    base,
++    candidate,
++    parentPacketId: parent.parentPacketId,
++    changedPaths,
++    directConsequencePaths: [...new Set(directConsequencePaths)].sort(),
++    targets,
++    diffHunks,
++  };
++  const digestSha256 = createHash("sha256").update(JSON.stringify(core), "utf8").digest("hex");
++  return { ...core, digestSha256 };
++}
++
++export function writePacketDeltaScope(packetDir, deltaScope) {
++  try {
++    if (typeof packetDir !== "string" || !deltaScope) return;
++    writeFileSync(join(packetDir, DELTA_SCOPE_FILE), `${JSON.stringify(deltaScope, null, 2)}\n`, { mode: 0o600 });
++  } catch {
++    /* non-fatal */
++  }
++}
++
++export function readPacketDeltaScope(packetDir) {
++  try {
++    const p = join(packetDir, DELTA_SCOPE_FILE);
++    if (!existsSync(p)) return null;
++    const parsed = JSON.parse(readFileSync(p, "utf8"));
++    return parsed?.schema === CRITIC_DELTA_TARGETS_SCHEMA ? parsed : null;
++  } catch {
++    return null;
++  }
++}
+diff --git a/plugins/pipeline-core/lib/critic-source-return.mjs b/plugins/pipeline-core/lib/critic-source-return.mjs
+index f7641c70c82e89702f49d4b1aa2c3485e3a923a8..b9e15c4f025938564b43127fe2a5e7dcbb0a0923 100644
+--- a/plugins/pipeline-core/lib/critic-source-return.mjs
++++ b/plugins/pipeline-core/lib/critic-source-return.mjs
+@@ -20,6 +20,7 @@ import { join } from "node:path";
+ import { PACKET_ID, SESSION_REVIEW_TTL_SECONDS, SPLIT_FILE, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
+ import { attributeVerdict, criticSplitDigest, criticSplitProblem, splitChildUnusable, verdictPassContradiction } from "./critic-split.mjs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
++import { CRITIC_DELTA_TARGETS_SCHEMA, constrainDeltaVerdictToDiffHunks } from "./critic-delta-confinement-core.mjs";
+ 
+ export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return.v1";
+ /** G20-72: the record of one child of a split round: the nine keys of the single record plus the split digest, the entry and the child's verdict itself. */
+@@ -337,6 +338,13 @@ function issueForVerdict({ commonDir, runner, verdict, nowMs, child = null }) {
+   if (open.length > 1) return { status: "ambiguous", count: open.length };
+   const [target] = open;
+   if (target.issued === true) return { status: "already-issued", packetId: target.packetId };
++  try {
++    const scopePath = join(target.packetDir, "delta-scope.json");
++    if (existsSync(scopePath)) {
++      const scope = JSON.parse(readFileSync(scopePath, "utf8"));
++      if (scope?.schema === CRITIC_DELTA_TARGETS_SCHEMA) verdict = constrainDeltaVerdictToDiffHunks(verdict, scope).verdict;
++    }
++  } catch { /* fail-safe: preserve raw verdict when delta-scope is absent/unreadable */ }
+   if (target.split !== null) {
+     // G20-72: one record per returning child, bound to the split the admission carries and to the entry the verdict names. A verdict that names no entry issues nothing.
+     const entryId = attributeVerdict(target.split, verdict);
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 97acf044337aa686ab612d85b97dc61454c23a69..b0325465da6d48920b145d4adeb85dfcafd9c289 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -63,6 +63,8 @@ export const SPLIT_MAX_PART_LINES = 3000;
+  * round (3,588 and more diff lines) are the only observation, and one 19-file part of 4,761 diff lines passed within budget.
+  */
+ export const SPLIT_HEAVY_PART_FILES = 12;
++export const DELTA_MICRO_TOUCH_MAX_LINES = 25;
++export const DELTA_MICRO_TOUCH_FILE_WEIGHT = 0.25;
+ /** The one overload rule every cut and every packing step uses. */
+ export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
+   return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);
+@@ -254,6 +256,34 @@ function pathLines(root, candidate, paths) {
+   return lines;
+ }
+ 
++/**
++ * C37-ENFORCE-SURGICAL-CRITIC-DELTA: on Round >= 2 delta reviews (`isDeltaCriticResult`), weigh files by
++ * actual changed diff lines (`git diff --numstat`: added + deleted) instead of whole-blob candidate LOC so
++ * small surgical fixes across 20-40 files stay 1 fast Delta Critic unless changed lines exceed 3,000.
++ */
++function diffChangedLines(root, base, candidate, paths) {
++  const lines = new Map(paths.map((path) => [path, 0]));
++  if (paths.length === 0) return lines;
++  const run = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", "-z", base, candidate], {
++    encoding: "utf8",
++    shell: false,
++    timeout: 15_000,
++    maxBuffer: 64 * 1024 * 1024,
++  });
++  if (run.status !== 0 || typeof run.stdout !== "string") return lines;
++  for (const record of run.stdout.split("\0")) {
++    if (record === "") continue;
++    const parts = record.split("\t");
++    if (parts.length < 3) continue;
++    const path = parts.slice(2).join("\t");
++    if (!lines.has(path)) continue;
++    const added = parts[0] === "-" ? 50 : Number(parts[0]);
++    const deleted = parts[1] === "-" ? 50 : Number(parts[1]);
++    lines.set(path, (Number.isSafeInteger(added) ? added : 0) + (Number.isSafeInteger(deleted) ? deleted : 0));
++  }
++  return lines;
++}
++
+ /**
+  * The changed paths of a packet-ready exact-range result and the ones left once the bound exclusions are removed, or null (a review scope, no range, git unreadable).
+  * `remaining` is what a Critic is given as its path list and its diff command: no history path, prior review, verdict or receipt the bindings exclude (C28-CRITIC-TOIL).
+@@ -309,14 +339,18 @@ export function buildCriticSplit({ root, result }) {
+   }
+   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
+     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
+-  const lines = pathLines(root, candidate, reviewable);
++  const lines = isDelta ? diffChangedLines(root, base, candidate, reviewable) : pathLines(root, candidate, reviewable);
+   const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
+   const totalLines = weigh(reviewable);
++  if (isDelta) {
++    const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);
++    if (effectiveFiles <= SPLIT_MAX_CHANGED_FILES && totalLines <= SPLIT_MAX_PART_LINES) return null;
++  }
+   // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
+   // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
+   // `remaining.length >= SPLIT_HEAVY_PART_FILES`.
+-  if (remaining.length <= SPLIT_MAX_CHANGED_FILES) {
+-    const heavyFullRound = !isDelta && totalLines > SPLIT_MAX_PART_LINES
++  if (!isDelta && remaining.length <= SPLIT_MAX_CHANGED_FILES) {
++    const heavyFullRound = totalLines > SPLIT_MAX_PART_LINES
+       && ((plan.status === "approved" && groups.length >= 2) || remaining.length >= SPLIT_HEAVY_PART_FILES);
+     if (!heavyFullRound) return null;
+   }
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index c4d4c251a263c982f9cfa66053f6c89876b19804..bee654579367310a4b44d21531feb2d18bfddbca 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -210,3 +210,118 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-I
+     rmSync(commonDir, { recursive: true, force: true });
+   }
+ });
++
++test("C37-ENFORCE-SURGICAL-CRITIC-DELTA: 28 micro-touched files on Round >= 2 stay 1 fast Delta Critic via --numstat, deriveCriticDeltaTargets emits zero prose, and constrainDeltaVerdictToDiffHunks strips CRL-DELTA-FINDING-OUTSIDE-HUNKS idempotently", async () => {
++  const { deriveCriticDeltaTargets, constrainDeltaVerdictToDiffHunks } = await import("./critic-delta-targets.mjs");
++  const { criticRoundPassed } = await import("./critic-round-pass.mjs");
++  const root = mkdtempSync(join(tmpdir(), "critic-delta-c37-"));
++  try {
++    git(root, ["init", "-q"]);
++    mkdirSync(join(root, "src"), { recursive: true });
++    // Create 28 large 300-LOC files at base (8,400 total blob lines!)
++    for (let i = 0; i < 28; i += 1) {
++      writeFileSync(join(root, "src", `f${String(i).padStart(2, "0")}.mjs`), lines(300));
++    }
++    writeFileSync(join(root, "src", "untouched.mjs"), lines(200));
++    const base = commit(root, "round1-candidate");
++
++    // Touch 28 files with a tiny 2-line fix at line 10 (total diff = 56 lines, <= 25 per file!)
++    for (let i = 0; i < 28; i += 1) {
++      const p = join(root, "src", `f${String(i).padStart(2, "0")}.mjs`);
++      const arr = lines(300).split("\n");
++      arr[9] = "export const l9 = 9999; // surgical fix";
++      writeFileSync(p, arr.join("\n"));
++    }
++    const candidate = commit(root, "round2-delta-candidate");
++
++    // Full Round 1 over 28 files splits, whereas Delta Round 2 over 28 micro-touched files stays null (1 fast Delta Critic!)
++    const fullSplit = buildCriticSplit({
++      root,
++      result: { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } },
++    });
++    assert.ok(fullSplit !== null && fullSplit.entries.length >= 2, "Round 1 over 28 files splits");
++
++    const deltaSplit = buildCriticSplit({
++      root,
++      result: {
++        status: "packet-ready",
++        base: { commit: base },
++        candidate: { commit: candidate },
++        spec: { path: "specs/feat/spec.md" },
++        dispatch: { reviewerInput: {} },
++        coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } },
++      },
++    });
++    assert.equal(deltaSplit, null, "Round 2 delta with 28 micro-touched files (2 lines each) stays 1 fast Delta Critic");
++
++    // Verify sandbox-safe prose-free delta-targets manifest
++    const controlRoot = mkdtempSync(join(tmpdir(), "critic-ctrl-c37-"));
++    try {
++      const parentId = "c".repeat(32);
++      mkdirSync(join(controlRoot, parentId), { recursive: true });
++      writeFileSync(join(controlRoot, parentId, "result.json"), JSON.stringify({
++        candidate: { commit: base },
++        verdict: {
++          findings: [{
++            severity: "major",
++            gap: "SENSITIVE-PRIOR-PROSE-GAP",
++            risk: "SENSITIVE-PRIOR-PROSE-RISK",
++            evidence: "src/f00.mjs:10",
++            spec_ref: "AC-4",
++          }],
++        },
++      }));
++      const manifest = deriveCriticDeltaTargets({ root, base, candidate, round: 2, controlRoot });
++      assert.equal(manifest.schema, "pipeline.critic-delta-targets.v1");
++      assert.equal(JSON.stringify(manifest).includes("SENSITIVE-PRIOR-PROSE"), false, "zero prose enters delta-targets.json");
++      assert.deepEqual(manifest.targets, [{
++        id: `CRF-${parentId.slice(0, 12)}-1`,
++        severity: "major",
++        path: "src/f00.mjs",
++        lineStart: 10,
++        lineEnd: 10,
++        criterionId: "AC-4",
++      }]);
++      assert.ok(manifest.diffHunks.some((h) => h.path === "src/f00.mjs" && h.newStart === 10));
++
++      // Verify mechanical out-of-hunk stripping + idempotence
++      const rawVerdict = {
++        findings: [
++          { severity: "major", gap: "New hunt in untouched file", risk: "noise", evidence: "src/untouched.mjs:50", spec_ref: "AC-1" },
++          { severity: "major", gap: "New hunt at untouched bottom of touched file", risk: "noise", evidence: "src/f01.mjs:280", spec_ref: "AC-2" },
++        ],
++        deliberately_not_flagged: [],
++        trajectory_verdict: "consistent",
++        trajectory_evidence: "checked delta",
++        briefing_violations: [],
++        pass: false,
++      };
++      const firstPass = constrainDeltaVerdictToDiffHunks(rawVerdict, manifest);
++      assert.equal(firstPass.quarantinedOutOfScopeCount, 2);
++      assert.deepEqual(firstPass.verdict.findings, []);
++      assert.equal(firstPass.verdict.pass, true);
++      assert.equal(criticRoundPassed(firstPass.verdict), true);
++      assert.ok(firstPass.verdict.deliberately_not_flagged.some((n) => n.startsWith("CRL-DELTA-FINDING-OUTSIDE-HUNKS: 2 ")));
++
++      const secondPass = constrainDeltaVerdictToDiffHunks(firstPass.verdict, manifest);
++      assert.deepEqual(secondPass.verdict, firstPass.verdict, "idempotent across source-return and finalizer");
++
++      // In-hunk regression stays blocking!
++      const inHunkVerdict = {
++        ...rawVerdict,
++        findings: [
++          ...rawVerdict.findings,
++          { severity: "major", gap: "Regression in changed hunk", risk: "real bug", evidence: "src/f01.mjs:11", spec_ref: "AC-2" },
++        ],
++      };
++      const withInHunk = constrainDeltaVerdictToDiffHunks(inHunkVerdict, manifest);
++      assert.equal(withInHunk.quarantinedOutOfScopeCount, 2);
++      assert.equal(withInHunk.verdict.findings.length, 1);
++      assert.equal(withInHunk.verdict.pass, false);
++    } finally {
++      rmSync(controlRoot, { recursive: true, force: true });
++    }
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index e6ecff76738a0b81d4f7a18148b4281e8c750a08..1699c11428b47da5df616b0e9e897ed02da40af3 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -19,6 +19,8 @@ import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
+ import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
+ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
++import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
++import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ 
+ export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
+ const HERE = dirname(fileURLToPath(import.meta.url));
+@@ -278,6 +280,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+       ...(codexCriticLaunch === null ? {} : { codexCriticLaunch }),
+       ...(value.routeAssurance === undefined ? {} : { routeAssurance: value.routeAssurance }),
+       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
++      ...(briefing.deltaTargetsPath === null ? {} : { deltaTargets: briefing.deltaTargetsPath }),
+       briefingUse: briefing.runner === "antigravity"
+         ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
+         : briefing.runner === "codex"
+@@ -394,15 +397,27 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
+       }
+     } catch { /* non-fatal: fall back to trailer-based authorship guidance */ }
+   }
++  let deltaTargetsPath = null;
++  const courseRound = value.coordinatorOnly?.courseAdmission?.round;
++  if (Number.isInteger(courseRound) && courseRound >= 2 && value.coordinatorOnly?.courseAdmission?.mode !== "full" && deps.runCommand === undefined && exists(resolve(root, ".git"))) {
++    try {
++      const commonDir = resolveGitCommonDir(root);
++      const controlRoot = commonDir === null ? null : join(commonDir, "agent-pipeline", "critic-packets");
++      const deltaManifest = deriveCriticDeltaTargets({ root, base, candidate: head, round: courseRound, controlRoot });
++      deltaTargetsPath = `${folder}/delta-targets.json`;
++      (deps.mkdir ?? mkdirSync)(dirname(resolve(root, deltaTargetsPath)), { recursive: true });
++      (deps.writeFile ?? writeFileSync)(resolve(root, deltaTargetsPath), `${JSON.stringify(deltaManifest, null, 2)}\n`, "utf8");
++    } catch { deltaTargetsPath = null; }
++  }
+   const runner = criticRunnerFromEnv(deps.env ?? process.env);
+   let rendered;
+   try {
+-    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
++    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
+   } catch (error) {
+     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
+   }
+   const files = rendered.briefings.map((entry) => ({ ...entry, path: `${folder}/critic${entry.entryId === null ? "" : `-${entry.entryId}`}.briefing.md` }));
+-  return { files, bindingsPath, runner };
++  return { files, bindingsPath, deltaTargetsPath, runner };
+ }
+ 
+ function criticArgv(input) {
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 8ba796eff604c5eda7f05687adcd104bcc1ba41a..2a63d9705a75acdd422172d3ed4891aa14652613 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -14,7 +14,8 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
+ import { admittedPacketForRange, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+ import { readAdmittedSplit } from "../lib/critic-source-return.mjs";
+-import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest } from "../lib/critic-split.mjs";
++import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult } from "../lib/critic-split.mjs";
++import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
+ import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
+ import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
+ import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
+@@ -263,6 +264,16 @@ export function admitSessionCriticReview(options, deps = {}) {
+   const admission = (deps.publishClaimedSessionAdmissionFn ?? publishClaimedSessionAdmission)({
+     controlRoot, packetId, preflightSha256, ...course, ...(split === null ? {} : { split }),
+   }, deps.packetDependencies);
++  if (isDeltaCriticResult(preflight)) {
++    const deltaScope = deriveCriticDeltaTargets({
++      root,
++      base: candidateFor(preflight).base,
++      candidate: preflight.candidate.commit,
++      round: preflight.coordinatorOnly?.courseAdmission?.round ?? 2,
++      controlRoot,
++    });
++    writePacketDeltaScope(join(controlRoot, packetId), deltaScope);
++  }
+   return Object.freeze({ schema: SESSION_CRITIC_ADMISSION_RESULT_SCHEMA,
+     status: "admitted", packetId, packetDigest: prepared.packetDigest,
+     admissionSha256: sha256(canonicalJson(admission.admission)) });
+@@ -395,6 +406,19 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+ 
+   let event = null;
+   // G20-72: an admission that carries a split bound it; finalize reads exactly that split, checks it against the repository, and gates the origin over every child.
++  // C37-ENFORCE-SURGICAL-CRITIC-DELTA: apply idempotent hunk confinement before `originGate` and `buildResult` so
++  // out-of-hunk findings opened on untouched code during a Delta round cannot fail the round or open new lineage blockers,
++  // while matching the exact `verdictSha256` sealed by `critic-source-return.mjs`.
++  let effectiveVerdict = options.verdict;
++  let quarantinedOutOfScopeCount = 0;
++  if (!poRound) {
++    const deltaScope = readPacketDeltaScope(join(controlRoot, packetId));
++    if (deltaScope !== null) {
++      const constrained = constrainDeltaVerdictToDiffHunks(effectiveVerdict, deltaScope);
++      effectiveVerdict = constrained.verdict;
++      quarantinedOutOfScopeCount = constrained.quarantinedOutOfScopeCount;
++    }
++  }
+   let splitContext = null;
+   if (admitted.admission.splitSha256 !== undefined) {
+     const split = readAdmittedSplit(join(controlRoot, packetId), admitted.admission.splitSha256);
+@@ -403,23 +427,23 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+     const rebuilt = buildCriticSplit({ root, result: preflight });
+     if (split === undefined || ((rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256)
+       && admittedSplitCoverageProblem({ root, result: preflight, split }) !== null)) fail("SCF-PRELAUNCH-BINDING");
+-    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: options.verdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
++    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
+   }
+   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
+   const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
+     : originGate({ packetId, packetDigest: prepared.packetDigest,
+       claimant: { runner: options.route?.runner, adapter: options.route?.adapter },
+-      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(options.verdict))) }, options, deps, controlRoot, splitContext);
++      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, deps, controlRoot, splitContext);
+   if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
+-  const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: options.verdict, independence: independence.independence,
++  const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: effectiveVerdict, independence: independence.independence,
+     splitSha256: splitContext?.splitSha256, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
+   validateResult(result, prepared.packet, prepared.packetDigest);
+   const expectedReceipt = validateSessionCriticReceipt(receiptFor(result));
+   const recorded = (deps.recordCandidateResultFn ?? recordCandidateResult)({ controlRoot: controlRootFor(root), packetId, result }, deps.packetDependencies);
+   const receipt = validateSessionCriticReceipt(receiptFor(recorded.record.body));
+   if (canonicalJson(receipt) !== canonicalJson(expectedReceipt)) fail("SCF-RECEIPT-BINDING");
+-  const display = exception === null ? criticRoundDisplay(options.verdict)
+-    : criticPoExceptionDisplay(receipt.poException, receipt.reviewPass, poRound ? null : criticRoundDisplay(options.verdict));
++  const display = exception === null ? criticRoundDisplay(effectiveVerdict)
++    : criticPoExceptionDisplay(receipt.poException, receipt.reviewPass, poRound ? null : criticRoundDisplay(effectiveVerdict));
+   // A PO exception round registers no course lineage (its receipt digest is the request digest, not that of a verdict).
+   const lineageOf = () => (exception === null ? writeCriticRoundLineage({ root, packetId }, deps)
+     : Object.freeze({ status: "not-written", code: "SCF-PO-EXCEPTION-NO-LINEAGE", detail: "a PO exception round registers no review lineage; the receipt and its approval are the record", packetId }));
+@@ -464,6 +488,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+     receipt,
+     display,
+     ...independence,
++    ...(quarantinedOutOfScopeCount > 0 ? { quarantinedOutOfScopeCount } : {}),
+     ...(event === null ? {} : { event }),
+     lineage: lineageOf(),
+   });

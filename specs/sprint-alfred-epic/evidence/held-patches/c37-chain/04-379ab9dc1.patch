@@ -1,0 +1,346 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 67ec0f0faba54d3bc81c6d150a13543ed7d7c6da..36ced51e752dcb0b0c4973912295a16091e0e3ee 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -23,6 +23,7 @@ import { consumeModelException } from "../lib/dispatch-model-exception.mjs";
+ import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
+ import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
+ import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
++import { evaluateCorrectionWavePolicy } from "../lib/correction-wave-policy.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } from "../lib/windows-authority-readiness.mjs";
+ import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
+@@ -619,6 +620,24 @@ if (isDirectInvocation(import.meta.url)) {
+       process.stderr.write(`BLOCKED (guard-dispatch): ${finding.code}: ${finding.message}\n`);
+       process.exit(2);
+     }
++    const parsedCorrection = parseAdmissionBriefing(dispatch.prompt);
++    if (parsedCorrection.ok) {
++      const hasMp05 = /\bMP-05\b/u.test(dispatch.prompt);
++      const isParallelCorrection = /Parallel module correction \(ADR-0114\)/u.test(dispatch.prompt);
++      const corrVerdict = evaluateCorrectionWavePolicy({
++        root: routeRoot,
++        commonDir: resolveGitCommonDir(routeRoot),
++        dispatchId: parsedCorrection.binding.dispatchId,
++        agentType: dispatch.subagentType,
++        effortEscalation: hasMp05 ? "MP-05" : undefined,
++        parallelCorrection: isParallelCorrection,
++        allowedPaths: parsedCorrection.binding.allowedPaths ?? [],
++      });
++      if (!corrVerdict.ok) {
++        process.stderr.write(`BLOCKED (guard-dispatch): ${corrVerdict.code}: ${corrVerdict.message}\n`);
++        process.exit(2);
++      }
++    }
+   }
+   let itemGovernanceRequired = false;
+   // Once a native pending state names the queue row, a later refusal keeps the row with it.
+diff --git a/plugins/pipeline-core/lib/correction-wave-policy.mjs b/plugins/pipeline-core/lib/correction-wave-policy.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f52cabcbc0518677720b07da36d3375e66703f5
+--- /dev/null
++++ b/plugins/pipeline-core/lib/correction-wave-policy.mjs
+@@ -0,0 +1,161 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C37-ENFORCE-PARALLEL-FIXERS: Deterministic cross-runner enforcement against
++ * multi-module monolithic Correction Goldfish (`DBG-CORRECTION-CROSS-MODULE-MONOLITH`)
++ * and unjustified `goldfish-deep` Critic-fix escalations (`DBG-CORRECTION-DEEP-UNJUSTIFIED`).
++ */
++import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
++import path, { join } from "node:path";
++import { loadMapBundle, pathMatchesPattern } from "./architecture-module-inventory.mjs";
++import { readPrdModules } from "./module-dispatch-scope.mjs";
++import { scopesOverlap } from "./slice-queue.mjs";
++import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
++
++const PACKET_ID = /^[a-f0-9]{32}$/u;
++const TEST_DIRS = new Set(["test", "tests", "__tests__", "spec"]);
++const isTestPath = (file) => /\.(?:test|spec)\.[^./]+$/u.test(file) || /_test\.[^./]+$/u.test(file)
++  || /(?:^|\/)test_[^/]+$/u.test(file) || file.split("/").slice(0, -1).some((seg) => TEST_DIRS.has(seg));
++const testStem = (file) => path.posix.basename(file).replace(/\.[^./]+$/u, "").replace(/\.(?:test|spec)$/u, "").replace(/_test$/u, "").replace(/^test_/u, "");
++
++function resolveModules(root, { modulePlan, loadMap = loadMapBundle, readPrd = readPrdModules } = {}) {
++  if (typeof modulePlan === "string" && modulePlan !== "") {
++    const prd = readPrd(root, modulePlan);
++    if (prd?.ok && Array.isArray(prd.modules)) return prd.modules;
++  }
++  try {
++    const bundle = loadMap(root);
++    if (bundle?.indexFileExists && bundle.ok && Array.isArray(bundle.modules)) return bundle.modules;
++  } catch { /* fallback below */ }
++  return [];
++}
++
++function ownerModuleIds(relPath, modules) {
++  let best = -1;
++  let owners = [];
++  for (const mod of modules) {
++    let len = -1;
++    for (const pattern of mod.ownedPaths ?? []) {
++      if (pathMatchesPattern(relPath, pattern)) len = Math.max(len, pattern.length);
++    }
++    if (len < 0) continue;
++    if (len > best) { best = len; owners = [mod.id]; }
++    else if (len === best && !owners.includes(mod.id)) owners.push(mod.id);
++  }
++  if (owners.length > 0 || !isTestPath(relPath)) return owners;
++  const declared = modules.filter((mod) => (mod.verificationEntryPoints ?? []).includes(relPath)).map((mod) => mod.id);
++  if (declared.length > 0) return declared;
++  const stem = testStem(relPath);
++  const dirs = relPath.split("/").slice(0, -1);
++  return modules.filter((mod) => mod.id === stem || dirs.includes(mod.id)).map((mod) => mod.id);
++}
++
++function modulesAreDisjoint(modIds, modules) {
++  const selected = modules.filter((m) => modIds.includes(m.id));
++  for (let i = 0; i < selected.length; i += 1) {
++    for (let j = i + 1; j < selected.length; j += 1) {
++      if (scopesOverlap(selected[i].ownedPaths ?? [], selected[j].ownedPaths ?? [])) return false;
++    }
++  }
++  return true;
++}
++
++/**
++ * Inspect `<commonDir>/agent-pipeline/critic-packets` for the most recent consumed Critic result:
++ * returns `{ open: boolean, findings: object[] }`.
++ */
++export function latestConsumedCriticState(commonDir) {
++  if (typeof commonDir !== "string" || commonDir === "") return { open: false, findings: [] };
++  const controlRoot = join(commonDir, "agent-pipeline", "critic-packets");
++  try {
++    if (!existsSync(controlRoot) || !lstatSync(controlRoot).isDirectory()) return { open: false, findings: [] };
++    let latest = null;
++    for (const entry of readdirSync(controlRoot, { withFileTypes: true })) {
++      if (!entry.isDirectory() || !PACKET_ID.test(entry.name)) continue;
++      const receiptPath = join(controlRoot, entry.name, "consumed.json");
++      const resultPath = join(controlRoot, entry.name, "result.json");
++      if (!existsSync(receiptPath) || !existsSync(resultPath)) continue;
++      const mtimeMs = lstatSync(receiptPath).mtimeMs;
++      if (latest === null || mtimeMs >= latest.mtimeMs) {
++        const consumed = JSON.parse(readFileSync(receiptPath, "utf8"));
++        const receipt = consumed?.body ?? consumed;
++        const resultRaw = JSON.parse(readFileSync(resultPath, "utf8"));
++        const result = resultRaw?.body ?? resultRaw;
++        latest = {
++          mtimeMs,
++          reviewPass: receipt?.reviewPass === true,
++          findings: Array.isArray(result?.verdict?.findings) ? result.verdict.findings : [],
++        };
++      }
++    }
++    if (latest === null || latest.reviewPass) return { open: false, findings: [] };
++    const blocking = latest.findings.filter((f) => f?.severity === "blocker" || f?.severity === "major");
++    return { open: blocking.length > 0, findings: blocking };
++  } catch {
++    return { open: false, findings: [] };
++  }
++}
++
++/**
++ * Enforce parallel module-scoped `goldfish-implementor` fixers during Critic correction rounds.
++ * Returns `{ ok: true }` or `{ ok: false, code, message }`.
++ */
++export function evaluateCorrectionWavePolicy({
++  root,
++  commonDir = null,
++  dispatchId = "correction",
++  agentType,
++  effortEscalation = undefined,
++  parallelCorrection = false,
++  crossModuleContractChange = false,
++  allowedPaths = [],
++  modulePlan = undefined,
++  loadMap = loadMapBundle,
++  readPrd = readPrdModules,
++} = {}) {
++  const resolvedCommon = commonDir ?? (typeof root === "string" && existsSync(join(root, ".git")) ? join(root, ".git") : null);
++  const criticState = latestConsumedCriticState(resolvedCommon);
++  const inCorrectionWave = parallelCorrection === true || criticState.open;
++  if (!inCorrectionWave) return { ok: true };
++
++  const bareAgent = String(agentType ?? "").replace(/^pipeline-core:/u, "");
++  if (bareAgent === "goldfish-deep" && effortEscalation !== "MP-05") {
++    return {
++      ok: false,
++      code: "DBG-CORRECTION-DEEP-UNJUSTIFIED",
++      message: `Correction Goldfish ${dispatchId} selects goldfish-deep without an explicit architectural redesign escalation ("effortEscalation": "MP-05"). Standard Critic corrections MUST run on parallel module-scoped goldfish-implementor workers so rounds do not serialize on Opus/Deep budgets; repair: set "agentType": "goldfish-implementor" (and "parallelCorrection": true per module), or set "effortEscalation": "MP-05" if the fix genuinely redesigns a cross-module contract`,
++    };
++  }
++
++  if (crossModuleContractChange === true) return { ok: true };
++  const modules = resolveModules(root, { modulePlan, loadMap, readPrd });
++  if (modules.length < 2) return { ok: true };
++
++  // Check whether any path in allowedPaths is a declared publicContract of a module.
++  const touchesPublicContract = allowedPaths.some((file) =>
++    modules.some((mod) => (mod.publicContracts ?? []).some((pattern) => pathMatchesPattern(file, pattern))));
++  if (touchesPublicContract) return { ok: true };
++
++  // Determine how many disjoint modules have open Critic findings AND how many disjoint modules this package touches.
++  const findingModules = new Set();
++  for (const finding of criticState.findings) {
++    for (const cite of extractFindingCitations(finding)) {
++      const owners = ownerModuleIds(cite.path, modules);
++      if (owners.length === 1) findingModules.add(owners[0]);
++    }
++  }
++  const scopeModules = new Set();
++  for (const file of allowedPaths) {
++    const owners = ownerModuleIds(file, modules);
++    if (owners.length === 1) scopeModules.add(owners[0]);
++  }
++  const scopeModList = [...scopeModules].sort();
++  if (scopeModList.length >= 2 && modulesAreDisjoint(scopeModList, modules)
++    && (parallelCorrection === true || findingModules.size >= 2)) {
++    return {
++      ok: false,
++      code: "DBG-CORRECTION-CROSS-MODULE-MONOLITH",
++      message: `Correction Goldfish ${dispatchId} spans ${scopeModList.length} disjoint architecture modules (${scopeModList.join(", ")}) while open Critic findings are separable by module (ADR-0114) and no publicContracts path is in scope; a single multi-module fixer serializes the correction wave. repair: split into ${scopeModList.length} parallel goldfish-implementor packages (${scopeModList.map((m) => `module "${m}"`).join(", ")}) with "parallelCorrection": true, or include the shared publicContracts interface file in paths`,
++    };
++  }
++  return { ok: true };
++}
+diff --git a/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs b/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs
+index 0ac44de0c46f297452744971c50a4e6440a234ca..bff7e8536863b117667400c55b3f1adb15e75bd1 100644
+--- a/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs
++++ b/plugins/pipeline-core/lib/critic-delta-confinement-core.mjs
+@@ -16,9 +16,9 @@ const PARTIAL_REVIEW = /pass\/fail withheld|partial review/iu;
+ // Matches repo-relative file citations such as `src/foo.ts:42`, `src/foo.ts:42-50`, or `lib/bar.mjs` (requires a slash or known code/doc extension).
+ const FILE_LINE_CITATION = /(?<![A-Za-z0-9_./-])([A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)+|[A-Za-z0-9_-]+\.(?:mjs|cjs|js|jsx|ts|tsx|py|go|rs|java|kt|cs|rb|php|sh|json|ya?ml|toml|md))(?::(\d+)(?:-(\d+))?)?(?![A-Za-z0-9_/-])/gu;
+ 
+-/** Parse `{ path, lineStart, lineEnd }[]` citations from a finding's `evidence` and `gap` strings. */
++/** Parse `{ path, lineStart, lineEnd }[]` citations from a finding's `evidence`, `gap`, or `location` strings. */
+ export function extractFindingCitations(finding) {
+-  const text = `${String(finding?.evidence ?? "")}\n${String(finding?.gap ?? "")}`;
++  const text = `${String(finding?.evidence ?? "")}\n${String(finding?.gap ?? "")}\n${String(finding?.location ?? "")}`;
+   const citations = [];
+   for (const match of text.matchAll(FILE_LINE_CITATION)) {
+     const path = match[1].replace(/^\.\//u, "");
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index 26f4f2391563a561674d63c51dacbb9a30ffecae..ea65e106f5066282e6536fdfc7213cbf00fd1c98 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -129,6 +129,8 @@ export const { deliversModuleSlice, moduleDispatchScope, readPrdModules } = cliH
+ 
+ export const { validateParallelCorrectionScope } = cliHelp ? {} : await import("../lib/correction-module-scope.mjs");
+ 
++export const { evaluateCorrectionWavePolicy } = cliHelp ? {} : await import("../lib/correction-wave-policy.mjs");
++
+ export const { loadMapBundle } = cliHelp ? {} : await import("./module-inventory.mjs");
+ 
+ export const { inspectSpecJourneys } = cliHelp ? {} : await import("../lib/spec-journey-coverage.mjs");
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index ec24965db7b78e504d678525fccfccc8399c6b8e..9c45631c1bb34344e78f5e573f563a7c025b6110 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
+ import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
+ import { readSpecAddenda } from "../lib/spec-addendum.mjs";
+ import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
+-import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope } from "./dispatch-briefing-support-1.mjs";
++import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope } from "./dispatch-briefing-support-1.mjs";
+ 
+ /** Invariants the host relies on that no flag combination should be able to break. */
+ export function assertBindingInvariants(binding) {
+@@ -343,6 +343,18 @@ export function generateDispatchBinding(options, deps = {}) {
+     const checked = validateParallelCorrectionScope({ root, dispatchId, allowedPaths, runningDispatches: others, modulePlan: options.modulePlan, loadMap: deps.loadMapBundle, readPrd: deps.readPrdModules });
+     if (!checked.ok) soft(checked.code, checked.message);
+   }
++  const wavePolicy = evaluateCorrectionWavePolicy({
++    root,
++    dispatchId,
++    agentType,
++    effortEscalation: options.effortEscalation,
++    parallelCorrection: options.parallelCorrection === true,
++    allowedPaths,
++    modulePlan: options.modulePlan,
++    loadMap: deps.loadMapBundle,
++    readPrd: deps.readPrdModules,
++  });
++  if (!wavePolicy.ok) soft(wavePolicy.code, wavePolicy.message);
+ 
+   // PF-61: non-blocking stop-failure diagnostics of background Goldfish; removed on next successful completion.
+   const stopFailures = (deps.stopFailures ?? defaultStopFailures)(root);
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 934c890e5e4783a1f5b146589fa627f5c96073de..d43166fe021ad99f6e68b21c155aa6c6d75dba3e 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3432,3 +3432,55 @@ test("C35 P1-3: contradictory numeric tool-call budgets or checkpoint call numbe
+   });
+   assert.equal(runDispatchBriefing(matchingCap.argv, depsOf(matchingCap.fx)).ok, true);
+ });
++
++test("C37-ENFORCE-PARALLEL-FIXERS: correction waves refuse unjustified goldfish-deep and multi-module monolith fixers while admitting parallel module-scoped goldfish-implementor or shared publicContracts", async () => {
++  const { runDispatchBriefing } = await lib();
++  const mapBundle = (modules) => () => ({ ok: true, indexFileExists: true, modules, errors: [] });
++  const separatedMap = mapBundle([
++    { id: "mod-a", ownedPaths: ["plugins/x/**"], publicContracts: ["plugins/x/public-api.mjs"] },
++    { id: "mod-b", ownedPaths: ["plugins/y/**"], publicContracts: ["plugins/y/public-api.mjs"] },
++  ]);
++
++  const seedOpenCriticPacket = (root) => {
++    const packetDir = join(root, ".git", "agent-pipeline", "critic-packets", "a".repeat(32));
++    mkdirSync(packetDir, { recursive: true });
++    writeFileSync(join(packetDir, "consumed.json"), JSON.stringify({ reviewPass: false }));
++    writeFileSync(join(packetDir, "result.json"), JSON.stringify({
++      verdict: {
++        findings: [
++          { id: "F-1", severity: "major", evidence: `${PATH_A}:12`, gap: "mod-a defect" },
++          { id: "F-2", severity: "major", evidence: "plugins/y/other.mjs:9", gap: "mod-b defect" },
++        ],
++      },
++    }));
++  };
++
++  // 1. goldfish-deep without effortEscalation: "MP-05" is refused in a correction wave.
++  const deepNoEsc = packageFixture({ agentType: "goldfish-deep", parallelCorrection: true });
++  const refusedDeep = runDispatchBriefing(deepNoEsc.argv, depsOf(deepNoEsc.fx, { loadMapBundle: separatedMap }));
++  assert.equal(refusedDeep.ok, false);
++  assert.equal(refusedDeep.code, "DBG-CORRECTION-DEEP-UNJUSTIFIED");
++
++  // 2. goldfish-deep WITH effortEscalation: "MP-05" is admitted on a single module.
++  const deepWithEsc = packageFixture({ agentType: "goldfish-deep", effortEscalation: "MP-05", parallelCorrection: true });
++  assert.equal(runDispatchBriefing(deepWithEsc.argv, depsOf(deepWithEsc.fx, { loadMapBundle: separatedMap })).ok, true);
++
++  // 3. Even WITHOUT parallelCorrection: true, when open Critic findings span mod-a and mod-b, a single cross-module monolith fixer is refused.
++  const crossPath = "plugins/y/other.mjs";
++  const monolith = packageFixture({ agentType: "goldfish-implementor", paths: [PATH_A, crossPath], newFiles: [crossPath] });
++  seedOpenCriticPacket(monolith.fx.root);
++  const refusedMonolith = runDispatchBriefing(monolith.argv, depsOf(monolith.fx, { loadMapBundle: separatedMap }));
++  assert.equal(refusedMonolith.ok, false);
++  assert.equal(refusedMonolith.code, "DBG-CORRECTION-CROSS-MODULE-MONOLITH");
++  assert.match(refusedMonolith.message, /mod-a, mod-b/u);
++
++  // 4. Touching a declared publicContracts interface file admits cross-module contract repair.
++  const contractPath = "plugins/x/public-api.mjs";
++  const sharedContract = packageFixture({
++    agentType: "goldfish-implementor",
++    paths: [contractPath, crossPath],
++    newFiles: [contractPath, crossPath],
++  });
++  seedOpenCriticPacket(sharedContract.fx.root);
++  assert.equal(runDispatchBriefing(sharedContract.argv, depsOf(sharedContract.fx, { loadMapBundle: separatedMap })).ok, true);
++});
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 1699c11428b47da5df616b0e9e897ed02da40af3..b5519a82e2b9922632330dcd3dd2e612e7961faf 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -133,7 +133,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   if (runner === "codex") {
+     const prepared = step("codex-native-dispatch-prepare.mjs", ["prepare", "--root", root, "--briefing", briefing]);
+     if (prepared.exit !== 0 || !["prepared", "not-applicable"].includes(prepared.value?.status)) return stopped(verb, "codex-prepare", asReason(prepared), "PREP-CODEX-PREPARE-FAILED");
+-    return outcome(verb, "ready", { ...common, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
++    return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
+   }
+   if (runner === "antigravity") {
+     return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+@@ -260,6 +260,7 @@ export function prepareCriticDispatch(input, deps = {}) {
+     };
+   });
+   const codexCriticLaunch = briefing.runner !== "codex" ? null : {
++    recommendedWaitTimeoutMs: 240000,
+     preflightOncePerMachine: `node ${HERE.replace(/\\/gu, "/")}/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute-codex-path> --receipt <absolute-new-scratch-receipt-path>`,
+     launchRoute: `node ${HERE.replace(/\\/gu, "/")}/codex-critic-launch-route.mjs --role critic --receipt <that-absolute-receipt-path>`,
+     highRiskRole: "critic-high-risk",

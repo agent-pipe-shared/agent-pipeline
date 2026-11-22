@@ -1,0 +1,1029 @@
+diff --git a/harness/reader-review-protocol.md b/harness/reader-review-protocol.md
+index ea5ed24dffe233460d46b7c1559e50542def844d..8aed51cc12555c23f8d7dbcf453b22fb861f9381 100644
+--- a/harness/reader-review-protocol.md
++++ b/harness/reader-review-protocol.md
+@@ -195,7 +195,8 @@ Closure validation does not provide a shipped prelaunch course controller.
+ 
+ ```
+ node harness/scripts/check-doc-reader-binding.mjs \
+-  --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot]
++  --root <root> --candidate <full40hex> --feature-id <safe-id> \
++  [--snapshot | --delta-snapshot [--previous-round <id>] [--previous-commit <full40hex>]]
+ ```
+ 
+ Unknown, duplicate and incomplete arguments fail. The check returns
+@@ -203,7 +204,13 @@ Unknown, duplicate and incomplete arguments fail. The check returns
+ reviewed identities, final docset digest, findings and
+ `committed-state-and-evidence-presence-only` assurance. Exit codes remain 0 for
+ pass, 1 for findings, 2 for usage/environment errors. `--snapshot` returns
+-`pipeline.doc-reader-docset-snapshot.v1`, never review success.
++`pipeline.doc-reader-docset-snapshot.v1`, never review success. `--delta-snapshot`
++returns `pipeline.doc-reader-delta-snapshot.v1`; when `1..6` covered documents
++changed without heading reordering (`deltaEligible: true`), round two may bind a
++single-stage `delta/<round>.md` + `disposition/<round>.json`
++(`pipeline.doc-reader-delta-binding-record.v1` or terminal v2 `mode:
++"delta-single"`), refusing findings on byte-identical documents with
++`RDB-DELTA-UNCHANGED-DOC` while still sealing the full 16-file `docsetSha256`.
+ 
+ Source release preflight accepts only the exact committed checker result and
+ candidate-matching local checker/dependency bytes. It does not launch Reader
+diff --git a/harness/scripts/check-doc-reader-binding.mjs b/harness/scripts/check-doc-reader-binding.mjs
+index 6e439d99d98b92387ffce64d62a36d4cb6c81347..ba27271d197a1c63f5d1f71e69150698dc7a94d4 100644
+--- a/harness/scripts/check-doc-reader-binding.mjs
++++ b/harness/scripts/check-doc-reader-binding.mjs
+@@ -41,8 +41,11 @@ export const READER_REVIEW_INPUT_PATHS = Object.freeze([
+ 
+ const CHECK_SCHEMA = "pipeline.doc-reader-binding-check.v1";
+ const SNAPSHOT_SCHEMA = "pipeline.doc-reader-docset-snapshot.v1";
++const DELTA_SNAPSHOT_SCHEMA = "pipeline.doc-reader-delta-snapshot.v1";
+ const RECORD_SCHEMA = "pipeline.doc-reader-binding-record.v1";
++const DELTA_RECORD_SCHEMA = "pipeline.doc-reader-delta-binding-record.v1";
+ const DISPOSITION_SCHEMA = "pipeline.doc-reader-disposition.v1";
++const DELTA_MAX_CHANGED_FILES = 6;
+ const SHA = /^[a-f0-9]{40}$/u;
+ const SHA256 = /^[a-f0-9]{64}$/u;
+ const FEATURE_ID = /^[a-z0-9][a-z0-9-]{0,62}$/u;
+@@ -182,6 +185,119 @@ export function snapshotHistoricalReaderDocumentation({ root = DEFAULT_ROOT, can
+     docsetSha256: docsetSha256(coverage, inputs), assurance: "committed-state-and-evidence-presence-only" });
+ }
+ 
++function markdownHeadings(bytes) {
++  let text = "";
++  try { text = decoder.decode(bytes); } catch { return []; }
++  const out = [];
++  let fenced = false;
++  for (const line of text.split(/\r?\n/u)) {
++    if (/^(?:```|~~~)/u.test(line)) { fenced = !fenced; continue; }
++    if (!fenced && /^#{1,6}[ \t]+\S/u.test(line)) out.push(line.trim());
++  }
++  return out;
++}
++
++function headingsWereReordered(beforeHeadings, afterHeadings) {
++  const sharedAfter = afterHeadings.filter((h) => beforeHeadings.includes(h));
++  let cursor = 0;
++  for (const h of sharedAfter) {
++    const idx = beforeHeadings.indexOf(h, cursor);
++    if (idx < 0) return true;
++    cursor = idx + 1;
++  }
++  return false;
++}
++
++function resolvePreviousReviewedCommit(resolvedRoot, candidateCommit, featureId, previousCommit, previousRound) {
++  if (typeof previousCommit === "string" && previousCommit !== "") {
++    const c = gitCommit(resolvedRoot, previousCommit);
++    const anc = git(resolvedRoot, ["merge-base", "--is-ancestor", c, candidateCommit], "utf8");
++    if (anc.status !== 0 || c === candidateCommit) throw new ReaderBindingError("binding", "previousCommit must be a strict ancestor of candidateCommit");
++    return c;
++  }
++  if (typeof previousRound !== "string" || !ROUND_ID.test(previousRound)) {
++    failUsage("--delta-snapshot requires --previous-round <safe-id> or --previous-commit <full40hex>");
++  }
++  const p1 = reportPath(featureId, "phase-one", previousRound, "md");
++  const added = git(resolvedRoot, ["log", "--format=%H", "--diff-filter=A", candidateCommit, "--", p1], "utf8");
++  const introCommit = added.status === 0 ? added.stdout.trim().split("\n").filter(Boolean).at(-1) : null;
++  if (!introCommit || !SHA.test(introCommit)) {
++    throw new ReaderBindingError("binding", `could not resolve previous round ${previousRound} from committed phase-one report`);
++  }
++  const parent = git(resolvedRoot, ["rev-parse", "--verify", `${introCommit}^1`], "utf8");
++  const resolvedParent = parent.status === 0 && SHA.test(parent.stdout.trim()) ? parent.stdout.trim() : introCommit;
++  return resolvedParent;
++}
++
++/** C37: Computes exact changed files, diff hunks, and single-stage delta eligibility across the 16-file docset. */
++export function snapshotDeltaReaderDocumentation({ root = DEFAULT_ROOT, candidate, featureId, previousCommit = null, previousRound = null } = {}) {
++  const safeFeatureId = validateFeatureId(featureId);
++  const resolvedRoot = resolve(root);
++  const candidateCommit = gitCommit(resolvedRoot, candidate);
++  const prevCommit = resolvePreviousReviewedCommit(resolvedRoot, candidateCommit, safeFeatureId, previousCommit, previousRound);
++  const current = snapshotReaderDocumentation({ root: resolvedRoot, candidate: candidateCommit, featureId: safeFeatureId });
++  const earlier = snapshotHistoricalReaderDocumentation({ root: resolvedRoot, candidate: prevCommit, featureId: safeFeatureId });
++  const prevDigestMap = new Map(earlier.coverage.map((entry) => [entry.path, entry.sha256]));
++  const changedFiles = [];
++  const unchangedFiles = [];
++  const diffHunks = [];
++  let headingsReordered = false;
++  for (const entry of current.coverage) {
++    if (prevDigestMap.get(entry.path) === entry.sha256) {
++      unchangedFiles.push(entry.path);
++    } else {
++      changedFiles.push(entry.path);
++      if (prevDigestMap.has(entry.path)) {
++        const beforeBytes = readBlob(resolvedRoot, prevCommit, entry.path, MAX_DOCUMENT_BYTES);
++        const afterBytes = readBlob(resolvedRoot, candidateCommit, entry.path, MAX_DOCUMENT_BYTES);
++        if (headingsWereReordered(markdownHeadings(beforeBytes), markdownHeadings(afterBytes))) headingsReordered = true;
++      }
++      const diff = git(resolvedRoot, ["diff", "--unified=0", prevCommit, candidateCommit, "--", entry.path], "utf8");
++      if (diff.status === 0) {
++        for (const m of diff.stdout.matchAll(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/gmu)) {
++          diffHunks.push({
++            path: entry.path,
++            oldStart: Number(m[1]),
++            oldLines: m[2] === undefined ? 1 : Number(m[2]),
++            newStart: Number(m[3]),
++            newLines: m[4] === undefined ? 1 : Number(m[4]),
++          });
++        }
++      }
++    }
++  }
++  const deltaEligible = changedFiles.length >= 1 && changedFiles.length <= DELTA_MAX_CHANGED_FILES && !headingsReordered;
++  return Object.freeze({
++    schema: DELTA_SNAPSHOT_SCHEMA,
++    candidateCommit,
++    previousCommit: prevCommit,
++    featureId: safeFeatureId,
++    changedFiles,
++    unchangedFiles,
++    diffHunks,
++    headingsReordered,
++    deltaEligible,
++    coverage: current.coverage,
++    inputs: current.inputs,
++    docsetSha256: current.docsetSha256,
++    assurance: "committed-state-and-evidence-presence-only",
++  });
++}
++
++function assertNoUnchangedDocFindings(reportText, unchangedFiles) {
++  const lines = reportText.split(/\r?\n/u);
++  const findingLine = /^\s*(?:[-*+]|\d+[.)])\s+|\bF\d+\b/u;
++  for (const line of lines) {
++    if (!findingLine.test(line)) continue;
++    for (const unchanged of unchangedFiles) {
++      const escaped = unchanged.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
++      if (new RegExp(`(?<![A-Za-z0-9_./-])${escaped}(?![A-Za-z0-9_.-])`, "u").test(line)) {
++        throw new ReaderBindingError("binding", `RDB-DELTA-UNCHANGED-DOC: delta reader report opens or cites finding on byte-identical document ${unchanged}`);
++      }
++    }
++  }
++}
++
+ function recordPath(featureId) { return `specs/${featureId}/evidence/reader-review/record.json`; }
+ function reportPath(featureId, phase, round, extension) { return `specs/${featureId}/evidence/reader-review/${phase}/${round}.${extension}`; }
+ function validateDigest(value, label) { if (typeof value !== "string" || !SHA256.test(value)) throw new ReaderBindingError("binding", `${label} must be a sha256 digest`); }
+@@ -273,8 +389,42 @@ export function checkReaderBinding({ root = DEFAULT_ROOT, candidate, featureId }
+       catch { throw new ReaderBindingError("binding", "terminal Reader: invalid or duplicate-key record JSON"); }
+       const terminal = verifyTerminalReaderCourse({ root: resolvedRoot, candidateCommit, featureId: safeFeatureId,
+         record: terminalRecord, api: { ReaderBindingError, git, gitTree, readBlob, sha256, sameJson,
+-          snapshotReaderDocumentation, snapshotHistoricalReaderDocumentation, READER_REVIEW_PATHS, READER_REVIEW_INPUT_PATHS } });
++          snapshotReaderDocumentation, snapshotHistoricalReaderDocumentation, snapshotDeltaReaderDocumentation, assertNoUnchangedDocFindings, READER_REVIEW_PATHS, READER_REVIEW_INPUT_PATHS } });
+       reviewedCommit = terminal.reviewedCommit; docset = terminal.docsetSha256;
++    } else if (stored.value.schema === DELTA_RECORD_SCHEMA) {
++      const record = stored.value;
++      exactObject(record, ["changedPaths", "coverage", "delta", "disposition", "docsetSha256", "inputs", "previousReviewedCommit", "reviewedCommit", "reviewedTree", "schema"], "reader delta binding record");
++      if (typeof record.reviewedCommit !== "string" || !SHA.test(record.reviewedCommit) || typeof record.previousReviewedCommit !== "string" || !SHA.test(record.previousReviewedCommit) || typeof record.reviewedTree !== "string" || !SHA.test(record.reviewedTree)) {
++        throw new ReaderBindingError("binding", "reader delta binding record has invalid identity fields");
++      }
++      validateDigest(record.docsetSha256, "record.docsetSha256");
++      validateCoverage(record.coverage);
++      exactObject(record.inputs, ["capabilityInventorySha256", "governanceSha256", "readerProtocolSha256"], "record.inputs");
++      for (const [key, value] of Object.entries(record.inputs)) validateDigest(value, `record.inputs.${key}`);
++      const deltaRound = validateReportRef(record.delta, "delta", safeFeatureId, "delta", "md");
++      const dispositionRound = validateReportRef(record.disposition, "disposition", safeFeatureId, "disposition", "json");
++      if (deltaRound !== dispositionRound) throw new ReaderBindingError("binding", "delta and disposition must use one round identifier");
++      reviewedCommit = record.reviewedCommit;
++      const anc = git(resolvedRoot, ["merge-base", "--is-ancestor", reviewedCommit, candidateCommit], "utf8");
++      if (anc.status !== 0) throw new ReaderBindingError("binding", "reviewedCommit is not an ancestor of candidateCommit");
++      if (gitTree(resolvedRoot, reviewedCommit) !== record.reviewedTree) throw new ReaderBindingError("binding", "reviewedTree does not match reviewedCommit");
++      const deltaSnap = snapshotDeltaReaderDocumentation({ root: resolvedRoot, candidate: reviewedCommit, featureId: safeFeatureId, previousCommit: record.previousReviewedCommit });
++      if (!deltaSnap.deltaEligible || !sameJson(record.changedPaths, deltaSnap.changedFiles)) {
++        throw new ReaderBindingError("binding", "RDB-DELTA-NOT-ELIGIBLE: single-stage delta closure requires 1..6 changed documents without heading reordering");
++      }
++      const current = snapshotReaderDocumentation({ root: resolvedRoot, candidate: candidateCommit, featureId: safeFeatureId });
++      docset = current.docsetSha256;
++      if (record.docsetSha256 !== deltaSnap.docsetSha256 || record.docsetSha256 !== current.docsetSha256 || !sameJson(record.coverage, current.coverage) || !sameJson(record.inputs, current.inputs)) {
++        throw new ReaderBindingError("binding", "record does not bind identical reviewed and candidate documentation inputs");
++      }
++      const deltaBytes = readBlob(resolvedRoot, candidateCommit, record.delta.path, MAX_REPORT_BYTES);
++      let deltaText;
++      try { deltaText = decoder.decode(deltaBytes); } catch { throw new ReaderBindingError("binding", "delta report must be valid UTF-8"); }
++      if (deltaText.trim().length === 0 || sha256(deltaBytes) !== record.delta.sha256) throw new ReaderBindingError("binding", "delta report empty or digest mismatch");
++      assertNoUnchangedDocFindings(deltaText, deltaSnap.unchangedFiles);
++      const disposition = readUtf8Json(resolvedRoot, candidateCommit, record.disposition.path, MAX_DISPOSITION_BYTES, "reader disposition");
++      if (sha256(disposition.bytes) !== record.disposition.sha256) throw new ReaderBindingError("binding", "reader disposition digest mismatch");
++      validateDisposition(resolvedRoot, reviewedCommit, disposition.value, deltaRound);
+     } else {
+     const { record, round } = readAndValidateRecord(resolvedRoot, candidateCommit, safeFeatureId);
+     reviewedCommit = record.reviewedCommit;
+@@ -295,26 +445,40 @@ export function checkReaderBinding({ root = DEFAULT_ROOT, candidate, featureId }
+ }
+ 
+ function parseCli(argv) {
+-  const values = { snapshot: false };
+-  const options = new Set(["--root", "--candidate", "--feature-id", "--snapshot"]);
++  const values = { snapshot: false, "delta-snapshot": false };
++  const options = new Set(["--root", "--candidate", "--feature-id", "--snapshot", "--delta-snapshot", "--previous-round", "--previous-commit"]);
+   for (let index = 0; index < argv.length; index += 1) {
+     const arg = argv[index];
+-    if (!options.has(arg) || (arg === "--snapshot" && values.snapshot) || (arg !== "--snapshot" && values[arg.slice(2)] !== undefined)) failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot]");
++    if (!options.has(arg) || (arg === "--snapshot" && values.snapshot) || (arg === "--delta-snapshot" && values["delta-snapshot"]) || (arg !== "--snapshot" && arg !== "--delta-snapshot" && values[arg.slice(2)] !== undefined)) {
++      failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot | --delta-snapshot [--previous-round <id>] [--previous-commit <full40hex>]]");
++    }
+     if (arg === "--snapshot") { values.snapshot = true; continue; }
++    if (arg === "--delta-snapshot") { values["delta-snapshot"] = true; continue; }
+     const value = argv[++index];
+     if (value === undefined || value.startsWith("--")) failUsage(`missing value for ${arg}`);
+     values[arg.slice(2)] = value;
+   }
+-  if (typeof values.root !== "string" || typeof values.candidate !== "string" || typeof values["feature-id"] !== "string") failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot]");
+-  return { root: values.root, candidate: values.candidate, featureId: values["feature-id"], snapshot: values.snapshot };
++  if (values.snapshot && values["delta-snapshot"]) failUsage("--snapshot and --delta-snapshot are mutually exclusive");
++  if (typeof values.root !== "string" || typeof values.candidate !== "string" || typeof values["feature-id"] !== "string") {
++    failUsage("usage: --root <root> --candidate <full40hex> --feature-id <safe-id> [--snapshot | --delta-snapshot [--previous-round <id>] [--previous-commit <full40hex>]]");
++  }
++  return {
++    root: values.root,
++    candidate: values.candidate,
++    featureId: values["feature-id"],
++    snapshot: values.snapshot,
++    deltaSnapshot: values["delta-snapshot"],
++    previousRound: values["previous-round"] ?? null,
++    previousCommit: values["previous-commit"] ?? null,
++  };
+ }
+ 
+ if (process.argv[1] && resolve(process.argv[1]) === resolve(fileURLToPath(import.meta.url))) {
+   try {
+     const args = parseCli(process.argv.slice(2));
+-    const result = args.snapshot ? snapshotReaderDocumentation(args) : checkReaderBinding(args);
++    const result = args.deltaSnapshot ? snapshotDeltaReaderDocumentation(args) : (args.snapshot ? snapshotReaderDocumentation(args) : checkReaderBinding(args));
+     process.stdout.write(`${JSON.stringify(result)}\n`);
+-    process.exitCode = args.snapshot || result.status === "passed" ? 0 : (result.findings.some((finding) => /^(?:ENVIRONMENT|USAGE)\b/u.test(finding)) ? 2 : 1);
++    process.exitCode = args.snapshot || args.deltaSnapshot || result.status === "passed" ? 0 : (result.findings.some((finding) => /^(?:ENVIRONMENT|USAGE)\b/u.test(finding)) ? 2 : 1);
+   } catch (error) {
+     process.stderr.write(`${error.message}\n`);
+     process.exitCode = 2;
+diff --git a/harness/scripts/doc-reader-course-budget.test.mjs b/harness/scripts/doc-reader-course-budget.test.mjs
+index 572b506581654290d143eafc36efb53ed6016907..9458152453b620750baa1d553b7d193cedfaff31 100644
+--- a/harness/scripts/doc-reader-course-budget.test.mjs
++++ b/harness/scripts/doc-reader-course-budget.test.mjs
+@@ -7,7 +7,7 @@ import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,rmSync} from 'node:fs';
+ import {join,dirname,resolve} from 'node:path';
+ import {fileURLToPath} from 'node:url';
+ import {registerTestCaseCompletion} from '../../plugins/pipeline-core/lib/test-case-completion.mjs';
+-import {READER_REVIEW_PATHS,READER_REVIEW_INPUT_PATHS,checkReaderBinding,snapshotReaderDocumentation,snapshotHistoricalReaderDocumentation} from './check-doc-reader-binding.mjs';
++import {READER_REVIEW_PATHS,READER_REVIEW_INPUT_PATHS,checkReaderBinding,snapshotReaderDocumentation,snapshotHistoricalReaderDocumentation,snapshotDeltaReaderDocumentation} from './check-doc-reader-binding.mjs';
+ 
+ const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
+ const completionCases=[];
+@@ -142,6 +142,47 @@ test('missing paired report and stale publication digest cannot close',t=>{
+   const second=fixture(t);second.record.rounds[1].phaseOne.publication.rawSha256='b'.repeat(64);second.refresh();failed(second);
+ });
+ test('reviewed snapshot must be real ancestor with exact tree',t=>{const fx=fixture(t);fx.record.rounds[0].reviewed.tree='f'.repeat(40);fx.refresh();failed(fx);});
++test('C37 delta-snapshot admits single-stage delta round for <=6 changed docs and refuses RDB-DELTA-UNCHANGED-DOC',t=>{
++  const fx=fixture(t,{count:1});
++  const r1Commit=fx.record.rounds[0].reviewed.commit;
++  fx.write('README.md','# README\nTargeted two-line correction after round 1.\n');
++  const r2Reviewed=fx.commit('Round 1 targeted doc edit');
++  const deltaSnap=snapshotDeltaReaderDocumentation({root:fx.root,candidate:r2Reviewed,featureId:fx.featureId,previousRound:'round-1'});
++  assert.equal(deltaSnap.deltaEligible,true);
++  assert.deepEqual(deltaSnap.changedFiles,['README.md']);
+ 
+-if(completionCases.length!==24)throw new Error('Reader budget completion case count drift');
++  const deltaPath=fx.prefix+'delta/round-2.md';
++  const cleanDelta=Buffer.from('# Delta reader round 2\n- Verified README.md correction; no remaining defects.\n');
++  fx.write(deltaPath,cleanDelta);
++  const dispPath=fx.prefix+'disposition/round-2.json';
++  fx.json(dispPath,{schema:'pipeline.doc-reader-disposition.v1',round:'round-2',status:'no-findings',findings:[]});
++  fx.json(fx.recordPath,{
++    schema:'pipeline.doc-reader-delta-binding-record.v1',
++    previousReviewedCommit:r1Commit,
++    reviewedCommit:r2Reviewed,
++    reviewedTree:fx.git(['rev-parse',r2Reviewed+'^{tree}']),
++    changedPaths:['README.md'],
++    coverage:deltaSnap.coverage,
++    inputs:deltaSnap.inputs,
++    docsetSha256:deltaSnap.docsetSha256,
++    delta:{path:deltaPath,sha256:hash(cleanDelta)},
++    disposition:{path:dispPath,sha256:hash(readFileSync(join(fx.root,dispPath)))},
++  });
++  fx.commit('Bind single-stage delta closure');
++  const okRes=fx.check();
++  assert.equal(okRes.status,'passed',okRes.findings.join('\n'));
++  assert.equal(okRes.docsetSha256,deltaSnap.docsetSha256);
++
++  const badDelta=Buffer.from('# Delta reader round 2\n- F9: SETUP.md line 2 should be reworded.\n');
++  fx.write(deltaPath,badDelta);
++  const badRec=JSON.parse(readFileSync(join(fx.root,fx.recordPath),'utf8'));
++  badRec.delta.sha256=hash(badDelta);
++  fx.json(fx.recordPath,badRec);
++  fx.commit('Tamper delta report to cite unchanged SETUP.md');
++  const refused=fx.check();
++  assert.equal(refused.status,'failed');
++  assert.match(refused.findings.join('\n'),/RDB-DELTA-UNCHANGED-DOC/);
++});
++
++if(completionCases.length!==25)throw new Error('Reader budget completion case count drift');
+ registerTestCaseCompletion({cases:completionCases,fd:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD??3),maxBytes:Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES??65536)});
+diff --git a/harness/scripts/doc-reader-terminal-binding.mjs b/harness/scripts/doc-reader-terminal-binding.mjs
+index bfb7650f2f516b612da817dfa609cdf7602bcf1e..4c8992f1014d8b867ca94e2b3db026b1021da3e6 100644
+--- a/harness/scripts/doc-reader-terminal-binding.mjs
++++ b/harness/scripts/doc-reader-terminal-binding.mjs
+@@ -90,8 +90,9 @@ export function verifyTerminalReaderCourse({root,candidateCommit,featureId,recor
+     ||!api.sameJson(record.final.inputs,finalNow.inputs))fail('post-closure document or input drift');
+   for(let index=0;index<roundCount;index++){
+     const round=record.rounds[index],batch=record.correctionBatches[index];
+-    closed(round,['id','mode','reviewed','phaseOne','phaseTwo','disposition'],'round');
+-    if(!id.test(round.id??'')||roundIds.has(round.id)||!(index%2===0?['complete']:['complete','corrections-only']).includes(round.mode))fail('round ordering or mode');
++    const isSingleDelta=v2&&index===1&&round?.mode==='delta-single';
++    closed(round,isSingleDelta?['id','mode','reviewed','delta','disposition']:['id','mode','reviewed','phaseOne','phaseTwo','disposition'],'round');
++    if(!id.test(round.id??'')||roundIds.has(round.id)||!(index%2===0?['complete']:(v2?['complete','corrections-only','delta-single']:['complete','corrections-only'])).includes(round.mode))fail('round ordering or mode');
+     roundIds.add(round.id);snapshot(round.reviewed,true);
+     closed(batch,['afterRound','commits'],'correction batch');
+     if(batch.afterRound!==index+1||!Array.isArray(batch.commits)||batch.commits.length<1||batch.commits.length>32)fail('correction batch bound');
+@@ -106,8 +107,17 @@ export function verifyTerminalReaderCourse({root,candidateCommit,featureId,recor
+     const changeCommits=changed.stdout.trim()?changed.stdout.trim().split('\n'):[];
+     if(changeCommits.length>32||!api.sameJson([...new Set(changeCommits)].sort(),[...batch.commits].sort()))fail('unlisted correction or input change');
+     const texts={};
+-    for(const [field,phase] of [['phaseOne','phase-one'],['phaseTwo','phase-two']]){
+-      const path=prefix+phase+'/'+round.id+'.md';expectedPaths.add(path);texts[field]=report(round[field],path,field,round.reviewed.commit,upper);
++    if(isSingleDelta){
++      if(typeof api.snapshotDeltaReaderDocumentation!=='function'||typeof api.assertNoUnchangedDocFindings!=='function')fail('delta reader API unavailable');
++      const deltaSnap=api.snapshotDeltaReaderDocumentation({root,candidate:round.reviewed.commit,featureId,previousCommit:record.rounds[0].reviewed.commit});
++      if(!deltaSnap.deltaEligible)fail('RDB-DELTA-NOT-ELIGIBLE');
++      const deltaPath=prefix+'delta/'+round.id+'.md';expectedPaths.add(deltaPath);
++      const deltaText=report(round.delta,deltaPath,'delta',round.reviewed.commit,upper);
++      api.assertNoUnchangedDocFindings(deltaText,deltaSnap.unchangedFiles);
++    }else{
++      for(const [field,phase] of [['phaseOne','phase-one'],['phaseTwo','phase-two']]){
++        const path=prefix+phase+'/'+round.id+'.md';expectedPaths.add(path);texts[field]=report(round[field],path,field,round.reviewed.commit,upper);
++      }
+     }
+     const path=prefix+'disposition/'+round.id+'.json';expectedPaths.add(path);
+     const disposition=jsonRef(round.disposition,path,256*1024,'disposition');
+@@ -175,10 +185,11 @@ export function verifyTerminalReaderCourse({root,candidateCommit,featureId,recor
+     }
+   }
+   // Include added-then-deleted reports: changing round IDs cannot erase a fifth committed round.
+-  const history=api.git(root,['log','--format=','--name-only','--diff-filter=A',candidateCommit,'--',prefix+'phase-one/',prefix+'phase-two/',prefix+'disposition/'],'utf8');
++  const evidenceDirs=[prefix+'phase-one/',prefix+'phase-two/',prefix+'delta/',prefix+'disposition/'];
++  const history=api.git(root,['log','--format=','--name-only','--diff-filter=A',candidateCommit,'--',...evidenceDirs],'utf8');
+   if(history.status!==0||history.stdout.length>1024*1024)fail('course evidence history unavailable');
+   for(const path of history.stdout.split('\n').filter(Boolean))if(!expectedPaths.has(path))fail(v2?'unlisted fourth or renamed committed round':'unlisted fifth or renamed committed round');
+-  const tree=api.git(root,['ls-tree','-r','--name-only',candidateCommit,'--',prefix+'phase-one/',prefix+'phase-two/',prefix+'disposition/'],'utf8');
++  const tree=api.git(root,['ls-tree','-r','--name-only',candidateCommit,'--',...evidenceDirs],'utf8');
+   if(tree.status!==0||!api.sameJson(tree.stdout.trim().split('\n').sort(),[...expectedPaths].sort()))fail('missing or extra round evidence');
+   const fourth=record.rounds[lastIndex].reviewed.inputs,final=record.final.inputs;
+   if(fourth.capabilityInventorySha256!==final.capabilityInventorySha256||fourth.governanceSha256!==final.governanceSha256)fail('unreviewed inventory or governance transition');
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index 36ced51e752dcb0b0c4973912295a16091e0e3ee..f83307454f0b3b4eed79a59f7e32ef1a28326d1f 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -24,6 +24,7 @@ import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCod
+ import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
+ import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+ import { evaluateCorrectionWavePolicy } from "../lib/correction-wave-policy.mjs";
++import { hasPriorDesignReviewReceipt, verifyDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } from "../lib/windows-authority-readiness.mjs";
+ import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
+@@ -544,9 +545,18 @@ if (isDirectInvocation(import.meta.url)) {
+     if (!/readiness-reviewer/u.test(String(entry.dispatch.subagentType ?? ""))) continue;
+     const reviewRoot = resolve(process.env.CLAUDE_PROJECT_DIR || (typeof input.cwd === "string" && isAbsolute(input.cwd) ? input.cwd : process.cwd()));
+     const reviewCommonDir = resolveGitCommonDir(reviewRoot);
+-    if (typeof reviewCommonDir !== "string" || reviewCommonDir === "") continue;
+-    const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
+-    if (finding !== null) entry.policy.findings.push(finding);
++    if (typeof reviewCommonDir === "string" && reviewCommonDir !== "") {
++      const finding = designReviewRoundFinding({ subagentType: entry.dispatch.subagentType, unreceiptedRounds: listUnreceiptedDesignReviewRounds({ commonDir: reviewCommonDir }) });
++      if (finding !== null) entry.policy.findings.push(finding);
++    }
++    const priorReceipt = hasPriorDesignReviewReceipt(reviewRoot);
++    if (priorReceipt !== null && !verifyDesignReviewBriefing(entry.dispatch.prompt).ok
++      && !entry.policy.findings.some((f) => f.code === "DBG-DESIGN-REVIEW-NOT-GENERATED")) {
++      entry.policy.findings.push({
++        code: "DBG-DESIGN-REVIEW-NOT-GENERATED",
++        why: `prior receipt ${priorReceipt} already exists for the active feature, so the next readiness-reviewer round is a delta and MUST use a generator-stamped diff briefing; repair: run \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> --previous ${priorReceipt}\` and dispatch the generated briefing intact`,
++      });
++    }
+   }
+   // W7 A: a pipeline-core Goldfish or Critic dispatch whose prompt is not template-shaped is announced, never refused for it.
+   for (const { dispatch } of evaluated) {
+diff --git a/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs b/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
+index 8e3a60b8a34414497e7a6b39ae794e0d58dae643..020707efd2fd7c842974760c73557b61c6bccaf5 100644
+--- a/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
++++ b/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
+@@ -20,6 +20,7 @@ import { prepareRoleDispatchBatch } from "./role-dispatch-preflight.mjs";
+ import { evaluateDispatchModel } from "./dispatch-model-enforcement.mjs";
+ import { isShippedPipelineAgentType } from "./dispatch-policy.mjs";
+ import { verifyAgyCriticEnvelope } from "./critic-briefing-build.mjs";
++import { hasPriorDesignReviewReceipt, verifyDesignReviewBriefing } from "./design-review-briefing.mjs";
+ 
+ export const AGY_NATIVE_BATCH_ARTIFACT_SCHEMA = "pipeline.antigravity-native-dispatch-batch.v1";
+ export const AGY_NATIVE_BATCH_PREPARATION_SCHEMA = "pipeline.antigravity-native-dispatch-preparation.v1";
+@@ -194,9 +195,17 @@ function publishReplacingRetirable({ temporary, path, state, nativeSubagents, ca
+ 
+ function criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp = false }) {
+   const activeCriticPackets = existsSync(join(state.commonDir, "agent-pipeline", "critic-packets"));
++  const priorDesignReceipt = hasPriorDesignReviewReceipt(state.physicalRoot);
+   for (const entry of nativeSubagents) {
+-    if (bareRole(entry.TypeName) !== "critic") continue;
++    const role = bareRole(entry.TypeName);
+     const prompt = String(entry.Prompt ?? "");
++    if (role === "readiness-reviewer" && (priorDesignReceipt !== null || prompt.includes("pipeline-design-review-briefing:")) && !verifyDesignReviewBriefing(prompt).ok) {
++      return {
++        ...rejected("DBG-DESIGN-REVIEW-NOT-GENERATED", "nativeSubagents.Prompt"),
++        repair: `build the delta readiness-reviewer briefing with \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>${priorDesignReceipt ? ` --previous ${priorDesignReceipt}` : ""}\` and pass its stamped text intact`,
++      };
++    }
++    if (role !== "critic") continue;
+     const carriesStamp = prompt.includes("<!-- pipeline-agy-critic-envelope:");
+     if ((carriesStamp || requireCriticEnvelopeStamp || activeCriticPackets) && !verifyAgyCriticEnvelope(prompt).ok) {
+       return {
+diff --git a/plugins/pipeline-core/lib/design-review-briefing.mjs b/plugins/pipeline-core/lib/design-review-briefing.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..f61448d33db684b0e4bec11569a357a73d24ebdd
+--- /dev/null
++++ b/plugins/pipeline-core/lib/design-review-briefing.mjs
+@@ -0,0 +1,201 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C37-ENFORCE-DESIGN-AND-READER-DELTA: Generator-stamped readiness-reviewer briefings
++ * (`DBG-DESIGN-REVIEW-NOT-GENERATED`) and deterministic diff-only delta artifacts
++ * (`scratch/design-review/delta-r<N>.diff`) across Claude Code, Codex, and Antigravity.
++ *
++ * Top-level module evaluation performs zero filesystem or process I/O.
++ */
++import { createHash } from "node:crypto";
++import { spawnSync } from "node:child_process";
++import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
++import { dirname, join, resolve } from "node:path";
++import { DESIGN_REVIEW_POLICY_ROUNDS, parseDesignReviewReceipt } from "./design-review-receipt.mjs";
++
++export const DESIGN_REVIEW_BRIEFING_MARKER = "pipeline-design-review-briefing:v1";
++const MARKER_LINE = /^<!-- pipeline-design-review-briefing:v1 (\{[^\r\n]+\}) -->\n/u;
++const SAFE_REL_PATH = /^(?![/\\])(?!.*\.\.)(?!.*\/\/)[\x21-\x7e]{1,240}$/u;
++const FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
++const HEX_SHA = /^[a-f0-9]{7,40}$/iu;
++
++const sha256 = (value) => createHash("sha256").update(value).digest("hex");
++
++function normalizeSlotBody(body) {
++  return String(body ?? "")
++    .replace(/\r\n/gu, "\n")
++    .replace(/^Ruleset-SHA:\s*\S+;\s*Model:\s*\S+;\s*effort\s+\S+\.$/gmu, "Ruleset-SHA: <SLOT>; Model: <SLOT>; effort <SLOT>.")
++    .trim();
++}
++
++export function stampDesignReviewBriefing(bodyText, meta = {}) {
++  const cleanBody = String(bodyText ?? "").replace(/\r\n/gu, "\n").replace(MARKER_LINE, "").trim();
++  const payload = {
++    kind: meta.kind === "delta" ? "delta" : "initial",
++    round: Number.isSafeInteger(meta.round) && meta.round >= 1 ? meta.round : 1,
++    featureId: typeof meta.featureId === "string" ? meta.featureId : "feature",
++    previousReceiptSha256: typeof meta.previousReceiptSha256 === "string" ? meta.previousReceiptSha256 : null,
++    bodySha256: sha256(normalizeSlotBody(cleanBody)),
++  };
++  return `<!-- ${DESIGN_REVIEW_BRIEFING_MARKER} ${JSON.stringify(payload)} -->\n${cleanBody}\n`;
++}
++
++export function verifyDesignReviewBriefing(promptText) {
++  const normalized = String(promptText ?? "").replace(/\r\n/gu, "\n");
++  const match = MARKER_LINE.exec(normalized);
++  if (match === null) {
++    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "missing generator stamp" };
++  }
++  let meta;
++  try { meta = JSON.parse(match[1]); } catch {
++    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "malformed generator stamp JSON" };
++  }
++  const rest = normalized.slice(match[0].length);
++  const expected = sha256(normalizeSlotBody(rest));
++  if (typeof meta?.bodySha256 !== "string" || meta.bodySha256 !== expected) {
++    return { ok: false, code: "DBG-DESIGN-REVIEW-NOT-GENERATED", reason: "tampered briefing body after stamp" };
++  }
++  return { ok: true, meta };
++}
++
++/** True when a prompt text explicitly claims to be a Round 2/3 delta readiness review. */
++export function claimsDeltaDesignReview(promptText) {
++  const text = String(promptText ?? "");
++  return /\b(?:delta\s+(?:readiness|design)\s+review|design-review-[12]\.receipt\.json|delta-r[23]\.diff)\b/iu.test(text);
++}
++
++/**
++ * Inspect `<root>` for an existing design-review receipt of the active feature (or any feature when `.claude/pipeline-state.json` names it).
++ * Returns the repo-relative receipt path when found, else `null`.
++ */
++export function hasPriorDesignReviewReceipt(root) {
++  if (typeof root !== "string" || root === "") return null;
++  try {
++    const stateFile = join(root, ".claude", "pipeline-state.json");
++    let activeFeature = null;
++    if (existsSync(stateFile)) {
++      const state = JSON.parse(readFileSync(stateFile, "utf8"));
++      if (typeof state?.activeFeature === "string" && FEATURE_ID.test(state.activeFeature)) activeFeature = state.activeFeature;
++      else if (typeof state?.activeFeature?.id === "string" && FEATURE_ID.test(state.activeFeature.id)) activeFeature = state.activeFeature.id;
++    }
++    const candidates = activeFeature !== null ? [activeFeature] : [];
++    for (const feat of candidates) {
++      const reviewDir = join(root, "specs", feat, "review");
++      if (!existsSync(reviewDir)) continue;
++      const receipts = readdirSync(reviewDir).filter((name) => name.endsWith(".receipt.json")).sort();
++      if (receipts.length > 0) return `specs/${feat}/review/${receipts[receipts.length - 1]}`;
++    }
++  } catch { /* ignore unreadable state */ }
++  return null;
++}
++
++function computeDeltaDiffText(root, previousCommit, changedPaths) {
++  if (changedPaths.length === 0) return "# No bound source document changed; withdrawal-only delta check.\n";
++  if (typeof previousCommit === "string" && HEX_SHA.test(previousCommit)) {
++    const res = spawnSync("git", ["-C", root, "diff", "--unified=3", previousCommit, "--", ...changedPaths], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
++    if (res.status === 0 && res.stdout.trim() !== "") return res.stdout;
++  }
++  const fallback = spawnSync("git", ["-C", root, "diff", "--unified=3", "HEAD~1", "--", ...changedPaths], { encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
++  if (fallback.status === 0 && fallback.stdout.trim() !== "") return fallback.stdout;
++  return changedPaths.map((rel) => {
++    const content = readFileSync(resolve(root, rel), "utf8");
++    return `--- a/${rel}\n+++ b/${rel}\n@@ changed source (${Buffer.byteLength(content, "utf8")} bytes) @@\n${content}`;
++  }).join("\n");
++}
++
++export function buildDesignReviewBriefing({
++  root,
++  featureId,
++  prdPath,
++  specPath,
++  companionPaths = [],
++  previousPath = null,
++  previousCommit = null,
++  rulesetSha = "00000000",
++  modelId = "<FILL_MODEL>",
++  effort = "high",
++  outPath = null,
++} = {}) {
++  if (!FEATURE_ID.test(String(featureId ?? ""))) return { ok: false, code: "DRB-FEATURE-INVALID", message: `--feature ${JSON.stringify(featureId)} must match ^[a-z][a-z0-9-]{0,63}$` };
++  const allPaths = [prdPath, specPath, ...companionPaths];
++  if (allPaths.some((p) => typeof p !== "string" || !SAFE_REL_PATH.test(p) || !existsSync(resolve(root, p)))) {
++    return { ok: false, code: "DRB-SOURCE-MISSING", message: "every --prd, --spec, and --companion path must be a safe existing repository-relative file" };
++  }
++  const sourceDigests = new Map(allPaths.map((p) => [p, sha256(readFileSync(resolve(root, p)))]));
++
++  let kind = "initial";
++  let round = 1;
++  let previousReceiptSha256 = null;
++  let bodyLines;
++  let deltaDiffPath = null;
++
++  if (previousPath !== null) {
++    if (typeof previousPath !== "string" || !SAFE_REL_PATH.test(previousPath) || !existsSync(resolve(root, previousPath))) {
++      return { ok: false, code: "DRB-PREVIOUS-MISSING", message: `--previous ${JSON.stringify(previousPath)} does not exist` };
++    }
++    const parsed = parseDesignReviewReceipt(readFileSync(resolve(root, previousPath)));
++    if (!parsed.ok) return { ok: false, code: parsed.code, message: `previous receipt invalid (${parsed.code})` };
++    const earlier = parsed.receipt;
++    if (earlier.round >= DESIGN_REVIEW_POLICY_ROUNDS) {
++      return { ok: false, code: "DRR-ROUND-CAP", message: `previous receipt is already round ${earlier.round} (max ${DESIGN_REVIEW_POLICY_ROUNDS})` };
++    }
++    kind = "delta";
++    round = earlier.round + 1;
++    previousReceiptSha256 = parsed.sha256;
++    const prevMap = new Map([
++      [earlier.sources.prd.path, earlier.sources.prd.sha256],
++      [earlier.sources.spec.path, earlier.sources.spec.sha256],
++      ...earlier.sources.companions.map((c) => [c.path, c.sha256]),
++    ]);
++    const changedPaths = allPaths.filter((p) => prevMap.get(p) !== sourceDigests.get(p));
++    const unchangedPaths = allPaths.filter((p) => prevMap.get(p) === sourceDigests.get(p));
++    deltaDiffPath = `scratch/design-review/delta-r${round}.diff`;
++    const diffText = computeDeltaDiffText(root, previousCommit, changedPaths);
++    mkdirSync(dirname(resolve(root, deltaDiffPath)), { recursive: true });
++    writeFileSync(resolve(root, deltaDiffPath), diffText, "utf8");
++
++    bodyLines = [
++      `Independent readiness delta check (round ${round} of ${DESIGN_REVIEW_POLICY_ROUNDS}). Construct findings strictly from the prior open IDs and delta diff below.`,
++      "",
++      `FEATURE: ${featureId}`,
++      `PREVIOUS RECEIPT: ${previousPath} (sha256=${previousReceiptSha256})`,
++      `PRIOR OPEN BLOCKING FINDINGS: ${earlier.openFindingIds.length > 0 ? earlier.openFindingIds.join(", ") : "none"}`,
++      `CHANGED SOURCES: ${changedPaths.length > 0 ? changedPaths.join(" ") : "none"}`,
++      `UNCHANGED SOURCES (DO NOT MINT NEW BLOCKING FINDINGS): ${unchangedPaths.length > 0 ? unchangedPaths.join(" ") : "none"}`,
++      `DELTA DIFF: ${deltaDiffPath}`,
++      "",
++      `TASK FRAME: project design-readiness; round ${round}; mode delta;`,
++      `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
++      "- **Tool budget (hard cap, first-class field):** ≤20 tool uses.",
++    ];
++  } else {
++    bodyLines = [
++      "Independent readiness full check (round 1). Construct findings strictly from the bound design references below.",
++      "",
++      `FEATURE: ${featureId}`,
++      `PRD: ${prdPath}`,
++      `SPEC: ${specPath}`,
++      ...(companionPaths.length > 0 ? [`COMPANIONS: ${companionPaths.join(" ")}`] : []),
++      "",
++      "TASK FRAME: project design-readiness; round 1; mode initial;",
++      `Ruleset-SHA: ${rulesetSha}; Model: ${modelId}; effort ${effort}.`,
++      "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
++    ];
++  }
++
++  const briefingText = stampDesignReviewBriefing(bodyLines.join("\n"), { kind, round, featureId, previousReceiptSha256 });
++  const targetRel = outPath ?? `scratch/design-review/readiness-r${round}.briefing.md`;
++  if (!SAFE_REL_PATH.test(targetRel) || !targetRel.startsWith("scratch/")) {
++    return { ok: false, code: "DRB-OUT-INVALID", message: "--out must be a safe scratch/*.md path" };
++  }
++  mkdirSync(dirname(resolve(root, targetRel)), { recursive: true });
++  writeFileSync(resolve(root, targetRel), briefingText, "utf8");
++  return {
++    ok: true,
++    kind,
++    round,
++    briefingPath: targetRel,
++    deltaDiffPath,
++    briefingSha256: sha256(briefingText),
++    text: briefingText,
++  };
++}
+diff --git a/plugins/pipeline-core/lib/design-review-receipt.mjs b/plugins/pipeline-core/lib/design-review-receipt.mjs
+index bbb0790fa8135e1839a7299f328ff2d92b6414c8..3c7644d8ea724e6ac2f71420ac4b182295b0afee 100644
+--- a/plugins/pipeline-core/lib/design-review-receipt.mjs
++++ b/plugins/pipeline-core/lib/design-review-receipt.mjs
+@@ -44,6 +44,7 @@ const FEATURE_ID = /^[a-z][a-z0-9-]{0,63}$/u;
+ const RUNNER = /^[a-z][a-z0-9-]{0,63}$/u;
+ const MODEL = /^[A-Za-z0-9][A-Za-z0-9._:\[\]-]{0,127}$/u;
+ const FINDING_ID = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7}$/u;
++const QUESTION_FINDING_ID = /^(?:DESIGN-)?QUESTION[-_]/iu;
+ const DRIVE_PREFIX = /^[A-Za-z]:/u;
+ 
+ const RECEIPT_KEYS = [
+@@ -425,6 +426,7 @@ export function createDesignReviewReceipt(input) {
+   if (!sourcesAreAcceptable(normalized.prd.path, normalized.spec.path, companionPaths)) return refuse("DRR-SOURCES");
+   const ids = [...openFindingIds].sort(compareUnits);
+   if (!findingIdsAreAcceptable(ids)) return refuse("DRR-FINDING-IDS");
++  if (ids.some((id) => QUESTION_FINDING_ID.test(id))) return refuse("DRR-QUESTION-NOT-BLOCKING");
+ 
+   let kind = "initial";
+   let round = 1;
+@@ -442,6 +444,60 @@ export function createDesignReviewReceipt(input) {
+       const withdrawn = earlier.openFindingIds.filter((id) => !ids.includes(id));
+       if (withdrawn.length === 0 || !ids.every((id) => earlier.openFindingIds.includes(id))) return refuse("DRR-DELTA-UNCHANGED");
+       withdrawnFindingIds = withdrawn;
++    } else if (input.reportBytes instanceof Uint8Array) {
++      const newIds = ids.filter((id) => !earlier.openFindingIds.includes(id));
++      if (newIds.length > 0) {
++        let reportText = null;
++        try { reportText = DECODER.decode(input.reportBytes); } catch { reportText = null; }
++        if (reportText !== null) {
++          const prevDigests = new Map([
++            [earlier.sources.prd.path, earlier.sources.prd.sha256],
++            [earlier.sources.spec.path, earlier.sources.spec.sha256],
++            ...earlier.sources.companions.map((c) => [c.path, c.sha256]),
++          ]);
++          const allSourceRefs = [normalized.prd, normalized.spec, ...normalized.companions];
++          const unchangedPaths = allSourceRefs.filter((ref) => prevDigests.get(ref.path) === ref.sha256).map((ref) => ref.path);
++          const changedPaths = allSourceRefs.filter((ref) => prevDigests.get(ref.path) !== ref.sha256).map((ref) => ref.path);
++          const basenameCounts = new Map();
++          for (const ref of allSourceRefs) {
++            const base = ref.path.split("/").pop();
++            basenameCounts.set(base, (basenameCounts.get(base) ?? 0) + 1);
++          }
++          const citesPath = (blockText, relPath) => {
++            if (blockText.includes(relPath)) return true;
++            const base = relPath.split("/").pop();
++            if (basenameCounts.get(base) === 1) {
++              const escaped = base.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
++              return new RegExp(`(?<![A-Za-z0-9_/-])${escaped}(?![A-Za-z0-9_.-])`, "u").test(blockText);
++            }
++            return false;
++          };
++          const lines = reportText.split(/\r?\n/u);
++          const itemLead = /^\s*(?:[-*+]|\d+[.)])?\s*(?:\*\*|__)?\[?([A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7})\]?(?:\*\*|__)?(?=[\s:.)\-—–]|$)/u;
++          for (const newId of newIds) {
++            const blockLines = [];
++            let capturing = false;
++            for (const line of lines) {
++              const m = itemLead.exec(line);
++              if (m !== null) {
++                if (m[1] === newId) { capturing = true; blockLines.push(line); continue; }
++                if (capturing) break;
++              } else if (capturing) {
++                if (/^\s*#{1,6}\s+\S/u.test(line)) break;
++                blockLines.push(line);
++              }
++            }
++            const block = blockLines.join("\n");
++            if (block !== "") {
++              const hitUnchanged = unchangedPaths.filter((p) => citesPath(block, p));
++              const hitChanged = changedPaths.filter((p) => citesPath(block, p));
++              if (hitUnchanged.length > 0 && hitChanged.length === 0) {
++                return { ok: false, code: "DRR-DELTA-FINDING-OUTSIDE-DIFF", findingId: newId, unchangedPaths: hitUnchanged };
++              }
++            }
++          }
++        }
++      }
+     }
+     kind = "delta";
+     round = earlier.round + 1;
+diff --git a/plugins/pipeline-core/lib/dispatch-policy.mjs b/plugins/pipeline-core/lib/dispatch-policy.mjs
+index 2c505da53ff0cb4ff61c9c5cb5c8639648b90d66..a295436afc666662ee18618d43e55c3590657bdc 100644
+--- a/plugins/pipeline-core/lib/dispatch-policy.mjs
++++ b/plugins/pipeline-core/lib/dispatch-policy.mjs
+@@ -29,6 +29,7 @@
+  */
+ 
+ import { bindDispatchBudget, readAgentMaxTurns } from "./dispatch-budget-binding.mjs";
++import { claimsDeltaDesignReview, verifyDesignReviewBriefing } from "./design-review-briefing.mjs";
+ 
+ const CRITIC_ROLES = /critic|readiness-reviewer|plan-verifier/i;
+ const GOLDFISH_ROLES = /goldfish/i;
+@@ -325,6 +326,15 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" }
+       }
+     }
+     findings.push(...recriticFindings(text));
++    if (bareType === "readiness-reviewer" && (text.includes("pipeline-design-review-briefing:") || claimsDeltaDesignReview(text))) {
++      const checked = verifyDesignReviewBriefing(text);
++      if (!checked.ok) {
++        findings.push({
++          code: "DBG-DESIGN-REVIEW-NOT-GENERATED",
++          why: `a delta or stamped readiness-reviewer briefing must be generated intact by \`node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]\` (${checked.reason})`,
++        });
++      }
++    }
+     return { role: "critic", findings };
+   }
+ 
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 69b53b7284940b3e0f1a3fe31307082f59d493f6..57440d72c82fc83f266d3591d18836f9b68cf852 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -370,10 +370,17 @@ export function createReceiptFromDisk(input, deps = {}) {
+     openFindingIds,
+     reviewedAt: clock.toISOString(),
+     specBytes,
++    reportBytes: splitBytes,
+     ...(fallbackReasonCode === null ? {} : { fallback: { route: FALLBACK_ROUTE, reasonCode: fallbackReasonCode, requestedRoute, observedIdentity: model } }),
+     ...(reviewerObservation === undefined ? {} : { reviewerObservation }),
+   });
+   if (!created.ok) {
++    if (created.code === "DRR-QUESTION-NOT-BLOCKING") {
++      return refuse(created.code, "design review receipt refused: DRR-QUESTION-NOT-BLOCKING: a DESIGN-QUESTION-* or QUESTION-* identifier is a non-blocking question, never a blocking finding that holds the design (C37); move questions under \"Questions:\" and pass only genuine blocking finding IDs via --open-finding.");
++    }
++    if (created.code === "DRR-DELTA-FINDING-OUTSIDE-DIFF") {
++      return refuse(created.code, `design review receipt refused: DRR-DELTA-FINDING-OUTSIDE-DIFF: newly minted delta finding ${created.findingId ?? ""} cites only unchanged source(s) (${(created.unchangedPaths ?? []).join(", ")}) whose sha256 equals the previous receipt; a delta readiness review is confined to prior open findings and changed source sections.`);
++    }
+     // AC-155: a PASS is refused while a declared foundational Spec decision has no ADR/register reference and no
+     // recorded non-significance reason; the library names the unresolved decisions.
+     if (created.code === "DRR-DECISION-TRACE") {
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index 3366954519e03f53e5e5c1721734fb913e401be9..023ba35c8c636bc0aa1e291365459f6e5aa6c67e 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -182,7 +182,13 @@ test("C31a: a refusal names the report line each missing id was read from, and t
+   assert.equal(refused.code, "DRC-FINDINGS-SPLIT");
+   assert.match(refused.message, /DESIGN-QUESTION-1 \(report line 8\)/u);
+   assert.match(refused.message, /pass it as --open-finding as well/u);
+-  const all = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1", "DESIGN-QUESTION-1", "DESIGN-QUESTION-2", "DESIGN-QUESTION-3"] }), { env: CLAUDE, now });
++  // C37 (QG-04, restated in place): passing DESIGN-QUESTION-* as --open-finding is refused DRR-QUESTION-NOT-BLOCKING; genuine DESIGN-REVIEW-* items pass.
++  const asBlockingQuestion = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1", "DESIGN-QUESTION-1", "DESIGN-QUESTION-2", "DESIGN-QUESTION-3"] }), { env: CLAUDE, now });
++  assert.equal(asBlockingQuestion.ok, false);
++  assert.equal(asBlockingQuestion.code, "DRR-QUESTION-NOT-BLOCKING");
++  const genuineFlat = flat.replaceAll("DESIGN-QUESTION-", "DESIGN-REVIEW-9");
++  writeFileSync(join(repo, REPORT1), genuineFlat);
++  const all = createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1", "DESIGN-REVIEW-91", "DESIGN-REVIEW-92", "DESIGN-REVIEW-93"] }), { env: CLAUDE, now });
+   assert.equal(all.ok, true, JSON.stringify(all));
+ }));
+ 
+@@ -799,3 +805,72 @@ test("D247: a self-asserted identity stays refused next to the observation route
+   assert.equal(run.json.code, "DRC-OBSERVATION-UNATTESTED");
+   assert.equal(existsSync(join(repo, RECEIPT1)), false);
+ }));
++
++test("C37-ENFORCE-DESIGN-AND-READER-DELTA: DRR-QUESTION-NOT-BLOCKING, DRR-DELTA-FINDING-OUTSIDE-DIFF, and DBG-DESIGN-REVIEW-NOT-GENERATED enforce diff-only design review rounds", withRepo(async (repo) => {
++  // 1. Legacy/unstructured report with QUESTION-1 or DESIGN-QUESTION-1 is refused DRR-QUESTION-NOT-BLOCKING.
++  for (const qId of ["DESIGN-QUESTION-1", "QUESTION-2"]) {
++    const res = createReceiptFromDisk(request(repo, { openFindingIds: [qId] }), { env: CLAUDE, now });
++    assert.equal(res.ok, false, qId);
++    assert.equal(res.code, "DRR-QUESTION-NOT-BLOCKING", qId);
++  }
++
++  // 2. Round 1 opens DESIGN-REVIEW-1; Spec changes in Round 2 while PRD stays byte-identical.
++  writeFileSync(join(repo, REPORT1), SPLIT(["DESIGN-REVIEW-1"], []));
++  assert.equal(createReceiptFromDisk(request(repo, { openFindingIds: ["DESIGN-REVIEW-1"] }), { env: CLAUDE, now }).ok, true);
++  writeFileSync(join(repo, SPEC), "# Spec\n\nspec text v2 updated for DESIGN-REVIEW-1\n");
++
++  // Newly minted DESIGN-REVIEW-2 citing ONLY unchanged specs/feat-x/prd.md is refused DRR-DELTA-FINDING-OUTSIDE-DIFF.
++  writeFileSync(join(repo, REPORT2), [
++    "Verdict: NOT READY",
++    "",
++    "Blocking findings:",
++    "- DESIGN-REVIEW-2 In specs/feat-x/prd.md section 1, an unrelated phrasing gap was spotted.",
++    "",
++    "Questions:",
++    "- none",
++    "",
++  ].join("\n"));
++  const outsideDiff = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2, openFindingIds: ["DESIGN-REVIEW-2"] }), { env: CLAUDE, now });
++  assert.equal(outsideDiff.ok, false);
++  assert.equal(outsideDiff.code, "DRR-DELTA-FINDING-OUTSIDE-DIFF");
++  assert.match(outsideDiff.message, /DESIGN-REVIEW-2.*specs\/feat-x\/prd\.md/u);
++
++  // Newly minted DESIGN-REVIEW-2 citing changed specs/feat-x/spec.md IS admitted.
++  writeFileSync(join(repo, REPORT2), [
++    "Verdict: NOT READY",
++    "",
++    "Blocking findings:",
++    "- DESIGN-REVIEW-2 The rewrite in specs/feat-x/spec.md introduced a contradictory timeout.",
++    "",
++    "Questions:",
++    "- none",
++    "",
++  ].join("\n"));
++  const insideDiff = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2, openFindingIds: ["DESIGN-REVIEW-2"] }), { env: CLAUDE, now });
++  assert.equal(insideDiff.ok, true, JSON.stringify(insideDiff));
++
++  // 3. Hand-written delta readiness-reviewer prompt is refused DBG-DESIGN-REVIEW-NOT-GENERATED, while generated briefing passes.
++  const { dispatchFindings } = await import("../lib/dispatch-policy.mjs");
++  const { buildDesignReviewBriefing } = await import("../lib/design-review-briefing.mjs");
++  const handWrittenDelta = [
++    "Delta readiness review after specs/feat-x/review/design-review-1.receipt.json.",
++    "Ruleset-SHA: 0f38b425; Model: claude-sonnet-5; effort high.",
++  ].join("\n");
++  const handFindings = dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: handWrittenDelta });
++  assert.ok(handFindings.findings.some((f) => f.code === "DBG-DESIGN-REVIEW-NOT-GENERATED"));
++
++  const built = buildDesignReviewBriefing({
++    root: repo,
++    featureId: "feat-x",
++    prdPath: PRD,
++    specPath: SPEC,
++    previousPath: RECEIPT1,
++    rulesetSha: "0f38b425",
++    modelId: "claude-sonnet-5",
++    effort: "high",
++  });
++  assert.equal(built.ok, true, JSON.stringify(built));
++  assert.equal(built.deltaDiffPath, "scratch/design-review/delta-r2.diff");
++  assert.equal(existsSync(join(repo, built.deltaDiffPath)), true);
++  assert.deepEqual(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: built.text }).findings, []);
++}));
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index b5519a82e2b9922632330dcd3dd2e612e7961faf..bc5b0f71e6cc6e4ca3b32e443bffd65e8d9ec061 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -21,6 +21,7 @@ import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
+ import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
+ 
+ export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
+ const HERE = dirname(fileURLToPath(import.meta.url));
+@@ -36,6 +37,8 @@ export const PREPARE_DISPATCH_HELP = `Usage:
+        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
++  node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
++  node <plugin-root>/scripts/prepare-dispatch.mjs reader-review --root <root> --feature <id> --candidate <full commit id> [--previous-round <id>] [--previous-commit <full commit id>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs --help | -h
+ 
+ Prints one JSON object of schema ${DISPATCH_PREPARATION_SCHEMA}: status "ready" (exit 0), "commit-required" or "stopped" (exit 2).
+@@ -433,14 +436,85 @@ function criticArgv(input) {
+ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath", "--out": "out" },
+   "critic-fill": { "--root": "root", "--briefing": "briefing" },
+   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
++  "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
++  "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit" },
+   critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
+ 
++export function prepareDesignReviewDispatch(input, deps = {}) {
++  const { root, featureId, prdPath, specPath } = input;
++  if (!featureId || !prdPath || !specPath) {
++    return stopped("design-review", "arguments", { code: "PREP-ARGUMENT", reason: "design-review requires --feature, --prd, and --spec", repair: usageRepair("design-review") }, "PREP-ARGUMENT");
++  }
++  const built = buildDesignReviewBriefing({
++    root,
++    featureId,
++    prdPath,
++    specPath,
++    companionPaths: input.companions ?? [],
++    previousPath: input.previousPath ?? null,
++    previousCommit: input.previousCommit ?? null,
++    rulesetSha: input.rulesetSha ?? "00000000",
++    modelId: input.modelId ?? "<FILL_MODEL>",
++    effort: input.effort ?? "high",
++    outPath: input.outPath ?? null,
++  });
++  if (!built.ok) return stopped("design-review", "briefing", { code: built.code, reason: built.message }, built.code);
++  const runner = criticRunnerFromEnv(deps.env ?? process.env);
++  return outcome("design-review", "ready", {
++    kind: built.kind,
++    round: built.round,
++    briefing: built.briefingPath,
++    deltaDiff: built.deltaDiffPath,
++    briefingSha256: built.briefingSha256,
++    next: runner === "antigravity"
++      ? { tool: "invoke_subagent", TypeName: "readiness-reviewer", Model: "flash", briefing: built.briefingPath, note: "replace <FILL_MODEL> if present, prepare via antigravity-native-dispatch-prepare.mjs, and pass the stamped prompt intact" }
++      : runner === "codex"
++        ? { tool: "spawn_agent", role: "readiness-reviewer", briefing: built.briefingPath, recommendedWaitTimeoutMs: 240000 }
++        : { tool: "Agent", subagent_type: "pipeline-core:readiness-reviewer", briefing: built.briefingPath },
++  });
++}
++
++export function prepareReaderReviewDispatch(input, deps = {}) {
++  const { root, featureId, candidate, previousRound = null, previousCommit = null } = input;
++  if (!featureId || !candidate || !COMMIT.test(candidate)) {
++    return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
++  }
++  const checker = resolve(root, "harness/scripts/check-doc-reader-binding.mjs");
++  if (!(deps.exists ?? existsSync)(checker)) {
++    return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "harness/scripts/check-doc-reader-binding.mjs not found in --root" }, "PREP-READER-CHECKER-MISSING");
++  }
++  const args = [checker, "--root", root, "--candidate", candidate, "--feature-id", featureId];
++  const isDelta = previousRound !== null || previousCommit !== null;
++  if (isDelta) {
++    args.push("--delta-snapshot");
++    if (previousRound !== null) args.push("--previous-round", previousRound);
++    if (previousCommit !== null) args.push("--previous-commit", previousCommit);
++  } else {
++    args.push("--snapshot");
++  }
++  const ran = (deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 })))(process.execPath, args);
++  const parsed = lastJson(ran.stdout);
++  if (ran.status !== 0 || parsed === null) {
++    return stopped("reader-review", "snapshot", { code: "PREP-READER-SNAPSHOT-FAILED", reason: String(ran.stderr || ran.stdout || "snapshot failed").trim() }, "PREP-READER-SNAPSHOT-FAILED");
++  }
++  const singleStageDelta = isDelta && parsed.deltaEligible === true;
++  return outcome("reader-review", "ready", {
++    mode: singleStageDelta ? "delta-single-stage" : "paired-two-stage",
++    deltaEligible: Boolean(parsed.deltaEligible),
++    changedFiles: parsed.changedFiles ?? null,
++    docsetSha256: parsed.docsetSha256,
++    next: singleStageDelta
++      ? { stageCount: 1, reportPath: `specs/${featureId}/evidence/reader-review/delta/<round>.md`, dispositionPath: `specs/${featureId}/evidence/reader-review/disposition/<round>.json`, reviewOnlyPaths: parsed.changedFiles }
++      : { stageCount: 2, phaseOnePath: `specs/${featureId}/evidence/reader-review/phase-one/<round>.md`, phaseTwoPath: `specs/${featureId}/evidence/reader-review/phase-two/<round>.md`, dispositionPath: `specs/${featureId}/evidence/reader-review/disposition/<round>.json` },
++  });
++}
++
+ export function parsePrepareDispatchArgv(argv) {
+   const verb = argv[0];
+-  if (!["goldfish", "critic", "critic-fill", "critic-pointer"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill and critic-pointer; got ${JSON.stringify(verb ?? null)}` };
++  if (!["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
+   const split = argv.indexOf("--");
+   const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
+-  const options = { verb, guardrails: [], evidence: [], fills: [], command: split < 0 ? [] : argv.slice(split + 1) };
++  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], command: split < 0 ? [] : argv.slice(split + 1) };
+   for (let index = 0; index < flags.length; index += 1) {
+     const flag = flags[index];
+     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
+@@ -450,6 +524,7 @@ export function parsePrepareDispatchArgv(argv) {
+     if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
+     else if (verb === "critic" && flag === "--evidence") options.evidence.push(value);
+     else if (verb === "critic-fill" && flag === "--fill") options.fills.push(value);
++    else if (verb === "design-review" && flag === "--companion") options.companions.push(value);
+     else {
+       const key = SINGLE_FLAGS[verb][flag];
+       if (key === undefined) return { error: `unknown flag ${flag}` };
+@@ -463,9 +538,11 @@ export function parsePrepareDispatchArgv(argv) {
+ 
+ export function runPrepareDispatch(argv, deps = {}) {
+   const parsed = parsePrepareDispatchArgv(argv);
+-  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
++  if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
+   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
+   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
++  if (parsed.options.verb === "design-review") return prepareDesignReviewDispatch(parsed.options, deps);
++  if (parsed.options.verb === "reader-review") return prepareReaderReviewDispatch(parsed.options, deps);
+   return parsed.options.verb === "goldfish" ? prepareGoldfishDispatch(parsed.options, deps) : prepareCriticDispatch(parsed.options, deps);
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 8d771ab918b09dd7cb9e86ad6b0242f17d58036c..a580af856b647ef92246e94ee9d34822f3196e9c 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -735,3 +735,30 @@ test("C34 G4: prepareCriticDispatch on Codex emits next.codexCriticLaunch and ex
+   assert.match(result.next.briefingUse, /agent_type/u);
+   assert.match(result.next.briefingUse, /caller-authored-fallback/u);
+ });
++
++test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and reader-review produce stamped briefings and single-stage delta plans", (t) => {
++  const repo = mkdtempSync(join(tmpdir(), "prep-dr-"));
++  t.after(() => rmSync(repo, { recursive: true, force: true }));
++  mkdirSync(join(repo, "specs/feat-x/review"), { recursive: true });
++  writeFileSync(join(repo, "specs/feat-x/prd.md"), "# PRD\n");
++  writeFileSync(join(repo, "specs/feat-x/spec.md"), "# Spec v1\n");
++
++  const r1 = runPrepareDispatch(["design-review", "--root", repo, "--feature", "feat-x", "--prd", "specs/feat-x/prd.md", "--spec", "specs/feat-x/spec.md", "--model-id", "claude-sonnet-5"], { env: { CLAUDECODE: "1" } });
++  assert.equal(r1.status, "ready", JSON.stringify(r1));
++  assert.equal(r1.kind, "initial");
++  assert.equal(r1.round, 1);
++  assert.equal(r1.briefing, "scratch/design-review/readiness-r1.briefing.md");
++  assert.equal(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: readFileSync(join(repo, r1.briefing), "utf8") }).findings.length, 0);
++
++  const readerSteps = stub({
++    "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-delta-snapshot.v1", deltaEligible: true, changedFiles: ["README.md"], docsetSha256: "f".repeat(64) }),
++  });
++  const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1"], {
++    exists: () => true,
++    runCommand: readerSteps.runCommand,
++  });
++  assert.equal(rr.status, "ready", JSON.stringify(rr));
++  assert.equal(rr.mode, "delta-single-stage");
++  assert.equal(rr.next.stageCount, 1);
++  assert.deepEqual(rr.changedFiles, ["README.md"]);
++});

@@ -1,0 +1,91 @@
+diff --git a/docs/enforcement.md b/docs/enforcement.md
+index d1cca2c3a404c00364d239c632f6411081323cd3..2027444e8fe8660458d3831141dafb645bb1632b 100644
+--- a/docs/enforcement.md
++++ b/docs/enforcement.md
+@@ -29,8 +29,8 @@ no hand-maintained guard count or command list.
+ | --- | --- | --- | --- |
+ | Antigravity | PreInvocation | (all) | node hooks/antigravity-slicing-hint.mjs deliver |
+ | Antigravity | PreInvocation | (all) | node hooks/antigravity-start-hint.mjs |
+-| Antigravity | PreToolUse | run_command&#124;write_to_file&#124;replace_file_content&#124;write_file&#124;edit_file&#124;read_file&#124;invoke_subagent&#124;send_message | node hooks/antigravity-pretool-guard.mjs |
+-| Antigravity | PreToolUse | run_command&#124;write_to_file&#124;replace_file_content&#124;write_file&#124;edit_file&#124;read_file&#124;invoke_subagent&#124;send_message | node hooks/antigravity-slicing-hint.mjs observe |
++| Antigravity | PreToolUse | run_command&#124;write_to_file&#124;replace_file_content&#124;write_file&#124;edit_file&#124;read_file&#124;invoke_subagent&#124;send_message&#124;manage_task | node hooks/antigravity-pretool-guard.mjs |
++| Antigravity | PreToolUse | run_command&#124;write_to_file&#124;replace_file_content&#124;write_file&#124;edit_file&#124;read_file&#124;invoke_subagent&#124;send_message&#124;manage_task | node hooks/antigravity-slicing-hint.mjs observe |
+ | Antigravity | Stop | (all) | node hooks/antigravity-stop-hook.mjs |
+ | Antigravity | Stop | (all) | node hooks/publication-readback-stop.mjs |
+ | Claude Code | PostToolUse | Bash&#124;PowerShell | node "${CLAUDE_PLUGIN_ROOT}/hooks/claude-task-output-scope-posttool.mjs" |
+@@ -64,6 +64,7 @@ no hand-maintained guard count or command list.
+ | Codex | PreToolUse | apply_patch&#124;Edit&#124;Write | node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs" |
+ | Codex | PreToolUse | spawn_agent | node "${PLUGIN_ROOT}/hooks/guard-dispatch.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/guard-dispatch.mjs" |
+ | Codex | PreToolUse | spawn_agent&#124;update_plan | node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" PreToolUse; Windows: node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" PreToolUse |
++| Codex | PreToolUse | wait_agent | node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs" |
+ | Codex | SessionStart | startup&#124;resume&#124;clear&#124;compact | node "${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner codex; Windows: node "${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs" --runner codex |
+ | Codex | Stop | (all) | node "${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs"; Windows: node "${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs" |
+ | Codex | SubagentStart | (all) | node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" SubagentStart; Windows: node "${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs" SubagentStart |
+@@ -88,5 +89,5 @@ The hashes bind this generated page to the exact manifest bytes it read.
+ | Runner | Manifest | SHA-256 |
+ | --- | --- | --- |
+ | Claude Code | [`plugins/pipeline-core/hooks/hooks.json`](../plugins/pipeline-core/hooks/hooks.json) | `9c9a0107b56dccd4942509d312301e7f58d44b3c8c5001a78426c1b809f44c22` |
+-| Codex | [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) | `63dd28da8a82b63029b40a62eacb1ebabf365fbe9891f1705d9fad90800b74c3` |
+-| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `980ab1085958300fd2859222e9af2ad2526caecb310e226cd66e13f48aaf2b45` |
++| Codex | [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) | `55f141a454a38029e60ee2829109469b8fddac05c70785deacd5e3bc276c3c44` |
++| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `dc32198069f243461bd2e15e1712ec420266a23d9d800333cb3b4264f8ffa73a` |
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index bc5b0f71e6cc6e4ca3b32e443bffd65e8d9ec061..77a85c1fcf31f760fcad2312a7c7a0b1cfb99633 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -437,7 +437,7 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
+   "critic-fill": { "--root": "root", "--briefing": "briefing" },
+   "critic-pointer": { "--root": "root", "--briefing": "briefing" },
+   "design-review": { "--root": "root", "--feature": "featureId", "--prd": "prdPath", "--spec": "specPath", "--previous": "previousPath", "--previous-commit": "previousCommit", "--ruleset-sha": "rulesetSha", "--model-id": "modelId", "--effort": "effort", "--out": "outPath" },
+-  "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit" },
++  "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
+   critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
+ 
+ export function prepareDesignReviewDispatch(input, deps = {}) {
+@@ -475,13 +475,20 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
+ }
+ 
+ export function prepareReaderReviewDispatch(input, deps = {}) {
+-  const { root, featureId, candidate, previousRound = null, previousCommit = null } = input;
++  const { root, featureId, candidate, previousRound = null, previousCommit = null, checkerPath = null } = input;
+   if (!featureId || !candidate || !COMMIT.test(candidate)) {
+     return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
+   }
+-  const checker = resolve(root, "harness/scripts/check-doc-reader-binding.mjs");
+-  if (!(deps.exists ?? existsSync)(checker)) {
+-    return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "harness/scripts/check-doc-reader-binding.mjs not found in --root" }, "PREP-READER-CHECKER-MISSING");
++  const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
++  let resolvedRelChecker = checkerPath;
++  if (resolvedRelChecker === null) {
++    const listed = runCmd("git", ["-C", root, "ls-files"]);
++    const matches = String(listed.stdout ?? "").split(/\r?\n/u).filter((line) => /(?:^|\/)check-doc-reader-binding\.mjs$/u.test(line));
++    resolvedRelChecker = matches.length === 1 ? matches[0] : null;
++  }
++  const checker = resolvedRelChecker === null ? null : resolve(root, resolvedRelChecker);
++  if (checker === null || !(deps.exists ?? existsSync)(checker)) {
++    return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "tracked check-doc-reader-binding.mjs script not found in --root" }, "PREP-READER-CHECKER-MISSING");
+   }
+   const args = [checker, "--root", root, "--candidate", candidate, "--feature-id", featureId];
+   const isDelta = previousRound !== null || previousCommit !== null;
+@@ -492,7 +499,7 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
+   } else {
+     args.push("--snapshot");
+   }
+-  const ran = (deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 })))(process.execPath, args);
++  const ran = runCmd(process.execPath, args);
+   const parsed = lastJson(ran.stdout);
+   if (ran.status !== 0 || parsed === null) {
+     return stopped("reader-review", "snapshot", { code: "PREP-READER-SNAPSHOT-FAILED", reason: String(ran.stderr || ran.stdout || "snapshot failed").trim() }, "PREP-READER-SNAPSHOT-FAILED");
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index a580af856b647ef92246e94ee9d34822f3196e9c..82d981616c0b5fa335c65428460679fce3c69c45 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -753,7 +753,7 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and re
+   const readerSteps = stub({
+     "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-delta-snapshot.v1", deltaEligible: true, changedFiles: ["README.md"], docsetSha256: "f".repeat(64) }),
+   });
+-  const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1"], {
++  const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1", "--checker", "tools/check-doc-reader-binding.mjs"], {
+     exists: () => true,
+     runCommand: readerSteps.runCommand,
+   });

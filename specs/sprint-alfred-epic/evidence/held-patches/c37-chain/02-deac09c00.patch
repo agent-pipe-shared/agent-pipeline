@@ -1,0 +1,625 @@
+diff --git a/docs/product-capability-inventory.json b/docs/product-capability-inventory.json
+index 7e8a81268eab1c9f7ae5e3ebd045bafd12a50750..24d1307db1b972c4beca762332f794721dfad3a6 100644
+--- a/docs/product-capability-inventory.json
++++ b/docs/product-capability-inventory.json
+@@ -144,6 +144,7 @@
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:apply_patch|Edit|Write:node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:spawn_agent:node \"${PLUGIN_ROOT}/hooks/guard-dispatch.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:spawn_agent|update_plan:node \"${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs\" PreToolUse",
++        "hook:plugins/pipeline-core/hooks/codex-hooks.json:PreToolUse:wait_agent:node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SessionStart:startup|resume|clear|compact:node \"${PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner codex",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:Stop::node \"${PLUGIN_ROOT}/hooks/publication-readback-stop.mjs\"",
+         "hook:plugins/pipeline-core/hooks/codex-hooks.json:SubagentStart::node \"${PLUGIN_ROOT}/hooks/codex-slicing-hint.mjs\" SubagentStart",
+diff --git a/plugins/pipeline-core/hooks.json b/plugins/pipeline-core/hooks.json
+index 7c640edefaaeb6d970c3142fc3ee9f44f0e8f4f1..96a81aed553388424334ec9d035ab9750c6545a9 100644
+--- a/plugins/pipeline-core/hooks.json
++++ b/plugins/pipeline-core/hooks.json
+@@ -3,7 +3,7 @@
+     "enabled": true,
+     "PreToolUse": [
+       {
+-        "matcher": "run_command|write_to_file|replace_file_content|write_file|edit_file|read_file|invoke_subagent|send_message",
++        "matcher": "run_command|write_to_file|replace_file_content|write_file|edit_file|read_file|invoke_subagent|send_message|manage_task",
+         "hooks": [
+           {
+             "type": "command",
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index ce753ba683791b1659aa9dd010e9f7827a62f9f6..8874da63049a6db9607963ae2e8f4272365e6018 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -22,6 +22,7 @@ import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispa
+ import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+ import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+ import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+@@ -214,6 +215,19 @@ export async function runAntigravityPreToolGuard(rawInput) {
+     }
+   }
+ 
++  // C37-ENFORCE-PARALLEL-FULL-SPLIT: block `manage_task` status/list polling when an open split Critic wave has unlaunched shards.
++  if (normalized.toolName === "manage_task" && nativeChild.attributed === null) {
++    const action = String(normalized.toolInput?.Action ?? "");
++    if (action === "status" || action === "list") {
++      const pollRoot = (Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === "string" && input.workspacePaths[0].trim() !== "")
++        ? input.workspacePaths[0]
++        : (typeof input?.cwd === "string" && input.cwd.trim() !== "" ? input.cwd : process.cwd());
++      const commonDir = resolveGitCommonDir(pollRoot);
++      const waveVerdict = evaluateParallelWaveGate({ commonDir });
++      if (!waveVerdict.ok) deny(`BLOCKED (Antigravity parallel wave policy): ${waveVerdict.reason}`);
++    }
++  }
++
+   if (normalized.isReadOnly) {
+     // PO decision D87: a native read of a credential root is refused here exactly as the Claude
+     // native Read and the shell-read grammar refuse it. Tools with no path operand stay allowed.
+diff --git a/plugins/pipeline-core/hooks/codex-hooks.json b/plugins/pipeline-core/hooks/codex-hooks.json
+index 9079fa899360a39e4d046076e81ea3c18a9eed7a..3e9d83f1cf832ae751d3ae857852f22eb98242d9 100644
+--- a/plugins/pipeline-core/hooks/codex-hooks.json
++++ b/plugins/pipeline-core/hooks/codex-hooks.json
+@@ -77,6 +77,18 @@
+             "statusMessage": "Checking Agent-Pipeline write policy"
+           }
+         ]
++      },
++      {
++        "matcher": "wait_agent",
++        "hooks": [
++          {
++            "type": "command",
++            "command": "node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
++            "commandWindows": "node \"${PLUGIN_ROOT}/hooks/codex-pretool-guard.mjs\"",
++            "timeout": 45,
++            "statusMessage": "Checking Agent-Pipeline parallel wave and wait policy"
++          }
++        ]
+       }
+     ],
+     "SubagentStart": [
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index d86f4e22f44cf37287194f6a85a374a6e3088c9d..17e7e44dec0b9d4586e3be3b9710dce14d58fb41 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -40,6 +40,8 @@ import { classifyGhCommand } from "../lib/gh-cmd.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
++import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { evaluateCodexWaitTimeout, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+ 
+ 
+@@ -353,10 +355,19 @@ const lifecycleShouldRun = lifecycleGoverned
+   && !isBootstrapReadCommand(command)
+   && !isReadOnlyDiagnosticCall
+   && ["Bash", "Edit", "Write"].includes(toolName);
+-const supportedTools = new Set(["Bash", "apply_patch", "Edit", "Write"]);
++const supportedTools = new Set(["Bash", "apply_patch", "Edit", "Write", "wait_agent"]);
+ if (!supportedTools.has(toolName)) {
+   deny(`Unsupported or missing Codex tool_name ${JSON.stringify(toolName)}; pipeline guards fail closed.`);
+ }
++if (toolName === "wait_agent") {
++  const timeoutVerdict = evaluateCodexWaitTimeout(input?.tool_input ?? {});
++  if (!timeoutVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${timeoutVerdict.reason}`);
++  const commonDir = resolveGitCommonDir(projectRoot);
++  const waveVerdict = evaluateParallelWaveGate({ commonDir });
++  if (!waveVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${waveVerdict.reason}`);
++  completed = true;
++  process.exit(0);
++}
+ if (toolName === "Bash" && (typeof input?.tool_input?.command !== "string" || input.tool_input.command.trim() === "")) {
+   deny("Bash input has no unambiguous command; pipeline command guards fail closed.");
+ }
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index e16f32f9531d2b5dfa8abcdfe87f35c013525abb..c2223639fefc8a4c0db79278de83237269805997 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -557,7 +557,7 @@ check("descriptor uses quoted PLUGIN_ROOT with Windows parity for both routing f
+   assert.equal(sessionStart[0].hooks[0].commandWindows, sessionStart[0].hooks[0].command);
+   assert.equal(sessionStart[0].hooks[0].timeout, 3);
+   const entries = descriptor.hooks.PreToolUse;
+-  assert.deepEqual(entries.map((entry) => entry.matcher), ["spawn_agent|update_plan", "spawn_agent", "Bash", "apply_patch|Edit|Write"]);
++  assert.deepEqual(entries.map((entry) => entry.matcher), ["spawn_agent|update_plan", "spawn_agent", "Bash", "apply_patch|Edit|Write", "wait_agent"]);
+   const [slicing, dispatch, ...guardEntries] = entries;
+   assert.equal(slicing.hooks.length, 1);
+   const slicingHook = slicing.hooks[0];
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch.mjs b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+index fa54ac874d13ce3271b2af0449bb23d2c6c41cb2..67ec0f0faba54d3bc81c6d150a13543ed7d7c6da 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch.mjs
+@@ -22,6 +22,7 @@ import { dispatchModelRefusalText, dispatchModelWarningText, evaluateDispatchMod
+ import { consumeModelException } from "../lib/dispatch-model-exception.mjs";
+ import { enterAntigravityHookSessionOwner, enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
+ import { resolveGitCommonDir } from "./guard-dispatch-budget.mjs";
++import { evaluateForegroundSplitShard, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { describeWindowsAuthorityRefusal, prepareWithWindowsContentionRetry } from "../lib/windows-authority-readiness.mjs";
+ import { lastWindowsAuthorityFailedPath } from "../lib/windows-owned-authority-backend.mjs";
+@@ -662,6 +663,22 @@ if (isDirectInvocation(import.meta.url)) {
+     }
+   }
+   if (blocked.length === 0) {
++    // C37-ENFORCE-PARALLEL-FULL-SPLIT: refuse an explicit foreground single-shard Critic launch on a multi-shard split packet,
++    // and record launched `scope:<entryId>` shards once all checks pass so wait/poll gates enforce full parallel wave launch.
++    const criticPrompts = evaluated.filter(({ policy }) => policy.role === "critic").map(({ dispatch }) => dispatch.prompt);
++    if (criticPrompts.length > 0) {
++      const waveCommonDir = resolveGitCommonDir(routeRoot);
++      if (["Task", "Agent"].includes(input?.tool_name) && dispatches.length === 1) {
++        const fgVerdict = evaluateForegroundSplitShard({ commonDir: waveCommonDir, prompts: criticPrompts, runInBackground: toolInput?.run_in_background });
++        if (!fgVerdict.ok) {
++          process.stderr.write(`BLOCKED (guard-dispatch, plugin pipeline-core): ${fgVerdict.reason}\n`);
++          process.exit(2);
++        }
++      }
++      process.once("exit", (code) => {
++        if (code === 0) recordSplitWaveLaunches({ commonDir: waveCommonDir, prompts: criticPrompts });
++      });
++    }
+     // FANOUT slice S7: shadow by default; inactive without PIPELINE_FANOUT_CONFIG. Findings are
+     // recorded now; the `launch` events only if every later existing check also admits the dispatch.
+     const fanout = observeFanoutDispatches({
+diff --git a/plugins/pipeline-core/hooks/stop-fanout.test.mjs b/plugins/pipeline-core/hooks/stop-fanout.test.mjs
+index 6bceab45caec020db7a4418eab35c2e082bb4430..b1ac7e64b8ad588eb8f4a706bbd2b5b4bfd3d909 100644
+--- a/plugins/pipeline-core/hooks/stop-fanout.test.mjs
++++ b/plugins/pipeline-core/hooks/stop-fanout.test.mjs
+@@ -99,11 +99,13 @@ check("shadow mode: an orchestrator Stop is silent, exits 0 and records one stop
+   });
+ });
+ 
+-check("the default mode (no mode in the config) is shadow: silent", () => {
++check("the default mode (no mode in the config) is enforce: blocks when ready slices and free slots exist", () => {
+   withBox({}, (box) => {
+     const config = JSON.stringify({ requiresEnforcement: true, platform: "linux", queuePath: box.queuePath, commonDir: box.common });
+-    assertSilent(hook(box, stopPayload(box), { config }));
+-    assert.deepEqual(ledgerTypes(box), ["stop-eval"]);
++    const result = hook(box, stopPayload(box), { config });
++    assert.equal(result.status, 0, result.stderr);
++    assert.equal(JSON.parse(result.stdout).decision, "block");
++    assert.deepEqual(ledgerTypes(box), ["stop-eval", "block"]);
+   });
+ });
+ 
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index e7386e668440816ea06ed7a564b43eeabae9e45f..97acf044337aa686ab612d85b97dc61454c23a69 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -204,12 +204,13 @@ function cutByDirectory(paths, max, weigh) {
+  * first and into the first one with room, so the round needs as few Critics as the bound allows. A group that stays alone keeps its id and module; a packed one becomes `group-<n>`,
+  * names its members in its scope line and has no single module. A leftover smaller than the bound stays alone: nothing is left to pack it with. Deterministic.
+  */
+-function packSmallGroups(parts, max, taken, weigh) {
++function packSmallGroups(parts, max, taken, weigh, { maxCombinedLines = Infinity } = {}) {
+   const bins = [];
+   const position = new Map(parts.map((part, index) => [part.id, index]));
+   for (const part of [...parts].sort((left, right) => right.paths.length - left.paths.length || position.get(left.id) - position.get(right.id))) {
+     const lines = weigh(part.paths);
+-    const bin = bins.find((candidate) => !splitPartOverloaded(candidate.size + part.paths.length, candidate.lines + lines, max));
++    const bin = bins.find((candidate) => !splitPartOverloaded(candidate.size + part.paths.length, candidate.lines + lines, max)
++      && candidate.lines + lines <= maxCombinedLines);
+     if (bin === undefined) bins.push({ size: part.paths.length, lines, first: position.get(part.id), members: [part] });
+     else { bin.size += part.paths.length; bin.lines += lines; bin.first = Math.min(bin.first, position.get(part.id)); bin.members.push(part); }
+   }
+@@ -282,13 +283,19 @@ export function criticReviewPaths({ root, result }) {
+  * `<group>-part-<n>`, so no entry is larger than one Critic can read: no part is overloaded in the sense of splitPartOverloaded unless it is one file (C33-FR3, PO decision 2026-11-21). Deterministic from the repository and the result alone, so `admit` rebuilds the identical object.
+  * @param {{ root: string, result: object }} input `result` is the library preflight result (status packet-ready, exact range).
+  */
++/** True when `result` is a Round >= 2 correction-diff review (`mode === "delta"`, `impactAmbiguous !== true`). */
++export function isDeltaCriticResult(result) {
++  const course = result?.coordinatorOnly?.courseAdmission;
++  return Number.isInteger(course?.round) && course.round >= 2 && course?.mode !== "full" && course?.impactAmbiguous !== true;
++}
++
+ export function buildCriticSplit({ root, result }) {
+   const paths = rangePaths(root, result);
+   if (paths === null) return null;
+   const { base, candidate, changed, remaining } = paths;
+-  if (remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
+   const reviewable = remaining.filter((file) => !isDeliveryRecord(file));
+   if (reviewable.length === 0) return null;
++  const isDelta = isDeltaCriticResult(result);
+   const plan = readPlan(root, candidate, result.spec?.path ?? "");
+   const owned = new Map(plan.modules.map((module) => [module.id, []]));
+   const shared = [];
+@@ -302,9 +309,18 @@ export function buildCriticSplit({ root, result }) {
+   }
+   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
+     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
+-  const moduleIds = new Set(plan.modules.map((module) => module.id));
+   const lines = pathLines(root, candidate, reviewable);
+   const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
++  const totalLines = weigh(reviewable);
++  // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
++  // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
++  // `remaining.length >= SPLIT_HEAVY_PART_FILES`.
++  if (remaining.length <= SPLIT_MAX_CHANGED_FILES) {
++    const heavyFullRound = !isDelta && totalLines > SPLIT_MAX_PART_LINES
++      && ((plan.status === "approved" && groups.length >= 2) || remaining.length >= SPLIT_HEAVY_PART_FILES);
++    if (!heavyFullRound) return null;
++  }
++  const moduleIds = new Set(plan.modules.map((module) => module.id));
+   const cut = groups.flatMap((group) => {
+     if (group.paths.length === 1 || !splitPartOverloaded(group.paths.length, weigh(group.paths))) return [group];
+     let suffix = 0;
+@@ -314,7 +330,9 @@ export function buildCriticSplit({ root, result }) {
+       return { id, moduleId: null, paths, label: `path group ${id} of ${group.label}` };
+     });
+   });
+-  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh);
++  const maxCombinedLines = !isDelta && groups.length >= 2 && totalLines > SPLIT_MAX_PART_LINES ? SPLIT_MAX_PART_LINES : Infinity;
++  const parts = packSmallGroups(cut, SPLIT_MAX_CHANGED_FILES, moduleIds, weigh, { maxCombinedLines });
++  if (parts.length < 2 && remaining.length <= SPLIT_MAX_CHANGED_FILES) return null;
+   const range = `${base.slice(0, 12)}..${candidate.slice(0, 12)}`;
+   return {
+     schema: CRITIC_SPLIT_SCHEMA, base, candidate, maxChangedFiles: SPLIT_MAX_CHANGED_FILES, changedFileCount: changed.length,
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index c3ca287945fcfe993083f8d1821d601568c39ad2..c4d4c251a263c982f9cfa66053f6c89876b19804 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -135,3 +135,78 @@ test("C33-FR3b (PO decision 2026-11-21) the measured failing shape, many files A
+     for (const entry of split.entries) assert.ok(!splitLib.splitPartOverloaded(entry.paths.length, weightOf(fx, entry.paths)), `${entry.id} is overloaded`);
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++test("C37-ENFORCE-PARALLEL-FULL-SPLIT: Full Round 1 with <= 18 files and > 3,000 LOC across multiple architecture modules splits deterministically across modules without packing into a > 3,000 LOC monolith", () => {
++  const root = mkdtempSync(join(tmpdir(), "critic-split-c37-"));
++  try {
++    git(root, ["init", "-q"]);
++    writeFileSync(join(root, "README.md"), "base\n");
++    const base = commit(root, "base");
++    mkdirSync(join(root, "specs", "feat"), { recursive: true });
++    const design = {
++      schema: "pipeline.architecture-design.v1",
++      modules: [
++        { id: "engine", ownedPaths: ["src/engine/**"] },
++        { id: "store", ownedPaths: ["src/store/**"] },
++        { id: "ui", ownedPaths: ["src/ui/**"] },
++      ],
++    };
++    writeFileSync(join(root, "specs", "feat", "prd.md"), `# PRD\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(design, null, 2)}\n\`\`\`\n`);
++    writeFileSync(join(root, "specs", "feat", "spec.md"), "# Spec\n");
++    // 15 files total (<= 18!), 5,400 LOC across 3 modules (1,800 LOC each)
++    for (const mod of ["engine", "store", "ui"]) {
++      mkdirSync(join(root, "src", mod), { recursive: true });
++      for (let i = 0; i < 5; i += 1) writeFileSync(join(root, "src", mod, `m${i}.mjs`), lines(360));
++    }
++    const candidate = commit(root, "candidate");
++    const fullResult = {
++      status: "packet-ready",
++      base: { commit: base },
++      candidate: { commit: candidate },
++      spec: { path: "specs/feat/spec.md" },
++      dispatch: { reviewerInput: {} },
++    };
++    const split = buildCriticSplit({ root, result: fullResult });
++    assert.ok(split !== null, "17 changed files with > 5,400 LOC across 3 modules must split on Round 1");
++    assert.ok(split.entries.length >= 2, `expected >= 2 parallel shards, got ${split.entries.length}`);
++    for (const entry of split.entries) {
++      const entryLoc = entry.paths.reduce((acc, p) => acc + (p.startsWith("src/") ? 360 : 10), 0);
++      assert.ok(entryLoc <= splitLib.SPLIT_MAX_PART_LINES + 50, `shard ${entry.id} exceeds SPLIT_MAX_PART_LINES (${entryLoc})`);
++    }
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-INCOMPLETE until all split shards launch and CODEX-WAIT-TIMEOUT-TOO-SHORT on short polls", async () => {
++  const { recordSplitWaveLaunches, evaluateParallelWaveGate, evaluateForegroundSplitShard, evaluateCodexWaitTimeout } = await import("./parallel-wave-gate.mjs");
++  const commonDir = mkdtempSync(join(tmpdir(), "critic-wave-gate-"));
++  try {
++    const packetId = "a".repeat(32);
++    const pktDir = join(commonDir, "agent-pipeline", "critic-packets", packetId);
++    mkdirSync(pktDir, { recursive: true });
++    writeFileSync(join(pktDir, "split.json"), JSON.stringify({
++      schema: "pipeline.critic-review-split.v1",
++      base: "1".repeat(40),
++      candidate: "2".repeat(40),
++      entries: [{ id: "engine" }, { id: "store" }, { id: "ui" }],
++    }));
++
++    assert.equal(evaluateParallelWaveGate({ commonDir }).ok, true, "before first shard launches, no incomplete wave");
++    assert.equal(evaluateForegroundSplitShard({ commonDir, prompts: ["Begin with scope:engine "], runInBackground: false }).code, "FANOUT-WAVE-INCOMPLETE");
++
++    recordSplitWaveLaunches({ commonDir, prompts: ["scope-marker: scope:engine"] });
++    const incomplete = evaluateParallelWaveGate({ commonDir });
++    assert.equal(incomplete.ok, false);
++    assert.equal(incomplete.code, "FANOUT-WAVE-INCOMPLETE");
++    assert.deepEqual(incomplete.unlaunched, ["store", "ui"]);
++
++    recordSplitWaveLaunches({ commonDir, prompts: ["scope:store", "scope:ui"] });
++    assert.equal(evaluateParallelWaveGate({ commonDir }).ok, true, "once all 3 shards are launched, waiting is permitted");
++
++    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 25_000 }).code, "CODEX-WAIT-TIMEOUT-TOO-SHORT");
++    assert.equal(evaluateCodexWaitTimeout({ timeout_ms: 240_000 }).ok, true);
++  } finally {
++    rmSync(commonDir, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/lib/fanout-governor.mjs b/plugins/pipeline-core/lib/fanout-governor.mjs
+index 11c323b0f02afde022ad78daecedadbb6812f735..34e575da7885fb6fb49ffd208b7654f4856bad09 100644
+--- a/plugins/pipeline-core/lib/fanout-governor.mjs
++++ b/plugins/pipeline-core/lib/fanout-governor.mjs
+@@ -100,13 +100,13 @@ export const PLUGIN_ROOT_PLACEHOLDER = "<plugin-root>";
+ /** A pause can never be longer than this, whatever the configuration says. */
+ export const HARD_MAX_PAUSE_MINUTES = 240;
+ export const DEFAULT_FANOUT_CONFIG = Object.freeze({
+-  mode: "shadow",
++  mode: "enforce",
+   target: 4,
+   maxTarget: 6,
+   maxLoadUnitsConstrained: 4,
+   maxLoadUnitsOther: 6,
+   wslTestSlots: 2,
+-  tierCaps: Object.freeze({ critic: 1, deep: 2 }),
++  tierCaps: Object.freeze({ critic: 6, deep: 2 }),
+   staleAfterMinutes: DEFAULT_STALE_AFTER_MINUTES,
+   staleQueueHours: 48,
+   maxBlocksPerSession: 12,
+@@ -164,7 +164,9 @@ function resolveNow(now) {
+ export function resolveFanoutConfig(config) {
+   const source = config === undefined || config === null ? {} : config;
+   if (!isObject(source)) throw faultError("CONFIG");
+-  const mode = FANOUT_MODES.includes(source.mode) ? source.mode : DEFAULT_FANOUT_CONFIG.mode;
++  // C37-ENFORCE-PARALLEL-FULL-SPLIT: omitted `mode` uses `DEFAULT_FANOUT_CONFIG.mode` ("enforce"); an unrecognised explicit
++  // `mode` value still fails safe to "shadow" (`modeDefaulted: true`) so a malformed config string never escalates unexpectedly.
++  const mode = source.mode === undefined ? DEFAULT_FANOUT_CONFIG.mode : FANOUT_MODES.includes(source.mode) ? source.mode : "shadow";
+   const platform = typeof source.platform === "string" && source.platform !== "" ? source.platform : process.platform;
+   const isWsl = source.isWsl === true;
+   const constrained = platform === "win32" || isWsl;
+@@ -220,9 +222,10 @@ function failOpen(mode, fault) {
+ }
+ function modeHint(config) {
+   try {
+-    return FANOUT_MODES.includes(config?.mode) ? config.mode : DEFAULT_FANOUT_CONFIG.mode;
++    if (config === undefined || config === null || config.mode === undefined) return DEFAULT_FANOUT_CONFIG.mode;
++    return FANOUT_MODES.includes(config.mode) ? config.mode : "shadow";
+   } catch {
+-    return DEFAULT_FANOUT_CONFIG.mode;
++    return "shadow";
+   }
+ }
+ function quiet(rule, cfg, extra = {}, reason = undefined) {
+diff --git a/plugins/pipeline-core/lib/fanout-governor.test.mjs b/plugins/pipeline-core/lib/fanout-governor.test.mjs
+index b92743b7b63cd155abccf01e89f4a6d35e1e733d..f7187b92d2fe68e0aa69cef259a0623f7fa7c516 100644
+--- a/plugins/pipeline-core/lib/fanout-governor.test.mjs
++++ b/plugins/pipeline-core/lib/fanout-governor.test.mjs
+@@ -374,7 +374,7 @@ check("rule 8: a test-heavy slice weighs 2 units; a block that could not start a
+ 
+ // ---------------------------------------------------------------- tier and WSL-test caps
+ 
+-check("tier caps (default critic 1, deep 2) are only counted, never chosen; a capped ready slice waits and is named", () => {
++check("tier caps (default critic 6, deep 2) are only counted, never chosen; a capped ready slice waits and is named", () => {
+   const deep = (id) => slice(id, { tier: "deep", tierReason: "SECRET-TIER-REASON" });
+   const critic = (id) => slice(id, { tier: "critic", tierReason: "SECRET-TIER-REASON" });
+   const queue = q([deep("D1"), deep("D2"), deep("D3"), slice("A1")]);
+@@ -390,10 +390,12 @@ check("tier caps (default critic 1, deep 2) are only counted, never chosen; a ca
+   const raised = run({ queue, ledger: ledgerOf({ live: liveOf(["D1", "D2"]) }), config: cfg({ tierCaps: { deep: 3 } }) });
+   assert.deepEqual(raised.telemetry.plan, ["D3", "A1"]);
+   const critics = q([critic("C1"), critic("C2"), slice("A1")]);
+-  const oneCritic = run({ queue: critics, ledger: ledgerOf({ live: liveOf(["C1"]) }) });
+-  assert.deepEqual(oneCritic.telemetry.plan, ["A1"]);
+-  assert.deepEqual(oneCritic.telemetry.deferred, [{ sliceId: "C2", cap: "tier" }]);
+-  assert.equal(JSON.stringify(oneCritic).includes("SECRET-TIER-REASON"), false);
++  const parallelCritics = run({ queue: critics, ledger: ledgerOf({ live: liveOf(["C1"]) }) });
++  assert.deepEqual(parallelCritics.telemetry.plan, ["C2", "A1"], "default critic cap 6 admits parallel Critic shards in one wave");
++  const oneCriticExplicit = run({ queue: critics, ledger: ledgerOf({ live: liveOf(["C1"]) }), config: cfg({ tierCaps: { critic: 1 } }) });
++  assert.deepEqual(oneCriticExplicit.telemetry.plan, ["A1"]);
++  assert.deepEqual(oneCriticExplicit.telemetry.deferred, [{ sliceId: "C2", cap: "tier" }]);
++  assert.equal(JSON.stringify(oneCriticExplicit).includes("SECRET-TIER-REASON"), false);
+ });
+ 
+ check("the WSL test-slot cap (default 2 on win32/WSL) holds back a third test-heavy slice; it does not apply elsewhere and is tunable", () => {
+@@ -498,12 +500,12 @@ check("modes: shadow computes and logs the would-be block but never outputs; adv
+   assert.deepEqual([...FANOUT_MODES], ["off", "shadow", "advisory", "enforce"]);
+ });
+ 
+-check("the default mode is shadow and never blocks (PO question Q1 is not decided here); an unrecognised mode resolves to shadow", () => {
++check("the default mode is enforce (C37); an unrecognised explicit mode fails safe to shadow", () => {
+   const result = run({ config: { requiresEnforcement: true, platform: "linux" } });
+-  assert.equal(result.decision, "allow");
+-  assert.equal(result.reason, undefined);
++  assert.equal(result.decision, "block");
++  assert.match(result.reason, /^FANOUT-BLOCK:/u);
+   assert.equal(result.reasonCode, "FANOUT-BLOCK");
+-  assert.equal(result.telemetry.mode, "shadow");
++  assert.equal(result.telemetry.mode, "enforce");
+   for (const mode of ["Enforce", "block", "", null, 3]) {
+     const typo = run({ config: cfg({ mode }) });
+     assert.equal(typo.decision, "allow", `mode ${JSON.stringify(mode)} must not escalate to a block`);
+@@ -587,19 +589,19 @@ check("telemetry events use only the ledger vocabulary and shapes (no timestamp,
+ });
+ 
+ check("config resolution: documented defaults, every number tunable, anything unusable falls back to the default", () => {
+-  assert.equal(DEFAULT_FANOUT_CONFIG.mode, "shadow");
++  assert.equal(DEFAULT_FANOUT_CONFIG.mode, "enforce");
+   assert.equal(DEFAULT_FANOUT_CONFIG.target, 4);
+   assert.equal(DEFAULT_FANOUT_CONFIG.maxTarget, 6);
+   assert.equal(DEFAULT_FANOUT_CONFIG.staleAfterMinutes, 20);
+   assert.equal(DEFAULT_FANOUT_CONFIG.staleQueueHours, 48);
+   assert.equal(DEFAULT_FANOUT_CONFIG.maxBlocksPerSession, 12);
+   assert.equal(DEFAULT_FANOUT_CONFIG.maxPauseMinutes, 240);
+-  assert.deepEqual({ ...DEFAULT_FANOUT_CONFIG.tierCaps }, { critic: 1, deep: 2 });
++  assert.deepEqual({ ...DEFAULT_FANOUT_CONFIG.tierCaps }, { critic: 6, deep: 2 });
+   assert.deepEqual([...DEFAULT_FANOUT_CONFIG.pauseAuthorities], ["po", "elephant"]);
+   assert.equal(DEFAULT_FANOUT_CONFIG.staleAfterMinutes, LEDGER_STALE_MINUTES);
+   assert.equal(DEFAULT_FANOUT_CONFIG.staleAfterMinutes, QUEUE_STALE_MINUTES);
+   const defaults = resolveFanoutConfig({ platform: "linux" });
+-  assert.equal(defaults.mode, "shadow");
++  assert.equal(defaults.mode, "enforce");
+   assert.equal(defaults.effectiveTarget, 4);
+   assert.equal(defaults.maxLoadUnits, 6);
+   assert.equal(defaults.wslTestSlots, null);
+@@ -616,7 +618,7 @@ check("config resolution: documented defaults, every number tunable, anything un
+   assert.equal(junk.maxBlocksPerSession, 12);
+   assert.equal(junk.maxPauseMinutes, 240);
+   assert.deepEqual([...junk.pauseAuthorities], ["po", "elephant"]);
+-  assert.deepEqual({ ...junk.tierCaps }, { critic: 1, deep: 2 });
++  assert.deepEqual({ ...junk.tierCaps }, { critic: 6, deep: 2 });
+   assert.equal(junk.wslTestSlots, null);
+   assert.equal(resolveFanoutConfig({ platform: "win32", wslTestSlots: null }).wslTestSlots, null, "null switches the cap off");
+   assert.equal(resolveFanoutConfig({ tierCaps: { deep: null } }).tierCaps.deep, null, "null lifts a tier cap");
+diff --git a/plugins/pipeline-core/lib/parallel-wave-gate.mjs b/plugins/pipeline-core/lib/parallel-wave-gate.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..cdedd44dc6903c6c1407333e4bbd0339a3b5deee
+--- /dev/null
++++ b/plugins/pipeline-core/lib/parallel-wave-gate.mjs
+@@ -0,0 +1,158 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C37-ENFORCE-PARALLEL-FULL-SPLIT & C37-ENFORCE-PARALLEL-FIXERS:
++ * Cross-runner parallel wave enforcement for split Critic shards and Codex `wait_agent` polling.
++ *
++ * Ensures that once an admitted split Critic packet (`K >= 2` shards) starts launching shards,
++ * the orchestrator cannot block/poll (`wait_agent` on Codex, `manage_task` on Antigravity, or
++ * explicit foreground single-shard `run_in_background: false` on Claude) while sibling shards
++ * within the parallel Critic tier cap (`DEFAULT_FANOUT_CONFIG.tierCaps.critic`) remain unlaunched.
++ */
++import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
++import { join } from "node:path";
++import { DEFAULT_FANOUT_CONFIG } from "./fanout-governor.mjs";
++
++export const CRITIC_WAVE_LAUNCH_SCHEMA = "pipeline.critic-wave-launches.v1";
++export const CODEX_MIN_WAIT_TIMEOUT_MS = 120_000;
++export const CODEX_RECOMMENDED_WAIT_TIMEOUT_MS = 240_000;
++
++const PACKET_ID = /^[a-f0-9]{32}$/u;
++const SCOPE_MARKER_RE = /\bscope:([a-z][a-z0-9-]*)\b/gu;
++
++export function extractSplitScopeEntryIds(prompts = []) {
++  const found = new Set();
++  for (const prompt of Array.isArray(prompts) ? prompts : []) {
++    if (typeof prompt !== "string") continue;
++    for (const match of prompt.matchAll(SCOPE_MARKER_RE)) {
++      found.add(match[1]);
++    }
++  }
++  return [...found];
++}
++
++function openSplitPackets(commonDir) {
++  if (typeof commonDir !== "string" || commonDir === "") return [];
++  const root = join(commonDir, "agent-pipeline", "critic-packets");
++  let entries;
++  try {
++    if (!existsSync(root) || !lstatSync(root).isDirectory()) return [];
++    entries = readdirSync(root, { withFileTypes: true });
++  } catch {
++    return [];
++  }
++  const open = [];
++  for (const entry of entries) {
++    if (!entry.isDirectory() || !PACKET_ID.test(entry.name)) continue;
++    const dir = join(root, entry.name);
++    try {
++      if (existsSync(join(dir, "consumed.json")) || existsSync(join(dir, "released.json")) || existsSync(join(dir, "result.json"))) continue;
++      const splitPath = join(dir, "split.json");
++      if (!existsSync(splitPath)) continue;
++      const split = JSON.parse(readFileSync(splitPath, "utf8"));
++      if (!Array.isArray(split?.entries) || split.entries.length < 2) continue;
++      let launched = [];
++      const wavePath = join(dir, "wave-launched.json");
++      if (existsSync(wavePath)) {
++        const parsed = JSON.parse(readFileSync(wavePath, "utf8"));
++        if (Array.isArray(parsed?.launched)) {
++          launched = parsed.launched.filter((id) => typeof id === "string");
++        }
++      }
++      open.push({ packetId: entry.name, dir, wavePath, split, launched: [...new Set(launched)] });
++    } catch {
++      /* fail open on unreadable transient state */
++    }
++  }
++  return open;
++}
++
++/** Record launched `scope:<entryId>` shard IDs for any open split Critic packet under `commonDir`. */
++export function recordSplitWaveLaunches({ commonDir, prompts = [] } = {}) {
++  const scopeIds = extractSplitScopeEntryIds(prompts);
++  if (scopeIds.length === 0) return { recorded: 0 };
++  let recorded = 0;
++  for (const pkt of openSplitPackets(commonDir)) {
++    const validIds = new Set(pkt.split.entries.map((entry) => entry?.id).filter(Boolean));
++    const matched = scopeIds.filter((id) => validIds.has(id));
++    if (matched.length === 0) continue;
++    const merged = [...new Set([...pkt.launched, ...matched])];
++    try {
++      writeFileSync(pkt.wavePath, `${JSON.stringify({
++        schema: CRITIC_WAVE_LAUNCH_SCHEMA,
++        packetId: pkt.packetId,
++        launched: merged,
++      })}\n`, { mode: 0o600 });
++      recorded += matched.length;
++    } catch {
++      /* diagnostic state only */
++    }
++  }
++  return { recorded };
++}
++
++/**
++ * Evaluate whether an orchestrator wait/poll call violates an incomplete parallel Critic wave.
++ * Returns `{ ok: true }` or `{ ok: false, code: "FANOUT-WAVE-INCOMPLETE", reason }`.
++ */
++export function evaluateParallelWaveGate({ commonDir, maxWave = DEFAULT_FANOUT_CONFIG.tierCaps.critic ?? 6 } = {}) {
++  const cap = Number.isSafeInteger(maxWave) && maxWave > 0 ? maxWave : 6;
++  for (const pkt of openSplitPackets(commonDir)) {
++    const allIds = pkt.split.entries.map((entry) => entry?.id).filter((id) => typeof id === "string");
++    const launchedSet = new Set(pkt.launched.filter((id) => allIds.includes(id)));
++    if (launchedSet.size === 0) continue;
++    const waveTarget = Math.min(allIds.length, cap);
++    if (launchedSet.size >= waveTarget) continue;
++    const unlaunched = allIds.filter((id) => !launchedSet.has(id));
++    if (unlaunched.length === 0) continue;
++    const folder = `${String(pkt.split.base ?? "").slice(0, 12)}-${String(pkt.split.candidate ?? "").slice(0, 12)}`;
++    const briefings = unlaunched.slice(0, 6).map((id) => `scratch/critic-briefing/${folder}/critic-${id}.briefing.md`);
++    return {
++      ok: false,
++      code: "FANOUT-WAVE-INCOMPLETE",
++      packetId: pkt.packetId,
++      launched: [...launchedSet],
++      unlaunched,
++      reason: `FANOUT-WAVE-INCOMPLETE: split Critic packet ${pkt.packetId} has ${allIds.length} parallel shards (launched ${launchedSet.size}/${waveTarget}: ${[...launchedSet].join(", ")}; still unlaunched: ${unlaunched.join(", ")}). Do not wait or poll after launching a single shard: dispatch the remaining ready Critic briefing(s) (${briefings.join(", ")}) in parallel first, then wait for the wave together.`,
++    };
++  }
++  return { ok: true };
++}
++
++/**
++ * Refuse an explicit foreground single-shard Critic call (`run_in_background: false`) on Claude when
++ * the open split packet has >= 2 shards that belong in a parallel wave.
++ */
++export function evaluateForegroundSplitShard({ commonDir, prompts = [], runInBackground } = {}) {
++  if (runInBackground !== false) return { ok: true };
++  const scopeIds = extractSplitScopeEntryIds(prompts);
++  if (scopeIds.length !== 1) return { ok: true };
++  for (const pkt of openSplitPackets(commonDir)) {
++    const allIds = pkt.split.entries.map((entry) => entry?.id).filter(Boolean);
++    if (allIds.length >= 2 && allIds.includes(scopeIds[0])) {
++      return {
++        ok: false,
++        code: "FANOUT-WAVE-INCOMPLETE",
++        reason: `FANOUT-WAVE-INCOMPLETE: split Critic packet ${pkt.packetId} has ${allIds.length} shards (${allIds.join(", ")}) and shard ${scopeIds[0]} was called with run_in_background: false, which serializes the wave. Launch all shards in one parallel tool-call batch or pass run_in_background: true.`,
++      };
++    }
++  }
++  return { ok: true };
++}
++
++/**
++ * Enforce Codex `wait_agent` minimum polling timeout (`CODEX-WAIT-TIMEOUT-TOO-SHORT`) so workers are not
++ * interrupted by 20-30s micro-polls.
++ */
++export function evaluateCodexWaitTimeout(toolInput = {}) {
++  const raw = toolInput?.timeout_ms;
++  if (raw === undefined || raw === null) return { ok: true };
++  const ms = Number(raw);
++  if (!Number.isFinite(ms) || ms < CODEX_MIN_WAIT_TIMEOUT_MS) {
++    return {
++      ok: false,
++      code: "CODEX-WAIT-TIMEOUT-TOO-SHORT",
++      reason: `CODEX-WAIT-TIMEOUT-TOO-SHORT: wait_agent timeout_ms=${JSON.stringify(raw)} is below the ${CODEX_MIN_WAIT_TIMEOUT_MS}ms floor and causes repeated micro-polling turns. Repair: launch all ready parallel workers first, then call wait_agent with timeout_ms: ${CODEX_RECOMMENDED_WAIT_TIMEOUT_MS} (>= ${CODEX_MIN_WAIT_TIMEOUT_MS}).`,
++    };
++  }
++  return { ok: true };
++}

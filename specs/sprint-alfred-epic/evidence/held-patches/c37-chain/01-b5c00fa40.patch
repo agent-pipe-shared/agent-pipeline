@@ -1,0 +1,427 @@
+diff --git a/plugins/pipeline-core/lib/agy-central-snapshot.mjs b/plugins/pipeline-core/lib/agy-central-snapshot.mjs
+index 9976e7778b48fdf9677ab2f466fe1f8e621e30fa..898590e0f23346a9a73b719ada102f70b5ff356c 100644
+--- a/plugins/pipeline-core/lib/agy-central-snapshot.mjs
++++ b/plugins/pipeline-core/lib/agy-central-snapshot.mjs
+@@ -502,6 +502,10 @@ export function classifyAgySnapshot({ observation = {}, deps = {} } = {}) {
+ // The table is PO decision D13 (Antigravity model tier mapping): sonnet and haiku run on the flash tier, opus on the pro tier.
+ // `inherit` is not a target, and every other `model:` value (inherit, flash, pro, any full model id) is a typed refusal.
+ export const AGY_RUNNER_MODEL_MAP = Object.freeze({ sonnet: 'flash', haiku: 'flash', opus: 'pro' });
++// C37-ENFORCE-AGY-PARITY: Antigravity dispatches `critic` with NO Model parameter so it inherits its agent frontmatter model in its
++// read-only sandbox (`commandExecutionPolicy: sandbox`). Mapping `agents/critic.md` (`model: sonnet` for Claude) to `flash` ran
++// Antigravity Critics on Hydrogen/Flash instead of Pro/Carbon/Argon; this closed role override pins `agents/critic.md` to `pro`.
++export const AGY_RUNNER_AGENT_MODEL_OVERRIDES = Object.freeze({ 'agents/critic.md': 'pro' });
+ // Candidate 19 (D1, AGY greenfield): the runner's tool registry has no Claude tool names; `invoke_subagent` failed at once with
+ // `unknown component: tool "Read" not found in registry`, so no pipeline subagent could start. The frontmatter `tools:` list is rewritten through
+ // this second closed table; the names come from the runner's own registry as reported by that run (a real Antigravity smoke run is still open).
+@@ -538,7 +542,10 @@ export function transformAgyRunnerAgent(relPath, bytes) {
+   if (hits.length === 1) {
+     const match = /^model:[ \t]*(.*?)[ \t]*(\r?)$/.exec(lines[hits[0]]);
+     if (!match || !Object.hasOwn(AGY_RUNNER_MODEL_MAP, match[1])) throw fail('AGV-AGENT-MODEL-UNMAPPED', relPath);
+-    lines[hits[0]] = `model: ${AGY_RUNNER_MODEL_MAP[match[1]]}${match[2]}`;
++    const mappedModel = Object.hasOwn(AGY_RUNNER_AGENT_MODEL_OVERRIDES, relPath)
++      ? AGY_RUNNER_AGENT_MODEL_OVERRIDES[relPath]
++      : AGY_RUNNER_MODEL_MAP[match[1]];
++    lines[hits[0]] = `model: ${mappedModel}${match[2]}`;
+   }
+   if (toolHits.length === 1) {
+     const match = /^tools:[ \t]*\[(.*)\][ \t]*(\r?)$/.exec(lines[toolHits[0]]);
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index 12cf60ae4e95eaef277e3b2f0df6eee5ee7d590c..f4b95cbc3f3b2bdaa6cc39c8e55299522af389aa 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -37,11 +37,16 @@ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } fr
+ import { registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
+ 
+ const DUTY_OF = Object.freeze({ "goldfish-implementor": "implement", "goldfish-mechanic": "mechanic", "goldfish-deep": "deep" });
++const CRITIC_DUTY_OF = Object.freeze({ critic: "critic_normal" });
+ const SAFE_ID = /^[A-Za-z0-9._-]{1,128}$/u;
+ 
+ export const bareNativeType = (value) => (typeof value === "string" && value.startsWith("pipeline-core:") ? value.slice("pipeline-core:".length) : value);
+ export const isNativeCodeWriterType = (value) => Object.hasOwn(DUTY_OF, bareNativeType(value) ?? "");
+ const normalizeModel = (value) => String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9.]+/gu, "-").replace(/^-+|-+$/gu, "");
++const tierOfModel = (value) => {
++  const name = normalizeModel(value);
++  return /flash.?lite/u.test(name) ? "flash-lite" : /(?:flash|neon|hydrogen)/u.test(name) ? "flash" : /(?:^|-)(?:pro|carbon|argon)(?:-|$)/u.test(name) ? "pro" : null;
++};
+ 
+ /** One level of JSON string encoding, as the greenfield transcript shows it (Model as the string `"flash"` with its quotes). */
+ export function decodeNativeInvokeArgs(args) {
+@@ -96,7 +101,8 @@ export function bindNativeChild(input) {
+ 
+ /** The model the dispatch selection resolved for a role: the registry's Antigravity cell for its duty. Null = no opinion (route source unreadable). */
+ export function expectedNativeModel(type, routeSource = registeredFunctionalTaskRoutes()) {
+-  const duty = DUTY_OF[bareNativeType(type)];
++  const bare = bareNativeType(type);
++  const duty = DUTY_OF[bare] ?? CRITIC_DUTY_OF[bare];
+   if (!duty || !routeSource?.ok || !Array.isArray(routeSource.taskRoutes)) return null;
+   const route = routeSource.taskRoutes.find((entry) => entry.runner === "antigravity" && entry.taskRoute === `duty.${duty}`);
+   const value = route?.selector?.value ?? route?.cell?.selector?.value;
+@@ -106,8 +112,9 @@ export function expectedNativeModel(type, routeSource = registeredFunctionalTask
+ const deny = (code, reason) => ({ ok: false, code, reason: `${code}: ${reason}` });
+ 
+ /**
+- * A hook call from a native child: attribute it to its parent and RECORD the model it actually resolved to next to the registry cell
+- * (goldfish roles only; G20-43: a model mismatch is reported in `modelCheck` and one `notice` line, never a denial).
++ * A hook call from a native child: attribute it to its parent, enforce review-tier parity on a Critic child (`AGY-CRITIC-TIER-DOWNGRADE`
++ * when a Critic child runs on Flash/Hydrogen while the review route selects Pro/Carbon/Argon), and RECORD the model a Goldfish child
++ * actually resolved to next to the registry cell (G20-43: a Goldfish model mismatch is reported in `modelCheck` and one `notice` line).
+  */
+ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+   const bound = bindNativeChild(input);
+@@ -122,6 +129,15 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+     parentConversationId: bound.parentConversationId, childConversationId: bound.childConversationId,
+     typeName: bound.typeName, role: bound.role, spawnStepIndex: bound.spawnStepIndex,
+   };
++  if (bound.typeName === "critic") {
++    const expected = expectedNativeModel("critic", routeSource);
++    const resolved = input?.modelName ?? null;
++    const resolvedTier = resolved === null ? null : tierOfModel(resolved);
++    if (expected !== null && tierOfModel(expected.value) === "pro" && (resolvedTier === "flash" || resolvedTier === "flash-lite")) {
++      return deny("AGY-CRITIC-TIER-DOWNGRADE", `child critic (parent ${bound.parentConversationId}) resolved to model ${JSON.stringify(resolved)} (${resolvedTier} tier) while duty.${expected.duty} selects ${JSON.stringify(expected.value)} (pro review tier). A Flash-tier Critic under-audits multi-module candidates. Repair: refresh the global Antigravity runner view with node <plugin-root>/install-agy.mjs --refresh --yes, restart Antigravity so agents/critic.md loads model: pro in its sandbox, and dispatch critic with NO Model field on invoke_subagent.`);
++    }
++    return { ok: true, attributed, ...(expected === null ? {} : { modelCheck: { status: resolvedTier === tierOfModel(expected.value) ? "tier-match" : "unobserved", resolved, expected } }) };
++  }
+   if (!isNativeCodeWriterType(bound.typeName)) return { ok: true, attributed };
+   const expected = expectedNativeModel(bound.typeName, routeSource);
+   if (expected === null) return { ok: true, attributed, modelCheck: "no-opinion" };
+@@ -130,8 +146,7 @@ export function evaluateNativeChildCall(input, { routeSource } = {}) {
+   const resolved = input?.modelName ?? null;
+   // C23 / C34 (Antigravity greenfield F4a): the host names the configured model family with its own alias (e.g. gemini-4-hydrogen-tiered-high for gemini-4-hydrogen-high), so a notice
+   // on every child call said nothing the reader could act on. Gemini 4 neon/hydrogen map to the flash worker tier and carbon/argon to the pro frontier tier.
+-  const tierOf = (value) => { const name = normalizeModel(value); return /flash.?lite/u.test(name) ? "flash-lite" : /(?:flash|neon|hydrogen)/u.test(name) ? "flash" : /(?:^|-)(?:pro|carbon|argon)(?:-|$)/u.test(name) ? "pro" : null; };
+-  const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOf(resolved) !== null && tierOf(resolved) === tierOf(expected.value) ? "tier-match" : "mismatch";
++  const status = normalizeModel(resolved) === normalizeModel(expected.value) ? "match" : tierOfModel(resolved) !== null && tierOfModel(resolved) === tierOfModel(expected.value) ? "tier-match" : "mismatch";
+   const modelCheck = { status, resolved, expected };
+   if (status !== "mismatch") return { ok: true, attributed, modelCheck };
+   return {
+diff --git a/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs b/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
+index fefc0f5eb42d8178540b7bf7322d0029d821e093..8e3a60b8a34414497e7a6b39ae794e0d58dae643 100644
+--- a/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
++++ b/plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs
+@@ -4,6 +4,7 @@ import { createHash, randomUUID } from "node:crypto";
+ import { execFileSync } from "node:child_process";
+ import { performance } from "node:perf_hooks";
+ import {
++  existsSync,
+   lstatSync,
+   linkSync,
+   mkdirSync,
+@@ -18,6 +19,7 @@ import { dirname, join, resolve } from "node:path";
+ import { prepareRoleDispatchBatch } from "./role-dispatch-preflight.mjs";
+ import { evaluateDispatchModel } from "./dispatch-model-enforcement.mjs";
+ import { isShippedPipelineAgentType } from "./dispatch-policy.mjs";
++import { verifyAgyCriticEnvelope } from "./critic-briefing-build.mjs";
+ 
+ export const AGY_NATIVE_BATCH_ARTIFACT_SCHEMA = "pipeline.antigravity-native-dispatch-batch.v1";
+ export const AGY_NATIVE_BATCH_PREPARATION_SCHEMA = "pipeline.antigravity-native-dispatch-preparation.v1";
+@@ -190,11 +192,27 @@ function publishReplacingRetirable({ temporary, path, state, nativeSubagents, ca
+   }
+ }
+ 
++function criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp = false }) {
++  const activeCriticPackets = existsSync(join(state.commonDir, "agent-pipeline", "critic-packets"));
++  for (const entry of nativeSubagents) {
++    if (bareRole(entry.TypeName) !== "critic") continue;
++    const prompt = String(entry.Prompt ?? "");
++    const carriesStamp = prompt.includes("<!-- pipeline-agy-critic-envelope:");
++    if ((carriesStamp || requireCriticEnvelopeStamp || activeCriticPackets) && !verifyAgyCriticEnvelope(prompt).ok) {
++      return {
++        ...rejected("AGY-CRITIC-ENVELOPE-UNSTAMPED", "nativeSubagents.Prompt"),
++        repair: "build the Antigravity Critic envelope with `node <plugin-root>/scripts/prepare-dispatch.mjs critic`, take `next.agyNativeRequests[i].request` and replace only `<FILL MODEL: ...>` in both `packets[0].prompt` and `Prompt` without editing the tool budget or envelope stamp",
++      };
++    }
++  }
++  return null;
++}
++
+ /**
+  * Prepare, but never launch, one native Antigravity invoke_subagent batch.
+  * The caller passes the returned Subagents array unchanged to the runner's built-in tool.
+  */
+-export function prepareAntigravityNativeDispatch({ root, packets, nativeSubagents, callShape = "batch", nowEpochMs = Date.now(), ttlMs = DEFAULT_TTL_MS } = {}) {
++export function prepareAntigravityNativeDispatch({ root, packets, nativeSubagents, callShape = "batch", nowEpochMs = Date.now(), ttlMs = DEFAULT_TTL_MS, requireCriticEnvelopeStamp = false } = {}) {
+   const prepareDeadlineEpochMs = performance.now() + PREPARE_DEADLINE_MS;
+   const state = repositoryState(root, prepareDeadlineEpochMs);
+   if (state === null) return rejected("AGY-NATIVE-ROOT", "root");
+@@ -203,6 +221,8 @@ export function prepareAntigravityNativeDispatch({ root, packets, nativeSubagent
+   if (callShape === "flat" && nativeSubagents.length !== 1) return rejected("AGY-NATIVE-CALL-SHAPE", "nativeSubagents");
+   const tierRefusal = nativeTierRefusal(nativeSubagents);
+   if (tierRefusal !== null) return rejectedTier(tierRefusal, "nativeSubagents.Model");
++  const envelopeRefusal = criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp });
++  if (envelopeRefusal !== null) return envelopeRefusal;
+   if (!Number.isSafeInteger(nowEpochMs) || nowEpochMs < 0 || !Number.isSafeInteger(ttlMs) || ttlMs < 1_000 || ttlMs > DEFAULT_TTL_MS) {
+     return rejected("AGY-NATIVE-TTL", "ttlMs");
+   }
+@@ -263,6 +283,8 @@ export function verifyAntigravityNativeDispatch({ root, nativeSubagents, callSha
+   if (callShape === "flat" && nativeSubagents.length !== 1) return rejected("AGY-NATIVE-CALL-SHAPE", "Subagents");
+   const tierRefusal = nativeTierRefusal(nativeSubagents);
+   if (tierRefusal !== null) return rejectedTier(tierRefusal, "Subagents.Model");
++  const envelopeRefusal = criticEnvelopeRefusal(nativeSubagents, { state, requireCriticEnvelopeStamp: false });
++  if (envelopeRefusal !== null) return envelopeRefusal;
+   const path = artifactPath(state.commonDir, nativeSubagents, state.physicalRoot, callShape);
+   const claimedPath = join(dirname(path), `.${randomUUID()}.consume`);
+   let raw;
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index 354ea948db6c8942444b82104116460c08c62855..4a5a6574e46730df840d0c2a1e9d8cfee2973354 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -13,6 +13,7 @@
+  * - Values only the dispatcher knows stay `<FILL NAME: hint>` and are listed, the same way the admit request lists its placeholders.
+  * - Antigravity gets the template's paths-only envelope with absolute paths (PO tile 2026-11-10), never the body.
+  */
++import { createHash } from "node:crypto";
+ import { existsSync, readFileSync } from "node:fs";
+ import { isAbsolute, posix, relative, resolve } from "node:path";
+ import { criticToolBudget } from "./critic-split.mjs";
+@@ -20,6 +21,34 @@ import { inspectSpecRiskTrace } from "./spec-risk-trace.mjs";
+ import { stampCriticBriefing, verifyCriticBriefing } from "./briefing-file-reference.mjs";
+ 
+ export const CRITIC_BRIEFING_SCHEMA = "pipeline.critic-briefing.v1";
++export const AGY_CRITIC_ENVELOPE_STAMP_PREFIX = "<!-- pipeline-agy-critic-envelope:v1 sha256=";
++const AGY_CRITIC_ENVELOPE_STAMP_LINE = /^<!-- pipeline-agy-critic-envelope:v1 sha256=([a-f0-9]{64}) -->$/u;
++const envelopeCanonicalText = (text) => String(text ?? "")
++  .replace(/\r\n/gu, "\n")
++  .split("\n")
++  .filter((line) => line.trim() !== "" && !/^model:\s*/u.test(line) && !AGY_CRITIC_ENVELOPE_STAMP_LINE.test(line))
++  .join("\n");
++
++/** Stamps an Antigravity Critic envelope over all non-`model:` lines so filling `<FILL MODEL: ...>` preserves the generator digest. */
++export function stampAgyCriticEnvelope(text) {
++  const normalized = String(text ?? "").replace(/\r\n/gu, "\n").replace(/\n*$/u, "");
++  const digest = createHash("sha256").update(envelopeCanonicalText(normalized), "utf8").digest("hex");
++  return `${normalized}\n${AGY_CRITIC_ENVELOPE_STAMP_PREFIX}${digest} -->\n`;
++}
++
++/** Verifies an Antigravity Critic envelope generator stamp (`{ ok: true }` or `{ ok: false, code }`). */
++export function verifyAgyCriticEnvelope(text) {
++  if (typeof text !== "string") return { ok: false, code: "AGY-CRITIC-ENVELOPE-UNSTAMPED" };
++  const lines = text.replace(/\r\n/gu, "\n").split("\n").filter((line) => line.trim() !== "");
++  const stampLines = lines.filter((line) => line.includes("<!-- pipeline-agy-critic-envelope:"));
++  if (stampLines.length !== 1 || !AGY_CRITIC_ENVELOPE_STAMP_LINE.test(stampLines[0])) {
++    return { ok: false, code: "AGY-CRITIC-ENVELOPE-UNSTAMPED" };
++  }
++  const observed = AGY_CRITIC_ENVELOPE_STAMP_LINE.exec(stampLines[0])[1];
++  const expected = createHash("sha256").update(envelopeCanonicalText(text), "utf8").digest("hex");
++  if (observed !== expected) return { ok: false, code: "AGY-CRITIC-ENVELOPE-UNSTAMPED" };
++  return { ok: true };
++}
+ const COPY_MARKER = "COPY EVERYTHING BELOW THIS LINE\n-->\n";
+ const COORDINATOR_HEADING = "\n## Generic exact-range batch registration (Coordinator only)";
+ const ENVELOPE_START = "<!-- AGY-CRITIC-PROMPT-ENVELOPE:START -->";
+@@ -91,7 +120,7 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
+     const facts = reviewFacts(preflight, entry);
+     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
+     const rendered = runner === "antigravity"
+-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry })
++      ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal, reviewPaths })
+       : renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+@@ -227,19 +256,34 @@ export function fillCriticBriefing({ text, values }) {
+   return { text: final, body: verifyCriticBriefing(final).body, slots };
+ }
+ 
+-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry }) {
++function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null }) {
+   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
+   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
++  const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
++  const budgetCap = paths === null ? 30 : criticToolBudget(paths.length);
++  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])];
+   const placeholders = [];
+   const lines = [];
+   for (const line of criticTemplateEnvelope(templateText)) {
+     const name = /\{\{([A-Z0-9_]+)\}\}/u.exec(line)?.[1] ?? null;
+-    if (name === null) { lines.push(line); continue; }
++    if (name === null) {
++      if (/Tool budget.*≤\d+ tool uses\./u.test(line)) {
++        if (ordinal !== null) {
++          lines.push(`Batch scope (MP-07): ${facts.base}..${facts.candidate}`);
++          lines.push(`re-critic: ${facts.base}..${facts.candidate}`);
++          lines.push(`ordinal: ${ordinal}`);
++        }
++        lines.push(line.replace(/≤\d+ tool uses\./u, `≤${budgetCap} tool uses.`));
++      } else {
++        lines.push(line);
++      }
++      continue;
++    }
+     if (name === "SPEC_PATH") lines.push(line.replace(`{{${name}}}`, abs(facts.spec)));
+     else if (name === "COMMIT_SHA") for (const sha of commits) lines.push(line.replace(`{{${name}}}`, sha));
+     else if (name === "GUARDRAIL_PATH") for (const path of facts.guardrails) lines.push(line.replace(`{{${name}}}`, abs(path)));
+-    // The correction input bindings travel as an evidence row: the envelope has no row of its own for them.
+-    else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...(bindingsPath === null ? [] : [bindingsPath])]) lines.push(line.replace(`{{${name}}}`, abs(path)));
++    // The correction input bindings (and delta-targets manifest when present) travel as evidence rows: the envelope stays paths-only.
++    else if (name === "EVIDENCE_PATH") for (const path of [...facts.evidence, ...extraEvidence]) lines.push(line.replace(`{{${name}}}`, abs(path)));
+     else if (name === "TRIGGER_ROW") lines.push(line.replace(`{{${name}}}`, trigger));
+     else if (name === "RULESET_SHA") lines.push(line.replace(`{{${name}}}`, facts.rulesetSha));
+     else if (name === "MODEL") { placeholders.push("MODEL"); lines.push(line.replace(`{{${name}}}`, fill("MODEL", "the concrete model id this session runs on (the Critic inherits it); never the word inherit, and the call itself passes no Model"))); }
+@@ -247,5 +291,5 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
+     else if (name === "SCOPE_MARKER") { if (entry) lines.push(line.replace(`{{${name}}}`, entry.scopeMarker)); }
+     else refuse("CBB-TEMPLATE-PLACEHOLDER", `the Antigravity envelope holds a placeholder this builder does not know: ${name}`);
+   }
+-  return { entryId: entry?.id ?? null, text: `${lines.join("\n")}\n`, placeholders };
++  return { entryId: entry?.id ?? null, text: stampAgyCriticEnvelope(lines.join("\n")), placeholders };
+ }
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index dd8afb9763bccae51fe842677c63988e395bfbf4..ff532f92f26d58f61c1670b0f688535a2c9f6ede 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -169,3 +169,108 @@ test("C34-DELTA: Re-Critic delta rounds (ordinal >= 2) scope AC_IDS to the corre
+   const contam2 = dispatchFindings({ subagentType: "critic", prompt: withoutStripped }).findings.filter((f) => f.code.startsWith("DISPATCH-CONTAMINATION-"));
+   assert.deepEqual(contam2, []);
+ });
++
++test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dynamically, binds delta re-critic rows, stamps generator digest across MODEL fill, and enforces AGY-CRITIC-ENVELOPE-UNSTAMPED / AGY-CRITIC-TIER-DOWNGRADE / DBG-AC-TEST-REQUIRED", async () => {
++  const { verifyAgyCriticEnvelope } = await import("./critic-briefing-build.mjs");
++  const { prepareAntigravityNativeDispatch } = await import("./antigravity-native-dispatch-coordinator.mjs");
++  const { evaluateNativeChildCall } = await import("./agy-native-goldfish.mjs");
++  const { validateBriefingPackage } = await import("./dispatch-briefing-build.mjs");
++  const { CRITIC_DISPATCH_PROSE } = await import("../hooks/antigravity-pretool-guard.mjs");
++  const { execFileSync } = await import("node:child_process");
++
++  const root = projectRoot("# Spec\n");
++  try {
++    const manyPaths = Array.from({ length: 20 }, (_, i) => `src/mod-${i}.mjs`);
++    const deltaInput = {
++      ...preflight(),
++      coordinatorOnly: { courseAdmission: { round: 2 } },
++      criticReviewPaths: manyPaths,
++    };
++    const rendered = renderCriticBriefings({
++      preflight: deltaInput,
++      templateText: TEMPLATE,
++      commits: [BASE, HEAD],
++      runner: "antigravity",
++      root,
++      projectName: "p",
++      reviewPaths: manyPaths,
++    }).briefings[0].text;
++
++    assert.match(rendered, /≤85 tool uses\./u, "20 paths scale Antigravity Critic envelope to 85 tool uses");
++    assert.match(rendered, new RegExp(`^re-critic: ${BASE}\\.\\.${HEAD}$`, "mu"));
++    assert.match(rendered, /^ordinal: 2$/mu);
++    assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "rendered delta envelope contains zero prose trigger words");
++
++    const filled = rendered.replace(/<FILL MODEL: [^>\n]+>/u, "gemini-4-argon");
++    assert.deepEqual(verifyAgyCriticEnvelope(filled), { ok: true }, "replacing <FILL MODEL> keeps the envelope stamp valid");
++    assert.deepEqual(dispatchFindings({ subagentType: "critic", prompt: filled, transport: "antigravity" }).findings, []);
++
++    const tamperedBudget = filled.replace("≤85 tool uses.", "≤30 tool uses.");
++    assert.equal(verifyAgyCriticEnvelope(tamperedBudget).ok, false, "editing the tool budget invalidates the envelope stamp");
++
++    for (const args of [["init", "-q"], ["config", "user.name", "T"], ["config", "user.email", "t@example.invalid"], ["add", SPEC_PATH], ["commit", "-q", "-m", "init"]]) {
++      execFileSync("git", args, { cwd: root, encoding: "utf8" });
++    }
++    const commit = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
++    const tree = execFileSync("git", ["rev-parse", "HEAD^{tree}"], { cwd: root, encoding: "utf8" }).trim();
++    const specSha = (await import("node:crypto")).createHash("sha256").update("# Spec\n").digest("hex");
++    const unstamped = filled.split("\n").filter((l) => !l.includes("pipeline-agy-critic-envelope:")).join("\n");
++    const rejectedUnstamped = prepareAntigravityNativeDispatch({
++      root,
++      requireCriticEnvelopeStamp: true,
++      nativeSubagents: [{ TypeName: "critic", Role: "Critic", Prompt: unstamped }],
++      packets: [{
++        schema: "pipeline.role-dispatch-request.v1",
++        dispatchId: "critic-test",
++        transport: "antigravity",
++        role: "critic",
++        prompt: unstamped,
++        candidate: { commit, tree },
++        requiredPaths: [SPEC_PATH],
++        requiredPathSha256: { [SPEC_PATH]: specSha },
++        resultDestination: { kind: "return" },
++      }],
++    });
++    assert.equal(rejectedUnstamped.code, "AGY-CRITIC-ENVELOPE-UNSTAMPED");
++
++    const brainRoot = mkdtempSync(join(tmpdir(), "agy-brain-"));
++    try {
++      const parentDir = join(brainRoot, "parent-1", ".system_generated", "subagents");
++      mkdirSync(parentDir, { recursive: true });
++      writeFileSync(join(parentDir, "child-critic.json"), JSON.stringify({
++        conversationId: "child-critic",
++        subagentDescriptor: { typeName: "critic", role: "Critic Review" },
++        state: "SUBAGENT_STATE_ALIVE",
++        spawnStepIndex: 3,
++      }));
++      const proRouteSource = {
++        ok: true,
++        taskRoutes: [{ runner: "antigravity", taskRoute: "duty.critic_normal", selector: { value: "gemini-4-argon" } }],
++      };
++      const downgraded = evaluateNativeChildCall({
++        conversationId: "child-critic",
++        artifactDirectoryPath: join(brainRoot, "child-critic"),
++        modelName: "gemini-4-hydrogen",
++      }, { routeSource: proRouteSource });
++      assert.equal(downgraded.ok, false);
++      assert.equal(downgraded.code, "AGY-CRITIC-TIER-DOWNGRADE");
++
++      const compliant = evaluateNativeChildCall({
++        conversationId: "child-critic",
++        artifactDirectoryPath: join(brainRoot, "child-critic"),
++        modelName: "gemini-4-carbon",
++      }, { routeSource: proRouteSource });
++      assert.equal(compliant.ok, true);
++    } finally {
++      rmSync(brainRoot, { recursive: true, force: true });
++    }
++
++    assert.throws(() => validateBriefingPackage({
++      id: "S1", item: "feat", agentType: "goldfish-implementor", modelId: "gemini-4-hydrogen-high",
++      check: "command:vitest", paths: ["src/app.ts", "src/store.ts"], title: "Build app", ac: "AC-1, AC-2",
++      goal: "Implement features.", context: ["`src/app.ts`"], targeted: ["`npx vitest run`"],
++    }), { code: "DBG-AC-TEST-REQUIRED" });
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index fd33ceda6a56cd8a14175a634245e609b5bd7c2b..735f3368f802731839bab335b4d799c51b636ef4 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -143,6 +143,19 @@ export function validateBriefingPackage(pkg) {
+   if (pkg.parallelCorrection !== undefined && typeof pkg.parallelCorrection !== "boolean") {
+     note("DBG-PACKAGE-FIELD-TYPE", `package field "parallelCorrection" must be a boolean when present; repair: set "parallelCorrection": true for a single-module parallel correction slice (ADR-0114), or omit it when one Correction Goldfish owns the batch`);
+   }
++  // C37-ENFORCE-AGY-PARITY: prevent test-light multi-feature / multi-file implementation bundles when `command:<id>` is used as the check:
++  // any `goldfish-implementor` slice that bundles >=2 distinct `AC-*` criteria or >=2 code files under `command:<id>` MUST bind at least
++  // one writable test file in `paths`, `newFiles`, or `check` so the implementor can actually author dedicated tests in its write scope.
++  const distinctAcIds = [...new Set([...String(pkg.ac ?? "").matchAll(/\bAC-\d+\b/gu)].map((m) => m[0]))];
++  const commandChecked = typeof pkg.check === "string" && pkg.check.startsWith("command:");
++  const declaredWritePaths = [...(Array.isArray(pkg.paths) ? pkg.paths : []), ...(Array.isArray(pkg.newFiles) ? pkg.newFiles : []), ...(commandChecked || String(pkg.check ?? "").startsWith("document:") ? [] : [pkg.check])];
++  if (problems.length === 0 && pkg.agentType === "goldfish-implementor" && pkg.parallelCorrection !== true
++    && distinctAcIds.length >= 1 && (distinctAcIds.length >= 2 || (commandChecked && declaredWritePaths.length >= 2))) {
++    const TEST_FILE_PATTERN = /(?:^|[\\/])(?:tests?[\\/]|__tests__[\\/]|[\w.-]+(?:[-_.](?:test|spec))\.[A-Za-z0-9]+|test_[\w.-]+\.[A-Za-z0-9]+)/iu;
++    if (!declaredWritePaths.some((entry) => typeof entry === "string" && TEST_FILE_PATTERN.test(entry))) {
++      refuse("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
++    }
++  }
+   if (problems.length === 1) refuse(problems[0].code, problems[0].message);
+   if (problems.length > 1) {
+     refuse(problems[0].code, `the package has ${problems.length} field problems, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")}`);
+diff --git a/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs b/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
+index 2b1fe4e2ddb39f30fb0b70ef83c6e02358fe91be..5e27fe437a56812a7b1122099da55fb6dbbbe3ec 100644
+--- a/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
++++ b/plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs
+@@ -581,6 +581,7 @@ test('all eight shipped agent files carry the four keys in order, keep their mod
+     assert.deepEqual(lines.slice(close - 4, close), PINNED_KEYS, `${name}: four keys in order just before the closing line`);
+     const front = lines.slice(1, close - 4).join('\n');
+     assert.doesNotMatch(front, /^model: (sonnet|haiku|opus)$/m, `${name}: model rewritten`);
++    if (name === 'critic') assert.match(front, /^model: pro$/m, 'critic: role override maps model to pro on Antigravity');
+     assert.doesNotMatch(front, /^tools:.*\b(Read|Write|Edit|Bash|Grep|Glob)\b/m, `${name}: tools rewritten`);
+     assert.equal(/^inheritMcp:/m.test(lines.join('\n')), false, `${name}: inheritMcp untouched`);
+     assert.ok(source.equals(before), `${name}: the source bytes are unchanged`);
+diff --git a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
+index 25969fa8643795fd646cd37707d87b0ee8a93749..17a2f99af2a05de645e4512ad02649f5fbcf283b 100644
+--- a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
+@@ -53,7 +53,7 @@ export function prepareFromRequest(value, root = value?.root, { requestPath = nu
+   } else {
+     return { status: "rejected", code: hasBatch && hasFlat ? "AGY-NATIVE-SHAPE-MIXED" : "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
+   }
+-  const prepared = prepareAntigravityNativeDispatch({ root, packets: value.packets, nativeSubagents, callShape });
++  const prepared = prepareAntigravityNativeDispatch({ root, packets: value.packets, nativeSubagents, callShape, requireCriticEnvelopeStamp: true });
+   if (prepared.status !== "prepared" || !Array.isArray(nativeSubagents)) return prepared;
+   const exceptRelativePath = requestPath === null ? null : relative(root, requestPath).split(sep).join("/");
+   const untracked = untrackedBeforeBranch(root, nativeSubagents, exceptRelativePath);
