@@ -20,6 +20,7 @@ import { join } from "node:path";
 import { PACKET_ID, SESSION_REVIEW_TTL_SECONDS, SPLIT_FILE, canonicalJson, currentState, packetContext, readJson, sha256 } from "./critic-packet-preflight-read.mjs";
 import { attributeVerdict, criticSplitDigest, criticSplitProblem, splitChildUnusable, verdictPassContradiction } from "./critic-split.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
+import { CRITIC_DELTA_TARGETS_SCHEMA, constrainDeltaVerdictToDiffHunks } from "./critic-delta-confinement-core.mjs";
 
 export const CRITIC_SOURCE_RETURN_SCHEMA = "pipeline.session-critic-source-return.v1";
 /** G20-72: the record of one child of a split round: the nine keys of the single record plus the split digest, the entry and the child's verdict itself. */
@@ -337,6 +338,13 @@ function issueForVerdict({ commonDir, runner, verdict, nowMs, child = null }) {
   if (open.length > 1) return { status: "ambiguous", count: open.length };
   const [target] = open;
   if (target.issued === true) return { status: "already-issued", packetId: target.packetId };
+  try {
+    const scopePath = join(target.packetDir, "delta-scope.json");
+    if (existsSync(scopePath)) {
+      const scope = JSON.parse(readFileSync(scopePath, "utf8"));
+      if (scope?.schema === CRITIC_DELTA_TARGETS_SCHEMA) verdict = constrainDeltaVerdictToDiffHunks(verdict, scope).verdict;
+    }
+  } catch { /* fail-safe: preserve raw verdict when delta-scope is absent/unreadable */ }
   if (target.split !== null) {
     // G20-72: one record per returning child, bound to the split the admission carries and to the entry the verdict names. A verdict that names no entry issues nothing.
     const entryId = attributeVerdict(target.split, verdict);

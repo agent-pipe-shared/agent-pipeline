@@ -14,7 +14,8 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
 import { admittedPacketForRange, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
 import { readAdmittedSplit } from "../lib/critic-source-return.mjs";
-import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest } from "../lib/critic-split.mjs";
+import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult } from "../lib/critic-split.mjs";
+import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
 import { GOVERNANCE_REVIEW_SOURCE_SCHEMA, buildGovernanceReviewAction, buildGovernanceReviewRetry, preflightGovernanceReviewActionOutput, writeGovernanceReviewAction } from "../lib/governance-review-action.mjs";
 import { preflightCriticDispatch } from "./critic-dispatch-preflight.mjs";
 import { addCriticReviewLineage } from "../lib/feature-package-registration.mjs";
@@ -263,6 +264,16 @@ export function admitSessionCriticReview(options, deps = {}) {
   const admission = (deps.publishClaimedSessionAdmissionFn ?? publishClaimedSessionAdmission)({
     controlRoot, packetId, preflightSha256, ...course, ...(split === null ? {} : { split }),
   }, deps.packetDependencies);
+  if (isDeltaCriticResult(preflight)) {
+    const deltaScope = deriveCriticDeltaTargets({
+      root,
+      base: candidateFor(preflight).base,
+      candidate: preflight.candidate.commit,
+      round: preflight.coordinatorOnly?.courseAdmission?.round ?? 2,
+      controlRoot,
+    });
+    writePacketDeltaScope(join(controlRoot, packetId), deltaScope);
+  }
   return Object.freeze({ schema: SESSION_CRITIC_ADMISSION_RESULT_SCHEMA,
     status: "admitted", packetId, packetDigest: prepared.packetDigest,
     admissionSha256: sha256(canonicalJson(admission.admission)) });
@@ -395,6 +406,19 @@ export function finalizeSessionCriticReview(options, deps = {}) {
 
   let event = null;
   // G20-72: an admission that carries a split bound it; finalize reads exactly that split, checks it against the repository, and gates the origin over every child.
+  // C37-ENFORCE-SURGICAL-CRITIC-DELTA: apply idempotent hunk confinement before `originGate` and `buildResult` so
+  // out-of-hunk findings opened on untouched code during a Delta round cannot fail the round or open new lineage blockers,
+  // while matching the exact `verdictSha256` sealed by `critic-source-return.mjs`.
+  let effectiveVerdict = options.verdict;
+  let quarantinedOutOfScopeCount = 0;
+  if (!poRound) {
+    const deltaScope = readPacketDeltaScope(join(controlRoot, packetId));
+    if (deltaScope !== null) {
+      const constrained = constrainDeltaVerdictToDiffHunks(effectiveVerdict, deltaScope);
+      effectiveVerdict = constrained.verdict;
+      quarantinedOutOfScopeCount = constrained.quarantinedOutOfScopeCount;
+    }
+  }
   let splitContext = null;
   if (admitted.admission.splitSha256 !== undefined) {
     const split = readAdmittedSplit(join(controlRoot, packetId), admitted.admission.splitSha256);
@@ -403,23 +427,23 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     const rebuilt = buildCriticSplit({ root, result: preflight });
     if (split === undefined || ((rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256)
       && admittedSplitCoverageProblem({ root, result: preflight, split }) !== null)) fail("SCF-PRELAUNCH-BINDING");
-    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: options.verdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
+    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
   }
   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
   const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
     : originGate({ packetId, packetDigest: prepared.packetDigest,
       claimant: { runner: options.route?.runner, adapter: options.route?.adapter },
-      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(options.verdict))) }, options, deps, controlRoot, splitContext);
+      sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, deps, controlRoot, splitContext);
   if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
-  const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: options.verdict, independence: independence.independence,
+  const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: effectiveVerdict, independence: independence.independence,
     splitSha256: splitContext?.splitSha256, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
   validateResult(result, prepared.packet, prepared.packetDigest);
   const expectedReceipt = validateSessionCriticReceipt(receiptFor(result));
   const recorded = (deps.recordCandidateResultFn ?? recordCandidateResult)({ controlRoot: controlRootFor(root), packetId, result }, deps.packetDependencies);
   const receipt = validateSessionCriticReceipt(receiptFor(recorded.record.body));
   if (canonicalJson(receipt) !== canonicalJson(expectedReceipt)) fail("SCF-RECEIPT-BINDING");
-  const display = exception === null ? criticRoundDisplay(options.verdict)
-    : criticPoExceptionDisplay(receipt.poException, receipt.reviewPass, poRound ? null : criticRoundDisplay(options.verdict));
+  const display = exception === null ? criticRoundDisplay(effectiveVerdict)
+    : criticPoExceptionDisplay(receipt.poException, receipt.reviewPass, poRound ? null : criticRoundDisplay(effectiveVerdict));
   // A PO exception round registers no course lineage (its receipt digest is the request digest, not that of a verdict).
   const lineageOf = () => (exception === null ? writeCriticRoundLineage({ root, packetId }, deps)
     : Object.freeze({ status: "not-written", code: "SCF-PO-EXCEPTION-NO-LINEAGE", detail: "a PO exception round registers no review lineage; the receipt and its approval are the record", packetId }));
@@ -464,6 +488,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     receipt,
     display,
     ...independence,
+    ...(quarantinedOutOfScopeCount > 0 ? { quarantinedOutOfScopeCount } : {}),
     ...(event === null ? {} : { event }),
     lineage: lineageOf(),
   });

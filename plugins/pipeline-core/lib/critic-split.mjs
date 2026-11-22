@@ -63,6 +63,8 @@ export const SPLIT_MAX_PART_LINES = 3000;
  * round (3,588 and more diff lines) are the only observation, and one 19-file part of 4,761 diff lines passed within budget.
  */
 export const SPLIT_HEAVY_PART_FILES = 12;
+export const DELTA_MICRO_TOUCH_MAX_LINES = 25;
+export const DELTA_MICRO_TOUCH_FILE_WEIGHT = 0.25;
 /** The one overload rule every cut and every packing step uses. */
 export function splitPartOverloaded(files, lines, max = SPLIT_MAX_CHANGED_FILES) {
   return files > max || (files >= SPLIT_HEAVY_PART_FILES && lines > SPLIT_MAX_PART_LINES);
@@ -255,6 +257,34 @@ function pathLines(root, candidate, paths) {
 }
 
 /**
+ * C37-ENFORCE-SURGICAL-CRITIC-DELTA: on Round >= 2 delta reviews (`isDeltaCriticResult`), weigh files by
+ * actual changed diff lines (`git diff --numstat`: added + deleted) instead of whole-blob candidate LOC so
+ * small surgical fixes across 20-40 files stay 1 fast Delta Critic unless changed lines exceed 3,000.
+ */
+function diffChangedLines(root, base, candidate, paths) {
+  const lines = new Map(paths.map((path) => [path, 0]));
+  if (paths.length === 0) return lines;
+  const run = spawnSync("git", ["-C", root, "-c", "core.quotepath=false", "diff", "--numstat", "--no-renames", "-z", base, candidate], {
+    encoding: "utf8",
+    shell: false,
+    timeout: 15_000,
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (run.status !== 0 || typeof run.stdout !== "string") return lines;
+  for (const record of run.stdout.split("\0")) {
+    if (record === "") continue;
+    const parts = record.split("\t");
+    if (parts.length < 3) continue;
+    const path = parts.slice(2).join("\t");
+    if (!lines.has(path)) continue;
+    const added = parts[0] === "-" ? 50 : Number(parts[0]);
+    const deleted = parts[1] === "-" ? 50 : Number(parts[1]);
+    lines.set(path, (Number.isSafeInteger(added) ? added : 0) + (Number.isSafeInteger(deleted) ? deleted : 0));
+  }
+  return lines;
+}
+
+/**
  * The changed paths of a packet-ready exact-range result and the ones left once the bound exclusions are removed, or null (a review scope, no range, git unreadable).
  * `remaining` is what a Critic is given as its path list and its diff command: no history path, prior review, verdict or receipt the bindings exclude (C28-CRITIC-TOIL).
  */
@@ -309,14 +339,18 @@ export function buildCriticSplit({ root, result }) {
   }
   const groups = [...plan.modules.map((module) => module.id).sort().map((id) => ({ id, moduleId: id, paths: owned.get(id), label: `module ${id}` })),
     { id: SPLIT_SHARED_ENTRY_ID, moduleId: null, paths: shared, label: "the shared entry (every changed path no module owns)" }].filter((group) => group.paths.length > 0);
-  const lines = pathLines(root, candidate, reviewable);
+  const lines = isDelta ? diffChangedLines(root, base, candidate, reviewable) : pathLines(root, candidate, reviewable);
   const weigh = (items) => items.reduce((sum, path) => sum + (lines.get(path) ?? 0), 0);
   const totalLines = weigh(reviewable);
+  if (isDelta) {
+    const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);
+    if (effectiveFiles <= SPLIT_MAX_CHANGED_FILES && totalLines <= SPLIT_MAX_PART_LINES) return null;
+  }
   // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
   // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
   // `remaining.length >= SPLIT_HEAVY_PART_FILES`.
-  if (remaining.length <= SPLIT_MAX_CHANGED_FILES) {
-    const heavyFullRound = !isDelta && totalLines > SPLIT_MAX_PART_LINES
+  if (!isDelta && remaining.length <= SPLIT_MAX_CHANGED_FILES) {
+    const heavyFullRound = totalLines > SPLIT_MAX_PART_LINES
       && ((plan.status === "approved" && groups.length >= 2) || remaining.length >= SPLIT_HEAVY_PART_FILES);
     if (!heavyFullRound) return null;
   }

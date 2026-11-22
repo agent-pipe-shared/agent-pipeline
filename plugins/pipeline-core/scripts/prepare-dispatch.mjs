@@ -19,6 +19,8 @@ import { walkDispatchRecordsForReview } from "../lib/review-admission-read.mjs";
 import { CRITIC_BRIEFING_ROLE, renderPointerPrompt, verifyCriticBriefing } from "../lib/briefing-file-reference.mjs";
 import { criticRunnerFromEnv } from "../lib/critic-route-assurance.mjs";
 import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
+import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 
 export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -278,6 +280,7 @@ export function prepareCriticDispatch(input, deps = {}) {
       ...(codexCriticLaunch === null ? {} : { codexCriticLaunch }),
       ...(value.routeAssurance === undefined ? {} : { routeAssurance: value.routeAssurance }),
       ...(briefing.bindingsPath === null ? {} : { correctionInputBindings: briefing.bindingsPath }),
+      ...(briefing.deltaTargetsPath === null ? {} : { deltaTargets: briefing.deltaTargetsPath }),
       briefingUse: briefing.runner === "antigravity"
         ? "After admit, each briefing file is the Prompt of one invoke_subagent call (TypeName critic, no Model), verbatim; replace only its <FILL ...> values. The `model:` row takes the concrete model id this session runs on (the Critic inherits it), never the word inherit; the call itself still passes no Model. It holds paths and refs only: add nothing. A Critic is a read-only role, so prepare each call before issuing it: take the ready request skeleton in next.agyNativeRequests[i].request (bound to HEAD with requiredPaths and requiredPathSha256, flat TypeName, Role and Prompt), replace <FILL MODEL: ...> identically in both packets[0].prompt and Prompt, save it to suggestedRequestPath, run `antigravity-native-dispatch-prepare.mjs prepare --root <root> --request <file>`, and pass the returned invocation's fields unchanged; an unprepared call is refused AGY-NATIVE-ARTIFACT-MISSING (skills/pipeline-start/references/antigravity-native-dispatch.md). This carrier carries the full text; the pointer route (critic-fill) is for a direct Claude call only."
         : briefing.runner === "codex"
@@ -394,15 +397,27 @@ function buildCriticBriefingFiles({ root, value, run, step, deps }) {
       }
     } catch { /* non-fatal: fall back to trailer-based authorship guidance */ }
   }
+  let deltaTargetsPath = null;
+  const courseRound = value.coordinatorOnly?.courseAdmission?.round;
+  if (Number.isInteger(courseRound) && courseRound >= 2 && value.coordinatorOnly?.courseAdmission?.mode !== "full" && deps.runCommand === undefined && exists(resolve(root, ".git"))) {
+    try {
+      const commonDir = resolveGitCommonDir(root);
+      const controlRoot = commonDir === null ? null : join(commonDir, "agent-pipeline", "critic-packets");
+      const deltaManifest = deriveCriticDeltaTargets({ root, base, candidate: head, round: courseRound, controlRoot });
+      deltaTargetsPath = `${folder}/delta-targets.json`;
+      (deps.mkdir ?? mkdirSync)(dirname(resolve(root, deltaTargetsPath)), { recursive: true });
+      (deps.writeFile ?? writeFileSync)(resolve(root, deltaTargetsPath), `${JSON.stringify(deltaManifest, null, 2)}\n`, "utf8");
+    } catch { deltaTargetsPath = null; }
+  }
   const runner = criticRunnerFromEnv(deps.env ?? process.env);
   let rendered;
   try {
-    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
+    rendered = renderCriticBriefings({ preflight: value, templateText: (deps.readTemplate ?? (() => readFileSync(TEMPLATE_PATH, "utf8")))(), commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, runner, root, projectName: basename(root), reviewPaths: Array.isArray(value.criticReviewPaths) ? value.criticReviewPaths : null });
   } catch (error) {
     return { stop: { code: error?.code ?? "PREP-BRIEFING-FAILED", reason: String(error?.message ?? error), repair: "the Critic template or the preflight result changed shape; report this code, do not hand-write the briefing" } };
   }
   const files = rendered.briefings.map((entry) => ({ ...entry, path: `${folder}/critic${entry.entryId === null ? "" : `-${entry.entryId}`}.briefing.md` }));
-  return { files, bindingsPath, runner };
+  return { files, bindingsPath, deltaTargetsPath, runner };
 }
 
 function criticArgv(input) {

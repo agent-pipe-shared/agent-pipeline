@@ -197,7 +197,7 @@ test("C37-ENFORCE-AGY-PARITY: Antigravity Critic envelope scales tool budget dyn
     }).briefings[0].text;
 
     assert.match(rendered, /≤85 tool uses\./u, "20 paths scale Antigravity Critic envelope to 85 tool uses");
-    assert.match(rendered, new RegExp(`^re-critic: ${BASE}\\.\\.${HEAD}$`, "mu"));
+    assert.match(rendered, new RegExp(`^delta-range: ${BASE}\\.\\.${HEAD}$`, "mu"));
     assert.match(rendered, /^ordinal: 2$/mu);
     assert.equal(CRITIC_DISPATCH_PROSE.test(rendered), false, "rendered delta envelope contains zero prose trigger words");
 

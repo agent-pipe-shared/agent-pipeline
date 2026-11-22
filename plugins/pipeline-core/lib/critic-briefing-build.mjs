@@ -109,7 +109,7 @@ const ordinalOf = (preflight) => {
  * - projectName: the project name for the confirmation line
  * Returns { schema, briefings: [{ entryId, text, placeholders }] }.
  */
-export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
+export function renderCriticBriefings({ preflight, templateText, commits, bindingsPath = null, deltaTargetsPath = null, strippedDispatchPaths = [], runner = "claude", root = null, projectName, reviewPaths = null }) {
   if (preflight?.status !== "packet-ready") refuse("CBB-PREFLIGHT-SHAPE", "a briefing is built only from a packet-ready preflight result");
   if (!Array.isArray(commits) || commits.length === 0 || commits.some((sha) => !/^[a-f0-9]{40,64}$/u.test(sha))) refuse("CBB-COMMITS", "the enumerated commit list is empty or malformed");
   const entries = Array.isArray(preflight.split?.entries) && preflight.split.entries.length > 0 ? preflight.split.entries : [null];
@@ -120,8 +120,8 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
     const facts = reviewFacts(preflight, entry);
     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
     const rendered = runner === "antigravity"
-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal, reviewPaths })
-      : renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
+      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, trigger, root, entry, ordinal, reviewPaths })
+      : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
     if (bindingsPath === null && preflight.correctionInputBindings !== undefined && preflight.correctionInputBindings !== null) {
@@ -149,7 +149,7 @@ function untracedRiskIds(root, specPath) {
   } catch { return []; }
 }
 
-function renderBody({ templateText, facts, commits, bindingsPath, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
+function renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath = null, strippedDispatchPaths = [], ordinal, promptLines, projectName, entry, runner, reviewPaths, root }) {
   const placeholders = [];
   const open = (name, hint) => { placeholders.push(name); return fill(name, hint); };
   const scope = entry?.batchScopeLine ?? promptLines?.[0] ?? `Batch scope (MP-07): the reviewed range ${facts.base.slice(0, 12)}..${facts.candidate.slice(0, 12)}, one batch.`;
@@ -175,7 +175,7 @@ function renderBody({ templateText, facts, commits, bindingsPath, strippedDispat
         ? "none in evidence paths (Re-Critic delta round: verify authorship from each delta commit's Dispatch: trailer and deterministic verify evidence; never set trajectory_verdict to 'not verifiable' solely for absent stripped projections)"
         : "none (no stripped dispatch record is among the evidence paths)",
     GUARDRAILS_PATHS: list(facts.guardrails, "none named for this review"),
-    EVIDENCE_PATHS: list(facts.evidence, "none"),
+    EVIDENCE_PATHS: list([...facts.evidence, ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])], "none"),
     CLAIMS_EVIDENCE_PATH: "none beyond the evidence artifacts above",
     RULESET_SHA: facts.rulesetSha,
     CRITICALITY_MODEL: rationale === null ? "standard → review-tier model" : "genuinely critical architecture or security change, ONE batched Critic → higher-capability review model",
@@ -269,8 +269,7 @@ function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, r
     if (name === null) {
       if (/Tool budget.*≤\d+ tool uses\./u.test(line)) {
         if (ordinal !== null) {
-          lines.push(`Batch scope (MP-07): ${facts.base}..${facts.candidate}`);
-          lines.push(`re-critic: ${facts.base}..${facts.candidate}`);
+          lines.push(`delta-range: ${facts.base}..${facts.candidate}`);
           lines.push(`ordinal: ${ordinal}`);
         }
         lines.push(line.replace(/≤\d+ tool uses\./u, `≤${budgetCap} tool uses.`));

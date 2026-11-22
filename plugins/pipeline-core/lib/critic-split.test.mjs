@@ -210,3 +210,118 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-I
     rmSync(commonDir, { recursive: true, force: true });
   }
 });
+
+test("C37-ENFORCE-SURGICAL-CRITIC-DELTA: 28 micro-touched files on Round >= 2 stay 1 fast Delta Critic via --numstat, deriveCriticDeltaTargets emits zero prose, and constrainDeltaVerdictToDiffHunks strips CRL-DELTA-FINDING-OUTSIDE-HUNKS idempotently", async () => {
+  const { deriveCriticDeltaTargets, constrainDeltaVerdictToDiffHunks } = await import("./critic-delta-targets.mjs");
+  const { criticRoundPassed } = await import("./critic-round-pass.mjs");
+  const root = mkdtempSync(join(tmpdir(), "critic-delta-c37-"));
+  try {
+    git(root, ["init", "-q"]);
+    mkdirSync(join(root, "src"), { recursive: true });
+    // Create 28 large 300-LOC files at base (8,400 total blob lines!)
+    for (let i = 0; i < 28; i += 1) {
+      writeFileSync(join(root, "src", `f${String(i).padStart(2, "0")}.mjs`), lines(300));
+    }
+    writeFileSync(join(root, "src", "untouched.mjs"), lines(200));
+    const base = commit(root, "round1-candidate");
+
+    // Touch 28 files with a tiny 2-line fix at line 10 (total diff = 56 lines, <= 25 per file!)
+    for (let i = 0; i < 28; i += 1) {
+      const p = join(root, "src", `f${String(i).padStart(2, "0")}.mjs`);
+      const arr = lines(300).split("\n");
+      arr[9] = "export const l9 = 9999; // surgical fix";
+      writeFileSync(p, arr.join("\n"));
+    }
+    const candidate = commit(root, "round2-delta-candidate");
+
+    // Full Round 1 over 28 files splits, whereas Delta Round 2 over 28 micro-touched files stays null (1 fast Delta Critic!)
+    const fullSplit = buildCriticSplit({
+      root,
+      result: { status: "packet-ready", base: { commit: base }, candidate: { commit: candidate }, spec: { path: "specs/feat/spec.md" }, dispatch: { reviewerInput: {} } },
+    });
+    assert.ok(fullSplit !== null && fullSplit.entries.length >= 2, "Round 1 over 28 files splits");
+
+    const deltaSplit = buildCriticSplit({
+      root,
+      result: {
+        status: "packet-ready",
+        base: { commit: base },
+        candidate: { commit: candidate },
+        spec: { path: "specs/feat/spec.md" },
+        dispatch: { reviewerInput: {} },
+        coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } },
+      },
+    });
+    assert.equal(deltaSplit, null, "Round 2 delta with 28 micro-touched files (2 lines each) stays 1 fast Delta Critic");
+
+    // Verify sandbox-safe prose-free delta-targets manifest
+    const controlRoot = mkdtempSync(join(tmpdir(), "critic-ctrl-c37-"));
+    try {
+      const parentId = "c".repeat(32);
+      mkdirSync(join(controlRoot, parentId), { recursive: true });
+      writeFileSync(join(controlRoot, parentId, "result.json"), JSON.stringify({
+        candidate: { commit: base },
+        verdict: {
+          findings: [{
+            severity: "major",
+            gap: "SENSITIVE-PRIOR-PROSE-GAP",
+            risk: "SENSITIVE-PRIOR-PROSE-RISK",
+            evidence: "src/f00.mjs:10",
+            spec_ref: "AC-4",
+          }],
+        },
+      }));
+      const manifest = deriveCriticDeltaTargets({ root, base, candidate, round: 2, controlRoot });
+      assert.equal(manifest.schema, "pipeline.critic-delta-targets.v1");
+      assert.equal(JSON.stringify(manifest).includes("SENSITIVE-PRIOR-PROSE"), false, "zero prose enters delta-targets.json");
+      assert.deepEqual(manifest.targets, [{
+        id: `CRF-${parentId.slice(0, 12)}-1`,
+        severity: "major",
+        path: "src/f00.mjs",
+        lineStart: 10,
+        lineEnd: 10,
+        criterionId: "AC-4",
+      }]);
+      assert.ok(manifest.diffHunks.some((h) => h.path === "src/f00.mjs" && h.newStart === 10));
+
+      // Verify mechanical out-of-hunk stripping + idempotence
+      const rawVerdict = {
+        findings: [
+          { severity: "major", gap: "New hunt in untouched file", risk: "noise", evidence: "src/untouched.mjs:50", spec_ref: "AC-1" },
+          { severity: "major", gap: "New hunt at untouched bottom of touched file", risk: "noise", evidence: "src/f01.mjs:280", spec_ref: "AC-2" },
+        ],
+        deliberately_not_flagged: [],
+        trajectory_verdict: "consistent",
+        trajectory_evidence: "checked delta",
+        briefing_violations: [],
+        pass: false,
+      };
+      const firstPass = constrainDeltaVerdictToDiffHunks(rawVerdict, manifest);
+      assert.equal(firstPass.quarantinedOutOfScopeCount, 2);
+      assert.deepEqual(firstPass.verdict.findings, []);
+      assert.equal(firstPass.verdict.pass, true);
+      assert.equal(criticRoundPassed(firstPass.verdict), true);
+      assert.ok(firstPass.verdict.deliberately_not_flagged.some((n) => n.startsWith("CRL-DELTA-FINDING-OUTSIDE-HUNKS: 2 ")));
+
+      const secondPass = constrainDeltaVerdictToDiffHunks(firstPass.verdict, manifest);
+      assert.deepEqual(secondPass.verdict, firstPass.verdict, "idempotent across source-return and finalizer");
+
+      // In-hunk regression stays blocking!
+      const inHunkVerdict = {
+        ...rawVerdict,
+        findings: [
+          ...rawVerdict.findings,
+          { severity: "major", gap: "Regression in changed hunk", risk: "real bug", evidence: "src/f01.mjs:11", spec_ref: "AC-2" },
+        ],
+      };
+      const withInHunk = constrainDeltaVerdictToDiffHunks(inHunkVerdict, manifest);
+      assert.equal(withInHunk.quarantinedOutOfScopeCount, 2);
+      assert.equal(withInHunk.verdict.findings.length, 1);
+      assert.equal(withInHunk.verdict.pass, false);
+    } finally {
+      rmSync(controlRoot, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
