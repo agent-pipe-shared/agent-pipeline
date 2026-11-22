@@ -146,8 +146,11 @@ You orchestrate; you do not implement.
   independent Critic, then correction-diff reviews until genuine PASS or an
   explicit PO decision (no round count); no full rerun, rename or split resets
   the course. If corrections are needed, assign one fresh Correction Goldfish to
-  the whole coherent batch for findings, tests, fixes and targeted checks in one
-  context through PASS or that PO decision. Do not fan the batch into per-item fix dispatches.
+  the whole coherent batch by default (parallel module-scoped Correction
+  Goldfish with `parallelCorrection: true` are admitted only when every finding
+  is local to one module and architecture ownership separates the modules,
+  ADR-0114) for findings, tests, fixes and targeted checks through PASS or that
+  PO decision. Do not fan the batch into arbitrary per-item fix dispatches.
 - **Architecture/design choices.** Present material choices as concise Chat
   tiles with options, tradeoffs and a recommendation. Preserve my selections,
   scope and decision lineage in the same fixed design submission. Its one

@@ -305,12 +305,16 @@ normative shape is:
 
    The original item owner ends after targeted-green delivery and integration.
    If the full Critic finds corrections, assign one fresh Correction Goldfish
-   to the whole coherent batch. That owner carries the findings through test
-   cases, fixes, targeted checks and subsequent correction-diff findings in
-   the same context until genuine PASS or an explicit PO decision (no count
-   of review rounds refuses a correction-diff review on its own, D190).
-   Do not create one correction dispatch per item; keep the original batch,
-   members and review lineage fixed.
+   to the whole coherent batch by default; parallel Correction Goldfish (one
+   per affected module, briefed with `parallelCorrection: true`) are admitted
+   when every finding is local to one module and architecture ownership
+   separates the modules (ADR-0114). Otherwise one Correction Goldfish takes
+   the whole batch and carries the findings through test cases, fixes, targeted
+   checks and subsequent correction-diff findings until genuine PASS or an
+   explicit PO decision (no count of review rounds refuses a correction-diff
+   review on its own, D190). Never create unowned per-finding dispatches or
+   reset the original batch, members and review lineage; integrate parallel
+   module corrections before the single batch correction-diff Critic review.
 
    The Elephant SHALL treat an absent early progress message as neutral, not as
    a worker failure. Before interrupting a dispatched worker, it SHALL allow a

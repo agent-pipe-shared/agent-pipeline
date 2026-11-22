@@ -3341,3 +3341,50 @@ test("C33b S3 + F3 + F4b: DBG-PACKAGE-PATH-MISSING states both paths and newFile
   assert.match(dod, /File-length bound \(`architecture\/boundary-policy\.json`\): keep every owned file at or below 900 lines/u);
   assert.ok(dod.includes(`\`${PATH_A}\` ≤ 1200`), dod);
 });
+
+test("C34-F5b (ADR-0114): parallelCorrection admits disjoint single-module slices and refuses multi-module, overlapping or mapless correction slices", async () => {
+  const { runDispatchBriefing } = await lib();
+  const mapBundle = (modules) => () => ({ ok: true, indexFileExists: true, modules, errors: [] });
+  const separatedMap = mapBundle([
+    { id: "mod-a", ownedPaths: ["plugins/x/**"] },
+    { id: "mod-b", ownedPaths: ["plugins/y/**"] },
+  ]);
+
+  // 1. Non-boolean parallelCorrection is refused as DBG-PACKAGE-FIELD-TYPE.
+  const badType = packageFixture({ parallelCorrection: "yes" });
+  assert.equal(runDispatchBriefing(badType.argv, depsOf(badType.fx)).code, "DBG-PACKAGE-FIELD-TYPE");
+
+  // 2. Without an architecture ownership cut (<2 modules), parallelCorrection is refused DBG-CORRECTION-OWNERSHIP-REQUIRED.
+  const noMap = packageFixture({ parallelCorrection: true });
+  const refusedNoMap = runDispatchBriefing(noMap.argv, depsOf(noMap.fx, { loadMapBundle: () => ({ ok: true, indexFileExists: false, modules: [], errors: [] }) }));
+  assert.equal(refusedNoMap.ok, false);
+  assert.equal(refusedNoMap.code, "DBG-CORRECTION-OWNERSHIP-REQUIRED");
+  assert.match(refusedNoMap.message, /assign one fresh Correction Goldfish/u);
+
+  // 3. Single-module slice with disjoint sibling in mod-b is admitted and renders the ADR-0114 metadata bullet.
+  const valid = packageFixture({ parallelCorrection: true });
+  const built = runDispatchBriefing(valid.argv, depsOf(valid.fx, {
+    loadMapBundle: separatedMap,
+    runningDispatches: () => [{ dispatchId: "CORR-B", writeScope: ["plugins/y/other.mjs"] }],
+  }));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  assert.match(built.text, /Parallel module correction \(ADR-0114\)/u);
+
+  // 4. Running sibling in the SAME module (even on a different file!) is refused DBG-CORRECTION-MODULE-OVERLAP.
+  const sameModuleSibling = packageFixture({ parallelCorrection: true });
+  const refusedSibling = runDispatchBriefing(sameModuleSibling.argv, depsOf(sameModuleSibling.fx, {
+    loadMapBundle: separatedMap,
+    runningDispatches: () => [{ dispatchId: "CORR-A2", writeScope: ["plugins/x/another-file.mjs"] }],
+  }));
+  assert.equal(refusedSibling.ok, false);
+  assert.equal(refusedSibling.code, "DBG-CORRECTION-MODULE-OVERLAP");
+  assert.match(refusedSibling.message, /CORR-A2/u);
+
+  // 5. Slice spanning mod-a and mod-b is refused DBG-CORRECTION-CROSSES-MODULES.
+  const crossPath = "plugins/y/other.mjs";
+  const cross = packageFixture({ paths: [PATH_A, crossPath], newFiles: [crossPath], parallelCorrection: true });
+  const refusedCross = runDispatchBriefing(cross.argv, depsOf(cross.fx, { loadMapBundle: separatedMap }));
+  assert.equal(refusedCross.ok, false);
+  assert.equal(refusedCross.code, "DBG-CORRECTION-CROSSES-MODULES");
+  assert.match(refusedCross.message, /mod-a, mod-b/u);
+});

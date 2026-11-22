@@ -31,15 +31,11 @@
  * checkout (open dispatch record, owner not provably gone); an overlap is DBG-SCOPE-OVERLAP, naming the dispatch,
  * the overlapping paths and the repair. The overlap predicate is the pure `scopesOverlap` of lib/slice-queue.mjs.
  *
- * PO decision D75 (A): a briefing for an item whose earlier attempt the governed queue cancelled as wrong-premise is
- * refused DBG-RECON-REQUIRED unless it carries a recon note (package field `reconNote`, flag `--recon-note`), a
- * non-empty file under scratch/ or specs/; the refusal names the slice, the earlier attempt and the repair. K106: the
- * duty ends once any slice of the same item is delivered (integrated, the lib's only completed-delivery status).
+ * PO decision D75 (A): an item whose earlier attempt was cancelled as wrong-premise requires a recon note (package field
+ * `reconNote` or `--recon-note`) under scratch/ or specs/ until a slice of the same item is integrated (K106).
  *
- * The generator calls no model and runs no mutating git command. `binding` writes no file and
- * leaves the judgment fields (goal, context, DoD, forbidden, stop) as template placeholders;
- * `build` (PO decision D78) fills them from a closed package through
- * lib/dispatch-briefing-build.mjs and writes at most the one `--out` file under scratch/.
+ * The generator calls no model and runs no mutating git command. `binding` writes no file and leaves judgment fields as
+ * placeholders; `build` (D78) fills them from a closed package and writes at most the `--out` file under scratch/.
  */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
@@ -56,7 +52,7 @@ const cliArguments = process.argv.slice(2);
 const cliHelp = directInvocation && cliArguments.some(argument => argument === "--help" || argument === "-h");
 const USAGE = `Usage:
   node <plugin-root>/scripts/dispatch-briefing.mjs --help | -h
-  node <plugin-root>/scripts/dispatch-briefing.mjs binding --dispatch-id <id> --item <slug> --agent-type <type> --model-id <model> --check <test-path> [--path <path>]... [--maintenance]
+   node <plugin-root>/scripts/dispatch-briefing.mjs binding --dispatch-id <id> --item <slug> --agent-type <type> --model-id <model> --check <test-path> [--path <path>]... [--maintenance] [--parallel-correction]
   node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> [--out scratch/<briefing>.md] [--root <directory>]
   node <plugin-root>/scripts/dispatch-briefing.mjs probe --package <package.json> [--root <directory>]
 
@@ -65,7 +61,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
   required lists of strings: paths, context, targeted
   optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
   optional lists of strings: newFiles, forbidden, stops, facts
-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath })
+  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)
 
 probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
@@ -156,6 +152,7 @@ const { continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources } =
 const sessionAuthorityRegistry = cliHelp ? {} : await import("../lib/session-authority-registry.mjs");
 const { inspectSignedDescriptorCustodyRepository } = cliHelp ? {} : await import("../lib/worktree-lifecycle.mjs");
 const { deliversModuleSlice, moduleDispatchScope, readPrdModules } = cliHelp ? {} : await import("../lib/module-dispatch-scope.mjs");
+const { validateParallelCorrectionScope } = cliHelp ? {} : await import("../lib/correction-module-scope.mjs");
 const { loadMapBundle } = cliHelp ? {} : await import("./module-inventory.mjs");
 const { inspectSpecJourneys } = cliHelp ? {} : await import("../lib/spec-journey-coverage.mjs");
 const { owningModules } = cliHelp ? {} : await import("./architecture-boundary-check.mjs");
@@ -200,8 +197,8 @@ const DUTY_ROUTE_OF_AGENT = Object.freeze({
 // The environment keys through which `resolveActiveRunner` (pipeline-start-preflight.mjs) learns the runner of a process.
 const RUNNER_SIGNAL_KEYS = Object.freeze(["CLAUDECODE", "ANTIGRAVITY_AGENT", "AI_AGENT"]);
 const REPEATED_FLAGS = Object.freeze({ "--path": "paths" });
-// ADR-0097 (K-28): a flag without a value. `--maintenance` binds a red check that no Spec criterion covers instead of a criterion.
-const BOOLEAN_FLAGS = Object.freeze({ "--maintenance": "maintenance" });
+// ADR-0097 / ADR-0114: flags without a value (`--maintenance` binds a pre-existing red check; `--parallel-correction` checks module-disjoint correction ownership).
+const BOOLEAN_FLAGS = Object.freeze({ "--maintenance": "maintenance", "--parallel-correction": "parallelCorrection" });
 const REQUIRED_FLAGS = Object.freeze(["--dispatch-id", "--item", "--agent-type", "--model-id", "--check"]);
 const READ_ONLY_GIT = new Set(["rev-parse", "status"]);
 const OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
@@ -1106,9 +1103,12 @@ export function generateDispatchBinding(options, deps = {}) {
   if (unreadable.length > 0) {
     warnings.push({ code: "DBG-RUNNING-SCOPE-UNKNOWN", message: `the write scope of running dispatch(es) ${unreadable.map((entry) => entry.dispatchId).join(", ")} could not be read (no governed queue row and no generated briefing under scratch/), so this binding was not checked against them; confirm the scopes are disjoint before dispatching` });
   }
+  if (options.parallelCorrection === true) {
+    const checked = validateParallelCorrectionScope({ root, dispatchId, allowedPaths, runningDispatches: others, modulePlan: options.modulePlan, loadMap: deps.loadMapBundle, readPrd: deps.readPrdModules });
+    if (!checked.ok) soft(checked.code, checked.message);
+  }
 
-  // PF-61: a background Goldfish whose host commit failed at SubagentStop left a diagnostic nobody else reads (SubagentStop
-  // surfaces no stderr). Non-blocking: never refuses and never deletes the file; the next successful completion removes it.
+  // PF-61: non-blocking stop-failure diagnostics of background Goldfish; removed on next successful completion.
   const stopFailures = (deps.stopFailures ?? defaultStopFailures)(root);
   const stopEntries = (Array.isArray(stopFailures) ? stopFailures : [])
     .filter((entry) => entry && typeof entry === "object" && entry.schema === STOP_FAILURE_SCHEMA && typeof entry.dispatchId === "string" && typeof entry.code === "string")
@@ -1516,11 +1516,11 @@ export function verticalSliceFirstWarning({ moduleId, moduleCount, planSliceIds,
 function packageBindingOptions(root, pkg, agentType) {
   return {
     root, dispatchId: pkg.id, item: pkg.item, agentType, modelId: pkg.modelId,
-    // PF-68 (PO decision 2026-10-29): a file the dispatch creates and declares under newFiles is part of the write scope.
     check: pkg.check, paths: [...new Set([...pkg.paths, ...(pkg.newFiles ?? [])])], spec: pkg.spec, criterion: pkg.criterion, reconNote: pkg.reconNote, runner: pkg.runner,
-    // The package carries the same escalation act as the --effort-escalation flag; the binding is its only validator.
     ...(pkg.effortEscalation === undefined ? {} : { effortEscalation: pkg.effortEscalation }),
     ...(pkg.documentationModule === undefined ? {} : { documentationModule: pkg.documentationModule }),
+    ...(pkg.modulePlan === undefined ? {} : { modulePlan: pkg.modulePlan }),
+    ...(pkg.parallelCorrection === true ? { parallelCorrection: true } : {}),
   };
 }
 

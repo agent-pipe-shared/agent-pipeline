@@ -935,6 +935,19 @@ write, nothing retired or healed. They import kernel paths only (`lib/dispatch-r
 themselves kernel paths. A failure of the check is an advisory, never a silent pass and never a
 refusal; only an owner judged alive refuses a second writer.
 
+Candidates 33a and 33b add four first-party leaf modules imported by kernel-listed entry points:
+`plugins/pipeline-core/lib/critic-po-exception.mjs` (the PO exception request, disclosure and
+verification leaf imported by `scripts/po-human-approval.mjs`, `scripts/audit-pack.mjs`,
+`scripts/session-critic-finalizer.mjs`, and `lib/review-admission-read.mjs`),
+`plugins/pipeline-core/lib/critic-po-exception-host.mjs` (the private approval-store and scratch
+ports of `scripts/session-critic-finalizer.mjs`),
+`plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs` (the read-only post-review
+administration/documentation carry-forward evaluator imported by `lib/review-admission-read.mjs`,
+ADR-0112), and `plugins/pipeline-core/lib/security-remote-identity.mjs` (the push-remote
+repository digest resolver imported by `scripts/push-init.mjs`). All four import only Node
+builtins and existing kernel modules, so no maintenance window can alter PO-exception verification,
+carry-forward eligibility, or push-remote scan binding.
+
 ## Threats and controls
 
 | Threat | Control |

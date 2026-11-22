@@ -1087,20 +1087,17 @@ export const NEVER_LIFTABLE_KERNEL_PATHS = Object.freeze([
   "plugins/pipeline-core/lib/sbom-lockfile-readers.mjs",
   // Candidate 28e (GMWKC01): the tool registry and the deferral module scripts/toolchain-preflight.mjs imports.
   "plugins/pipeline-core/lib/toolchain-registry.mjs", "plugins/pipeline-core/lib/toolchain-deferrals.mjs",
-  // Candidate 29a (GMWKC01): the leaf modules candidate 28e's Spec addendum and PO-only reopen-design added to kernel imports
-  // (lib/guard-devplan-policy.mjs, lib/guard/denial-route.mjs, lib/feature-package-registration.mjs, lib/critic-course-admission.mjs,
-  // scripts/pipeline-state.mjs, scripts/po-human-approval.mjs).
+  // Candidate 29a (GMWKC01): Spec addendum, PO-only reopen-design and feature-id leaves imported by kernel modules.
   "plugins/pipeline-core/lib/reopen-design-po-step.mjs", "plugins/pipeline-core/lib/spec-addendum.mjs",
   "plugins/pipeline-core/lib/feature-id.mjs",
-  // Candidate 29c (GMWKC01): the private-state write guard (hooks/guard-gate-strength.mjs), the gate-definition change walk
-  // (ADR-0096) and the maintenance delivery (ADR-0097), imported by scripts/pipeline-state.mjs, scripts/po-human-approval.mjs
-  // and lib/native-goldfish-host-state.mjs, plus the commit split the walk imports.
+  // Candidate 29c (GMWKC01): private-state write guard, gate-definition change walk (ADR-0096), maintenance delivery (ADR-0097) and commit split.
   "plugins/pipeline-core/lib/private-state-write-guard.mjs", "plugins/pipeline-core/lib/gate-definition-changes.mjs",
   "plugins/pipeline-core/lib/maintenance-delivery.mjs", "plugins/pipeline-core/lib/close-commit-split.mjs",
-  // Candidate 29d (K-34, GMWKC01): lib/native-goldfish-host-state.mjs reads a sibling's stop outcome to refuse its unproven host commit by name.
-  "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs",
-  // Candidate 29d (ADR-0100, GMWKC01): the verify-command replacement, imported by scripts/pipeline-state.mjs and scripts/po-human-approval.mjs.
-  "plugins/pipeline-core/lib/verify-replacement.mjs",
+  // Candidate 29d (K-34, ADR-0100, GMWKC01): sibling stop-outcome reader and verify-command replacement.
+  "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs", "plugins/pipeline-core/lib/verify-replacement.mjs",
+  // Candidate 33a/33b closure repair (GMWKC01): Critic PO exception, carry-forward reader and push remote identity leaves.
+  "plugins/pipeline-core/lib/critic-po-exception.mjs", "plugins/pipeline-core/lib/critic-po-exception-host.mjs",
+  "plugins/pipeline-core/lib/critic-dispatch-carry-read.mjs", "plugins/pipeline-core/lib/security-remote-identity.mjs",
 ]);
 
 // The "plugins/pipeline-core/..." entries above are written against whatever

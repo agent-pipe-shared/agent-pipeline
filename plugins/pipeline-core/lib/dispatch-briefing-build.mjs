@@ -38,14 +38,14 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
 export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
 const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
 const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
-const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck"]);
+const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection"]);
 // C23 (Antigravity greenfield report: five attempts at the package fields): the help text is built from the lists the validator uses, so it cannot drift from them.
 export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIEFING_PACKAGE_SCHEMA}):
   required strings: ${REQUIRED_STRINGS.join(", ")}
   required lists of strings: ${REQUIRED_LISTS.join(", ")}
   optional strings: ${OPTIONAL_STRINGS.join(", ")}
   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath })`;
+  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)`;
 // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
 const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
 const VISUAL_QUESTION_MAX = 300;
@@ -139,6 +139,9 @@ export function validateBriefingPackage(pkg) {
   }
   if (pkg.estimatedToolCalls !== undefined && (!Number.isSafeInteger(pkg.estimatedToolCalls) || pkg.estimatedToolCalls < 1)) {
     note("DBG-PACKAGE-FIELD-TYPE", `package field "estimatedToolCalls" must be a positive integer when present; repair: give the estimated tool calls of the whole test-first cycle`);
+  }
+  if (pkg.parallelCorrection !== undefined && typeof pkg.parallelCorrection !== "boolean") {
+    note("DBG-PACKAGE-FIELD-TYPE", `package field "parallelCorrection" must be a boolean when present; repair: set "parallelCorrection": true for a single-module parallel correction slice (ADR-0114), or omit it when one Correction Goldfish owns the batch`);
   }
   if (problems.length === 1) refuse(problems[0].code, problems[0].message);
   if (problems.length > 1) {
@@ -572,7 +575,7 @@ ${pkg.stops ? `${bullets(pkg.stops)}\n` : ""}
 ${meta.replace("Worktree: {{WORKTREE}}.", worktreeLine(pkg.runner))}- Model justification: ${pkg.modelWhy ?? "n/a — role default"}.
 ${estimateLines}- Profile: standard. Closing allowance +5 for closing only.
 - Never end a turn voluntarily while budget remains and work is unfinished; never background a job and end the turn before holding its result.
-- Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.
+- Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
 `;
   if ((body.match(GENERATOR_MARKER_ANY) ?? []).length !== 0) {
     refuse("DBG-PACKAGE-MARKER-IN-TEXT", "the package text contains the generator marker; repair: remove it from the package fields");

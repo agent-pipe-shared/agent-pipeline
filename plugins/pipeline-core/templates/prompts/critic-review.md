@@ -115,8 +115,10 @@ USAGE (Elephant)
    implementation items begin and freeze its membership after Main integration
    and its tests. The initial architecture/security review covers that integrated
    batch as `full`; do not dispatch a Critic automatically per mini-item. Every
-   correction belongs to one fresh Correction Goldfish that keeps ownership of
-   the batch through targeted fixes and retests. Re-review only when the batch's
+   correction belongs to one fresh Correction Goldfish for the batch by default
+   (or parallel module-scoped Correction Goldfish when every finding is local to
+   one architecture-separated module, ADR-0114) through targeted fixes and
+   retests. Re-review only when the batch's
    review trigger applies, in a fresh Critic context, on the exact immediately
    previous reviewed commit through the new integrated correction candidate.
    The full review examines
