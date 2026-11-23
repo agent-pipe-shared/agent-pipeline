@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 59 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 61 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -273,7 +273,24 @@ remains pending.
     (`pipeline.mini-plan-approval-request.v1` via `present-plan` →
     `po-human-approval.mjs sign-intent` → `approve-plan
     --mini-plan-approval-request`, admitted in `sanctioned-args-scripts.mjs`
-    without needing an onboarding bootstrap checkpoint or Advisor/Design Review).
+    without needing an onboarding bootstrap checkpoint or Advisor/Design Review);
+    and in Candidate 60 completed end-to-end follow-up `mini`-profile lifecycle
+    support on materialized signature repositories (Antigravity PO-gate allowlist
+    for `--mini-plan-approval-request`, signed `mini` recognition in
+    `signedDesignApprovalOf`, intact closed-predecessor materialization
+    inheritance in `inspectArchitectureDesign`, unified `.github/` + dynamic
+    planning-surface extraction across `architecture-entry-readiness.mjs` and
+    `guard/entry-gates.mjs`, and `registerFeaturePackage` + `--add-*` support
+    for approved `mini` `v8` features via immutable `mini-plan-approval-<sha>.json`),
+    switched `critic-packet-preflight.mjs` disposable checkouts to shallow
+    uncompressed `--depth=1` fetches over `file://` URL (eliminating 120s
+    timeouts on large packed binary repositories without remotes or alternates),
+    and resolved all 14 red C58 Full Verify suites; and in Candidate 61 broke
+    the Catch-22 between pre-commit GS-1 (`pipeline.user.yaml`) and
+    `po-human-approval.mjs sign-intent` (`PO-SIGN-APPROVAL-MODE-UNCOMMITTED`) by
+    exempting only verified indexed GS-1 HGO overrides whose `eligiblePaths`
+    include `pipeline.user.yaml` (`isPipelineUserYamlOverrideIntent`) while
+    keeping all other uncommitted-mode signing refused before prompt/spawn.
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
