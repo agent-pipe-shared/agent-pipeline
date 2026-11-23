@@ -1572,7 +1572,7 @@ for (const scenario of ["missing-head", "malformed-criterion", "missing-source",
     "ARCHITECTURE-BASELINE-INVALID", "ARCHITECTURE-ADOPTION-DISPOSITION-REQUIRED",
     "ARCHITECTURE-ADOPTION-MIGRATION-REQUIRED", "ARCHITECTURE-ENTRY-MAP-POINTER-MISSING",
     "ARCHITECTURE-CHECKPOINT-DEBT-OPEN", "ARCHITECTURE-CHECKPOINT-DEBT-UNAVAILABLE",
-    "ARCHITECTURE-FITNESS-NOT-READY",
+    "ARCHITECTURE-PLAN-SURFACE-MISSING", "ARCHITECTURE-FITNESS-NOT-READY",
   ];
   const s4Run = (code, extraDeps = {}) => {
     const featureId = "d165-s4-precheck";
@@ -1604,7 +1604,7 @@ for (const scenario of ["missing-head", "malformed-criterion", "missing-source",
     assert.equal(attempt.result, 0, `ready readiness must proceed: ${attempt.lines.join(" ")}`);
     assert.equal(calls(), 1, "ready: seam called exactly once");
   }
-  for (const code of ["ARCHITECTURE-MATERIALIZATION-REQUIRED", "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED", "ARCHITECTURE-PLAN-SURFACE-MISSING", "ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED", "ARCHITECTURE-FITNESS-UNAVAILABLE"]) {
+  for (const code of ["ARCHITECTURE-MATERIALIZATION-REQUIRED", "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED", "ARCHITECTURE-DECISION-APPLICABILITY-BLOCKED", "ARCHITECTURE-FITNESS-UNAVAILABLE"]) {
     const { attempt, calls } = s4Run(code);
     assert.equal(attempt.result, 0, `${code} is not a brownfield hurdle and must not refuse submit-plan: ${attempt.lines.join(" ")}`);
     assert.equal(calls(), 1, `${code}: seam called exactly once`);

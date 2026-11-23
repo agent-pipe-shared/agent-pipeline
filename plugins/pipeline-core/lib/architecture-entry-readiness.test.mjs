@@ -11,6 +11,7 @@ import { fixtureAdoption } from "../scripts/architecture-adoption-test-fixture.m
 
 import {
   ARCHITECTURE_ENTRY_SCOPE,
+  deriveArchitecturePlanningSurface,
   greenfieldPendingFitnessAllowance,
   inspectArchitectureEntryReadiness,
   inspectPlanningDecisionApplicability,
@@ -738,4 +739,51 @@ test("pending allowance: malformed input is denied as malformed and never throws
   const hostile = { get status() { throw new Error("hostile getter"); } };
   assert.deepEqual(pfDecide(hostile, good), malformed);
   assert.deepEqual(pfDecide(pfReadiness(), { get outcomes() { throw new Error("hostile getter"); } }), malformed);
+});
+
+test("C44: deriveArchitecturePlanningSurface discovers custom case-sensitive module roots from fitness-model and adoption-state (e.g. Source/, Tools/, Content/)", () => {
+  const root = fixture();
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "architecture"), { recursive: true });
+    mkdirSync(join(root, "specs/custom-skin"), { recursive: true });
+    writeFileSync(join(root, "project/pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "custom-skin", planPath: "specs/custom-skin/prd.md", phase: "design" },
+    }));
+    writeFileSync(join(root, "architecture/fitness-model.json"), JSON.stringify({
+      schema: "pipeline.fitness-model.v1",
+      profileId: "default",
+      revision: 1,
+      modules: [
+        { id: "tools", ownedPaths: ["Tools/"], publicContracts: ["Tools/gen-char/gen_char.py"], verificationEntryPoints: [] },
+        { id: "content", ownedPaths: ["Content/"], publicContracts: [], verificationEntryPoints: [] },
+      ],
+      allowedBoundaryCrossings: [],
+      antiFragmentationPolicy: {},
+    }));
+    writeFileSync(join(root, "architecture/adoption-state.json"), JSON.stringify({
+      schema: "pipeline.adoption-state.v1",
+      state: "approved-scoped",
+      scope: ["Source", "Tools", "Content", "Documentation"],
+    }));
+    writeFileSync(join(root, "specs/custom-skin/prd.md"), [
+      "# PRD: Character Skin",
+      "- Generator: `Tools/gen-char/gen_char.py` and `Tools/gen-char/assemble_char.py`",
+      "- Config: `Tools/gen-char/characters/character.json`",
+      "- Asset: `Content/Characters/Hero/Hero.uasset`",
+      "- Native code: `Source/Game/CharacterSkin.cpp`",
+      "- Prose noise that must not match: and/or, UnknownRoot/ignored.txt, https://example.com/path",
+    ].join("\n"));
+
+    const surface = deriveArchitecturePlanningSurface(root);
+    assert.ok(surface !== null, "custom module roots must produce a non-null planning surface");
+    assert.deepEqual(surface.paths, [
+      "Content/Characters/Hero/Hero.uasset",
+      "Source/Game/CharacterSkin.cpp",
+      "Tools/gen-char/assemble_char.py",
+      "Tools/gen-char/characters/character.json",
+      "Tools/gen-char/gen_char.py",
+    ]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

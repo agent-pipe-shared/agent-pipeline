@@ -60,7 +60,68 @@ export function architectureTouchedContracts(paths) {
 }
 
 const ARCHITECTURE_ADOPTION_SCRIPT = fileURLToPath(new URL("../scripts/architecture-adoption.mjs", import.meta.url));
-const PLAN_PATH_TOKEN = /(?:^|[\s`"'([{])((?:(?:\.claude|app|architecture|backlog|bin|config|docs|governance|harness|lib|plugins|policies|project|roles|schemas|scripts|specs|src|templates|test|tests)\/[A-Za-z0-9_@+./-]+)|(?:package(?:-lock)?\.json|pnpm-lock\.yaml|yarn-lock\.yaml|pipeline-manifest\.schema\.json|pipeline\.user\.schema\.json))/gmu;
+const DEFAULT_PLAN_PATH_ROOTS = Object.freeze([
+  ".claude", "app", "architecture", "backlog", "bin", "config", "docs", "governance",
+  "harness", "lib", "plugins", "policies", "project", "roles", "schemas", "scripts",
+  "specs", "src", "templates", "test", "tests",
+]);
+const SAFE_PLAN_ROOT_SEGMENT = /^[A-Za-z0-9._-]+$/u;
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+
+function collectPlanPathRootSegments(rawPaths, target) {
+  for (const raw of Array.isArray(rawPaths) ? rawPaths : []) {
+    if (typeof raw !== "string") continue;
+    const normalized = raw.trim().replace(/\\/gu, "/").replace(/^\.\/+/u, "");
+    const first = normalized.split("/")[0] ?? "";
+    if (first !== "" && first !== "." && first !== ".." && SAFE_PLAN_ROOT_SEGMENT.test(first)) {
+      target.add(first);
+    }
+  }
+}
+
+function discoverPlanPathRoots(root, read) {
+  const roots = new Set(DEFAULT_PLAN_PATH_ROOTS);
+  // C44 (Antigravity Windows UE finding): include real module/adoption roots (e.g. Source/, Tools/, Content/, Documentation/)
+  // from the repository's own architecture artifacts instead of restricting PRDs to hardcoded lowercase JS/Node folders.
+  try {
+    const model = JSON.parse(read(resolve(root, "architecture/fitness-model.json"), "utf8"));
+    for (const mod of Array.isArray(model?.modules) ? model.modules : []) {
+      collectPlanPathRootSegments(mod?.ownedPaths, roots);
+      collectPlanPathRootSegments(mod?.publicContracts, roots);
+      collectPlanPathRootSegments(mod?.verificationEntryPoints, roots);
+    }
+  } catch { /* absent or unreadable fitness model */ }
+  try {
+    const adoption = JSON.parse(read(resolve(root, "architecture/adoption-state.json"), "utf8"));
+    const scope = Array.isArray(adoption?.scope) ? adoption.scope : (typeof adoption?.scope === "string" ? [adoption.scope] : []);
+    collectPlanPathRootSegments(scope, roots);
+  } catch { /* absent or unreadable adoption state */ }
+  try {
+    const inventory = JSON.parse(read(resolve(root, "architecture/map/inventory.json"), "utf8"));
+    for (const mod of Array.isArray(inventory?.modules) ? inventory.modules : []) {
+      collectPlanPathRootSegments(mod?.ownedPaths, roots);
+      collectPlanPathRootSegments(mod?.publicContracts, roots);
+    }
+  } catch { /* absent or unreadable inventory */ }
+  if (read === readFileSync) {
+    try {
+      const map = loadMapBundle(root);
+      for (const mod of Array.isArray(map?.modules) ? map.modules : []) {
+        collectPlanPathRootSegments(mod?.ownedPaths, roots);
+        collectPlanPathRootSegments(mod?.publicContracts, roots);
+      }
+    } catch { /* absent or unreadable map bundle */ }
+  }
+  return [...roots].sort((a, b) => b.length - a.length || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function buildPlanPathTokenRegex(roots) {
+  const alternation = roots.map(escapeRegex).join("|");
+  return new RegExp(
+    `(?:^|[\\s\`"'([{])((?:(?:${alternation})\\/[A-Za-z0-9_@+./-]+)|(?:package(?:-lock)?\\.json|pnpm-lock\\.yaml|yarn-lock\\.yaml|pipeline-manifest\\.schema\\.json|pipeline\\.user\\.schema\\.json))`,
+    "gmu",
+  );
+}
 
 export function deriveArchitecturePlanningSurface(rootDir, read = readFileSync) {
   const root = resolve(rootDir);
@@ -82,8 +143,9 @@ export function deriveArchitecturePlanningSurface(rootDir, read = readFileSync) 
   if (planRelative === "" || planRelative.startsWith(`..${sep}`) || planRelative.startsWith("..\\") || planRelative.includes("\0")) return null;
   let source;
   try { source = read(plan, "utf8"); } catch { return null; }
+  const tokenRegex = buildPlanPathTokenRegex(discoverPlanPathRoots(root, read));
   const paths = new Set();
-  for (const match of source.matchAll(PLAN_PATH_TOKEN)) {
+  for (const match of source.matchAll(tokenRegex)) {
     const candidate = match[1].replace(/[),.;:\]}`]+$/u, "");
     if (candidate.length > 0 && !candidate.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-"))) paths.add(candidate);
   }
@@ -463,7 +525,11 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
     ? (design.ok && design.status === "materialized" ? design.planningSurface : deriveArchitecturePlanningSurface(root))
     : planningSurface;
   if (surface === null) {
-    return readinessFailure("ARCHITECTURE-PLAN-SURFACE-MISSING", "the active PO-bound plan has no valid declared implementation surface", artifacts, disposition);
+    return readinessFailure("ARCHITECTURE-PLAN-SURFACE-MISSING", "the active PO-bound plan has no valid declared implementation surface", artifacts, disposition, null, {
+      kind: "repair-required",
+      code: "ARCHITECTURE-PLAN-SURFACE-REPAIR",
+      guidance: "Name concrete repository-relative file paths from the repository's declared module roots (e.g. from architecture/fitness-model.json, architecture/map/, or architecture/adoption-state.json) inside the active PRD before submitting or entering implementation.",
+    });
   }
   artifacts.decisionApplicability = inspectPlanningDecisionApplicability(root, surface, now, deps);
 
