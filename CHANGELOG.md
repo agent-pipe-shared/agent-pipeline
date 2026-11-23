@@ -11,14 +11,16 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 50. Status words follow the
-same contract as `0.6.2`: **built** (committed with green unit/contract tests),
-**gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
-**exercised** (observed in a live consumer/greenfield run). Final `0.7.0`
-release qualification (Round 9 greenfields across Claude Code, Codex, and
-Antigravity Desktop/Windows, SemVer freeze, final candidate-bound Full Verify
-and Security Scan, Critic / `ADR-0110` disposition, `GS-16/GS-17` close
-acknowledgement, and signed PO acceptance) remains pending.
+Sprint Alfred scope built locally after `0.6.3` through Candidate 55 (`0` open
+`sprint: alfred` backlog items). Status words follow the same contract as
+`0.6.2`: **built** (committed with green unit/contract tests), **gated**
+(registered in the Verify gate), **wired** (hook/entrypoint active),
+**exercised** (observed in a live consumer/greenfield run). Round 9 greenfield
+runs completed across Claude Code, Codex, and Antigravity Desktop (Windows).
+Final `0.7.0` release qualification (`T7` reader review, SemVer `0.7.0` freeze,
+final candidate-bound Full Verify and Security Scan, Critic / `ADR-0110`
+disposition, `GS-16/GS-17` close acknowledgement, and signed PO acceptance)
+remains pending.
 
 ### Added
 
@@ -212,7 +214,35 @@ acknowledgement, and signed PO acceptance) remains pending.
     and resolved the `SCF-RANGE-ALREADY-ADMITTED` deadlock for released delta
     rounds or re-admissions whose `preflightSha256`/`splitSha256` changed
     (Candidate 50).
-  **Built. Gated. Wired.**
+  - **Wave 1 & Wave 2 Alfred polish, cross-platform smoke CI, and live consumer
+    hotfixes** (Candidates 51–55): included CycloneDX/SPDX SBOM artifacts in
+    `audit-pack.mjs`, added `restoreAction` on `po-authority-decision-apply`,
+    added `GIT_CEILING_DIRECTORIES` and checkout tripwire to `full-verify.mjs`,
+    documented K-13 follow-up epics in `docs/usage.md`, added read idioms to
+    `dispatch-briefing-build.mjs`, introduced Windows ACL assess-before-harden,
+    narrow `scratch-sweep.mjs --remove`, `dispatch-checks-not-in-verify` close
+    notice, [ADR-0117](docs/adr/0117-po-trust-anchor-rotation.md)
+    `po-human-approval.mjs rotate-trust-anchor` with audit trail, and the 3-OS
+    GitHub Actions smoke workflow (`.github/workflows/cross-platform-smoke.yml`);
+    resolved dated spec-folder `result.md` splits (`CLOSE-AUDIT-RESULT`) at
+    bootstrap and close (Candidate 54); and in Candidate 55 resolved
+    `.gemini/antigravity/` + quoted/PowerShell `usage-ledger.mjs` read
+    false-positives (`AGY-NATIVE-BRAIN-WRITE`), added a bounded `180s`
+    (`--timeout`) timeout to `capture-evidence`, auto-discarded strictly
+    untracked consumed `project/resume-hint.json` before `verify-candidate`,
+    auto-inferred `runner: "antigravity"` for Antigravity native model aliases
+    in `dispatch-briefing.mjs`, added V4 neutral `project/pipeline.yaml`
+    support in `critic-required-guardrails.mjs` and
+    `critic-packet-governance.mjs` (`CDP-MANIFEST`), allowed
+    `write-cleanup-receipt` and `finish-feature --one-shot` to retry
+    `cleanup-complete` when `cleanup.status === "uncertain"`
+    (`CLOSE-CLEANUP-PHASE`), added soft modular slicing/parallel-wave guidance
+    across all three runners, tightened draft/readiness ADR guidance plus
+    non-blocking `no-project-adrs-recorded` close notice, fixed 4 stale
+    `guard-lifecycle-ready.test.mjs` pins, and synced
+    `templates/prompts/critic-review.md`.
+  **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
+  Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
   (Candidates 38, 40): `project-authority-migration.mjs vendor-sync`
   auto-configures `/plugins/pipeline-core/` in `<commonGitDir>/info/exclude`
