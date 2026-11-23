@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 55 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 56 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -215,7 +215,7 @@ remains pending.
     rounds or re-admissions whose `preflightSha256`/`splitSha256` changed
     (Candidate 50).
   - **Wave 1 & Wave 2 Alfred polish, cross-platform smoke CI, and live consumer
-    hotfixes** (Candidates 51–55): included CycloneDX/SPDX SBOM artifacts in
+    hotfixes** (Candidates 51–56): included CycloneDX/SPDX SBOM artifacts in
     `audit-pack.mjs`, added `restoreAction` on `po-authority-decision-apply`,
     added `GIT_CEILING_DIRECTORIES` and checkout tripwire to `full-verify.mjs`,
     documented K-13 follow-up epics in `docs/usage.md`, added read idioms to
@@ -240,7 +240,14 @@ remains pending.
     across all three runners, tightened draft/readiness ADR guidance plus
     non-blocking `no-project-adrs-recorded` close notice, fixed 4 stale
     `guard-lifecycle-ready.test.mjs` pins, and synced
-    `templates/prompts/critic-review.md`.
+    `templates/prompts/critic-review.md`; and in Candidate 56 completed a
+    systemic Windows private-directory ACL hardening sweep across Critic,
+    Verify, and State paths (`repairOwnedWindowsPrivateDirectory`,
+    `controlRootFor`, `critic-generic-batch` `transaction.lock`/self-heal/
+    `CGB-PHYSICAL` diagnostics/portable `directory-fsync`,
+    `ensureBootstrapPrivateDirectory`, `ensureCaseMigrationDirectory`,
+    `verify-evidence-producer` `mkdirPrivate`, and `critic-packet-release`
+    `releasedDir`).
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
