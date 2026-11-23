@@ -7241,6 +7241,79 @@ test("C61: GS-1 HGO override targeting uncommitted pipeline.user.yaml bypasses P
   } finally { cleanup(dirs); }
 });
 
+test("C64: pre-commit pipelineCommitScope populates eligiblePaths so GS-1 commit-scope overrides bypass PO-SIGN-APPROVAL-MODE-UNCOMMITTED while non-GS-1 commit scopes refuse and forged paths fail closed", { skip: REQUIRES_OPENSSL }, async () => {
+  const dirs = hgoFixtureDirs();
+  try {
+    keyFixture(dirs.directory);
+    anchorFixtureKey(dirs.repoRoot, dirs.directory);
+    writeFileSync(join(dirs.repoRoot, "pipeline.user.yaml"), 'schema: "pipeline.user.v3"\ngates:\n  human_approval: "signature"\n# uncommitted reinstall edit\n');
+    const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: dirs.repoRoot, encoding: "utf8" }).stdout.trim();
+    const indexTree = spawnSync("git", ["write-tree"], { cwd: dirs.repoRoot, encoding: "utf8" }).stdout.trim();
+    const scriptPath = join(PLUGIN_ROOT, "scripts", "guard-human-override.mjs");
+    const armCommitScope = (protectedPaths) => {
+      const toolInput = {
+        command: "git commit",
+        pipelineCommitScope: { schema: "pipeline.pre-commit-protected-scope.v1", head, indexTree, protectedPaths },
+      };
+      const denials = [{ guard: "pre-commit-hook", reason: `PB-GUARD-HOOKS: protected path(s) staged for commit; paths ${protectedPaths.join(", ")}` }];
+      const recorded = recordHumanGuardDenial({ rootDir: dirs.repoRoot, pluginRoot: PLUGIN_ROOT, toolName: "Bash", toolInput, denials });
+      assert.equal(recorded.status, "planned", JSON.stringify(recorded));
+      const plan = planHumanGuardOverride({ rootDir: dirs.repoRoot, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, scriptPath });
+      const prepared = prepareHumanGuardOverrideAuthorization({
+        rootDir: dirs.repoRoot, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, planSha256: plan.planSha256, reason: HGO_SIGNATURE_REASON, scriptPath,
+      });
+      const signing = prepareHumanGuardOverrideForSignature({
+        rootDir: dirs.repoRoot, pluginRoot: PLUGIN_ROOT, requestSha256: recorded.requestSha256, scriptPath,
+      });
+      return { plan, prepared, signing };
+    };
+
+    // 1. Pre-commit commit-scope override carrying pipeline.user.yaml populates eligiblePaths and signs cleanly.
+    const gs1Commit = armCommitScope(["pipeline.user.yaml", "project/pipeline.json"]);
+    assert.deepEqual(gs1Commit.plan.eligiblePaths, ["pipeline.user.yaml", "project/pipeline.json"]);
+    assert.equal(gs1Commit.plan.commandClass, "git-commit");
+    const signed = await runHumanApproval(
+      ["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--intent-sha256", gs1Commit.signing.intentSha256],
+      disclosureChannel({ readConfirmation: () => "approve", readPassphrase: () => TEST_PASSPHRASE }),
+    );
+    assert.equal(signed.ok, true, JSON.stringify(signed));
+
+    // 2. Pre-commit commit-scope override NOT carrying pipeline.user.yaml still refuses with PO-SIGN-APPROVAL-MODE-UNCOMMITTED.
+    const otherCommit = armCommitScope(["project/pipeline.json"]);
+    assert.deepEqual(otherCommit.plan.eligiblePaths, ["project/pipeline.json"]);
+    let asked = 0;
+    await assert.rejects(
+      async () => runHumanApproval(
+        ["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--intent-sha256", otherCommit.signing.intentSha256],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; } }),
+      ),
+      (error) => error.code === "PO-SIGN-APPROVAL-MODE-UNCOMMITTED",
+    );
+    assert.equal(asked, 0);
+
+    // 3. Forged pipelineCommitScope smuggling a hard-boundary or cross-boundary path is refused fail-closed.
+    const { humanGuardOverrideInternals } = await import("../lib/human-guard-override.mjs");
+    const hardInput = { command: "git commit", pipelineCommitScope: { schema: "pipeline.pre-commit-protected-scope.v1", head, indexTree, protectedPaths: [".git/config"] } };
+    const escapeInput = { command: "git commit", pipelineCommitScope: { schema: "pipeline.pre-commit-protected-scope.v1", head, indexTree, protectedPaths: ["../outside.txt"] } };
+    const hardElig = humanGuardOverrideInternals.eligibility(dirs.repoRoot, "Bash", hardInput);
+    assert.equal(hardElig.eligible, false);
+    assert.equal(hardElig.code, "HGO-NONOVERRIDABLE-PATH");
+    const escapeElig = humanGuardOverrideInternals.eligibility(dirs.repoRoot, "Bash", escapeInput);
+    assert.equal(escapeElig.eligible, false);
+    assert.equal(escapeElig.code, "HGO-NONOVERRIDABLE-CROSS-BOUNDARY");
+    const forgedHard = recordHumanGuardDenial({
+      rootDir: dirs.repoRoot, pluginRoot: PLUGIN_ROOT, toolName: "Bash", toolInput: hardInput,
+      denials: [{ guard: "pre-commit-hook", reason: "PB-GUARD-HOOKS: forged" }],
+    });
+    assert.notEqual(forgedHard.status, "planned");
+    const forgedEscape = recordHumanGuardDenial({
+      rootDir: dirs.repoRoot, pluginRoot: PLUGIN_ROOT, toolName: "Bash", toolInput: escapeInput,
+      denials: [{ guard: "pre-commit-hook", reason: "PB-GUARD-HOOKS: forged" }],
+    });
+    assert.notEqual(forgedEscape.status, "planned");
+  } finally { cleanup(dirs); }
+});
+
 /* ------------------------------------------------------------------------- *
  * C30I-S6 (queue C30-21, criterion AC-109): a signing step that fails (a mistyped
  * passphrase makes OpenSSL exit non-zero) ends the ceremony cleanly, so the next

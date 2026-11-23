@@ -794,6 +794,28 @@ export function eligibility(root, toolName, toolInput, { selectedAuthorSourceRoo
       if (protectedPath(path.relative)) writerOwnedProjectPolicy = true;
     }
     const subcommand = exactGitSubcommand(parsed);
+    // C64: pre-commit commit-scope overrides bind toolInput.pipelineCommitScope.protectedPaths
+    // alongside `command: "git commit"`. Validate every declared path fail-closed and surface it in
+    // eligiblePaths so disclosure cards, GS-1 sign-intent exemption (C61), and Layer-1 integrity
+    // read the real protected paths instead of [].
+    if (subcommand === "commit"
+      && toolInput?.pipelineCommitScope?.schema === "pipeline.pre-commit-protected-scope.v1"
+      && Array.isArray(toolInput.pipelineCommitScope.protectedPaths)) {
+      for (const candidate of toolInput.pipelineCommitScope.protectedPaths) {
+        if (typeof candidate !== "string" || candidate.trim() === "") {
+          return { eligible: false, code: "HGO-NONOVERRIDABLE-GRAMMAR", paths };
+        }
+        const classified = classifyPath(root, candidate);
+        if (classified.kind === "refused" || classified.kind === "cross-boundary") {
+          return { eligible: false, code: "HGO-NONOVERRIDABLE-CROSS-BOUNDARY", paths: [candidate] };
+        }
+        const path = classified.path;
+        if (hardBoundaryPath(path.relative)) {
+          return { eligible: false, code: "HGO-NONOVERRIDABLE-PATH", paths: [path.relative] };
+        }
+        paths.push(path.relative);
+      }
+    }
     return {
       eligible: true,
       mode: "standard",
