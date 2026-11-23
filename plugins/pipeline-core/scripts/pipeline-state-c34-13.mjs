@@ -363,6 +363,10 @@ export function handleStateVerb_0(sCtx) {
       delete next.planInvalidation;
       delete next.planCancellation;
       delete next.planMixedStateRecovery;
+      if (Array.isArray(base.closedFeatures) && base.closedFeatures.length > 0) {
+        delete next.selectedProfile;
+        delete next.poGateAcknowledgement;
+      }
       delete next.phase; // F1 fix: strip any legacy top-level `phase` left over from a
       // pre-fix file -- phase now lives exclusively at activeFeature.phase.
       if (!stateWriteSucceeded(psFacadeOps.writeState(dir, next, base))) {

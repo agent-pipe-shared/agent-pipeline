@@ -95,10 +95,21 @@ function buildPoAuthorityAcknowledgePlan(dir, deps, existing, plannedAt = deps.n
   if (currentProfile === null) return { ok: false, code: "PO-ACK-PROFILE" };
   // A draft may retain a genuine PO acknowledgement while its technical Spec
   // marker became stale before the first submission. The same attended,
-  // attributed acknowledgement rebinds only that computed marker.
-  const nextPrdBytes = changingProfile ? Buffer.from(prd.bytes) : acknowledgedStaleSpec
-    ? replaceRebindMarker(prd.bytes, marker, spec.sha256)
-    : appendAcknowledgementMarker(prd.bytes);
+  // attributed acknowledgement rebinds only that computed marker. When a
+  // profile change runs on a fresh PRD that has not been acknowledged yet,
+  // append the acknowledgement marker in the same attended ceremony so one
+  // PO confirmation suffices; an already acknowledged PRD keeps its bytes.
+  const currentPoAuthority = changingProfile && acknowledgementMarkers.length === 0 && deps.poGateAuthority
+    ? deps.poGateAuthority({ repoRoot: dir, expectedPlanSha256: prd.sha256, expectedSpecSha256: spec.sha256 })
+    : null;
+  const prdNeedsAcknowledgement = changingProfile
+    && acknowledgementMarkers.length === 0
+    && currentPoAuthority?.ok !== true;
+  const nextPrdBytes = changingProfile
+    ? (prdNeedsAcknowledgement ? appendAcknowledgementMarker(prd.bytes) : Buffer.from(prd.bytes))
+    : acknowledgedStaleSpec
+      ? replaceRebindMarker(prd.bytes, marker, spec.sha256)
+      : appendAcknowledgementMarker(prd.bytes);
   if (nextPrdBytes === null) return { ok: false, code: "PO-ACK-PRD-MARKER" };
   const nextPrdSha256 = sha256Bytes(nextPrdBytes);
   const nextAuthority = {
@@ -152,10 +163,21 @@ function buildPoAuthorityAcknowledgePlan(dir, deps, existing, plannedAt = deps.n
   // carries no exact-keys validator in this file (confirmed: only
   // `state.schema` is checked at each call site, never the full key set),
   // so this is additive, not a schema change to anything already validated.
+  const closedIds = new Set(
+    Array.isArray(state.closedFeatures)
+      ? state.closedFeatures.map((entry) => entry?.id).filter((id) => typeof id === "string" && id !== "")
+      : [],
+  );
+  const existingProfileChanges = state.poGateAcknowledgement?.profileChanges;
+  const retainedProfileChanges = Array.isArray(existingProfileChanges) && existingProfileChanges.length > 0
+    && !(closedIds.size > 0 && closedIds.has(existingProfileChanges.at(-1)?.binding?.featureId)
+      && existingProfileChanges.at(-1)?.binding?.featureId !== state.activeFeature.id)
+    ? structuredClone(existingProfileChanges)
+    : undefined;
   nextState.poGateAcknowledgement = {
     by,
     at: plannedAt,
-    ...(state.poGateAcknowledgement?.profileChanges === undefined ? {} : { profileChanges: structuredClone(state.poGateAcknowledgement.profileChanges) }),
+    ...(retainedProfileChanges === undefined ? {} : { profileChanges: retainedProfileChanges }),
     ...(deps.acknowledgeGlobalHumanApproval === true
       ? { humanApproval: chatAttributionRecord({ kind: "po-plan-acknowledgement", by }) }
       : {}),
@@ -680,9 +702,31 @@ function runPoAuthorityRebindApply(apply, deps, lock, io, stateIo, {
     }
     deps.afterRebindPrdWritten?.();
     if (deps.acknowledgeProfile !== undefined) {
-      const fresh = buildPlan(deps.dir, deps, readStateRaw(deps.dir), apply.plannedAt);
-      if (!fresh.ok || fresh.planSha256 !== apply.planSha256) {
-        const cleared = clearRebindTransaction(deps.dir);
+      let preStateDrift = false;
+      if (!prdWriteRequired) {
+        const fresh = buildPlan(deps.dir, deps, readStateRaw(deps.dir), apply.plannedAt);
+        preStateDrift = !fresh.ok || fresh.planSha256 !== apply.planSha256;
+      } else {
+        const binding = rebuilt.payload.profileChange;
+        const freshStateRaw = readStateRaw(deps.dir);
+        const freshStateFile = physicalRebindFile(deps.dir, stateRelative);
+        const freshPrdFile = physicalRebindFile(deps.dir, prd.path);
+        const freshSpecFile = physicalRebindFile(deps.dir, binding.spec.path);
+        const freshSelection = freshStateRaw.status === "ok" ? inspectSelectedPlanProfile(deps.dir, freshStateRaw.state) : null;
+        const freshCandidate = (deps.gitCandidate ?? defaultGitCandidate)(deps.dir);
+        preStateDrift = freshStateRaw.status !== "ok"
+          || freshStateFile === null || freshStateFile.sha256 !== rebuilt.payload.preimage.state.sha256
+          || !sameJson(freshStateFile.identity, rebuilt.payload.preimage.state.identity)
+          || freshPrdFile === null || freshPrdFile.sha256 !== (postimage.prd?.sha256 ?? postimage.prdSha256)
+          || freshSpecFile === null || freshSpecFile.sha256 !== binding.spec.sha256
+          || !sameJson(freshSpecFile.identity, rebuilt.payload.preimage.spec.identity)
+          || freshSelection?.ok !== true || freshSelection.intakeSha256 !== binding.intakeSha256
+          || freshCandidate?.ok !== true
+          || freshCandidate.commit !== binding.candidate.commit || freshCandidate.tree !== binding.candidate.tree;
+      }
+      if (preStateDrift) {
+        const prdRolledBack = !prdWriteRequired || restoreRebindFile(prd.absolute, prd.bytes, prd.identity.mode, lock.ownerNonce, io);
+        const cleared = prdRolledBack && clearRebindTransaction(deps.dir);
         console.error(`Error: PO profile-change state/document preimage drifted before State write; ${cleared ? "zero new authority mutation" : "recovery journal retained"}.`);
         return 2;
       }

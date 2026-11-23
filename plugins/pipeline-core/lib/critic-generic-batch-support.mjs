@@ -138,7 +138,7 @@ export function physicalStep(step, error) {
 export function assertNamespace(c) {
   for (const binding of c.namespace) {
     const current = directory(binding.p);
-    if (current.dev !== binding.dev || current.ino !== binding.ino) fail("CGB-PHYSICAL");
+    if (current.dev !== binding.dev || current.ino !== binding.ino) fail("CGB-PHYSICAL", "namespace identity drifted.");
   }
 }
 
@@ -269,10 +269,12 @@ export function invoke(action) {
   try { return action(); }
   catch (error) {
     if (error instanceof GenericCriticBatchError) throw error;
-    // The returned code stays CGB-PHYSICAL for compatibility; `cause` names the original failure so a
-    // foreign error (fs errno, git, JSON) is not mistaken for a physical-layout refusal.
-    const refusal = new GenericCriticBatchError("CGB-PHYSICAL");
-    refusal.cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
+    // The returned code stays CGB-PHYSICAL for compatibility; `cause` and the bounded detail name the
+    // original failure so a foreign error (fs errno, git, JSON) is never mistaken for an opaque layout refusal.
+    const cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
+    const msg = typeof error?.message === "string" ? error.message.split(/\r?\n/u)[0].trim().slice(0, 160) : "";
+    const refusal = new GenericCriticBatchError("CGB-PHYSICAL", `foreign error (${cause}${msg ? `: ${msg}` : ""})`);
+    refusal.cause = cause;
     throw refusal;
   }
 }

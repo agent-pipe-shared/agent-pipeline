@@ -248,13 +248,21 @@ export function securityScannerEntryCheck(dir, deps) {
 }
 
 export function inspectSelectedPlanProfile(dir, state) {
+  const hasClosedFeature = Array.isArray(state.closedFeatures) && state.closedFeatures.length > 0;
+  const closedFeatureIds = new Set(
+    hasClosedFeature
+      ? state.closedFeatures.map((entry) => entry?.id).filter((id) => typeof id === "string" && id !== "")
+      : [],
+  );
+  const activeFeatureId = typeof state.activeFeature?.id === "string" && state.activeFeature.id !== ""
+    ? state.activeFeature.id : null;
   const choices = new Set();
   const add = (value) => {
     if (!DRAFT_PLAN_PROFILES.has(value)) return false;
     choices.add(value);
     return true;
   };
-  if (Object.hasOwn(state, "selectedProfile") && !add(state.selectedProfile)) {
+  if (Object.hasOwn(state, "selectedProfile") && !DRAFT_PLAN_PROFILES.has(state.selectedProfile)) {
     return { ok: false, code: "PROFILE-AUTHORITY-INVALID" };
   }
   let intakeProfile = null;
@@ -268,6 +276,7 @@ export function inspectSelectedPlanProfile(dir, state) {
     return { ok: false, code: "PROFILE-AUTHORITY-INVALID" };
   }
   const history = state.poGateAcknowledgement?.profileChanges;
+  let activeHistory = null;
   if (history !== undefined) {
     if (!Array.isArray(history) || history.length === 0) return { ok: false, code: "PROFILE-AUTHORITY-INVALID" };
     let previous = null;
@@ -280,13 +289,20 @@ export function inspectSelectedPlanProfile(dir, state) {
       }
       previous = event.binding;
     }
-    const initial = history[0].binding;
-    if ((initial.intakeProfile !== null && initial.from !== initial.intakeProfile)
-      || intakeProfile !== initial.intakeProfile || state.selectedProfile !== previous.to) {
+    const staleClosedHistory = hasClosedFeature
+      && closedFeatureIds.has(previous.featureId)
+      && previous.featureId !== activeFeatureId;
+    if (!staleClosedHistory) activeHistory = history;
+  }
+  if (activeHistory !== null) {
+    const initial = activeHistory[0].binding;
+    const latest = activeHistory.at(-1).binding;
+    if ((!hasClosedFeature && initial.intakeProfile !== null && initial.from !== initial.intakeProfile)
+      || intakeProfile !== initial.intakeProfile || state.selectedProfile !== latest.to) {
       return { ok: false, code: "PROFILE-AUTHORITY-CONFLICT" };
     }
     const submission = state.planSubmission;
-    if (submission != null && submission.profile !== previous.to) {
+    if (submission != null && submission.profile !== latest.to) {
       const lifecycle = derivePlanLifecycle(state);
       if (!validPlanSubmission(submission) || !lifecycle.ok || lifecycle.status !== "draft"
         || state.planApproved !== false || state.activeFeature?.phase !== "design"
@@ -295,9 +311,21 @@ export function inspectSelectedPlanProfile(dir, state) {
         return { ok: false, code: "PROFILE-AUTHORITY-CONFLICT" };
       }
     }
-    return { ok: true, profile: previous.to, intakeProfile, intakeSha256 };
+    return { ok: true, profile: latest.to, intakeProfile, intakeSha256 };
   }
-  if (intakeProfile !== null) add(intakeProfile);
+  // Once at least one feature has closed, each new feature chooses its own
+  // profile at its first submit-plan instead of staying locked to the initial
+  // onboarding intake profile or a pre-C57 leftover selectedProfile.
+  const activeFeatureProfileBound = !hasClosedFeature
+    || state.planSubmission != null
+    || state.planApproval != null
+    || state.planCancellation != null
+    || state.planInvalidation != null
+    || state.planMixedStateRecovery != null;
+  if (Object.hasOwn(state, "selectedProfile") && activeFeatureProfileBound) {
+    add(state.selectedProfile);
+  }
+  if (!hasClosedFeature && intakeProfile !== null) add(intakeProfile);
   if (state.planSubmission != null && !add(state.planSubmission.profile)) {
     return { ok: false, code: "PROFILE-AUTHORITY-INVALID" };
   }

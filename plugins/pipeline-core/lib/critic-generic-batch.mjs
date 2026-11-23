@@ -134,8 +134,8 @@ function transaction(c, action) {
     activeTransaction = null;
     if (completed || !txn.dirty) {
       const current = directory(lock);
-      if (current.dev !== held.dev || current.ino !== held.ino) fail("CGB-PHYSICAL");
-      if (readLockOwner(lock).record?.nonce !== owner.nonce) fail("CGB-PHYSICAL");
+      if (current.dev !== held.dev || current.ino !== held.ino) fail("CGB-PHYSICAL", "lock identity drifted during release.");
+      if (readLockOwner(lock).record?.nonce !== owner.nonce) fail("CGB-PHYSICAL", "lock owner nonce drifted during release.");
       unlinkSync(ownerPath);
       rmdirSync(lock);
     }
@@ -415,7 +415,11 @@ function actualPacket(c, packetId, claimed = false) {
     if (claimed) return inspectClaimedCandidatePacket({ controlRoot: c.controlRoot, packetId }, { allowLegacyPreAssurance: true });
     try { return inspectClaimedCandidatePacket({ controlRoot: c.controlRoot, packetId }); }
     catch { return inspectCandidatePacket({ controlRoot: c.controlRoot, packetId }); }
-  } catch { fail("CGB-PHYSICAL"); }
+  } catch (error) {
+    const innerCode = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
+    const innerMsg = typeof error?.message === "string" ? error.message.split(/\r?\n/u)[0].trim().slice(0, 140) : "";
+    fail("CGB-PHYSICAL", `actualPacket failed (${innerCode}${innerMsg ? `: ${innerMsg}` : ""})`);
+  }
 }
 
 function admission(c, input, packet) {

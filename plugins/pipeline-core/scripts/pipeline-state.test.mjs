@@ -3275,6 +3275,100 @@ for (const startingLifecycle of ['approved', 'implementing']) {
   assert.equal(reversed.selectedProfile, 'feature');
   console.log(`PASS ${startingLifecycle} choice reopens real design and invalidates exact approval; chained change`);
 }
+// C57: feature-scoped profile selection after close-feature + single-ceremony profile change on fresh unacknowledged PRD.
+{
+  const fixture = persistedProfileFixture('epic');
+  const state = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  // Simulate a pre-C57 consumer repository: one epic already closed, onboarding intake still "epic",
+  // and a stale leftover selectedProfile: "epic" still sitting on a fresh post-close draft feature.
+  state.closedFeatures = [{ id: 'closed-epic-1', planPath: 'specs/closed-epic-1/prd_closed-epic-1.md', closedAt: now, closedBy: 'PO', forCommit: 'a'.repeat(40) }];
+  state.selectedProfile = 'epic';
+  writeFileSync(statePath(fixture.root), JSON.stringify(state, null, 2) + '\n');
+  assert.equal(invokeCaptured(['submit-plan', '--by', 'coordinator', '--profile', 'mini'], fixture.deps).status, 0,
+    'new feature after close-feature may submit mini despite onboarding epic intake and pre-C57 leftover selectedProfile');
+  const submitted = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  assert.equal(submitted.selectedProfile, 'mini');
+  assert.equal(submitted.planSubmission.profile, 'mini');
+  assert.equal(invokeCaptured(['cancel-submitted-plan', '--by', 'PO', '--submission-sha256', sha256CanonicalJson(submitted.planSubmission)], fixture.deps).status, 0);
+  const denied = invokeCaptured(['submit-plan', '--by', 'Human', '--profile', 'epic'], fixture.deps);
+  assert.equal(denied.status, 2);
+  assert.match(denied.err, /PROFILE-CHANGE-REQUIRES-PO/, 'once bound to mini, changing profile within the active post-close feature still requires PO confirmation');
+  const upgradePlan = profilePlan(fixture, 'feature', 'PO upgrades the active post-close feature from mini to feature.');
+  assert.equal(upgradePlan.profileChange.from, 'mini');
+  assert.equal(upgradePlan.profileChange.to, 'feature');
+  assert.equal(invokeCaptured(acknowledgedApplyArgs(upgradePlan), attendedProfileDeps(fixture)).status, 0,
+    'PO attended profile change succeeds post-close even when initial.from differs from onboarding intakeProfile');
+  const upgraded = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  assert.equal(upgraded.selectedProfile, 'feature');
+  assert.equal(invokeCaptured(['submit-plan', '--by', 'coordinator', '--profile', 'feature'], fixture.deps).status, 0);
+  // Closing the feature clears selectedProfile and poGateAcknowledgement while recording the pre-close rigor entry.
+  const preClose = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  delete preClose.continuity;
+  writeFileSync(statePath(fixture.root), JSON.stringify(preClose, null, 2) + '\n');
+  const closedExit = invokeCaptured(['close-feature', '--by', 'PO', '--architecture-impact', 'no-architecture-impact'], { ...fixture.deps, allowLegacyClose: true });
+  assert.equal(closedExit.status, 0, closedExit.err);
+  const closedState = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  assert.equal(closedState.selectedProfile, undefined, 'close-feature clears selectedProfile for subsequent features');
+  assert.equal(closedState.poGateAcknowledgement, undefined, 'close-feature clears per-feature poGateAcknowledgement');
+  // Pre-C57 leftover selectedProfile/poGateAcknowledgement is also cleared by set-feature after close.
+  closedState.selectedProfile = 'epic';
+  closedState.poGateAcknowledgement = { by: 'PO', at: now };
+  writeFileSync(statePath(fixture.root), JSON.stringify(closedState, null, 2) + '\n');
+  const nextPrd = 'specs/bugfix-post-close/prd_bugfix-post-close.md';
+  mkdirSync(join(fixture.root, 'specs/bugfix-post-close'), { recursive: true });
+  writeFileSync(join(fixture.root, nextPrd), '# PRD\nBugfix\n');
+  writeFileSync(join(fixture.root, 'specs/bugfix-post-close/spec.md'), '# Spec\nBugfix\n');
+  assert.equal(invokeCaptured(['set-feature', '--id', 'bugfix-post-close', '--plan-path', nextPrd], fixture.deps).status, 0);
+  const afterSet = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+  assert.equal(afterSet.selectedProfile, undefined, 'post-close set-feature clears leftover selectedProfile');
+  assert.equal(afterSet.poGateAcknowledgement, undefined, 'post-close set-feature clears leftover poGateAcknowledgement');
+  console.log('PASS C57 post-close per-feature profile freedom, active lock, post-close change, and close/set cleanup');
+}
+{
+  // C57: single-ceremony profile change on a fresh unacknowledged PRD appends the PO acknowledgement marker
+  // in the same attended ceremony and rolls back the PRD if State drifts before commit.
+  const { PRD_ACKNOWLEDGEMENT_MARKER } = await import('../lib/po-gate-authority.mjs');
+  const fixture = persistedProfileFixture('epic');
+  const prdAbs = join(fixture.root, fixture.planPath);
+  const specAbs = join(fixture.root, fixture.specPath);
+  const strictAuthority = ({ expectedPlanSha256, expectedSpecSha256 } = {}) => {
+    const prdBytes = readFileSync(prdAbs);
+    const specBytes = readFileSync(specAbs);
+    const prdText = prdBytes.toString('utf8');
+    if ([...prdText.matchAll(PRD_ACKNOWLEDGEMENT_MARKER)].length !== 1) {
+      return { ok: false, code: 'PO-GATE-PRD-ACKNOWLEDGEMENT-MISSING' };
+    }
+    const planSha256 = sha256Hex(prdBytes);
+    const specSha256 = sha256Hex(specBytes);
+    if ((expectedPlanSha256 && expectedPlanSha256 !== planSha256) || (expectedSpecSha256 && expectedSpecSha256 !== specSha256)) {
+      return { ok: false, code: 'PO-GATE-DIGEST-MISMATCH' };
+    }
+    const baseAuth = fixture.deps.poGateAuthority({ repoRoot: fixture.root }).value;
+    return { ok: true, value: { ...baseAuth, planSha256, specSha256 } };
+  };
+  const strictDeps = { ...fixture.deps, poGateAuthority: strictAuthority };
+  const strictFixture = { ...fixture, deps: strictDeps };
+  const initialPrdBytes = readFileSync(prdAbs);
+  assert.equal([...initialPrdBytes.toString('utf8').matchAll(PRD_ACKNOWLEDGEMENT_MARKER)].length, 0);
+  const racePlan = profilePlan(strictFixture, 'mini', 'Switch fresh PRD to mini in one ceremony.');
+  assert.notEqual(racePlan.postimage.prd.sha256, racePlan.preimage.prd.sha256, 'plan appends missing PO marker when PRD is unacknowledged');
+  const raced = invokeCaptured(acknowledgedApplyArgs(racePlan), attendedProfileDeps(strictFixture, {
+    afterRebindPrdWritten: () => {
+      const s = JSON.parse(readFileSync(statePath(fixture.root), 'utf8'));
+      s.continuity.revision += 1;
+      writeFileSync(statePath(fixture.root), JSON.stringify(s, null, 2) + '\n');
+    },
+  }));
+  assert.equal(raced.status, 2, raced.err);
+  assert.match(raced.err, /preimage drifted/);
+  assert.deepEqual(readFileSync(prdAbs), initialPrdBytes, 'PRD marker write is rolled back cleanly when State drifts before commit');
+  const plan = profilePlan(strictFixture, 'mini', 'Switch fresh PRD to mini in one ceremony.');
+  const applied = invokeCaptured(acknowledgedApplyArgs(plan), attendedProfileDeps(strictFixture));
+  assert.equal(applied.status, 0, applied.err);
+  assert.equal([...readFileSync(prdAbs, 'utf8').matchAll(PRD_ACKNOWLEDGEMENT_MARKER)].length, 1, 'PRD carries the PO acknowledgement marker after single ceremony');
+  assert.equal(JSON.parse(readFileSync(statePath(fixture.root), 'utf8')).selectedProfile, 'mini');
+  console.log('PASS C57 single-ceremony profile change on fresh unacknowledged PRD and pre-State drift rollback');
+}
 console.log('PROFILE R3 focused regressions complete.');
 
 // ---------------------------------------------------------------------------------------------------------------

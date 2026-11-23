@@ -2458,7 +2458,8 @@ test("a foreign failure inside the generic batch keeps CGB-PHYSICAL and surfaces
       memberSha256: "9".repeat(64), preflightSha256: "a".repeat(64) };
     // A control root whose parent does not exist makes the filesystem, not the batch, fail.
     assert.throws(() => readReservedGenericCriticBatchAdmission(input),
-      (error) => error.name === "GenericCriticBatchError" && error.code === "CGB-PHYSICAL" && error.cause === "ENOENT");
+      (error) => error.name === "GenericCriticBatchError" && error.code === "CGB-PHYSICAL" && error.cause === "ENOENT"
+        && typeof error.detail === "string" && error.detail.includes("ENOENT"));
     // A refusal the batch itself raises is passed through untouched and carries no cause.
     assert.throws(() => readReservedGenericCriticBatchAdmission({ controlRoot: input.controlRoot }),
       (error) => error.name === "GenericCriticBatchError" && error.code === "CGB-SHAPE" && !Object.hasOwn(error, "cause"));

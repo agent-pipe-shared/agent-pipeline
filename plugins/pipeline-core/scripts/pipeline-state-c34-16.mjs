@@ -260,6 +260,8 @@ export function handleStateVerb_22(sCtx) {
       delete next.planCancellation;
       delete next.planMixedStateRecovery;
       delete next.continuity;
+      delete next.selectedProfile;
+      delete next.poGateAcknowledgement;
       // AC07: preserve the full feature floor through interruptions. The close
       // still requires the exact existing coordinator/audit/continuity bindings.
       let closedRigor;
