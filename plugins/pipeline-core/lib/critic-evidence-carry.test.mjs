@@ -9,7 +9,9 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry } from "./critic-evidence-carry.mjs";
+import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
+import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
 import { isRecordOnlyPath } from "./record-only-paths.mjs";
 
 function repo(t) {
@@ -343,4 +345,63 @@ test("every other push-preparation shape stays content", (t) => {
     assert.equal(decision.carried, false, `${name}: ${JSON.stringify(decision)}`);
     assert.equal(decision.code, "CEC-CONTENT-CHANGED", name);
   }
+});
+
+test("C46: featureBoundDirectoryIds resolves bound dated spec directories for carry-forward while refusing unrelated features", (t) => {
+  const r = repo(t);
+  r.write("src/app.js", "export const v = 1;\n");
+  r.write("specs/2026-10-26-feat-alpha/prd.md", "# PRD\n");
+  r.write("specs/2026-10-26-feat-alpha/spec.md", "# Spec\n");
+  r.write("specs/feat-alpha/lifecycle.json", JSON.stringify({
+    schema: "pipeline.feature-package-lifecycle.v1",
+    feature: { id: "feat-alpha", planPath: "specs/2026-10-26-feat-alpha/prd.md" },
+    artifacts: [{ path: "specs/2026-10-26-feat-alpha/spec.md", authority: true, sha256: "a".repeat(64) }],
+  }, null, 2));
+  const reviewed = r.commit("reviewed");
+
+  r.write("specs/2026-10-26-feat-alpha/result.md", "# Feature Result\n\nBootstrap.\n");
+  const bootstrapCommit = r.commit("chore(pipeline): commit result bootstrap");
+  const boundIds = featureBoundDirectoryIds(r.root, bootstrapCommit, "feat-alpha");
+  assert.deepEqual(boundIds, ["feat-alpha", "2026-10-26-feat-alpha"]);
+  assert.equal(administrationDocumentationOnlyCommit(r.root, bootstrapCommit, { featureIds: boundIds }), true, "bound dated result.md bootstrap commit is administration-only");
+  assert.equal(decide(r, reviewed, bootstrapCommit, { featureIds: boundIds }).carried, true, "decideCriticEvidenceCarry admits bound dated result.md");
+  assert.equal(administrationDocumentationOnlyCommit(r.root, bootstrapCommit, { featureIds: ["feat-alpha"] }), false, "control: without bound dated dir it was refused");
+
+  // Unrelated feature directory stays rejected.
+  r.write("specs/2026-10-26-other-feature/result.md", "# Other Result\n");
+  const foreignCommit = r.commit("foreign result");
+  assert.equal(administrationDocumentationOnlyCommit(r.root, foreignCommit, { featureIds: featureBoundDirectoryIds(r.root, foreignCommit, "feat-alpha") }), false, "unrelated dated spec dir is never admitted");
+  assert.equal(decide(r, reviewed, foreignCommit, { featureIds: featureBoundDirectoryIds(r.root, foreignCommit, "feat-alpha") }).carried, false);
+});
+
+test("C46: discoverCoursesAtHead caches specs/ enumeration per (repoRoot, HEAD) and invalidates when HEAD advances", (t) => {
+  const r = repo(t);
+  r.write("src/app.js", "export const v = 1;\n");
+  const reviewed = r.commit("reviewed");
+  r.write("docs/notes.md", "ok\n");
+  const head1 = r.commit("docs");
+
+  let lsTreeCalls = 0;
+  const gitRead = (args) => {
+    if (args[0] === "ls-tree") lsTreeCalls += 1;
+    return r.git(args);
+  };
+  const gitIsAncestor = (read, a, b) => {
+    try { read(["merge-base", "--is-ancestor", a, b]); return true; } catch { return false; }
+  };
+  const addendum = { criticPacketId: "a".repeat(32), reviewCandidateCommit: reviewed, candidateCommit: head1 };
+  const recordBytes = JSON.stringify({ schema: DISPATCH_RECORD_SCHEMA, outcomeClassification: { kind: "authored-commit" }, candidateCommit: head1, commits: [head1] });
+  const bound = { critic: { reviewPass: true }, residual: null };
+
+  assert.equal(postReviewCarryAddendumFinding({ root: r.root, addendum, recordBytes, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase: gitIsAncestor }), null);
+  assert.equal(lsTreeCalls, 1, "first call enumerates specs/ once");
+  assert.equal(postReviewCarryAddendumFinding({ root: r.root, addendum, recordBytes, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase: gitIsAncestor }), null);
+  assert.equal(lsTreeCalls, 1, "second call at identical HEAD hits (repoRoot, head) cache");
+
+  r.write("docs/more.md", "ok2\n");
+  const head2 = r.commit("docs2");
+  const addendum2 = { criticPacketId: "a".repeat(32), reviewCandidateCommit: reviewed, candidateCommit: head2 };
+  const recordBytes2 = JSON.stringify({ schema: DISPATCH_RECORD_SCHEMA, outcomeClassification: { kind: "authored-commit" }, candidateCommit: head2, commits: [head2] });
+  assert.equal(postReviewCarryAddendumFinding({ root: r.root, addendum: addendum2, recordBytes: recordBytes2, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase: gitIsAncestor }), null);
+  assert.equal(lsTreeCalls, 2, "new HEAD invalidates cache and enumerates once");
 });

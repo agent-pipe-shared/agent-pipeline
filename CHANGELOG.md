@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 45. Status words follow the
+Sprint Alfred scope built locally after `0.6.3` through Candidate 46. Status words follow the
 same contract as `0.6.2`: **built** (committed with green unit/contract tests),
 **gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Final `0.7.0`
@@ -186,6 +186,15 @@ acknowledgement, and signed PO acceptance) remains pending.
   - Added exit-0 `--help`/`-h` to seven additional CLIs (`architecture-fitness`,
     `architecture-measure`, `bind-adr-proposals`, `project-uninstall`,
     `proof-wait`, `toolchain-defer`, `scratch-sweep`).
+  - Resolved dated spec-directory rejection in Critic carry-forward and
+    evidence-only classification (`VEP-CVL-CARRY-CONTENT-CHANGED` on
+    `continuity-result-bootstrap` commits writing `specs/<dated-dir>/result.md`)
+    via `featureBoundDirectoryIds` across `critic-evidence-carry.mjs`,
+    `critic-course-admission.mjs`, `critic-verify-lifecycle.mjs`,
+    `feature-package-registration.mjs`, and `critic-dispatch-carry-read.mjs`,
+    and cached `discoverCoursesAtHead` per `(repoRoot, head)` to prevent
+    repeated multi-minute `specs/` course scans during `deriveCriticAddenda`
+    (Candidate 46).
   **Built. Gated. Wired.**
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
   (Candidates 38, 40): `project-authority-migration.mjs vendor-sync`

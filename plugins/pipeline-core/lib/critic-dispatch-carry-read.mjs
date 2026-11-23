@@ -7,7 +7,7 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { classifyRegisteredEvidenceOnlyCommits, resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
-import { administrationDocumentationOnlyCommit, decideCriticEvidenceCarry } from "./critic-evidence-carry.mjs";
+import { administrationDocumentationOnlyCommit, decideCriticEvidenceCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
 import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
 import { DISPATCH_RECORD_SCHEMA, PREVIOUS_DISPATCH_RECORD_SCHEMA, isNoDeliveryOutcome, isTerminalOutcome } from "./dispatch-record.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
@@ -27,11 +27,15 @@ export function deliveredAuthoredDispatchRecord(record) {
     && Array.isArray(record.commits) && record.commits.length > 0 && record.commits.at(-1) === record.candidateCommit;
 }
 
+const coursesAtHeadCache = new Map();
+
 function discoverCoursesAtHead(root, gitRead) {
   const repoRoot = resolve(root);
   let head;
   try { head = gitRead(["rev-parse", "HEAD"]); } catch { return { head: null, byPacket: new Map() }; }
   if (!COMMIT_OID.test(head ?? "")) return { head: null, byPacket: new Map() };
+  const cacheKey = `${repoRoot}\0${head}`;
+  if (coursesAtHeadCache.has(cacheKey)) return coursesAtHeadCache.get(cacheKey);
   const byPacket = new Map();
   let listing = "";
   try { listing = gitRead(["ls-tree", "--name-only", "-d", head, "specs/"]); } catch { listing = ""; }
@@ -47,7 +51,10 @@ function discoverCoursesAtHead(root, gitRead) {
       }
     }
   }
-  return { head, byPacket };
+  const result = { head, byPacket };
+  if (coursesAtHeadCache.size > 64) coursesAtHeadCache.clear();
+  coursesAtHeadCache.set(cacheKey, result);
+  return result;
 }
 
 function rangeCarriesWithoutContent({ root, reviewedCommit, targetCommit, featureId }) {
@@ -61,7 +68,7 @@ function rangeCarriesWithoutContent({ root, reviewedCommit, targetCommit, featur
   }
   const carried = decideCriticEvidenceCarry({
     repoRoot: root, reviewedCommit, candidateCommit: targetCommit,
-    featureIds: typeof featureId === "string" && featureId.length > 0 ? [featureId] : null,
+    featureIds: typeof featureId === "string" && featureId.length > 0 ? featureBoundDirectoryIds(root, targetCommit, featureId) : null,
   });
   return carried?.carried === true;
 }
@@ -71,11 +78,12 @@ function commitsCarriedFromReview({ root, record, reviewedCommit, genesisBase, f
   const target = record.candidateCommit;
   if (!COMMIT_OID.test(target ?? "") || target === reviewedCommit
     || gitIsAncestor(target, reviewedCommit) || !gitIsAncestor(reviewedCommit, target)) return false;
-  const featureIds = typeof featureId === "string" && featureId.length > 0 ? [featureId] : null;
+  const hasFeature = typeof featureId === "string" && featureId.length > 0;
   for (const commit of record.commits) {
     if (!COMMIT_OID.test(commit ?? "")) return false;
     if (genesisBase !== null && COMMIT_OID.test(genesisBase ?? "") && gitIsAncestor(commit, reviewedCommit) && !gitIsAtOrBeforeBase(commit, genesisBase)) continue;
     if (gitIsAncestor(commit, reviewedCommit) || !gitIsAncestor(reviewedCommit, commit)) return false;
+    const featureIds = hasFeature ? featureBoundDirectoryIds(root, commit, featureId) : null;
     if (!administrationDocumentationOnlyCommit(root, commit, { featureIds })) return false;
   }
   return rangeCarriesWithoutContent({ root, reviewedCommit, targetCommit: target, featureId });

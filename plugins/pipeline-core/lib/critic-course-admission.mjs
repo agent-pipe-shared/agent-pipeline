@@ -12,7 +12,7 @@ import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
 import { installEvidenceOnlyFollowerClassifier, validateCriticDiagnostic } from "./critic-diagnostic-evidence.mjs";
 import { readConsumedCandidateReceipt } from "./critic-packet-preflight-read.mjs";
-import { administrationDocumentationOnlyCommit } from "./critic-evidence-carry.mjs";
+import { administrationDocumentationOnlyCommit, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
 import { locateCourseEvidenceGap } from "./course-evidence-gap.mjs";
 import { isSpecAddendumPath } from "./spec-addendum.mjs";
 import { bytes as projectAuthorityBytes, resolveProjectAuthorityPaths } from "./project-authority-read.mjs";
@@ -222,8 +222,8 @@ function evidenceOnlyKind(root, commit, manifestPath, featureId, profile, readRe
   if (evidenceOnlyCommit(root, commit, manifestPath, featureId)) return "registered";
   if (profile?.exports === true && (criticExportOnlyCommit(root, commit, [featureId], readReceipt)
     || criticAddendumOnlyCommit(root, commit) || (profile.close === true && criticCloseCommit(root, commit, featureId, readReceipt)))) return "registered";
-  // AC-108: with the carry profile, a commit that changes only administration and documentation paths is passed over as well.
-  if (profile?.exports === true && profile.administration === true && administrationDocumentationOnlyCommit(root, commit, { featureIds: [featureId] })) return "administration";
+  // AC-108 / C46: with the carry profile, a commit that changes only administration and documentation paths (including the feature's bound dated spec directory) is passed over as well.
+  if (profile?.exports === true && profile.administration === true && administrationDocumentationOnlyCommit(root, commit, { featureIds: featureBoundDirectoryIds(root, commit, featureId) })) return "administration";
   return null;
 }
 
@@ -569,8 +569,9 @@ function resultBootstrapCommit(root, commit, featureId) {
   if (parents.length !== 2) return false;
   const changed = gitBytes(root, ["diff", "--name-only", "-z", parents[1], commit, "--"], "CCA-RANGE-READ").toString("utf8").split("\0").filter(Boolean);
   const manifestPath = `specs/${featureId}/lifecycle.json`;
-  const resultPath = `specs/${featureId}/result.md`;
-  if (!changed.includes(manifestPath) || !changed.includes(resultPath)) return false;
+  const boundResultPaths = new Set(featureBoundDirectoryIds(root, commit, featureId).map((dir) => `specs/${dir}/result.md`));
+  const matchedResultPath = changed.find((p) => boundResultPaths.has(p));
+  if (!changed.includes(manifestPath) || !matchedResultPath) return false;
   try {
     const before = manifestAt(root, parents[1], manifestPath).value;
     const after = manifestAt(root, commit, manifestPath).value;
@@ -583,10 +584,10 @@ function resultBootstrapCommit(root, commit, featureId) {
     }
     for (const next of after.artifacts) {
       if (before.artifacts.some((prev) => prev.path === next.path)) continue;
-      if (next.path !== resultPath && !goodEvidence(next)) return false;
+      if (!boundResultPaths.has(next.path) && !goodEvidence(next)) return false;
       if (observedBlob(root, commit, next.path).sha256 !== next.sha256) return false;
     }
-    return changed.every((p) => p === manifestPath || p === resultPath
+    return changed.every((p) => p === manifestPath || boundResultPaths.has(p)
       || after.artifacts.some((e) => e.path === p && goodEvidence(e))
       || /^project\/pipeline-state\.json$|^docs\/state\.md$/u.test(p));
   } catch { return false; }
@@ -595,7 +596,8 @@ function resultBootstrapCommit(root, commit, featureId) {
 function transport(root,from,to,original,aliases){
  const aliasIds=aliases.map(a=>a.descriptor.aliasFeatureId),ids=[original,...aliasIds];
  for(const commit of range(root,from,to)){
-  if(ids.some(id=>evidenceCommitV2(root,commit,id)||resultBootstrapCommit(root,commit,id))||criticExportOnlyCommit(root,commit,ids)||administrationDocumentationOnlyCommit(root,commit,{featureIds:ids}))continue;
+  const adminIds=[...new Set(ids.flatMap(id=>featureBoundDirectoryIds(root,commit,id)))];
+  if(ids.some(id=>evidenceCommitV2(root,commit,id)||resultBootstrapCommit(root,commit,id))||criticExportOnlyCommit(root,commit,ids)||administrationDocumentationOnlyCommit(root,commit,{featureIds:adminIds}))continue;
   const parents=gitBytes(root,['rev-list','--parents','-n','1',commit],'CCA-RANGE-READ').toString('utf8').trim().split(/\s+/u);if(parents.length!==2)fail('CCA-TRANSPORT');
   const changed=gitBytes(root,['diff','--name-only','-z',parents[1],commit,'--'],'CCA-RANGE-READ').toString('utf8').split('\0').filter(Boolean);
   const allowed=new Set();

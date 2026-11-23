@@ -128,6 +128,62 @@ function offending(entries, featureIds, ctx = null) {
       && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds))).map((entry) => entry.path);
 }
 
+const SPEC_DIR_OF_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\//u;
+const BOUND_STATE_PATHS = Object.freeze(["project/pipeline-state.json", ".claude/pipeline-state.json"]);
+
+function addBoundSpecDir(set, relPath) {
+  if (typeof relPath !== "string") return;
+  const dir = SPEC_DIR_OF_PATH.exec(relPath)?.[1];
+  if (dir) set.add(dir);
+}
+
+/**
+ * C46 (dated spec directory carry-forward): returns `[featureId, ...boundSpecDirs]` where `boundSpecDirs`
+ * are the `specs/<dir>/` directory names explicitly bound to `featureId` in Git at `commit` (from
+ * `specs/<featureId>/lifecycle.json` when `feature.id === featureId`, or from `project/pipeline-state.json` /
+ * `.claude/pipeline-state.json` under `activeFeature` / `closedFeatures` matching `featureId`).
+ * Unrelated features' directories are never admitted; unreadable metadata fails closed to `[featureId]`.
+ */
+export function featureBoundDirectoryIds(repoRoot, commit, featureId) {
+  if (typeof featureId !== "string" || featureId.length === 0) return [];
+  const ids = new Set([featureId]);
+  if (typeof repoRoot !== "string" || repoRoot === "" || !OID.test(commit ?? "")) return [...ids];
+  const manifestRes = git(repoRoot, ["show", `${commit}:specs/${featureId}/lifecycle.json`]);
+  if (manifestRes.status === 0 && manifestRes.stdout) {
+    try {
+      const manifest = JSON.parse(manifestRes.stdout);
+      if (manifest?.feature?.id === featureId) {
+        addBoundSpecDir(ids, manifest.feature?.planPath);
+        addBoundSpecDir(ids, manifest.feature?.specPath);
+        addBoundSpecDir(ids, manifest.reviewUnit?.specPath);
+        if (Array.isArray(manifest.artifacts)) {
+          for (const entry of manifest.artifacts) {
+            if (entry?.authority === true) addBoundSpecDir(ids, entry.path);
+          }
+        }
+      }
+    } catch { /* ignore unreadable manifest */ }
+  }
+  for (const statePath of BOUND_STATE_PATHS) {
+    const stateRes = git(repoRoot, ["show", `${commit}:${statePath}`]);
+    if (stateRes.status !== 0 || !stateRes.stdout) continue;
+    try {
+      const state = JSON.parse(stateRes.stdout);
+      if (state?.activeFeature?.id === featureId) {
+        addBoundSpecDir(ids, state.activeFeature?.planPath);
+        addBoundSpecDir(ids, state.planApproval?.poGateAuthority?.planPath);
+        addBoundSpecDir(ids, state.planApproval?.poGateAuthority?.specPath);
+      }
+      if (Array.isArray(state?.closedFeatures)) {
+        for (const entry of state.closedFeatures) {
+          if (entry?.id === featureId) addBoundSpecDir(ids, entry.planPath);
+        }
+      }
+    } catch { /* ignore unreadable state */ }
+  }
+  return [...ids];
+}
+
 /**
  * @param {{repoRoot: string, reviewedCommit: string, candidateCommit: string, featureIds?: string[]|null}} input
  * `featureIds` restricts the feature-bound classes to those features (null: any feature).

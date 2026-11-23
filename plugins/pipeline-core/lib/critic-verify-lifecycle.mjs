@@ -20,7 +20,7 @@ import { canonicalJson, sha256, readConsumedSessionAdmission, readConsumedCandid
 import { validateSessionCriticResult, sessionCriticReceiptForResult } from "./critic-session-result.mjs";
 import { validateSessionCriticReceipt } from "./session-critic-finalizer-read.mjs";
 import { classifyRegisteredEvidenceOnlyCommits } from "./critic-course-admission.mjs";
-import { decideCriticEvidenceCarry } from "./critic-evidence-carry.mjs";
+import { decideCriticEvidenceCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
 import { loadResidualAcceptanceDepsForPacket } from "./critic-verify-readiness-read.mjs";
 import { CVL_OID as OID, PACKET, cvlFail as fail, exact, candidate, bytesSha256, residualFindingId, readBoundConsumedCriticReceipt, ROUTE_NO_OBSERVATION } from "./review-admission-read.mjs";
 export { RESIDUAL_ACCEPTANCE_BASIS, RESIDUAL_ACCEPTANCE_CLASS_BASIS, residualFindingId, readBoundConsumedCriticReceipt } from "./review-admission-read.mjs";
@@ -101,7 +101,8 @@ export function inspectConsumedCriticEvidenceCarryForward({ repoRoot, gitCommonD
   let administration = null;
   if (!registeredEvidenceOnly) {
     administration = (deps.decideCriticEvidenceCarryFn ?? decideCriticEvidenceCarry)({ repoRoot,
-      reviewedCommit: reviewedCandidate.commit, candidateCommit: targetCandidate.commit, featureIds: [featureId] });
+      reviewedCommit: reviewedCandidate.commit, candidateCommit: targetCandidate.commit,
+      featureIds: featureBoundDirectoryIds(repoRoot, targetCandidate.commit, featureId) });
     if (administration.carried !== true || administration.candidateTree !== targetCandidate.tree) {
       if (range === null) fail("CVL-CARRY-RANGE", "Evidence-only Git range cannot be verified.");
       const offending = Array.isArray(administration.offendingPaths) ? administration.offendingPaths.filter((path) => typeof path === "string") : [];
