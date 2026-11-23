@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 61 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 62 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -290,7 +290,19 @@ remains pending.
     `po-human-approval.mjs sign-intent` (`PO-SIGN-APPROVAL-MODE-UNCOMMITTED`) by
     exempting only verified indexed GS-1 HGO overrides whose `eligiblePaths`
     include `pipeline.user.yaml` (`isPipelineUserYamlOverrideIntent`) while
-    keeping all other uncommitted-mode signing refused before prompt/spawn.
+    keeping all other uncommitted-mode signing refused before prompt/spawn; and
+    in Candidate 62 added automatic disk-hygiene cleanup for Antigravity
+    subagent worktrees and temporary clones (mandatory post-integration
+    `manage_subagents(Action: "kill")` + temporary clone-hygiene guidance in
+    `antigravity-native-dispatch.md`, `prepare-dispatch.mjs`, and
+    `agy-native-integrate.mjs`; automatic >24h clean Antigravity subagent
+    worktree retirement in `runBootstrapWorktreeSweep` via
+    `session-cleanup-recovery.mjs`; `--agy-worktrees <hours>` and
+    `--keep-conversation <id>` in `scripts/clean-test-leftovers.mjs`;
+    `sweepRepoScratch` in `scripts/clean-repo-scratch.mjs`; green throwaway
+    clone auto-removal + >24h scratch/worktree sweep in `scripts/full-verify.mjs`;
+    and default ephemeral worker clone/home removal in `scripts/run-parallel.mjs`
+    with `--keep-clones` opt-out).
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
