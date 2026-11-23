@@ -623,6 +623,7 @@ ${pkg.stops ? `${bullets(pkg.stops)}\n` : ""}
 
 ${meta.replace("Worktree: {{WORKTREE}}.", worktreeLine(pkg.runner))}- Model justification: ${pkg.modelWhy ?? "n/a — role default"}.
 ${estimateLines}- Profile: standard. Closing allowance +5 for closing only.
+- Admitted read idioms (budget hygiene): prefer native Read/Grep/Glob or plain \`rg -n\` (no \`-A\`/\`-B\`/\`--glob\`, no \`head -c\`, no \`;\`/\`&&\` chains) so grammar refusals do not spend tool budget.
 - Never end a turn voluntarily while budget remains and work is unfinished; never background a job and end the turn before holding its result.
 - Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
 `;

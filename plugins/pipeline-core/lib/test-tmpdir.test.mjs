@@ -5,7 +5,8 @@ import { spawnSync } from "node:child_process";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
-import { DEFAULT_TEST_TMP_ROOT_BASE, REPO_TEST_TMP_ROOT_BASE, mkdtempTestScratch, resolveTestTmpBase, testTmpRoot } from "./test-tmpdir.mjs";
+import { DEFAULT_TEST_TMP_ROOT_BASE, REPO_TEST_TMP_ROOT_BASE, addGitCeiling, fixtureGitCeilingEnv, mkdtempTestScratch, resolveTestTmpBase, testTmpRoot } from "./test-tmpdir.mjs";
+import { authorityOwnerFailure } from "./session-authority-domain-owner.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -115,6 +116,24 @@ const created = [];
   check("TT07 import with a missing env path never throws and keeps the default", missing.status === 0 && missing.out === REPO_TEST_TMP_ROOT_BASE, JSON.stringify(missing));
   const viaOverride = mkdtempTestScratch("tt07-shape-", overrideBase);
   check("TT07 override keeps the <base>/scratch/test-tmp shape", viaOverride.startsWith(join(overrideBase, "scratch", "test-tmp")), viaOverride);
+}
+
+{
+  const fixture = mkdtempTestScratch("tt08-ceiling-");
+  created.push(fixture);
+  const env = fixtureGitCeilingEnv(fixture, { ...process.env, GIT_CEILING_DIRECTORIES: "" });
+  const r = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd: fixture, env, encoding: "utf8" });
+  check("TT08 fixtureGitCeilingEnv blocks git discovery of the enclosing repo for a .git-less fixture", r.status !== 0, `${r.status} ${r.stdout}`);
+  const merged = addGitCeiling(env, dirname(fixture));
+  check("TT08 addGitCeiling deduplicates an already-present ceiling directory", merged.GIT_CEILING_DIRECTORIES === env.GIT_CEILING_DIRECTORIES, merged.GIT_CEILING_DIRECTORIES);
+}
+
+{
+  let caught = null;
+  try { authorityOwnerFailure("domain-ancestor-unsafe"); } catch (err) { caught = err; }
+  check("TT09 domain-ancestor-unsafe carries a typed repair hint while preserving code/reason/message",
+    caught !== null && caught.code === "SDC-AUTHORITY-UNAVAILABLE" && caught.reason === "domain-ancestor-unsafe" && caught.message === "domain-ancestor-unsafe" && typeof caught.repair === "string" && caught.repair.includes("PIPELINE_VERIFY_TMP_ROOT"),
+    String(caught?.repair));
 }
 
 for (const dir of created) rmSync(dir, { recursive: true, force: true });

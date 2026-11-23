@@ -15,6 +15,9 @@ import { parseIntegrationTrailerBlock } from "../lib/commit-message-policy.mjs";
 import { readBoundConsumedCriticReceipt } from "../lib/critic-verify-lifecycle.mjs";
 import { criticPoExceptionReportLines } from "../lib/critic-po-exception.mjs";
 import { verifyEvidenceSatisfiesBoundary } from "../lib/verify-selection.mjs";
+import { SBOM_CLOSE_CODES, SBOM_DOCUMENT_FORMATS, sbomCloseRecordShape } from "../lib/sbom-close.mjs";
+import { validateSbomPayload } from "../lib/sbom-manifest.mjs";
+import { verifySbomOverrideEvidence } from "../lib/sbom-override-authority.mjs";
 import { deriveGateEvidence } from "./publication-gate-evidence.mjs";
 
 export const AUDIT_PACK_SCHEMA = "pipeline.audit-pack.v1";
@@ -232,7 +235,52 @@ function securityEvidence(root, featureId, candidate, path) {
   };
 }
 
-export function planAuditPack({ repositoryRoot, manifestPath, packId, outputPath, criticPacketIds = [], approvalPairs = [], verifyEvidencePath = null, securityEvidencePath = null } = {}) {
+function sbomEvidence(root, featureId, path) {
+  if (path === null) return { verified: null, sources: [], sourceBytes: 0 };
+  if (!publicEvidencePath(featureId, path)) fail("AP-SBOM-PATH");
+  const bytes = sourceBytes(root, path);
+  let record;
+  try { record = parseStrictJson(bytes); } catch { fail("AP-SBOM-INVALID"); }
+  if (!sbomCloseRecordShape(record)) fail("AP-SBOM-INVALID");
+  const sources = [{ kind: "sbom-record", path, sha256: digest(bytes), candidateBound: false }];
+  let totalBytes = bytes.length;
+  const directory = path.slice(0, path.lastIndexOf("/") + 1);
+  for (const doc of record.documents) {
+    if (!doc.path.startsWith(directory) || doc.path.slice(directory.length).includes("/")) fail("AP-SBOM-DOCUMENT-PATH");
+    const docBytes = sourceBytes(root, doc.path);
+    if (digest(docBytes) !== doc.sha256) fail("AP-SBOM-DOCUMENT-INVALID");
+    let parsedDoc;
+    try { parsedDoc = parseStrictJson(docBytes); } catch { fail("AP-SBOM-DOCUMENT-INVALID"); }
+    if (validateSbomPayload(doc.format, parsedDoc).valid !== true) fail("AP-SBOM-DOCUMENT-INVALID");
+    totalBytes += docBytes.length;
+    sources.push({ kind: "sbom-document", path: doc.path, sha256: doc.sha256, candidateBound: false });
+  }
+  if (record.status === "overridden") {
+    const parts = {};
+    for (const part of ["request", "proof"]) {
+      const partPath = `${directory}override-${part}.json`;
+      const partBytes = sourceBytes(root, partPath);
+      try { parts[part] = parseStrictJson(partBytes); } catch { fail("AP-SBOM-OVERRIDE-INVALID"); }
+      totalBytes += partBytes.length;
+      sources.push({ kind: "sbom-override", path: partPath, sha256: digest(partBytes), candidateBound: false });
+    }
+    if (verifySbomOverrideEvidence({ record, request: parts.request, proof: parts.proof }) !== true) fail("AP-SBOM-OVERRIDE-INVALID");
+  }
+  return {
+    verified: {
+      path,
+      sha256: digest(bytes),
+      status: record.status,
+      code: record.code,
+      documents: record.documents.map(({ format, path: docPath, sha256: docSha256 }) => ({ format, path: docPath, sha256: docSha256 })),
+      verification: "canonical-sbom-close-record-verified",
+    },
+    sources,
+    sourceBytes: totalBytes,
+  };
+}
+
+export function planAuditPack({ repositoryRoot, manifestPath, packId, outputPath, criticPacketIds = [], approvalPairs = [], verifyEvidencePath = null, securityEvidencePath = null, sbomRecordPath = null } = {}) {
   const root = realpathSync(resolve(repositoryRoot ?? ""));
   if (!SAFE_ID.test(packId ?? "")) fail("AP-PACK-ID");
   safeOutput(root, outputPath, packId);
@@ -241,9 +289,10 @@ export function planAuditPack({ repositoryRoot, manifestPath, packId, outputPath
   const critic = critics(root, pkg.candidate, criticPacketIds);
   const verify = verifyEvidence(root, pkg.featureId, pkg.candidate, verifyEvidencePath);
   const security = securityEvidence(root, pkg.featureId, pkg.candidate, securityEvidencePath);
+  const sbom = sbomEvidence(root, pkg.featureId, sbomRecordPath);
   const qualityIntegrations = qualityPackageIntegrations(root, pkg.candidate);
-  if (pkg.totalBytes + approval.sourceBytes + [...verify.sources, ...security.sources].reduce((sum, source) => sum + sourceBytes(root, source.path).length, 0) > MAX_TOTAL_BYTES) fail("AP-SOURCE-BUDGET");
-  const sources = [...pkg.sources, ...approval.sources, ...verify.sources, ...security.sources];
+  if (pkg.totalBytes + approval.sourceBytes + sbom.sourceBytes + [...verify.sources, ...security.sources].reduce((sum, source) => sum + sourceBytes(root, source.path).length, 0) > MAX_TOTAL_BYTES) fail("AP-SOURCE-BUDGET");
+  const sources = [...pkg.sources, ...approval.sources, ...verify.sources, ...security.sources, ...sbom.sources];
   const scanSources = sources.filter((entry) => entry.kind === "supply-chain" || /scan/iu.test(basename(entry.path)));
   const missingEvidence = [...approval.missing, ...critic.missing, ...verify.missing, ...security.missing];
   if (scanSources.length === 0) missingEvidence.push("candidate-bound-scan-artifact-not-present");
@@ -261,6 +310,7 @@ export function planAuditPack({ repositoryRoot, manifestPath, packId, outputPath
     approvals: approval.verified,
     verifyEvidence: verify.verified,
     securityEvidence: security.verified,
+    ...(sbom.verified === null ? {} : { sbomEvidence: sbom.verified }),
     criticReports: critic.verified,
     qualityPackageIntegrations: qualityIntegrations,
     missingEvidence,
@@ -272,8 +322,9 @@ export function planAuditPack({ repositoryRoot, manifestPath, packId, outputPath
 
 function planShape(plan) {
   const baseKeys = ["schema", "packId", "status", "candidate", "featureId", "featurePackage", "sources", "sourceKindCounts", "scanSources", "approvals", "verifyEvidence", "criticReports", "qualityPackageIntegrations", "missingEvidence", "outputPath", "privacyOmissions"];
+  const optKeys = ["securityEvidence", "sbomEvidence"].filter((key) => Object.hasOwn(plan?.pack ?? {}, key));
   return exact(plan, ["schema", "status", "pack", "packSha256"]) && plan.schema === AUDIT_PACK_PLAN_SCHEMA
-    && plan.status === "preview" && (exact(plan.pack, baseKeys) || exact(plan.pack, [...baseKeys, "securityEvidence"]))
+    && plan.status === "preview" && exact(plan.pack, [...baseKeys, ...optKeys])
     && plan.pack.schema === AUDIT_PACK_SCHEMA && SAFE_ID.test(plan.pack.packId ?? "") && ["complete", "partial"].includes(plan.pack.status)
     && OID.test(plan.pack.candidate?.commit ?? "") && OID.test(plan.pack.candidate?.tree ?? "")
     && SHA.test(plan.packSha256 ?? "") && canonicalSha256(plan.pack) === plan.packSha256;
@@ -302,6 +353,7 @@ export function buildAuditPack({ repositoryRoot, plan, outputPath = null } = {})
     approvalPairs: plan.pack.approvals.map((item) => ({ intentPath: item.intentPath, proofPath: item.proofPath })),
     verifyEvidencePath: plan.pack.verifyEvidence?.path ?? null,
     securityEvidencePath: plan.pack.securityEvidence?.path ?? null,
+    sbomRecordPath: plan.pack.sbomEvidence?.path ?? null,
   });
   if (canonicalizeJson(fresh.pack) !== canonicalizeJson(plan.pack) || fresh.packSha256 !== plan.packSha256) fail("AP-PLAN-DRIFT");
   const publicArchive = outputPath !== null;
@@ -384,6 +436,42 @@ export function verifyAuditPack({ repositoryRoot, packPath } = {}) {
     try { if (digest(readFileSync(join(packRoot, artifact.path))) !== artifact.sha256) findings.push(`AP-DIGEST:${artifact.path}`); }
     catch { findings.push(`AP-MISSING:${artifact.path}`); }
   }
+  if (Object.hasOwn(manifest.pack, "sbomEvidence") && manifest.pack.sbomEvidence !== null) {
+    const sbomEv = manifest.pack.sbomEvidence;
+    const recordArtifact = (manifest.artifacts ?? []).find((entry) => entry.kind === "sbom-record" && entry.sourcePath === sbomEv?.path);
+    if (!exact(sbomEv, ["path", "sha256", "status", "code", "documents", "verification"])
+      || sbomEv.verification !== "canonical-sbom-close-record-verified"
+      || !Array.isArray(sbomEv.documents) || !recordArtifact || recordArtifact.sha256 !== sbomEv.sha256) {
+      findings.push("AP-SBOM-RECORD");
+    } else {
+      let record = null;
+      try { record = parseStrictJson(readFileSync(join(packRoot, recordArtifact.path))); } catch { record = null; }
+      if (!sbomCloseRecordShape(record) || record.status !== sbomEv.status || record.code !== sbomEv.code
+        || !Object.values(SBOM_CLOSE_CODES).includes(record.code)
+        || JSON.stringify(record.documents) !== JSON.stringify(sbomEv.documents)) {
+        findings.push("AP-SBOM-RECORD");
+      } else {
+        for (const doc of record.documents) {
+          const docArtifact = (manifest.artifacts ?? []).find((entry) => entry.kind === "sbom-document" && entry.sourcePath === doc.path);
+          if (!docArtifact || docArtifact.sha256 !== doc.sha256 || !SBOM_DOCUMENT_FORMATS.includes(doc.format)) {
+            findings.push(`AP-SBOM-DOCUMENT:${doc.format}`);
+            continue;
+          }
+          let payload = null;
+          try { payload = parseStrictJson(readFileSync(join(packRoot, docArtifact.path))); } catch { payload = null; }
+          if (payload === null || validateSbomPayload(doc.format, payload).valid !== true) findings.push(`AP-SBOM-DOCUMENT:${doc.format}`);
+        }
+        if (record.status === "overridden") {
+          const directory = sbomEv.path.slice(0, sbomEv.path.lastIndexOf("/") + 1);
+          const loadPart = (part) => {
+            const art = (manifest.artifacts ?? []).find((entry) => entry.kind === "sbom-override" && entry.sourcePath === `${directory}override-${part}.json`);
+            try { return art ? parseStrictJson(readFileSync(join(packRoot, art.path))) : null; } catch { return null; }
+          };
+          if (verifySbomOverrideEvidence({ record, request: loadPart("request"), proof: loadPart("proof") }) !== true) findings.push("AP-SBOM-OVERRIDE");
+        }
+      }
+    }
+  }
   if (publicMatch) {
     const paths = ["manifest.json", "README.md", ...(manifest.artifacts ?? []).map((entry) => entry.path)];
     for (const path of paths) {
@@ -419,7 +507,8 @@ export function main(argv = process.argv.slice(2)) {
   const request = parseStrictJson(readFileSync(requestPath));
   if (command === "plan") {
     const baseKeys = ["repositoryRoot", "manifestPath", "packId", "outputPath", "criticPacketIds", "approvalPairs", "verifyEvidencePath"];
-    if (!exact(request, baseKeys) && !exact(request, [...baseKeys, "securityEvidencePath"])) fail("AP-REQUEST");
+    const optKeys = ["securityEvidencePath", "sbomRecordPath"].filter((key) => Object.hasOwn(request ?? {}, key));
+    if (!exact(request, [...baseKeys, ...optKeys])) fail("AP-REQUEST");
     return planAuditPack(request);
   }
   if (command === "build") {

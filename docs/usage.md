@@ -287,6 +287,31 @@ Add these files only after the first design is materialized: in a fresh project
 whose design is not yet materialized, any extra file in `architecture/` is
 refused, as `boundary-policy.json` is.
 
+### Extend the architecture design in a follow-up epic
+
+When a repository already closed an earlier epic with a materialized design
+(`architecture/design-materialization.json`), a follow-up epic can extend that
+design additively through the normal PRD approval and materialization flow:
+
+1. Keep the closed predecessor epic's PRD and its recorded architecture targets
+   unchanged on disk (sanctioned `## Contract Notes` sections appended to module
+   concept files are preserved automatically).
+2. In the follow-up epic's PRD `pipeline-architecture-design` block, retain
+   every predecessor module alongside the new modules you are adding.
+3. A predecessor module may grow only in three lists: `allowedDependencies`,
+   `publicContracts`, and `verificationEntryPoints`. Every earlier entry stays,
+   no other field of a predecessor module changes, and the added dependencies
+   must not introduce a cycle.
+4. Submit, review, and approve the follow-up epic's plan as usual. Once the new
+   plan approval is recorded, running `pipeline-state.mjs materialize-architecture`
+   verifies the additive lineage against the closed predecessor receipt, writes
+   the new module map files and updated fitness model over their recorded
+   preimages, and refreshes `architecture/design-materialization.json`.
+
+Any edit that removes a predecessor module, alters an immutable predecessor
+field, introduces a dependency cycle, or rests on an unclosed predecessor is
+refused with `ARCHITECTURE-DESIGN-RECEIPT-STALE`.
+
 ## Assess architecture adoption in an existing project
 
 Use this only if the installed plugin contains the adoption tool. Check the

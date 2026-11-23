@@ -9,6 +9,7 @@ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { openSync as openCompletionDescriptor } from "node:fs";
 import { canonicalSha256 } from "../lib/governance-event.mjs";
 import { createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA } from "../lib/po-approval-proof.mjs";
+import { closeSbom } from "../lib/sbom-close.mjs";
 import { buildAuditPack, planAuditPack, projectPublicAuditPack, verifyAuditPack } from "./audit-pack.mjs";
 const completionCases = [];
 function test(name, optionsOrRun, possibleRun) {
@@ -241,7 +242,86 @@ test("audit pack verifies and copies exact public PO intent and proof bytes with
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 });
 
-if (completionCases.length !== 5) throw new Error("case completion count drift: expected 5, got " + completionCases.length);
+test("audit pack carries a verified SBOM close record and its CycloneDX and SPDX documents and catches tampering offline", () => {
+  const fixture = completedPackageFixture();
+  try {
+    const lockJson = JSON.stringify({
+      name: "fixture-app",
+      lockfileVersion: 3,
+      packages: {
+        "": { name: "fixture-app", version: "1.0.0" },
+        "node_modules/tiny-pkg": { name: "tiny-pkg", version: "1.2.3" },
+      },
+    });
+    const closed = closeSbom({
+      featureId: "case-completed",
+      evidenceDir: "specs/case-completed/evidence",
+      tracked: ["package-lock.json"],
+      read: (rel) => (rel === "package-lock.json" ? lockJson : null),
+    });
+    assert.equal(closed.status, "ready");
+    assert.equal(closed.record.status, "complete");
+    for (const file of closed.files) {
+      const target = join(fixture.root, file.path);
+      mkdirSync(join(target, ".."), { recursive: true });
+      writeFileSync(target, file.text, "utf8");
+    }
+    const plan = planAuditPack({
+      repositoryRoot: fixture.root,
+      manifestPath: fixture.manifestPath,
+      packId: "case-sbom-pack",
+      outputPath: "scratch/audit-packs/case-sbom-pack",
+      criticPacketIds: [],
+      approvalPairs: [],
+      verifyEvidencePath: null,
+      sbomRecordPath: closed.recordPath,
+    });
+    assert.equal(plan.pack.sbomEvidence.status, "complete");
+    assert.equal(plan.pack.sbomEvidence.code, "SBOM-COMPLETE");
+    assert.equal(plan.pack.sbomEvidence.documents.length, 2);
+    assert.equal(plan.pack.sourceKindCounts["sbom-record"], 1);
+    assert.equal(plan.pack.sourceKindCounts["sbom-document"], 2);
+
+    const built = buildAuditPack({ repositoryRoot: fixture.root, plan });
+    const verified = verifyAuditPack({ repositoryRoot: fixture.root, packPath: built.outputPath });
+    assert.equal(verified.status, "partial", JSON.stringify(verified));
+    assert.deepEqual(verified.findings, []);
+
+    const builtManifest = JSON.parse(readFileSync(join(fixture.root, built.outputPath, "manifest.json"), "utf8"));
+    const cdxArt = builtManifest.artifacts.find((entry) => entry.kind === "sbom-document" && entry.sourcePath.endsWith("cyclonedx.json"));
+    assert.ok(cdxArt);
+    writeFileSync(join(fixture.root, built.outputPath, cdxArt.path), "{\"corrupt\":true}\n");
+    const tampered = verifyAuditPack({ repositoryRoot: fixture.root, packPath: built.outputPath });
+    assert.equal(tampered.status, "invalid");
+    assert.ok(tampered.findings.some((finding) => finding.startsWith("AP-DIGEST:")));
+    assert.ok(tampered.findings.includes("AP-SBOM-DOCUMENT:cyclonedx-json"));
+  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+test("audit pack refuses SBOM paths outside public evidence and malformed SBOM records or documents", () => {
+  const fixture = completedPackageFixture();
+  try {
+    assert.throws(() => planAuditPack({
+      repositoryRoot: fixture.root,
+      manifestPath: fixture.manifestPath,
+      packId: "case-sbom-bad-path",
+      outputPath: "scratch/audit-packs/case-sbom-bad-path",
+      sbomRecordPath: "project/private/sbom.json",
+    }), { code: "AP-SBOM-PATH" });
+    const badPath = "specs/case-completed/evidence/sbom/record.json";
+    mkdirSync(join(fixture.root, "specs/case-completed/evidence/sbom"), { recursive: true });
+    writeFileSync(join(fixture.root, badPath), "{\"schema\":\"wrong\"}\n");
+    assert.throws(() => planAuditPack({
+      repositoryRoot: fixture.root,
+      manifestPath: fixture.manifestPath,
+      packId: "case-sbom-bad-rec",
+      outputPath: "scratch/audit-packs/case-sbom-bad-rec",
+      sbomRecordPath: badPath,
+    }), { code: "AP-SBOM-INVALID" });
+  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+});
+
+if (completionCases.length !== 7) throw new Error("case completion count drift: expected 7, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

@@ -48,7 +48,7 @@
  */
 import { mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readMachineOperatorLabel } from "./machine-plane.mjs";
 
@@ -125,4 +125,26 @@ export function mkdtempTestScratch(prefix, base = DEFAULT_TEST_TMP_ROOT_BASE) {
   const root = testTmpRoot(base);
   mkdirSync(root, { recursive: true });
   return mkdtempSync(join(root, prefix));
+}
+
+/**
+ * Return a shallow copy of `env` with `ceilingDir` added to `GIT_CEILING_DIRECTORIES`, so a
+ * fixture created inside a checkout (such as under `scratch/test-tmp/`) that has no `.git` of
+ * its own fails closed instead of traversing upward and mutating the enclosing real repository.
+ */
+export function addGitCeiling(env = process.env, ceilingDir) {
+  const normalized = resolve(ceilingDir);
+  const existing = typeof env?.GIT_CEILING_DIRECTORIES === "string" && env.GIT_CEILING_DIRECTORIES.length > 0
+    ? env.GIT_CEILING_DIRECTORIES.split(delimiter).filter(Boolean)
+    : [];
+  if (!existing.includes(normalized)) existing.push(normalized);
+  return { ...env, GIT_CEILING_DIRECTORIES: existing.join(delimiter) };
+}
+
+/** Return an environment with `GIT_CEILING_DIRECTORIES` set to the parent of `fixtureRoot`. */
+export function fixtureGitCeilingEnv(fixtureRoot, env = process.env) {
+  if (typeof fixtureRoot !== "string" || fixtureRoot.length === 0) {
+    throw new TypeError("fixtureGitCeilingEnv: fixtureRoot must be a non-empty string");
+  }
+  return addGitCeiling(env, dirname(resolve(fixtureRoot)));
 }

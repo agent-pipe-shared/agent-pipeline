@@ -21,7 +21,8 @@
 //          home does not orphan (scripts/clean-test-leftovers.mjs). PIPELINE_KEEP_TEST_HOMES=1 keeps everything.
 // Read-only toward the source: it writes only the output file, the run record verify itself writes in the clone, and the temp dirs.
 import { spawn, execFileSync } from "node:child_process";
-import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { chmodSync, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,6 +88,50 @@ export function privateGitConfig({ name, email }) {
   return `[user]\n\tname = ${name}\n\temail = ${email}\n[init]\n\tdefaultBranch = main\n`;
 }
 
+function sha256OrNull(filePath) {
+  try { return createHash("sha256").update(readFileSync(filePath)).digest("hex"); } catch { return null; }
+}
+function directoryDigest(dirPath) {
+  if (!existsSync(dirPath)) return null;
+  const entries = [];
+  const walk = (current, prefix) => {
+    for (const entry of readdirSync(current, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const full = join(current, entry.name);
+      const rel = prefix === "" ? entry.name : `${prefix}/${entry.name}`;
+      const st = lstatSync(full);
+      if (st.isDirectory() && !st.isSymbolicLink()) { walk(full, rel); continue; }
+      if (st.isFile() && !st.isSymbolicLink()) entries.push(`${rel}:${sha256OrNull(full)}`);
+    }
+  };
+  try { walk(dirPath, ""); } catch { return "unreadable"; }
+  return createHash("sha256").update(entries.join("\n")).digest("hex");
+}
+
+/**
+ * Snapshot the checkout's tracked status, git config, and any caller-named extra control
+ * directories so a test suite that escapes its fixture and mutates the enclosing repository
+ * is caught at once (without hardcoding any control-plane path inside this script).
+ */
+export function snapshotCheckoutIntegrity(repoDir, { extraDirs = [] } = {}) {
+  const status = execFileSync("git", ["-C", repoDir, "status", "--porcelain=v1", "--untracked-files=no"], { encoding: "utf8" });
+  const gitDir = execFileSync("git", ["-C", repoDir, "rev-parse", "--path-format=absolute", "--git-dir"], { encoding: "utf8" }).trim();
+  const extraDigests = Object.fromEntries(extraDirs.map((dir) => [dir, directoryDigest(dir)]));
+  return {
+    trackedStatus: status,
+    gitConfigSha256: sha256OrNull(join(gitDir, "config")),
+    extraDigests,
+  };
+}
+
+/** Pure: list of integrity surfaces a Verify run mutated in the enclosing checkout. */
+export function detectCheckoutMutation(before, after) {
+  const findings = [];
+  if (before.trackedStatus !== after.trackedStatus) findings.push("tracked files changed");
+  if (before.gitConfigSha256 !== after.gitConfigSha256) findings.push("git config changed");
+  if (JSON.stringify(before.extraDigests ?? {}) !== JSON.stringify(after.extraDigests ?? {})) findings.push("watched control directories changed");
+  return findings;
+}
+
 function main(argv) {
   const reuse = argv.includes("--reuse");
   const resume = argv.includes("--resume");
@@ -110,7 +155,9 @@ function main(argv) {
   writeFileSync(gitConfigGlobal, privateGitConfig({ name: cfg("user.name"), email: cfg("user.email") }));
   // The real node binary, not a per-shell version-manager shim path.
   const nodeBinary = realpathSync(process.execPath);
+  const ceilingDirs = [join(realpathSync(clone), "scratch", "test-tmp"), ...(process.env.GIT_CEILING_DIRECTORIES ? process.env.GIT_CEILING_DIRECTORIES.split(delimiter).filter(Boolean) : [])];
   const env = { ...process.env, HOME: home, USERPROFILE: home, TMPDIR: tmp, TMP: tmp, TEMP: tmp, GIT_CONFIG_GLOBAL: gitConfigGlobal,
+    GIT_CEILING_DIRECTORIES: [...new Set(ceilingDirs)].join(delimiter),
     PATH: `${dirname(nodeBinary)}${delimiter}${process.env.PATH ?? ""}` };
   delete env.NODE_TEST_CONTEXT;
   delete env.PIPELINE_VERIFY_RESUME_RUN;
@@ -128,6 +175,8 @@ function main(argv) {
   const started = Date.now();
   let homeBefore = [];
   try { homeBefore = readdirSync(homedir()); } catch { homeBefore = []; }
+  let checkoutBefore = null;
+  try { checkoutBefore = snapshotCheckoutIntegrity(clone); } catch { checkoutBefore = null; }
   const args = ["harness/scripts/verify.mjs", "--mode", "candidate", ...(reuse ? [] : ["--no-reuse"])];
   const child = spawn(nodeBinary, args, { cwd: clone, env, stdio: ["ignore", "pipe", "pipe"] });
   child.stdout.pipe(out, { end: false });
@@ -146,6 +195,11 @@ function main(argv) {
     // later run, never orphaned) and the shared home-level leftovers of the suites (names on the cleaner's allowlist, older than
     // 12 h). PIPELINE_KEEP_TEST_HOMES=1 skips all of it.
     let leaked = [];
+    let mutated = [];
+    if (checkoutBefore !== null) {
+      try { mutated = detectCheckoutMutation(checkoutBefore, snapshotCheckoutIntegrity(clone)); } catch { mutated = []; }
+      if (mutated.length > 0) console.log(`TRIPWIRE: a test suite mutated the enclosing repository (${mutated.join(", ")}); check fixture GIT_CEILING_DIRECTORIES isolation.`);
+    }
     if (!keepTestHomes()) {
       const homeRemoved = code === 0 ? removeTestTree(base) : false;
       const swept = sweepLeftovers({ minAgeHours: 12, apply: true, verifyHomeDays: VERIFY_HOME_KEEP_DAYS });
@@ -154,7 +208,7 @@ function main(argv) {
       try { leaked = leakedFixtureNames({ before: homeBefore, after: readdirSync(homedir()), isKnownLeftover: isLeftoverName }); } catch { leaked = []; }
       if (leaked.length > 0) console.log(`LEAK: this run left ${leaked.length} unlisted fixture folder(s) in the home folder: ${leaked.join(", ")}. A suite must remove what it creates (PIPELINE_KEEP_TEST_HOMES=1 keeps them for a diagnosis), or the name joins the allowlist of scripts/clean-test-leftovers.mjs.`);
     }
-    process.exit(code === 0 && leaked.length > 0 ? 1 : code ?? 1);
+    process.exit(code === 0 && (leaked.length > 0 || mutated.length > 0) ? 1 : code ?? 1);
   });
   return null;
 }

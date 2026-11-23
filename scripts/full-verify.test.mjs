@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VERIFY_HOME_KEEP_DAYS, countResumed, leakedFixtureNames, newestRunId, summarize } from "./full-verify.mjs";
+import { VERIFY_HOME_KEEP_DAYS, countResumed, detectCheckoutMutation, leakedFixtureNames, newestRunId, snapshotCheckoutIntegrity, summarize } from "./full-verify.mjs";
 import { isLeftoverName, planLeftovers, sweepLeftovers } from "./clean-test-leftovers.mjs";
 import { activeRunsIn, applyPlan, isInsideScratch, planScratch } from "./clean-repo-scratch.mjs";
 import { keepTestHomes, removeTestTree, sweepOldChildren } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
@@ -206,4 +207,28 @@ test("summarize states the resumed count only when resuming, and keeps the old l
   assert.deepEqual(plain.slice(0, 2), ["verify exit 1 after 5 s; output in o.txt", "steps 2, red 1"]);
   const resumed = summarize({ exitCode: 1, seconds: 5, outputPath: "o.txt", record, resumed: 3 });
   assert.match(resumed[1], /resumed over 3 suite/u);
+});
+
+test("tripwire detects tracked file, git config, and watched control directory mutations in the checkout", (t) => {
+  const repo = fakeRoot(t);
+  execFileSync("git", ["-C", repo, "init", "-q", "-b", "main"]);
+  execFileSync("git", ["-C", repo, "config", "user.name", "Tripwire"]);
+  execFileSync("git", ["-C", repo, "config", "user.email", "tripwire@example.test"]);
+  writeFileSync(join(repo, "tracked.txt"), "v1\n");
+  execFileSync("git", ["-C", repo, "add", "tracked.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-q", "-m", "init"]);
+  const watched = join(repo, ".git", "fixture-onboarding");
+  const before = snapshotCheckoutIntegrity(repo, { extraDirs: [watched] });
+  assert.deepEqual(detectCheckoutMutation(before, snapshotCheckoutIntegrity(repo, { extraDirs: [watched] })), []);
+
+  writeFileSync(join(repo, "tracked.txt"), "mutated\n");
+  execFileSync("git", ["-C", repo, "config", "fixture.activation", "declined"]);
+  mkdirSync(join(watched, "scopes", "s1"), { recursive: true });
+  writeFileSync(join(watched, "scopes", "s1", "checkpoint.json"), "{}\n");
+  const after = snapshotCheckoutIntegrity(repo, { extraDirs: [watched] });
+  assert.deepEqual(detectCheckoutMutation(before, after), [
+    "tracked files changed",
+    "git config changed",
+    "watched control directories changed",
+  ]);
 });

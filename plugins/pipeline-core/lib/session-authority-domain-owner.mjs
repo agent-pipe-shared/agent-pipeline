@@ -50,7 +50,7 @@ function publish(repo,file,value,expected,owner=null){
   return result;
 }
 const transitionExecution=new AsyncLocalStorage(),transitionTickets=new WeakMap();
-export function authorityOwnerFailure(reason){const error=new Error(reason);error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-UNAVAILABLE';error.reason=reason;throw error;}
+export function authorityOwnerFailure(reason){const error=new Error(reason);error.name='SessionAuthorityError';error.code='SDC-AUTHORITY-UNAVAILABLE';error.reason=reason;if(reason==='domain-ancestor-unsafe')error.repair='An ancestor directory of the authority path is group/other-writable or a symbolic link (such as /tmp). Run under an owner-only private directory outside the repository (set PIPELINE_VERIFY_TMP_ROOT or TMPDIR to a 0700 directory under your home directory).';throw error;}
 function identity(s){return {dev:String(s.dev),ino:String(s.ino),mode:s.mode,nlink:s.nlink};}
 // Ancestor locators bind path custody, not siblings' directory membership.
 function locatorIdentity(s){return {dev:String(s.dev),ino:String(s.ino),mode:s.mode,uid:s.uid,gid:s.gid};}

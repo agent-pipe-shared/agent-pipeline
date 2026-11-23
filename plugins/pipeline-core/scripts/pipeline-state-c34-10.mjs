@@ -15,6 +15,7 @@ import { SCHEMA_ID, isBlank } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { defaultGitCandidate, stateRelativePath } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { acquireContinuityLock, syncDirectory } from "../lib/pipeline-state-authority-lock-core.mjs";
+import { restoreAdvice } from "../lib/authority-restore.mjs";
 import { featurePackageReadRelative, parseFeaturePackageReadFlags, psFacadeOps, readStateRaw, refuseFeaturePackageRead, writeRebindFile } from "./pipeline-state-c34-1.mjs";
 import { sameJson } from "./pipeline-state-c34-2.mjs";
 import { DRAFT_PLAN_PROFILES, canonicalIso, committedGlobalChatHumanApproval, inspectSelectedPlanProfile, rebindMarker, resolvePoRebindRunner, validProfileChangeBinding, validProfileChangeReason } from "./pipeline-state-c34-5.mjs";
@@ -459,8 +460,24 @@ export function runPoAuthorityDecisionCommand(sub, rest, deps) {
         console.error(`Error: po-authority-decision-plan refused (${runnerResolved.code}); no recognized runner environment marker (CLAUDECODE, ANTIGRAVITY_AGENT, AI_AGENT, CODEX_SESSION_ID, CODEX_THREAD_ID) is set.`);
         return 2;
       }
+      const restore = restoreAdvice({ root: deps.dir });
       console.log(JSON.stringify({
         ...planned.payload,
+        ...(restore === null ? {} : {
+          restoreAction: {
+            label: "restore the approved bytes",
+            executable: process.execPath,
+            argv: [
+              fileURLToPath(new URL("./authority-restore.mjs", import.meta.url)),
+              "restore",
+              "--root",
+              planned.payload.root,
+            ],
+            paths: restore.paths,
+            mutation: true,
+            requiresConfirmation: false,
+          },
+        }),
         selectionActions: [
           {
             selectedCandidate: "prd",
