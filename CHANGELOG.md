@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 63 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 64 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -313,7 +313,12 @@ remains pending.
     (`scripts/pipeline-state-c34-5.mjs`) to `!hasClosedFeature`, and sorted
     blocking findings ahead of legacy/advisory notices before `.slice(0, 6)` in
     `composeArchitectureDecisionContinuity`
-    (`lib/architecture-decision-continuity.mjs`).
+    (`lib/architecture-decision-continuity.mjs`); and in Candidate 64 populated
+    `eligiblePaths` in `eligibility()` (`lib/human-guard-override-c34-3-core.mjs`)
+    from validated `toolInput.pipelineCommitScope.protectedPaths` on `git commit`
+    requests carrying `pipeline.pre-commit-protected-scope.v1` (fail-closed on
+    hard-/cross-boundary paths), completing the C61 pre-commit GS-1 `sign-intent`
+    exemption, PO disclosure path display, and Layer-1 capability coverage.
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
