@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 57 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 58 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -215,7 +215,7 @@ remains pending.
     rounds or re-admissions whose `preflightSha256`/`splitSha256` changed
     (Candidate 50).
   - **Wave 1 & Wave 2 Alfred polish, cross-platform smoke CI, and live consumer
-    hotfixes** (Candidates 51–57): included CycloneDX/SPDX SBOM artifacts in
+    hotfixes** (Candidates 51–58): included CycloneDX/SPDX SBOM artifacts in
     `audit-pack.mjs`, added `restoreAction` on `po-authority-decision-apply`,
     added `GIT_CEILING_DIRECTORIES` and checkout tripwire to `full-verify.mjs`,
     documented K-13 follow-up epics in `docs/usage.md`, added read idioms to
@@ -255,7 +255,12 @@ remains pending.
     PRDs (appending `PRD_ACKNOWLEDGEMENT_MARKER` with clean pre-State drift
     rollback), and surfaced bounded diagnostic details on all remaining bare
     `CGB-PHYSICAL` throw sites (`invoke()`, `actualPacket()`, lock release,
-    `assertNamespace()`).
+    `assertNamespace()`); and in Candidate 58 skipped Git LFS smudge
+    (`GIT_LFS_SKIP_SMUDGE: "1"`), raised packet/batch Git timeouts (`60s`
+    default, `120s` fetch/checkout, `30s` generic batch), enabled repo-local
+    `core.longpaths=true` on `win32` inside disposable Critic checkouts, and
+    cleaned up orphaned half-built `<packetId>` directories when
+    `prepareCandidatePacket` fails before publishing `state.json`.
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
