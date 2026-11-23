@@ -12,7 +12,8 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 
 Not a tag, not a release, not a publication claim. This section accumulates the
 Sprint Alfred scope built locally after `0.6.3` through Candidate 65 (`0` open
-`sprint: alfred` backlog items). Status words follow the same contract as
+`sprint: alfred` backlog items; clean candidate Full Verify `1,239 / 1,239`
+GREEN on `b7ff07ea1`, security scan CLEAN). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Round 9 greenfield
@@ -42,8 +43,9 @@ remains pending.
   mid-flight `runner-switch.mjs`, direct global/workspace registration for
   CLI-less Antigravity Desktop 2.0 / IDE, explicit gitless local-copy provenance
   (`--allow-unattested-local-copy`), and Antigravity `pro`-tier Critic parity
-  with stamped dynamic envelopes. **Built. Gated. Wired.** Live Round 9
-  cross-runner verification (including native Windows Desktop) in progress.
+  with stamped dynamic envelopes. **Built. Gated. Wired. Exercised** (Round 9
+  cross-runner greenfield runs across Claude Code, Codex, and Antigravity
+  Desktop Windows).
 - **Deterministic review-quality and diff-only delta enforcement**
   (`critic-briefing-build.mjs`, `critic-split.mjs`, `fanout-governor.mjs`,
   `session-critic-finalizer.mjs`, `design-review-receipt.mjs`,
