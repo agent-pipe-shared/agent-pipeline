@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-dispatched-agent-cannot-delete-its-own-scratch-files
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P2
 release: 0.7.0
 sprint: alfred
 source: "Toolbox consumer finding N15 (PO relay, 2026-10-29, from the consumer's handover list of 2026-10-27); not yet reproduced here"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 71e515adaab9ddc410cfe538c84356cbd460902a
+closure_evidence: plugins/pipeline-core/scripts/scratch-sweep.test.mjs
 ---
 
 # A dispatched agent cannot delete its own scratch files

@@ -3,12 +3,12 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "40c12b1bf12b728b72faad66cd8467b8172460b357fbe016fa7832ede77c68bc"
+    "transitionHead": "ed303f4164ed2eea87f49c0f81cdd0b3f57f3dc13760037ea9ee1320e80a0e40"
   },
   "counts": {
-    "open": 187,
+    "open": 177,
     "in_progress": 0,
-    "closed": 901,
+    "closed": 911,
     "rejected": 3,
     "deferred": 12
   },
@@ -219,13 +219,17 @@
     },
     {
       "id": "pipeline.a-dispatched-agent-cannot-delete-its-own-scratch-files",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-10-29",
       "source": "Toolbox consumer finding N15 (PO relay, 2026-10-29, from the consumer's handover list of 2026-10-27); not yet reproduced here",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "71e515adaab9ddc410cfe538c84356cbd460902a",
+      "closureEvidence": "plugins/pipeline-core/scripts/scratch-sweep.test.mjs"
     },
     {
       "id": "pipeline.a-divergent-adr-body-is-invisible-to-the-parity-comparison-while-unadopted",
@@ -263,13 +267,17 @@
     },
     {
       "id": "pipeline.a-follow-up-epic-cannot-extend-the-closed-architecture-design",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-11-11",
       "source": "Consumer session finding K-13 for a second epic; confirmed against the source and not executed",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "c87501b255da3dba14af8c06a3271b42b67c56ef",
+      "closureEvidence": "docs/usage.md"
     },
     {
       "id": "pipeline.a-fresh-clone-loses-all-machine-local-pipeline-state-with-no-provisioning-readback",
@@ -1693,13 +1701,17 @@
     },
     {
       "id": "pipeline.audit-pack-does-not-carry-the-sbom",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-11-11",
       "source": "Candidate 28c design; ADR-0091 wires the SBOM into the feature close and its audit bundle only",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "c87501b255da3dba14af8c06a3271b42b67c56ef",
+      "closureEvidence": "plugins/pipeline-core/scripts/audit-pack.test.mjs"
     },
     {
       "id": "pipeline.audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations",
@@ -4570,13 +4582,17 @@
     },
     {
       "id": "pipeline.dispatch-checks-run-outside-the-consumer-verify-command",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-11-14",
       "source": "Peer consumer session report 2026-11-14 (toil, K-39 in the candidate 29d notes)",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "71e515adaab9ddc410cfe538c84356cbd460902a",
+      "closureEvidence": "plugins/pipeline-core/scripts/finish-feature.test.mjs"
     },
     {
       "id": "pipeline.dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome",
@@ -7384,13 +7400,17 @@
     },
     {
       "id": "pipeline.held-kernel-patch-dispatches-do-not-fit-the-implementor-cap",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-10-26",
       "source": "WSL PC session 2026-10-26: eleven goldfish-implementor dispatches building held kernel patches; follow-up of the closed item 2026-09-06-briefed-tool-budgets-are-estimated-too-low-and-nothing-enforces-them",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "c87501b255da3dba14af8c06a3271b42b67c56ef",
+      "closureEvidence": "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs"
     },
     {
       "id": "pipeline.heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier",
@@ -8720,13 +8740,17 @@
     },
     {
       "id": "pipeline.no-command-rotates-the-po-trust-anchor",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-11-21",
       "source": "Candidate 33 heal audit and PO tile of 2026-11-21: ACCEPTANCE-PROOF-KEY-UNTRUSTED names the existing key-directory route and a manual rotation; a rotation command goes to 0.7.1",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "71e515adaab9ddc410cfe538c84356cbd460902a",
+      "closureEvidence": "plugins/pipeline-core/scripts/po-human-approval.test.mjs"
     },
     {
       "id": "pipeline.no-design-to-implementation-handover-exists",
@@ -11611,14 +11635,18 @@
     },
     {
       "id": "pipeline.restricted-governance-put-re-hardens-the-root-on-every-write",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-10-09",
       "source": "WIN-GES-D3 diagnosis (specs/sprint-alfred-epic/evidence/win-ges-d3-reharden-2026-10-09.md); Ruling 148",
       "deferred": false,
       "due": "2026-11-30",
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "71e515adaab9ddc410cfe538c84356cbd460902a",
+      "closureEvidence": "plugins/pipeline-core/lib/governance-event-store.test.mjs"
     },
     {
       "id": "pipeline.restricted-store-files-exceed-the-spec-inventory-the-privacy-contract-asserts",
@@ -11902,13 +11930,17 @@
     },
     {
       "id": "pipeline.sbom-readers-for-more-lockfile-formats-and-dependency-edges",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-11-11",
       "source": "Candidate 28c design; ADR-0091 decisions 2 and 4",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "c87501b255da3dba14af8c06a3271b42b67c56ef",
+      "closureEvidence": "plugins/pipeline-core/lib/sbom-lockfile-readers.test.mjs"
     },
     {
       "id": "pipeline.scaffold-map-inventory-stays-design-pending-after-materialization",
@@ -12794,13 +12826,17 @@
     },
     {
       "id": "pipeline.stale-plan-invalidation-reopens-the-authority-edit-lock",
-      "status": "open",
+      "status": "closed",
       "type": "defect",
       "owner": "pipeline",
       "created": "2026-10-21",
       "source": "Alfred session incident 2026-10-21 (scratch/incident-report.md): an admitted Edit of the bound Spec dropped the session to readiness partial; no agent-runnable repair existed while the PO was remote.",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "c87501b255da3dba14af8c06a3271b42b67c56ef",
+      "closureEvidence": "plugins/pipeline-core/lib/authority-restore.test.mjs"
     },
     {
       "id": "pipeline.stale-worktree-directories-accumulate-with-no-sweep",
@@ -12985,13 +13021,17 @@
     },
     {
       "id": "pipeline.test-fixtures-inside-the-checkout-write-the-real-repository",
-      "status": "open",
+      "status": "closed",
       "type": "defect",
       "owner": "pipeline",
       "created": "2026-10-18",
       "source": "WSL session 2026-10-18: second WSL Full Verify run with TMPDIR inside the checkout (scratch/test-tmp-verify2).",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "c87501b255da3dba14af8c06a3271b42b67c56ef",
+      "closureEvidence": "scripts/full-verify.test.mjs"
     },
     {
       "id": "pipeline.test-path-guard-blocks-the-briefed-edit-and-offers-no-route",

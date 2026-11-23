@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.audit-pack-does-not-carry-the-sbom
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-11
 source: Candidate 28c design; ADR-0091 wires the SBOM into the feature close and its audit bundle only
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c87501b255da3dba14af8c06a3271b42b67c56ef
+closure_evidence: plugins/pipeline-core/scripts/audit-pack.test.mjs
 ---
 
 # The portable audit pack does not carry the SBOM record

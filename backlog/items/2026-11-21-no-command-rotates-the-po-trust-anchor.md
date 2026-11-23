@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.no-command-rotates-the-po-trust-anchor
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "Candidate 33 heal audit and PO tile of 2026-11-21: ACCEPTANCE-PROOF-KEY-UNTRUSTED names the existing key-directory route and a manual rotation; a rotation command goes to 0.7.1"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 71e515adaab9ddc410cfe538c84356cbd460902a
+closure_evidence: plugins/pipeline-core/scripts/po-human-approval.test.mjs
 ---
 
 # No command rotates the PO trust anchor once one is registered

@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.restricted-governance-put-re-hardens-the-root-on-every-write
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-09
 source: "WIN-GES-D3 diagnosis (specs/sprint-alfred-epic/evidence/win-ges-d3-reharden-2026-10-09.md); Ruling 148"
 sprint: alfred
 done_when: manual
 due: 2026-11-30
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 71e515adaab9ddc410cfe538c84356cbd460902a
+closure_evidence: plugins/pipeline-core/lib/governance-event-store.test.mjs
 ---
 
 # Restricted governance put re-hardens the root on every write

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.test-fixtures-inside-the-checkout-write-the-real-repository
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-18
 source: "WSL session 2026-10-18: second WSL Full Verify run with TMPDIR inside the checkout (scratch/test-tmp-verify2)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c87501b255da3dba14af8c06a3271b42b67c56ef
+closure_evidence: scripts/full-verify.test.mjs
 ---
 
 # Test fixtures inside the checkout write the real repository's state, private state and Git config

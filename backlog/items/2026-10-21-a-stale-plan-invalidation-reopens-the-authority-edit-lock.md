@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.stale-plan-invalidation-reopens-the-authority-edit-lock
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-21
 sprint: alfred
 source: "Alfred session incident 2026-10-21 (scratch/incident-report.md): an admitted Edit of the bound Spec dropped the session to readiness partial; no agent-runnable repair existed while the PO was remote."
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c87501b255da3dba14af8c06a3271b42b67c56ef
+closure_evidence: plugins/pipeline-core/lib/authority-restore.test.mjs
 ---
 
 # A stale plan invalidation reopens the authority edit lock

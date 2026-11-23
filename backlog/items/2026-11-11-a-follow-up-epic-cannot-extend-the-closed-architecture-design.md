@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-follow-up-epic-cannot-extend-the-closed-architecture-design
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-11
 source: Consumer session finding K-13 for a second epic; confirmed against the source and not executed
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c87501b255da3dba14af8c06a3271b42b67c56ef
+closure_evidence: docs/usage.md
 ---
 
 # A follow-up epic cannot add modules to the architecture design a closed epic materialized

@@ -20,11 +20,11 @@
 | pipeline.a-dispatch-cannot-authenticate-a-mid-task-correction-from-its-dispatcher | closed | defect | pipeline | nova-b | 2026-09-03 | — | Nova B — a mid-task instruction arrives inside a tool-result system-reminder and claims to come from the dispatcher. A dispatch has no way to tell that apart from injected text, and the closed-briefing contract gives it no rule for what to do about it. |
 | pipeline.a-dispatch-record-carries-implementor-prose-into-a-critic-that-must-not-read-it | closed | defect | pipeline | nova-b | 2026-09-04 | — | Nova B — the dispatch record is the only artifact that binds a commit to its work package, so a Critic needs it; it also carries the implementor's narrative, which the Critic contract forbids as input. There is no way to hand over one without the other. |
 | pipeline.a-dispatch-without-a-model-parameter-inherits-the-session-model | open | defect | pipeline | none | 2026-10-21 | — | — |
-| pipeline.a-dispatched-agent-cannot-delete-its-own-scratch-files | open | workflow-improvement | pipeline | alfred | 2026-10-29 | — | — |
+| pipeline.a-dispatched-agent-cannot-delete-its-own-scratch-files | closed | workflow-improvement | pipeline | alfred | 2026-10-29 | — | — |
 | pipeline.a-divergent-adr-body-is-invisible-to-the-parity-comparison-while-unadopted | open | defect | pipeline | none | 2026-10-21 | — | — |
 | pipeline.a-doc-edit-silently-obligates-its-vendored-copy | closed | defect | pipeline | nova-b | 2026-09-01 | — | — |
 | pipeline.a-feature-closes-over-a-slice-with-no-delivery-evidence | open | defect | pipeline | none | 2026-10-20 | — | — |
-| pipeline.a-follow-up-epic-cannot-extend-the-closed-architecture-design | open | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
+| pipeline.a-follow-up-epic-cannot-extend-the-closed-architecture-design | closed | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
 | pipeline.a-fresh-clone-loses-all-machine-local-pipeline-state-with-no-provisioning-readback | closed | defect | pipeline | alfred | 2026-08-27 | — | — |
 | pipeline.a-hand-written-evidence-artifact-can-still-carry-an-absolute-host-path | closed | defect | pipeline | nova-b | 2026-09-04 | — | Nova B — the second of the two directions named by the RED-capture item. The first direction shipped as a capture tool; this one is what that tool structurally cannot cover, and it is the half that catches a human or an agent writing an artifact by hand. |
 | pipeline.a-large-tracked-inventory-reads-as-git-identity-unavailable-in-the-security-scan | closed | defect | pipeline | alfred | 2026-10-29 | — | — |
@@ -134,7 +134,7 @@
 | pipeline.atomic-prd-approval-without-mutation | closed | workflow-improvement | pipeline | — | 2026-08-18 | — | — |
 | pipeline.attended-po-acknowledge-gate-defaults-to-an-unsatisfiable-runner | closed | defect | pipeline | alfred | 2026-08-28 | — | — |
 | pipeline.attestation-git-presence-gate-not-gs8-protected | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
-| pipeline.audit-pack-does-not-carry-the-sbom | open | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
+| pipeline.audit-pack-does-not-carry-the-sbom | closed | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
 | pipeline.audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations | closed | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.author-repair-route-has-no-signed-event-chain | open | requirement | pipeline | nightwing | 2026-09-12 | 2026-09-30 | — |
 | pipeline.authority-decision-apply-defaults-to-codex | closed | defect | pipeline | — | 2026-08-08 | 2026-08-22 | — |
@@ -349,7 +349,7 @@
 | pipeline.dispatch-authority-store-check-fails-on-windows | closed | defect | pipeline | alfred | 2026-10-26 | — | — |
 | pipeline.dispatch-briefing-build-cannot-read-a-spec-addendum-as-a-criterion | closed | defect | pipeline | alfred | 2026-10-29 | — | — |
 | pipeline.dispatch-budget-lock-refuses-every-subagent-call-on-windows | closed | defect | pipeline | alfred | 2026-10-03 | — | — |
-| pipeline.dispatch-checks-run-outside-the-consumer-verify-command | open | workflow-improvement | pipeline | alfred | 2026-11-14 | — | — |
+| pipeline.dispatch-checks-run-outside-the-consumer-verify-command | closed | workflow-improvement | pipeline | alfred | 2026-11-14 | — | — |
 | pipeline.dispatch-evidence-record-shape-not-enforced-beyond-taskid-and-outcome | closed | workflow-improvement | pipeline | nova | 2026-08-29 | — | — |
 | pipeline.dispatch-guard-rejects-built-in-capitalized-agent-types | closed | defect | pipeline | alfred | 2026-10-03 | — | — |
 | pipeline.dispatch-provenance | closed | workflow-improvement | pipeline | — | 2026-07-20 | 2026-07-27 | — |
@@ -558,7 +558,7 @@
 | pipeline.hardening-round-cannot-register-its-own-suites | closed | defect | pipeline | alfred | 2026-08-08 | 2026-08-22 | — |
 | pipeline.harness-classifier-blocks-authorized-onboarding-action | closed | defect | pipeline | — | 2026-08-08 | 2026-08-22 | — |
 | pipeline.hash-chained-ledger-collides-with-the-secret-scanner | closed | defect | pipeline | — | 2026-08-08 | 2026-09-07 | — |
-| pipeline.held-kernel-patch-dispatches-do-not-fit-the-implementor-cap | open | workflow-improvement | pipeline | alfred | 2026-10-26 | — | — |
+| pipeline.held-kernel-patch-dispatches-do-not-fit-the-implementor-cap | closed | workflow-improvement | pipeline | alfred | 2026-10-26 | — | — |
 | pipeline.heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier | closed | defect | pipeline | alfred | 2026-10-07 | 2026-10-20 | — |
 | pipeline.heredoc-refusal-teaches-no-substitute | closed | defect | pipeline | nightwing | 2026-08-28 | — | — |
 | pipeline.hgo-audit-ledger-segment-checkpoint | open | defect | pipeline | none | 2026-10-19 | — | — |
@@ -661,7 +661,7 @@
 | pipeline.nine-test-suites-run-in-no-verify-invocation | closed | defect | pipeline | — | 2026-08-27 | — | — |
 | pipeline.no-check-holds-the-shipped-copies-of-push-release-flow-in-agreement | closed | defect | pipeline | nova-b | 2026-09-01 | — | — |
 | pipeline.no-check-validates-prose-section-citations | closed | workflow-improvement | pipeline | — | 2026-08-07 | 2026-09-06 | — |
-| pipeline.no-command-rotates-the-po-trust-anchor | open | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
+| pipeline.no-command-rotates-the-po-trust-anchor | closed | workflow-improvement | pipeline | alfred | 2026-11-21 | — | — |
 | pipeline.no-design-to-implementation-handover-exists | closed | defect | pipeline | — | 2026-08-08 | 2026-08-22 | — |
 | pipeline.no-durable-practice-for-mining-session-transcripts-for-happy-path-defects | closed | workflow-improvement | pipeline | — | 2026-08-09 | 2026-08-23 | — |
 | pipeline.no-gate-catches-a-named-design-requirement-silently-absent-from-shipped-code | closed | workflow-improvement | pipeline | nova-b | 2026-08-29 | — | — |
@@ -880,7 +880,7 @@
 | pipeline.restart-barrier-can-precede-verbatim-intake-capture | closed | defect | pipeline | none | 2026-09-27 | — | — |
 | pipeline.restart-launch-is-codex-only-for-every-runner | closed | defect | pipeline | — | 2026-08-06 | 2026-09-05 | — |
 | pipeline.restart-resume-hint-write-misses-the-project-prefix | closed | defect | pipeline | — | 2026-08-09 | 2026-08-16 | — |
-| pipeline.restricted-governance-put-re-hardens-the-root-on-every-write | open | workflow-improvement | pipeline | alfred | 2026-10-09 | 2026-11-30 | — |
+| pipeline.restricted-governance-put-re-hardens-the-root-on-every-write | closed | workflow-improvement | pipeline | alfred | 2026-10-09 | 2026-11-30 | — |
 | pipeline.restricted-store-files-exceed-the-spec-inventory-the-privacy-contract-asserts | closed | defect | pipeline | nova-b | 2026-08-31 | — | — |
 | pipeline.restricted-store-rationale-field-lacks-adversarial-variant-coverage | closed | defect | pipeline | nova-b | 2026-08-31 | 2026-10-31 | — |
 | pipeline.resume-hint-capture-consumes-card-that-failed-schema-validation | closed | defect | pipeline | nova | 2026-08-29 | — | — |
@@ -901,7 +901,7 @@
 | pipeline.runtime-projection-v2-eager-manifest-load | closed | defect | pipeline | — | 2026-07-27 | — | — |
 | pipeline.runtime-projections-drift-after-v3-refresh | closed | defect | pipeline | nova-b | 2026-08-28 | — | Nova B — a silent divergence between two files that are meant to project the same authority; a consumer cannot judge it, and neither can this report |
 | pipeline.sanctioned-verify-transition-is-rejected-by-the-commit-backstop | closed | defect | pipeline | nova | 2026-09-13 | — | NOW / next local 0.6.2 candidate — blocks a normal greenfield project from committing the exact runtime-sanctioned design-to-implementation verification transaction without two unrelated human-signature ceremonies. |
-| pipeline.sbom-readers-for-more-lockfile-formats-and-dependency-edges | open | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
+| pipeline.sbom-readers-for-more-lockfile-formats-and-dependency-edges | closed | workflow-improvement | pipeline | alfred | 2026-11-11 | — | — |
 | pipeline.scaffold-map-inventory-stays-design-pending-after-materialization | closed | defect | pipeline | alfred | 2026-11-13 | — | — |
 | pipeline.scan-exception-commits-spend-the-critic-correction-budget | closed | workflow-improvement | pipeline | alfred | 2026-10-29 | — | — |
 | pipeline.scanner-bootstrap-is-not-self-sufficient | closed | defect | pipeline | nova | 2026-08-28 | — | NOW / Nova A — PO decision 2026-08-28: security is default ON and its prerequisites are made ready in init ('das ist echt basis für diese pipeline'). Pulled forward from Nova B because turning the gate on is what this item unblocks. |
@@ -968,7 +968,7 @@
 | pipeline.spec-retention-on-close | closed | defect | pipeline | — | 2026-07-20 | — | — |
 | pipeline.split-a-very-large-initial-requirement-into-sequenced-epics | open | requirement | pipeline | nightwing | 2026-11-19 | — | — |
 | pipeline.stale-checkout-runs-outdated-human-approval-ceremony-against-current-trust-policy | open | defect | pipeline | nightwing | 2026-08-12 | 2026-09-12 | — |
-| pipeline.stale-plan-invalidation-reopens-the-authority-edit-lock | open | defect | pipeline | alfred | 2026-10-21 | — | — |
+| pipeline.stale-plan-invalidation-reopens-the-authority-edit-lock | closed | defect | pipeline | alfred | 2026-10-21 | — | — |
 | pipeline.stale-worktree-directories-accumulate-with-no-sweep | closed | defect | pipeline | nova | 2026-08-27 | — | — |
 | pipeline.staleness-check-unsettled-top-level-await-warning | closed | defect | pipeline | — | 2026-08-19 | — | — |
 | pipeline.standing-critic-consent-reprompts-host-approval | closed | requirement | pipeline | none | 2026-09-09 | — | — |
@@ -983,7 +983,7 @@
 | pipeline.technical-lock-for-pipeline-consent-before-onboarding-complete | closed | workflow-improvement | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.temp-directories-leak-until-the-filesystem-refuses-every-write | closed | defect | pipeline | — | 2026-08-08 | 2026-08-15 | — |
 | pipeline.template-scripts-for-human-terminal-actions | closed | idea | pipeline | nova-b | 2026-08-29 | — | Nova B -- runner-neutral design reviewed; catalog, POSIX runner, and first producer adoption implemented; native Windows launcher hardening is deferred. |
-| pipeline.test-fixtures-inside-the-checkout-write-the-real-repository | open | defect | pipeline | alfred | 2026-10-18 | — | — |
+| pipeline.test-fixtures-inside-the-checkout-write-the-real-repository | closed | defect | pipeline | alfred | 2026-10-18 | — | — |
 | pipeline.test-path-guard-blocks-the-briefed-edit-and-offers-no-route | closed | defect | pipeline | alfred | 2026-08-08 | 2026-08-15 | — |
 | pipeline.test-suites-use-host-tmp-instead-of-the-repos-own-scratch-convention | closed | workflow-improvement | pipeline | — | 2026-08-17 | — | — |
 | pipeline.the-agy-installer-writes-a-machine-path-into-a-tracked-file | closed | defect | pipeline | alfred | 2026-10-21 | — | — |
@@ -1111,8 +1111,8 @@
 
 ## Counts
 
-- open: 187
+- open: 177
 - in_progress: 0
-- closed: 901
+- closed: 911
 - rejected: 3
 - deferred: 12

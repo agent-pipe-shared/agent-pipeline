@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.held-kernel-patch-dispatches-do-not-fit-the-implementor-cap
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 source: "WSL PC session 2026-10-26: eleven goldfish-implementor dispatches building held kernel patches; follow-up of the closed item 2026-09-06-briefed-tool-budgets-are-estimated-too-low-and-nothing-enforces-them"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c87501b255da3dba14af8c06a3271b42b67c56ef
+closure_evidence: plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
 ---
 
 # Held-kernel-patch dispatches do not fit the implementor cap
