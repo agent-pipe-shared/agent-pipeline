@@ -137,8 +137,11 @@ function changedPaths(repoRoot, base, candidate) {
 function createCheckout(repoRoot, checkoutPath, candidateOid) {
   mkdirSync(checkoutPath, { mode: 0o700 });
   git(checkoutPath, ["init", "--quiet"]);
-  git(checkoutPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoRoot, candidateOid], { timeout: 30_000 });
-  git(checkoutPath, ["checkout", "--quiet", "--detach", candidateOid]);
+  // Disposable checkouts live under .git/agent-pipeline/critic-packets/<id>/checkout and run with
+  // host/global Git config excluded, so enable long paths locally on Windows before fetch/checkout.
+  if (process.platform === "win32") git(checkoutPath, ["config", "--local", "core.longpaths", "true"]);
+  git(checkoutPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoRoot, candidateOid], { timeout: 120_000 });
+  git(checkoutPath, ["checkout", "--quiet", "--detach", candidateOid], { timeout: 120_000 });
   if (gitText(checkoutPath, ["remote"]) !== "") fail("CPP-CHECKOUT", "Disposable checkout unexpectedly has a remote.");
   if (gitText(checkoutPath, ["rev-parse", "--git-path", "objects/info/alternates"]) !== ".git/objects/info/alternates"
     || existsSync(join(checkoutPath, ".git", "objects", "info", "alternates"))) {
@@ -192,6 +195,8 @@ function advanceState(packetDir, packet, expected, next, body, now) {
 
 export function prepareCandidatePacket(options, { now = new Date(), nonce = randomBytes, evaluateSignedQualityImportReviewAdmissionFn = evaluateSignedQualityImportReviewAdmission,
   createLocalDispatchEvidenceBindingFn = createLocalDispatchEvidenceBinding } = {}) {
+  let createdPacketDir = null;
+  let publishedState = false;
   try {
     const repoRoot = realpathSync(resolve(options.repoRoot));
     const commonDirObserved = gitText(repoRoot, ["rev-parse", "--git-common-dir"]);
@@ -268,6 +273,7 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
     const diffPaths = changedPaths(repoRoot, base, candidate);
     const packetDir = assertNoSymlinkPath(join(controlRoot, options.packetId), controlRoot, "packet directory");
     mkdirSync(packetDir, { mode: 0o700 });
+    createdPacketDir = packetDir;
     if (process.platform === "win32" && hardenWindowsPrivateDirectory(packetDir).status !== "secure") fail("CPP-CONTROL", "packet directory Windows assurance is unavailable or insecure.");
     const checkoutPath = join(packetDir, "checkout");
     const creatorNonce = nonce(32).toString("hex");
@@ -317,8 +323,14 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
     const packetPublished = publishExclusive(join(packetDir, "packet.json"), packet);
     const prepared = recordBody(packet, 1, null, "prepared", { code: "CPP-PREPARED" }, createdAt);
     publishExclusive(join(packetDir, "state.json"), prepared);
+    publishedState = true;
     return { ok: true, code: "CPP-PREPARED", packet, packetDigest: packetPublished.sha256, packetDir };
   } catch (error) {
+    // Never leave an orphaned half-built packet directory (without packet.json/state.json) behind after a
+    // failed checkout/validation; an already-existing directory (EEXIST) never sets createdPacketDir.
+    if (createdPacketDir !== null && !publishedState) {
+      try { rmSync(createdPacketDir, { recursive: true, force: true }); } catch {}
+    }
     if (error instanceof CriticPacketError) throw error;
     if (error?.code === "EEXIST") fail("CPP-OVERWRITE", "Packet directory already exists.");
     fail("CPP-INTERNAL", error instanceof Error ? error.message : String(error));

@@ -171,6 +171,11 @@ function claimInput(prepared, claimantNonce) {
 check("prepares a canonical no-remote packet with sorted diff and explicit empty governance", () => {
   const f = fixture();
   try {
+    // C58: a failure after mkdirSync(packetDir) and before state.json publication must remove the
+    // half-built packet directory so retrying the same packetId does not hit an orphan ENOENT/EEXIST.
+    const badOpts = { ...options(f), references: [{ kind: "spec", path: "specs/does-not-exist.md" }] };
+    assert.throws(() => prepareCandidatePacket(badOpts, { now: new Date("2026-07-18T12:00:00.000Z"), nonce: () => Buffer.alloc(32, 7) }), expectCode("CPP-REFERENCE"));
+    assert.equal(existsSync(join(f.control, badOpts.packetId)), false, "failed prepareCandidatePacket cleans up its half-built packet directory");
     const result = prepareCandidatePacket(options(f), { now: new Date("2026-07-18T12:00:00.000Z"), nonce: () => Buffer.alloc(32, 7) });
     assert.equal(result.code, "CPP-PREPARED");
     assert.deepEqual(result.packet.diffPaths, ["roles/critic.md", "specs/review.md"]);
@@ -180,6 +185,9 @@ check("prepares a canonical no-remote packet with sorted diff and explicit empty
     assert.match(readFileSync(join(result.packet.checkout.realPath, result.packet.diff.path), "utf8"), /^diff --git /u);
     assert.equal(result.packet.diff.base, f.base);
     assert.equal(readFileSync(join(result.packetDir, "packet.json"), "utf8").endsWith("\n"), true);
+    const checkoutSource = readFileSync(new URL("../lib/critic-packet-checkout.mjs", import.meta.url), "utf8");
+    assert.match(checkoutSource, /GIT_LFS_SKIP_SMUDGE:\s*"1"/u, "packet Git skips LFS smudge in disposable Critic checkouts");
+    assert.match(checkoutSource, /timeout\s*=\s*60_000/u, "packet Git default timeout allows large/Windows checkouts");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 

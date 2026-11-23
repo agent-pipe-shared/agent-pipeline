@@ -59,7 +59,7 @@ function durable(p, value) {
 }
 
 function git(root, args) {
-  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000, maxBuffer: 32 * 1024 * 1024 });
+  const r = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 30_000, maxBuffer: 32 * 1024 * 1024 });
   if (!isSuccessfulSpawn(r)) fail("CGB-TARGET");
   return String(r.stdout);
 }

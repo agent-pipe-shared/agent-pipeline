@@ -32,16 +32,19 @@ export function normalizePacketPath(value, label = "path") {
   return value;
 }
 
-export function git(root, args, { allowNonzero = false, timeout = 5000, input = undefined } = {}) {
+export function git(root, args, { allowNonzero = false, timeout = 60_000, input = undefined } = {}) {
   const result = spawnSync("git", ["-C", root, ...args], {
     encoding: "utf8",
     // Packet Git is local candidate transport: repository config remains active,
     // while host system/global and inherited command-scope config are excluded.
+    // Skip Git LFS smudge so disposable Critic checkouts do not materialize large
+    // binary blobs (e.g. game assets) or time out on Windows.
     env: {
       LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "",
       GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_SYSTEM: GIT_NULL_DEVICE,
       GIT_CONFIG_GLOBAL: GIT_NULL_DEVICE, GIT_CONFIG_COUNT: "0",
       GIT_TERMINAL_PROMPT: "0",
+      GIT_LFS_SKIP_SMUDGE: "1",
     },
     maxBuffer: 32 * 1024 * 1024,
     shell: false,
