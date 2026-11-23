@@ -41,7 +41,7 @@ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
-import { evaluateCodexWaitTimeout, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
+import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
 // Repository admission precedes hook input hardening and all governed effects.
 
 
@@ -483,6 +483,8 @@ if (toolName === "wait_agent") {
   const commonDir = resolveGitCommonDir(projectRoot);
   const waveVerdict = evaluateParallelWaveGate({ commonDir });
   if (!waveVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${waveVerdict.reason}`);
+  const goldfishWaveVerdict = evaluateGoldfishWaveGate({ projectRoot, commonDir });
+  if (!goldfishWaveVerdict.ok) deny(`BLOCKED (Codex parallel wave policy): ${goldfishWaveVerdict.reason}`);
   completed = true;
   process.exit(0);
 }

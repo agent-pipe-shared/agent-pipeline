@@ -90,4 +90,4 @@ The hashes bind this generated page to the exact manifest bytes it read.
 | --- | --- | --- |
 | Claude Code | [`plugins/pipeline-core/hooks/hooks.json`](../plugins/pipeline-core/hooks/hooks.json) | `9c9a0107b56dccd4942509d312301e7f58d44b3c8c5001a78426c1b809f44c22` |
 | Codex | [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) | `55f141a454a38029e60ee2829109469b8fddac05c70785deacd5e3bc276c3c44` |
-| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `dc32198069f243461bd2e15e1712ec420266a23d9d800333cb3b4264f8ffa73a` |
+| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `b0ea98b58c73db8f280aab029649d501fffa5452414ff002bf4ab8bfd2d98a7d` |

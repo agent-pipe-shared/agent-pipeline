@@ -477,6 +477,19 @@ const SINGLE_FLAGS = { goldfish: { "--root": "root", "--package": "packagePath",
   "reader-review": { "--root": "root", "--feature": "featureId", "--candidate": "candidate", "--previous-round": "previousRound", "--previous-commit": "previousCommit", "--checker": "checkerPath" },
   critic: { "--root": "root", "--spec": "spec", "--base": "base", "--candidate": "candidate", "--task-id": "taskId", "--prior-critic": "priorCritic", "--delta-request": "deltaRequest", "--correction-input-bindings": "correctionInputBindings", "--registration-commit": "registrationCommit", "--successor-of": "successorOf", "--label": "label" } };
 
+function defaultDesignReviewRulesetSha(readFile = readFileSync) {
+  for (const rel of ["../.claude-plugin/plugin.json", "../.codex-plugin/plugin.json", "../.agents-plugin/plugin.json"]) {
+    try {
+      const parsed = JSON.parse(readFile(join(HERE, rel), "utf8"));
+      const version = typeof parsed?.version === "string" ? parsed.version.trim() : "";
+      const suffix = /\.([a-f0-9]{7,40})$/iu.exec(version);
+      if (suffix) return suffix[1].toLowerCase();
+      if (version !== "") return createHash("sha256").update(version).digest("hex").slice(0, 8);
+    } catch { /* try next runner manifest */ }
+  }
+  return "00000000";
+}
+
 export function prepareDesignReviewDispatch(input, deps = {}) {
   const { root, featureId, prdPath, specPath } = input;
   if (!featureId || !prdPath || !specPath) {
@@ -490,7 +503,7 @@ export function prepareDesignReviewDispatch(input, deps = {}) {
     companionPaths: input.companions ?? [],
     previousPath: input.previousPath ?? null,
     previousCommit: input.previousCommit ?? null,
-    rulesetSha: input.rulesetSha ?? "00000000",
+    rulesetSha: input.rulesetSha ?? defaultDesignReviewRulesetSha(deps.readFile ?? readFileSync),
     modelId: input.modelId ?? "<FILL_MODEL>",
     effort: input.effort ?? "high",
     outPath: input.outPath ?? null,

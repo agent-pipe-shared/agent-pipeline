@@ -339,7 +339,19 @@ function collectMain(argv) {
   process.stdout.write(`${JSON.stringify(index, null, 2)}\n`);
 }
 
+const AUDIT_INDEX_HELP = `Usage: audit-index.mjs collect --root <dir> --feature-id <id> [--commit <40-hex>]
+       audit-index.mjs [--root <dir>] [--commit <40-hex>] [--source <path>]... [--gate <id=path|path>]...
+       audit-index.mjs --help | -h
+
+Builds or collects a read-only digest-bound audit index (pipeline.audit-index.v1) of source, commit, and gate artifacts.
+`;
+
 export function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(AUDIT_INDEX_HELP);
+    process.exitCode = 0;
+    return;
+  }
   if (argv[0] === "collect") return collectMain(argv.slice(1));
   const args = { sources: [], gates: [], root: process.cwd(), commit: undefined };
   for (let i = 0; i < argv.length; i += 2) {

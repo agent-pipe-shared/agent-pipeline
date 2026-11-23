@@ -15,8 +15,15 @@ const CASES = [
   ["critic-split-merge", "critic-split-merge.mjs"],
   ["finish-feature", "finish-feature.mjs"],
   ["audit-bundle", "audit-bundle.mjs"],
+  // C43: core security, audit, slice-queue, Codex prepare, Critic preflight, and ADR CLIs.
+  ["security-scan", "security-scan.mjs"],
+  ["audit-index", "audit-index.mjs"],
+  ["slice-queue", "slice-queue.mjs"],
+  ["codex-native-dispatch-prepare", "codex-native-dispatch-prepare.mjs"],
+  ["critic-dispatch-preflight", "critic-dispatch-preflight.mjs"],
+  ["create-adr", "create-adr.mjs"],
 ];
-const SHORT_FLAG = new Set(["usage-ledger", "critic-split-merge", "finish-feature", "audit-bundle"]);
+const SHORT_FLAG = new Set(["usage-ledger", "critic-split-merge", "finish-feature", "audit-bundle", "security-scan", "audit-index", "slice-queue", "codex-native-dispatch-prepare", "critic-dispatch-preflight", "create-adr"]);
 const childEnv = () => {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;

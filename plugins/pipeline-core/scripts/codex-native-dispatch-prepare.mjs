@@ -38,6 +38,7 @@ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-iden
 import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
 import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending } from "../lib/native-goldfish-host-state.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+import { recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 
 export const CODEX_PREPARE_SCHEMA = "pipeline.codex-native-dispatch-prepare.v1";
 const GUARD = fileURLToPath(new URL("../hooks/guard-dispatch.mjs", import.meta.url));
@@ -110,6 +111,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   }
   // Exit 0 does not prove a pending state exists: the guard also admits a dispatch whose native preparation failed with a WARNING.
   const commonDir = resolveGitCommonDir(physicalRoot);
+  try { recordSplitWaveLaunches({ commonDir, prompts: [text] }); } catch { /* diagnostic wave tracking */ }
   const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
   const pending = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, dispatchId }) : null;
   if (!pending?.ok) {
@@ -132,8 +134,20 @@ function argvRequest(argv) {
   return { root: argv[2], briefing: argv[4] };
 }
 
+const CODEX_PREPARE_HELP = `Usage: codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md
+       codex-native-dispatch-prepare.mjs --help | -h
+
+Admits a generated Goldfish briefing on Codex through guard-dispatch.mjs, writes its pending SubagentStart state,
+and prints the exact spawn_agent arguments and wait contract.
+`;
+
 if (isDirectInvocation(import.meta.url)) {
-  const request = argvRequest(process.argv.slice(2));
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && (cliArgs[0] === "--help" || cliArgs[0] === "-h")) {
+    process.stdout.write(CODEX_PREPARE_HELP);
+    process.exit(0);
+  }
+  const request = argvRequest(cliArgs);
   const result = request === null
     ? rejected("CODEX-PREPARE-ARGUMENTS", "expected exactly: prepare --root <repository-root> --briefing scratch/<briefing>.md",
       "node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repository-root> --briefing scratch/<briefing>.md")

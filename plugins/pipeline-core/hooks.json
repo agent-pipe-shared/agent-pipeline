@@ -13,7 +13,7 @@
           {
             "type": "command",
             "command": "node hooks/antigravity-pretool-guard.mjs",
-            "timeout": 30
+            "timeout": 45
           }
         ]
       }

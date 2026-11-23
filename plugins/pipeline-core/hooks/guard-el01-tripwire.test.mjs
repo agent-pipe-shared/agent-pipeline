@@ -480,6 +480,67 @@ function halfMovedDir(prefix, siblingSpec) {
   }
 }
 
+// ---- TP-13: C43 Claude Code host subagent payload (`agent_id` / `agent_type` without `/subagents/` transcript) ----
+{
+  const dirClaude = freshGovernedDir("tp13-claude-subagent");
+  writeText(join(dirClaude, "specs/feat-1/spec.md"), SPEC_LOW);
+  writeJson(join(dirClaude, ".claude/pipeline-state.json"), stateWithFeature({ specPath: "specs/feat-1/spec.md", planPath: "specs/feat-1/prd.md", viaContinuity: true }));
+  const largeContent = Array.from({ length: 105 }, (_, i) => `export const line${i} = ${i};`).join("\n") + "\n";
+  const baseEnv = { ...process.env, CLAUDE_PROJECT_DIR: dirClaude };
+  delete baseEnv.PIPELINE_SUBAGENT_CALL;
+
+  const claudeChild = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({
+      tool_name: "Write",
+      agent_id: "agent-claude-child-01",
+      agent_type: "pipeline-core:goldfish-implementor",
+      transcript_path: "/tmp/claude-session-main.jsonl",
+      tool_input: { file_path: "tests/features/shopping.test.mjs", content: largeContent },
+    }),
+    encoding: "utf8",
+    env: baseEnv,
+  });
+  if (claudeChild.status !== ALLOW) {
+    failures.push(`TP-13a: expected Claude subagent (agent_id/agent_type, no /subagents/ transcript) to ALLOW, got ${claudeChild.status}: ${claudeChild.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-13a ALLOW: Claude host subagent with agent_id/agent_type admitted without /subagents/ transcript path");
+  }
+
+  const unboundCodex = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({
+      tool_name: "Write",
+      agent_id: "agent-codex-unbound-01",
+      agent_type: "worker",
+      tool_input: { file_path: "tests/features/shopping.test.mjs", content: largeContent },
+    }),
+    encoding: "utf8",
+    env: { ...baseEnv, PIPELINE_SUBAGENT_CALL: "0" },
+  });
+  if (unboundCodex.status !== BLOCK || !(unboundCodex.stderr ?? "").includes("GUARD-EL01-STAGE0-EXCEEDED")) {
+    failures.push(`TP-13b: expected PIPELINE_SUBAGENT_CALL=0 (unbound Codex worker) to BLOCK, got ${unboundCodex.status}: ${unboundCodex.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-13b BLOCK: explicit PIPELINE_SUBAGENT_CALL=0 still blocks unbound worker despite agent_id");
+  }
+
+  const orchestrator = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({
+      tool_name: "Write",
+      transcript_path: "/tmp/claude-session-main.jsonl",
+      tool_input: { file_path: "tests/features/shopping.test.mjs", content: largeContent },
+    }),
+    encoding: "utf8",
+    env: baseEnv,
+  });
+  if (orchestrator.status !== BLOCK || !(orchestrator.stderr ?? "").includes("GUARD-EL01-STAGE0-EXCEEDED")) {
+    failures.push(`TP-13c: expected orchestrator (no agent_id/agent_type) to BLOCK on 105-line write, got ${orchestrator.status}: ${orchestrator.stderr}`);
+  } else {
+    pass++;
+    console.log("PASS  TP-13c BLOCK: parent orchestrator without agent_id/agent_type still blocked on >60-line write");
+  }
+}
+
 // ---- Cleanup (restore) -----------------------------------------------------------------
 for (const dir of ALL_DIRS) {
   try {

@@ -670,11 +670,26 @@ export function enterSessionOwnerFromEnvironment(env = process.env, root = proce
   return identity.ok ? enterClaudeHookSessionOwner({ root, input: { session_id: identity.sessionId } }) : false;
 }
 
+const SLICE_QUEUE_HELP = `Usage: slice-queue.mjs <verb> [<id> [<dep>]] [--queue <path>] [--root <dir>] [flags]
+       slice-queue.mjs --help | -h
+
+Verbs: validate | import | next | wave | add | defer | hold | depend | cancel | pause | reap | finish | report
+  wave [--limit N] [--session <id>]    Print the read-only parallel wave of ready slices (pipeline.slice-queue-wave.v1).
+  defer <id> --reason "<why>"          Record a serial deviation for a ready slice.
+  cancel <id> --reason "<why>" --class <budget|wrong-premise|review-defect|integrated-elsewhere|superseded> [--started]
+`;
+
 if (isDirectInvocation(import.meta.url)) {
-  const rootFlag = process.argv.findIndex((token) => token === "--root" || token.startsWith("--root="));
-  const rootValue = rootFlag === -1 ? undefined : (process.argv[rootFlag].split("=")[1] ?? process.argv[rootFlag + 1]);
-  enterSessionOwnerFromEnvironment(process.env, rootValue !== undefined && !rootValue.startsWith("--") ? resolve(rootValue) : process.cwd());
-  const { exit, output } = runCli(process.argv.slice(2));
-  process.stdout.write(`${JSON.stringify(output)}\n`);
-  process.exitCode = exit;
+  const cliArgs = process.argv.slice(2);
+  if (cliArgs.length === 1 && (cliArgs[0] === "--help" || cliArgs[0] === "-h")) {
+    process.stdout.write(SLICE_QUEUE_HELP);
+    process.exitCode = 0;
+  } else {
+    const rootFlag = process.argv.findIndex((token) => token === "--root" || token.startsWith("--root="));
+    const rootValue = rootFlag === -1 ? undefined : (process.argv[rootFlag].split("=")[1] ?? process.argv[rootFlag + 1]);
+    enterSessionOwnerFromEnvironment(process.env, rootValue !== undefined && !rootValue.startsWith("--") ? resolve(rootValue) : process.cwd());
+    const { exit, output } = runCli(cliArgs);
+    process.stdout.write(`${JSON.stringify(output)}\n`);
+    process.exitCode = exit;
+  }
 }

@@ -31,7 +31,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
 ## 1. Design
 
 1. `pipeline-state.mjs set-feature --id <id> --plan-path <path>` (agent). Both flags are required.
-2. Review receipt and design course (agent): dispatch the read-only `pipeline-core:readiness-reviewer`, not the Critic; on Claude write its
+2. Review receipt and design course (agent): prepare the `readiness-reviewer` briefing with `prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>]` (admitted in `draft` without an override; auto-fills `Ruleset-SHA`, never call `dispatch-briefing.mjs binding` in `draft`), then dispatch the read-only `pipeline-core:readiness-reviewer`, not the Critic; on Claude write its
    returned text as the report with `design-review-receipt.mjs export-report --repo <root> --out <report>` (the host-observed reviewer model,
    D247); then `design-review-receipt.mjs create` with `--repo --feature --report --prd --spec --out`. Owner: `references/design-course.md`.
    Never write a receipt or a report of the review by hand.

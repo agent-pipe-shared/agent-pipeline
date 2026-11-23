@@ -304,7 +304,9 @@ export function dispatchFindings({ subagentType, prompt, transport = "direct" } 
     if (!NAMES_RULESET.test(text)) {
       findings.push({
         code: "DISPATCH-NO-RULESET-SHA",
-        why: "the task frame requires a ruleset SHA; without one the Critic cannot state which ruleset it measured against and will emit NOT-PROVIDED-BY-DISPATCH",
+        why: bareType === "readiness-reviewer"
+          ? "the task frame requires a ruleset SHA; for a design review in draft, run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without a PO override; auto-fills `Ruleset-SHA`) or write `Ruleset-SHA: <7-char preflight version suffix>` — never run `dispatch-briefing.mjs binding` in draft"
+          : "the task frame requires a ruleset SHA; without one the Critic cannot state which ruleset it measured against and will emit NOT-PROVIDED-BY-DISPATCH",
       });
     }
     if (!NAMES_MODEL.test(text)) {

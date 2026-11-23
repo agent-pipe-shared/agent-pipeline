@@ -92,6 +92,8 @@ was needed; capability evidence is not an Advisor answer.
    Dispatching the design review: the `critic-review` skill is for implementation
    batches (diff range, batch preflight) and does not fit uncommitted design
    sources. Dispatch the agent type `pipeline-core:readiness-reviewer` instead.
+   **Preferred zero-override generator (admitted in `draft` on every runner):**
+   run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <prd> --spec <spec> [--previous <receipt>] [--model-id <model>]` — it auto-fills `Ruleset-SHA:` from the loaded plugin version, stamps the briefing, and requires no PO override and no `dispatch-briefing.mjs binding` call.
    Its briefing needs a line `Ruleset SHA: <sha>` (`ruleset-sha` or `=` also
    read; without it `DISPATCH-NO-RULESET-SHA`) and a `Requested route:` line
    naming a model of the runner you are on, as your model-role readback gives
@@ -142,7 +144,7 @@ was needed; capability evidence is not an Advisor answer.
    design binding, stated in the signing text, and the PO signs them knowingly or
    sends the design back. Pass every receipt of the chain, initial first. A source
    change after a passing delta round is carried as `unreviewedSourceDelta`, which
-   the PO signs knowingly. The `Ruleset SHA:` value of the briefing is the
+   the PO signs knowingly. For `Ruleset SHA:`, prefer `prepare-dispatch.mjs design-review` above (auto-filled in `draft` without a PO override; never run `dispatch-briefing.mjs binding` during `draft`). If writing a round-1 briefing directly, the `Ruleset SHA:` value is the
    `rulesetSha` that `node <plugin-root>/scripts/dispatch-briefing.mjs binding ...`
    prints (the preflight's loaded content identity, else the installed identity,
    else a hash of the plugin root); the dispatch guard only checks its format.

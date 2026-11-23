@@ -11,6 +11,7 @@ import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, read
 export { readNativeGoldfishStopFailure };
 import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
 import { designReviewObservationNotice, recordDesignReviewObservation } from "../lib/design-review-observation.mjs";
+import { recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { enterClaudeHookSessionOwner, enterCodexHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
 import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
@@ -301,6 +302,15 @@ if (isDirectInvocation(import.meta.url)) {
       } else if (notice !== null) process.stderr.write(`${notice}\n`);
       process.exit(0);
     }
+  }
+  // C43 (Codex parallel wave parity): Codex may skip PreToolUse for spawn_agent (G20-63), so record any split Critic
+  // `scope:<entryId>` shard launch on SubagentStart as well so `wait_agent` FANOUT-WAVE-INCOMPLETE stays active.
+  if (runner === "codex" && input.hook_event_name === "SubagentStart") {
+    try {
+      const startRoot = process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd();
+      const startPrompts = [input.prompt, input.message, input.tool_input?.prompt, input.tool_input?.message].filter((v) => typeof v === "string" && v !== "");
+      if (startPrompts.length > 0) recordSplitWaveLaunches({ commonDir: resolveGitCommonDir(startRoot), prompts: startPrompts });
+    } catch { /* diagnostic wave tracking never blocks SubagentStart */ }
   }
   // G20-39: the Critic subagent's stop issues the Critic Source return record (this hook, never the calling agent). Any other stop, and
   // any fault here, continues below exactly as before; this branch never blocks the stop and prints nothing on stdout.

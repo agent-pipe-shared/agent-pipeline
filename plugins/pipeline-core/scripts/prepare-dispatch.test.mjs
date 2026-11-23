@@ -790,7 +790,10 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and re
   assert.equal(r1.kind, "initial");
   assert.equal(r1.round, 1);
   assert.equal(r1.briefing, "scratch/design-review/readiness-r1.briefing.md");
-  assert.equal(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: readFileSync(join(repo, r1.briefing), "utf8") }).findings.length, 0);
+  const r1Text = readFileSync(join(repo, r1.briefing), "utf8");
+  assert.doesNotMatch(r1Text, /Ruleset-SHA:\s*00000000\b/u, "design-review auto-fills Ruleset-SHA from plugin manifest instead of 00000000");
+  assert.match(r1Text, /Ruleset-SHA:\s*[a-f0-9]{7,40};/iu);
+  assert.equal(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: r1Text }).findings.length, 0);
 
   const readerSteps = stub({
     "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-delta-snapshot.v1", deltaEligible: true, changedFiles: ["README.md"], docsetSha256: "f".repeat(64) }),

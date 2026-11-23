@@ -779,7 +779,21 @@ function parseArgs(argv) {
   return opts;
 }
 
+export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
+       security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
+       security-scan.mjs --help | -h
+
+Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
+and writes pipeline.security-evidence.v1/v2 records under evidence/ (or under --out-dir inside scratch/ for dry-runs).
+Exit 0 = CLEAN, 1 = warnings/non-blocking, 2 = BLOCKING or usage error.
+`;
+
 export async function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(SECURITY_SCAN_HELP);
+    process.exitCode = 0;
+    return;
+  }
   let opts;
   try {
     opts = parseArgs(argv);

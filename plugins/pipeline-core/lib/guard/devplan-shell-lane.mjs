@@ -178,12 +178,15 @@ export function devPlanShellRefusalHit(command, root, dependencies = {}, toolNam
         // G20-21: the scratch-script advice only fits a scratch script with extra words; for a Pipeline script it sent agents the wrong way.
         const absoluteNode = lane === "opaque-script-execution" && words !== null && words.length > 2
           && isNodeInterpreterWord(words[0]) && scratchScriptRelative(words[1], root) !== null;
+        // C43 (Claude greenfield R9): agents running `dispatch-briefing.mjs binding` during draft to look up a Ruleset SHA hit opaque-script-execution and mistook it for a PO-override blocker.
+        const isDispatchBriefingDraftCall = lane === "opaque-script-execution" && words !== null && words.length >= 2
+          && isNodeInterpreterWord(words[0]) && /(?:^|[/\\])dispatch-briefing\.mjs$/iu.test(String(words[1] ?? ""));
         // Codex greenfield 2026-11-08: the placeholder read like a real file and sent the agent looking for it.
         const named = typeof result.reason === "string"
           ? result.reason.replace("File: .pipeline-opaque-execution", "File: none (the command runs inline code or a script outside this project, which this gate cannot inspect)")
           : result.reason;
-        const reason = absoluteNode && typeof named === "string"
-          ? `${named}\nUse the bare \`node\` (not an absolute path to it): \`node scratch/<name>.mjs\` is the admitted draft-phase scratch-script shape.`
+        const reason = typeof named === "string"
+          ? `${named}${absoluteNode ? "\nUse the bare `node` (not an absolute path to it): `node scratch/<name>.mjs` is the admitted draft-phase scratch-script shape." : ""}${isDispatchBriefingDraftCall ? "\nDo NOT request a PO override for `dispatch-briefing.mjs` in draft: for a design review (`readiness-reviewer`), run `node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <repo> --feature <id> --prd <prd> --spec <spec>` (admitted in draft without an override; auto-fills `Ruleset-SHA`) or use the 7-character suffix of the preflight `version` as `Ruleset-SHA:`." : ""}`
           : named;
         const helpHint = lane === "opaque-script-execution" && toolName === "Bash" ? scriptHelpRefusalHint(command, root, lifecycleOptions) : null;
         return { ...result, ...(reason === undefined ? {} : { reason }), candidate, lane, ...(helpHint === null ? {} : { helpHint }) };

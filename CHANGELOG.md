@@ -10,29 +10,157 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 
 ## [Unreleased] — 0.7.0 local architecture candidate
 
-Not a tag, not a release. This section records the Alfred architecture scope
-being exercised locally after `0.6.3`.
+Not a tag, not a release, not a publication claim. This section accumulates the
+Sprint Alfred scope built locally after `0.6.3` through Candidate 43. Status words follow the
+same contract as `0.6.2`: **built** (committed with green unit/contract tests),
+**gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
+**exercised** (observed in a live consumer/greenfield run). Final `0.7.0`
+release qualification (Round 9 greenfields across Claude Code, Codex, and
+Antigravity Desktop/Windows, SemVer freeze, final candidate-bound Full Verify
+and Security Scan, Critic / `ADR-0110` disposition, `GS-16/GS-17` close
+acknowledgement, and signed PO acceptance) remains pending.
 
 ### Added
 
-- **Staged architecture adoption for existing repositories.** A repository
-  without an adoption state is detected explicitly, receives a bounded
-  roadmap proposal, and requires a durable PO disposition before planning can
-  proceed. Architecture maps, baselines, fitness checks, remedy choices, and
-  typed feature-close impact make the resulting documentation a maintained
-  project surface rather than a one-time migration artifact.
+- **Staged architecture adoption, fitness enforcement, and concept maps**
+  (`ADR-0086`–`ADR-0088`, `architecture/map/`, `architecture-adoption.mjs`,
+  `architecture-fitness.mjs`, `architecture-boundary-check.mjs`):
+  repositories without an adoption state receive a bounded roadmap proposal and
+  require a durable PO disposition before planning proceeds. Concept maps
+  (OKF v0.1), module inventories, 10-class fitness evaluation, boundary-policy
+  ratchets (`<= 1,000` lines per non-test source file), compiled ADR summaries,
+  and typed feature-close architecture impact make architecture governance a
+  continuously verified surface. **Built. Gated. Wired. Exercised** (self-repo
+  reaches `0 / 0` boundary exceptions, `0` non-test files over 1,000 lines,
+  `0` upward `lib`/`lib/guard` edges, and `10 / 10` fitness modules).
+- **Three-runner parity across Claude Code, Codex, and Antigravity (CLI and
+  CLI-less Desktop/IDE)** (`install-agy.mjs`, `antigravity-plugin-topology.mjs`,
+  `antigravity-pretool-guard.mjs`, `codex-pretool-guard.mjs`,
+  `runner-switch.mjs`): unified onboarding, session bootstrap preflight,
+  mid-flight `runner-switch.mjs`, direct global/workspace registration for
+  CLI-less Antigravity Desktop 2.0 / IDE, explicit gitless local-copy provenance
+  (`--allow-unattested-local-copy`), and Antigravity `pro`-tier Critic parity
+  with stamped dynamic envelopes. **Built. Gated. Wired.** Live Round 9
+  cross-runner verification (including native Windows Desktop) in progress.
+- **Deterministic review-quality and diff-only delta enforcement**
+  (`critic-briefing-build.mjs`, `critic-split.mjs`, `fanout-governor.mjs`,
+  `session-critic-finalizer.mjs`, `design-review-receipt.mjs`,
+  `check-doc-reader-binding.mjs`):
+  - Full Round-1 Critics split automatically above `3,000` LOC even when
+    `changedFiles <= 18` (`SCF-SPLIT-REQUIRED`), with `fanout-governor.mjs`
+    defaulting to `"enforce"` (`FANOUT-WAVE-INCOMPLETE`).
+  - Uncapped Critic delta rounds (`D190`) sized by `git diff --numstat` hunks,
+    bound to prose-free `delta-targets.json` coordinates, with mechanical
+    quarantine of out-of-hunk delta findings (`CRL-DELTA-FINDING-OUTSIDE-HUNKS`).
+  - Parallel module-scoped correction fixers enforced against monolith
+    corrections (`DBG-CORRECTION-CROSS-MODULE-MONOLITH`), plus selective
+    shared-module fan-in hints in dispatch briefings.
+  - Diff-only Design Review and Reader Review (`--delta-snapshot`) delta gates,
+    plus `prepare-dispatch.mjs reader-review` consumer fallback.
+  **Built. Gated. Wired.**
+- **Software Bill of Materials (SBOM), Trivy IaC scanning, and baseline-diff
+  Semgrep/Trivy gates** (`ADR-0091`–`ADR-0094`, `ADR-0103`,
+  `sbom-discovery.mjs`, `security-scan.mjs`, `toolchain-preflight.mjs`):
+  feature close generates or verifies CycloneDX 1.6 / SPDX 2.3 SBOMs from
+  pinned lockfiles (or records explicit `not-applicable`), adds an offline
+  61-rule Semgrep default pack across 8 languages, introduces Trivy `cap.iac`
+  scanning for infrastructure files, and restricts blocking Semgrep/Trivy
+  findings to newly introduced issues against the feature base commit. Unified
+  tool registry feeds `toolchain-preflight.mjs` and onboarding deferrals.
+  **Built. Gated. Wired.**
+- **Signed Spec addenda, residual acceptance, maintenance slices, and
+  one-signature Verify replacement** (`ADR-0095`–`ADR-0101`, `ADR-0110`–`ADR-0112`,
+  `spec-addendum.mjs`, `pipeline-state.mjs`, `finish-feature.mjs`):
+  - Signed Spec addenda (`specs/<feature>/spec-addendum-<NN>.md`) during
+    implementation without reopening the sealed Spec.
+  - Signed PO residual-finding acceptance (`approve-residual-acceptance`),
+    gate-definition change proof chain (`GS-16/GS-17`, `ADR-0096`),
+    maintenance dispatches for pre-existing red checks (`ADR-0097`), and
+    one-signature `configure-verify --replace` (`ADR-0100`).
+  - Stage-0 fast path (`ADR-0101`, `<= 3` files, `<= 60` lines, `<= 25` lines
+    of production logic) and post-review carry-forward rules
+    (`ADR-0111`/`ADR-0112`).
+  **Built. Gated. Wired.**
+- **Portable audit bundles, follow-up proof commits, and bank-audit trail
+  completeness** (`ADR-0090`, `audit-bundle.mjs`, `finish-feature.mjs`,
+  `critic-packet-release.mjs`, `project-onboarding-v3.mjs`):
+  feature close exports Critic reports, SBOMs, gate-change proofs, and
+  sanitized discarded/released Critic rounds (`released-rounds.json`) into the
+  feature close commit and `audit-bundles/` `evidenceIndex`. Greenfield
+  onboarding seeds a create-only zero-dependency `third-party-licenses.json`
+  (`{"dependencies": []}`) when absent. **Built. Gated. Wired.**
+- **User-owned project routing and approval clarity** (`ADR-0089`, `ADR-0113`–`ADR-0116`,
+  `pipeline.user.yaml`, `critical-action-approval-card.mjs`):
+  project-local model/effort routing in `pipeline.user.yaml`, plain-language
+  approval cards (`signaturePurpose`) on every critical signing prompt, and
+  canonical `authoritativeStatus` in `pipeline-state.mjs inspect`.
+  **Built. Gated. Wired.**
+
+### Changed
+
+- **Self-repository modularization under the 1,000-line bound** (`ADR-0107`,
+  Candidates 33–36): refactored all over-bound files in `plugins/pipeline-core/`
+  and `harness/` into layered parts, bringing the repository from 56 upward
+  layer imports and dozens of over-bound files to `0` upward edges, `0`
+  over-bound non-test files, and `0 / 0` boundary exceptions. **Built. Gated.**
+- **Human-only uninstall and critical-action boundaries** (`guard-lifecycle-ready`,
+  `po-human-approval.mjs`, `finish-feature.mjs`): `project-uninstall.mjs
+  apply/resume`, runner plugin uninstall/disable commands, and
+  `agent-pipeline.activation-*` git config mutations are unconditionally
+  human-only across all three runners (`PO-UNINSTALL-HUMAN-ONLY`).
+  `po-human-approval` accepts matching quotes around `approve` (`"approve"`,
+  `'approve'`) and attaches `awaitSignatureFields` to close signature stops.
+  **Built. Gated. Wired.**
 
 ### Fixed
 
-- **Linked-worktree delivery evidence now has one canonical home.** Verify,
-  security scanning, push preparation, and the managed pre-push hook resolve
-  their latest evidence through the repository's shared primary worktree. A
-  candidate prepared in a linked worktree therefore validates the same
-  candidate-bound records that its push hook reads.
-- **A managed pre-push hook can self-update across implementation revisions.**
-  The installer now verifies its recorded managed artifact by marker and file
-  digest, then plans an upgrade when the current renderer has changed. An
-  intact older managed hook is no longer misclassified as foreign.
+- **Linked-worktree delivery evidence and self-updating managed hooks:**
+  Verify, security scanning, push preparation, and the managed pre-push hook
+  resolve their latest evidence through the repository's shared primary
+  worktree; the installer verifies managed hooks by marker and digest and
+  plans upgrades cleanly instead of misclassifying intact older managed hooks
+  as foreign. **Built. Gated. Wired. Exercised.**
+- **Codex host-commit authority isolation, Goldfish parallel wave enforcement,
+  and WSL Critic routing**
+  (Candidates 38, 41, 42, 43): recognized `SubagentStart`-bound Codex native
+  workers in EL-01 (`codex-pretool-guard.mjs`), moved orchestrator busy-poll
+  state out of `native-goldfish-host-commit/` into `codex-orchestrator-poll/`
+  with automatic legacy cleanup (`SDC-AUTHORITY-UNAVAILABLE` fix) and settled-slice
+  skipping (`GUARD-ORCHESTRATOR-BUSY-POLL`), enforced
+  `FANOUT-GOLDFISH-WAVE-INCOMPLETE` on Codex `wait_agent` (non-Windows) when
+  independent ready slices remain unlaunched in `slice-queue.json`, tracked
+  split Critic shard launches on Codex `SubagentStart` and `prepare`, added
+  WSL2 Critic `fallbackWorkflow` + `split.json` in `prepare-dispatch.mjs`, and
+  admitted result-bootstrap commits in Critic lineage transport
+  (`FPR-LINEAGE-TRANSPORT`). **Built. Gated. Wired.**
+- **Claude Code EL-01 subagent recognition, Antigravity Windows timeout
+  headroom, design-review clarity, and CLI `--help`**
+  (Candidates 39, 41, 42, 43): centralized `win32` drive-letter normalization
+  (`path-spelling.mjs`), hardened Windows `project/` and runtime ACLs with
+  bounded `WIN-AUTH-OPEN` retry, raised Antigravity `PreToolUse` timeout to
+  45s / 21s lifecycle guard cap (`hooks.json`, `antigravity-pretool-guard.mjs`),
+  recognized Claude host-authenticated `agent_id`/`goldfish-*` subagents in
+  `guard-el01-tripwire.mjs` even without `/subagents/` transcript paths while
+  keeping parent orchestrator and `PIPELINE_SUBAGENT_CALL=0` unbound workers
+  blocked, auto-filled `Ruleset-SHA` in `prepare-dispatch.mjs design-review`,
+  steered `DISPATCH-NO-RULESET-SHA` and `GUARD-DEVPLAN-SHELL` away from
+  unneeded PO overrides in `draft`, warned on `ADOPTION-CLASS9-SCOPE-GAP` in
+  `architecture-adoption.mjs prepare`, added exit-0 `--help`/`-h` to six core
+  CLIs (`security-scan`, `audit-index`, `slice-queue`,
+  `codex-native-dispatch-prepare`, `critic-dispatch-preflight`, `create-adr`),
+  enforced both PascalCase and snake_case keys in `define_subagent` Critic
+  hardening, admitted `node -c` syntax checks, `rg --sort`/`--sortr` closed
+  sort keys, `prepare-dispatch.mjs design-review` in `draft`, and
+  `prepare-dispatch.mjs critic --guardrail` past `GUARD-GATE-STRENGTH-SHELL`,
+  and surfaced exact schema details on `CRITIC-VERDICT-JSON-REQUIRED`.
+  **Built. Gated. Wired.**
+- **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
+  (Candidates 38, 40): `project-authority-migration.mjs vendor-sync`
+  auto-configures `/plugins/pipeline-core/` in `<commonGitDir>/info/exclude`
+  without touching tracked `.gitignore`; concurrent stop outcomes are memoized
+  with per-PID jitter; scaffold `architecture/map/inventory.json` transitions
+  from `design-pending` to `designed` upon materialization.
+  **Built. Gated. Wired.**
 
 ## [0.6.2] — 2026-09-17
 

@@ -140,6 +140,10 @@ check("DP4 an implementor characterization is refused", () => {
 check("DP5 a missing ruleset SHA is a finding on its own", () => {
   const prompt = CLEAN_CRITIC.replace(/Ruleset-SHA: \S+;\s*/, "");
   assert.deepEqual(codes(dispatchFindings({ subagentType: "pipeline-core:critic", prompt })), ["DISPATCH-NO-RULESET-SHA"]);
+  const drResult = dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt });
+  assert.deepEqual(codes(drResult), ["DISPATCH-NO-RULESET-SHA"]);
+  assert.match(drResult.findings[0].why, /prepare-dispatch\.mjs design-review/u);
+  assert.match(drResult.findings[0].why, /never run `dispatch-briefing\.mjs binding` in draft/u);
 });
 
 check("DP6 a complete Goldfish briefing passes", () => {

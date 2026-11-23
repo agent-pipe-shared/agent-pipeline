@@ -243,7 +243,20 @@ function createFromDesign(root) {
       : "Replace each REPLACE: line of the new docs/adr/draft-<slug>.md, run this script with --refresh (without --slug it updates every draft), then bind the drafts with bind-adr-proposals.mjs (SKILL.md of the architecture-decision skill) before the design review receipt. A draft that is not wanted is discarded with --discard --reason." };
 }
 
+const CREATE_ADR_HELP = `Usage: create-adr.mjs --root <abs-root> --slug <slug> --title <title> [--scope project|global | --modules <id,...>] [--supersedes <adr-id>] [--date YYYY-MM-DD]
+       create-adr.mjs --root <abs-root> [--slug <slug>] --refresh
+       create-adr.mjs --root <abs-root> --from-design
+       create-adr.mjs --root <abs-root> --slug <slug> --discard --reason "<why>"
+       create-adr.mjs --help | -h
+
+Creates, refreshes, or discards draft Architecture Decision Record proposals under docs/adr/draft-*.{md,json}.
+`;
+
 export function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(CREATE_ADR_HELP);
+    return 0;
+  }
   try {
     const values = parseArgs(argv);
     const rootValue = values.get("--root");

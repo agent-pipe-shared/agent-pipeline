@@ -9,8 +9,11 @@
  * within the parallel Critic tier cap (`DEFAULT_FANOUT_CONFIG.tierCaps.critic`) remain unlaunched.
  */
 import { existsSync, lstatSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DEFAULT_FANOUT_CONFIG } from "./fanout-governor.mjs";
+import { LEGACY_STATE, NEUTRAL_STATE } from "./project-authority.mjs";
+import { readyAndLive } from "./slice-queue.mjs";
+import { readSliceQueueSource, sliceQueueLocation } from "./slice-queue-location.mjs";
 
 export const CRITIC_WAVE_LAUNCH_SCHEMA = "pipeline.critic-wave-launches.v1";
 export const CODEX_MIN_WAIT_TIMEOUT_MS = 120_000;
@@ -155,4 +158,126 @@ export function evaluateCodexWaitTimeout(toolInput = {}) {
     };
   }
   return { ok: true };
+}
+
+function readActiveImplementationPlan(projectRoot) {
+  for (const rel of [NEUTRAL_STATE, LEGACY_STATE]) {
+    const abs = join(projectRoot, rel);
+    if (!existsSync(abs)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(abs, "utf8"));
+      const phase = parsed?.activeFeature?.phase ?? parsed?.phase ?? null;
+      const planPath = parsed?.activeFeature?.planPath ?? null;
+      if (phase === "implementation" && typeof planPath === "string" && planPath.trim() !== "") {
+        return { featureId: parsed?.activeFeature?.id ?? null, planPath };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function readLiveCodexGoldfishSliceIds(projectRoot, commonDir) {
+  if (typeof commonDir !== "string" || commonDir === "") return [];
+  const hostDir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+  let entries;
+  try {
+    if (!existsSync(hostDir) || !lstatSync(hostDir).isDirectory()) return [];
+    entries = readdirSync(hostDir);
+  } catch {
+    return [];
+  }
+  const live = new Set();
+  for (const name of entries) {
+    if (!/^agent-codex-[a-f0-9]{16,64}\.json$/u.test(name)) continue;
+    try {
+      const parsed = JSON.parse(readFileSync(join(hostDir, name), "utf8"));
+      if (parsed?.verification?.status === "terminal" || parsed?.terminal === true) continue;
+      const dispatchId = parsed?.binding?.dispatchId ?? parsed?.dispatchId ?? null;
+      if (typeof dispatchId === "string" && dispatchId !== "" && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) {
+        continue;
+      }
+      const sliceId = parsed?.binding?.sliceId ?? parsed?.binding?.itemId ?? dispatchId;
+      if (typeof sliceId === "string" && sliceId.trim() !== "") live.add(sliceId.trim());
+    } catch {
+      /* ignore unreadable transient descriptor */
+    }
+  }
+  return [...live];
+}
+
+function readDispatchRecordsForWave(projectRoot, planDir) {
+  const dirs = [join(projectRoot, "evidence"), join(projectRoot, planDir, "evidence")];
+  const records = [];
+  for (const dir of dirs) {
+    let entries;
+    try {
+      if (!existsSync(dir) || !lstatSync(dir).isDirectory()) continue;
+      entries = readdirSync(dir);
+    } catch {
+      continue;
+    }
+    for (const name of entries) {
+      if (!/^dispatch-record-.+\.json$/u.test(name)) continue;
+      try {
+        const parsed = JSON.parse(readFileSync(join(dir, name), "utf8"));
+        if (parsed && typeof parsed === "object" && typeof parsed.outcome === "string") records.push(parsed);
+      } catch {
+        /* ignore malformed record */
+      }
+    }
+  }
+  return records;
+}
+
+/**
+ * C43 (Codex parallel wave parity): refuse Codex `wait_agent` while >= 1 Goldfish worker is live
+ * and additional independent `ready` slices in the active feature's slice queue remain unlaunched
+ * below the parallel wave target. Fails open on Windows (single-lane), outside implementation,
+ * when no slice queue exists, or when no Goldfish worker is live.
+ */
+export function evaluateGoldfishWaveGate({
+  projectRoot,
+  commonDir,
+  platform = process.platform,
+  maxWave = DEFAULT_FANOUT_CONFIG.target ?? 4,
+  liveSlices = null,
+  records = null,
+} = {}) {
+  if (platform === "win32") return { ok: true };
+  if (typeof projectRoot !== "string" || projectRoot === "" || typeof commonDir !== "string" || commonDir === "") return { ok: true };
+  const active = readActiveImplementationPlan(projectRoot);
+  if (active === null) return { ok: true };
+  const planDir = dirname(active.planPath);
+  let queue;
+  try {
+    const loc = sliceQueueLocation({ root: resolve(projectRoot), planDir });
+    const src = readSliceQueueSource(loc);
+    queue = JSON.parse(src.bytes.toString("utf8"));
+  } catch {
+    return { ok: true };
+  }
+  const liveIds = Array.isArray(liveSlices) ? liveSlices : readLiveCodexGoldfishSliceIds(projectRoot, commonDir);
+  const cap = Number.isSafeInteger(queue?.limits?.maxConcurrent) && queue.limits.maxConcurrent > 0
+    ? Math.min(queue.limits.maxConcurrent, Number.isSafeInteger(maxWave) && maxWave > 0 ? maxWave : 4)
+    : (Number.isSafeInteger(maxWave) && maxWave > 0 ? maxWave : 4);
+  if (liveIds.length === 0 || liveIds.length >= cap) return { ok: true };
+
+  const dispatchRecords = Array.isArray(records) ? records : readDispatchRecordsForWave(projectRoot, planDir);
+  const status = readyAndLive({ queue, live: liveIds, records: dispatchRecords });
+  if (!status.valid || status.ready.length === 0) return { ok: true };
+
+  const slots = Math.max(0, cap - liveIds.length);
+  const unlaunched = status.ready.slice(0, slots);
+  if (unlaunched.length === 0) return { ok: true };
+
+  return {
+    ok: false,
+    code: "FANOUT-GOLDFISH-WAVE-INCOMPLETE",
+    live: liveIds,
+    unlaunched,
+    reason: `FANOUT-GOLDFISH-WAVE-INCOMPLETE: ${liveIds.length} Goldfish worker(s) running (${liveIds.join(", ")}) while ${status.ready.length} independent ready slice(s) remain unlaunched (${unlaunched.join(", ")}; wave cap ${cap}). Do not call wait_agent after launching a single slice: prepare and spawn the remaining ready sibling slice(s) in parallel first, then wait for the wave together. If a slice must run sequentially, record why first: \`node <plugin-root>/scripts/slice-queue.mjs defer <id> --reason "<why>"\`.`,
+  };
 }

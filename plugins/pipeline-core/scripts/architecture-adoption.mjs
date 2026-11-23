@@ -23,6 +23,23 @@ export { DEFAULT_ROOT, SCHEMA_ADOPTION_STATE, SCHEMA_ADOPTION_PROPOSAL, STATE_AD
 
 const SCRATCH_OUT_REFUSAL = "--out must name a regular file inside this root's own scratch/ directory (never outside scratch/, never through a symlink)";
 
+const CLASS9_REQUIRED_SCOPE_PATHS = Object.freeze(["architecture/map", "project/pipeline.json", "pipeline.user.yaml"]);
+
+function scopeCoversRequiredPath(entries, requiredPath) {
+  const req = requiredPath.replace(/\\/gu, "/").replace(/^\.\/+/u, "").replace(/\/+$/u, "");
+  return entries.some((raw) => {
+    const entry = String(raw ?? "").trim().replace(/\\/gu, "/").replace(/^\.\/+/u, "").replace(/\/+$/u, "");
+    if (entry === "" ) return false;
+    if (entry === "." || entry === "*" || entry === "**") return true;
+    return req === entry || req.startsWith(`${entry}/`);
+  });
+}
+
+function missingClass9ScopeInputs(scopeValue) {
+  const entries = Array.isArray(scopeValue) ? scopeValue : (typeof scopeValue === "string" && scopeValue.trim() !== "" ? [scopeValue] : []);
+  return CLASS9_REQUIRED_SCOPE_PATHS.filter((req) => !scopeCoversRequiredPath(entries, req));
+}
+
 function outsideScratch(rel) {
   return rel === "" || rel === ".." || rel.startsWith("../") || rel.startsWith("..\\") || path.isAbsolute(rel);
 }
@@ -185,6 +202,13 @@ function runCli() {
         process.exit(1);
       }
       const request = prepareAdoptionAuthority({ rootDir, decision, scope, rationale, expiresAt: expires, reviewDate, decidedAt, decisionRef });
+      // C43 (Antigravity Windows finding): warn BEFORE PO signature when approved-scoped omits Class 9 (profile-drift) inputs.
+      if (decision === "approved-scoped") {
+        const missingClass9 = missingClass9ScopeInputs(scope);
+        if (missingClass9.length > 0) {
+          console.error(`WARNING (ADOPTION-CLASS9-SCOPE-GAP): --decision approved-scoped is missing architecture-fitness Class 9 (profile-drift) scope input(s): ${missingClass9.join(", ")}. submit-plan will refuse Class 9 after signing unless your --scope list covers architecture/map, project/pipeline.json, and pipeline.user.yaml.`);
+        }
+      }
       // One byte string feeds both sinks, so the file is byte-identical to the stdout form by construction.
       const bytes = `${JSON.stringify(request, null, 2)}\n`;
       if (outTarget !== null) {

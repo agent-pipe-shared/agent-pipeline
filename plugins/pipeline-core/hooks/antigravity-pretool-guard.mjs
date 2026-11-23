@@ -35,11 +35,10 @@ export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstr
 
 const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
 
-// 17 (runner neutrality): the Antigravity manifest (hooks.json at the plugin root) gives this hook 30 s, so the adapter's own budget has to sit
-// below that: with the old 42 s the host would have killed the hook before it could return its typed fail-closed denial. The shares are
-// derived from the budget the way the Codex adapter derives its own (a cold lifecycle readback legitimately takes about ten seconds; it used to
-// get 4 s here and ended in ETIMEDOUT, which the guard turns into a denial of an innocent call), and the push guard gets the larger share it needs.
-const HOOK_BUDGET_MS = 28_000;
+// 17 / C43 (runner neutrality + Windows cold-cache headroom): the Antigravity manifest (hooks.json at the plugin root) gives this hook 45 s
+// (parity with codex-hooks.json), so the adapter's own budget sits at 42 s and LIFECYCLE_GUARD_BUDGET.capMs = Math.floor(HOOK_BUDGET_MS / 2) = 21 s
+// (preventing cold-cache Windows ETIMEDOUT at the old 14 s cap while still failing closed well inside the 45 s host timeout).
+const HOOK_BUDGET_MS = 42_000;
 
 const LIFECYCLE_GUARD_BUDGET = Object.freeze({
   capMs: Math.floor(HOOK_BUDGET_MS / 2),

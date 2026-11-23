@@ -803,9 +803,19 @@ export function parseCriticDispatchPreflightArgs(argv) {
   return values;
 }
 
+const CRITIC_PREFLIGHT_HELP = `Usage: critic-dispatch-preflight.mjs --root <dir> --spec <path> --base <ref> --candidate <full-oid> [--guardrail <path>]... [--evidence <path>]... [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--registration-commit <full-oid>] [--successor-of <feature-id>]
+       critic-dispatch-preflight.mjs --root <dir> --sweep-evidence <task-id>
+       critic-dispatch-preflight.mjs --help | -h
+
+Preflights a diff-scoped Critic review packet, derives split/delta sizing, and writes the finalization request template.
+`;
+
 if (isDirectInvocation(import.meta.url)) {
   const argv = process.argv.slice(2);
-  try {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(CRITIC_PREFLIGHT_HELP);
+    process.exitCode = 0;
+  } else try {
     const args = parseCriticDispatchPreflightArgs(argv);
     if (args.sweepEvidenceTaskId !== null) {
       const result = enumerateEvidenceArtifacts({ root: args.root, taskId: args.sweepEvidenceTaskId });

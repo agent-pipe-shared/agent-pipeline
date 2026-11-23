@@ -211,6 +211,43 @@ test("C37-ENFORCE-PARALLEL-FULL-SPLIT: parallel-wave-gate enforces FANOUT-WAVE-I
   }
 });
 
+test("C43-CODEX-GOLDFISH-WAVE-GATE: evaluateGoldfishWaveGate enforces FANOUT-GOLDFISH-WAVE-INCOMPLETE until ready disjoint slices launch and respects Windows/deps/defer/cap", async () => {
+  const { evaluateGoldfishWaveGate } = await import("./parallel-wave-gate.mjs");
+  const repo = mkdtempSync(join(tmpdir(), "goldfish-wave-gate-"));
+  const commonDir = join(repo, ".git");
+  try {
+    mkdirSync(join(repo, ".claude"), { recursive: true });
+    mkdirSync(join(repo, "specs", "feat-wave"), { recursive: true });
+    mkdirSync(join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit"), { recursive: true });
+    writeFileSync(join(repo, ".claude", "pipeline-state.json"), JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: { id: "feat-wave", planPath: "specs/feat-wave/prd.md", phase: "implementation" },
+    }));
+    const queue = {
+      schema: "pipeline.slice-queue.v1",
+      feature: "feat-wave",
+      slices: [
+        { id: "slice-a", title: "Module A", state: "ready", tier: "implementor", loadClass: "light", commitMode: "host-commit", writeScope: ["src/a/"], dependsOn: [] },
+        { id: "slice-b", title: "Module B", state: "ready", tier: "implementor", loadClass: "light", commitMode: "host-commit", writeScope: ["src/b/"], dependsOn: [] },
+        { id: "slice-c", title: "Module C", state: "ready", tier: "implementor", loadClass: "light", commitMode: "host-commit", writeScope: ["src/c/"], dependsOn: ["slice-a"] },
+      ],
+    };
+    writeFileSync(join(repo, "specs", "feat-wave", "slice-queue.json"), JSON.stringify(queue, null, 2));
+
+    assert.equal(evaluateGoldfishWaveGate({ projectRoot: repo, commonDir, platform: "linux", liveSlices: [] }).ok, true, "no live Goldfish -> allow wait_agent");
+    const blocked = evaluateGoldfishWaveGate({ projectRoot: repo, commonDir, platform: "linux", liveSlices: ["slice-a"] });
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.code, "FANOUT-GOLDFISH-WAVE-INCOMPLETE");
+    assert.deepEqual(blocked.unlaunched, ["slice-b"], "slice-c depends on slice-a so only slice-b is launchable");
+
+    assert.equal(evaluateGoldfishWaveGate({ projectRoot: repo, commonDir, platform: "win32", liveSlices: ["slice-a"] }).ok, true, "Windows single-lane always allowed");
+    assert.equal(evaluateGoldfishWaveGate({ projectRoot: repo, commonDir, platform: "linux", liveSlices: ["slice-a", "slice-b"] }).ok, true, "once all independent ready slices launch, allow wait_agent");
+    assert.equal(evaluateGoldfishWaveGate({ projectRoot: repo, commonDir, platform: "linux", liveSlices: ["slice-a"], maxWave: 1 }).ok, true, "when wave cap reached, allow wait_agent");
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("C37-ENFORCE-SURGICAL-CRITIC-DELTA: 28 micro-touched files on Round >= 2 stay 1 fast Delta Critic via --numstat, deriveCriticDeltaTargets emits zero prose, and constrainDeltaVerdictToDiffHunks strips CRL-DELTA-FINDING-OUTSIDE-HUNKS idempotently", async () => {
   const { deriveCriticDeltaTargets, constrainDeltaVerdictToDiffHunks } = await import("./critic-delta-targets.mjs");
   const { criticRoundPassed } = await import("./critic-round-pass.mjs");

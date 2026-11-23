@@ -1821,6 +1821,48 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
     const afterStop = run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
     assert.equal(afterStop.status, 0, afterStop.stderr);
     assert.equal(afterStop.stdout.trim(), "");
+
+    // C43-CODEX-GOLDFISH-WAVE-GATE: wait_agent denies with FANOUT-GOLDFISH-WAVE-INCOMPLETE while disjoint ready slices remain unlaunched (non-Windows)
+    if (process.platform !== "win32") {
+      mkdirSync(join(root, "specs", "feat-wave"), { recursive: true });
+      const waveState = JSON.stringify({
+        schema: "pipeline.state.v0",
+        activeFeature: { id: "feat-wave", planPath: "specs/feat-wave/prd.md", phase: "implementation" },
+      });
+      mkdirSync(join(root, "project"), { recursive: true });
+      writeFileSync(join(root, "project", "pipeline-state.json"), waveState);
+      writeFileSync(join(root, ".claude", "pipeline-state.json"), waveState);
+      writeFileSync(join(root, "specs", "feat-wave", "slice-queue.json"), JSON.stringify({
+        schema: "pipeline.slice-queue.v1",
+        feature: "feat-wave",
+        slices: [
+          { id: "slice-a", title: "Module A", state: "ready", tier: "implementor", loadClass: "light", commitMode: "host-commit", writeScope: ["src/a/"], dependsOn: [] },
+          { id: "slice-b", title: "Module B", state: "ready", tier: "implementor", loadClass: "light", commitMode: "host-commit", writeScope: ["src/b/"], dependsOn: [] },
+        ],
+      }, null, 2));
+      writeFileSync(join(nativeDir, `agent-codex-${"1".repeat(32)}.json`), JSON.stringify({
+        schema: "pipeline.native-goldfish-codex-agent.v1",
+        pendingSha256: "a".repeat(64),
+        binding: { dispatchId: "slice-a", sliceId: "slice-a", itemId: "slice-a" },
+        verification: { status: "running" },
+      }), { mode: 0o600 });
+
+      const waveDenied = decision(run({ tool_name: "wait_agent", tool_input: { timeout_ms: 240_000 } }, root));
+      assert.equal(waveDenied.permissionDecision, "deny");
+      assert.match(waveDenied.permissionDecisionReason, /FANOUT-GOLDFISH-WAVE-INCOMPLETE/u);
+      assert.match(waveDenied.permissionDecisionReason, /slice-b/u);
+
+      // Once slice-b is also live, wait_agent is admitted
+      writeFileSync(join(nativeDir, `agent-codex-${"2".repeat(32)}.json`), JSON.stringify({
+        schema: "pipeline.native-goldfish-codex-agent.v1",
+        pendingSha256: "b".repeat(64),
+        binding: { dispatchId: "slice-b", sliceId: "slice-b", itemId: "slice-b" },
+        verification: { status: "running" },
+      }), { mode: 0o600 });
+      const waveAllowed = run({ tool_name: "wait_agent", tool_input: { timeout_ms: 240_000 } }, root);
+      assert.equal(waveAllowed.status, 0, waveAllowed.stderr);
+      assert.equal(waveAllowed.stdout.trim(), "");
+    }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

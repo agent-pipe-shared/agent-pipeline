@@ -824,4 +824,24 @@ describe("D162 S2: adoption retires the new deferral and names the migration", (
     assert.equal(check.ok, true, check.error);
     assert.equal(check.disposition, STATE_APPROVED_SCOPED);
   });
+
+  it("C43: CLI prepare --decision approved-scoped warns on stderr when Class 9 (profile-drift) inputs are missing from --scope", () => {
+    const missingRes = spawnSync(process.execPath, [
+      script, "prepare", "--root", root, "--decision", "approved-scoped", "--scope", "src/",
+      "--rationale", "Scoped adoption missing Class 9 inputs", "--decision-ref", "CLASS9-TEST-1", "--decided-at", "2026-02-01T00:00:00.000Z",
+    ], { encoding: "utf8" });
+    assert.equal(missingRes.status, 0, missingRes.stderr);
+    assert.match(missingRes.stderr, /ADOPTION-CLASS9-SCOPE-GAP/u);
+    assert.match(missingRes.stderr, /architecture\/map/u);
+    assert.match(missingRes.stderr, /project\/pipeline\.json/u);
+    assert.match(missingRes.stderr, /pipeline\.user\.yaml/u);
+
+    const completeRes = spawnSync(process.execPath, [
+      script, "prepare", "--root", root, "--decision", "approved-scoped",
+      "--scope", "src/", "--scope", "architecture", "--scope", "project", "--scope", "pipeline.user.yaml",
+      "--rationale", "Scoped adoption covering Class 9 inputs", "--decision-ref", "CLASS9-TEST-2", "--decided-at", "2026-02-01T00:00:00.000Z",
+    ], { encoding: "utf8" });
+    assert.equal(completeRes.status, 0, completeRes.stderr);
+    assert.doesNotMatch(completeRes.stderr, /ADOPTION-CLASS9-SCOPE-GAP/u);
+  });
 });

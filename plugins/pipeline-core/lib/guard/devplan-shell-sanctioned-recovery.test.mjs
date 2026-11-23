@@ -90,6 +90,12 @@ check('draft shell admits a help question the script answers and explains the on
   assert.match(rendered, /GUARD-DEVPLAN-SHELL: runner-design-readiness-bootstrap\.mjs has no usable help/u);
   assert.doesNotMatch(rendered, /shell write to a dev-plan-gated path/u);
   assert.equal(devPlanShellRefusalHit(`node ${running} --root x`, root, dependencies())?.helpHint, undefined);
+  const briefingScript = fileURLToPath(new URL('../../scripts/dispatch-briefing.mjs', import.meta.url));
+  const briefingHit = devPlanShellRefusalHit(`node ${briefingScript} binding --root ${root}`, root, dependencies());
+  assert.equal(briefingHit?.verdict, 'block');
+  assert.equal(briefingHit?.lane, 'opaque-script-execution');
+  assert.match(briefingHit?.reason ?? '', /Do NOT request a PO override for `dispatch-briefing\.mjs` in draft/u);
+  assert.match(briefingHit?.reason ?? '', /prepare-dispatch\.mjs design-review/u);
 });
 
 

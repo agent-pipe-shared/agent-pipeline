@@ -307,9 +307,20 @@ try {
   process.exit(0); // fail-open: guard is a safety net, not a prison
 }
 if (!filePath) process.exit(0);
-// Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude subagent transcript layout).
+// Authenticated subagent / dispatched worker carriers (set by the runner adapters or Claude host payload / subagent transcript layout).
+// On Codex, codex-pretool-guard.mjs sets PIPELINE_SUBAGENT_CALL="1" for bound workers and "0" for orchestrator/unbound workers;
+// on Claude Code, hooks.json invokes this hook directly (PIPELINE_SUBAGENT_CALL unset) and the Claude host attaches `agent_id`
+// and `agent_type` only on dispatched subagent PreToolUse payloads (never on the parent orchestrator), even when `transcript_path`
+// does not contain `/subagents/`.
+const explicitSubagentEnv = process.env.PIPELINE_SUBAGENT_CALL;
+const isClaudeHostSubagent = explicitSubagentEnv !== "0"
+  && (
+    (typeof parsedInput?.agent_id === "string" && parsedInput.agent_id.trim() !== "")
+    || (typeof parsedInput?.agent_type === "string" && /^(?:pipeline-core:)?goldfish-(?:implementor|mechanic|deep)$/u.test(parsedInput.agent_type.trim()))
+  );
 if (
-  process.env.PIPELINE_SUBAGENT_CALL === "1"
+  explicitSubagentEnv === "1"
+  || isClaudeHostSubagent
   || (typeof parsedInput?.native_child_cwd === "string" && parsedInput.native_child_cwd !== "")
   || /[\\/]subagents[\\/]/u.test(String(parsedInput?.transcript_path ?? ""))
 ) {
