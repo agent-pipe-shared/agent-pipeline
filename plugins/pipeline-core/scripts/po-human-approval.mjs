@@ -16,7 +16,7 @@ import { maintenanceAcknowledgementConfirmationLines } from "../lib/maintenance-
 import { verifyReplacementConfirmationLines } from "../lib/verify-replacement.mjs";
 import { SIGNED_QUALITY_PACKAGE_SCHEMA, describeSignedQualityPackageIntent, physicalQualityPackageFile } from "../lib/signed-quality-package.mjs";
 import { describeGuardMaintenanceWindowRequest } from "../lib/guard-maintenance-window.mjs";
-import { describeHumanGuardOverrideSelection, describeHumanGuardOverrideSignatureRequest } from "../lib/human-guard-override.mjs";
+import { describeHumanGuardOverrideSelection, describeHumanGuardOverrideSignatureRequest, isPipelineUserYamlOverrideIntent } from "../lib/human-guard-override.mjs";
 import { GOVERNANCE_FORK_DISPOSITION_APPROVAL } from "../lib/governance-event-store.mjs";
 import { PORTABLE_AGY_AUTHORSHIP_REQUEST_SCHEMA } from "../lib/portable-agy-authorship-export.mjs";
 import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
@@ -517,7 +517,23 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     const assertReady = () => assertSigningReadyBeforePrompt({ repository, inspection: keyInspection, legacy: args.legacy === true, keys: paths, dependencies });
     if (!(text(args.request) && /(?:^|[\\/])design-approval-request-[a-f0-9]{64}\.json$/u.test(args.request))) {
       const modeRefusal = signingApprovalModeRefusal(readHumanApprovalMode(repository));
-      if (modeRefusal !== null) throw modeRefusal;
+      if (modeRefusal !== null) {
+        let gs1Override = false;
+        if (text(args.request)) {
+          try {
+            const cRepo = realpathSync(repository), cReq = realpathSync(resolve(repository, args.request));
+            if (repoScratchRelativePath(cRepo, cReq) !== null) {
+              const candidateRecord = JSON.parse(read(cReq, "utf8"));
+              if (candidateRecord?.schema === "pipeline.human-guard-override-signature-digest.v1") {
+                gs1Override = isPipelineUserYamlOverrideIntent({ rootDir: repository, pluginRoot: PLUGIN_ROOT, scriptPath: SCRIPT, signatureRequest: candidateRecord });
+              }
+            }
+          } catch { gs1Override = false; }
+        } else if (SHA.test(args.intentSha256 ?? "")) {
+          gs1Override = isPipelineUserYamlOverrideIntent({ rootDir: repository, pluginRoot: PLUGIN_ROOT, scriptPath: SCRIPT, intentSha256: args.intentSha256 });
+        }
+        if (!gs1Override) throw modeRefusal;
+      }
     }
     if (!text(args.request)) assertReady();
     let scratchProofPath = null; let scratchSignerPath = null; let scratchRequestRecord = null; let scratchRequestSha256 = null;

@@ -28,7 +28,7 @@ export { LIFECYCLE_NEXT_ACTION_LINE_PREFIX, classifyNonLiftableGuardDenials } fr
 export { humanGuardAuditLockRecoveryLine, humanGuardRouteUnavailableReason, previewHumanGuardRecovery, readConsumedOverrideCapabilities, recordHumanGuardDenial } from "./human-guard-override-c34-5-core.mjs";
 export { BRIEFED_TEST_AUTHORIZATION_SCHEMA, BRIEFED_TEST_CHANGE_KIND, briefedAuthorizationId, buildHumanGuardOverrideSignatureIntent, indexHumanGuardOverrideSelection, planHumanGuardOverride, prepareHumanGuardOverrideAuthorization, prepareHumanGuardOverrideForSignature, refreezeHumanGuardOverridePlan } from "./human-guard-override-c34-6-core.mjs";
 export { authorizeHumanGuardOverride, authorizeHumanGuardOverrideBySignature, inspectHumanGuardOverrideAudit, observeHumanGuardOverrideGovernanceConsumption, repairHumanGuardOverrideAudit, verifyHumanGuardOverrideAudit } from "./human-guard-override-c34-7-core.mjs";
-export { HGO_TRUST_ANCHOR_NEW_KEY_CONFIRMATION_REQUIRED, createBriefedTestChangeAuthorization, describeHumanGuardOverrideSelection, describeHumanGuardOverrideSignatureRequest, humanGuardOverrideInternals, readActiveBriefedTestAuthorizations } from "./human-guard-override-c34-8-core.mjs";
+export { HGO_TRUST_ANCHOR_NEW_KEY_CONFIRMATION_REQUIRED, createBriefedTestChangeAuthorization, describeHumanGuardOverrideSelection, describeHumanGuardOverrideSignatureRequest, humanGuardOverrideInternals, isPipelineUserYamlOverrideIntent, readActiveBriefedTestAuthorizations } from "./human-guard-override-c34-8-core.mjs";
 export { HumanGuardOverrideError, convertPatchEnvelopeToUnifiedDiff } from "./human-guard-override-patch-core.mjs";
 
 const HGO_SIGNATURE_INTENT_KIND = "guard-override";

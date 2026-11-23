@@ -987,9 +987,9 @@ test("C60: approved mini-profile v8 feature registers lifecycle.json with an imm
     specPath, specSha256: sha(specBytes),
   };
   const submission = {
-    schema: "pipeline.plan-submission.v2", featureId, planPath: prdPath, planSha256: sha(prdBytes),
+    schema: PLAN_SUBMISSION_SCHEMA, featureId, planPath: prdPath, planSha256: sha(prdBytes),
     specPath, specSha256: sha(specBytes), profile: "mini", profileSha256: "5".repeat(64),
-    submittedBy: "agent", submittedAt: "2026-11-23T12:00:00.000Z", revision: 1,
+    submittedBy: "agent", submittedAt: "2026-11-23T12:00:00.000Z",
   };
   const approval = {
     schema: "pipeline.plan-approval.v8", submissionSha256: sha256CanonicalJson(submission),

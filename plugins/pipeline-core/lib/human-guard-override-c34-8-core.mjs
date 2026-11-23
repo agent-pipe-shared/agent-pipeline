@@ -404,6 +404,22 @@ export function describeHumanGuardOverrideSignatureRequest(record, {rootDir, plu
   } catch { return null; }
 }
 
+/** C61: true only for a genuine, unexpired, indexed HGO override whose eligiblePaths include pipeline.user.yaml (GS-1). */
+export function isPipelineUserYamlOverrideIntent({ rootDir, pluginRoot, scriptPath, intentSha256 = null, signatureRequest = null, spawn = spawnSync } = {}) {
+  const targetsUserYaml = (planned) => Array.isArray(planned?.eligiblePaths)
+    && planned.eligiblePaths.some((path) => typeof path === "string" && path.replace(/\\/gu, "/").toLowerCase() === "pipeline.user.yaml");
+  try {
+    if (signatureRequest !== null && signatureRequest !== undefined) {
+      const description = describeHumanGuardOverrideSignatureRequest(signatureRequest, { rootDir, pluginRoot, scriptPath, spawn });
+      return description?.resolved === true && targetsUserYaml(description.fullReviewMaterial);
+    }
+    if (!SHA256.test(intentSha256 ?? "")) return false;
+    const repo = topology(rootDir, spawn);
+    const { planned } = readIndexedDisclosurePlan({ repo, intentSha256, nowMs: Date.now() });
+    return targetsUserYaml(planned);
+  } catch { return false; }
+}
+
 export const humanGuardOverrideInternals = {
   canonical,
   sha,

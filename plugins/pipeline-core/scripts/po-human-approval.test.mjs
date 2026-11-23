@@ -7198,6 +7198,49 @@ for (const [label, schema] of M2_SIGN_KINDS) {
   });
 }
 
+test("C61: GS-1 HGO override targeting uncommitted pipeline.user.yaml bypasses PO-SIGN-APPROVAL-MODE-UNCOMMITTED while non-GS-1 HGO overrides still refuse", { skip: REQUIRES_OPENSSL }, async () => {
+  const dirs = hgoFixtureDirs();
+  try {
+    keyFixture(dirs.directory);
+    anchorFixtureKey(dirs.repoRoot, dirs.directory);
+    writeFileSync(join(dirs.repoRoot, "pipeline.user.yaml"), 'schema: "pipeline.user.v3"\ngates:\n  human_approval: "signature"\n# uncommitted edit\n');
+    // 1. Real GS-1 override targeting pipeline.user.yaml: bare --intent-sha256 passes PO-SIGN-APPROVAL-MODE-UNCOMMITTED and signs.
+    const gs1 = armHgoRequest(dirs.repoRoot, { file_path: "pipeline.user.yaml", content: 'schema: "pipeline.user.v3"\ngates:\n  human_approval: "signature"\n' });
+    const bareResult = await runHumanApproval(
+      ["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--intent-sha256", gs1.intent.sha256],
+      disclosureChannel({ readConfirmation: () => "approve", readPassphrase: () => TEST_PASSPHRASE }),
+    );
+    assert.equal(bareResult.ok, true, JSON.stringify(bareResult));
+    // 2. Real GS-1 override via --request scratch/hgo-gs1-request.json also passes PO-SIGN-APPROVAL-MODE-UNCOMMITTED.
+    mkdirSync(join(dirs.repoRoot, "scratch"), { recursive: true });
+    const reqPath = "scratch/hgo-gs1-request.json";
+    writeFileSync(join(dirs.repoRoot, reqPath), JSON.stringify({
+      schema: "pipeline.human-guard-override-signature-digest.v1",
+      requestSha256: gs1.requestSha256,
+      planSha256: gs1.planSha256,
+      selectionSha256: gs1.intent.value.subjectSha256,
+      intentSha256: gs1.intent.sha256,
+    }, null, 2));
+    const reqResult = await runHumanApproval(
+      ["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--request", reqPath],
+      disclosureChannel({ readConfirmation: () => "approve", readPassphrase: () => TEST_PASSPHRASE }),
+    );
+    assert.equal(reqResult.ok, true, JSON.stringify(reqResult));
+    // 3. Real HGO override targeting a different file while pipeline.user.yaml is uncommitted MUST still refuse before prompt/spawn.
+    const other = armHgoRequest(dirs.repoRoot, { file_path: "notes.md", content: "unrelated edit\n" });
+    let asked = 0, spawned = 0;
+    await assert.rejects(
+      async () => runHumanApproval(
+        ["sign-intent", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--intent-sha256", other.intent.sha256],
+        disclosureChannel({ readConfirmation: () => { asked++; return "approve"; }, spawn: () => { spawned++; throw Error("unexpected"); } }),
+      ),
+      (error) => error.code === "PO-SIGN-APPROVAL-MODE-UNCOMMITTED",
+    );
+    assert.equal(asked, 0);
+    assert.equal(spawned, 0);
+  } finally { cleanup(dirs); }
+});
+
 /* ------------------------------------------------------------------------- *
  * C30I-S6 (queue C30-21, criterion AC-109): a signing step that fails (a mistyped
  * passphrase makes OpenSSL exit non-zero) ends the ceremony cleanly, so the next
