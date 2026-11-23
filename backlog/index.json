@@ -3,12 +3,12 @@
   "generatedFrom": {
     "items": "backlog/items/*.md",
     "ledger": "backlog/transitions.ndjson",
-    "transitionHead": "ed303f4164ed2eea87f49c0f81cdd0b3f57f3dc13760037ea9ee1320e80a0e40"
+    "transitionHead": "104f76df23e2fc5cc0c59a75aa8bdc166792ee2f800ba19d4c735607eec603bd"
   },
   "counts": {
-    "open": 177,
+    "open": 174,
     "in_progress": 0,
-    "closed": 911,
+    "closed": 914,
     "rejected": 3,
     "deferred": 12
   },
@@ -2358,13 +2358,17 @@
     },
     {
       "id": "pipeline.candidate-22-open-follow-ups",
-      "status": "open",
+      "status": "closed",
       "type": "defect",
       "owner": "pipeline",
       "created": "2026-11-09",
       "source": "Elephant triage of the Claude and Codex greenfield reports and their loop chapters while building candidate 22; the chain is in specs/sprint-alfred-epic/evidence/held-patches/c22-chain/",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "dd7fa80c5c894c2e800846d15f3c29291dcf863b",
+      "closureEvidence": "specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md"
     },
     {
       "id": "pipeline.candidate11-follow-ups",
@@ -2946,13 +2950,17 @@
     },
     {
       "id": "pipeline.codex-greenfield-report-findings",
-      "status": "open",
+      "status": "closed",
       "type": "defect",
       "owner": "pipeline",
       "created": "2026-11-09",
       "source": "forensic analysis written by the Codex greenfield run on build 0.7.0+codex.20261109080736.4b9add3, secured on PO request 2026-11-09; the report itself stays in that private consumer repository",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "dd7fa80c5c894c2e800846d15f3c29291dcf863b",
+      "closureEvidence": "specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md"
     },
     {
       "id": "pipeline.codex-lifecycle-guard-can-contradict-ready-bootstrap",
@@ -8462,7 +8470,7 @@
       "created": "2026-11-10",
       "source": "Claude greenfield report (592 Elephant messages, 69 percent cache reads); PO tile 2026-11-10",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "batman"
     },
     {
       "id": "pipeline.mechanical-proof-of-complete-prior-input-consumption-across-restart",
@@ -9465,13 +9473,17 @@
     },
     {
       "id": "pipeline.p0-p1-findings-round-3-toolbox-and-glossover",
-      "status": "open",
+      "status": "closed",
       "type": "workflow-improvement",
       "owner": "pipeline",
       "created": "2026-10-27",
       "source": "PO intake message and the consumer hand-overs of 2026-10-27 (see the item body)",
       "deferred": false,
-      "sprint": "alfred"
+      "sprint": "alfred",
+      "closedAt": "2026-11-23",
+      "closureRepository": "self",
+      "closureCommit": "dd7fa80c5c894c2e800846d15f3c29291dcf863b",
+      "closureEvidence": "specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md"
     },
     {
       "id": "pipeline.parallel-goldfish-dispatches-race-on-shared-checkout",

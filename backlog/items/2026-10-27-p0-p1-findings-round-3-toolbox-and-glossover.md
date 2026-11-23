@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.p0-p1-findings-round-3-toolbox-and-glossover
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 sprint: alfred
 source: "PO intake message and the consumer hand-overs of 2026-10-27 (see the item body)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: dd7fa80c5c894c2e800846d15f3c29291dcf863b
+closure_evidence: specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md
 ---
 
 # P0 and P1 findings, round 3: Toolbox D31-D52 and Glossover PF-82..PF-86

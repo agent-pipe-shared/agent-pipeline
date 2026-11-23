@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.candidate-22-open-follow-ups
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-09
 source: Elephant triage of the Claude and Codex greenfield reports and their loop chapters while building candidate 22; the chain is in specs/sprint-alfred-epic/evidence/held-patches/c22-chain/
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: dd7fa80c5c894c2e800846d15f3c29291dcf863b
+closure_evidence: specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md
 ---
 
 # Candidate 22: what was built only partly, what was not built, and what the next greenfield must recheck

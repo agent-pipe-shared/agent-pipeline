@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-greenfield-report-findings
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-09
 source: "forensic analysis written by the Codex greenfield run on build 0.7.0+codex.20261109080736.4b9add3, secured on PO request 2026-11-09; the report itself stays in that private consumer repository"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: dd7fa80c5c894c2e800846d15f3c29291dcf863b
+closure_evidence: specs/sprint-alfred-epic/plans/c37/backlog-alfred-closure-inventory-2026-11-22.md
 ---
 
 # Findings of the Codex greenfield forensic report (build 20261109080736.4b9add3)

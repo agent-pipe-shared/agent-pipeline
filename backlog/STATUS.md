@@ -183,7 +183,7 @@
 | pipeline.budget-exhaustion-is-a-checkpoint-the-elephant-answers-not-a-failed-stop | closed | defect | pipeline | alfred | 2026-10-27 | — | — |
 | pipeline.budget-guard-test-suite-silent-pass | closed | defect | pipeline | nova-b | 2026-09-06 | — | Nova B -- guard-dispatch-budget.test.mjs imports its module at the test file's own module scope. If that guard's entrypoint gate ever regresses to an unconditional top-level body, the import calls process.exit at module-evaluation time and node --test reports the whole file as ONE PASSING TEST with no assertion having run. The sibling suite guard-dispatch.test.mjs had the identical shape and it was removed in e4aeb8fe; this one was on that package's no-go list and was carried forward in a commit message body, which is not a tracked mitigation. |
 | pipeline.calibration-twins-should-have-one-canonical-writer-and-a-derived-copy | closed | workflow-improvement | pipeline | nova-b | 2026-09-13 | — | Nova B — two tracked calibration authorities multiply review/signature work and make a small configuration repair look like two unrelated protected changes. |
-| pipeline.candidate-22-open-follow-ups | open | defect | pipeline | alfred | 2026-11-09 | — | — |
+| pipeline.candidate-22-open-follow-ups | closed | defect | pipeline | alfred | 2026-11-09 | — | — |
 | pipeline.candidate11-follow-ups | open | workflow-improvement | pipeline | batman | 2026-10-30 | — | — |
 | pipeline.canonical-verify-evidence-path | closed | workflow-improvement | pipeline | — | 2026-08-18 | — | — |
 | pipeline.canonical-worktree-lifecycle | closed | defect | pipeline | — | 2026-07-19 | — | Sentinel recovery baseline; no completion claim. |
@@ -227,7 +227,7 @@
 | pipeline.codex-design-readiness-child-rejects-valid-review | closed | defect | pipeline | alfred | 2026-09-28 | — | — |
 | pipeline.codex-dispatch-passes-no-model-or-effort-and-observes-none | open | defect | pipeline | nightwing | 2026-11-19 | — | — |
 | pipeline.codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root | closed | defect | pipeline | alfred | 2026-11-21 | — | — |
-| pipeline.codex-greenfield-report-findings | open | defect | pipeline | alfred | 2026-11-09 | — | — |
+| pipeline.codex-greenfield-report-findings | closed | defect | pipeline | alfred | 2026-11-09 | — | — |
 | pipeline.codex-lifecycle-guard-can-contradict-ready-bootstrap | closed | defect | pipeline | nova-b | 2026-09-20 | — | — |
 | pipeline.codex-own-session-audit-export-missing | closed | workflow-improvement | pipeline | alfred | 2026-09-29 | — | — |
 | pipeline.codex-plugin-validator-host-parity | closed | workflow-improvement | pipeline | — | 2026-07-19 | — | Sentinel recovery baseline; no completion claim. |
@@ -639,7 +639,7 @@
 | pipeline.marketplace-install-topology-unattested | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.material-intake-bootstrap-bind-has-no-sanctioned-path-to-a-passing-plan-gate | closed | defect | pipeline | — | 2026-08-19 | — | — |
 | pipeline.materialize-architecture-leaves-inventory-json-as-the-empty-scaffold | open | defect | pipeline | none | 2026-10-18 | — | — |
-| pipeline.measure-elephant-admin-load-next-round | open | workflow-improvement | pipeline | alfred | 2026-11-10 | — | — |
+| pipeline.measure-elephant-admin-load-next-round | open | workflow-improvement | pipeline | batman | 2026-11-10 | — | — |
 | pipeline.mechanical-proof-of-complete-prior-input-consumption-across-restart | closed | requirement | pipeline | nova | 2026-08-29 | — | — |
 | pipeline.merged-into-frontmatter-key-documented-but-unsupported | closed | defect | pipeline | — | 2026-08-17 | — | — |
 | pipeline.missing-docs-adr-directory-blocks-implementation-entry | closed | defect | pipeline | alfred | 2026-10-26 | — | — |
@@ -714,7 +714,7 @@
 | pipeline.owned-gitignore-without-evidence-breaks-every-item-governed-host-commit | open | defect | pipeline | none | 2026-10-19 | — | — |
 | pipeline.p-ac-11-four-dimensions-declared-but-inert | closed | defect | pipeline | — | 2026-08-16 | 2026-09-15 | — |
 | pipeline.p-ac-11-lifecycleevents-still-has-no-owner-or-expiry | closed | defect | pipeline | — | 2026-08-17 | 2026-09-15 | — |
-| pipeline.p0-p1-findings-round-3-toolbox-and-glossover | open | workflow-improvement | pipeline | alfred | 2026-10-27 | — | — |
+| pipeline.p0-p1-findings-round-3-toolbox-and-glossover | closed | workflow-improvement | pipeline | alfred | 2026-10-27 | — | — |
 | pipeline.parallel-goldfish-dispatches-race-on-shared-checkout | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
 | pipeline.parallel-work-in-one-checkout-is-unsafe | open | defect | pipeline | batman | 2026-10-04 | — | — |
 | pipeline.part-a-limitation-2-orphaned-by-the-r2-rework | closed | defect | pipeline | — | 2026-08-07 | 2026-09-06 | — |
@@ -1111,8 +1111,8 @@
 
 ## Counts
 
-- open: 177
+- open: 174
 - in_progress: 0
-- closed: 911
+- closed: 914
 - rejected: 3
 - deferred: 12
