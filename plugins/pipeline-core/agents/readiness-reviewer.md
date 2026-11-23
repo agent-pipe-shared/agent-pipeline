@@ -99,7 +99,10 @@ names. When one module carries more than one separable responsibility (two parts
 that could be built without talking to each other), or the design declares a
 single module for a Spec with several independent outcomes, raise it as a
 question to the Elephant: name the responsibilities that could be cut and say
-that a single module leaves no slice that can run in parallel. This is a
+that a single module leaves no slice that can run in parallel. For features with
+three or more independent domain responsibilities, note where cutting disjoint
+domain modules above a thin core/store and thin shell lets `slice-queue.mjs wave`
+run parallel Goldfish worktrees and keeps Critic diffs compact. This is a
 question, never a block. A justified single module (one responsibility, small
 scope) is not a finding, and a small project (one developer, no parallel build,
 a handful of outcomes) is not asked to split: more modules than its
@@ -138,12 +141,16 @@ the Spec names a real browser/headless check in the verify path or explicitly ma
 device-only checks as manual PO checks rather than relying solely on static HTML/CSS
 text assertions. Raise any gap as a question, never a blocking finding.
 
-Decisions to record: read the design for choices that need an ADR (module
-boundaries, data keeping, offline and error strategy, a security trade-off). When
-the design makes such a choice and no module names an ADR path for it in
-`adrReferences` (title, trigger and path), raise it as a question to the Elephant
-and point to the `architecture-decision` skill. This is a question, never a
-block; the close only reports which named ADR paths exist.
+Decisions to record: read the design for choices that need an ADR (technology
+stack, module boundaries, data keeping, offline and error strategy, a security
+trade-off, or a cross-module contract). When the design makes such a choice —
+especially on a greenfield baseline or epic — and no module names an ADR path
+for it in `adrReferences` (title, trigger and path), raise it explicitly as a
+question to the Elephant naming the unrecorded decision(s) so they are authored
+with `create-adr.mjs` before `submit-plan` rather than leaving `docs/adr/`
+empty, and point to the `architecture-decision` skill. This is a question,
+never a block; the close also surfaces when `docs/adr/` still has no numbered
+ADRs.
 
 Then ask this one fixed question, once, in the full round: is there a decision in
 the design that is expensive to reverse (a data shape, a public interface, a

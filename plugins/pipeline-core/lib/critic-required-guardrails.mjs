@@ -25,7 +25,7 @@ import {
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const PATH_MAX = 240;
 const CANDIDATE_SOURCE_MAX_BYTES = 16 * 1024 * 1024;
-const MANIFEST_PATH = ".claude/pipeline.yaml";
+const MANIFEST_PATHS = Object.freeze(["project/pipeline.yaml", ".claude/pipeline.yaml"]);
 
 export class CriticGuardrailDerivationError extends Error {
   constructor(code, message) {
@@ -105,10 +105,10 @@ export function deriveRequiredCriticGuardrails({ root, candidate, base = null, c
   const files = candidateInventory(root, candidate);
   const byPath = new Map(files.map((file) => [file.path, file]));
   onStage("manifest");
-  const manifestFile = byPath.get(MANIFEST_PATH);
-  if (!manifestFile?.readable) fail("CDP-MANIFEST", "Candidate manifest is absent or unreadable.");
+  const manifestPath = MANIFEST_PATHS.find((path) => byPath.get(path)?.readable) ?? null;
+  if (!manifestPath) fail("CDP-MANIFEST", "Candidate manifest is absent or unreadable.");
   let manifest;
-  try { manifest = parseYaml(candidateText(root, candidate, MANIFEST_PATH)); }
+  try { manifest = parseYaml(candidateText(root, candidate, manifestPath)); }
   catch { fail("CDP-MANIFEST", "Candidate manifest cannot be parsed."); }
   onStage("governance");
   const changed = changedPaths !== null

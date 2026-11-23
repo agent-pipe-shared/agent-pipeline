@@ -62,6 +62,7 @@ export {
   REPO_ROOT_PLACEHOLDER,
   HOME_PLACEHOLDER,
   HOST_PATH_PLACEHOLDER,
+  DEFAULT_CAPTURE_TIMEOUT_MS,
   findRepoRoot,
   redactText,
   findResidualHostPath,
@@ -78,16 +79,17 @@ export {
 export function parseArgs(argv) {
   const sepIndex = argv.indexOf("--");
   if (sepIndex < 0) {
-    throw new Error("usage: capture-evidence.mjs --out <path> --label <label> -- <command> [args...]");
+    throw new Error("usage: capture-evidence.mjs --out <path> --label <label> [--format text|json] [--timeout <seconds>] -- <command> [args...]");
   }
   const flags = argv.slice(0, sepIndex);
   const command = argv.slice(sepIndex + 1);
   if (command.length === 0) {
-    throw new Error("usage: capture-evidence.mjs --out <path> --label <label> -- <command> [args...]");
+    throw new Error("usage: capture-evidence.mjs --out <path> --label <label> [--format text|json] [--timeout <seconds>] -- <command> [args...]");
   }
   let out;
   let label;
   let format = "text";
+  let timeoutMs;
   for (let i = 0; i < flags.length; i += 1) {
     if (flags[i] === "--out") {
       out = flags[i + 1];
@@ -98,14 +100,22 @@ export function parseArgs(argv) {
     } else if (flags[i] === "--format") {
       format = flags[i + 1];
       i += 1;
+    } else if (flags[i] === "--timeout") {
+      const raw = flags[i + 1];
+      const seconds = typeof raw === "string" && /^\d+$/u.test(raw) ? Number.parseInt(raw, 10) : NaN;
+      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
+        throw new Error("usage: capture-evidence.mjs --timeout must be an integer number of seconds between 1 and 3600");
+      }
+      timeoutMs = seconds * 1000;
+      i += 1;
     } else {
-      throw new Error(`usage: capture-evidence.mjs --out <path> --label <label> -- <command> [args...] (unrecognized flag ${flags[i]})`);
+      throw new Error(`usage: capture-evidence.mjs --out <path> --label <label> [--format text|json] [--timeout <seconds>] -- <command> [args...] (unrecognized flag ${flags[i]})`);
     }
   }
   if (!out) throw new Error("usage: capture-evidence.mjs requires --out <path>");
   if (!label) throw new Error("usage: capture-evidence.mjs requires --label <label>");
   if (!["text", "json"].includes(format)) throw new Error("usage: capture-evidence.mjs --format must be text or json");
-  return { out, label, command, format };
+  return { out, label, command, format, ...(timeoutMs === undefined ? {} : { timeoutMs }) };
 }
 
 /**

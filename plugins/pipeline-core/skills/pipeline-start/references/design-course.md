@@ -197,6 +197,25 @@ was needed; capability evidence is not an Advisor answer.
    release compare the dispatches that touched large files with those that did
    not (tool uses, correction rounds, Critic findings) and move the numbers on
    that evidence.
+   Parallel-wave slicing guideline (soft, non-blocking): when a feature or
+   greenfield design delivers three or more distinct domain responsibilities
+   (for example independent screens, workflows, or services above a shared
+   core/store), prefer cutting a thin shared foundation module, disjoint domain
+   modules with explicit `publicContracts`, and a thin integration/shell module
+   so `slice-queue.mjs wave` can fan out independent slices in parallel
+   worktrees and keep Critic diffs compact. Keep this as a soft design
+   guideline: never split a small single-responsibility feature artificially.
+   Architecture Decision Records (ADRs) in draft: before `submit-plan`, author
+   a numbered ADR via `node <plugin-root>/scripts/create-adr.mjs --root <root>
+   --slug <slug> --title "<title>"` (or `--from-design` after declaring the
+   path in `adrReferences`) for every significant, hard-to-reverse choice in
+   the design (technology stack, persistence/offline strategy, security/auth
+   boundary, cross-module contract, or module cut), link each ADR path in the
+   affected module's `adrReferences`, and refresh digests once with
+   `create-adr.mjs --root <root> --refresh`. Do not leave `docs/adr/` empty
+   when an epic or greenfield design establishes foundational architecture
+   choices; draft ADRs travel inside the same bundled design approval with no
+   extra PO signature.
 5. Establish an exact current submission with `submit-plan` when needed. This
    is mechanical agent work, not another PO permission. Inspect the resulting
    state. For `epic`/`feature`, use `present-plan --by <presenter>

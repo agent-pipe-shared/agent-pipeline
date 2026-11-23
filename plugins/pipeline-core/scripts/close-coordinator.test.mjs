@@ -777,6 +777,35 @@ test("process: write-cleanup-receipt produces the private receipt the coordinato
   rmSync(frozen.root, { recursive: true, force: true });
 });
 
+test("C55: write-cleanup-receipt and drive re-run cleanup-complete when cleanup.status is uncertain, then allow closed-local", () => {
+  const fx = processFixture("receipt-uncertain-retry");
+  try {
+    const uncertainPath = join(fx.evidenceDirectory, "uncertain-cleanup.json");
+    writeFileSync(uncertainPath, `${JSON.stringify({
+      schema: "pipeline.close-cleanup-receipt.v1",
+      status: "uncertain",
+      candidateOid: fx.candidateOid,
+      candidateTree: fx.candidateTree,
+      evidenceDigest: "b".repeat(64),
+    }, null, 2)}\n`, { mode: 0o600 });
+    fx.transition("cleanup-complete", ["--evidence", uncertainPath]);
+    // Once orphans are cleared, write-cleanup-receipt is admitted from cleanup-complete (uncertain).
+    const rewritten = invoke(["write-cleanup-receipt", "--root", fx.root, "--lifecycle", fx.lifecycle]);
+    assert.equal(rewritten.status, "complete");
+    // And drive --phase cleanup-complete --apply upgrades cleanup.status to complete cleanly.
+    const driven = invoke(["drive", "--root", fx.root, "--lifecycle", fx.lifecycle, "--actor", "po", "--phase", "cleanup-complete", "--apply"]);
+    assert.equal(driven.status, "applied");
+    assert.equal(driven.phaseAfter, "cleanup-complete");
+    // Once cleanup.status is already complete, write-cleanup-receipt refuses with CLOSE-CLEANUP-PHASE.
+    const redundant = invoke(["write-cleanup-receipt", "--root", fx.root, "--lifecycle", fx.lifecycle], 2);
+    assert.equal(redundant.code, "CLOSE-CLEANUP-PHASE");
+    // closed-local now succeeds.
+    fx.transition("closed-local");
+  } finally {
+    rmSync(fx.root, { recursive: true, force: true });
+  }
+});
+
 // Candidate 17 (runner neutrality): the closing session's own descriptor is derived for the runner that is closing. It used to be hard-coded to
 // claude, so on Codex the own `codex-<id>` descriptor counted as foreign and the receipt could never become complete.
 function runnerEnv(overrides) {

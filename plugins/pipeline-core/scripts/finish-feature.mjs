@@ -28,7 +28,7 @@ import { SBOM_OVERRIDE_CODES, createSbomOverrideRequest, verifySbomOverrideProof
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { gateChangeWayOutText, gateDefinitionRuleFor } from "../lib/gate-definition-changes.mjs";
 import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
-import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectUncoveredDispatchChecks, fail, flagPairs, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
 
 export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
 
@@ -634,6 +634,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         }
       }
       if (requalify) stages.push("requalify-candidate");
+      if (discardConsumedUntrackedResumeHint(root, { runGit: (args) => runner("git", args), ...(deps.anyConsumptionReceiptFn === undefined ? {} : { anyConsumptionReceiptFn: deps.anyConsumptionReceiptFn }) })) stages.push("discard-consumed-resume-hint");
       stages.push("verify-candidate");
       const verify = runner(process.execPath, [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath]);
       if (verify?.status !== 0) {
@@ -908,7 +909,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
     }); if (final.stop) return final.stop;
     phase = "final-verify-green";
   }
-  if (phase === "final-verify-green") {
+  if (phase === "final-verify-green" || (phase === "cleanup-complete" && observed.value?.coordinator?.cleanup?.status === "uncertain")) {
     const cleanup = step("cleanup-complete", () => {
       const driven = coordinate("drive", { root, lifecycle: id, actor, phase: "cleanup-complete", apply: true }, "ONESHOT-CLEANUP");
       if (driven?.status !== "applied") fail("ONESHOT-CLEANUP", String(driven?.message ?? `cleanup-complete was not applied (${driven?.status})`));
@@ -942,11 +943,13 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
     const repositoryMode = remotes.length === 0 ? null : { declared: "local-only", remotes, status: "calibration-behind-the-remote", next: "Correct it before the push, in this same feature, as its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (push-init names the step; no signature): the Critic carry admits exactly that one-token change, and Verify runs again on the new HEAD." };
     let dispatchCheckCoverage = null;
     try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...pushEvidenceStep(closedFeatureId),
+    let adrCoverage = null;
+    try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
+    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
       ...(followUp === null ? {} : { followUp }),
       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
   }
   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
 }

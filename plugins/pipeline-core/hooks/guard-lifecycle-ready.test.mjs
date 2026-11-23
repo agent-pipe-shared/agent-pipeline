@@ -359,13 +359,13 @@ test("a not-ready session admits the help flag of a script that answers it and r
       const [name, flag] = tail.split(" ");
       assert.deepEqual(evaluateLifecycleReadyGuard(bash(`node ${scriptPath(name)} ${flag}`), dependencies), { exitCode: 0, stderr: "" }, tail);
     }
-    // Candidate 33: critic-split-merge gained a help branch and is listed as answering it; audit-index.mjs has none (it rejects an unknown flag without a usage text), so it stays refused.
-    for (const tail of ["audit-index.mjs --help", "close-coordinator.mjs -h", "dispatch-briefing.mjs --help --root x"]) {
+    // Candidate 33/45: critic-split-merge and audit-index gained help branches; pipeline-start-preflight.mjs has none (it would run instead of printing usage), so it stays refused.
+    for (const tail of ["pipeline-start-preflight.mjs --help", "close-coordinator.mjs -h", "dispatch-briefing.mjs --help --root x"]) {
       const [name, ...rest] = tail.split(" ");
       const refused = evaluateLifecycleReadyGuard(bash(`node ${scriptPath(name)} ${rest.join(" ")}`), dependencies);
       assert.equal(refused.exitCode, 2, tail);
       assert.match(refused.stderr, /GUARD-LIFECYCLE-NOT-READY/u, tail);
-      assert.match(refused.stderr, { "audit-index.mjs --help": /audit-index\.mjs has no usable help: --help would start the script/u, "close-coordinator.mjs -h": /close-coordinator\.mjs answers --help, not -h/u }[tail] ?? /^(?![\s\S]*has no usable help:)/u, tail);
+      assert.match(refused.stderr, { "pipeline-start-preflight.mjs --help": /pipeline-start-preflight\.mjs has no usable help: --help would start the script/u, "close-coordinator.mjs -h": /close-coordinator\.mjs answers --help, not -h/u }[tail] ?? /^(?![\s\S]*has no usable help:)/u, tail);
     }
   } finally { rmSync(path, { recursive: true, force: true }); }
 });
@@ -890,7 +890,6 @@ test("consumer sessions cannot mutate Pipeline sources, cachebusters or plugin i
     const commands = [
       `python3 /tools/update_plugin_cachebuster.py ${outside}/plugins/pipeline-core`,
       "codex plugin add pipeline-core@agent-pipeline-local",
-      "/home/operator/.codex/packages/current/codex plugin remove pipeline-core@agent-pipeline-local",
       "codex plugin marketplace update agent-pipeline-local",
       `git -C ${outside} commit -m drift`,
       `sed -i s/old/new/ ${outside}/plugins/pipeline-core/.codex-plugin/plugin.json`,
@@ -912,6 +911,16 @@ test("consumer sessions cannot mutate Pipeline sources, cachebusters or plugin i
       assert.equal(result.exitCode, 2, command);
       assert.match(result.stderr, /marketplace metadata/u, command);
     }
+    const uninstallCommand = "/home/operator/.codex/packages/current/codex plugin remove pipeline-core@agent-pipeline-local";
+    assert.equal(isForbiddenCrossRepositoryMutation(uninstallCommand, path), true, uninstallCommand);
+    const uninstallResult = evaluateLifecycleReadyGuard(bash(uninstallCommand), {
+      projectDir: path,
+      requireProjectOnboardingReadyFn() {
+        return { schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" };
+      },
+    });
+    assert.equal(uninstallResult.exitCode, 2, uninstallCommand);
+    assert.match(uninstallResult.stderr, /PO-UNINSTALL-HUMAN-ONLY/u, uninstallCommand);
     // AC-197 group E2 (QG-04 justification, bounded to this one command): e02c40247 (AC-240) made a
     // git -C form whose directory lies outside the project unadmittable for every subcommand, status
     // included, so it is no longer a read-only diagnostic and the guard refuses it. The same
@@ -6175,7 +6184,7 @@ test("NOVA-LCR-HGO-1: an unusable override store leaves the plain grammar refusa
 
 /** Cross-repository denials whose tool input HGO can classify, so a capability can actually be armed. */
 const XREPO_COMMAND = "codex plugin add pipeline-core@agent-pipeline-local";
-const XREPO_OTHER_COMMAND = "codex plugin remove pipeline-core";
+const XREPO_OTHER_COMMAND = "codex plugin marketplace update agent-pipeline-local";
 const XREPO_REASON = "GUARD-CROSS-REPO-MUTATION: A governed consumer session may write only inside its own physical project root.";
 const xrepoDenials = () => [{ guard: "guard-lifecycle-ready.mjs", reason: XREPO_REASON }];
 
@@ -13912,10 +13921,10 @@ test("C28-GL-4: a refusal that is about a read names the admitted read form and 
     const answered = c28DraftRun(path, `node ${scriptsDir}/usage-ledger.mjs --help`, spy);
     assert.equal(answered.exitCode, 0, answered.stderr);
     // `--help` on a plugin script that has no help branch would START the script: refused as a command, but the refusal is about the flag, so it points at the read.
-    const help = c28DraftRun(path, `node ${scriptsDir}/audit-index.mjs --help`, spy);
+    const help = c28DraftRun(path, `node ${scriptsDir}/pipeline-start-preflight.mjs --help`, spy);
     assert.equal(help.exitCode, 2, help.stderr);
     assert.match(help.stderr, /no usable help/u);
-    assert.match(help.stderr, /head -n \d+ \S*audit-index\.mjs/u, "the admitted read form of the script's header is named");
+    assert.match(help.stderr, /head -n \d+ \S*pipeline-start-preflight\.mjs/u, "the admitted read form of the script's header is named");
     assert.doesNotMatch(help.stderr, /guard-human-override/u);
     assert.equal(spy.length, 0, "a signature plan was requested for a flag refusal");
     // Independent read-only diagnostics joined with `;` are refused as a composition, with the separate admitted calls typed as retry actions, and no signature.

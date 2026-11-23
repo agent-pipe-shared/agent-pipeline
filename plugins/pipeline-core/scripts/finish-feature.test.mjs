@@ -2846,3 +2846,50 @@ test("C31-B4: a close without a bundle, or without a recorded final record, writ
     assert.equal(existsSync(join(bare.bundleRoot, "proofs")), false, "no final record, no follow-up");
   } finally { rmSync(bare.f.root, { recursive: true, force: true }); }
 });
+
+test("C55: discardConsumedUntrackedResumeHint removes only a consumed untracked card and leaves unconsumed or tracked cards intact", async () => {
+  const { discardConsumedUntrackedResumeHint } = await import("./finish-feature-support.mjs");
+  const f = oneShotFixture();
+  try {
+    const hintPath = join(f.root, "project", "resume-hint.json");
+    mkdirSync(dirname(hintPath), { recursive: true });
+    writeFileSync(hintPath, "{\"schema\":\"pipeline.resume-hint.v1\"}\n");
+    // Unconsumed untracked card stays untouched.
+    assert.equal(discardConsumedUntrackedResumeHint(f.root, { anyConsumptionReceiptFn: () => ({ outcome: "not-found" }) }), false);
+    assert.equal(existsSync(hintPath), true);
+    // Consumed untracked card is discarded.
+    assert.equal(discardConsumedUntrackedResumeHint(f.root, { anyConsumptionReceiptFn: () => ({ outcome: "found" }) }), true);
+    assert.equal(existsSync(hintPath), false);
+    // Tracked card is never removed even if consumed.
+    writeFileSync(hintPath, "{\"schema\":\"pipeline.resume-hint.v1\"}\n");
+    f.git("add", "project/resume-hint.json");
+    f.git("commit", "-q", "-m", "track resume hint");
+    assert.equal(discardConsumedUntrackedResumeHint(f.root, { anyConsumptionReceiptFn: () => ({ outcome: "found" }) }), false);
+    assert.equal(existsSync(hintPath), true);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C55: detectMissingProjectAdrs and closed-local surface a non-blocking notice when docs/adr exists with zero numbered ADRs", async () => {
+  const { detectMissingProjectAdrs } = await import("./finish-feature-support.mjs");
+  const { f } = await closedLocalBundleFixture({ bundle: false });
+  try {
+    // Absent docs/adr -> null (no noise for fixtures without docs/adr).
+    assert.equal(detectMissingProjectAdrs(f.root), null);
+    // Seeded docs/adr with only README.md -> advisory notice, close still succeeds.
+    mkdirSync(join(f.root, "docs", "adr"), { recursive: true });
+    writeFileSync(join(f.root, "docs", "adr", "README.md"), "# ADRs\n");
+    const missing = detectMissingProjectAdrs(f.root);
+    assert.equal(missing?.code, "no-project-adrs-recorded");
+    assert.equal(missing?.count, 0);
+    const done = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(done.status, "closed-local");
+    assert.equal(done.adrCoverage?.code, "no-project-adrs-recorded");
+    assert.match(done.message, /No project ADRs/u);
+    // Once a numbered ADR exists -> null and adrCoverage omitted.
+    writeFileSync(join(f.root, "docs", "adr", "0001-storage-strategy.md"), "# 0001\n");
+    assert.equal(detectMissingProjectAdrs(f.root), null);
+    const withAdr = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(withAdr.status, "closed-local");
+    assert.equal(withAdr.adrCoverage, undefined);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

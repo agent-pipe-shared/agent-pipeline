@@ -16,6 +16,7 @@
 export const CRITIC_PACKET_GOVERNANCE_INPUT_SCHEMA = "pipeline.critic-packet-governance-input.v1";
 export const CRITIC_PACKET_GOVERNANCE_SCHEMA = "pipeline.critic-packet-governance.v1";
 export const CRITIC_PACKET_MANIFEST_PATH = ".claude/pipeline.yaml";
+export const CRITIC_PACKET_MANIFEST_PATHS = Object.freeze(["project/pipeline.yaml", ".claude/pipeline.yaml"]);
 
 const SAFE_BLOB_OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 const INPUT_KEYS = ["schema", "manifest", "candidateFiles", "changedPaths"];
@@ -95,7 +96,7 @@ function reasonForChangedPath(path, governance) {
   if (path.startsWith("roles/") || path.startsWith("plugins/pipeline-core/agents/")) reasons.push("changed-role");
   if (path.startsWith("plugins/pipeline-core/skills/")) reasons.push("changed-skill");
   if (path.startsWith("plugins/pipeline-core/hooks/") || path.startsWith(".claude/hooks/")) reasons.push("changed-hook");
-  if ([".claude/pipeline.yaml", ".claude/pipeline.json", ".claude/settings.json", ".claude/guard-config.json", "pipeline.user.yaml"].includes(path)) reasons.push("changed-manifest");
+  if ([".claude/pipeline.yaml", ".claude/pipeline.json", "project/pipeline.yaml", "project/pipeline.json", ".claude/settings.json", ".claude/guard-config.json", "pipeline.user.yaml"].includes(path)) reasons.push("changed-manifest");
   if (path.endsWith(".schema.json") || path.includes("/schemas/")) reasons.push("changed-schema");
   if (path === "docs/operating-model.md" || path.startsWith("harness/") || path.startsWith("templates/prompts/")
     || path.startsWith("plugins/pipeline-core/lib/workflow-") || path.startsWith("plugins/pipeline-core/lib/continuity-")
@@ -119,7 +120,7 @@ function normalizeCandidateFiles(value) {
 }
 
 function deriveGovernance(manifest, candidateFiles) {
-  const manifestFile = candidateFiles.find(({ path }) => path === CRITIC_PACKET_MANIFEST_PATH);
+  const manifestFile = CRITIC_PACKET_MANIFEST_PATHS.map((p) => candidateFiles.find(({ path }) => path === p)).find(Boolean);
   if (manifest === null) {
     if (manifestFile !== undefined) fail("CPG-MANIFEST-MISSING", "A candidate manifest exists but was not parsed for the Critic packet.");
     return null;
@@ -158,7 +159,7 @@ function buildPacket(input) {
   }
 
   if (governance !== null) {
-    require(CRITIC_PACKET_MANIFEST_PATH, "manifest-governance-binding");
+    require(governance.manifestFile.path, "manifest-governance-binding");
     const guidelineFiles = candidateFiles.filter(({ path }) => pathWithin(path, governance.guidelinesPath));
     if (guidelineFiles.length === 0) fail("CPG-GUIDELINES-MISSING", "governance.guidelines_path resolves to no candidate files.");
     for (const { path } of guidelineFiles) require(path, "governance-guidelines");
@@ -182,7 +183,7 @@ function buildPacket(input) {
     schema: CRITIC_PACKET_GOVERNANCE_SCHEMA,
     governance: governance === null
       ? null
-      : { manifestPath: CRITIC_PACKET_MANIFEST_PATH, guidelinesPath: governance.guidelinesPath, policiesPath: governance.policiesPath },
+      : { manifestPath: governance.manifestFile.path, guidelinesPath: governance.guidelinesPath, policiesPath: governance.policiesPath },
     required,
   };
 }

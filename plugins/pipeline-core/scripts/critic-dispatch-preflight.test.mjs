@@ -2892,4 +2892,30 @@ test("C28 the printed split result carries the sizing of every part, and the lib
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+test("C55: preflightCriticDispatch resolves a V4 neutral project/pipeline.yaml manifest without legacy .claude/pipeline.yaml", () => {
+  const root = mkdtempSync(join(tmpdir(), "critic-dispatch-preflight-v4-"));
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    mkdirSync(join(root, "governance", "guidelines"), { recursive: true });
+    mkdirSync(join(root, "governance", "policies"), { recursive: true });
+    mkdirSync(join(root, "specs"), { recursive: true });
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    git(root, ["init", "-q"]);
+    writeFileSync(join(root, "project", "pipeline.yaml"), "governance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+    writeFileSync(join(root, "governance", "guidelines", "review.md"), "Review changed code.\n");
+    writeFileSync(join(root, "governance", "policies", "checklist.md"), "- verify\n");
+    writeFileSync(join(root, "specs", "spec.md"), "# Spec\n");
+    const base = commit(root, "v4 base");
+    writeFileSync(join(root, "specs", "spec.md"), "# Spec\n\nchanged\n");
+    const candidate = commit(root, "v4 candidate");
+    const tree = git(root, ["rev-parse", "HEAD^{tree}"]);
+    writeFileSync(join(root, "evidence", "verify.json"), `${JSON.stringify(verifyValue(candidate, tree))}\n`);
+    writeFileSync(join(root, "evidence", "prior-critic.json"), `${JSON.stringify({ candidate: { commit: base, tree: git(root, ["rev-parse", `${base}^{tree}`]) } })}\n`);
+    const result = preflightCriticDispatch(input({ root, base, candidate, tree }));
+    assert.equal(result.status, "packet-ready", JSON.stringify(result));
+    assert.deepEqual(result.guardrails.map(({ path }) => path), ["governance/guidelines/review.md", "governance/policies/checklist.md", "project/pipeline.yaml"]);
+    assert.deepEqual(result.dispatch.reviewerInput.guardrailPaths, ["governance/guidelines/review.md", "governance/policies/checklist.md", "project/pipeline.yaml"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

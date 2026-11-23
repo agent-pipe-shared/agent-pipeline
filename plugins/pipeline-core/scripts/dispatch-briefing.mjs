@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "n
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
-import { BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
 import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
 
 export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
@@ -151,6 +151,18 @@ function dispatchCallBase(pkg, boundTier, effort) {
 
 const CLAUDE_FAMILIES = Object.freeze(["opus", "sonnet", "haiku", "fable"]);
 
+/**
+ * C55: when a package omits `runner`, infer `"antigravity"` if `modelId` is an Antigravity native
+ * alias (`flash_lite`, `flash`, `pro`). An explicit `pkg.runner` is never overridden.
+ */
+function inferPackageRunner(pkg) {
+  if (pkg === null || typeof pkg !== "object" || pkg.runner !== undefined) return pkg;
+  if (typeof pkg.modelId === "string" && ANTIGRAVITY_NATIVE_MODELS.includes(pkg.modelId)) {
+    return { ...pkg, runner: "antigravity" };
+  }
+  return pkg;
+}
+
 /** What a Claude Agent call cannot carry of the configured model: only the family alias reaches the tool layer. */
 function claudeCallWarnings(pkg) {
   if (pkg.runner === "codex" || pkg.runner === "antigravity") return [];
@@ -193,6 +205,7 @@ export function buildDispatchBriefing(options, deps = {}) {
   let pkg;
   try { pkg = JSON.parse(bytes.toString("utf8")); } catch { refuse("DBG-PACKAGE-UNREADABLE", `package ${options.package} is not valid JSON; repair: fix its JSON`); }
   validateBriefingPackage(pkg);
+  pkg = inferPackageRunner(pkg, deps);
   const moduleScope = resolveModulePackage(root, pkg, deps);
   pkg = moduleScope.pkg;
   assertPackagePathsExist(root, pkg, deps.pathExists);
@@ -288,7 +301,7 @@ export function probeDispatchReadiness(options, deps = {}) {
       return null;
     }
   })();
-  let pkg = fieldsOk;
+  let pkg = inferPackageRunner(fieldsOk, deps);
   let calibration = null;
   let generated = null;
   let decision = null;

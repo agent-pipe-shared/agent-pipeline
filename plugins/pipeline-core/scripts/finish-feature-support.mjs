@@ -2,7 +2,7 @@
 // Guard module "finish-feature-support" (layer 0), split out of finish-feature.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -12,6 +12,7 @@ import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../li
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
 import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+import { RESUME_HINT_PATH, anyResumeHintConsumptionReceipt } from "../lib/resume-hint.mjs";
 
 const HERE = new URL(".", import.meta.url);
 
@@ -224,6 +225,52 @@ export function detectUncoveredDispatchChecks(root, deps = {}) {
     checks: uncovered,
     verifyCommand: fullCommand,
     notice: `Dispatch check file(s) (${uncovered.join(", ")}) run per item under the host but are not referenced by the configured verify command${fullCommand ? ` (${fullCommand})` : ""}; add them to your verify command or verifyImpact configuration if full verify runs should cover them.`,
+  };
+}
+
+/**
+ * C55: a consumed, untracked `project/resume-hint.json` left over from a prior session restart
+ * dirties the candidate worktree and stops `verify-candidate` with `status: "dirty"`. Remove it
+ * ONLY when: (1) it exists as a regular non-symlink file, (2) `git status --porcelain=v1` proves
+ * it is strictly untracked (`??`), and (3) a consumption receipt matches its current card digest.
+ * Tracked or unconsumed cards are never touched. Returns true iff the file was removed.
+ */
+export function discardConsumedUntrackedResumeHint(root, deps = {}) {
+  const target = resolve(root, RESUME_HINT_PATH);
+  if (!existsSync(target)) return false;
+  let stat;
+  try { stat = lstatSync(target); } catch { return false; }
+  if (!stat.isFile() || stat.isSymbolicLink()) return false;
+  const runGit = deps.runGit ?? ((args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 }));
+  const status = runGit(["status", "--porcelain=v1", "--", RESUME_HINT_PATH]);
+  if (status?.status !== 0) return false;
+  const lines = String(status.stdout ?? "").split(/\r?\n/u).filter(Boolean);
+  if (lines.length !== 1 || lines[0] !== `?? ${RESUME_HINT_PATH}`) return false;
+  const receipt = (deps.anyConsumptionReceiptFn ?? anyResumeHintConsumptionReceipt)({ rootDir: root });
+  if (receipt?.outcome !== "found") return false;
+  rmSync(target, { force: true });
+  return true;
+}
+
+/**
+ * C55 (ADR hygiene): advisory-only check at local feature close. When `docs/adr/` exists in the
+ * repository (seeded by onboarding) but holds zero numbered ADR files (`NNNN-*.md`), return a
+ * non-blocking notice so missing architectural decision records are surfaced visibly instead of
+ * passing silently. Returns null when `docs/adr/` is absent or holds at least one numbered ADR.
+ */
+export function detectMissingProjectAdrs(root) {
+  const adrDir = resolve(root, "docs/adr");
+  if (!existsSync(adrDir)) return null;
+  let entries;
+  try {
+    if (!lstatSync(adrDir).isDirectory()) return null;
+    entries = readdirSync(adrDir);
+  } catch { return null; }
+  if (entries.some((name) => /^\d{4}-.+\.md$/u.test(name))) return null;
+  return {
+    code: "no-project-adrs-recorded",
+    count: 0,
+    notice: "No project ADRs (docs/adr/NNNN-*.md) are recorded yet; record significant architecture, persistence, security, or contract decisions with create-adr.mjs.",
   };
 }
 

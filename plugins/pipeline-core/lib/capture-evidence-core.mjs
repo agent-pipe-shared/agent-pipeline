@@ -11,6 +11,7 @@ import { spawnSync } from "node:child_process";
 export const REPO_ROOT_PLACEHOLDER = "<repo-root>";
 export const HOME_PLACEHOLDER = "<home>";
 export const HOST_PATH_PLACEHOLDER = "<host-path>";
+export const DEFAULT_CAPTURE_TIMEOUT_MS = 180_000;
 
 /** Resolve the Git repository root for `cwd` via `git rev-parse --show-toplevel`. Throws --
  * never guesses -- when `cwd` is not inside a Git working tree. */
@@ -403,11 +404,15 @@ export function planEvidenceCommandLaunch(command, {
 export function spawnEvidenceCommand(command, {
   cwd = process.cwd(),
   maxBuffer = 64 * 1024 * 1024,
+  timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS,
   platform = process.platform,
   environment,
   lstatSyncFn = lstatSync,
   spawnSyncFn = spawnSync,
 } = {}) {
+  if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0)) {
+    throw new Error("capture-evidence: timeoutMs must be a positive number");
+  }
   // One snapshot is both resolver input and the actual child environment.
   // POSIX and other commands keep their historical implicit environment/options.
   const normalized = platform === "win32" && windowsNpmSelector(command[0]) !== null;
@@ -417,6 +422,7 @@ export function spawnEvidenceCommand(command, {
   const childEnvironment = normalized ? Object.freeze({ ...(environment ?? process.env) }) : environment;
   const plan = planEvidenceCommandLaunch(command, { cwd, platform, environment: childEnvironment, lstatSyncFn });
   const options = { cwd, encoding: "utf8", maxBuffer };
+  if (timeoutMs !== undefined) { options.timeout = timeoutMs; options.killSignal = "SIGTERM"; }
   if (childEnvironment !== undefined) options.env = childEnvironment;
   if (plan.windowsBatch) { options.shell = false; options.windowsVerbatimArguments = true; }
   return spawnSyncFn(plan.executable, plan.args, options);
@@ -436,6 +442,7 @@ export function captureEvidence({
   repoRoot,
   homeDir = homedir(),
   maxBuffer = 64 * 1024 * 1024,
+  timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS,
   format = "text",
 }) {
   if (!Array.isArray(command) || command.length === 0) {
@@ -448,8 +455,11 @@ export function captureEvidence({
   const root = repoRoot ?? findRepoRoot(cwd);
   const startedCandidate = format === "json" ? cleanCandidateIdentity(cwd) : null;
   const identity = readHeadIdentity(cwd);
-  const result = spawnEvidenceCommand(command, { cwd, maxBuffer });
+  const result = spawnEvidenceCommand(command, { cwd, maxBuffer, timeoutMs });
   if (result.error) {
+    if (result.error.code === "ETIMEDOUT") {
+      throw new Error(`capture-evidence: the wrapped command timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s (ETIMEDOUT); pass --timeout <seconds> if a longer run is expected. No artifact was written.`);
+    }
     // The wrapped command never produced a real exit code -- a spawn failure (e.g. ENOENT), or a
     // `maxBuffer` overflow (Node reports this as an ENOBUFS-shaped `error`, with `status: null`
     // and truncated/absent `stdout`/`stderr`). Writing an artifact in either case would report a

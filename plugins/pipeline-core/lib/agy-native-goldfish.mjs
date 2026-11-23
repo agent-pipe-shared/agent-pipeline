@@ -276,8 +276,13 @@ export function projectNativeChildInput(input, governed) {
 }
 
 const BRAIN_REFUSAL = `AGY-NATIVE-BRAIN-WRITE: the Antigravity brain and config directories are written by the host only (subagent descriptors, messages, credentials); a file written there would forge a child's identity or a completion message. Repair: write inside the project workspace (scratch/ for temporary files) or, for a branch child, inside its own worktree; to stop a child use manage_subagents.`;
-const ANTIGRAVITY_CLI = /\/\.gemini\/antigravity-cli(?=\/|$)(\/worktrees(?=\/|$))?/giu;
-/** Host-owned: brain/, config/, .system_generated/, credentials. NOT <home>/.gemini/antigravity-cli/worktrees/, where a branch child lives (M4b item 2). */
+const ANTIGRAVITY_CLI = /\/\.gemini\/antigravity(?:-cli)?(?=\/|$)(\/worktrees(?=\/|$))?/giu;
+const LEDGER_NODE = String.raw`(?:node(?:\.exe)?|"(?:[^"]*[\\/])?node(?:\.exe)?"|'(?:[^']*[\\/])?node(?:\.exe)?')`;
+const LEDGER_SCRIPT = String.raw`(?:"[^"]*[\\/]scripts[\\/]usage-ledger\.mjs"|'[^']*[\\/]scripts[\\/]usage-ledger\.mjs'|\S*[\\/]scripts[\\/]usage-ledger\.mjs)`;
+const LEDGER_ARG = String.raw`(?:"[^"]+"|'[^']+'|\S+)`;
+const TIMELINE_READ_RE = new RegExp(String.raw`^\s*${LEDGER_NODE}\s+${LEDGER_SCRIPT}\s+--timeline\s+${LEDGER_ARG}(?:\s+--json)?\s*$`, "u");
+const COST_ROW_READ_RE = new RegExp(String.raw`^\s*${LEDGER_NODE}\s+${LEDGER_SCRIPT}\s+--row(?:\s+(?:"[^"]*"|'[^']*'|[^\s"'-]\S*))?\s+--antigravity-transcript\s+${LEDGER_ARG}(?:\s+--model\s+${LEDGER_ARG})?\s*$`, "u");
+/** Host-owned: brain/, config/, .system_generated/, credentials. NOT <home>/.gemini/antigravity[-cli]/worktrees/, where a branch child lives (M4b item 2). */
 function touchesHostOwnedPath(text, { isPath }) {
   let normalized = text.replace(/\\/gu, "/");
   if (isPath) normalized = posix.normalize(normalized); // a path that climbs out of worktrees/ is judged where it lands
@@ -292,14 +297,14 @@ export function nativeBrainWriteRefusal({ filePath, command } = {}) {
   if (typeof filePath === "string" && touchesHostOwnedPath(filePath, { isPath: true })) return BRAIN_REFUSAL;
   if (typeof command === "string" && touchesHostOwnedPath(command, { isPath: false })) {
     const readOnly = /^\s*(?:cat|ls|rg|grep|head|tail|wc|stat|file|find|pwd)\b/u.test(command) && !/>|\btee\b|-delete\b|-exec\b/u.test(command);
-    // Candidate 29 (AGY run 3, R4): the Pipeline's own read-only run timeline over the brain transcript names that path but writes
-    // nothing (it prints to stdout). Exactly `node <...>/scripts/usage-ledger.mjs --timeline <file> [--json]`, no shell operator.
-    const timelineRead = !/[<>|;&`$()]/u.test(command)
-      && /^\s*node(?:\.exe)?\s+\S*[\\/]scripts[\\/]usage-ledger\.mjs\s+--timeline\s+\S+(?:\s+--json)?\s*$/u.test(command);
-    // C32 (second Antigravity greenfield report): the close's cost row reads the same transcript and only prints it. Exactly
-    // `node <...>/scripts/usage-ledger.mjs --row [label] --antigravity-transcript <file> [--model <name>]`, no shell operator; the refusal had left telemetry/costs.md empty.
-    const costRowRead = !/[<>|;&`$()]/u.test(command)
-      && /^\s*node(?:\.exe)?\s+\S*[\\/]scripts[\\/]usage-ledger\.mjs\s+--row(?:\s+(?:"[^"]*"|'[^']*'|[^\s"'-]\S*))?\s+--antigravity-transcript\s+\S+(?:\s+--model\s+\S+)?\s*$/u.test(command);
+    // C55: PowerShell invokes quoted binaries with a single leading call operator (`& "node.exe" ...`).
+    // Strip at most one leading `& ` before checking that no shell operator remains anywhere in the command.
+    const ledgerCmd = command.replace(/^\s*&\s+/u, "");
+    const noShellOps = !/[<>|;&`$()]/u.test(ledgerCmd);
+    // Candidate 29 (AGY run 3, R4) + C55 (quoted/PowerShell paths): read-only run timeline over the brain transcript.
+    const timelineRead = noShellOps && TIMELINE_READ_RE.test(ledgerCmd);
+    // C32 + C55: read-only close cost row over the brain transcript.
+    const costRowRead = noShellOps && COST_ROW_READ_RE.test(ledgerCmd);
     if (!readOnly && !timelineRead && !costRowRead) return BRAIN_REFUSAL;
   }
   return null;

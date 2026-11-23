@@ -13,6 +13,13 @@ technically guard-enforced one; a skipped dispatch creates no refusal to
 catch later. Fan-out is the default: with a governed queue, `slice-queue.mjs wave`
 returns the independent ready slices to dispatch together (see "Fan-out is the
 default" in that file); serial is a recorded deviation (`defer` with a reason).
+When a ready wave has two or more independent slices on disjoint write scopes
+(such as sibling domain modules after a shared foundation slice is integrated),
+dispatch the ready wave in parallel worktrees on every runner that supports
+parallel subagents (Claude `Agent`, Codex `spawn_agent`, Antigravity
+`invoke_subagent` with `Workspace: "branch"`) rather than serializing them;
+disjoint modular slices also keep split Critic reviews faster and within
+context budgets.
 
 Before sealing a model-bearing native dispatch packet, run the installed
 `scripts/model-role-dispatch-select.mjs --repo-root <absolute-repo> --runner <current-runner> --task-route <registered-route>`.

@@ -3507,3 +3507,25 @@ test("C37-ENFORCE-PARALLEL-FIXERS: correction waves refuse unjustified goldfish-
   seedOpenCriticPacket(sharedContract.fx.root);
   assert.equal(runDispatchBriefing(sharedContract.argv, depsOf(sharedContract.fx, { loadMapBundle: separatedMap })).ok, true);
 });
+
+test("C55: build and probe auto-detect runner antigravity when runner is omitted for an Antigravity native model alias, and never override an explicit runner", async () => {
+  const { runDispatchBriefing } = await lib();
+  const route = await agyRouteOf("duty.implement");
+  assert.ok(route?.nativeTier, "antigravity duty.implement route must exist");
+  const { fx, argv } = packageFixture({ modelId: route.nativeTier });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built));
+  assert.match(built.text, /"runner":"antigravity"/u);
+  assert.equal(built.dispatchCall, null);
+  const probed = runDispatchBriefing(["probe", ...argv.slice(1)], depsOf(fx, {
+    observePlanApproval: () => ({ status: "eligible" }),
+    registryLock: () => ({ status: "absent" }),
+  }));
+  assert.equal(probed.ok, true, JSON.stringify(probed));
+  assert.equal(probed.dispatchCall, null);
+  // Explicit runner "claude" is never overridden even when ANTIGRAVITY_AGENT=1 is set.
+  const explicitClaude = packageFixture({ runner: "claude" });
+  const builtClaude = runDispatchBriefing(explicitClaude.argv, depsOf(explicitClaude.fx, { env: { ANTIGRAVITY_AGENT: "1" } }));
+  assert.equal(builtClaude.ok, true, JSON.stringify(builtClaude));
+  assert.equal(builtClaude.dispatchCall?.tool, "Agent");
+});

@@ -147,4 +147,28 @@ check("supports a candidate with no manifest while still binding changed critica
   });
 });
 
-process.stdout.write(`${passed}/7 checks passed.\n`);
+check("C55: supports V4 neutral project/pipeline.yaml manifest without legacy .claude/pipeline.yaml", () => {
+  const source = input({
+    candidateFiles: [
+      { path: "project/pipeline.yaml", blobOid: oid("a"), readable: true },
+      { path: "governance/team/guidelines/01-naming.md", blobOid: oid("b"), readable: true },
+      { path: "governance/team/policies/checklist.md", blobOid: oid("c"), readable: true },
+    ],
+    changedPaths: ["project/pipeline.yaml"],
+  });
+  const packet = deriveCriticPacketGovernance(source);
+  assert.deepEqual(packet.governance, {
+    manifestPath: "project/pipeline.yaml",
+    guidelinesPath: "governance/team/guidelines",
+    policiesPath: "governance/team/policies",
+  });
+  const manifest = packet.required.find(({ path }) => path === "project/pipeline.yaml");
+  assert.deepEqual(manifest, {
+    path: "project/pipeline.yaml",
+    candidateBlobOid: oid("a"),
+    reasons: ["changed-manifest", "manifest-governance-binding"],
+  });
+  assert.deepEqual(validateCriticPacketGovernance(source, packet), { ok: true, code: "CPG-PACKET-VALID" });
+});
+
+process.stdout.write(`${passed}/8 checks passed.\n`);

@@ -760,3 +760,39 @@ test("EVID-T / T60 characterisation pin (TR-I-T, GREEN today): one artifact head
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("C55: captureEvidence enforces a bounded timeout and writes no artifact on ETIMEDOUT", () => {
+  const workDir = mkdtempSync(join(tmpdir(), "capture-evidence-timeout-"));
+  try {
+    const outPath = join(workDir, "timed-out.txt");
+    assert.throws(
+      () =>
+        captureEvidence({
+          command: ["node", "-e", "setTimeout(() => {}, 10000);"],
+          label: "timeout-hang",
+          out: outPath,
+          repoRoot: syntheticRoot("repo"),
+          homeDir: syntheticRoot("home"),
+          timeoutMs: 150,
+        }),
+      /timed out.*ETIMEDOUT/u,
+    );
+    assert.throws(() => readFileSync(outPath, "utf8"), "a timed-out command must not write an artifact");
+  } finally {
+    rmSync(workDir, { recursive: true, force: true });
+  }
+});
+
+test("C55: parseArgs accepts --timeout <seconds> (1..3600) and rejects out-of-range values", () => {
+  const parsed = parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--timeout", "45", "--", "node", "--version"]);
+  assert.equal(parsed.timeoutMs, 45_000);
+  const defaultParsed = parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--", "node", "--version"]);
+  assert.equal(defaultParsed.timeoutMs, undefined);
+  for (const bad of ["0", "-5", "abc", "3601", "12.5"]) {
+    assert.throws(
+      () => parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--timeout", bad, "--", "node", "--version"]),
+      /--timeout must be an integer/u,
+      bad,
+    );
+  }
+});

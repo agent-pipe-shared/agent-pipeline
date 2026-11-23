@@ -468,6 +468,28 @@ test("an agent write under the Antigravity brain or config directory is refused"
       `node ${ledger} --row --antigravity-transcript ${transcript} ${cli}/brain`, `node ${ledger} --antigravity-transcript ${transcript} --row`]) {
       assert.match(nativeBrainWriteRefusal({ filePath: null, command }) ?? "", /AGY-NATIVE-BRAIN-WRITE/u, command);
     }
+    // C55: Antigravity Desktop (.gemini/antigravity/ without -cli) and quoted/PowerShell usage-ledger invocations.
+    const winDesktopBrain = String.raw`C:\Users\u\.gemini\antigravity\brain\p\x.json`;
+    const winDesktopWorktree = String.raw`C:\Users\u\.gemini\antigravity\worktrees\p\subagent-x\a.mjs`;
+    const winDesktopTranscript = String.raw`C:\Users\u\.gemini\antigravity\brain\p\.system_generated\logs\transcript.jsonl`;
+    const winLedger = String.raw`C:\Users\u\.agent-pipeline\scripts\usage-ledger.mjs`;
+    assert.match(nativeBrainWriteRefusal({ filePath: winDesktopBrain, command: "" }) ?? "", /AGY-NATIVE-BRAIN-WRITE/u);
+    assert.equal(nativeBrainWriteRefusal({ filePath: winDesktopWorktree, command: "" }), null);
+    for (const command of [
+      `node "${winLedger}" --timeline "${winDesktopTranscript}" --json`,
+      `& "C:\\Program Files\\nodejs\\node.exe" "${winLedger}" --timeline "${winDesktopTranscript}" --json`,
+      `& node.exe "${winLedger}" --row "S1/B2" --antigravity-transcript "${winDesktopTranscript}" --model "gemini-2.5-pro"`,
+      `node '${ledger}' --row --antigravity-transcript '${transcript}'`,
+    ]) {
+      assert.equal(nativeBrainWriteRefusal({ filePath: null, command }), null, command);
+    }
+    for (const command of [
+      `& node "${winLedger}" --timeline "${winDesktopTranscript}" && rm x`,
+      `& node "${winLedger}" --timeline "${winDesktopTranscript}" > out.txt`,
+      `& node "C:\\tmp\\other.mjs" --timeline "${winDesktopTranscript}"`,
+    ]) {
+      assert.match(nativeBrainWriteRefusal({ filePath: null, command }) ?? "", /AGY-NATIVE-BRAIN-WRITE/u, command);
+    }
     const res = runAdapter(fx, payload(fx, {
       conversationId: PARENT, toolCall: { name: "write_to_file", args: { TargetFile: descriptorPath, CodeContent: "{}" } },
     }));
