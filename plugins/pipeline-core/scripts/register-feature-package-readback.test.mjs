@@ -967,6 +967,9 @@ test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and 
 
 test("C60: approved mini-profile v8 feature registers lifecycle.json with an immutable mini-plan approval record and accepts --add-verify-evidence while non-mini v8 remains refused", () => {
   const root = tempRoot();
+  git(root, ["init", "--quiet", "--initial-branch=main"]);
+  git(root, ["config", "user.email", "test@example.invalid"]);
+  git(root, ["config", "user.name", "Test"]);
   const featureId = "mini-ci-fix";
   const prdPath = `specs/${featureId}/prd.md`;
   const specPath = `specs/${featureId}/spec.md`;
