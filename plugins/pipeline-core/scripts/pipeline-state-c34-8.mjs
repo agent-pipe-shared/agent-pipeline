@@ -18,11 +18,11 @@ import { acquireContinuityLock, syncDirectory } from "../lib/pipeline-state-auth
 import { CONTINUITY_RESULT_MAX_BYTES, RESULT_BOOTSTRAP_APPLY_SCHEMA, RESULT_BOOTSTRAP_JOURNAL_SCHEMA, RESULT_BOOTSTRAP_LOCK_TOKEN, RESULT_BOOTSTRAP_PLAN_SCHEMA, RESULT_CLOSE_APPLY_SCHEMA, RESULT_CLOSE_LOCK_TOKEN, RESULT_CLOSE_PLAN_SCHEMA, bootstrapJournalMac, defaultGitCommonDir, ensureBootstrapPrivateDirectory, exactObjectKeys, observeBootstrapPrivateDirectory, psFacadeOps, readPrivateBootstrap, readStateRaw, writePrivateBootstrap } from "./pipeline-state-c34-1.mjs";
 import { parseExpectedRevision, sameJson } from "./pipeline-state-c34-2.mjs";
 import { canonicalIso, canonicalResultBootstrapBytes, rebindMarker } from "./pipeline-state-c34-5.mjs";
-import { isDraftAuthority, resultBootstrapPath } from "./pipeline-state-c34-6.mjs";
+import { isDraftAuthority, resultBootstrapManifestPath, resultBootstrapPath } from "./pipeline-state-c34-6.mjs";
 import { LEGACY_RESULT_BOOTSTRAP_BYTES, LEGACY_RESULT_REPAIR_SCHEMA, agentReconcileCommand, featureClosureProgress, legacyResultPackage, legacyResultRepairObservation, observeCanonicalResultBootstrap, planLegacyResultRepair, publishLegacyResultRepairJournal, reconcileSigningRoute, resultBootstrapEligible, resultBootstrapNextState, resultBootstrapPackage, resultBootstrapPackageDetailText } from "./pipeline-state-c34-7.mjs";
 
 export function resultBootstrapCompletion(dir, state, packageBinding, deps = {}) {
-  const path = `${dirname(state.continuity.authority.prd.path).split(sep).join("/")}/lifecycle.json`;
+  const path = resultBootstrapManifestPath(dir, state.continuity.authority.prd.path, state.activeFeature?.id);
   if (packageBinding === null) {
     try { lstatSync(resolve(dir, path)); }
     catch (error) { if (error?.code === "ENOENT") return featureClosureProgress("review"); }
@@ -93,7 +93,7 @@ function buildResultBootstrapPlan(dir, existing, updatedAt) {
   if (prd === null || spec === null || prd.sha256 !== authority?.prd?.sha256 || spec.sha256 !== authority?.spec?.sha256) return { ok: false, code: "PS-RESULT-BOOTSTRAP-AUTHORITY" };
   if (!resultBootstrapEligible(state, prd, spec)) return { ok: false, code: "PS-RESULT-BOOTSTRAP-STATE" };
   if (state.activeFeature.planPath !== prd.path) return { ok: false, code: "PS-RESULT-BOOTSTRAP-FEATURE" };
-  const resultPath = observeCanonicalResultBootstrap(dir, resultBootstrapPath(dir, prd.path));
+  const resultPath = observeCanonicalResultBootstrap(dir, resultBootstrapPath(dir, prd.path, state.activeFeature?.id));
   if (resultPath === null) return { ok: false, code: "PS-RESULT-BOOTSTRAP-RESULT-PATH" };
   const registration = resultBootstrapPackage(dir, state, prd, spec, resultPath);
   if (!registration.ok) return { ok: false, code: "PS-RESULT-BOOTSTRAP-PACKAGE", detail: registration.detail };
@@ -199,7 +199,7 @@ function recoverJournaledLegacyResultBootstrap(dir, current, apply, journal, loc
   const state = current.state;
   const prd = physicalRebindFile(dir, state?.continuity?.authority?.prd?.path);
   const spec = physicalRebindFile(dir, state?.continuity?.authority?.spec?.path);
-  const resultPath = prd === null ? null : resultBootstrapPath(dir, prd.path);
+  const resultPath = prd === null ? null : resultBootstrapPath(dir, prd.path, state.activeFeature?.id);
   const observed = resultPath === null ? null : physicalRebindFile(dir, resultPath);
   if (prd === null || spec === null || observed === null
     || prd.sha256 !== state.continuity.authority.prd.sha256
@@ -335,7 +335,7 @@ export function runResultBootstrapCommand(sub, rest, deps) {
     if (!journal.ok) { console.error(`Error: Result bootstrap journal refused (${journal.code}); zero mutation.`); return 2; }
     if (current.status !== "ok") { console.error("Error: Result bootstrap State is unavailable or malformed; zero mutation."); return 2; }
     let planned = buildResultBootstrapPlan(deps.dir, current, apply.updatedAt);
-    const resultPath = resultBootstrapPath(deps.dir, current.state.continuity?.authority?.prd?.path);
+    const resultPath = resultBootstrapPath(deps.dir, current.state.continuity?.authority?.prd?.path, current.state.activeFeature?.id);
     const resultObserved = resultPath ? physicalRebindFile(deps.dir, resultPath) : null;
     const prd = physicalRebindFile(deps.dir, current.state.continuity?.authority?.prd?.path);
     const spec = physicalRebindFile(deps.dir, current.state.continuity?.authority?.spec?.path);

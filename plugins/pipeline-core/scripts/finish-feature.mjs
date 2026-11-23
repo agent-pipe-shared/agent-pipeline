@@ -816,8 +816,12 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
     }
     return { paths, excluded: armed?.excluded ?? [], capability: armed?.id ?? null, message, steps: paths.length > 0 ? writerCommitSteps(paths, message) : [] };
   };
+  const closedResultPath = state.continuity?.authority?.result?.path
+    ?? state.closedFeatures?.findLast((entry) => entry?.id === closedFeatureId)?.continuityClose?.result?.path
+    ?? null;
+  const externalResultPath = typeof closedResultPath === "string" && !closedResultPath.startsWith(`specs/${closedFeatureId}/`) && existsSync(resolve(root, closedResultPath)) ? closedResultPath : null;
   // C22: the calibrated handover is part of the one close commit when the close rewrote it (CGF-12).
-  const commitFacts = () => commitOf([statePath, `specs/${closedFeatureId}`, `audit-bundles/${closedFeatureId}`, ...(existsSync(resolve(root, handoverPath)) ? [handoverPath] : []),
+  const commitFacts = () => commitOf([statePath, `specs/${closedFeatureId}`, `audit-bundles/${closedFeatureId}`, ...(externalResultPath === null ? [] : [externalResultPath]), ...(existsSync(resolve(root, handoverPath)) ? [handoverPath] : []),
     // C29 (C2): an ignore line added on the close's postimage stop travels in the same one close commit, so the freeze and the final scan see it.
     ...(existsSync(resolve(root, ".gitleaksignore")) ? [".gitleaksignore"] : [])], `chore(close): close feature ${closedFeatureId}`);
   // C31-B4 (lane L6 stage 1): at closed-local the final Verify and the security verdict the close just recorded go into the bundle as the typed evidence follow-up.
@@ -841,7 +845,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
   };
   let phase = observed.value.coordinator?.phase;
   if (phase === "feature-close-prepared") {
-    const resultPath = state.continuity?.authority?.result?.path ?? `specs/${closedFeatureId}/result.md`;
+    const resultPath = closedResultPath ?? `specs/${closedFeatureId}/result.md`;
     let resultBytes = null; try { resultBytes = readFileSync(resolve(root, resultPath)); } catch { resultBytes = null; }
     if (resultBytes === null) return stopResult("tracked-close-finalized", "ONESHOT-RESULT-MISSING", `The Result ${resultPath} is missing.`, `restore it, then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
     const trackedPath = `specs/${closedFeatureId}/evidence/tracked-close.json`;

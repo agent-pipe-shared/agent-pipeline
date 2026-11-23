@@ -563,7 +563,7 @@ function buildResultRetirePlan(dir, existing, resultPath, declinePath, updatedAt
   const marker = rebindMarker(prdText);
   if (marker === null || marker.digest !== spec.sha256) return { ok: false, code: "PS-RESULT-RETIRE-PRD-MARKER" };
   const result = physicalRebindFile(dir, state.continuity?.authority?.result?.path);
-  if (result === null || result.path !== resultPath || result.path !== resultBootstrapPath(dir, prd.path)) return { ok: false, code: "PS-RESULT-RETIRE-TARGET" };
+  if (result === null || result.path !== resultPath || (result.path !== resultBootstrapPath(dir, prd.path) && result.path !== resultBootstrapPath(dir, prd.path, state.activeFeature?.id))) return { ok: false, code: "PS-RESULT-RETIRE-TARGET" };
   // The rebind inventory also rejects any registered lifecycle.json (its case-collision topology does not apply here: the retire touches one Result file and the package is reconciled afterwards), so that entry is not part of this closure.
   const inventory = resultRebindInventory(dir, state, prd, spec).filter((entry) => entry.artifact !== "lifecycle.json");
   if (inventory.some((entry) => entry.status === "rejected")) return { ok: false, code: "PS-RESULT-RETIRE-AUTHORITY-CLOSURE", inventory };
@@ -840,9 +840,37 @@ export const AUTHORITY_REVISION_REQUEST_INPUT_SCHEMA = "pipeline.continuity-auth
 
 // ---- Elephant-owned first Result-authority bootstrap (AC-047-143--148) ----
 
-export function resultBootstrapPath(dir, prdPath) {
+export function resultBootstrapManifestPath(dir, prdPath, featureId = null) {
+  const prdManifest = `${dirname(prdPath).split(sep).join("/")}/lifecycle.json`;
+  if (typeof dir !== "string" || typeof featureId !== "string" || !/^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(featureId)) return prdManifest;
+  const packageManifest = `specs/${featureId}/lifecycle.json`;
+  if (packageManifest === prdManifest) return prdManifest;
+  try { lstatSync(resolve(dir, prdManifest)); return prdManifest; }
+  catch (error) { if (error?.code !== "ENOENT") return prdManifest; }
+  try { return lstatSync(resolve(dir, packageManifest)).isFile() ? packageManifest : prdManifest; }
+  catch { return prdManifest; }
+}
+
+export function resultBootstrapPath(dir, prdPath, featureId = null) {
   if (typeof prdPath !== "string" || !/^specs\/[A-Za-z0-9._:-]+\/prd_[A-Za-z0-9._:-]+\.md$/u.test(prdPath)) return null;
-  return `${dirname(prdPath).split(sep).join("/")}/result.md`;
+  const prdDir = dirname(prdPath).split(sep).join("/");
+  const prdResult = `${prdDir}/result.md`;
+  if (typeof dir === "string" && typeof featureId === "string" && /^[a-z0-9]+(?:-[a-z0-9]+)*$/u.test(featureId) && prdDir !== `specs/${featureId}`) {
+    const manifestPath = resultBootstrapManifestPath(dir, prdPath, featureId);
+    if (manifestPath === `specs/${featureId}/lifecycle.json`) {
+      const manifestFile = physicalRebindFile(dir, manifestPath);
+      if (manifestFile !== null) {
+        try {
+          const value = JSON.parse(manifestFile.bytes.toString("utf8"));
+          const hasPrd = Array.isArray(value?.artifacts) && value.artifacts.some((entry) => entry?.class === "prd" && entry?.authority === true && entry?.path === prdPath);
+          const packageResult = `specs/${featureId}/result.md`;
+          const hasResult = Array.isArray(value?.artifacts) && value.artifacts.some((entry) => entry?.class === "result" && entry?.path === packageResult);
+          if (hasPrd && hasResult) return packageResult;
+        } catch { /* fall back to PRD directory */ }
+      }
+    }
+  }
+  return prdResult;
 }
 
 // Late binding: a draft package (`sealed: false`) binds no PRD/Spec digest. The PO rebind, decision and acknowledge routes compare and

@@ -115,3 +115,39 @@ test("missing package, empty Result and malformed policy remain preparation fail
   writeFileSync(join(f.root, result.path), ""); result.sha256 = digest(""); f.save();
   assert.equal((await planFeatureCloseAudit(f.options)).code, "FCA-RESULT");
 });
+
+test("C54: dated spec folder authoritativeResult overrides non-authoritative stub, builds and verifies bundle, and refuses tampered or non-stub overrides", async t => {
+  const f = fixture(t);
+  const datedDir = "specs/2026-10-26-feature-fixture";
+  mkdirSync(join(f.root, datedDir), { recursive: true });
+  const prdBytes = "dated prd\n", specBytes = "dated spec\n", datedResultBytes = "dated authoritative result\n";
+  writeFileSync(join(f.root, datedDir, "prd_feature-fixture.md"), prdBytes);
+  writeFileSync(join(f.root, datedDir, "spec.md"), specBytes);
+  writeFileSync(join(f.root, datedDir, "result.md"), datedResultBytes);
+  const stubBytes = "# Implementation Result (registration stub)\n";
+  writeFileSync(join(f.root, "specs/feature-fixture/result.md"), stubBytes);
+  for (const entry of f.manifest.artifacts) {
+    if (entry.class === "prd") { entry.path = `${datedDir}/prd_feature-fixture.md`; entry.sha256 = digest(prdBytes); entry.authority = true; }
+    if (entry.class === "spec") { entry.path = `${datedDir}/spec.md`; entry.sha256 = digest(specBytes); entry.authority = true; }
+    if (entry.class === "result") { entry.path = "specs/feature-fixture/result.md"; entry.sha256 = digest(stubBytes); entry.authority = false; entry.mutability = "immutable"; }
+  }
+  f.save();
+  const authoritativeResult = { path: `${datedDir}/result.md`, sha256: digest(datedResultBytes) };
+  const plan = await planFeatureCloseAudit({ ...f.options, authoritativeResult });
+  assert.equal(plan.status, "build-required", JSON.stringify(plan));
+  assert.deepEqual(plan.result, authoritativeResult);
+  const bundledResult = plan.bundlePlan.artifacts.find(a => a.bundlePath.endsWith("-result"));
+  assert.equal(bundledResult.sourcePath, `${datedDir}/result.md`);
+  assert.equal(bundledResult.sha256, digest(datedResultBytes));
+  mkdirSync(join(f.root, "audit-bundles/feature-fixture"), { recursive: true });
+  await buildAuditBundle({ repositoryRoot: f.root, outputPath: plan.outputPath, plan: plan.bundlePlan });
+  const replay = await planFeatureCloseAudit({ ...f.options, authoritativeResult });
+  assert.equal(replay.status, "reuse-verified", JSON.stringify(replay));
+  assert.equal(replay.planSha256, plan.planSha256);
+  // Negative checks: wrong digest, wrong folder, and authoritative manifest result stay refused.
+  assert.equal((await planFeatureCloseAudit({ ...f.options, authoritativeResult: { path: `${datedDir}/result.md`, sha256: "0".repeat(64) } })).code, "FCA-RESULT");
+  assert.equal((await planFeatureCloseAudit({ ...f.options, authoritativeResult: { path: "specs/other-dir/result.md", sha256: digest(datedResultBytes) } })).code, "FCA-RESULT");
+  f.manifest.artifacts.find(a => a.class === "result").authority = true;
+  f.save();
+  assert.equal((await planFeatureCloseAudit({ ...f.options, authoritativeResult })).code, "FCA-RESULT");
+});

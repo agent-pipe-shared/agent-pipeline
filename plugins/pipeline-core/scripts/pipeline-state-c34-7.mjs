@@ -18,7 +18,7 @@ import { acquireContinuityLock, syncDirectory } from "../lib/pipeline-state-auth
 import { CONTINUITY_RESULT_MAX_BYTES, bootstrapJournalMac, defaultGitCommonDir, ensureBootstrapPrivateDirectory, exactObjectKeys, observeBootstrapPrivateDirectory, psFacadeOps, readPrivateBootstrap, readStateRaw, writePrivateBootstrap } from "./pipeline-state-c34-1.mjs";
 import { safeRequestFile, sameJson } from "./pipeline-state-c34-2.mjs";
 import { canonicalIso, canonicalResultBootstrapBytes, rebindMarker } from "./pipeline-state-c34-5.mjs";
-import { AUTHORITY_REVISION_REQUEST_INPUT_SCHEMA, isDraftAuthority, resultBootstrapPath } from "./pipeline-state-c34-6.mjs";
+import { AUTHORITY_REVISION_REQUEST_INPUT_SCHEMA, isDraftAuthority, resultBootstrapManifestPath, resultBootstrapPath } from "./pipeline-state-c34-6.mjs";
 
 // ---- PHX-0B: continuity-authority PRD/Spec revision writer (Phoenix §7) ----
 /**
@@ -673,7 +673,7 @@ function resultBootstrapPackageRefusal(klass, path, condition) {
 }
 
 export function resultBootstrapPackage(dir, state, prd, spec, resultPath) {
-  const path = `${dirname(prd.path).split(sep).join("/")}/lifecycle.json`;
+  const path = resultBootstrapManifestPath(dir, prd.path, state.activeFeature?.id);
   const manifest = physicalRebindFile(dir, path);
   if (manifest === null) {
     // A missing manifest is the legacy unregistered course. An unsafe present

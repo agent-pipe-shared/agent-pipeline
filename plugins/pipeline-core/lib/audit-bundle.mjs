@@ -459,19 +459,55 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
   return { artifacts, evidence: Object.freeze({ schema: "pipeline.audit-bundle-evidence.v1", candidateBound: true, traceStatus, items: Object.freeze(items.map((entry) => Object.freeze(entry))) }) };
 }
 
+function noSymlinkPath(root, relativePath, code) {
+  const target = rootPath(root, relativePath, code);
+  let cursor = root;
+  for (const part of relativePath.split("/")) {
+    cursor = join(cursor, part);
+    try { if (lstatSync(cursor).isSymbolicLink()) fail(code); }
+    catch (error) { if (error?.code === code) throw error; fail(code); }
+  }
+  return target;
+}
+function resolveAuthoritativeResultOverride(root, manifest, authoritativeResult) {
+  if (authoritativeResult === undefined || authoritativeResult === null) return null;
+  if (!exact(authoritativeResult, ["path", "sha256"]) || !SHA.test(authoritativeResult.sha256)) fail("AB-RESULT-AUTHORITY", "Authoritative Result override must be { path, sha256 }.");
+  const featureId = manifest?.feature?.id;
+  const results = Array.isArray(manifest?.artifacts) ? manifest.artifacts.filter((entry) => entry?.class === "result") : [];
+  if (typeof featureId !== "string" || results.length !== 1 || results[0].authority !== false || results[0].mutability !== "immutable" || results[0].path !== `specs/${featureId}/result.md`) {
+    fail("AB-RESULT-AUTHORITY", "Authoritative Result override applies only when the package holds a generated non-authoritative Result stub.");
+  }
+  const prd = manifest.artifacts.find((entry) => entry?.class === "prd" && entry?.authority === true);
+  const prdDir = typeof prd?.path === "string" && prd.path.includes("/") ? prd.path.slice(0, prd.path.lastIndexOf("/")) : null;
+  if (prdDir === null || prdDir === `specs/${featureId}` || authoritativeResult.path !== `${prdDir}/result.md`) {
+    fail("AB-RESULT-AUTHORITY", "Authoritative Result override must live beside the approved PRD in its dated spec directory.");
+  }
+  try { lstatSync(rootPath(root, `${prdDir}/lifecycle.json`, "AB-RESULT-AUTHORITY")); fail("AB-RESULT-AUTHORITY", "Dated spec directory must not be another feature package."); }
+  catch (error) { if (error?.code === "AB-RESULT-AUTHORITY") throw error; if (error?.code !== "ENOENT") fail("AB-RESULT-AUTHORITY"); }
+  const target = noSymlinkPath(root, authoritativeResult.path, "AB-RESULT-AUTHORITY");
+  let bytes;
+  try { if (!lstatSync(target).isFile()) fail("AB-RESULT-AUTHORITY"); bytes = readFileSync(target); } catch { fail("AB-RESULT-AUTHORITY"); }
+  if (bytes.length === 0 || digest(bytes) !== authoritativeResult.sha256) fail("AB-RESULT-AUTHORITY", "Authoritative dated-folder Result bytes do not match its digest.");
+  return { stubPath: results[0].path, path: authoritativeResult.path, sha256: authoritativeResult.sha256 };
+}
+
 /**
  * `candidate` (optional) is the commit and tree the caller is auditing: when given it must equal the feature package's
  * candidate exactly, so a bundle is never labelled with the parent of the commit it was asked to audit (Q3).
  * `evidence` (optional) carries the approval trace, detached proofs, release Verify record and security scan; see `collectEvidence`.
  */
-export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVersion, packs, exportEvidence, candidate, evidence, proofs, evidenceIndex } = {}) {
+export function planAuditBundle({ repositoryRoot, manifestPath, bundleId, coreVersion, packs, exportEvidence, candidate, evidence, proofs, evidenceIndex, authoritativeResult } = {}) {
   const root = resolve(repositoryRoot ?? ""); if (!BUNDLE_ID.test(bundleId ?? "")) fail("AB-BUNDLE-ID");
   if (evidenceIndex !== undefined && !evidenceIndexShape(evidenceIndex)) fail("AB-EVIDENCE-INDEX", "The evidence index is not a list of tracked paths and Git blobs.");
   const packageCheck = validateFeaturePackage(root, manifestPath); if (!packageCheck.ok || !packageCheck.receipt?.candidate) fail("AB-PACKAGE");
   if (candidate !== undefined && !(exact(candidate, ["commit", "tree"]) && OID.test(candidate.commit) && OID.test(candidate.tree) && candidate.commit === packageCheck.receipt.candidate.commit && candidate.tree === packageCheck.receipt.candidate.tree)) fail("AB-CANDIDATE-MISMATCH", "The audited candidate is not the feature package candidate.");
   const policy = resolveEffectiveOrganizationPolicy({ coreVersion, packs });
   const manifest = JSON.parse(readFileSync(join(root, packageCheck.receipt.manifest), "utf8"));
-  const artifacts = manifest.artifacts.map((entry, index) => ({ sourcePath: entry.path, bundlePath: `artifacts/${String(index + 1).padStart(3, "0")}-${entry.class}`, sha256: entry.sha256 }));
+  const resultOverride = resolveAuthoritativeResultOverride(root, manifest, authoritativeResult);
+  const artifacts = manifest.artifacts.map((entry, index) => {
+    const useOverride = resultOverride !== null && entry.class === "result" && entry.path === resultOverride.stubPath;
+    return { sourcePath: useOverride ? resultOverride.path : entry.path, bundlePath: `artifacts/${String(index + 1).padStart(3, "0")}-${entry.class}`, sha256: useOverride ? resultOverride.sha256 : entry.sha256 };
+  });
   const exportMetadata = sanitizeExportEvidence(exportEvidence);
   const carried = evidence === undefined ? null : collectEvidence(root, packageCheck.receipt.candidate, evidence, artifacts.length);
   if (carried !== null) artifacts.push(...carried.artifacts);

@@ -308,10 +308,24 @@ async function transitionPlan(values, { deriveCriticAddenda = false } = {}) {
       // C30K-K15: the gaps the collector computed (a chat plan approval, an override that retains no proof, a proof that is not carriable) are named in the manifest as typed gap items; nothing blocks.
       const approvalGaps = auditApprovalGaps(collectedProofs);
       if (approvalGaps.length > 0) options.evidence = { ...(options.evidence ?? {}), approvalGaps };
+      const packageValue = readJsonFile(root, options.manifestPath, "audit package").value;
+      // C54: dated-spec-folder Result split — when Continuity binds result.md beside the dated PRD while
+      // specs/<featureId>/lifecycle.json still carries its generated non-authoritative stub, bind the
+      // authoritative dated-folder Result into the audit plan and bundle without rewriting HEAD.
+      const continuityResult = snapshot.state.continuity?.authority?.result ?? null;
+      const prdDir = typeof observed.feature.planPath === "string" && observed.feature.planPath.includes("/")
+        ? observed.feature.planPath.slice(0, observed.feature.planPath.lastIndexOf("/")) : null;
+      const packageResults = packageValue.artifacts?.filter((item) => item?.class === "result") ?? [];
+      if (continuityResult !== null && prdDir !== null && prdDir !== `specs/${observed.feature.id}`
+        && continuityResult.path === `${prdDir}/result.md`
+        && continuityResult.sha256 === observed.authority.implementationResultSha256
+        && packageResults.length === 1 && packageResults[0].path === `specs/${observed.feature.id}/result.md`
+        && packageResults[0].authority === false && packageResults[0].mutability === "immutable") {
+        options.authoritativeResult = { path: continuityResult.path, sha256: observed.authority.implementationResultSha256 };
+      }
       let auditPlan = await planFeatureCloseAudit(options);
       if (auditPlan.status === "blocked") fail(auditPlan.code, auditPlan.remedy ?? "feature-close audit preflight refused");
       if (auditPlan.result.sha256 !== observed.authority.implementationResultSha256) fail("CLOSE-AUDIT-RESULT", "audit Result differs from active feature authority");
-      const packageValue = readJsonFile(root, options.manifestPath, "audit package").value;
       const specPath = snapshot.state.planApproval?.poGateAuthority?.specPath;
       for (const [kind, path, digest] of [["prd", observed.feature.planPath, observed.authority.prdSha256], ["spec", specPath, observed.authority.specSha256]]) {
         const artifact = packageValue.artifacts?.find((item) => item?.class === kind);

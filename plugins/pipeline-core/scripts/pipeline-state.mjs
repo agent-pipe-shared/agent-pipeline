@@ -827,7 +827,7 @@ function planStateCompanionEffects(frame, argv) {
     const source=readStateRaw(frame.repository.primaryRoot);
     const paths=resultBootstrapPrivatePaths(frame.repository.primaryRoot);
     const resultPath=source.status === "ok"
-      ? resultBootstrapPath(frame.repository.primaryRoot,source.state.continuity?.authority?.prd?.path) : null;
+      ? resultBootstrapPath(frame.repository.primaryRoot,source.state.continuity?.authority?.prd?.path,source.state.activeFeature?.id) : null;
     if(!apply || !paths || paths.root !== frame.repository.commonDir || !resultPath
       || !physicalRebindFile(frame.repository.primaryRoot,resultPath)) {
       stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-bootstrap-original-source-scope-unavailable");

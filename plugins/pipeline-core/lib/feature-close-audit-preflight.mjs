@@ -27,7 +27,7 @@ function blocked(code, remedy) { return { schema: "pipeline.feature-close-audit-
 
 // Q3: `evidence` (optional) names the approval trace report, detached proofs, release Verify record and security scan the
 // bundle carries (see lib/audit-bundle.mjs); the bundle is always bound to the exact `candidate` asked for.
-export async function planFeatureCloseAudit({ repositoryRoot, featureId, candidate, manifestPath, coreVersion, packs, outputPath, evidence, proofs } = {}) {
+export async function planFeatureCloseAudit({ repositoryRoot, featureId, candidate, manifestPath, coreVersion, packs, outputPath, evidence, proofs, authoritativeResult } = {}) {
   if (!ID.test(featureId ?? "")) return blocked("FCA-FEATURE-ID", "Supply the exact active feature ID as one safe path component.");
   if (!candidate || Object.keys(candidate).sort().join() !== "commit,tree" || !OID.test(candidate.commit ?? "") || !OID.test(candidate.tree ?? "") || candidate.commit === candidate.tree || /^0+$/u.test(candidate.commit) || /^0+$/u.test(candidate.tree)) return blocked("FCA-CANDIDATE", "Resolve the qualified source candidate commit and tree before planning its snapshot.");
   if (!Array.isArray(packs) || packs.length === 0) return blocked("FCA-POLICY-REQUIRED", "Resolve the applicable organization policy packs and core version through the existing policy workflow; do not invent a policy to complete closure. The shipped core baseline pack can be named by id in the audit request: \"packs\":[\"pipeline-core-baseline\"] (docs/organization-policy-packs.md).");
@@ -53,6 +53,20 @@ export async function planFeatureCloseAudit({ repositoryRoot, featureId, candida
     const manifest = JSON.parse(manifestBytes);
     const results = manifest.artifacts.filter(a => a.class === "result");
     if (results.length !== 1 || readFileSync(safePath(root, results[0].path)).length === 0) return blocked("FCA-RESULT", "Provide one non-empty digest-bound Result in the validated feature package.");
+    let boundResult = { path: results[0].path, sha256: results[0].sha256 };
+    if (authoritativeResult !== undefined) {
+      const prd = manifest.artifacts.find(a => a.class === "prd" && a.authority === true);
+      const prdDir = typeof prd?.path === "string" && prd.path.includes("/") ? prd.path.slice(0, prd.path.lastIndexOf("/")) : null;
+      const validShape = authoritativeResult !== null && typeof authoritativeResult === "object" && !Array.isArray(authoritativeResult)
+        && typeof authoritativeResult.path === "string" && /^[a-f0-9]{64}$/u.test(authoritativeResult.sha256 ?? "");
+      if (!validShape || results[0].authority !== false || results[0].mutability !== "immutable" || results[0].path !== `specs/${featureId}/result.md`
+        || prdDir === null || prdDir === `specs/${featureId}` || authoritativeResult.path !== `${prdDir}/result.md`) {
+        return blocked("FCA-RESULT", "Authoritative dated-folder Result override applies only when the package holds a generated stub and the authoritative Result lives beside the dated PRD.");
+      }
+      const authBytes = readFileSync(safePath(root, authoritativeResult.path));
+      if (authBytes.length === 0 || hash(authBytes) !== authoritativeResult.sha256) return blocked("FCA-RESULT", "Authoritative dated-folder Result is empty or its digest does not match disk bytes.");
+      boundResult = { path: authoritativeResult.path, sha256: authoritativeResult.sha256 };
+    }
     // Candidate 16b: a refusal names the evidence it examined and why each file was rejected (the boundary rule was invisible before).
     const rejection = a => {
       try {
@@ -73,11 +87,11 @@ export async function planFeatureCloseAudit({ repositoryRoot, featureId, candida
     let bundlePlan;
     // C21E: the auditor's index is generated here, from the candidate's own tree, so it travels in the bundle and in the push.
     const evidenceIndex = evidenceIndexFromLsTree(git(["ls-tree", "-r", candidate.commit, "--", `specs/${featureId}`]));
-    try { bundlePlan = planAuditBundle({ repositoryRoot: root, manifestPath, bundleId: featureId, coreVersion, packs, candidate, ...(evidence !== undefined ? { evidence } : {}), ...(proofs !== undefined ? { proofs } : {}), ...(evidenceIndex !== null ? { evidenceIndex } : {}) }); }
+    try { bundlePlan = planAuditBundle({ repositoryRoot: root, manifestPath, bundleId: featureId, coreVersion, packs, candidate, ...(evidence !== undefined ? { evidence } : {}), ...(proofs !== undefined ? { proofs } : {}), ...(evidenceIndex !== null ? { evidenceIndex } : {}), ...(authoritativeResult !== undefined ? { authoritativeResult: boundResult } : {}) }); }
     catch (error) { return blocked(error.code ?? "FCA-POLICY-INVALID", "Validate the package and applicable organization policy using their existing preparation workflows."); }
     const destination = outputPath ?? `audit-bundles/${featureId}/${candidate.commit}`;
     const target = safePath(root, destination);
-    const binding = { featureId, candidate, outputPath: destination, packageManifest: { path: manifestPath, sha256: hash(manifestBytes) }, result: { path: results[0].path, sha256: results[0].sha256 }, qualification: { path: qualification.path, sha256: qualification.sha256 }, bundlePlan };
+    const binding = { featureId, candidate, outputPath: destination, packageManifest: { path: manifestPath, sha256: hash(manifestBytes) }, result: boundResult, qualification: { path: qualification.path, sha256: qualification.sha256 }, bundlePlan };
     let status = "build-required", existingManifestSha256 = null;
     let exists = false;
     try { exists = lstatSync(target).isDirectory(); if (!exists) return blocked("FCA-OUTPUT-COLLISION", "Preserve the existing output; select another explicit destination or inspect the collision."); }

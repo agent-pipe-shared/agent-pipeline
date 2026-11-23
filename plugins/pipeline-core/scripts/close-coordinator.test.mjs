@@ -1231,3 +1231,40 @@ test("C30K-K15: the close hands the gaps of collectAuditProofs on as the audit e
   // the second collection (with the Critic acknowledgement's packet) hands on a gap it adds, and re-plans when the gap list grew even if the proofs did not
   assert.match(source, /const acknowledgementGaps = auditApprovalGaps\(withAcknowledgement\);[^\n]*\n\s*const gapsGrew = acknowledgementGaps\.length > approvalGaps\.length;\s*\n\s*if \(gapsGrew\) options\.evidence = \{ \.\.\.\(options\.evidence \?\? \{\}\), approvalGaps: acknowledgementGaps \};\s*\n\s*if \(withAcknowledgement\.proofs\.length > \(options\.proofs\?\.length \?\? 0\) \|\| gapsGrew\) \{/u);
 });
+
+test("C54: dated-spec-folder Result split aligns future bootstraps and passes close-coordinator audit without a new commit", async (t) => {
+  const { resultBootstrapManifestPath, resultBootstrapPath } = await import("./pipeline-state-c34-6.mjs");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "c54-dated-result-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const featureId = "sample-dated";
+  const prdPath = `specs/2026-10-26-${featureId}/prd_${featureId}.md`;
+  mkdirSync(join(dir, `specs/2026-10-26-${featureId}`), { recursive: true });
+  writeFileSync(join(dir, prdPath), "# PRD\n");
+  // Without a registered feature package manifest, resultBootstrapPath keeps the PRD folder.
+  assert.equal(resultBootstrapPath(dir, prdPath, featureId), `specs/2026-10-26-${featureId}/result.md`);
+  assert.equal(resultBootstrapManifestPath(dir, prdPath, featureId), `specs/2026-10-26-${featureId}/lifecycle.json`);
+  // Once specs/<featureId>/lifecycle.json registers the dated PRD and specs/<featureId>/result.md, future bootstraps align to specs/<featureId>/result.md.
+  mkdirSync(join(dir, `specs/${featureId}`), { recursive: true });
+  writeFileSync(join(dir, `specs/${featureId}/result.md`), "# Stub\n");
+  writeFileSync(join(dir, `specs/${featureId}/lifecycle.json`), JSON.stringify({
+    schema: "pipeline.feature-package.v1",
+    feature: { id: featureId, rigor: 1 },
+    state: "implementing",
+    artifacts: [
+      { class: "prd", path: prdPath, sha256: h("1"), authority: true, mutability: "mutable", retention: "active" },
+      { class: "result", path: `specs/${featureId}/result.md`, sha256: h("2"), authority: false, mutability: "immutable", retention: "active" },
+    ],
+    candidate: null,
+    supersedes: null,
+  }));
+  assert.equal(resultBootstrapManifestPath(dir, prdPath, featureId), `specs/${featureId}/lifecycle.json`);
+  assert.equal(resultBootstrapPath(dir, prdPath, featureId), `specs/${featureId}/result.md`);
+  // Two-argument legacy callers remain unchanged.
+  assert.equal(resultBootstrapPath(dir, prdPath), `specs/2026-10-26-${featureId}/result.md`);
+  // Coordinator passes authoritativeResult on the dated-folder stub split before calling planFeatureCloseAudit.
+  const coordSource = readFileSync(fileURLToPath(new URL("./close-coordinator.mjs", import.meta.url)), "utf8");
+  assert.match(coordSource, /options\.authoritativeResult = \{ path: continuityResult\.path, sha256: observed\.authority\.implementationResultSha256 \};/u);
+  assert.ok(coordSource.indexOf("options.authoritativeResult =") < coordSource.indexOf("let auditPlan = await planFeatureCloseAudit(options);"));
+});
