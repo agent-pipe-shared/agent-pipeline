@@ -904,7 +904,7 @@ export function handleStateVerb_8(sCtx) {
           console.log(`Exact PO request: ${miniPersisted.path}.`);
           console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
           console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
-            label: "PO signs the mini-profile plan approval",
+            label: "PO signs the mini plan",
             executable: process.execPath,
             argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, miniPersisted.path)],
           }).text);
