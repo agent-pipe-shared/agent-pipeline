@@ -167,6 +167,21 @@ test('S4 a stored name equal to the root name is no alias and resolves without m
   assert.deepEqual(r.configuredValue, { status: 'selected', reason: null });
 });
 
+test('C65: casing-only root name difference resolves on case-insensitive platforms (win32/darwin) while genuine aliases and linux casing still refuse PCI-ALIAS-REFUSED', () => {
+  const root = fixture('AppRoot');
+  calib(root, { project: 'approot' });
+  const onWin = readProjectCalibrationIdentity({ rootDir: root, deps: { platform: 'win32' } });
+  assert.equal(onWin.status, 'resolved');
+  assert.equal(onWin.kind, 'root-derived');
+  assert.equal(onWin.project, 'approot');
+  const onMac = readProjectCalibrationIdentity({ rootDir: root, deps: { platform: 'darwin' } });
+  assert.equal(onMac.status, 'resolved');
+  const onLinux = readProjectCalibrationIdentity({ rootDir: root, deps: { platform: 'linux' } });
+  ALIAS_REFUSED(onLinux, 'approot', 'AppRoot');
+  calib(root, { project: 'different-alias' });
+  ALIAS_REFUSED(readProjectCalibrationIdentity({ rootDir: root, deps: { platform: 'win32' } }), 'different-alias', 'AppRoot');
+});
+
 test('S4 metadata kind configured-alias whose name equals the root name resolves', () => {
   const root = fixture('same-as-root2');
   calib(root, { project: 'same-as-root2', projectIdentity: meta(root, 'configured-alias') });

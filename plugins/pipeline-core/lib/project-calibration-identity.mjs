@@ -150,6 +150,11 @@ function isAgentPipelineSourceCheckout(current, io, deps) {
       && plugins[0].name === SOURCE_PLUGIN_NAME && plugins[0].source === SOURCE_PLUGIN_SOURCE;
   } catch { return false; }
 }
+function sameRootProjectName(stored, currentProject, platform = process.platform) {
+  return stored === currentProject
+    || ((platform === "win32" || platform === "darwin") && stored.toLowerCase() === currentProject.toLowerCase());
+}
+
 /** R1 outcome for a stored name that is not the root-derived name: refuse, except for the source checkout. */
 function aliasOutcome(project, current, source, io, deps) {
   if (project === SOURCE_PROJECT && isAgentPipelineSourceCheckout(current, io, deps)) {
@@ -245,6 +250,7 @@ export function readProjectCalibrationIdentity({ rootDir = process.cwd(), deps =
     return unavailable("project-missing", "PCI-PROJECT-MISSING", current.rootSha256, source);
   }
   if (!validLabel(project)) return unavailable("project-invalid", "PCI-PROJECT-INVALID", current.rootSha256, source);
+  const platform = deps.platform ?? process.platform;
   const metadata = calibration.projectIdentity;
   if (metadata !== undefined) {
     if (!object(metadata) || Object.keys(metadata).length !== 3
@@ -258,10 +264,10 @@ export function readProjectCalibrationIdentity({ rootDir = process.cwd(), deps =
       if (linked !== null && metadata.rootSha256 === linked.rootSha256) return linked;
       return unavailable("root-mismatch", "PCI-ROOT-MISMATCH", current.rootSha256, source);
     }
-    if (metadata.kind === "root-derived" && project !== current.project) {
+    if (metadata.kind === "root-derived" && !sameRootProjectName(project, current.project, platform)) {
       return unavailable("name-mismatch", "PCI-NAME-MISMATCH", current.rootSha256, source);
     }
-    if (project !== current.project) return aliasOutcome(project, current, source, io, deps);
+    if (!sameRootProjectName(project, current.project, platform)) return aliasOutcome(project, current, source, io, deps);
     return resolved(current, project, metadata.kind, source);
   }
   // The historical seed is unavailable as a configured identity. Its factual
@@ -269,8 +275,9 @@ export function readProjectCalibrationIdentity({ rootDir = process.cwd(), deps =
   // real directory itself is legitimately called "new-project".
   if (project === "new-project") return resolved(current, current.project, "root-derived", source, true);
   // R1 (AC-232, PO decision 2026-10-23 "S4 follows R1"): an aliased identity is
-  // refused. A stored name equal to the physical root name is no alias.
+  // refused. A stored name equal to the physical root name is no alias (on win32/darwin
+  // case-insensitive filesystems, casing-only differences refer to the same root directory).
   // The source checkout alone is exempt (typed identityMode "source-checkout"; PO decision 2026-10-23, row 42).
-  if (project !== current.project) return aliasOutcome(project, current, source, io, deps);
+  if (!sameRootProjectName(project, current.project, platform)) return aliasOutcome(project, current, source, io, deps);
   return resolved(current, project, "root-derived", source);
 }

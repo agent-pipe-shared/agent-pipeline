@@ -175,10 +175,10 @@ test("G20-45: with a recorded onboarding consent the inspect next-action for sub
 test("G20-45: the design approval step is never marked covered by the onboarding consent, in either approval mode", () => {
   for (const mode of ["chat", "signature"]) {
     const f = fixture(`pin-covered-gate-${mode}`);
-    recordOnboardingConsent(f.root, "s1", "yes", "2026-11-08T10:00:00.000Z");
-    assert.equal(capture(submitArgs(), f.deps).status, 0);
-    assert.equal(capture(["present-plan", "--by", "coordinator"], f.deps).status, 0);
     const deps = { ...f.deps, readHumanApprovalMode: () => ({ mode, source: "pipeline.user.yaml", key: "human_approval", scope: "global" }) };
+    recordOnboardingConsent(f.root, "s1", "yes", "2026-11-08T10:00:00.000Z");
+    assert.equal(capture(submitArgs(), deps).status, 0);
+    assert.equal(capture(["present-plan", "--by", "coordinator"], deps).status, 0);
     const payload = JSON.parse(capture(["inspect"], deps).out);
     assert.equal(payload.status, "awaiting-approval");
     assert.ok(!JSON.stringify(payload.nextAction).includes("coveredBy"), `mode ${mode}: ${JSON.stringify(payload.nextAction)}`);
