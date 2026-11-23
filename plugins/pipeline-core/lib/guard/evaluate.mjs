@@ -27,7 +27,7 @@ import { isClaudeSessionMemoryWritePath, isIntakeLifecycleScratchWrite, isMachin
 import { DISPATCH_RECORD_COLLISION_DENIAL_CODE, EVIDENCE_HOST_PATH_DENIAL_CODE, blockedDispatchRecordCollision, blockedEvidenceHostPath, checkDispatchRecordCollision, claimDispatchRecordOwnership, extractWritePayload, isEvidenceArtifactPath } from "./dispatch-record-lane.mjs";
 import { gateStrengthShellRefusal, protectedTestPathShellBlocked, protectedTestPathShellFaultBlocked, protectedTestPathShellRefusalHit } from "./gate-strength-lane.mjs";
 import { exactClaudeTaskOutputBashRead, exactClaudeTaskOutputPowerShellRead, isMissingSingleReadTarget, missingPluginFileShellDenialText, missingProjectTargetDenialText, missingReadOperandIsOnlyFault, missingSingleReadTargetOperand, pluginCopyOfMissingProjectPath, isOutsideRootBoundedDiagnosticRead, isOutsideRootReadOnlyAndChain, isOutsideRootSingleCommandRead, readToolScopeVerdict, sessionReadScopeRoots } from "./read-scope.mjs";
-import { externalPoSigningOnly, isForbiddenCrossRepositoryMutation, isHostOnlyClaudeCaptureInvocation, isHumanPoProfileChangeCommand, isHumanPoSigningCommand } from "./po-commands.mjs";
+import { claudeProofWaitVisibilityRefusal, externalPoSigningOnly, isForbiddenCrossRepositoryMutation, isHostOnlyClaudeCaptureInvocation, isHumanPoProfileChangeCommand, isHumanPoSigningCommand } from "./po-commands.mjs";
 import { activeRebaseAuthority, lifecycleRebaseAdmissionNotice, rebaseAuthorityShapeBlocked, rebaseAuthorityShapeRefusal } from "./rebase-lane.mjs";
 import { denialFirstOccurrences, isFirstDenialThisScope, withLifecycleReturnedActionTelemetry } from "./denial-telemetry.mjs";
 import { devPlanShellBlocked, devPlanShellFaultBlocked, devPlanShellRefusalHit } from "./devplan-shell-lane.mjs";
@@ -325,6 +325,16 @@ function evaluateLifecycleReadyGuardCore(input, dependencies = {}) {
   if (SHELL_TOOLS.includes(toolName) && isHumanPoProfileChangeCommand(
     input.tool_input.command ?? input.tool_input.CommandLine, root,
   )) return verdict(2, "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): PO-PROFILE-CHANGE-HUMAN-ONLY: profile acknowledgement changes require the existing attended human confirmation outside agent tools.\n");
+  if (SHELL_TOOLS.includes(toolName)) {
+    const proofWaitRefusal = claudeProofWaitVisibilityRefusal({
+      input,
+      command: input.tool_input.command ?? input.tool_input.CommandLine,
+      root,
+      toolName,
+      runner: dependencies.runner,
+    });
+    if (proofWaitRefusal !== null) return proofWaitRefusal;
+  }
   // Consumed-capability notices raised by the shell-lane test-path check below, carried onto
   // whatever verdict the remaining checks produce. Declared here rather than folded into
   // `lifts` further down because that array is created after the PowerShell early return, and

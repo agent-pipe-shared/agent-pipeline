@@ -363,11 +363,36 @@ async function commitOverrideCourse(projectRoot, commonDir, findings) {
     // scope admits it once. (Consumption happens here, before commit-msg: a later commit-msg
     // failure therefore burns the capability and the next attempt reports ALREADY-CONSUMED.)
     phase = "consume";
+    const proofDirectory = typeof cli.observeProofDirectory === "function"
+      ? await cli.observeProofDirectory(["--repo", root])
+      : null;
     // Nothing armed means nothing to consume: skip the (slow on win32) store walk when the
     // capability directory is absent or holds no capability file.
     let anyCapability = false;
     try { anyCapability = fs.readdirSync(resolve(commonDir, "agent-pipeline", "human-guard-overrides", "capabilities")).some((name) => name.endsWith(".json")); } catch { anyCapability = false; }
-    const consumption = anyCapability ? hgo.consumeHumanGuardOverride({ rootDir: root, pluginRoot, toolName, toolInput, denials }) : { status: "absent" };
+    let consumption = anyCapability ? hgo.consumeHumanGuardOverride({ rootDir: root, pluginRoot, toolName, toolInput, denials }) : { status: "absent" };
+    // C47: when the PO signed the pending commit-scope intent in the resolved external key directory
+    // and the identical commit is retried directly, verify and import that exact proof through the
+    // sanctioned authorize-by-signature path (committed trust anchor, outside-repo & symlink checks,
+    // audit ledger) and consume the resulting one-shot capability. Invalid/tampered proofs fail closed.
+    if ((!consumption || consumption.status === "absent") && typeof proofDirectory === "string" && proofDirectory !== "") {
+      const pending = readRecord(recordPath);
+      if (pending && pending.status === "live" && Date.parse(pending.expiresAt) > Date.now()
+        && COMMIT_SCOPE_HEX64.test(String(pending.requestSha256))
+        && COMMIT_SCOPE_HEX64.test(String(pending.planSha256))
+        && COMMIT_SCOPE_HEX64.test(String(pending.intentSha256))) {
+        const candidateProof = resolve(proofDirectory, "proof-" + pending.intentSha256 + ".json");
+        if (fs.existsSync(candidateProof)) {
+          const authExit = cli.main(
+            ["authorize-by-signature", "--repo", root, "--request-sha256", pending.requestSha256, "--plan-sha256", pending.planSha256, "--proof", candidateProof],
+            { write: () => true, writeError: () => true },
+          );
+          if (authExit === 0) {
+            consumption = hgo.consumeHumanGuardOverride({ rootDir: root, pluginRoot, toolName, toolInput, denials });
+          }
+        }
+      }
+    }
     if (consumption && consumption.status === "consumed") {
       try {
         const prior = readRecord(recordPath);
@@ -425,7 +450,7 @@ async function commitOverrideCourse(projectRoot, commonDir, findings) {
     const exitCode = cli.main(["prepare-for-signature", "--repo", root, "--request-sha256", requestSha256], {
       write: (chunk) => { sink.out += chunk; return true; },
       writeError: (chunk) => { sink.err += chunk; return true; },
-    });
+    }, proofDirectory === null ? {} : { proofDirectory });
     if (exitCode !== 0) throw overrideFault("PREPARE", "prepare-for-signature exited " + exitCode);
     const prepared = JSON.parse(sink.out);
     if (!prepared || prepared.status !== "prepared" || !COMMIT_SCOPE_HEX64.test(String(prepared.planSha256)) || !COMMIT_SCOPE_HEX64.test(String(prepared.intentSha256)) || !(Date.parse(prepared.expiresAt) > nowMs)) {
@@ -453,14 +478,50 @@ async function commitOverrideCourse(projectRoot, commonDir, findings) {
       "ALREADY-CONSUMED": "the earlier signature for this exact scope was already consumed (it admits one commit only); a fresh request was seeded",
       "EXPIRED": "the earlier request or capability for this scope expired; a fresh request was seeded",
     }[state];
+    // C47: surface the machine preparation fields (requestSha256, planSha256, intentSha256, proofPath)
+    // and ready-to-run agent wait/import commands instead of swallowing sink.out, so the agent can wait
+    // on the proof and run authorize-by-signature without ever reading protected .git/agent-pipeline state.
+    const quoteArg = (word) => {
+      if (typeof word !== "string" || word.length === 0) return '""';
+      if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(word)) return word;
+      if (process.platform === "win32" && !word.includes('"') && !word.includes("$") && !word.includes(NL)) return '"' + word + '"';
+      return JSON.stringify(word);
+    };
+    const renderCmd = (cmd) => {
+      if (!cmd || typeof cmd.executable !== "string" || !Array.isArray(cmd.argv)) return null;
+      const rendered = [cmd.executable, ...cmd.argv].map(quoteArg).join(" ");
+      return process.platform === "win32" && rendered.startsWith('"') ? "& " + rendered : rendered;
+    };
+    const agentLines = [
+      "Agent override preparation: " + JSON.stringify({
+        requestSha256,
+        planSha256: prepared.planSha256,
+        intentSha256: prepared.intentSha256,
+        proofPath: prepared.proofPath ?? null,
+        expiresAt: prepared.expiresAt,
+      }),
+    ];
+    const waitCmd = renderCmd(prepared.waitAction);
+    if (waitCmd) agentLines.push("Agent wait command: " + waitCmd);
+    const importCmd = renderCmd(prepared.authorizeBySignatureCommand);
+    if (importCmd) {
+      agentLines.push("Agent import command: " + importCmd);
+    } else {
+      const fallbackImport = renderCmd({
+        executable: process.execPath,
+        argv: [resolve(pluginRoot, "scripts", "guard-human-override.mjs"), "authorize-by-signature", "--repo", root, "--request-sha256", requestSha256, "--plan-sha256", prepared.planSha256, "--proof", "<external-proof-path>"],
+      });
+      if (fallbackImport) agentLines.push("Agent import command (supply --proof <external-proof-path>): " + fallbackImport);
+    }
     return {
       admit: false,
       lines: [
         "",
         "PB-COMMIT-OVERRIDE-" + state + ": " + summary + " (" + (Date.now() - startedAt) + " ms).",
         "Scope: head " + head + ", index tree " + indexTree + ", " + protectedPaths.length + " protected path(s), rules " + ruleIds.join(", ") + ". The commit message is not bound. Valid until " + prepared.expiresAt + ".",
-        "Human operator: run the two steps below in an attended terminal (write the proof file outside this repository), then retry the identical commit once and touch nothing between signing and the retry.",
+        "Human operator: run the one sign-intent step below in an attended terminal (the proof file lands outside this repository). The agent then imports the signed proof via the Agent import command below (or retries the identical commit once) and touches nothing in between.",
         ...sink.err.split(NL),
+        ...agentLines,
       ],
     };
   } catch (error) {

@@ -995,6 +995,130 @@ test("G20-30: a design-question round and a verify command that were answered ar
   assert.equal(configured.verifyCommand.source, "project/pipeline.json:verify");
 });
 
+test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing command is printed in visible assistant chat text and run_in_background is true", async () => {
+  const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
+  const { evaluateLifecycleReadyGuard } = await import("../guard/evaluate.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c47-proof-wait-")));
+  acceptanceRoots.push(root);
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  const transcriptPath = join(root, "claude-session.jsonl");
+  const writeTranscript = (records) => writeFileSync(transcriptPath, `${records.map((record) => JSON.stringify(record)).join("\n")}\n`);
+  const assistantText = (text) => ({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } });
+  const designProof = "scratch/design-approval-proof-0123456789ab.json";
+  const designWait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${designProof} --timeout 570`;
+  const check = (command, options = {}) => {
+    const { runner = "claude", toolName = "Bash" } = options;
+    const runInBackground = Object.hasOwn(options, "runInBackground") ? options.runInBackground : true;
+    const transcript = Object.hasOwn(options, "transcript") ? options.transcript : transcriptPath;
+    return claudeProofWaitVisibilityRefusal({
+      input: {
+        tool_name: toolName,
+        tool_input: { command, ...(runInBackground === undefined ? {} : { run_in_background: runInBackground }) },
+        ...(transcript === undefined ? {} : { transcript_path: transcript }),
+      },
+      command,
+      root,
+      toolName,
+      runner,
+    });
+  };
+
+  // 1. Prose-only / thinking-only / tool-result-only transcript -> blocked GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN.
+  writeTranscript([
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "po-human-approval.mjs sign-intent --request scratch/design-approval-request-0123456789ab.json" }] } },
+    { type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [
+      { type: "thinking", thinking: "po-human-approval.mjs sign-intent --request scratch/design-approval-request-0123456789ab.json" },
+      { type: "text", text: "Now from you: run the signing command shown above. I will wait for scratch/design-approval-proof-0123456789ab.json." },
+    ] } },
+  ]);
+  const missingCmd = check(designWait);
+  assert.equal(missingCmd?.exitCode, 2);
+  assert.match(missingCmd.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.doesNotMatch(missingCmd.stderr, /HGO-|guard-human-override/u);
+
+  // 2. An older ceremony's signing command does not satisfy a different proof's wait.
+  writeTranscript([assistantText("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-deadbeef0000.json")]);
+  const wrongCeremony = check(designWait);
+  assert.equal(wrongCeremony?.exitCode, 2);
+  assert.match(wrongCeremony.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+
+  // 3. Chunked copy-safe POSIX CMD block in visible assistant text satisfies visibility, but foreground Bash is refused.
+  const chunkedDesign = [
+    "Now from you: run this one command in your own terminal.",
+    "CMD='node \"/plugin/scripts/po-h'",
+    "CMD=${CMD}'uman-approval.mjs\" sign-in'",
+    "CMD=${CMD}'tent --repo-root /p --request /p/scratch/design-approv'",
+    "CMD=${CMD}'al-request-0123456789ab.json'",
+    'eval "$CMD"',
+  ].join("\n");
+  writeTranscript([assistantText(chunkedDesign)]);
+  for (const bg of [undefined, false]) {
+    const fg = check(designWait, { runInBackground: bg });
+    assert.equal(fg?.exitCode, 2, `foreground runInBackground=${String(bg)}`);
+    assert.match(fg.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
+    assert.doesNotMatch(fg.stderr, /HGO-|guard-human-override/u);
+  }
+  assert.equal(check(designWait, { runInBackground: true }), null, "visible copy-safe command + run_in_background: true is admitted");
+
+  // 4. Silent timeout retry after PROOF-WAIT-TIMEOUT stays admitted without repeating the signing command.
+  writeTranscript([
+    assistantText(chunkedDesign),
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t2", content: JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: designProof }) }] } },
+  ]);
+  assert.equal(check(designWait, { runInBackground: true }), null, "silent retry window 2 stays admitted");
+
+  // 5. Critical push proof: after a completed proof-present, a second push ceremony must print its command again.
+  const pushProof = "scratch/critical-push-proof-0123456789ab.json";
+  const pushWait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${pushProof} --timeout 570`;
+  const chunkedPsPush = [
+    "$CMD = '& ''node'' ''/plugin/scripts/po-h'",
+    "$CMD += 'uman-approval.mjs'' ''authorize-cri'",
+    "$CMD += 'tical'' ''--kind'' ''push'''",
+    "Invoke-Expression $CMD",
+  ].join("\n");
+  writeTranscript([
+    assistantText(chunkedPsPush),
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: JSON.stringify({ status: "proof-present", proofPath: pushProof }) }] } },
+  ]);
+  assert.match(check(pushWait, { runInBackground: true })?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "completed proof-present resets visibility for next push ceremony");
+  writeTranscript([
+    assistantText(chunkedPsPush),
+    { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t3", content: JSON.stringify({ status: "proof-present", proofPath: pushProof }) }] } },
+    assistantText(chunkedPsPush),
+  ]);
+  assert.equal(check(pushWait, { runInBackground: true }), null, "new PowerShell copy-safe authorize-critical block admits second push wait");
+
+  // 6. Key-directory HGO proof and SBOM override-proof.json both bind cleanly.
+  const intent = "d".repeat(64);
+  const keyProof = `/keys/proof-${intent}.json`;
+  const keyWait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${keyProof} --timeout 570`;
+  writeTranscript([assistantText(`node /plugin/scripts/po-human-approval.mjs sign-intent --repo-root /p --intent-sha256 ${intent}`)]);
+  assert.equal(check(keyWait, { runInBackground: true }), null, "key-directory proof bound to intent sha256");
+  const overrideProof = "scratch/override-proof.json";
+  const overrideWait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${overrideProof} --timeout 570`;
+  writeTranscript([assistantText("node /plugin/scripts/po-human-approval.mjs sign-intent --repo-root /p --request scratch/override-request.json")]);
+  assert.equal(check(overrideWait, { runInBackground: true }), null, "override-proof.json bound to override-request.json");
+
+  // 7. Non-Claude runners, absent transcript_path, --help, and already-present proof on disk are never blocked.
+  writeTranscript([]);
+  assert.equal(check(designWait, { runner: "codex", runInBackground: false }), null, "codex unaffected");
+  assert.equal(check(designWait, { runner: "antigravity", runInBackground: false }), null, "antigravity unaffected");
+  assert.equal(check(designWait, { transcript: undefined, runInBackground: false }), null, "absent transcript_path unaffected");
+  assert.equal(check(`node "${PROOF_WAIT_SCRIPT}" --help`, { runInBackground: false }), null, "--help unaffected");
+  writeFileSync(join(root, designProof), JSON.stringify({ schema: "pipeline.po-approval-proof.v1", intentSha256: "e".repeat(64) }));
+  assert.equal(check(designWait, { runInBackground: false }), null, "already-present proof on disk admitted immediately");
+
+  // 8. End-to-end through evaluateLifecycleReadyGuard (runner: "claude") fires before lifecycle/grammar lanes.
+  rmSync(join(root, designProof));
+  writeTranscript([]);
+  const wired = evaluateLifecycleReadyGuard(
+    { tool_name: "Bash", tool_input: { command: designWait, run_in_background: true }, transcript_path: transcriptPath },
+    { projectDir: root, runner: "claude", observeGovernanceScopeFn: () => ({ requiresEnforcement: true }) },
+  );
+  assert.equal(wired.exitCode, 2);
+  assert.match(wired.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+});
+
 test("E: per-runner end-to-end greenfield scenario (Claude Windows, Codex, Antigravity) reaches a pushed branch with exactly two PO proofs and zero guard overrides",
   { skip: "E-HOLD pipeline.three-runner-happy-path-with-two-po-approvals: needs genuine installed host runs per runner (native/installed host evidence); not producible in-repo" },
   () => {});

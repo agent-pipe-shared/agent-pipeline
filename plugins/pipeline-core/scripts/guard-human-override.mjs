@@ -170,7 +170,7 @@ function ceremonyReadinessBlock(report) {
  * The directory `sign-intent` will write its proof into, resolved by the same resolver the signing command uses
  * (explicit flag is not available here; environment, machine plane, legacy repository value). Absolute or null; never throws.
  */
-async function observeProofDirectory(rest) {
+export async function observeProofDirectory(rest) {
   try {
     const parsed = flags(rest);
     if (!parsed || typeof parsed.repo !== "string") return null;

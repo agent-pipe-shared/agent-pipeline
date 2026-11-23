@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "po-commands" (layer 4), split out of guard-lifecycle-ready.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, openSync, readSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join, resolve } from "node:path";
 import { PASSIVE_READ_CREDENTIAL_ROOTS } from "../passive-read-policy.mjs";
 import { HUMAN_PO_SIGNING_COMMANDS } from "../po-human-approval-commands-core.mjs";
 import { isBoundedReadOnlyPipeline, parseGuardCommand } from "../guard-command-grammar-core.mjs";
-import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT } from "./constants.mjs";
+import { BOUNDED_PIPELINE_ADDITIONAL_ROOTS, CLAUDE_BASH_SHELL_DIALECT_PLATFORM, PIPELINE_STATE_SCRIPT, PO_APPROVAL_GATE_SCRIPT, PO_HUMAN_APPROVAL_SCRIPT, PROOF_WAIT_SCRIPT } from "./constants.mjs";
+import { isProofSubjectSha256, observeProofFile, proofReferenceKind } from "../signed-proof-wait.mjs";
 import { commandPath, isShellExternalPathToken, pathInside, pipelineSourceRoot } from "./path-containment.mjs";
 import { isBoundedCatPipeline, isBoundedGitPipeline, isBoundedGrepPipeline, isBoundedReadOnlyAndChain, isReadOnlyDiagnosticCommand, isReadOnlyDiagnosticCommandWithTrailingStderrRedirect, simpleWords } from "./shell-grammar.mjs";
 import { verdict } from "./verdict.mjs";
@@ -88,6 +89,165 @@ export function isHumanPoProfileChangeCommand(command, root) {
   const args = poApprovalArgs(command, root, PIPELINE_STATE_SCRIPT);
   return args?.[0] === "po-authority-acknowledge-apply"
     && args.slice(1).some(value => value.startsWith("--profile") || value.startsWith("--reason"));
+}
+
+const PROOF_WAIT_TRANSCRIPT_TAIL_BYTES = 512 * 1024;
+const KEY_DIRECTORY_PROOF_NAME = /^proof-([a-f0-9]{64})\.json$/u;
+const CRITICAL_PROOF_KIND = /^critical-([a-z0-9-]+)-proof-/u;
+
+function parseProofWaitCommandTarget(command, root, toolName) {
+  if (typeof command !== "string") return null;
+  const body = toolName === "PowerShell" ? command.replace(/^\s*&\s+/u, "") : command;
+  const args = poApprovalArgs(body, root, PROOF_WAIT_SCRIPT);
+  if (!args || (args.length === 1 && (args[0] === "--help" || args[0] === "-h"))) return null;
+  let proofPath = null;
+  let subjectSha256 = null;
+  for (let index = 0; index < args.length; index += 1) {
+    if (args[index] === "--proof" && typeof args[index + 1] === "string") { proofPath = args[++index]; continue; }
+    if (args[index] === "--subject" && typeof args[index + 1] === "string") { subjectSha256 = args[++index]; continue; }
+  }
+  if (proofPath === null || proofReferenceKind(proofPath) === null) return null;
+  if (subjectSha256 !== null && !isProofSubjectSha256(subjectSha256)) return null;
+  return { proofPath, subjectSha256 };
+}
+
+function readTranscriptTailUtf8(filePath) {
+  let fd;
+  try {
+    fd = openSync(filePath, "r");
+    const size = fstatSync(fd).size;
+    if (size <= 0) return "";
+    const offset = Math.max(0, size - PROOF_WAIT_TRANSCRIPT_TAIL_BYTES);
+    const length = size - offset;
+    const buf = Buffer.allocUnsafe(length);
+    const bytesRead = readSync(fd, buf, 0, length, offset);
+    const raw = buf.subarray(0, bytesRead).toString("utf8");
+    if (offset === 0) return raw;
+    const firstNewline = raw.indexOf("\n");
+    return firstNewline < 0 ? "" : raw.slice(firstNewline + 1);
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch {} }
+  }
+}
+
+function searchableAssistantText(raw) {
+  const vars = new Map();
+  for (const line of raw.split(/\r?\n/u)) {
+    let match = /^\s*([A-Z][A-Z0-9_]*)='(.*)'\s*$/u.exec(line);
+    if (match) { vars.set(`posix:${match[1]}`, match[2].replaceAll("'\\''", "'")); continue; }
+    match = /^\s*([A-Z][A-Z0-9_]*)=\$\{([A-Z][A-Z0-9_]*)\}'(.*)'\s*$/u.exec(line);
+    if (match && match[1] === match[2]) { vars.set(`posix:${match[1]}`, (vars.get(`posix:${match[1]}`) ?? "") + match[3].replaceAll("'\\''", "'")); continue; }
+    match = /^\s*\$([A-Z][A-Z0-9_]*)\s*=\s*'(.*)'\s*$/u.exec(line);
+    if (match) { vars.set(`ps:${match[1]}`, match[2].replaceAll("''", "'")); continue; }
+    match = /^\s*\$([A-Z][A-Z0-9_]*)\s*\+=\s*'(.*)'\s*$/u.exec(line);
+    if (match) { vars.set(`ps:${match[1]}`, (vars.get(`ps:${match[1]}`) ?? "") + match[2].replaceAll("''", "'")); continue; }
+    match = /^\s*set\s+"([A-Z][A-Z0-9_]*)=%([A-Z][A-Z0-9_]*)%(.*)"\s*$/iu.exec(line);
+    if (match && match[1].toUpperCase() === match[2].toUpperCase()) { const key = `cmd:${match[1].toUpperCase()}`; vars.set(key, (vars.get(key) ?? "") + match[3]); continue; }
+    match = /^\s*set\s+"([A-Z][A-Z0-9_]*)=(.*)"\s*$/iu.exec(line);
+    if (match) { vars.set(`cmd:${match[1].toUpperCase()}`, match[2]); continue; }
+  }
+  const joined = raw.replace(/\\\r?\n\s*/gu, " ");
+  return vars.size === 0 ? joined : `${joined}\n${[...vars.values()].join("\n")}`;
+}
+
+function assistantTextShowsSigningCommand(text, proofPath) {
+  const haystack = searchableAssistantText(text);
+  if (!haystack.includes("po-human-approval.mjs")) return false;
+  const kind = proofReferenceKind(proofPath);
+  const name = basename(proofPath);
+  if (kind === "key-directory") {
+    const intentSha256 = KEY_DIRECTORY_PROOF_NAME.exec(name)?.[1] ?? null;
+    return intentSha256 !== null && /\bsign-intent\b/u.test(haystack) && haystack.includes(intentSha256);
+  }
+  if (name.startsWith("critical-")) {
+    if (!/\b(?:authorize-critical|approve-critical)\b/u.test(haystack)) return false;
+    const criticalKind = CRITICAL_PROOF_KIND.exec(name)?.[1] ?? null;
+    return criticalKind === null || haystack.includes(criticalKind);
+  }
+  if (!/\bsign-intent\b/u.test(haystack)) return false;
+  const siblingRequest = name.includes("proof-")
+    ? name.replace("proof-", "request-")
+    : (name.endsWith("-proof.json") ? name.replace(/-proof\.json$/u, "-request.json") : null);
+  return (siblingRequest !== null && haystack.includes(siblingRequest)) || haystack.includes(name);
+}
+
+function toolResultText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => (block && typeof block === "object" && typeof block.text === "string" ? block.text : "")).join("\n");
+}
+
+function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
+  const tail = readTranscriptTailUtf8(transcriptPath);
+  if (tail === null) return true;
+  let shown = false;
+  for (const line of tail.split(/\r?\n/u)) {
+    const trimmed = line.trim();
+    if (trimmed === "") continue;
+    let record;
+    try { record = JSON.parse(trimmed); } catch { continue; }
+    if (!record || typeof record !== "object" || !record.message || typeof record.message !== "object") continue;
+    const { message } = record;
+    if (record.type === "user" && Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (!block || typeof block !== "object" || block.type !== "tool_result") continue;
+        const text = toolResultText(block.content);
+        if (text.includes("proof-present") && text.includes(proofPath)) shown = false;
+      }
+      continue;
+    }
+    if (record.type !== "assistant" || message.model === "<synthetic>") continue;
+    if (typeof message.content === "string") {
+      if (assistantTextShowsSigningCommand(message.content, proofPath)) shown = true;
+    } else if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string"
+          && assistantTextShowsSigningCommand(block.text, proofPath)) {
+          shown = true;
+        }
+      }
+    }
+  }
+  return shown;
+}
+
+/**
+ * C47 (Claude live run): prose instructions alone repeatedly failed to keep Claude from entering `proof-wait.mjs`
+ * without first printing the PO's copy-safe signing command in visible chat text, or from launching the wait in the
+ * foreground behind a blocking tool spinner. When a live Claude transcript is present and the awaited proof is not
+ * already on disk, refuse `proof-wait.mjs` until (1) a visible assistant `text` block in the transcript contains the
+ * signing command for this ceremony and (2) `Bash` runs the wait with `run_in_background: true`.
+ */
+export function claudeProofWaitVisibilityRefusal({ input, command, root, toolName, runner }) {
+  if (runner !== "claude" || (toolName !== "Bash" && toolName !== "PowerShell")) return null;
+  const target = parseProofWaitCommandTarget(command, root, toolName);
+  if (target === null) return null;
+  if (observeProofFile(root, target.proofPath, target.subjectSha256).state === "present") return null;
+  const transcriptPath = input?.transcript_path;
+  if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
+    return null;
+  }
+  if (!transcriptShowsPendingSigningCommand(transcriptPath, target.proofPath)) {
+    return verdict(
+      2,
+      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
+        + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
+        + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true and end your turn without further text.\n",
+    );
+  }
+  if (toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
+    return verdict(
+      2,
+      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: "
+        + `proof-wait.mjs for ${target.proofPath} must run with run_in_background: true on Claude Code, not as a foreground Bash call.\n`
+        + "A foreground wait blocks the UI behind a tool spinner for up to 570 seconds and hides or delays the signing prompt.\n"
+        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true (no repeated signing command) and end your turn without further text so the PO sees the command immediately and the background exit wakes your next turn.\n",
+    );
+  }
+  return null;
 }
 
 /**

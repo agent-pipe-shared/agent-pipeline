@@ -656,6 +656,13 @@ describe("commit-scoped override course through the real pre-commit hook (AC-258
     assert.equal(record.scope.head, course.head, "the scope binds the commit it was seeded on");
     assert.equal(record.scope.indexTree, course.treeA, "the scope binds the staged index tree");
     assert.match(record.requestSha256, /^[a-f0-9]{64}$/u);
+    const prepLine = first.stderr.split(/\r?\n/u).find((line) => line.startsWith("Agent override preparation: "));
+    assert.ok(prepLine, `C47: pre-commit must surface sink.out preparation JSON instead of swallowing it: ${note}`);
+    const prep = JSON.parse(prepLine.slice("Agent override preparation: ".length));
+    assert.equal(prep.requestSha256, record.requestSha256);
+    assert.equal(prep.planSha256, record.planSha256);
+    assert.equal(prep.intentSha256, record.intentSha256);
+    assert.match(first.stderr, /^Agent import command.*authorize-by-signature/mu, "C47: agent import command is printed");
     course.recordA = record;
   });
 
@@ -758,5 +765,53 @@ describe("commit-scoped override course through the real pre-commit hook (AC-258
     assert.equal(out.requests, 0, `nothing seeded: ${note}`);
     assert.equal(out.records, 0, `no scope record written: ${note}`);
     assert.equal(existsSync(fx.scopeDir), false, "the fail-fast leaves no commit-scope directory behind");
+  });
+
+  test("(6) C47: with a resolved external key directory, pre-commit prints proofPath/wait/import commands, rejects a tampered proof, and auto-imports a valid signed proof on commit retry", { timeout: CASE_TIMEOUT_MS }, () => {
+    const fx = buildCourseFixture({ withTrustAnchor: true });
+    const keyDir = realpathSync(mkdtempSync(join(FIXTURES, "course-ext-keys-")));
+    course.cleanup.push(keyDir);
+    const commitWithKeys = () => spawnSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", COMMIT_MESSAGE], {
+      cwd: fx.dir, encoding: "utf8", shell: false, timeout: GIT_TIMEOUT_MS,
+      env: { ...process.env, GIT_CEILING_DIRECTORIES: CEILING, PIPELINE_PO_APPROVAL_DIRECTORY: keyDir },
+    });
+    stageProtected(fx.dir, CONTENT_A);
+    const seeded = commitWithKeys();
+    assert.equal(seeded.status, 1, seeded.stderr);
+    const prepLine = String(seeded.stderr).split(/\r?\n/u).find((line) => line.startsWith("Agent override preparation: "));
+    assert.ok(prepLine, `preparation line missing: ${seeded.stderr}`);
+    const prep = JSON.parse(prepLine.slice("Agent override preparation: ".length));
+    const expectedProofPath = join(keyDir, `proof-${prep.intentSha256}.json`);
+    assert.equal(prep.proofPath, expectedProofPath, "proofPath resolves into the external key directory");
+    assert.match(seeded.stderr, /^Agent wait command: .*proof-wait\.mjs.*--proof /mu, "agent wait command printed");
+    assert.match(seeded.stderr, /^Agent import command: .*guard-human-override\.mjs.*authorize-by-signature.*--request-sha256 .*--plan-sha256 .*--proof /mu, "agent import command printed");
+    assert.ok(seeded.stderr.includes(prep.requestSha256), "stderr carries requestSha256");
+    assert.ok(seeded.stderr.includes(prep.planSha256), "stderr carries planSha256");
+
+    // Tampered signature at proofPath must fail closed on commit retry.
+    writeFileSync(expectedProofPath, JSON.stringify({
+      schema: course.proofSchema,
+      intentSha256: prep.intentSha256,
+      keyReference: KEY_REFERENCE,
+      publicKey: course.publicKeyPem,
+      signatureBase64: Buffer.from("forged-signature").toString("base64"),
+    }));
+    const tampered = commitWithKeys();
+    assert.equal(tampered.status, 1, "tampered proof must never admit commit");
+    assert.match(tampered.stderr, /PB-COMMIT-OVERRIDE-PENDING/u, tampered.stderr);
+
+    // Valid Ed25519 signature at proofPath is verified, imported, and consumed automatically on commit retry.
+    writeFileSync(expectedProofPath, JSON.stringify({
+      schema: course.proofSchema,
+      intentSha256: prep.intentSha256,
+      keyReference: KEY_REFERENCE,
+      publicKey: course.publicKeyPem,
+      signatureBase64: sign(null, Buffer.from(prep.intentSha256, "utf8"), course.keyPair.privateKey).toString("base64"),
+    }));
+    const admitted = commitWithKeys();
+    assert.equal(admitted.status, 0, `valid signed proof should auto-import & admit commit: ${admitted.stderr}`);
+    assert.doesNotMatch(admitted.stderr, /BLOCKED|PB-COMMIT-OVERRIDE/u);
+    const consumedRecord = readJson(join(fx.scopeDir, jsonFiles(fx.scopeDir)[0]));
+    assert.equal(consumedRecord.status, "consumed", "auto-imported capability marks scope record consumed");
   });
 });
