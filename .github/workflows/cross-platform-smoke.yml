@@ -1,0 +1,60 @@
+name: cross-platform-smoke
+
+on:
+  push:
+    branches:
+      - main
+      - 'feat/**'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  cross-platform-smoke:
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - windows-latest
+          - macos-latest
+        node:
+          - '24'
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Physical scratch boundary and fixture ceiling
+        run: node --test plugins/pipeline-core/lib/physical-scratch-boundary.test.mjs plugins/pipeline-core/lib/test-tmpdir.test.mjs
+      - name: Passive host read boundary
+        run: node --test plugins/pipeline-core/lib/passive-read-policy.test.mjs
+      - name: Scratch sweep containment and single-file removal
+        run: node --test plugins/pipeline-core/scripts/scratch-sweep.test.mjs
+      - name: Restricted governance store and Windows fsync
+        run: node --test plugins/pipeline-core/lib/governance-event-store.test.mjs plugins/pipeline-core/lib/governance-event-store.win-fsync.test.mjs
+      - name: Antigravity installer and topology integration
+        run: node --test plugins/pipeline-core/install-agy.test.mjs plugins/pipeline-core/scripts/antigravity-topology-integration.test.mjs
+      - name: Git hook installation (pre-commit and pre-push)
+        run: node --test --test-name-pattern="applyInstall then applyRemoval|staged NON-protected path|PB-WINDOWS-ASSURANCE" plugins/pipeline-core/scripts/pre-commit-hook-install.test.mjs
+      - name: Consumer pre-push installation
+        run: node --test --test-name-pattern="onboarding pre-push offer executes" plugins/pipeline-core/scripts/pre-push-hook-install.test.mjs
+      - name: Onboarding trust and language transaction
+        run: node --test plugins/pipeline-core/lib/onboarding-initial-answers-transaction.test.mjs plugins/pipeline-core/scripts/bootstrap-trust-recovery.test.mjs
+      - name: Existing signing key reuse
+        run: node --test --test-name-pattern="signature anchor reuses a key" plugins/pipeline-core/scripts/onboarding-init.test.mjs
+      - name: Printed signing commands and trust-anchor rotation
+        run: node --test --test-name-pattern="C21F:|ADR-0117" plugins/pipeline-core/scripts/po-human-approval.test.mjs
+      - name: Runner read guard boundary
+        run: node --test --test-name-pattern="external reports stay readable|greenfield passive PowerShell" plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
+      - name: Native secret-suppression path coverage
+        run: node --test plugins/pipeline-core/scripts/security-adapters/gitleaks.windows-suppression.test.mjs
