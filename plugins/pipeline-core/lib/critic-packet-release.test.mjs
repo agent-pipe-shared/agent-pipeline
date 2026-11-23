@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { releaseCriticPacket } from "./critic-packet-release.mjs";
+import { listReleasedPacketsForFeature, releaseCriticPacket } from "./critic-packet-release.mjs";
 
 const completionCaseIds = Object.freeze(["CPR001", "CPR002", "CPR003", "CPR004", "CPR005"]);
 const completionCases = [];
@@ -70,10 +70,16 @@ test("D60 (f) a missing, empty or path-bearing reason is refused", () => {
 test("D60 (g) the audit record carries no absolute path", () => {
   const root = fixture();
   try {
+    writeFileSync(join(root, ID, "packet.json"), JSON.stringify({ request: { specPath: "specs/feat-alpha/spec.md" }, candidate: { base: "1".repeat(40), commit: "2".repeat(40) } }));
     releaseCriticPacket({ controlRoot: root, packetId: ID, reason: "failed earlier admit" });
     const text = readFileSync(join(root, "released", "audit.jsonl"), "utf8");
     assert.equal(text.includes(root), false);
     assert.doesNotMatch(text, /["':]\/[a-z]|[A-Za-z]:\\/u);
+    const listed = listReleasedPacketsForFeature({ controlRoot: root, featureId: "feat-alpha" });
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].packetId, ID);
+    assert.equal(listed[0].reason, "failed earlier admit");
+    assert.deepEqual(listReleasedPacketsForFeature({ controlRoot: root, featureId: "other-feature" }), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 registerTestCaseCompletion({ cases: completionCases, fd: 3, maxBytes: 8192 });

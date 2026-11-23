@@ -115,3 +115,37 @@ export function admittedPacketForRange({ controlRoot, base, candidate, packetId,
   }
   return null;
 }
+
+/**
+ * C42 (Bank-Audit trail): list released/superseded Critic packets belonging to `featureId`
+ * from `<controlRoot>/released/audit.jsonl` (sanitized, zero host paths). Never throws.
+ */
+export function listReleasedPacketsForFeature({ controlRoot, featureId } = {}) {
+  try {
+    if (typeof controlRoot !== "string" || controlRoot === "" || typeof featureId !== "string" || featureId === "") return [];
+    const releasedDir = join(resolve(controlRoot), "released");
+    const auditPath = join(releasedDir, "audit.jsonl");
+    if (!existsSync(auditPath)) return [];
+    const prefix = `specs/${featureId}/`;
+    const byId = new Map();
+    for (const line of readFileSync(auditPath, "utf8").split(/\r?\n/u)) {
+      if (line.trim() === "") continue;
+      let rec; try { rec = JSON.parse(line); } catch { continue; }
+      if (!PACKET_ID.test(rec?.packetId ?? "")) continue;
+      let packet = null;
+      try { packet = JSON.parse(readFileSync(join(releasedDir, rec.packetId, "packet.json"), "utf8")); } catch { packet = null; }
+      const specPath = String(packet?.request?.specPath ?? packet?.specPath ?? "").replace(/\\/gu, "/");
+      if (specPath !== "" && !specPath.startsWith(prefix)) continue;
+      if (specPath === "") continue;
+      byId.set(rec.packetId, {
+        packetId: rec.packetId,
+        phaseBefore: typeof rec.phaseBefore === "string" ? rec.phaseBefore : null,
+        reason: typeof rec.reason === "string" ? rec.reason : null,
+        releasedAt: typeof rec.releasedAt === "string" ? rec.releasedAt : null,
+        base: typeof packet?.candidate?.base === "string" ? packet.candidate.base : null,
+        candidate: typeof packet?.candidate?.commit === "string" ? packet.candidate.commit : null,
+      });
+    }
+    return [...byId.values()].sort((a, b) => a.packetId.localeCompare(b.packetId));
+  } catch { return []; }
+}

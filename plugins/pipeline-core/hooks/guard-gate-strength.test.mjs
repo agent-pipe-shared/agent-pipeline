@@ -899,6 +899,15 @@ try {
     assert.match(stderr, /GUARD-GATE-STRENGTH-SHELL/u);
   });
 
+  check("C42-PREPARE-DISPATCH-CRITIC-GUARDRAIL: prepare-dispatch.mjs critic with --guardrail architecture/fitness-model.json is admitted while trailing gate-strength writes stay refused", () => {
+    const root = governed();
+    const prepScript = resolve(dirname(GUARD), "..", "scripts", "prepare-dispatch.mjs");
+    const safeCmd = `node ${prepScript} critic --root ${root} --spec specs/f/spec.md --base 1111111111111111111111111111111111111111 --candidate 2222222222222222222222222222222222222222 --guardrail architecture/fitness-model.json`;
+    assert.doesNotMatch(shell(root, safeCmd).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+    const smuggledCmd = `${safeCmd} -- touch project/guard-config.json`;
+    assert.match(shell(root, smuggledCmd).stderr, /GUARD-GATE-STRENGTH-SHELL/u);
+  });
+
   check("GST37 every path-table rule stands down, in both lanes, when no governance marker is present", () => {
     // Mirrors GST17's shape but on the opposite fixture: none of the five governance
     // markers (pipeline.user.yaml, project/pipeline.yaml, .claude/pipeline.yaml,

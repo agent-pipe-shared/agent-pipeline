@@ -26,13 +26,14 @@ const SEARCH_VALUE = new Set([
   "-A", "--after-context", "-B", "--before-context", "-C", "--context",
   "-t", "--type", "-T", "--type-not", "-e", "--regexp",
   "-m", "--max-count", "--max-depth", "-g", "--glob", "-f", "--file",
-  "--max-columns",
+  "--max-columns", "--sort", "--sortr",
 ]);
 // Recursive rg must use its default hidden/ignore policy. Only a basename
 // extension filter is admitted below; path globs and hidden-name selectors
 // stay closed so this operand cannot widen the traversal roots.
 const FILE_BOOLEAN = new Set(["--no-messages"]);
-const FILE_VALUE = new Set(["-t", "--type", "-T", "--type-not", "--max-depth", "-g", "--glob"]);
+const FILE_VALUE = new Set(["-t", "--type", "-T", "--type-not", "--max-depth", "-g", "--glob", "--sort", "--sortr"]);
+const RG_SORT_KEYS = new Set(["none", "path", "modified", "accessed", "created"]);
 const NUMERIC_VALUE = new Set([
   "-A", "--after-context", "-B", "--before-context", "-C", "--context",
   "-m", "--max-count", "--max-depth", "--max-columns",
@@ -422,6 +423,8 @@ function validateRg(argv, root, windows, additionalRoots = []) {
         if (NUMERIC_VALUE.has(arg) && !canonicalInteger(value, 500)) return false;
         // TR-B-F (T74): rg reads --max-columns 0 as "no limit", so only a positive bound (1..500) is admitted for it.
         if (arg === "--max-columns" && value === "0") return false;
+        // C42: --sort / --sortr only order already-admitted rg output; restrict to ripgrep's closed sort keys.
+        if ((arg === "--sort" || arg === "--sortr") && !RG_SORT_KEYS.has(value)) return false;
         if (["-e", "--regexp"].includes(arg)) regexpProvided = true;
         if (["-g", "--glob"].includes(arg)) {
           if (!isBoundedFilenameFilter(value)) return false;

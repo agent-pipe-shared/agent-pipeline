@@ -57,6 +57,30 @@ function dependencyInterfaceViews(touchedModules, allModules) {
  * module, so a briefing names the boundary instead of leaving it to whoever writes the context.
  * Prose only: no parser reads these lines, and no map is never a refusal.
  */
+/**
+ * C42: selective shared-module fan-in hint (zero toil on leaf/1-to-1 modules).
+ * For each touched module depended on by >= 2 other governed modules in `architecture/map/`,
+ * emits one concise line naming those dependent modules so the implementor checks sibling
+ * callers and shared contracts before changing exported behavior. Pure, bounded, prose only.
+ */
+const SHARED_MODULE_FANIN_THRESHOLD = 2;
+const SHARED_MODULE_FANIN_MAX_LISTED = 8;
+
+export function sharedModuleFanInLines(touchedModules, allModules) {
+  const lines = [];
+  for (const mod of touchedModules) {
+    const dependents = (Array.isArray(allModules) ? allModules : [])
+      .filter((other) => other && other.id !== mod.id && Array.isArray(other.allowedDependencies) && other.allowedDependencies.includes(mod.id))
+      .map((other) => other.id)
+      .sort((a, b) => a.localeCompare(b));
+    if (dependents.length < SHARED_MODULE_FANIN_THRESHOLD) continue;
+    const shown = dependents.slice(0, SHARED_MODULE_FANIN_MAX_LISTED).map((id) => `\`${id}\``).join(", ");
+    const overflow = dependents.length > SHARED_MODULE_FANIN_MAX_LISTED ? ` and ${dependents.length - SHARED_MODULE_FANIN_MAX_LISTED} more` : "";
+    lines.push(`- Architecture fan-in (shared module \`${mod.id}\`): depended on by ${dependents.length} governed module(s) (${shown}${overflow}); check sibling callers and shared contracts in \`architecture/map/${mod.id}.md\` before changing exported behavior.`);
+  }
+  return lines;
+}
+
 export function architectureContextLines(root, paths, loadMap = loadMapBundle) {
   if (!existsSync(resolve(root, "architecture/map"))) return ["- Architecture: this project has no architecture map (`architecture/map`)."];
   const bundle = loadMap(root);
@@ -69,12 +93,15 @@ export function architectureContextLines(root, paths, loadMap = loadMapBundle) {
     if (!byModule.has(owners[0].id)) byModule.set(owners[0].id, { module: owners[0], paths: [] });
     byModule.get(owners[0].id).paths.push(path);
   }
-  const lines = [...byModule.values()].sort((a, b) => a.module.id.localeCompare(b.module.id)).map(({ module, paths: owned }) => {
+  const sortedTouched = [...byModule.values()].sort((a, b) => a.module.id.localeCompare(b.module.id));
+  const lines = sortedTouched.map(({ module, paths: owned }) => {
     const deps = module.allowedDependencies.length ? module.allowedDependencies.map((id) => `\`${id}\``).join(", ") : "none";
     const contracts = module.publicContracts.length ? `; public contracts ${module.publicContracts.slice(0, 8).map((p) => `\`${p}\``).join(", ")}${module.publicContracts.length > 8 ? ` and ${module.publicContracts.length - 8} more` : ""}` : "";
     return `- Architecture, module \`${module.id}\` (${owned.map((p) => `\`${p}\``).join(", ")}): ${module.responsibility.trim().replace(/\.?$/u, ".")} Imports only within the module or from: ${deps}${contracts}.`;
   });
-  lines.push(...dependencyInterfaceViews([...byModule.values()].sort((a, b) => a.module.id.localeCompare(b.module.id)).map(({ module }) => module), bundle.modules));
+  const touchedModules = sortedTouched.map(({ module }) => module);
+  lines.push(...dependencyInterfaceViews(touchedModules, bundle.modules));
+  lines.push(...sharedModuleFanInLines(touchedModules, bundle.modules));
   if (unowned.length) lines.push(`- Architecture: no single module owns ${unowned.map((p) => `\`${p}\``).join(", ")}; the boundary check reports such a source file until the map assigns it.`);
   return lines;
 }

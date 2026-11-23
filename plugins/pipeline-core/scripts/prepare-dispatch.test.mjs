@@ -804,3 +804,22 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and re
   assert.equal(rr.next.stageCount, 1);
   assert.deepEqual(rr.changedFiles, ["README.md"]);
 });
+
+test("C42-READER-REVIEW-CONSUMER-FALLBACK: consumer repo without tracked check-doc-reader-binding.mjs gets paired two-stage ready plan; explicit missing --checker still stops", () => {
+  const noCheckerSteps = stub({ "git -C": { status: 0, stdout: "README.md\nsrc/app.mjs\n", stderr: "" } });
+  const consumer = runPrepareDispatch(["reader-review", "--root", ROOT, "--feature", "feat-x", "--candidate", CANDIDATE], {
+    exists: () => false,
+    runCommand: noCheckerSteps.runCommand,
+  });
+  assert.equal(consumer.status, "ready", JSON.stringify(consumer));
+  assert.equal(consumer.mode, "paired-two-stage");
+  assert.equal(consumer.checkerBinding, "consumer-no-tracked-checker");
+  assert.equal(consumer.next.stageCount, 2);
+
+  const explicitMissing = runPrepareDispatch(["reader-review", "--root", ROOT, "--feature", "feat-x", "--candidate", CANDIDATE, "--checker", "tools/missing.mjs"], {
+    exists: () => false,
+    runCommand: noCheckerSteps.runCommand,
+  });
+  assert.equal(explicitMissing.status, "stopped");
+  assert.equal(explicitMissing.stop.code, "PREP-READER-CHECKER-MISSING");
+});

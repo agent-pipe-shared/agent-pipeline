@@ -269,7 +269,7 @@ const RUN_STEP = `then run: ${SECURITY_RUN_COMMAND}`;
 function warningNextStep(entry) {
   if (entry.notRun === "dirty-worktree") return `commit or stash the working-tree changes (a scan needs a clean candidate), ${RUN_STEP}`;
   if (entry.notRun === "zero-rules") return `point security.scanners.semgrep.rules_dir at a directory that holds rule files, or remove it to use the plugin's default rule pack, ${RUN_STEP}`;
-  if (entry.element === "license-check") return `provide the licence declaration third-party-licenses.json (or a policy under governance/policies/), ${RUN_STEP}`;
+  if (entry.element === "license-check") return `provide the licence declaration third-party-licenses.json (for zero-dependency projects: {"dependencies":[]}, or a policy under governance/policies/), ${RUN_STEP}`;
   return `install or configure ${entry.element} (platform guidance: ${SECURITY_PREFLIGHT_COMMAND}), ${RUN_STEP}`;
 }
 

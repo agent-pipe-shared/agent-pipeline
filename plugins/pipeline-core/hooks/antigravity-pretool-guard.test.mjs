@@ -2073,4 +2073,37 @@ check("C34-EL01: Antigravity pretool guard configures dedicated guard-dispatch b
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+check("C42-HARDENING: define_subagent enforces PascalCase Name/EnableWriteTools for Critic and node -c is not blocked as inline execution", () => {
+  const root = nativeFixture();
+  try {
+    const deniedPascal = decision(run({
+      toolCall: { name: "define_subagent", args: { Name: "critic", EnableWriteTools: true } },
+    }, root));
+    assert.equal(deniedPascal.decision, "deny");
+    assert.match(deniedPascal.reason, /ADR-0014/u);
+
+    const allowedPascal = decision(run({
+      toolCall: { name: "define_subagent", args: { Name: "critic", EnableWriteTools: false } },
+    }, root));
+    assert.notEqual(allowedPascal.decision, "deny", String(allowedPascal.reason));
+
+    const nodeEval = decision(run({
+      toolCall: { name: "run_command", args: { CommandLine: "node -e 'console.log(1)'" } },
+    }, root));
+    assert.equal(nodeEval.decision, "deny");
+    assert.match(nodeEval.reason, /Inline code execution/u);
+
+    const pyEval = decision(run({
+      toolCall: { name: "run_command", args: { CommandLine: "python3 -c 'print(1)'" } },
+    }, root));
+    assert.equal(pyEval.decision, "deny");
+    assert.match(pyEval.reason, /Inline code execution/u);
+
+    const nodeCheck = decision(run({
+      toolCall: { name: "run_command", args: { CommandLine: "node -c scratch/syntax-check.mjs" } },
+    }, root));
+    assert.doesNotMatch(String(nodeCheck.reason ?? ""), /Inline code execution/u);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);

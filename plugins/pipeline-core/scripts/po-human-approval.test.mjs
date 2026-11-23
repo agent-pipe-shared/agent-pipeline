@@ -7406,3 +7406,20 @@ test("C30I-S6 (3): a ceremony that is still running in this process is never ret
   } finally { cleanup(dirs); }
 });
 
+test("C42-APPROVE-QUOTES: requireExplicitConfirmation accepts quoted \"approve\" and 'approve' while rejecting malformed tokens", async () => {
+  const { requireExplicitConfirmation } = await import("./po-human-approval-part-3.mjs");
+  for (const token of ["approve", '"approve"', "'approve'"]) {
+    assert.doesNotThrow(
+      () => requireExplicitConfirmation(["summary line"], { readConfirmation: () => token }),
+      `token ${token} must be accepted`,
+    );
+  }
+  for (const bad of ['"approve', " approve ", "APPROVE", "yes", ""]) {
+    assert.throws(
+      () => requireExplicitConfirmation(["summary line"], { readConfirmation: () => bad }),
+      /approval cancelled/u,
+      `token ${bad} must be rejected`,
+    );
+  }
+});
+

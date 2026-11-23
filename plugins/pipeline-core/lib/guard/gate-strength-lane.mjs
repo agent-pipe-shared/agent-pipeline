@@ -144,6 +144,7 @@ export function gateStrengthShellRefusal(command, root, dependencies = {}) {
   if (isReadOnlyDiagnosticCommand(command, root)) return null;
   if (isGateStrengthSafeGitCommand(command, root)) return null;
   if (gateStrengthShellReadOnlyScriptExemption(command, root, dependencies)) return null;
+  if (prepareDispatchCriticCommandAdmission(command, root, dependencies)) return null;
   if (signedQualityPackageCommandAdmission(command, root, dependencies)) return null;
   // Needles are every entry of GATE_STRENGTH_PATHS (imported above), by basename -- not
   // restated here as a count or a fixed category, because that is what went stale last
@@ -327,6 +328,49 @@ function gateStrengthShellReadOnlyScriptExemption(command, root, dependencies = 
   const resolvedScript = resolve(root, scriptArg);
   return GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS.some((entry) => resolve(pluginRoot, entry.path) === resolvedScript
     && isPathWithinRealpathedRoot(resolvedScript, pluginRoot, dependencies));
+}
+
+/**
+ * C42: `prepare-dispatch.mjs critic` only reads declared `--guardrail` paths (such as
+ * `architecture/fitness-model.json` or `.claude/pipeline.yaml`) and writes exclusively to
+ * `scratch/` and `specs/<feature>/evidence/`. It cannot be placed in
+ * `GATE_STRENGTH_SHELL_READ_ONLY_SCRIPTS` because GST33 requires that list to stay
+ * transitively write-free. Instead, admit only the exact `prepare-dispatch.mjs critic`
+ * invocation bound to this plugin root, and only when any trailing `-- <command>` segment
+ * itself names no gate-strength file.
+ */
+function prepareDispatchCriticCommandAdmission(command, root, dependencies = {}) {
+  const words = simpleWords(command, root);
+  if (!words || words.length < 4) return false;
+  const platform = dependencies.platform ?? process.platform;
+  if (!isNodeInterpreterWord(words[0], { root, platform, trustedNode: dependencies.processExecPath ?? process.execPath })) return false;
+  if (words[2] !== "critic") return false;
+  const scriptArg = words[1];
+  if (typeof scriptArg !== "string" || scriptArg === "" || scriptArg.startsWith("-")) return false;
+  const realpath = dependencies.realpathSyncFn ?? realpathSync;
+  let pluginRoot;
+  try {
+    pluginRoot = realpath(PLUGIN_ROOT);
+  } catch {
+    return false;
+  }
+  const resolvedScript = resolve(root, scriptArg);
+  const expectedScript = resolve(pluginRoot, "scripts", "prepare-dispatch.mjs");
+  if (resolvedScript !== expectedScript || !isPathWithinRealpathedRoot(resolvedScript, pluginRoot, dependencies)) return false;
+  const args = words.slice(3);
+  const sepIndex = args.indexOf("--");
+  const flagWords = sepIndex < 0 ? args : args.slice(0, sepIndex);
+  const rootFlagIndex = flagWords.indexOf("--root");
+  if (rootFlagIndex < 0 || rootFlagIndex + 1 >= flagWords.length) return false;
+  if (resolve(root, flagWords[rootFlagIndex + 1]) !== resolve(root)) return false;
+  if (sepIndex >= 0) {
+    const trailingHaystack = args.slice(sepIndex + 1).join(" ").replace(/\\/gu, "/").toLowerCase();
+    const needles = GATE_STRENGTH_PATHS
+      .map((rule) => gateStrengthShellNeedleFor(rule.path))
+      .filter(isMeaningfulGateStrengthShellNeedle);
+    if (needles.some((needle) => matchesProtectedBasename(trailingHaystack, needle.replace(/\\/gu, "/").toLowerCase()))) return false;
+  }
+  return true;
 }
 
 /**

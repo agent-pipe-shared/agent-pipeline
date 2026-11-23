@@ -478,3 +478,20 @@ test("C41-READ-DIAGNOSTICS: git worktree list and read-only icacls <in-root-path
     assert.equal(isReadOnlyDiagnosticCommand(badCmd, plain), false, badCmd);
   }
 });
+
+test("C42-RG-SORT-KEYS: rg --sort/--sortr with ripgrep's closed sort keys are admitted while unknown keys stay refused", (t) => {
+  const plain = repoFixture(t, PLAIN_FILES);
+  for (const okCmd of [
+    "rg --sort path needle README.md",
+    "rg --sortr modified needle README.md",
+    "rg --files --sort path src",
+  ]) {
+    assert.equal(isReadOnlyDiagnosticCommand(okCmd, plain), true, okCmd);
+  }
+  for (const badCmd of [
+    "rg --sort bogus needle README.md",
+    "rg --sort=path needle README.md",
+  ]) {
+    assert.equal(isReadOnlyDiagnosticCommand(badCmd, plain), false, badCmd);
+  }
+});

@@ -428,6 +428,29 @@ test("a module without allowed dependencies gets exactly the briefing it got bef
   ]);
 });
 
+test("C42-SHARED-FANIN: architectureContextLines emits one bounded fan-in line only when >= 2 governed modules depend on a touched module", async () => {
+  const { architectureContextLines } = await lib();
+  const fx = makeFixture();
+  mkdirSync(join(fx.root, "architecture/map"), { recursive: true });
+  const consumers = Array.from({ length: 10 }, (_, i) => ({
+    id: `mod-${String(i).padStart(2, "0")}`,
+    responsibility: `Consumer ${i}`,
+    ownedPaths: [`mod-${i}/**`],
+    allowedDependencies: ["shared"],
+  }));
+  const modules = architectureView([
+    { id: "shared", responsibility: "Shared core utilities.", ownedPaths: ["shared/**"], publicContracts: ["shared/a.mjs"] },
+    { id: "leaf", responsibility: "Leaf feature.", ownedPaths: ["leaf/**"], allowedDependencies: [] },
+    ...consumers,
+  ]);
+  const sharedLines = architectureContextLines(fx.root, ["shared/a.mjs"], () => modules);
+  const fanIn = sharedLines.filter((l) => l.startsWith("- Architecture fan-in "));
+  assert.equal(fanIn.length, 1, sharedLines.join("\n"));
+  assert.match(fanIn[0], /shared module `shared`.*depended on by 10 governed module\(s\).*and 2 more.*architecture\/map\/shared\.md/u);
+  const leafLines = architectureContextLines(fx.root, ["leaf/x.mjs"], () => modules);
+  assert.equal(leafLines.some((l) => l.startsWith("- Architecture fan-in ")), false, "leaf modules get zero fan-in toil");
+});
+
 test("the happy path names the project's line bound, not a bare 1000 (C33 change 10, neutral part)", () => {
   const guide = readFileSync(join(HERE, "../skills/pipeline-start/references/happy-path.md"), "utf8");
   assert.ok(guide.includes("line bound: the project's line bound (default 1000)"), "the bound is the project's, with its default named");

@@ -84,6 +84,7 @@ export function readNativeManagedInventory(repository, domain, { reuseMaxAgeMs =
   else if (domain === 'native-goldfish') inventoryReads.delete(roots[0][1]);
   return result;
 }
+export const NATIVE_GOLDFISH_ALLOWED_ENTRY_RE = /^(pending-(claude|codex)-[a-f0-9]{64}|agent-codex-[a-f0-9]{64}|observation-(claude|codex)-[a-f0-9]{64}|authority-owner-[a-f0-9]{64}|authority-terminal-[a-f0-9]{64}|authority-check-[a-f0-9]{64}|authority-scope-[a-f0-9]{64}-[1-9][0-9]{0,3}|authority-recheck-[a-f0-9]{64}-[1-9][0-9]{0,3}|authority-integration-[a-f0-9]{64}|authority-checkpoint-[a-f0-9]{64}-[1-9][0-9]{0,3})\.json$/;
 function readNativeManagedInventoryFresh(repository, domain, roots) {
   // A readiness receipt is classified below and stays in the namespace membership, but it is not an operation journal entry:
   // the journal scan groups entries by directory and requires every group to hold an intent, which receipts/ never does.
@@ -91,7 +92,7 @@ function readNativeManagedInventoryFresh(repository, domain, roots) {
   return roots.map(([namespaceId, rootPath]) => withoutReceiptEntries(namespaceId, readAuthorityNamespace({ namespaceId, rootPath, classifyEntry: ({ relativePath, value }) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) throw nativeManagedFault('native-managed-invalid-record');
     if (domain === 'native-goldfish') {
-      if (!/^(pending-(claude|codex)-[a-f0-9]{64}|agent-codex-[a-f0-9]{64}|observation-(claude|codex)-[a-f0-9]{64}|authority-owner-[a-f0-9]{64}|authority-terminal-[a-f0-9]{64}|authority-check-[a-f0-9]{64}|authority-scope-[a-f0-9]{64}-[1-9][0-9]{0,3}|authority-recheck-[a-f0-9]{64}-[1-9][0-9]{0,3}|authority-integration-[a-f0-9]{64}|authority-checkpoint-[a-f0-9]{64}-[1-9][0-9]{0,3})\.json$/.test(relativePath)) throw nativeManagedFault('native-managed-unknown-native-entry');
+      if (!NATIVE_GOLDFISH_ALLOWED_ENTRY_RE.test(relativePath)) throw nativeManagedFault('native-managed-unknown-native-entry');
       if (relativePath.startsWith('pending-') && !['pipeline.native-goldfish-host-state.v1','pipeline.native-goldfish-host-state.v2','pipeline.native-goldfish-host-state.v3'].includes(value.schema)
         || relativePath.startsWith('agent-') && value.schema !== 'pipeline.native-goldfish-host-agent-binding.v1'
         || relativePath.startsWith('observation-') && !['pipeline.native-goldfish-host-observation.v1','pipeline.native-goldfish-host-observation.v2','pipeline.native-goldfish-host-observation.v3'].includes(value.schema)

@@ -296,6 +296,10 @@ export function issueCriticSourceReturnFromMessage({ commonDir, runner, text, no
     const digest = childDigest(child);
     const result = verdict === null || contradiction !== null ? noVerdictFromMessage({ commonDir, runner, nowMs, child, stepIdx }) : issueForVerdict({ commonDir, runner, verdict, nowMs, child: digest });
     noteReturnProblem({ commonDir, runner, nowMs, child: digest, result: contradiction === null ? result : { status: "contradictory-verdict", reason: contradiction }, text });
+    if (result.refuse === true) {
+      const problem = contradiction !== null ? contradiction : verdictProblemText(text);
+      return { ...result, problem };
+    }
     return result;
   } catch { return { status: "unavailable" }; }
 }

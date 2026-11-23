@@ -675,6 +675,10 @@ export function handleStateVerb_33(sCtx) {
       const lifecycle = inspectPlanLifecycle(dir, base);
       const publicHandoverDuty = inspectPublicHandoverDuty(dir, base);
       const drift = base.continuity == null ? null : projectContinuityAuthorityDrift(base.continuity, (p) => physicalRebindFile(dir, p)?.sha256 ?? null);
+      const featureStatus = inspectFeatureStatus(dir, base, gitHead);
+      const nextAction = coverOnboardingOutput(buildInspectNextAction(dir, base, lifecycle, deps) ?? drift?.recovery ?? null, { rootDir: dir, readRecord: deps.readOnboardingConsentRecord });
+      const queueHeadLagging = base.activeFeature?.phase === "implementation"
+        && ["initial-planning", "kickoff-promotion", "continuity-adoption"].includes(base.continuity?.queueHead?.packageId);
       const payload = {
         schema: INSPECT_SCHEMA,
         generatedAt: now(),
@@ -690,7 +694,16 @@ export function handleStateVerb_33(sCtx) {
         activeFeature: base.activeFeature ?? null,
         phase: base.activeFeature?.phase ?? null,
         planApproved: base.planApproved === true,
-        featureStatus: inspectFeatureStatus(dir, base, gitHead),
+        featureStatus,
+        // C42: single canonical status summary reconciling phase, packageState, queueHeadLagging, and nextAction.
+        authoritativeStatus: {
+          source: "pipeline-state.inspect",
+          featureId: base.activeFeature?.id ?? null,
+          phase: base.activeFeature?.phase ?? null,
+          packageState: featureStatus?.packageState ?? null,
+          queueHeadLagging,
+          nextActionKind: nextAction?.kind ?? null,
+        },
         lifecycle: { ok: lifecycle.ok, code: lifecycle.code, status: lifecycle.status },
         mixedPlanRecovery: mixedPlanRecoveryObservation(base),
         // D206: the approval is read through the private store (legacy tracked record as the fallback).
@@ -699,7 +712,7 @@ export function handleStateVerb_33(sCtx) {
         phoenixEpicHistory: summarizePhoenixEpicHistory(base.phoenixEpicHistory ?? null),
         // G20-45: with a recorded onboarding consent, submit-plan / prepare-seal / present-plan print requiresConfirmation false with
         // coveredBy and a verbatim escalation line; approve-plan, push and release are not in the consent scope and keep their gate.
-        nextAction: coverOnboardingOutput(buildInspectNextAction(dir, base, lifecycle, deps) ?? drift?.recovery ?? null, { rootDir: dir, readRecord: deps.readOnboardingConsentRecord }),
+        nextAction,
         nextActionText: lifecycle.nextAction === "reopen-design"
           ? reopenDesignNextActionText(dir)
           : nextActionSection(base),

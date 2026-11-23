@@ -4,7 +4,7 @@
 /** Translate provider-neutral guard exits into Codex PreToolUse denials. */
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, read, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, read, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -397,6 +397,13 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
     const commonGitDir = resolveGitCommonDir(projectRoot) ?? join(projectRoot, ".git");
     const nativeDir = join(commonGitDir, "agent-pipeline", "run", "native-goldfish-host-commit");
     if (!existsSync(nativeDir)) return null;
+    // C42: clean up any legacy orchestrator-poll-*.json left in native-goldfish-host-commit/ by C41;
+    // that directory is strictly audited by the session authority registry (SDC-AUTHORITY-UNAVAILABLE).
+    for (const stale of readdirSync(nativeDir)) {
+      if (stale.startsWith("orchestrator-poll-") && stale.endsWith(".json")) {
+        try { rmSync(join(nativeDir, stale), { force: true }); } catch { /* best-effort self-heal */ }
+      }
+    }
     const live = [];
     for (const name of readdirSync(nativeDir)) {
       if (!name.startsWith("agent-codex-") || !name.endsWith(".json")) continue;
@@ -412,17 +419,34 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
         const pendingBytes = readFileSync(pendingPath);
         if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
         let dispatchId = assoc.agentId ?? "worker";
+        let boundCandidate = null;
         try {
           const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
           if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
+          if (typeof parsedPending?.binding?.candidateCommit === "string") boundCandidate = parsedPending.binding.candidateCommit;
         } catch { /* fallback to agentId */ }
-        live.push({ pendingSha256: assoc.pendingSha256, dispatchId });
+        // C42: a slice whose dispatch record already landed in evidence/ is settled, never live.
+        if (typeof dispatchId === "string" && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) continue;
+        live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate });
       } catch { /* ignore unreadable entry */ }
     }
     if (live.length === 0) return null;
-    live.sort((a, b) => a.pendingSha256.localeCompare(b.pendingSha256));
-    const fingerprint = createHash("sha256").update(live.map((x) => x.pendingSha256).join("\0")).digest("hex").slice(0, 24);
-    const counterPath = join(nativeDir, `orchestrator-poll-${fingerprint}.json`);
+    // C42: a binding whose candidateCommit no longer matches HEAD has already been landed or superseded (e.g. after restart / host-commit-recover).
+    let currentHead = null;
+    try {
+      const headRes = spawnSync("git", ["-C", projectRoot, "rev-parse", "--verify", "HEAD"], { encoding: "utf8", shell: false, timeout: 2_000 });
+      if (headRes.status === 0) currentHead = String(headRes.stdout ?? "").trim();
+    } catch { currentHead = null; }
+    const activeLive = currentHead === null
+      ? live
+      : live.filter((entry) => entry.boundCandidate === null || entry.boundCandidate === currentHead);
+    if (activeLive.length === 0) return null;
+    activeLive.sort((a, b) => a.pendingSha256.localeCompare(b.pendingSha256));
+    const fingerprint = createHash("sha256").update(activeLive.map((x) => x.pendingSha256).join("\0")).digest("hex").slice(0, 24);
+    // C42: store poll counter outside native-goldfish-host-commit/ so the session authority registry never sees an unknown file.
+    const pollDir = join(commonGitDir, "agent-pipeline", "run", "codex-orchestrator-poll");
+    mkdirSync(pollDir, { recursive: true, mode: 0o700 });
+    const counterPath = join(pollDir, `orchestrator-poll-${fingerprint}.json`);
     let count = 0;
     try {
       if (existsSync(counterPath)) {
@@ -435,7 +459,7 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
       writeFileSync(counterPath, `${JSON.stringify({ schema: "pipeline.codex-orchestrator-poll.v1", count, updatedAtMs: Date.now() })}\n`, { mode: 0o600 });
     } catch { /* non-fatal */ }
     if (count <= ORCHESTRATOR_BUSY_POLL_MAX_PROBES) return null;
-    const names = [...new Set(live.map((x) => x.dispatchId))].join(", ");
+    const names = [...new Set(activeLive.map((x) => x.dispatchId))].join(", ");
     return `BLOCKED (codex-pretool-guard, plugin pipeline-core): GUARD-ORCHESTRATOR-BUSY-POLL: Bound Goldfish worker(s) actively running (${names}). Stop polling the working tree between short waits (${count} passive probes while live); call wait_agent with timeout_ms >= 240000 (4 minutes) and wait for the worker to finish or return a checkpoint.`;
   } catch {
     return null;

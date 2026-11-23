@@ -205,7 +205,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
   if (input?.toolCall?.name === "send_message") {
     const criticReturn = issueAntigravityCriticReturn(input, nativeChild.attributed);
     if (criticReturn.status !== "not-applicable") diagnostic("critic-source-return", { status: criticReturn.status, packetId: criticReturn.packetId });
-    if (criticReturn.refuse === true) deny(CRITIC_VERDICT_REQUIRED_DENIAL);
+    if (criticReturn.refuse === true) {
+      const detail = typeof criticReturn.problem === "string" && criticReturn.problem !== ""
+        ? ` Schema/validation detail: ${criticReturn.problem}.`
+        : "";
+      deny(`${CRITIC_VERDICT_REQUIRED_DENIAL}${detail}`);
+    }
   }
   // The host owns its brain and config directories; an agent write there would forge a child's identity or message.
   const brainRefusal = ["Edit", "Write", "Bash"].includes(normalized.toolName)
@@ -228,9 +233,13 @@ export async function runAntigravityPreToolGuard(rawInput) {
   // ADR-0014's machine-enforced read-only Critic contract.
   if (normalized.toolName === "define_subagent") {
     const subagentInput = normalized.toolInput ?? {};
-    if (String(subagentInput.name ?? "").toLowerCase().includes("critic")
-      && subagentInput.enable_write_tools !== false) {
-      deny("BLOCKED (Hardening Layer): Critic subagent must be defined with enable_write_tools: false to guarantee read-only isolation (ADR-0014).");
+    const rawName = subagentInput.Name ?? subagentInput.name ?? "";
+    const enableWriteTools = Object.hasOwn(subagentInput, "EnableWriteTools")
+      ? subagentInput.EnableWriteTools
+      : subagentInput.enable_write_tools;
+    if (String(rawName).toLowerCase().includes("critic")
+      && enableWriteTools !== false) {
+      deny("BLOCKED (Hardening Layer): Critic subagent must be defined with EnableWriteTools: false (enable_write_tools: false) to guarantee read-only isolation (ADR-0014).");
     }
   }
 
@@ -387,8 +396,11 @@ export async function runAntigravityPreToolGuard(rawInput) {
       const content = double ?? single ?? "";
       return content.startsWith("-") ? content : "Q";
     });
+    // C42: `node -c <file>` is syntax-check only (--check, zero execution), not inline code execution;
+    // keep `-c` blocked for python/ruby/perl/php while keeping `node --eval/-e/-p/-pe` blocked.
     if (
-      /\b(?:node|python3?|ruby|perl|php)\s+(?:--eval\b|-(?:pe|p|e|c)\b)/.test(unquoted)
+      /\bnode\s+(?:--eval\b|-(?:pe|p|e)\b)/.test(unquoted)
+      || /\b(?:python3?|ruby|perl|php)\s+(?:--eval\b|-(?:pe|p|e|c)\b)/.test(unquoted)
       || /\b(?:sh|bash|zsh|dash)\b(?:\s+\S+)*?\s+-[a-zA-Z]*c\b/.test(unquoted)
     ) {
       deny("BLOCKED (Hardening Layer): Inline code execution (e.g. node -e, python -c) is blocked. Write code to a scratch file in the workspace first to respect filesystem containment guards.");

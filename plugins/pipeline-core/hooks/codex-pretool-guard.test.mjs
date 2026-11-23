@@ -9,6 +9,7 @@ import {
   mkdtempSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -21,6 +22,7 @@ import { main as guardHumanOverrideMain } from "../scripts/guard-human-override.
 import { planGovernanceScopeDecision, applyGovernanceScopeDecision, observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { externalPoSigningOnly } from "../lib/guard/po-commands.mjs";
 import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
+import { NATIVE_GOLDFISH_ALLOWED_ENTRY_RE } from "../lib/native-managed-authority-support.mjs";
 
 const hookDir = dirname(fileURLToPath(import.meta.url));
 const pluginRoot = join(hookDir, "..");
@@ -1647,6 +1649,9 @@ check("C38-EL01-CODEX-NATIVE-WORKER: bound Codex Native Host-Commit worker admit
     const unboundAgentId = "01990000-0000-7000-8000-000000000003";
     const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
     mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    for (const dir of [join(root, ".git", "agent-pipeline"), join(root, ".git", "agent-pipeline", "run"), nativeDir]) {
+      try { chmodSync(dir, 0o700); } catch { /* ignore on platforms without POSIX modes */ }
+    }
     const pendingObj = {
       schema: "pipeline.native-goldfish-host-state.v3",
       runner: "codex",
@@ -1745,13 +1750,17 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
     const boundAgentId = "01990000-0000-7000-8000-000000000012";
     const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
     mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
+    for (const dir of [join(root, ".git", "agent-pipeline"), join(root, ".git", "agent-pipeline", "run"), nativeDir]) {
+      try { chmodSync(dir, 0o700); } catch { /* ignore on platforms without POSIX modes */ }
+    }
+    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
     const pendingObj = {
       schema: "pipeline.native-goldfish-host-state.v3",
       runner: "codex",
       sessionId: parentSessionId,
       agentId: null,
       toolUseId: `prepared-codex-${"2".repeat(64)}`,
-      binding: { dispatchId: "slice-delivery", candidateCommit: "b".repeat(40), allowedPaths: ["tools/build.mjs"] },
+      binding: { dispatchId: "slice-delivery", candidateCommit: headCommit, allowedPaths: ["tools/build.mjs"] },
       createdAtMs: Date.now(),
     };
     const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
@@ -1769,11 +1778,23 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
       createdAtMs: Date.now(),
     }, null, 2)}\n`, { mode: 0o600 });
 
+    // C42: plant a legacy orchestrator-poll-*.json in nativeDir and verify the hook self-heals it and never writes new poll files into the authority directory.
+    writeFileSync(join(nativeDir, "orchestrator-poll-legacy.json"), '{"count":1}\n', { mode: 0o600 });
+
     // Probes 1 & 2 from Orchestrator -> ALLOWED
     for (let i = 1; i <= 2; i++) {
       const ok = run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
       assert.equal(ok.status, 0, `probe ${i}: ${ok.stderr}`);
       assert.equal(ok.stdout.trim(), "", `probe ${i} should be admitted`);
+    }
+    assert.deepEqual(
+      readdirSync(nativeDir).filter((name) => name.startsWith("orchestrator-poll-")),
+      [],
+      "native-goldfish-host-commit must never contain orchestrator-poll-*.json (prevents SDC-AUTHORITY-UNAVAILABLE)",
+    );
+    // C42: prove against the authority registry's own allowlist regex that every file in native-goldfish-host-commit remains valid (never triggers SDC-AUTHORITY-UNAVAILABLE).
+    for (const entryName of readdirSync(nativeDir)) {
+      assert.match(entryName, NATIVE_GOLDFISH_ALLOWED_ENTRY_RE, `unexpected authority entry ${entryName} would trigger SDC-AUTHORITY-UNAVAILABLE`);
     }
     // Probe 3 from Orchestrator while worker is still live -> DENIED with GUARD-ORCHESTRATOR-BUSY-POLL
     const blocked = decision(run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root));
@@ -1786,6 +1807,14 @@ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree poll
     const workerOk = run({ session_id: parentSessionId, agent_id: boundAgentId, agent_type: "worker", tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
     assert.equal(workerOk.status, 0, workerOk.stderr);
     assert.equal(workerOk.stdout.trim(), "");
+
+    // Once evidence/dispatch-record-<dispatchId>.json exists (e.g. landed via host-commit-recover), Orchestrator reads are immediately allowed again
+    mkdirSync(join(root, "evidence"), { recursive: true });
+    writeFileSync(join(root, "evidence", "dispatch-record-slice-delivery.json"), '{"taskId":"slice-delivery"}\n');
+    const afterRecord = run({ session_id: parentSessionId, tool_name: "Bash", tool_input: { command: "git status --short" } }, root);
+    assert.equal(afterRecord.status, 0, afterRecord.stderr);
+    assert.equal(afterRecord.stdout.trim(), "", "settled slice with dispatch record must not trigger GUARD-ORCHESTRATOR-BUSY-POLL");
+    rmSync(join(root, "evidence", "dispatch-record-slice-delivery.json"));
 
     // Once worker finishes (terminal marker written), Orchestrator reads are immediately allowed again
     writeFileSync(join(nativeDir, `authority-terminal-${pendingSha256}.json`), '{"terminal":true}\n', { mode: 0o600 });

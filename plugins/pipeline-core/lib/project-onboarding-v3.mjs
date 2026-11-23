@@ -355,6 +355,8 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
   // G20-42: the consumer release is a version tag, so the project carries a tracked VERSION from its first commit. Create-only like the ignore
   // seed: a project that already owns a VERSION keeps it, and an already-onboarded one gets it from `release-preflight-cli.mjs --init-version`.
   const seedsProjectVersion = !(inspected.entries ?? []).includes("VERSION");
+  // C42 (Bank-Audit trail): create-only zero-dependency third-party-licenses.json seed so license-check runs cleanly without SKIPPED warnings.
+  const seedsProjectLicenses = !(inspected.entries ?? []).some((name) => /^third-party-licenses\.json$/iu.test(name));
   // Both scaffold producers answer only to a fresh classification. An `existing-unmanaged`
   // root that the bounded walk proves code-free is presented to them as `fresh`, so the
   // bytes stay identical to what the PRD gate and the design inspection compare against.
@@ -379,6 +381,7 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
     { path: CONSUMER_VERIFY_ADAPTER_PATH, bytes: CONSUMER_VERIFY_ADAPTER },
     ...(seedsProjectIgnore ? [{ path: ".gitignore", bytes: PROJECT_IGNORE_SEED }] : []),
     ...(seedsProjectAttributes ? [{ path: ".gitattributes", bytes: PROJECT_ATTRIBUTES_SEED }] : []),
+    ...(seedsProjectLicenses ? [{ path: "third-party-licenses.json", bytes: '{\n  "dependencies": []\n}\n' }] : []),
     ...(seedsProjectVersion ? [{ path: "VERSION", bytes: `${CONSUMER_VERSION_INITIAL}\n` }] : []),
   ].sort((left, right) => {
     // Publish the physical map before its root entry pointer. The remaining
@@ -391,8 +394,8 @@ export function planProjectOnboardingV3({ rootDir = process.cwd(), deps: overrid
     // The project entry and ignore file are not compiled V3 runtime targets.
     kind: target.path === SOURCE
       ? "source"
-      : (target.path === ".gitignore" || target.path === ".gitattributes" || target.path === "VERSION"
-        ? (target.path === ".gitignore" ? "project-ignore" : (target.path === "VERSION" ? "project-version" : "project-attributes"))
+      : (target.path === ".gitignore" || target.path === ".gitattributes" || target.path === "VERSION" || target.path === "third-party-licenses.json"
+        ? (target.path === ".gitignore" ? "project-ignore" : (target.path === "VERSION" ? "project-version" : (target.path === "third-party-licenses.json" ? "project-licenses" : "project-attributes")))
         : (target.path === "AGENTS.md" ? "project-entry" : (target.path.startsWith("docs/adr/") ? "project-decision-records"
           : (target.path === "README.md" ? "project-readme" : (target.path === "backlog/README.md" ? "project-backlog"
             : (target.path.startsWith("project/") ? "project-authority" : "runtime")))))),

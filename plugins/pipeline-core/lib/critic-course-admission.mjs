@@ -564,10 +564,38 @@ function evidenceCommitV2(root,commit,featureId){
  return old.size===0&&added.length>0&&exactSet(changed,[manifestPath,...added]);
  }catch{return false;}}
 
+function resultBootstrapCommit(root, commit, featureId) {
+  const parents = gitBytes(root, ["rev-list", "--parents", "-n", "1", commit], "CCA-RANGE-READ").toString("utf8").trim().split(/\s+/u);
+  if (parents.length !== 2) return false;
+  const changed = gitBytes(root, ["diff", "--name-only", "-z", parents[1], commit, "--"], "CCA-RANGE-READ").toString("utf8").split("\0").filter(Boolean);
+  const manifestPath = `specs/${featureId}/lifecycle.json`;
+  const resultPath = `specs/${featureId}/result.md`;
+  if (!changed.includes(manifestPath) || !changed.includes(resultPath)) return false;
+  try {
+    const before = manifestAt(root, parents[1], manifestPath).value;
+    const after = manifestAt(root, commit, manifestPath).value;
+    if (before.feature?.id !== featureId || after.feature?.id !== featureId) return false;
+    const beforeAuth = before.artifacts.filter((e) => e.authority === true);
+    const afterAuth = after.artifacts.filter((e) => e.authority === true);
+    if (!equal(beforeAuth, afterAuth)) return false;
+    for (const prev of before.artifacts) {
+      if (!after.artifacts.some((next) => equal(prev, next))) return false;
+    }
+    for (const next of after.artifacts) {
+      if (before.artifacts.some((prev) => prev.path === next.path)) continue;
+      if (next.path !== resultPath && !goodEvidence(next)) return false;
+      if (observedBlob(root, commit, next.path).sha256 !== next.sha256) return false;
+    }
+    return changed.every((p) => p === manifestPath || p === resultPath
+      || after.artifacts.some((e) => e.path === p && goodEvidence(e))
+      || /^project\/pipeline-state\.json$|^docs\/state\.md$/u.test(p));
+  } catch { return false; }
+}
+
 function transport(root,from,to,original,aliases){
  const aliasIds=aliases.map(a=>a.descriptor.aliasFeatureId),ids=[original,...aliasIds];
  for(const commit of range(root,from,to)){
-  if(ids.some(id=>evidenceCommitV2(root,commit,id))||criticExportOnlyCommit(root,commit,ids)||administrationDocumentationOnlyCommit(root,commit,{featureIds:ids}))continue;
+  if(ids.some(id=>evidenceCommitV2(root,commit,id)||resultBootstrapCommit(root,commit,id))||criticExportOnlyCommit(root,commit,ids)||administrationDocumentationOnlyCommit(root,commit,{featureIds:ids}))continue;
   const parents=gitBytes(root,['rev-list','--parents','-n','1',commit],'CCA-RANGE-READ').toString('utf8').trim().split(/\s+/u);if(parents.length!==2)fail('CCA-TRANSPORT');
   const changed=gitBytes(root,['diff','--name-only','-z',parents[1],commit,'--'],'CCA-RANGE-READ').toString('utf8').split('\0').filter(Boolean);
   const allowed=new Set();

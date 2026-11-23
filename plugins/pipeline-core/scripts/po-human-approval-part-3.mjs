@@ -119,7 +119,10 @@ export function requireExplicitConfirmation(summaryLines, dependencies, language
   const frame = CONFIRMATION_PROMPT_FRAME[language] ?? CONFIRMATION_PROMPT_FRAME[DEFAULT_HUMAN_FACING_LANGUAGE];
   const prompt = [...composeDisclosureLines(summaryLines, language), frame.instruction].join("\n");
   const read = dependencies.readConfirmation ?? defaultReadConfirmation;
-  if (read(prompt) !== CONFIRMATION_TOKEN) fail("approval cancelled: explicit confirmation was not given");
+  const typed = read(prompt);
+  // C42: the prompt displays `"approve"` in quotes; accept the exact token with optional matching quotes.
+  const accepted = typed === CONFIRMATION_TOKEN || typed === `"${CONFIRMATION_TOKEN}"` || typed === `'${CONFIRMATION_TOKEN}'`;
+  if (!accepted) fail("approval cancelled: explicit confirmation was not given");
 }
 
 /**

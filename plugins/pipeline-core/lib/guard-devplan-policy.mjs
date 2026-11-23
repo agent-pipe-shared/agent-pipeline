@@ -288,8 +288,8 @@ export function unverifiedApprovalAdvisory(admission, state) {
 /** Default exempt prefixes (`scratch/` is unconditional throwaway space; `docs/`, `specs/`, `.claude/`, `backlog/` are non-product coordination). */
 export const DEFAULT_EXEMPT_PREFIXES = Object.freeze(["docs/", "specs/", ".claude/", "backlog/", "scratch/"]);
 
-// ALF-C-P20-04B / C19-Q8 / G20-52 / C31-L5: onboarding-seeded lifecycle/release scaffold committable in draft phase.
-const ONBOARDING_SCAFFOLD_EXACT_PATHS = Object.freeze([".gitignore", ".gitattributes", "AGENTS.md", "pipeline.user.yaml", "VERSION", "README.md"]);
+// ALF-C-P20-04B / C19-Q8 / G20-52 / C31-L5 / C42: onboarding-seeded lifecycle/release/license scaffold committable in draft phase.
+const ONBOARDING_SCAFFOLD_EXACT_PATHS = Object.freeze([".gitignore", ".gitattributes", "AGENTS.md", "pipeline.user.yaml", "VERSION", "README.md", "third-party-licenses.json"]);
 const ONBOARDING_SCAFFOLD_PREFIXES = Object.freeze(["architecture/", "project/"]);
 
 /**

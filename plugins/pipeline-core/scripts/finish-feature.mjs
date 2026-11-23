@@ -12,6 +12,8 @@ import { armWriterCommitCapability, armWrittenSince, captureWorktree, formatWrit
 import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
 import { FEATURE_ACCEPTANCE_CODES, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, featureStatusVocabulary, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
 import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+import { listReleasedPacketsForFeature } from "../lib/critic-packet-release.mjs";
+import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
 import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
 import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors } from "../lib/open-minors.mjs";
@@ -711,6 +713,14 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         try { (deps.exportCriticRoundFn ?? exportCriticRoundFromJournal)({ root, packetId, outDir }); rounds.set(packetId, `${outDir}/report.md`); } catch { /* named in the bundle README as not exported */ }
       }
       const criticReports = [...rounds].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([packetId, path]) => ({ packetId, path }));
+      // C42 (Bank-Audit trail): export a sanitized index of released/superseded Critic packets for this feature so auditors see discarded rounds in the bundle's evidenceIndex.
+      try {
+        const commonDir = resolveGitCommonDir(root);
+        const releasedRounds = commonDir === null ? [] : listReleasedPacketsForFeature({ controlRoot: join(commonDir, "agent-pipeline", "critic-packets"), featureId });
+        if (releasedRounds.length > 0) {
+          writeRepoJson(root, `${evidenceDir}/critic/released-rounds.json`, { schema: "pipeline.critic-released-rounds.v1", featureId, rounds: releasedRounds });
+        }
+      } catch { /* non-fatal: never block close */ }
       // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
       // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close.
       let dispatchProjectionPath = null;

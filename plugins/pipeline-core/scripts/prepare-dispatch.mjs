@@ -139,7 +139,7 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
     return outcome(verb, "ready", { ...common, recommendedWaitTimeoutMs: 240000, next: { tool: "spawn_agent", ...prepared.value.spawn_agent, ...(prepared.value.bindWindowSeconds === undefined ? {} : { bindWindowSeconds: prepared.value.bindWindowSeconds }), note: prepared.value.next ?? null } });
   }
   if (runner === "antigravity") {
-    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
+    return outcome(verb, "ready", { ...common, next: { tool: "invoke_subagent", arguments: "flat, one child per call: TypeName is the bare role name, Model is \"flash\", Prompt is the briefing file verbatim including its final newline, Workspace is \"branch\" (a code-writing child runs in its own worktree; AGY-NATIVE-WORKSPACE-NOT-ISOLATED refuses any other)", briefing, watchdogHint: "After invoking the subagent, set a one-shot schedule timer (e.g. DurationSeconds: 420, TimerCondition: 'any') so a silent child stall wakes the coordinator automatically.", reference: "skills/pipeline-start/references/antigravity-native-dispatch.md" } });
   }
   return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
 }
@@ -525,6 +525,24 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
   }
   const checker = resolvedRelChecker === null ? null : resolve(root, resolvedRelChecker);
   if (checker === null || !(deps.exists ?? existsSync)(checker)) {
+    if (checkerPath === null) {
+      // C42: consumer repositories do not ship a tracked check-doc-reader-binding.mjs script;
+      // emit a clean paired two-stage consumer plan instead of failing with PREP-READER-CHECKER-MISSING.
+      return outcome("reader-review", "ready", {
+        mode: "paired-two-stage",
+        checkerBinding: "consumer-no-tracked-checker",
+        deltaEligible: false,
+        changedFiles: null,
+        docsetSha256: null,
+        next: {
+          stageCount: 2,
+          phaseOnePath: `specs/${featureId}/evidence/reader-review/phase-one/<round>.md`,
+          phaseTwoPath: `specs/${featureId}/evidence/reader-review/phase-two/<round>.md`,
+          dispositionPath: `specs/${featureId}/evidence/reader-review/disposition/<round>.json`,
+          note: "consumer repository without tracked check-doc-reader-binding.mjs: run paired two-stage reader review directly and record findings under the paths above",
+        },
+      });
+    }
     return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-MISSING", reason: "tracked check-doc-reader-binding.mjs script not found in --root" }, "PREP-READER-CHECKER-MISSING");
   }
   const args = [checker, "--root", root, "--candidate", candidate, "--feature-id", featureId];
