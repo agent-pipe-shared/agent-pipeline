@@ -61,7 +61,7 @@ export function architectureTouchedContracts(paths) {
 
 const ARCHITECTURE_ADOPTION_SCRIPT = fileURLToPath(new URL("../scripts/architecture-adoption.mjs", import.meta.url));
 const DEFAULT_PLAN_PATH_ROOTS = Object.freeze([
-  ".claude", "app", "architecture", "backlog", "bin", "config", "docs", "governance",
+  ".claude", ".github", "app", "architecture", "backlog", "bin", "config", "docs", "governance",
   "harness", "lib", "plugins", "policies", "project", "roles", "schemas", "scripts",
   "specs", "src", "templates", "test", "tests",
 ]);
@@ -79,8 +79,9 @@ function collectPlanPathRootSegments(rawPaths, target) {
   }
 }
 
-function discoverPlanPathRoots(root, read) {
+function discoverPlanPathRoots(root, read, extraScopes = []) {
   const roots = new Set(DEFAULT_PLAN_PATH_ROOTS);
+  collectPlanPathRootSegments(extraScopes, roots);
   // C44 (Antigravity Windows UE finding): include real module/adoption roots (e.g. Source/, Tools/, Content/, Documentation/)
   // from the repository's own architecture artifacts instead of restricting PRDs to hardcoded lowercase JS/Node folders.
   try {
@@ -118,12 +119,23 @@ function discoverPlanPathRoots(root, read) {
 function buildPlanPathTokenRegex(roots) {
   const alternation = roots.map(escapeRegex).join("|");
   return new RegExp(
-    `(?:^|[\\s\`"'([{])((?:(?:${alternation})\\/[A-Za-z0-9_@+./-]+)|(?:package(?:-lock)?\\.json|pnpm-lock\\.yaml|yarn-lock\\.yaml|pipeline-manifest\\.schema\\.json|pipeline\\.user\\.schema\\.json))`,
+    `(?:^|[\\s\`"'([{])((?:(?:${alternation})\\/[A-Za-z0-9_@+./-]+)|(?:package(?:-lock)?\\.json|pnpm-lock\\.yaml|yarn-lock\\.yaml|yarn\\.lock|pipeline-manifest\\.schema\\.json|pipeline\\.user\\.schema\\.json))`,
     "gmu",
   );
 }
 
-export function deriveArchitecturePlanningSurface(rootDir, read = readFileSync) {
+export function extractPlanningSurfacePaths(rootDir, source, read = readFileSync, extraScopes = []) {
+  const root = resolve(rootDir);
+  const tokenRegex = buildPlanPathTokenRegex(discoverPlanPathRoots(root, read, extraScopes));
+  const paths = new Set();
+  for (const match of String(source ?? "").matchAll(tokenRegex)) {
+    const candidate = match[1].replace(/[),.;:\]}`]+$/u, "");
+    if (candidate.length > 0 && !candidate.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-"))) paths.add(candidate);
+  }
+  return [...paths].sort();
+}
+
+export function deriveArchitecturePlanningSurface(rootDir, read = readFileSync, extraScopes = []) {
   const root = resolve(rootDir);
   let state;
   for (const relState of ["project/pipeline-state.json", ".claude/pipeline-state.json"]) {
@@ -143,13 +155,8 @@ export function deriveArchitecturePlanningSurface(rootDir, read = readFileSync) 
   if (planRelative === "" || planRelative.startsWith(`..${sep}`) || planRelative.startsWith("..\\") || planRelative.includes("\0")) return null;
   let source;
   try { source = read(plan, "utf8"); } catch { return null; }
-  const tokenRegex = buildPlanPathTokenRegex(discoverPlanPathRoots(root, read));
-  const paths = new Set();
-  for (const match of source.matchAll(tokenRegex)) {
-    const candidate = match[1].replace(/[),.;:\]}`]+$/u, "");
-    if (candidate.length > 0 && !candidate.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-"))) paths.add(candidate);
-  }
-  return paths.size > 0 ? { planPath, paths: [...paths].sort() } : null;
+  const paths = extractPlanningSurfacePaths(root, source, read, extraScopes);
+  return paths.length > 0 ? { planPath, paths } : null;
 }
 
 function physicalJson(root, relativePath, expectedSchema, validShape) {
@@ -522,7 +529,9 @@ export function inspectArchitectureEntryReadiness({ rootDir = process.cwd(), tas
   }
 
   const surface = planningSurface === undefined
-    ? (design.ok && design.status === "materialized" ? design.planningSurface : deriveArchitecturePlanningSurface(root))
+    ? (design.ok && design.status === "materialized" && design.planningSurface
+      ? design.planningSurface
+      : deriveArchitecturePlanningSurface(root, readFileSync, Array.isArray(design.scope) ? design.scope : []))
     : planningSurface;
   if (surface === null) {
     return readinessFailure("ARCHITECTURE-PLAN-SURFACE-MISSING", "the active PO-bound plan has no valid declared implementation surface", artifacts, disposition, null, {

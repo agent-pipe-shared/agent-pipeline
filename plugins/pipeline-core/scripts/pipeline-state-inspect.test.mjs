@@ -115,6 +115,7 @@ test("inspect process stdout is exactly one line of JSON with the same value", (
 
 test("inspect after set-feature surfaces phase, draft lifecycle, and the live Next-action text", () => {
   const root = freshRoot("draft");
+  gitInitRoot(root);
   assert.equal(run(["set-feature", "--id", "widget", "--plan-path", "specs/widget/prd.md"], { dir: root, now: () => NOW }), 0);
 
   const statePathValue = resolveStatePath(root);
@@ -740,6 +741,7 @@ test("draft next-action's unplannable-repair fallback never leaks the absolute p
 
 test("inspect reports phoenixEpicHistory as null when the field is absent", () => {
   const root = freshRoot("no-phoenix");
+  gitInitRoot(root);
   assert.equal(run(["set-feature", "--id", "widget", "--plan-path", "specs/widget/prd.md"], { dir: root, now: () => NOW }), 0);
   const result = invoke(root, ["inspect"]);
   assert.equal(result.status, 0, result.err);
@@ -749,6 +751,7 @@ test("inspect reports phoenixEpicHistory as null when the field is absent", () =
 
 test("inspect surfaces a compact phoenixEpicHistory summary when the field is present (RW2-STATEKEY)", () => {
   const root = freshRoot("phoenix");
+  gitInitRoot(root);
   assert.equal(run(["set-feature", "--id", "widget", "--plan-path", "specs/widget/prd.md"], { dir: root, now: () => NOW }), 0);
   const statePathValue = resolveStatePath(root);
   const state = JSON.parse(readFileSync(statePathValue, "utf8"));

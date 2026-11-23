@@ -4180,7 +4180,7 @@ console.log("C30J-J1 phase list and plan route complete.");
 {
   const { generateKeyPairSync, sign } = await import("node:crypto");
   const { describeMiniPlanApprovalRequest } = await import("./po-human-approval-part-1.mjs");
-  const { isSanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
+  const { sanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
   const { root, deps } = awaitingApprovalFixture();
   try {
     const pair = generateKeyPairSync("ed25519");
@@ -4242,7 +4242,7 @@ console.log("C30J-J1 phase list and plan route complete.");
     assert.equal(readyApprove.kind, "command", JSON.stringify(readyApprove));
     assert.equal(readyApprove.requiresConfirmation, false);
     assert.deepEqual(readyApprove.argv.slice(1), ["approve-plan", "--mini-plan-approval-request", requestRel]);
-    assert.equal(isSanctionedPipelineStateArgs(["approve-plan", "--mini-plan-approval-request", requestRel], root), true);
+    assert.equal(sanctionedPipelineStateArgs(["approve-plan", "--mini-plan-approval-request", requestRel], root), true);
 
     const approved = capturedStdout(() => run(["approve-plan", "--mini-plan-approval-request", requestRel], sigDeps));
     assert.equal(approved.result, 0, approved.lines.join("\n"));

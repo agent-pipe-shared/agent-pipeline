@@ -452,7 +452,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
     // The adapter used to know the first one, so the other two were refused as "self-approval" although the shared admission let them through.
     // A bare `--by <name>` carries none of them and stays refused here.
     const proofBearingRoute = isLifecycleTool
-      && /(?:^|\s)--(?:design-approval-request|design-workflow-approval-request|bootstrap-acknowledgement-receipt)\s+\S/u.test(command);
+      && /(?:^|\s)--(?:design-approval-request|design-workflow-approval-request|bootstrap-acknowledgement-receipt|mini-plan-approval-request)\s+\S/u.test(command);
     if (!globalChatAttribution && !proofBearingRoute) {
       deny("BLOCKED (PO Gate): Agent self-approval prohibited. 'approve-plan' is an explicit Human/PO decision. You must present the PRD and Technical Specification to the user in chat and request approval. The user must approve the plan by running: pipeline-state approve-plan --by <name> (or, once the PO has signed the design-approval request, run the exact `approve-plan --design-approval-request <request>` command that inspect offers)");
     }

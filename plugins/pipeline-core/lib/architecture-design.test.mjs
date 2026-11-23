@@ -877,3 +877,61 @@ test("C45: follow-up K-13 additive extension and reopen-design preserve sanction
   assert.ok(readFileSync(appPath, "utf8").endsWith(reopenNotes), "Contract Notes preserved across reopen-design");
   assert.equal(checkArchitectureOverview(reopened.root).ok, true, "overview.html stays current after reopen-design");
 });
+
+test("C60: follow-up mini feature without a design block inherits an intact closed predecessor materialization and fails closed on drift, scope mismatch, or non-mini profile", async () => {
+  const { stage, mod } = await hf9Load();
+  const { extractPlanningSurfacePaths } = await import("./architecture-entry-readiness.mjs");
+  const base = f1Fixture(stage, {});
+  const predecessorPrd = readFileSync(join(base.root, HF9_PLAN), "utf8");
+  hf9Put(base.root, "specs/old/prd.md", predecessorPrd);
+  const receiptPath = join(base.root, "architecture/design-materialization.json");
+  const receiptJson = JSON.parse(readFileSync(receiptPath, "utf8"));
+  receiptJson.planSha256 = hf9Sha(predecessorPrd);
+  writeFileSync(receiptPath, `${JSON.stringify(receiptJson, null, 2)}\n`);
+
+  const miniPlanPath = "specs/mini-ci-fix/prd.md";
+  const miniSpecPath = "specs/mini-ci-fix/spec.md";
+  const miniPrd = "# Mini CI workflow fix\n\nUpdates `.github/workflows/release.yml` and `src/app.mjs`.\n";
+  const miniSpec = "# Spec\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | Workflow passes | `tests/app.test.mjs` |\n";
+  mkdirSync(join(base.root, "specs/mini-ci-fix"), { recursive: true });
+  writeFileSync(join(base.root, miniPlanPath), miniPrd);
+  writeFileSync(join(base.root, miniSpecPath), miniSpec);
+  const statePath = join(base.root, "project/pipeline-state.json");
+  const st = JSON.parse(readFileSync(statePath, "utf8"));
+  st.activeFeature = { id: "mini-ci-fix", planPath: miniPlanPath, phase: "design" };
+  st.planSubmission = { featureId: "mini-ci-fix", planPath: miniPlanPath, planSha256: hf9Sha(miniPrd), specPath: miniSpecPath, specSha256: hf9Sha(miniSpec), profile: "mini" };
+  st.planApproval = { schema: "pipeline.plan-approval.v7", poGateAuthority: { planPath: miniPlanPath, specPath: miniSpecPath } };
+  st.continuity = { featureId: "mini-ci-fix", authority: { prd: { path: miniPlanPath, sha256: hf9Sha(miniPrd) }, spec: { path: miniSpecPath, sha256: hf9Sha(miniSpec) } } };
+  writeFileSync(statePath, JSON.stringify(st, null, 2));
+
+  const inherited = mod.inspectArchitectureDesign(base.root, miniPlanPath, {});
+  assert.equal(inherited.ok, true, JSON.stringify(inherited));
+  assert.equal(inherited.status, "materialized");
+  assert.equal(inherited.inheritedFrom?.featureId, "feat-0");
+  assert.equal(inherited.planningSurface, null, "inherited mini defers planningSurface derivation to the active mini PRD");
+  assert.deepEqual(extractPlanningSurfacePaths(base.root, miniPrd), [".github/workflows/release.yml", "src/app.mjs"]);
+
+  // Negative 1: non-mini feature without design block still requires pipeline-architecture-design.
+  writeFileSync(statePath, JSON.stringify({ ...st, planSubmission: { ...st.planSubmission, profile: "feature" } }, null, 2));
+  assert.equal(mod.inspectArchitectureDesign(base.root, miniPlanPath, {}).code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
+
+  // Negative 2: mini feature whose taskScope is outside closed predecessor disposition.scope is refused.
+  writeFileSync(statePath, JSON.stringify(st, null, 2));
+  assert.equal(mod.inspectArchitectureDesign(base.root, "outside/unowned.mjs", {}).code, "ARCHITECTURE-DESIGN-SCOPE-MISMATCH");
+
+  // Negative 3: drifted materialized target still fails closed with ARCHITECTURE-DESIGN-ARTIFACT-DRIFT.
+  const conceptFile = join(base.root, "architecture/map/application.md");
+  const originalConcept = readFileSync(conceptFile, "utf8");
+  writeFileSync(conceptFile, `${originalConcept}\nunauthorized drift\n`);
+  assert.equal(mod.inspectArchitectureDesign(base.root, miniPlanPath, {}).code, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+  writeFileSync(conceptFile, originalConcept);
+
+  // Negative 4: tampered closed predecessor PRD fails closed with ARCHITECTURE-DESIGN-RECEIPT-STALE.
+  hf9Put(base.root, "specs/old/prd.md", `${predecessorPrd}\ntampered\n`);
+  assert.equal(mod.inspectArchitectureDesign(base.root, miniPlanPath, {}).code, "ARCHITECTURE-DESIGN-RECEIPT-STALE");
+  hf9Put(base.root, "specs/old/prd.md", predecessorPrd);
+
+  // Negative 5: unclosed predecessor receipt fails closed with ARCHITECTURE-DESIGN-PACKAGE-REQUIRED.
+  writeFileSync(statePath, JSON.stringify({ ...st, closedFeatures: [] }, null, 2));
+  assert.equal(mod.inspectArchitectureDesign(base.root, miniPlanPath, {}).code, "ARCHITECTURE-DESIGN-PACKAGE-REQUIRED");
+});

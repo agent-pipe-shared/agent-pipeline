@@ -964,3 +964,83 @@ test("C33b S7: --write-delta-skeleton writes the path skeleton and exits 0, and 
   assert.equal(runRegisterFeaturePackage(["--root", f.root, "--write-delta-skeleton", "scratch/skel.json", "--feature", SUCCESSOR], (t) => second.push(t)), 2);
   assert.equal(JSON.parse(second.join("")).code, "FPR-DELTA-INPUT-EXISTS");
 });
+
+test("C60: approved mini-profile v8 feature registers lifecycle.json with an immutable mini-plan approval record and accepts --add-verify-evidence while non-mini v8 remains refused", () => {
+  const root = tempRoot();
+  const featureId = "mini-ci-fix";
+  const prdPath = `specs/${featureId}/prd.md`;
+  const specPath = `specs/${featureId}/spec.md`;
+  const prdBytes = "# Mini CI Fix\n\nUpdates `.github/workflows/release.yml`.\n";
+  const specBytes = "# Spec\n\n| # | Criterion | Evidence |\n|---|---|---|\n| AC-1 | CI passes | `tests/ci.test.mjs` |\n";
+  put(root, prdPath, prdBytes);
+  put(root, specPath, specBytes);
+  git(root, ["add", "."]); git(root, ["commit", "-m", "chore: seed mini feature"]);
+  const head = git(root, ["rev-parse", "HEAD"]);
+  const tree = git(root, ["rev-parse", "HEAD^{tree}"]);
+  const authority = {
+    schema: "pipeline.po-gate-authority.v2", humanFacing: "en",
+    sourceSha256: "1".repeat(64), runtimeSha256: "2".repeat(64), receiptSha256: "3".repeat(64),
+    repositoryFingerprint: "4".repeat(64), planPath: prdPath, planSha256: sha(prdBytes),
+    specPath, specSha256: sha(specBytes),
+  };
+  const submission = {
+    schema: "pipeline.plan-submission.v2", featureId, planPath: prdPath, planSha256: sha(prdBytes),
+    specPath, specSha256: sha(specBytes), profile: "mini", profileSha256: "5".repeat(64),
+    submittedBy: "agent", submittedAt: "2026-11-23T12:00:00.000Z", revision: 1,
+  };
+  const approval = {
+    schema: "pipeline.plan-approval.v8", submissionSha256: sha256CanonicalJson(submission),
+    approvedBy: "verified:po-key", approvedAt: "2026-11-23T12:05:00.000Z",
+    profileSha256: submission.profileSha256, poGateAuthority: authority,
+    priorInvalidationSha256: null, designApprovalBinding: null, designApproval: null,
+  };
+  const miniState = {
+    schema: "pipeline.state.v0",
+    activeFeature: { id: featureId, planPath: prdPath, phase: "implementation" },
+    planApproved: true, planSubmission: submission, planApproval: approval,
+  };
+
+  // Non-mini v8 (without v9 acceptedContract) MUST remain refused FPR-NO-APPROVED-PLAN.
+  const nonMiniSubmission = { ...submission, profile: "feature" };
+  const nonMiniRefusal = registerFeaturePackage({
+    root,
+    state: { ...miniState, planSubmission: nonMiniSubmission, planApproval: { ...approval, submissionSha256: sha256CanonicalJson(nonMiniSubmission) } },
+    readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }),
+  });
+  assert.equal(nonMiniRefusal.status, "refused");
+  assert.equal(nonMiniRefusal.code, "FPR-NO-APPROVED-PLAN");
+
+  // Approved mini v8 registers cleanly, creating mini-plan-approval-<sha>.json, acceptance, result, review-unit and lifecycle.json.
+  const reg = registerFeaturePackage({
+    root,
+    state: miniState,
+    readAcceptedDeliveryContract: () => { throw new Error("v9 accepted-contract reader must not be invoked for mini-profile approval records"); },
+  });
+  assert.equal(reg.status, "registered", JSON.stringify(reg));
+  assert.equal(reg.rigor, 1);
+  assert.match(reg.envelopePath, /^specs\/mini-ci-fix\/evidence\/mini-plan-approval-[a-f0-9]{64}\.json$/u);
+  assert.equal(existsSync(join(root, reg.manifestPath)), true);
+  assert.equal(existsSync(join(root, reg.envelopePath)), true);
+
+  // Idempotent second registration.
+  const again = registerFeaturePackage({
+    root,
+    state: miniState,
+    readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }),
+  });
+  assert.equal(again.status, "already-registered", JSON.stringify(again));
+
+  // Verify evidence registration works on top of the mini manifest without tripping v9 envelope readback.
+  const verifyPath = `specs/${featureId}/evidence/verify-candidate.json`;
+  put(root, verifyPath, JSON.stringify({
+    schema: "pipeline.verify-evidence.v0", mode: "candidate", exitCode: 0,
+    commit: head, tree, candidate: { commit: head, tree },
+  }, null, 2));
+  const addedVerify = addVerifyEvidence({
+    root,
+    state: miniState,
+    path: verifyPath,
+    readAcceptedDeliveryContract: () => ({ ok: false, code: "CAC-ENVELOPE-UNAVAILABLE" }),
+  });
+  assert.equal(addedVerify.status, "verify-evidence-added", JSON.stringify(addedVerify));
+});

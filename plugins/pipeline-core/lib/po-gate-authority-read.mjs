@@ -510,10 +510,18 @@ const draftSpecRepair = (planPath, specSha256) => `This package is still a draft
 function signedDesignApprovalOf(state) {
   const record = state?.planApproval;
   if (state?.planApproved !== true || state?.planRevocation) return null;
-  if (!["pipeline.plan-approval.v8", "pipeline.plan-approval.v9"].includes(record?.schema) || record?.designApproval?.mode !== "signature") return null;
-  const planSha256 = record?.designApprovalBinding?.sources?.prd?.sha256;
-  const specSha256 = record?.designApprovalBinding?.sources?.spec?.sha256;
-  return SHA256.test(planSha256 ?? "") && SHA256.test(specSha256 ?? "") ? { planSha256, specSha256 } : null;
+  if (!["pipeline.plan-approval.v8", "pipeline.plan-approval.v9"].includes(record?.schema)) return null;
+  if (record?.designApproval?.mode === "signature") {
+    const planSha256 = record?.designApprovalBinding?.sources?.prd?.sha256;
+    const specSha256 = record?.designApprovalBinding?.sources?.spec?.sha256;
+    return SHA256.test(planSha256 ?? "") && SHA256.test(specSha256 ?? "") ? { planSha256, specSha256 } : null;
+  }
+  if (state?.planSubmission?.profile === "mini" && typeof record?.approvedBy === "string" && record.approvedBy.startsWith("verified:")) {
+    const planSha256 = record?.poGateAuthority?.planSha256;
+    const specSha256 = record?.poGateAuthority?.specSha256;
+    return SHA256.test(planSha256 ?? "") && SHA256.test(specSha256 ?? "") ? { planSha256, specSha256 } : null;
+  }
+  return null;
 }
 
 function prdAuthority(repoRoot, active, expectedLanguage, requireAcknowledgement) {

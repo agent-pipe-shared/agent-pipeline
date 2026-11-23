@@ -7480,7 +7480,7 @@ test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signat
     ], {
       observeCandidate: () => observed,
       readConfirmation: () => "approve",
-      isAttendedTerminal: () => true,
+      isTTY: () => true,
       spawn: signWithKey(oldPair.privateKey),
       now: () => "2026-11-23T13:00:00.000Z",
     });
@@ -7512,7 +7512,7 @@ test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signat
     ], {
       observeCandidate: () => observed,
       readConfirmation: () => "approve",
-      isAttendedTerminal: () => true,
+      isTTY: () => true,
       spawn: signWithKey(oldPair.privateKey),
     }), /TRUST-ANCHOR-ROTATE-CURRENT-KEY-UNTRUSTED/u);
 

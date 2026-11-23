@@ -658,7 +658,9 @@
           "CDPF122",
           "CDPF123",
           "CDPF124",
-          "CDPF125"
+          "CDPF125",
+          "CDPF126",
+          "CDPF127"
         ],
         "maxBytes": 65536
       }
@@ -2800,7 +2802,9 @@
           "AUDPK002",
           "AUDPK003",
           "AUDPK004",
-          "AUDPK005"
+          "AUDPK005",
+          "AUDPK006",
+          "AUDPK007"
         ],
         "maxBytes": 65536
       },
@@ -3467,7 +3471,8 @@
           "PODB006",
           "PODB007",
           "PODB008",
-          "PODB009"
+          "PODB009",
+          "PODB010"
         ],
         "maxBytes": 65536
       },

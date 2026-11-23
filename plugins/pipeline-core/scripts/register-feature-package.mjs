@@ -53,7 +53,7 @@ function commitPlan(root, result) {
     { step: 3, action: "commit all of commitPaths in one commit via git commit -F scratch/<msg>.txt with Conventional Commits subject and both trailers: AI-Assisted: true and Dispatch: stage-0 (elephant)" },
     { step: 4, action: "only then generate the item binding: dispatch-briefing.mjs binding --root <root> ... (a binding generated before this commit carries a stale candidate)" },
   ];
-  return { commitPaths: [result.manifestPath, result.envelopePath, ...generatedPaths], envelopeTracked: trackedEnvelope, envelopeIgnored: forceEnvelope, order: steps, pushThreatModel: pushThreatModelReadback(root) };
+  return { commitPaths: [...new Set([result.manifestPath, result.envelopePath, ...generatedPaths])], envelopeTracked: trackedEnvelope, envelopeIgnored: forceEnvelope, order: steps, pushThreatModel: pushThreatModelReadback(root) };
 }
 
 /**

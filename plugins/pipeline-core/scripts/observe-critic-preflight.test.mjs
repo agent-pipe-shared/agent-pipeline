@@ -37,7 +37,9 @@ function fixture() {
     .update(readFileSync(join(root, "specs/sprint-alfred-epic/spec.md")))
     .digest("hex");
   writeFileSync(statePath, `${JSON.stringify(state, null, 2)}\n`);
-  writeFileSync(join(root, ".claude/pipeline.yaml"), "governance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n");
+  const fixtureManifest = "governance:\n  guidelines_path: governance/guidelines\n  policies_path: governance/policies\n";
+  writeFileSync(join(root, ".claude/pipeline.yaml"), fixtureManifest);
+  writeFileSync(join(root, "project/pipeline.yaml"), fixtureManifest);
   writeFileSync(join(root, "governance/guidelines/review.md"), "Review changed code.\n");
   writeFileSync(join(root, "governance/policies/checklist.md"), "- verify\n");
   writeFileSync(join(root, "work.txt"), "base\n");

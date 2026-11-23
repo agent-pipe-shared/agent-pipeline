@@ -20,6 +20,7 @@ import { COMMIT_CHECK_MAX_ROUNDS, COMMIT_CHECK_PACKET_DIR, CRITIC_LINEAGE_COMMIT
 export { CRITIC_LINEAGE_COMMIT_CHECK_SCHEMA, CRITIC_LINEAGE_UNREGISTERED, CRITIC_REVIEW_UNIT_SCHEMA, FEATURE_PACKAGE_REGISTRATION_SCHEMA, RIGOR_SOURCE, criticReviewUnitPath, renderAcceptancePointer, renderCriticReviewUnit, renderResultRecord } from "./feature-package-registration-support.mjs";
 
 const SAFE_ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/u;
+const ACCEPTED_CONTRACT_ENVELOPE = /^specs\/[a-z0-9-]+\/evidence\/accepted-delivery-contract-[a-f0-9]{64}\.json$/u;
 
 /**
  * C30I-S3: the refusal of an optional `--supersedes <predecessor feature id>` input, or null when it may be written. The id grammar is the course admission's
@@ -50,17 +51,17 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
   let root;
   try { root = realpathSync(resolve(rootInput)); } catch { return refused("FPR-ARGS", "root does not resolve to a directory"); }
 
-  // 1. An approved v9 plan, read from the State the caller resolved, never from guessed paths.
+  // 1. An approved v9 plan (or approved mini-profile v8 plan), read from the State the caller resolved.
   const approval = state.planApproval;
   const submission = state.planSubmission;
   const lifecycle = derivePlanLifecycle(state);
   const featureId = state.activeFeature?.id;
-  const envelopePath = approval?.acceptedContract?.path;
-  if (state.planApproved !== true || approval?.schema !== "pipeline.plan-approval.v9" || !lifecycle?.ok || lifecycle.approvalCurrent !== true
+  const isMiniApproved = submission?.profile === "mini" && approval?.schema === "pipeline.plan-approval.v8";
+  const v9Approved = approval?.schema === "pipeline.plan-approval.v9" && typeof approval?.acceptedContract?.path === "string" && SHA256.test(approval.acceptedContract.sha256 ?? "");
+  if (state.planApproved !== true || (!v9Approved && !isMiniApproved) || !lifecycle?.ok || lifecycle.approvalCurrent !== true
     || !REGISTRABLE.includes(lifecycle.status) || !FEATURE_STATES.includes(lifecycle.status)
-    || !SAFE_ID.test(featureId ?? "") || submission?.featureId !== featureId
-    || typeof envelopePath !== "string" || !SHA256.test(approval.acceptedContract.sha256 ?? "")) {
-    return refused("FPR-NO-APPROVED-PLAN", "no current plan approval of the v9 accepted-contract shape exists for the active feature; run approve-plan first");
+    || !SAFE_ID.test(featureId ?? "") || submission?.featureId !== featureId) {
+    return refused("FPR-NO-APPROVED-PLAN", "no current plan approval of the v9 accepted-contract or approved mini-profile shape exists for the active feature; run approve-plan first");
   }
   const manifestPath = `specs/${featureId}/lifecycle.json`;
   // C30I-S3: the optional predecessor is validated before the State, the envelope or the tree is touched further.
@@ -70,20 +71,41 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
     if (rejected !== null) return rejected;
   }
 
-  // 2. The envelope: the existing reader decides whether its bytes re-derive.
-  const envelopeRead = repositoryRelative(envelopePath) ? inspect(root, envelopePath) : { kind: "other" };
-  const envelopeBytes = envelopeRead.kind === "file" ? envelopeRead.bytes : null;
-  if (!envelopeBytes || digest(envelopeBytes) !== approval.acceptedContract.sha256 || !envelopePath.endsWith(`-${approval.acceptedContract.sha256}.json`)) {
-    return refused("FPR-ENVELOPE-UNAVAILABLE", "the retained accepted-contract envelope is missing or its bytes differ from the recorded digest", { envelopePath });
-  }
-  const observed = readAcceptedDeliveryContract({ dir: root, envelopePath });
-  if (observed?.code === "CAC-ENVELOPE-UNAVAILABLE") {
-    return refused("FPR-ENVELOPE-UNAVAILABLE", "the envelope bytes do not re-derive through the existing envelope reader", { envelopePath, readerCode: observed.code, ...(observed.detail ? { readerDetail: observed.detail } : {}) });
-  }
-  let envelope;
-  try { envelope = JSON.parse(envelopeBytes.toString("utf8")); } catch { envelope = null; }
-  if (envelope?.featureId !== featureId || envelope?.manifestPath !== manifestPath) {
-    return refused("FPR-ENVELOPE-MISMATCH", "the envelope names a different feature or manifest path than the active feature", { envelopePath, manifestPath });
+  // 2. The envelope: for v9 the existing reader decides whether its bytes re-derive; for mini an immutable approval record binds the approved state.
+  let envelopePath;
+  let envelopeBytes;
+  let observed = null;
+  let envelope = null;
+  let writeMiniRecord = false;
+  if (isMiniApproved) {
+    const recordBytes = Buffer.from(`${JSON.stringify({ schema: "pipeline.mini-plan-approval-record.v1", featureId, manifestPath, submission, approval }, null, 2)}\n`, "utf8");
+    const recordSha = digest(recordBytes);
+    envelopePath = `specs/${featureId}/evidence/mini-plan-approval-${recordSha}.json`;
+    const seen = inspect(root, envelopePath);
+    if (seen.kind === "file") {
+      if (digest(seen.bytes) !== recordSha) return refused("FPR-ENVELOPE-UNAVAILABLE", "the mini-plan approval record bytes differ from the approved state digest", { envelopePath });
+      envelopeBytes = seen.bytes;
+    } else if (seen.kind === "absent") {
+      envelopeBytes = recordBytes;
+      writeMiniRecord = true;
+    } else {
+      return refused("FPR-ENVELOPE-UNAVAILABLE", "the mini-plan approval record path is not a regular file", { envelopePath });
+    }
+  } else {
+    envelopePath = approval.acceptedContract.path;
+    const envelopeRead = repositoryRelative(envelopePath) ? inspect(root, envelopePath) : { kind: "other" };
+    envelopeBytes = envelopeRead.kind === "file" ? envelopeRead.bytes : null;
+    if (!envelopeBytes || digest(envelopeBytes) !== approval.acceptedContract.sha256 || !envelopePath.endsWith(`-${approval.acceptedContract.sha256}.json`)) {
+      return refused("FPR-ENVELOPE-UNAVAILABLE", "the retained accepted-contract envelope is missing or its bytes differ from the recorded digest", { envelopePath });
+    }
+    observed = readAcceptedDeliveryContract({ dir: root, envelopePath });
+    if (observed?.code === "CAC-ENVELOPE-UNAVAILABLE") {
+      return refused("FPR-ENVELOPE-UNAVAILABLE", "the envelope bytes do not re-derive through the existing envelope reader", { envelopePath, readerCode: observed.code, ...(observed.detail ? { readerDetail: observed.detail } : {}) });
+    }
+    try { envelope = JSON.parse(envelopeBytes.toString("utf8")); } catch { envelope = null; }
+    if (envelope?.featureId !== featureId || envelope?.manifestPath !== manifestPath) {
+      return refused("FPR-ENVELOPE-MISMATCH", "the envelope names a different feature or manifest path than the active feature", { envelopePath, manifestPath });
+    }
   }
 
   // 3. A manifest that already exists is never rewritten.
@@ -95,12 +117,20 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
     const held = supersedes !== null && existing ? declaredRelation(existing, featureId) : undefined;
     if (held === null) return refused("FPR-SUPERSEDES-LATE", `${manifestPath} was registered without a predecessor (supersedes: null) and an approved manifest is never edited, so --supersedes cannot be added now. Name the discarded predecessor at review time instead: add --successor-of <feature id of the discarded predecessor> to the prepare-dispatch.mjs critic or critic-dispatch-preflight.mjs command of the first review round`, { manifestPath });
     if (typeof held === "string" && held !== supersedes) return refused("FPR-SUPERSEDES-CONFLICT", `${manifestPath} already declares supersedes ${held} and an approved manifest is never edited: rerun with --supersedes ${held}, or without the flag`, { manifestPath });
-    if (observed?.code && !READER_BEFORE_REGISTRATION.includes(observed.code) || observed?.ok === true) {
+    if (isMiniApproved && existing) {
+      let existingManifest = null;
+      try { existingManifest = JSON.parse(existing.toString("utf8")); } catch { existingManifest = null; }
+      const alreadyBound = existingManifest?.artifacts?.some((entry) => entry?.class === "candidate-evidence" && entry.path === envelopePath && entry.sha256 === digest(envelopeBytes));
+      if (alreadyBound && validateFeaturePackage(root, manifestPath).ok) {
+        return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "already-registered", manifestPath, envelopePath, manifestSha256: digest(existing), readerCode: null };
+      }
+    }
+    if (!isMiniApproved && (observed?.code && !READER_BEFORE_REGISTRATION.includes(observed.code) || observed?.ok === true)) {
       return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "already-registered", manifestPath, envelopePath, manifestSha256: digest(existing ?? Buffer.alloc(0)), readerCode: observed?.code ?? null };
     }
     // Antigravity greenfield 2026-11-08: after a reopen the old manifest blocked the new approval and the agent hand-edited it.
     // A manifest that lists only earlier approvals of this feature is superseded by the current one: rebuilt here, the earlier envelopes retained.
-    superseded = observed?.code === "CAC-REGISTRATION-INVALID" && existing ? supersededRegistrations(existing, featureId, envelopePath, root, supersedes) : null;
+    superseded = !isMiniApproved && observed?.code === "CAC-REGISTRATION-INVALID" && existing ? supersededRegistrations(existing, featureId, envelopePath, root, supersedes) : null;
     if (superseded === null) {
       const checked = existing ? validateFeaturePackage(root, manifestPath) : { ok: false, findings: ["FTP-MANIFEST: not a regular file"] };
       return refused("FPR-MANIFEST-CONFLICT", checked.ok
@@ -199,10 +229,10 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
   };
   // A re-rendered review unit replaces the found file through a temporary file; the rollback writes the found bytes back.
   const replacing = new Map(entries.filter((entry) => entry.replaces).map((entry) => [entry.path, entry.replaces]));
-  for (const [path, content] of [...entries.filter((entry) => entry.generated).map((entry) => [entry.path, entry.bytes]), [manifestPath, bytes]]) {
+  for (const [path, content] of [...entries.filter((entry) => entry.generated).map((entry) => [entry.path, entry.bytes]), ...(writeMiniRecord ? [[envelopePath, envelopeBytes]] : []), [manifestPath, bytes]]) {
     try {
       const directory = dirname(join(root, path));
-      if (!existsSync(directory)) { mkdirSync(directory, { mode: 0o755 }); createdDirectories.push(directory); }
+      if (!existsSync(directory)) { mkdirSync(directory, { recursive: true, mode: 0o755 }); createdDirectories.push(directory); }
       if (replacing.has(path)) {
         const temporary = `${join(root, path)}.registering-${process.pid}`;
         writeFileSync(temporary, content, { flag: "wx", mode: 0o644 });
@@ -219,17 +249,18 @@ export function registerFeaturePackage({ root: rootInput, state, readAcceptedDel
   }
   const validated = validateFeaturePackage(root, manifestPath);
   if (!validated.ok) { rollback(); return refused("FPR-VALIDATION-FAILED", "the topology validator refused the written manifest; everything this call created was removed", { manifestPath, findings: validated.findings }); }
-  const reread = readAcceptedDeliveryContract({ dir: root, envelopePath });
+  const reread = isMiniApproved ? null : readAcceptedDeliveryContract({ dir: root, envelopePath });
   if (reread?.code === "CAC-REGISTRATION-INVALID" || reread?.code === "CAC-ENVELOPE-UNAVAILABLE") {
     rollback();
     return refused("FPR-REGISTRATION-NOT-RESOLVED", "the existing envelope reader still refuses the registration; everything this call created was removed", { manifestPath, readerCode: reread.code, ...(reread.detail ? { readerDetail: reread.detail } : {}) });
   }
   const summary = (entry) => ({ class: entry.class, path: entry.path, sha256: digest(entry.bytes), authority: entry.authority, mutability: entry.mutability, retention: entry.retention });
+  const generatedEntries = [...entries.filter((entry) => entry.generated).map(summary), ...(writeMiniRecord ? [{ class: "candidate-evidence", path: envelopePath, sha256: digest(envelopeBytes), authority: false, mutability: "immutable", retention: "retain" }] : [])];
   return {
     schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "registered", manifestPath, envelopePath,
     manifestSha256: digest(bytes), readerCode: reread?.code ?? null,
     rigor: rigor.rigor, rigorSource: rigor.source,
-    generated: entries.filter((entry) => entry.generated).map(summary),
+    generated: generatedEntries,
     found: entries.filter((entry) => !entry.generated && (entry.class === "acceptance" || entry.class === "result" || entry.class === "design")).map(summary),
     reviewUnit,
     choices: {
@@ -272,7 +303,7 @@ export function addCriticReviewUnit({ root: rootInput, state, readAcceptedDelive
   try { manifest = JSON.parse(manifestRead.bytes.toString("utf8")); } catch { return refused("FPR-MANIFEST-CONFLICT", "the manifest is not JSON", { manifestPath }); }
   if (manifest.artifacts.some((entry) => entry.path === unitPath)) return { schema: FEATURE_PACKAGE_REGISTRATION_SCHEMA, status: "already-present", manifestPath, reviewUnitPath: unitPath };
   const specs = manifest.artifacts.filter((entry) => entry.class === "spec" && entry.authority === true);
-  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence");
+  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && ACCEPTED_CONTRACT_ENVELOPE.test(entry.path));
   if (specs.length !== 1) return refused("FPR-MANIFEST-CONFLICT", "the manifest names no single authority Spec for the review unit to bind", { manifestPath });
   const specRead = inspect(root, specs[0].path);
   if (specRead.kind !== "file") return refused("FPR-ARTIFACT-MISSING", "the manifest's Spec is missing", { manifestPath, missing: [{ class: "spec", path: specs[0].path }] });
@@ -381,7 +412,7 @@ export function addCriticDiagnosticEvidence({ root: rootInput, state, path: diag
   catch (error) { try { unlinkSync(temp); } catch { /* not created */ } restore(); return refused("FPR-WRITE-FAILED", `the diagnostic evidence could not be registered (${error?.code ?? "error"}); the manifest was restored`, { manifestPath }); }
   const validated = validateFeaturePackage(root, manifestPath);
   if (!validated.ok) { restore(); return refused("FPR-VALIDATION-FAILED", "the topology validator refused the amended manifest; it was restored", { manifestPath, findings: validated.findings }); }
-  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && typeof readAcceptedDeliveryContract === "function");
+  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && ACCEPTED_CONTRACT_ENVELOPE.test(entry.path) && typeof readAcceptedDeliveryContract === "function");
   if (envelopes.length === 1) {
     const reread = readAcceptedDeliveryContract({ dir: root, envelopePath: envelopes[0].path });
     if (reread?.code === "CAC-REGISTRATION-INVALID" || reread?.code === "CAC-ENVELOPE-UNAVAILABLE") {
@@ -449,7 +480,7 @@ export function addVerifyEvidence({ root: rootInput, state, path: evidenceRel, r
   catch (error) { try { unlinkSync(temp); } catch { /* not created */ } restore(); return refused("FPR-WRITE-FAILED", `the Verify evidence could not be registered (${error?.code ?? "error"}); the manifest was restored`, { manifestPath }); }
   const validated = validateFeaturePackage(root, manifestPath);
   if (!validated.ok) { restore(); return refused("FPR-VALIDATION-FAILED", "the topology validator refused the amended manifest; it was restored", { manifestPath, findings: validated.findings }); }
-  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && typeof readAcceptedDeliveryContract === "function");
+  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && ACCEPTED_CONTRACT_ENVELOPE.test(entry.path) && typeof readAcceptedDeliveryContract === "function");
   if (envelopes.length === 1) {
     const reread = readAcceptedDeliveryContract({ dir: root, envelopePath: envelopes[0].path });
     if (reread?.code === "CAC-REGISTRATION-INVALID" || reread?.code === "CAC-ENVELOPE-UNAVAILABLE") {
@@ -548,7 +579,7 @@ export function addSpecAddendum({ root: rootInput, state, approvalPath, readAcce
   catch (error) { try { unlinkSync(temp); } catch { /* not created */ } restore(); return refused("FPR-WRITE-FAILED", `the Spec addendum could not be registered (${error?.code ?? "error"}); the manifest was restored`, { manifestPath }); }
   const validated = validateFeaturePackage(root, manifestPath);
   if (!validated.ok) { restore(); return refused("FPR-VALIDATION-FAILED", "the topology validator refused the amended manifest; it was restored", { manifestPath, findings: validated.findings }); }
-  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && typeof readAcceptedDeliveryContract === "function");
+  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && ACCEPTED_CONTRACT_ENVELOPE.test(entry.path) && typeof readAcceptedDeliveryContract === "function");
   if (envelopes.length === 1) {
     const reread = readAcceptedDeliveryContract({ dir: root, envelopePath: envelopes[0].path });
     if (reread?.code === "CAC-REGISTRATION-INVALID" || reread?.code === "CAC-ENVELOPE-UNAVAILABLE") {
@@ -680,7 +711,7 @@ export function addCriticReviewLineage({ root: rootInput, packetId, readAccepted
   } catch (error) { try { unlinkSync(temp); } catch { /* not created */ } restore(); return refused("FPR-WRITE-FAILED", `the lineage could not be registered (${error?.code ?? "error"}); the manifest was restored`, { manifestPath }); }
   const validated = validateFeaturePackage(root, manifestPath);
   if (!validated.ok) { restore(); return refused("FPR-VALIDATION-FAILED", "the topology validator refused the amended manifest; it was restored", { manifestPath, findings: validated.findings }); }
-  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && typeof readAcceptedDeliveryContract === "function");
+  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && ACCEPTED_CONTRACT_ENVELOPE.test(entry.path) && typeof readAcceptedDeliveryContract === "function");
   if (envelopes.length === 1) {
     const reread = readAcceptedDeliveryContract({ dir: root, envelopePath: envelopes[0].path });
     if (reread?.code === "CAC-REGISTRATION-INVALID" || reread?.code === "CAC-ENVELOPE-UNAVAILABLE") { restore(); return refused("FPR-REGISTRATION-NOT-RESOLVED", "the envelope reader refuses the amended manifest; it was restored", { manifestPath, readerCode: reread.code, ...(reread.detail ? { readerDetail: reread.detail } : {}) }); }
@@ -891,7 +922,7 @@ export function addCriticDeltaRequest({ root: rootInput, inputPath, readAccepted
   } catch (error) { try { unlinkSync(temp); } catch { /* not created */ } restore(); return refused("FPR-WRITE-FAILED", `the delta request could not be registered (${error?.code ?? "error"}); the manifest was restored`, { manifestPath }); }
   const validated = validateFeaturePackage(root, manifestPath);
   if (!validated.ok) { restore(); return refused("FPR-VALIDATION-FAILED", "the topology validator refused the amended manifest; it was restored", { manifestPath, findings: validated.findings }); }
-  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && typeof readAcceptedDeliveryContract === "function");
+  const envelopes = manifest.artifacts.filter((entry) => entry.class === "candidate-evidence" && ACCEPTED_CONTRACT_ENVELOPE.test(entry.path) && typeof readAcceptedDeliveryContract === "function");
   if (envelopes.length === 1) {
     const reread = readAcceptedDeliveryContract({ dir: root, envelopePath: envelopes[0].path });
     if (reread?.code === "CAC-REGISTRATION-INVALID" || reread?.code === "CAC-ENVELOPE-UNAVAILABLE") { restore(); return refused("FPR-REGISTRATION-NOT-RESOLVED", "the envelope reader refuses the amended manifest; it was restored", { manifestPath, readerCode: reread.code, ...(reread.detail ? { readerDetail: reread.detail } : {}) }); }

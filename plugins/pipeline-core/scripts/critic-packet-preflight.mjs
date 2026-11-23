@@ -8,6 +8,7 @@ import { readDispatchBudgetLaunchObservation } from "../lib/dispatch-budget-laun
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, lstatSync, linkSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { loadManifest } from "../lib/manifest.mjs";
 import { revalidateHistoricalFreshReviewPacketBinding } from "../lib/historical-fresh-review-admission.mjs";
@@ -134,13 +135,32 @@ function changedPaths(repoRoot, base, candidate) {
   if (new Set(rows).size !== rows.length) fail("CPP-DIFF", "Git returned duplicate changed paths.");
   return rows;
 }
-function createCheckout(repoRoot, checkoutPath, candidateOid) {
+function createCheckout(repoRoot, checkoutPath, candidateOid, baseCommitOid = null) {
   mkdirSync(checkoutPath, { mode: 0o700 });
   git(checkoutPath, ["init", "--quiet"]);
   // Disposable checkouts live under .git/agent-pipeline/critic-packets/<id>/checkout and run with
   // host/global Git config excluded, so enable long paths locally on Windows before fetch/checkout.
   if (process.platform === "win32") git(checkoutPath, ["config", "--local", "core.longpaths", "true"]);
-  git(checkoutPath, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", repoRoot, candidateOid], { timeout: 120_000 });
+  // Shallow fetch with compression/delta-window disabled so large repositories (hundreds of MiB
+  // of packed binary history) transfer only candidate (+ base commit) instead of re-compressing
+  // the entire history on every admit, without remotes or alternates.
+  const fetchRefs = baseCommitOid && baseCommitOid !== candidateOid ? [candidateOid, baseCommitOid] : [candidateOid];
+  const uploadPack = "git -c pack.compression=0 -c pack.window=0 -c uploadpack.allowAnySHA1InWant=true upload-pack";
+  const shallow = git(checkoutPath, [
+    "-c", "pack.compression=0", "-c", "pack.window=0",
+    "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--depth=1",
+    `--upload-pack=${uploadPack}`,
+    pathToFileURL(repoRoot).href,
+    ...fetchRefs,
+  ], { allowNonzero: true, timeout: 120_000 });
+  if (shallow.status !== 0) {
+    git(checkoutPath, [
+      "-c", "pack.compression=0", "-c", "pack.window=0",
+      "fetch", "--quiet", "--no-tags", "--no-write-fetch-head",
+      repoRoot,
+      candidateOid,
+    ], { timeout: 120_000 });
+  }
   git(checkoutPath, ["checkout", "--quiet", "--detach", candidateOid], { timeout: 120_000 });
   if (gitText(checkoutPath, ["remote"]) !== "") fail("CPP-CHECKOUT", "Disposable checkout unexpectedly has a remote.");
   if (gitText(checkoutPath, ["rev-parse", "--git-path", "objects/info/alternates"]) !== ".git/objects/info/alternates"
@@ -278,7 +298,7 @@ export function prepareCandidatePacket(options, { now = new Date(), nonce = rand
     const checkoutPath = join(packetDir, "checkout");
     const creatorNonce = nonce(32).toString("hex");
     const cleanupCapability = nonce(32).toString("hex");
-    createCheckout(repoRoot, checkoutPath, candidate);
+    createCheckout(repoRoot, checkoutPath, candidate, baseType === "commit" ? base : null);
     if (diagnostics !== undefined) materializeDiagnosticBundle(checkoutPath, diagnostics);
     const diff = materializeDiff(checkoutPath, base, candidate);
     const checkout = observeCheckout(checkoutPath, candidate, candidateTree, creatorNonce);

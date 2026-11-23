@@ -7,7 +7,7 @@ import { isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { checkPlanningAdoptionDisposition } from "../architecture-adoption-state.mjs";
 import { evaluateArchitectureFitness, inspectFitnessModelMaterialization, runFitnessQualification } from "../architecture-fitness-core.mjs";
-import { architectureTouchedContracts, greenfieldPendingFitnessAllowance, inspectArchitectureEntryReadiness, planningFitnessBlockingStatus } from "../architecture-entry-readiness.mjs";
+import { architectureTouchedContracts, extractPlanningSurfacePaths, greenfieldPendingFitnessAllowance, inspectArchitectureEntryReadiness, planningFitnessBlockingStatus } from "../architecture-entry-readiness.mjs";
 import { deriveMinimumRigor, inferInputsFromRepo, isContractPath, isProtectedPath, loadPolicy } from "../rigor-floor-core.mjs";
 import { classifyVerifyCommand } from "../pipeline-state-core.mjs";
 import { ARCHITECTURE_ADOPTION_DENIAL_CODE, ARCHITECTURE_ADOPTION_MIGRATION_DENIAL_CODE, ARCHITECTURE_FITNESS_DENIAL_CODE, MINIMUM_RIGOR_ADVISORY_CODE, PIPELINE_STATE_SCRIPT } from "./constants.mjs";
@@ -75,17 +75,9 @@ function activeFeaturePlanningSurface(root, dependencies = {}) {
   } catch {
     return null;
   }
-  const paths = new Set();
-  const token = /(?:^|[\s`"'([{])((?:(?:\.claude|app|architecture|backlog|bin|config|docs|governance|harness|lib|plugins|policies|project|roles|schemas|scripts|specs|src|templates|test|tests)\/[A-Za-z0-9_@+./-]+)|(?:package(?:-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|pipeline-manifest\.schema\.json|pipeline\.user\.schema\.json))/gmu;
-  for (const match of source.matchAll(token)) {
-    const candidate = match[1].replace(/[),.;:\]}`]+$/u, "");
-    // Antigravity greenfield 2026-11-08: the German compound `app/`-Ordner became the path app/-Ordner; no path segment starts with a hyphen.
-    if (candidate.length > 0 && !candidate.split("/").some((part) => part === "" || part === "." || part === ".." || part.startsWith("-"))) {
-      paths.add(candidate);
-    }
-  }
-  return paths.size > 0
-    ? { planPath: scope, paths: [...paths].sort() }
+  const paths = extractPlanningSurfacePaths(root, source, dependencies.readFileSyncFn ?? readFileSync);
+  return paths.length > 0
+    ? { planPath: scope, paths }
     : null;
 }
 

@@ -185,7 +185,7 @@ function buildConsumer(name) {
   // commits that materialization before it dispatches an item: the host-commit baseline refuses a launch while any TRACKED
   // path differs from HEAD (AGY-HOST-BASELINE-DIRTY, surfaced by the guard as SDC-AUTHORITY-UNAVAILABLE), so the fixture
   // commits it the same way instead of leaving the tree dirty.
-  gitOk("add", "--", "architecture/map/index.md", "architecture/baseline.json", "architecture/design-materialization.json", "architecture/fitness-model.json", "architecture/map/overview.html", "architecture/map/unit.md", "project/architecture-decisions.compiled.json");
+  gitOk("add", "--", "architecture/map/index.md", "architecture/map/inventory.json", "architecture/baseline.json", "architecture/design-materialization.json", "architecture/fitness-model.json", "architecture/map/overview.html", "architecture/map/unit.md", "project/architecture-decisions.compiled.json");
   gitOk("commit", "-q", "-m", "materialize the approved architecture");
   assert.equal(gitOk("diff", "--no-renames", "--name-only", "HEAD"), "", "SETUP no tracked path differs from HEAD before the item launch");
   const repository = inspectSignedDescriptorCustodyRepository(root);

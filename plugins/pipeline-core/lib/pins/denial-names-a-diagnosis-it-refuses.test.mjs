@@ -167,6 +167,7 @@ check('DND006', 'inventory: the denial texts that name a command are exactly the
     'hooks/guard-git.mjs :: then run: node',
     'hooks/guard-push.mjs :: Run: node',
     'lib/guard/bootstrap-receipt.mjs :: Run exactly: node',
+    'lib/guard/devplan-shell-lane.mjs :: run `node',
     'lib/guard/dispatch-record-lane.mjs :: use plugins/pipeline-core/scripts/capture-evidence.mjs',
   ], 'a denial that names a command is new or was removed: classify it in this file (admitted, or a todo with its patch)');
 });

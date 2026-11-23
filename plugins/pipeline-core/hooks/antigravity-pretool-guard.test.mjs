@@ -1177,11 +1177,14 @@ check("17 Antigravity admits the design-workflow request and the bootstrap ackno
   try {
     const workflowRequest = `scratch/design-workflow-approval-request-${digest}.json`;
     const receipt = `scratch/bootstrap-plan-acknowledgement-receipt-${digest}.json`;
+    const miniRequest = `scratch/mini-plan-approval-request-${digest}.json`;
     writeFileSync(join(root, workflowRequest), "{}\n");
     writeFileSync(join(root, receipt), "{}\n");
+    writeFileSync(join(root, miniRequest), "{}\n");
     for (const command of [
       `${prefix} approve-plan --by 'PO' --design-workflow-approval-request ${workflowRequest}`,
       `${prefix} approve-plan --bootstrap-acknowledgement-receipt ${receipt}`,
+      `${prefix} approve-plan --mini-plan-approval-request ${miniRequest}`,
     ]) {
       const res = decision(run({ toolCall: { name: "run_command", args: { CommandLine: command } } }, root));
       assert.equal(res.decision, "allow", `${command}: ${JSON.stringify(res)}`);
@@ -1191,6 +1194,8 @@ check("17 Antigravity admits the design-workflow request and the bootstrap ackno
       `${prefix} approve-plan --by 'Agent' --design-workflow-approval-request scratch/design-workflow-approval-request-${"d".repeat(64)}.json`,
       `${prefix} approve-plan --by 'Agent' --design-workflow-approval-request ${workflowRequest} --extra`,
       `${prefix} approve-plan --bootstrap-acknowledgement-receipt reviews/bootstrap-plan-acknowledgement-receipt-${digest}.json`,
+      `${prefix} approve-plan --mini-plan-approval-request reviews/mini-plan-approval-request-${digest}.json`,
+      `${prefix} approve-plan --by 'Agent' --mini-plan-approval-request ${miniRequest}`,
     ]) {
       const res = decision(run({ toolCall: { name: "run_command", args: { CommandLine: command } } }, root));
       assert.equal(res.decision, "deny", `${command}: ${JSON.stringify(res)}`);

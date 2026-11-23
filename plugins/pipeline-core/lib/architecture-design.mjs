@@ -572,6 +572,30 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
             materializationKind: "prospective-adr-only", targets: prospective.targets }
           : { ok: true, status: "not-required", required: false, scope: null };
       }
+    } else if (state.planSubmission?.profile === "mini" && !/^```pipeline-architecture-design\r?\n/mu.test(prd)) {
+      let predecessor = null;
+      try { predecessor = JSON.parse(bytes(root, "architecture/design-materialization.json")); } catch { /* fall through */ }
+      if (predecessor !== null && typeof predecessor === "object"
+        && predecessor.schema === "pipeline.architecture-design-materialization.v1"
+        && typeof predecessor.featureId === "string" && predecessor.featureId !== state.activeFeature.id
+        && Array.isArray(state.closedFeatures) && state.closedFeatures.some(entry => entry?.id === predecessor.featureId)) {
+        const predecessorPrd = bytes(root, predecessor.planPath);
+        requireValue(hash(predecessorPrd) === predecessor.planSha256, "ARCHITECTURE-DESIGN-RECEIPT-STALE");
+        const predecessorInput = parseArchitectureDesign(predecessorPrd);
+        const predecessorTargets = architectureDesignTargets(predecessorInput);
+        requireValue(hash(json(predecessorInput)) === predecessor.designSha256
+          && JSON.stringify(predecessorTargets.map(target => ({ path: target.path, sha256: hash(target.bytes) }))) === JSON.stringify(predecessor.targets),
+        "ARCHITECTURE-DESIGN-RECEIPT-STALE");
+        requireScopeCoverage(predecessorInput, authority.planPath, taskScope);
+        requireValue(driftedDesignTargets(root, predecessorTargets).length === 0, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+        const pendingPhysicalSurfaces = [...new Set([...predecessorInput.implementationSurface,
+          ...predecessorInput.modules.flatMap(module => [...module.publicContracts, ...module.verificationEntryPoints]),
+        ])].filter(name => { try { return bytes(root, name).trim().length === 0; } catch { return true; } });
+        return { ok: true, status: "materialized",
+          inheritedFrom: { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 },
+          input: predecessorInput, targets: predecessorTargets, receipt: predecessor, scope: predecessorInput.disposition.scope,
+          disposition: "approved-scoped", authority: "approved-design-package", pendingPhysicalSurfaces, planningSurface: null };
+      }
     }
     const input = parseArchitectureDesign(prd);
     // Same coverage condition as before; the refusal also names which required paths the scope misses (bounded).

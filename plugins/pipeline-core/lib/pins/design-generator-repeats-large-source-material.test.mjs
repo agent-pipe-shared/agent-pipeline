@@ -269,6 +269,8 @@ function driverOutput(runner, { consentFirst = false } = {}) {
   const root = mkdtempTestScratch("alf-k15-root-");
   const home = mkdtempTestScratch("alf-k15-home-");
   const env = { ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home };
+  const gitInit = spawnSync("git", ["init", "--quiet", "--initial-branch=main"], { cwd: root, encoding: "utf8", env });
+  assert.equal(gitInit.status, 0, gitInit.stderr);
   if (consentFirst) {
     const first = spawnSync(process.execPath, [ONBOARDING_INIT_CLI, "--root", root, "--runner", runner], {
       encoding: "utf8", shell: false, maxBuffer: 8 * 1024 * 1024, env,
