@@ -156,7 +156,7 @@ const BLOCK = 2, ALLOW = 0, WARN = 1;
 // ---- Rule 1: force-push (common core) ------------------------------------------------
 check("R01 block  --force", "git push --force origin main", BLOCK);
 check("R01 block  -f", "git push -f origin main", BLOCK);
-check("R01 block  --force-with-lease", "git push --force-with-lease origin main", BLOCK);
+check("R01 block  --force-with-lease", "git push --force-with-lease origin main", BLOCK, { stderrIncludes: ["GG-01", "without --force-with-lease"] });
 check("R01 allow  plain push", "git push origin main", ALLOW);
 check("R01 allow  push -u feature", "git push -u origin feature/login", ALLOW);
 

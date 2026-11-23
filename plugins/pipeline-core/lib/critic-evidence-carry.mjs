@@ -13,12 +13,12 @@
  * both read), lib/critic-course-admission.mjs (the registration delta course) and the readbacks of scripts/push-prepare.mjs.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
 import { administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
-import { isApprovedVerifyReplacementCalibrationChange } from "./gate-definition-changes.mjs";
 import { promoteRepositoryModeBytes } from "./repository-mode-promote-core.mjs";
 
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -78,19 +78,71 @@ function isRepositoryModePromotion(entry, ctx) {
 }
 
 /**
- * C48 (V4 / Claude run finding 17): a PO-approved `configure-verify --replace` commit changes only
- * the `verify` field of `project/pipeline.json` / `.claude/pipeline.json` (zero product code). Carry
- * Critic evidence over it only when `isApprovedVerifyReplacementCalibrationChange` proves both the
- * verify-only diff and the stored `replace-verify-command` PO approval for those exact bytes.
+ * C48 / C49 (V4 / Claude run finding 17): a PO-approved `configure-verify --replace` commit changes only
+ * the `verify` field of `project/pipeline.json` / `.claude/pipeline.json` (zero product code). Checked
+ * locally with pure read-only fs/git calls (never importing write-capable authorization modules, which
+ * must stay outside `critic-dispatch-preflight.mjs`'s read-only import closure).
  */
+const VERIFY_REPLACEMENT_KIND = "replace-verify-command";
+const APPROVAL_RECORD_SCHEMA = "pipeline.critical-approval-record.v1";
+const HEX64 = /^[a-f0-9]{64}$/u;
+const isPlainObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+
+function differsOnlyInVerifyField(beforeBytes, afterBytes) {
+  try {
+    const before = JSON.parse(beforeBytes.toString("utf8"));
+    const after = JSON.parse(afterBytes.toString("utf8"));
+    if (!isPlainObject(before) || !isPlainObject(after)) return false;
+    const strip = (value) => { const copy = { ...value }; delete copy.verify; return copy; };
+    return typeof after.verify === "string" && after.verify.trim() !== ""
+      && JSON.stringify(strip(before)) === JSON.stringify(strip(after));
+  } catch { return false; }
+}
+
+function readVerifyReplacementApprovalStored(commonDir, replacement) {
+  if (!isPlainObject(replacement) || typeof replacement.subjectSha256 !== "string" || !HEX64.test(replacement.subjectSha256)
+    || !(replacement.proofSha256 === null || (typeof replacement.proofSha256 === "string" && HEX64.test(replacement.proofSha256)))
+    || (replacement.mode === "signature") !== (replacement.proofSha256 !== null)) return false;
+  const dir = join(resolve(commonDir), "agent-pipeline", "critical-approvals", "approvals", VERIFY_REPLACEMENT_KIND);
+  let names = [];
+  try { names = readdirSync(dir).filter((name) => name.endsWith(".json") && !name.startsWith(".")).sort(); } catch { return false; }
+  for (const name of names) {
+    let env; try { env = JSON.parse(readFileSync(join(dir, name), "utf8")); } catch { continue; }
+    if (!isPlainObject(env) || env.schema !== APPROVAL_RECORD_SCHEMA || env.kind !== VERIFY_REPLACEMENT_KIND) continue;
+    const approval = env.approval;
+    if (!isPlainObject(approval) || typeof approval.forCommit !== "string" || approval.forCommit !== env.forCommit
+      || approval.approvedAt !== env.approvedAt) continue;
+    const storedProof = typeof approval.criticalProof?.proofSha256 === "string" ? approval.criticalProof.proofSha256 : null;
+    if (approval.subjectSha256 === replacement.subjectSha256 && storedProof === replacement.proofSha256) return true;
+  }
+  return false;
+}
+
 function isApprovedVerifyReplacementChange(entry, ctx) {
-  if (ctx === null || entry.status !== "M" || entry.oldMode !== "100644" || entry.newMode !== "100644" || !CALIBRATION_TWINS.has(entry.path)) return false;
-  const before = blobBytes(ctx.root, ctx.from, entry.path);
-  const after = blobBytes(ctx.root, ctx.to, entry.path);
-  if (before === null || after === null) return false;
-  return isApprovedVerifyReplacementCalibrationChange({
-    rootDir: ctx.root, fromCommit: ctx.from, toCommit: ctx.to, path: entry.path, beforeBytes: before, afterBytes: after,
-  });
+  try {
+    if (ctx === null || entry.status !== "M" || entry.oldMode !== "100644" || entry.newMode !== "100644" || !CALIBRATION_TWINS.has(entry.path)) return false;
+    const before = blobBytes(ctx.root, ctx.from, entry.path);
+    const after = blobBytes(ctx.root, ctx.to, entry.path);
+    if (before === null || after === null || !differsOnlyInVerifyField(before, after)) return false;
+    const commonRes = git(ctx.root, ["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (commonRes.status !== 0) return false;
+    const commonDir = commonRes.stdout.trim();
+    if (commonDir === "") return false;
+    const afterSha256 = createHash("sha256").update(after).digest("hex");
+    const transitionDir = join(commonDir, "agent-pipeline", "calibration-verify-commit");
+    let names = [];
+    try { names = readdirSync(transitionDir).filter((name) => /^[a-f0-9]{64}\.ready\.json$/u.test(name)).sort().slice(0, 1024); } catch { return false; }
+    const isAnc = (older, newer) => older === newer || git(ctx.root, ["merge-base", "--is-ancestor", older, newer]).status === 0;
+    for (const name of names) {
+      let record; try { record = JSON.parse(readFileSync(join(transitionDir, name), "utf8")); } catch { continue; }
+      if (record?.schema !== "pipeline.calibration-verify-commit-transition.v1" || record.phase !== "ready"
+        || !isPlainObject(record.facts) || !Array.isArray(record.facts.entries)) continue;
+      if (!OID.test(record.facts.head ?? "") || !readVerifyReplacementApprovalStored(commonDir, record.facts.replacement)) continue;
+      if (!isAnc(ctx.from, record.facts.head) || !isAnc(record.facts.head, ctx.to)) continue;
+      if (record.facts.entries.some((item) => item?.path === entry.path && item?.afterSha256 === afterSha256)) return true;
+    }
+    return false;
+  } catch { return false; }
 }
 
 /**

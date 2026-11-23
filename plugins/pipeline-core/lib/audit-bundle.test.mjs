@@ -263,6 +263,35 @@ test("C28 / C28e the projection carries each found briefing as its digest only, 
   assert.equal(many.dispatches.length, 200); assert.ok(many.gaps.some((gap) => gap.code === "DISPATCH-LIST-TRUNCATED" && gap.count === 50), "the cut is a typed gap, not silence");
   assert.ok(closeDispatchProjectionBytes(projection).toString("utf8").endsWith("\n"));
 });
+test("C49 projectCloseDispatches disambiguates identical scratch briefing copies and attested digests while keeping conflicting unattested copies BRIEFING-AMBIGUOUS", () => {
+  const copyText = "## Briefing\nExact copy.\n";
+  const draftText = "## Briefing\nEarlier draft.\n";
+  const finalText = "## Briefing\nAttested final.\n";
+  const briefings = new Map([
+    ["D-DUP", [
+      { sha256: sha(copyText), path: "scratch/d-dup.md", text: copyText, itemId: null },
+      { sha256: sha(copyText), path: "scratch/briefing-d-dup.md", text: copyText, itemId: null },
+    ]],
+    ["D-ATT-DISAMBIG", [
+      { sha256: sha(draftText), path: "scratch/d-att-draft.md", text: draftText, itemId: null },
+      { sha256: sha(finalText), path: "scratch/d-att-final.md", text: finalText, itemId: null },
+    ]],
+    ["D-CONFLICT", [
+      { sha256: sha(draftText), path: "scratch/d-conflict-1.md", text: draftText, itemId: null },
+      { sha256: sha(finalText), path: "scratch/d-conflict-2.md", text: finalText, itemId: null },
+    ]],
+  ]);
+  const records = [
+    dispatchRecord("D-DUP"),
+    dispatchRecord("D-ATT-DISAMBIG", { attestation: { briefingSha256: sha(finalText) } }),
+    dispatchRecord("D-CONFLICT"),
+  ];
+  const projection = projectCloseDispatches({ featureId: FEATURE_ID, records, briefings });
+  const by = Object.fromEntries(projection.dispatches.map((entry) => [entry.taskId, entry]));
+  assert.deepEqual(by["D-DUP"].briefing, { status: "digest-only", code: null, sourceSha256: sha(copyText), textSha256: null, text: null });
+  assert.deepEqual(by["D-ATT-DISAMBIG"].briefing, { status: "digest-only", code: null, sourceSha256: sha(finalText), textSha256: null, text: null });
+  assert.deepEqual(by["D-CONFLICT"].briefing, { status: "gap", code: "BRIEFING-AMBIGUOUS", sourceSha256: null, textSha256: null, text: null });
+});
 // C29 R13 (AGY run 3; PO tile 2026-11-13): the dispatch record files stay git-ignored, so each projected dispatch names the digest of its exact record bytes.
 test("C29-R13 each projected dispatch names the path and digest of its local record file; the close's own reader supplies them", () => {
   const root = mkdtempSync(join(tmpdir(), "c29-r13-"));

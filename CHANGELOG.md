@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 48. Status words follow the
+Sprint Alfred scope built locally after `0.6.3` through Candidate 49. Status words follow the
 same contract as `0.6.2`: **built** (committed with green unit/contract tests),
 **gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Final `0.7.0`
@@ -195,6 +195,19 @@ acknowledgement, and signed PO acceptance) remains pending.
     and cached `discoverCoursesAtHead` per `(repoRoot, head)` to prevent
     repeated multi-minute `specs/` course scans during `deriveCriticAddenda`
     (Candidate 46).
+  - Enforced Claude Code `proof-wait.mjs` signing-command visibility and
+    background execution (`GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN` /
+    `GUARD-PROOF-WAIT-FOREGROUND`), surfaced pre-commit override preparation
+    metadata with direct Ed25519 proof auto-import (Candidate 47), carried
+    `verify-replacement` proofs in `audit-bundle.mjs` and Critic carry-forward,
+    hardened `.git/hooks/` write protection (`GUARD-CONTROLPLANE-WRITE`),
+    excluded prior close addenda/`result.md`/`audit-bundles` in
+    `RETAINED_PATTERNS`, validated `configure-verify` against Node 24 bare
+    directories and `--root` (Candidate 48), disambiguated identical/attested
+    `scratch/` briefing copies in `projectCloseDispatches` (`durable-evidence.mjs`),
+    kept `critic-evidence-carry.mjs` strictly inside `critic-dispatch-preflight`'s
+    read-only import closure, and added new-branch regular-push guidance on `GG-01`
+    (`--force-with-lease`) refusals (Candidate 49).
   **Built. Gated. Wired.**
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
   (Candidates 38, 40): `project-authority-migration.mjs vendor-sync`

@@ -45,7 +45,7 @@ export const UNION_BLOCKERS = [
     id: "GG-01",
     // --force prefix also catches --force-with-lease / --force-if-includes.
     re: /\bgit\s+push\b[^|&;]*(--force|\s-f\b)/,
-    why: "Force-push rewrites remote history (main may be production or shared state).",
+    why: "Force-push rewrites remote history (main may be production or shared state). For a new remote branch, push normally without --force-with-lease: git push <remote> <sha>:refs/heads/<branch>.",
     origin: "common core (<PROJECT_A>+<PROJECT_B>+<PROJECT_C>)",
   },
   {

@@ -159,9 +159,21 @@ export const CLOSE_DISPATCH_PROJECTION_SCHEMA = "pipeline.close-dispatch-project
 const PROJECTION_MAX_DISPATCHES = 200;
 const maskDeep = (value) => (typeof value === "string" ? maskPrivateAbsolutePaths(value) : Array.isArray(value) ? value.map(maskDeep) : value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, maskDeep(entry)])) : value);
 function projectedBriefing(record, hits) {
-  if (hits.length > 1) return { status: "gap", code: "BRIEFING-AMBIGUOUS", sourceSha256: null, textSha256: null, text: null };
+  const attested = digest(record.attestation?.briefingSha256);
+  if (hits.length > 1) {
+    // C49 (Codex WSL Round-9 triage): disambiguate multiple scratch copies when record.attestation.briefingSha256
+    // matches a scanned copy or every copy shares the exact same SHA-256 digest; conflicting unattested copies stay BRIEFING-AMBIGUOUS.
+    const unique = [...new Set(hits.map((entry) => entry.sha256))];
+    if (attested !== null && unique.includes(attested)) {
+      return { status: "digest-only", code: null, sourceSha256: attested, textSha256: null, text: null };
+    }
+    if (unique.length === 1) {
+      return { status: "digest-only", code: null, sourceSha256: unique[0], textSha256: null, text: null };
+    }
+    return { status: "gap", code: "BRIEFING-AMBIGUOUS", sourceSha256: null, textSha256: null, text: null };
+  }
   const hit = hits[0];
-  if (hit === undefined) { const attested = digest(record.attestation?.briefingSha256); return { status: "gap", code: attested === null ? "BRIEFING-NOT-FOUND" : "BRIEFING-TEXT-UNAVAILABLE", sourceSha256: attested, textSha256: null, text: null }; }
+  if (hit === undefined) { return { status: "gap", code: attested === null ? "BRIEFING-NOT-FOUND" : "BRIEFING-TEXT-UNAVAILABLE", sourceSha256: attested, textSha256: null, text: null }; }
   // C28e (Codex test run, PO 2026-11-13): the briefing text is no longer copied into this tracked file. A briefing quotes the Spec and the
   // code, so its copy here raised a gitleaks finding (a public storage key name) AFTER the candidate had been scanned clean, in a file the
   // project cannot change and with no review route. The digest of the briefing bytes stays the durable, verifiable reference.
@@ -211,6 +223,10 @@ function briefingFor(record, scanned) {
   if (digest(record.attestation?.briefingSha256) !== null) return { sha256: record.attestation.briefingSha256, path: null, source: "attestation" };
   const hits = scanned.get(record.taskId) ?? [];
   if (hits.length === 1) return { sha256: hits[0].sha256, path: hits[0].path, source: "scratch-briefing" };
+  if (hits.length > 1) {
+    const unique = [...new Set(hits.map((entry) => entry.sha256))];
+    if (unique.length === 1) return { sha256: unique[0], path: hits[0].path, source: "scratch-briefing" };
+  }
   return { sha256: null, path: null, source: hits.length > 1 ? "ambiguous" : "none" };
 }
 
