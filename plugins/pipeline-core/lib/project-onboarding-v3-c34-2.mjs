@@ -5,7 +5,7 @@ import { randomBytes } from "node:crypto";
 import { basename, dirname, join, sep } from "node:path";
 import { CODEX_HOST_CONTROL_PATHS, hasCodexGitControlMount, hasCodexHostControlLayout } from "./codex-host-layout.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
-import { validatePipelineUserV3 } from "./runner-profiles-v3.mjs";
+import { CORE_OWNED_V3_SURFACES, RUNNER_PROFILES_V3_REGISTRY_SHA256, loadRunnerProfilesV3Registry, validatePipelineUserV3 } from "./runner-profiles-v3.mjs";
 import { parseYaml } from "./yaml-lite.mjs";
 import { loadRuntimeProjectionV3OwnedKeys, planRuntimeProjectionV3 } from "./runtime-projection-v3.mjs";
 import { pipelineScriptsRunnerAllowlistEntries as registeredPipelineScriptsRunnerAllowlistEntries, planSettingsAllowlistMerge, RUNNER_PERMISSIONS_TARGET_RELATIVE, SETTINGS_ALLOWLIST_MERGE_PLAN_SCHEMA, SETTINGS_ALLOWLIST_MERGE_APPLY_SCHEMA } from "./settings-allowlist-merge-core.mjs";
@@ -14,7 +14,7 @@ import { readUninstallRetainedMetadata } from "./project-uninstall.mjs";
 import { CRITICAL_HUMAN_PROOF_POLICY_PATH, CRITICAL_HUMAN_PROOF_POLICY_V3 } from "./critical-human-proof-policy.mjs";
 import { ONBOARDING_SCRIPT, REINSTALL_PLAN_SCHEMA, SOURCE, commandAction, decodeUtf8Strict, deps, describe, diagnostic, directoryIdentity, fileIdentity, freshBaselines, freshCalibrationValue, lifecycleDiagnostic, observeUninstalledState, readBoundPhysicalFile, runtimePaths, safePath, safeRoot, sameIdentity, sha256, stable } from "./project-onboarding-v3-core.mjs";
 import { currentRuntimeBaselines } from "./project-onboarding-v3-recovery-core.mjs";
-import { REINSTALL_AFTER_UNINSTALL, RUNTIME_CAPABILITY_PROBE_BYTES, SCRIPTS_DIR, SETTINGS_ALLOWLIST_MERGE_SCRIPT, UNINSTALL_RESTORABLE_STATE, USER_RESERVED_PATHS, reinstallProjectionBaselines } from "./project-onboarding-v3-c34-1.mjs";
+import { REINSTALL_AFTER_UNINSTALL, RUNTIME_CAPABILITY_PROBE_BYTES, SCRIPTS_DIR, SETTINGS_ALLOWLIST_MERGE_SCRIPT, UNINSTALL_RESTORABLE_STATE, USER_RESERVED_PATHS, reinstallProjectionBaselines, renderYaml } from "./project-onboarding-v3-c34-1.mjs";
 
 /**
  * The generator replaces owned values in place; the uninstall removed them. Put the owned anchors back (never a value) so the
@@ -58,22 +58,72 @@ function reseedStrippedToml(stripped, keys) {
   return lines.join("");
 }
 
+const RETIRED_GEMINI3_ANTIGRAVITY_DEFAULTS = Object.freeze({
+  "profiles.epic.design_phase": ["gemini-3.1-pro-high", "high"],
+  "profiles.epic.execution_phase": ["gemini-3.8-flash-high", "high"],
+  "profiles.feature.design_phase": ["gemini-3.1-pro-high", "high"],
+  "profiles.feature.execution_phase": ["gemini-3.8-flash-high", "high"],
+  "profiles.mini.design_phase": ["gemini-3.8-flash-high", "high"],
+  "profiles.mini.execution_phase": ["gemini-3.8-flash-high", "high"],
+  "duties.implement": ["gemini-3.8-flash-medium", "medium"],
+  "duties.mechanic": ["gemini-3.8-flash-low", "low"],
+  "duties.deep": ["gemini-3.8-flash-high", "high"],
+  "duties.test_author": ["gemini-3.8-flash-high", "high"],
+  "duties.readiness": ["gemini-3.8-flash-high", "high"],
+  "duties.read": ["gemini-3.8-flash-medium", "medium"],
+});
+
+function upgradeUninstalledV3Source(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || parsed.schema !== "pipeline.user.v3") return null;
+  const registry = loadRunnerProfilesV3Registry();
+  const candidate = JSON.parse(JSON.stringify(parsed));
+  if (Object.hasOwn(candidate, "core_registry_sha256")) candidate.core_registry_sha256 = RUNNER_PROFILES_V3_REGISTRY_SHA256;
+  for (const surface of CORE_OWNED_V3_SURFACES) {
+    const present = Object.hasOwn(candidate, surface.path);
+    candidate[surface.path] = present && surface.refresh ? surface.refresh(candidate[surface.path], registry) : surface.registryValue(registry);
+  }
+  if (candidate.routing && typeof candidate.routing === "object") {
+    for (const [slotPath, [oldModel, oldEffort]] of Object.entries(RETIRED_GEMINI3_ANTIGRAVITY_DEFAULTS)) {
+      const parts = slotPath.split(".");
+      const cell = parts.length === 3 ? candidate.routing.profiles?.[parts[1]]?.[parts[2]]?.antigravity : candidate.routing.duties?.[parts[1]]?.antigravity;
+      const target = parts.length === 3 ? registry.profiles?.[parts[1]]?.[parts[2]]?.antigravity : registry.duties?.[parts[1]]?.antigravity;
+      if (cell && target && cell.selector?.kind === "model-id" && cell.selector.value === oldModel && cell.effort === oldEffort) {
+        cell.selector = JSON.parse(JSON.stringify(target.selector));
+        cell.effort = target.effort;
+      }
+    }
+  }
+  return validatePipelineUserV3(candidate, { source: SOURCE }).ok ? candidate : null;
+}
+
 /**
  * Build the typed plan (and the byte-exact writes behind it) for a project the uninstall left behind. Returns null when
  * this root has no recognisable uninstalled state, so every other reinstall disposition stays exactly as it was.
  */
 export function buildReinstallAfterUninstall(root, fs) {
-  let sourceBytes; let intent;
-  try {
-    sourceBytes = readBoundPhysicalFile(safePath(root, SOURCE, fs), fs);
-    intent = parseYaml(decodeUtf8Strict(sourceBytes, SOURCE));
-    if (!validatePipelineUserV3(intent).ok) return null;
-  } catch { return null; }
   const observed = observeUninstalledState(root, fs);
   if (observed === null) return null;
   const { repository, entry, states } = observed;
   const uninstall = { planSha256: entry.planSha256, journalSha256: entry.journalSha256 };
   const refuse = (status, diagnostics, extra = {}) => ({ plan: { schema: REINSTALL_PLAN_SCHEMA, case: REINSTALL_AFTER_UNINSTALL, root, status, uninstall, diagnostics, ...extra }, writes: [], restores: [] });
+  let sourcePath; let sourceBytes; let parsedSource;
+  try {
+    sourcePath = safePath(root, SOURCE, fs);
+    sourceBytes = readBoundPhysicalFile(sourcePath, fs);
+    parsedSource = parseYaml(decodeUtf8Strict(sourceBytes, SOURCE));
+  } catch (error) {
+    return refuse("unrepairable", [diagnostic("$.source", "reinstall_source_unreadable", `the uninstalled project's ${SOURCE} could not be read: ${String(error.message).split("\n")[0]}`, "restore a valid pipeline.user.yaml, then run plan-reinstall again")]);
+  }
+  let intent = parsedSource;
+  let sourceWrite = null;
+  if (!validatePipelineUserV3(parsedSource, { source: SOURCE }).ok) {
+    const upgraded = upgradeUninstalledV3Source(parsedSource);
+    if (upgraded === null) {
+      return refuse("unrepairable", [diagnostic("$.source", "reinstall_source_invalid", `${SOURCE} does not match a current or upgradable V3 contract`, "repair pipeline.user.yaml through its owning workflow, then run plan-reinstall again")]);
+    }
+    intent = upgraded;
+    sourceWrite = { path: SOURCE, beforeSha256: sha256(sourceBytes), beforeBytes: sourceBytes, afterBytes: renderYaml(upgraded), mode: fs.lstatSync(sourcePath).mode & 0o777, existed: true };
+  }
   const conflicts = states.filter((entryState) => entryState.state !== "match").map((entryState) => ({
     path: entryState.path,
     code: entryState.state === "edited" ? "reinstall_postimage_edited" : "reinstall_postimage_missing",
@@ -120,15 +170,27 @@ export function buildReinstallAfterUninstall(root, fs) {
     }
     projection = planRuntimeProjectionV3(intent, { source: SOURCE, baselines });
     if (projection.status !== "ready") throw new Error(`projection ${projection.status}`);
-    writes = states.map((entryState) => {
+    const statePaths = new Set(states.map((entryState) => entryState.path));
+    const stateWrites = states.map((entryState) => {
       const target = projection.targets.find((candidate) => candidate.path === entryState.path);
       if (typeof target?.after?.bytes !== "string") throw new Error(`no regenerated bytes for ${entryState.path}`);
-      return { path: entryState.path, beforeSha256: entryState.actualSha256, beforeBytes: entryState.current, afterBytes: target.after.bytes, mode: fs.lstatSync(safePath(root, entryState.path, fs)).mode & 0o777 };
+      return { path: entryState.path, beforeSha256: entryState.actualSha256, beforeBytes: entryState.current, afterBytes: target.after.bytes, mode: fs.lstatSync(safePath(root, entryState.path, fs)).mode & 0o777, existed: true };
     });
+    const codexEnabled = Array.isArray(intent.runners?.enabled) && intent.runners.enabled.includes("codex");
+    const addedWrites = [];
+    for (const target of projection.targets) {
+      if (statePaths.has(target.path) || (!codexEnabled && target.path.startsWith(".codex/"))) continue;
+      if (typeof target.after?.bytes !== "string") continue;
+      const targetAbs = safePath(root, target.path, fs);
+      if (!fs.existsSync(targetAbs)) {
+        addedWrites.push({ path: target.path, beforeSha256: null, beforeBytes: null, afterBytes: target.after.bytes, mode: 0o600, existed: false });
+      }
+    }
+    writes = [...(sourceWrite ? [sourceWrite] : []), ...stateWrites, ...addedWrites];
   } catch (error) {
     return refuse("unrepairable", [diagnostic("$.projection", "reinstall_projection_unavailable", `the current source cannot be regenerated over the stripped files: ${String(error.message).split("\n")[0]}`, "repair the source or the stripped file named above through its owning workflow")]);
   }
-  const targets = writes.map((write) => ({ path: write.path, before: describe(write.beforeBytes), after: describe(write.afterBytes) }));
+  const targets = writes.map((write) => ({ path: write.path, before: write.beforeBytes === null ? { status: "absent", sha256: null, bytes: 0 } : describe(write.beforeBytes), after: describe(write.afterBytes) }));
   const binding = { schema: REINSTALL_PLAN_SCHEMA, case: REINSTALL_AFTER_UNINSTALL, root, commonDir: repository.commonDir, uninstall, source: { path: SOURCE, sha256: sha256(sourceBytes) }, targets, retainedState };
   const planSha256 = sha256(JSON.stringify(stable(binding)));
   return {

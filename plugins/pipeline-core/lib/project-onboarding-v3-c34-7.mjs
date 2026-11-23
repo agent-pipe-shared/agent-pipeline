@@ -289,6 +289,14 @@ function v4InspectionWithoutFirstIntakeBoundary(rootDir, fs, intent = "onboardin
     });
   }
   if (legacy.status === "migration-required") {
+    // An uninstalled project with an older V3 source must take the journal-bound reinstall route
+    // (which upgrades the source and reseeds the stripped runtime targets atomically) rather than
+    // runner-profile-migration-v3, which fails on the stripped baselines.
+    if (observeUninstalledState(legacy.root, fs) !== null) {
+      return lifecycleResult({ status: "partial", root: legacy.root, runner, intent, repository, runtime: emptyRuntime(),
+        nextAction: commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-reinstall", "--root", legacy.root], runner, intent), false, false, REINSTALL_PLAN_SCHEMA, ["ready", "conflict", "unrepairable"]),
+        diagnostics: [lifecycleDiagnostic("$.manifest", "manifest_invalid", "the generated pipeline manifest is invalid because project-uninstall stripped its owned keys", "review the journal-bound reinstall plan: plan-reinstall upgrades and regenerates it from the current source")] });
+    }
     const refresh = legacy.sourceKind === "v3-refresh";
     return lifecycleResult({
       status: "migration-required",

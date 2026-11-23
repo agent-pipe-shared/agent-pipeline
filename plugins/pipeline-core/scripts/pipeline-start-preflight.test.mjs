@@ -2889,3 +2889,112 @@ test("C34-A1: checkout-invoked Antigravity preflight rebinds to a current regist
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test("C59: cross-version reinstall after project-uninstall upgrades older V3 pipeline.user.yaml, adds new runtime targets, restores state, surfaces preflight nextAction, and re-enrolls governance", async () => {
+  const { createProjectUninstallController } = await import("../lib/project-uninstall.mjs");
+  const { observeGovernanceScope } = await import("../lib/governance-scope.mjs");
+  const { validatePipelineUserV3 } = await import("../lib/runner-profiles-v3.mjs");
+  const { parseYaml } = await import("../lib/yaml-lite.mjs");
+  const {
+    planProjectOnboardingV3,
+    applyProjectOnboardingV3,
+    planProjectOnboardingLifecycleV4,
+    applyProjectOnboardingLifecycleV4,
+    inspectProjectOnboardingV3,
+    planProjectOnboardingReinstall,
+    applyProjectOnboardingReinstall,
+  } = await import("../lib/project-onboarding-v3.mjs");
+
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c59-cross-version-reinstall-")));
+  const hostStateRoot = join(root, "..", `c59-host-state-${process.pid}-${Date.now()}`);
+  try {
+    // 1. Onboard a Codex-enabled repository and commit a base commit.
+    const portable = planProjectOnboardingV3({ rootDir: root, runner: "codex" });
+    assert.equal(portable.status, "ready");
+    assert.equal(applyProjectOnboardingV3(portable, { rootDir: root, activate: true }).status, "applied");
+    const base = spawnSync(
+      "git",
+      ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "commit", "--allow-empty", "-m", "test: c59 fixture base", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"],
+      { cwd: root, encoding: "utf8" },
+    );
+    assert.equal(base.status, 0, base.stderr);
+    const runtime = planProjectOnboardingLifecycleV4({ rootDir: root, runner: "codex", operation: "runtime" });
+    const digest = runtime.nextAction.argv[runtime.nextAction.argv.indexOf("--plan-sha256") + 1];
+    assert.equal(
+      applyProjectOnboardingLifecycleV4({ rootDir: root, runner: "codex", operation: "runtime", planSha256: digest, activate: true }).status,
+      "intake-required",
+    );
+    const stateBefore = `${JSON.stringify({
+      schema: "pipeline.state.v0",
+      activeFeature: null,
+      planApproved: false,
+      closedFeatures: [{ id: "c59-prior-feature", closedAt: "2026-10-12T00:00:00.000Z" }],
+    })}\n`;
+    writeFileSync(join(root, "project", "pipeline-state.json"), stateBefore);
+
+    // 2. Simulate an older plugin build that did NOT yet emit .codex/agents/critic-high-risk.toml before uninstall.
+    const highRiskToml = join(root, ".codex", "agents", "critic-high-risk.toml");
+    assert.equal(existsSync(highRiskToml), true);
+    rmSync(highRiskToml, { force: true });
+
+    // 3. Uninstall via project-uninstall (records journal without critic-high-risk.toml and declines governance).
+    const controller = createProjectUninstallController({ hostStateRoot });
+    const uninstallPlan = controller.plan({ rootDir: root });
+    assert.deepEqual(uninstallPlan.conflicts, []);
+    const uninstalled = controller.apply(uninstallPlan, { activate: true, planSha256: uninstallPlan.planSha256 });
+    assert.equal(uninstalled.status, "uninstalled");
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "declined");
+    assert.equal(existsSync(join(root, "project", "pipeline-state.json")), false);
+
+    // 4. Simulate plugin upgrade drift in pipeline.user.yaml: stale core_registry_sha256 + retired Antigravity advisory/profile models.
+    const sourcePath = join(root, "pipeline.user.yaml");
+    const originalYaml = readFileSync(sourcePath, "utf8");
+    const driftedYaml = originalYaml
+      .replace(/core_registry_sha256:\s*[a-f0-9]{64}/u, `core_registry_sha256: ${"0".repeat(64)}`)
+      .replace(/(advisory:[\s\S]*?antigravity:\n\s+selector:\n\s+kind:\s+)alias\n(\s+value:\s+)pro/u, "$1model-id\n$2gemini-3.1-pro-high")
+      .replace(/(epic:\n\s+design_phase:[\s\S]*?antigravity:\n\s+selector:\n\s+kind:\s+)alias\n(\s+value:\s+)pro/u, "$1model-id\n$2gemini-3.1-pro-high");
+    assert.notEqual(driftedYaml, originalYaml, "fixture must actually introduce cross-version V3 drift");
+    writeFileSync(sourcePath, driftedYaml, "utf8");
+    assert.equal(validatePipelineUserV3(parseYaml(driftedYaml), { source: "pipeline.user.yaml" }).ok, false);
+
+    // 5. Preflight in declined+uninstalled state surfaces read-only plan-reinstall nextAction.
+    const pre = observePipelineStartPreflight({
+      cwd: root,
+      env: {},
+      pluginList: pluginList(),
+      read: () => manifest,
+      checkCloneProvisioningFn: readyCloneProvisioning,
+    });
+    assert.equal(pre.status, "pipeline-governance-declined");
+    assert.equal(pre.nextAction?.mutation, false);
+    assert.equal(pre.nextAction?.argv?.[1], "plan-reinstall");
+    assert.equal(pre.nextAction?.argv?.[3], root);
+
+    // 6. Inspect routes to plan-reinstall instead of runner-profile-migration-v3 deadlock.
+    const inspected = inspectProjectOnboardingV3({ rootDir: root, runner: "codex", intent: "bootstrap" });
+    assert.equal(inspected.nextAction?.argv?.[1], "plan-reinstall", JSON.stringify(inspected));
+    assert.equal(inspected.nextAction?.mutation, false);
+
+    // 7. plan-reinstall upgrades pipeline.user.yaml, reseeds journal targets, creates absent critic-high-risk.toml, and plans state restore.
+    const reinstallPlan = planProjectOnboardingReinstall({ rootDir: root });
+    assert.equal(reinstallPlan.status, "ready", JSON.stringify(reinstallPlan));
+    assert.equal(reinstallPlan.case, "after-uninstall");
+    const plannedPaths = reinstallPlan.targets.map((target) => target.path);
+    assert.ok(plannedPaths.includes("pipeline.user.yaml"), JSON.stringify(plannedPaths));
+    assert.ok(plannedPaths.includes(".claude/pipeline.yaml"), JSON.stringify(plannedPaths));
+    assert.ok(plannedPaths.includes(".codex/agents/critic-high-risk.toml"), JSON.stringify(plannedPaths));
+    assert.equal(reinstallPlan.targets.find((target) => target.path === ".codex/agents/critic-high-risk.toml").before.status, "absent");
+    assert.deepEqual(reinstallPlan.retainedState.map((entry) => [entry.path, entry.disposition]), [["project/pipeline-state.json", "restore"]]);
+
+    // 8. apply-reinstall applies cleanly, validates upgraded pipeline.user.yaml, creates critic-high-risk.toml, restores state, and re-enrolls governance.
+    const applied = applyProjectOnboardingReinstall({ rootDir: root, planSha256: reinstallPlan.planSha256, activate: true, runner: "codex" });
+    assert.equal(applied.status, "applied", JSON.stringify(applied));
+    assert.equal(validatePipelineUserV3(parseYaml(readFileSync(sourcePath, "utf8")), { source: "pipeline.user.yaml" }).ok, true);
+    assert.equal(existsSync(highRiskToml), true);
+    assert.equal(readFileSync(join(root, "project", "pipeline-state.json"), "utf8"), stateBefore);
+    assert.equal(observeGovernanceScope({ rootDir: root }).state, "active");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(hostStateRoot, { recursive: true, force: true });
+  }
+});

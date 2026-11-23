@@ -32,7 +32,7 @@ import { nativeAuthorityStats } from "../lib/windows-owned-authority-backend.mjs
 import { prepareCalibrationVerifyCommitTransition, completeCalibrationVerifyCommitTransition, abandonCalibrationVerifyCommitTransition, rollbackCalibrationVerifyCommitTransition, inspectCommittedCalibrationVerifyLayout, inspectReplayableCalibrationVerifyLayout, inspectCurrentCalibrationVerifyReady, configureVerifyRepair } from "../lib/calibration-verify-commit-transition.mjs";
 import { SCHEMA_ID, classifyVerifyCommand, isBlank, parseExactFlags, readState, statePath } from "../lib/pipeline-state-core.mjs";
 import { sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_SCHEMA, SHA256_RE, designWorkflowGitCandidate, isLateVerifyRecoveryLifecycle, observeDesignApprovalRequest } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_SCHEMA, SHA256_RE, buildMiniPlanApprovalRequest, designWorkflowGitCandidate, isLateVerifyRecoveryLifecycle, observeDesignApprovalRequest, writeMiniPlanApprovalRequest } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { stateAuthorityFailure } from "../lib/pipeline-state-authority-core.mjs";
 import { acquireContinuityLock } from "../lib/pipeline-state-authority-lock-core.mjs";
 import { ACTIVE_FEATURE_PHASES, advanceRegisteredPackageToImplementing, printVerificationTierCommit, psFacadeOps } from "./pipeline-state-c34-1.mjs";
@@ -893,7 +893,26 @@ export function handleStateVerb_8(sCtx) {
         if (mode?.mode === "signature") console.log(`Agent, after handing over the signing command above (the PO reports nothing back): ${proofCommandText(proofWaitCommand(resolve(dir), approvalRequestPath.replace("request-", "proof-")))}`);
         console.log("The request is pending only; it does not approve the package or unlock implementation.");
       } else {
-        console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');
+        const mode = (deps.readHumanApprovalMode ?? readHumanApprovalMode)(dir, { spawn: deps.spawn });
+        if (mode?.scope === "global" && mode?.mode === "signature" && base.bootstrapAcknowledgementRequired !== true) {
+          const miniBuilt = buildMiniPlanApprovalRequest({ dir, submission: submitted });
+          const miniPersisted = miniBuilt.ok ? writeMiniPlanApprovalRequest(dir, miniBuilt) : miniBuilt;
+          if (!miniPersisted.ok) {
+            console.error(`Error: present-plan failed to write mini-plan approval request (${miniPersisted.code}).`);
+            return 2;
+          }
+          console.log(`Exact PO request: ${miniPersisted.path}.`);
+          console.log(`Purpose: ${signatureHandoverPurpose({ kind: "design-approval", language: base?.continuity?.runtime?.humanFacingLanguage }).text}`);
+          console.log((deps.renderPoTerminalCommand ?? renderPoTerminalCommand)({
+            label: "PO signs the mini-profile plan approval",
+            executable: process.execPath,
+            argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, miniPersisted.path)],
+          }).text);
+          console.log(`Agent, after handing over the signing command above (the PO reports nothing back): ${proofCommandText(proofWaitCommand(resolve(dir), miniPersisted.proofPath))}`);
+          console.log("The request is pending only; it does not approve the plan or unlock implementation.");
+        } else {
+          console.log('Next: run `approve-plan --by <name>` once the PO has confirmed \'approved\'.');
+        }
       }
       return 0;
     }

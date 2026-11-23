@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "pipeline-state-plan-approval-core" (layer 2), split out of pipeline-state.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { closeSync, constants, existsSync, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } from "node:fs";
 import { verifyAgainstTrustAnchors as verifyAcceptedTrustAnchors, readCriticalHumanProofPolicy, readHumanApprovalMode } from "./critical-human-proof-policy.mjs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -226,6 +226,90 @@ export function designWorkflowGitCandidate(dir, deps = {}) {
   return candidate?.ok === true ? { commit: candidate.commit, tree: candidate.tree } : null;
 }
 
+export const MINI_PLAN_APPROVAL_REQUEST_SCHEMA = "pipeline.mini-plan-approval-request.v1";
+
+export function buildMiniPlanApprovalRequest({ dir, submission }) {
+  if (!validPlanSubmission(submission) || submission.profile !== "mini") return { ok: false, code: "MINI-PLAN-SUBMISSION-INVALID" };
+  let root;
+  try { root = realpathSync(resolve(dir)); } catch { return { ok: false, code: "MINI-PLAN-ROOT-UNAVAILABLE" }; }
+  const submissionSha256 = sha256CanonicalJson(submission);
+  const action = {
+    kind: "mini-plan-approval",
+    decision: "approve-mini-plan",
+    root,
+    featureId: submission.featureId,
+    submissionSha256,
+    prd: { path: submission.planPath, sha256: submission.planSha256 },
+    spec: { path: submission.specPath, sha256: submission.specSha256 },
+  };
+  const intentSha256 = sha256Bytes(Buffer.from(canonicalDesignApproval(action), "utf8"));
+  const requestPath = `scratch/mini-plan-approval-request-${intentSha256}.json`;
+  const proofPath = `scratch/mini-plan-approval-proof-${intentSha256}.json`;
+  return {
+    ok: true,
+    request: { schema: MINI_PLAN_APPROVAL_REQUEST_SCHEMA, intentSha256, action },
+    intentSha256,
+    requestPath,
+    proofPath,
+  };
+}
+
+export function writeMiniPlanApprovalRequest(dir, built) {
+  if (!built?.ok) return { ok: false, code: built?.code ?? "MINI-PLAN-REQUEST-INVALID" };
+  try {
+    const root = realpathSync(resolve(dir));
+    const scratch = join(root, "scratch");
+    if (!existsSync(scratch)) mkdirSync(scratch, { recursive: true });
+    const scratchStat = lstatSync(scratch);
+    if (!scratchStat.isDirectory() || scratchStat.isSymbolicLink() || realpathSync(scratch) !== scratch) {
+      return { ok: false, code: "MINI-PLAN-SCRATCH-UNSAFE" };
+    }
+    const target = resolve(root, built.requestPath);
+    if (dirname(target) !== scratch) return { ok: false, code: "MINI-PLAN-SCRATCH-UNSAFE" };
+    if (existsSync(target)) {
+      const existing = lstatSync(target);
+      if (!existing.isFile() || existing.isSymbolicLink() || existing.nlink !== 1) return { ok: false, code: "MINI-PLAN-REQUEST-UNSAFE" };
+    }
+    writeFileSync(target, `${JSON.stringify(built.request, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
+    return { ok: true, path: built.requestPath, intentSha256: built.intentSha256, proofPath: built.proofPath };
+  } catch (error) {
+    return { ok: false, code: "MINI-PLAN-REQUEST-WRITE-FAILED", message: error.message };
+  }
+}
+
+export function observeMiniPlanApproval({ dir, submission, authority = null, requestPath = null, deps = {}, signature = true }) {
+  const built = buildMiniPlanApprovalRequest({ dir, submission });
+  if (!built.ok) return { status: "unavailable", code: built.code };
+  if (authority !== null && (authority.planPath !== submission.planPath || authority.planSha256 !== submission.planSha256
+    || authority.specPath !== submission.specPath || authority.specSha256 !== submission.specSha256)) {
+    return { status: "authority-drift", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  }
+  if (requestPath !== null && requestPath !== built.requestPath) {
+    return { status: "request-mismatch", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  }
+  const request = readPhysicalScratchJson(dir, built.requestPath);
+  if (request === null) return { status: "request-missing", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  if (canonicalDesignApproval(request) !== canonicalDesignApproval(built.request)) {
+    return { status: "request-invalid", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  }
+  if (!signature) return { status: "request-ready", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  const proof = readPhysicalScratchJson(dir, built.proofPath);
+  if (proof === null) return { status: "proof-missing", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  const policy = (deps.readCriticalHumanProofPolicy ?? readCriticalHumanProofPolicy)(dir);
+  if (!policy?.ok) return { status: "proof-invalid", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  const anchors = policy.trustAnchors ?? (policy.trustAnchor === null ? [] : [policy.trustAnchor]);
+  const verified = (deps.verifyAgainstTrustAnchors ?? verifyAcceptedTrustAnchors)({ intent: { sha256: built.intentSha256 }, anchors, proof });
+  if (!verified?.verified) return { status: "proof-invalid", requestPath: built.requestPath, proofPath: built.proofPath, intentSha256: built.intentSha256 };
+  return {
+    status: "verified",
+    requestPath: built.requestPath,
+    proofPath: built.proofPath,
+    intentSha256: built.intentSha256,
+    proofSha256: verified.proofSha256,
+    signer: verified.signer,
+  };
+}
+
 export function readPhysicalScratchJson(dir, relativePath) {
   if (typeof relativePath !== "string" || !/^scratch\/[A-Za-z0-9._-]+\.json$/u.test(relativePath)) return null;
   const root = realpathSync(resolve(dir));
@@ -337,11 +421,20 @@ export function observeCurrentPlanApprovalForCalibration({rootDir, phaseEntry = 
       approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
     } else if (state.planSubmission.profile === "mini") {
       const observed = observeOnboardingBootstrapPlanApproval({rootDir:root,authority:{planPath:authority.value.planPath,specPath:authority.value.specPath}});
-      if ((mode.mode === "signature" && (observed.status !== "verified" || state.planApproval.approvedBy !== `verified:${observed.signer?.keyReference}`))
-        || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml" || observed.status !== "chat"))) return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
-      retain(observed.receiptPath);
-      if (mode.mode === "signature") { retain(observed.proofPath); retain("project/critical-human-proof.json"); }
-      else retain("pipeline.user.yaml");
+      const miniSigned = mode.mode === "signature" && observed.status !== "verified"
+        ? observeMiniPlanApproval({dir:root,submission:state.planSubmission,authority:authority.value,signature:true})
+        : null;
+      if (miniSigned?.status === "verified" && state.planApproval.approvedBy === `verified:${miniSigned.signer?.keyReference}`) {
+        retain(miniSigned.requestPath);
+        retain(miniSigned.proofPath);
+        retain("project/critical-human-proof.json");
+      } else {
+        if ((mode.mode === "signature" && (observed.status !== "verified" || state.planApproval.approvedBy !== `verified:${observed.signer?.keyReference}`))
+          || (mode.mode === "chat" && (mode.scope !== "global" || mode.source !== "pipeline.user.yaml" || observed.status !== "chat"))) return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
+        retain(observed.receiptPath);
+        if (mode.mode === "signature") { retain(observed.proofPath); retain("project/critical-human-proof.json"); }
+        else retain("pipeline.user.yaml");
+      }
       approvalBasis = mode.mode === "signature" ? "signature" : "chat-attributed-unattested";
     } else return unavailable("CVCT-ORIGINAL-APPROVAL-UNAVAILABLE");
     const after = calibrationApprovalFile(root,selected,{privateState:true});

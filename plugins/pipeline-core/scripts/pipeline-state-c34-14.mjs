@@ -26,7 +26,7 @@ import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-contin
 import { refusePlanAuthorityStagingPath } from "../lib/plan-authority-staging-guard.mjs";
 import { isBlank, parseExactFlags, readState } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, readPhysicalScratchJson, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { SUBMIT_PLAN_BROWNFIELD_ARCHITECTURE_CODES, psFacadeOps } from "./pipeline-state-c34-1.mjs";
 import { sameJson, stateWriteSucceeded } from "./pipeline-state-c34-2.mjs";
 import { observeGateEstimateInputs, parseAllowedOptionalFlags, parseFlags, parseGateEstimateSetFlags, readCalibrationVerifyStatus } from "./pipeline-state-c34-4.mjs";
@@ -513,9 +513,9 @@ export function handleStateVerb_12(sCtx) {
       }
       if (approvalArgv.includes("--design-workflow-approval-request")) { console.error("DWP-APPROVAL-REQUEST-RETIRED: use present-plan --review-receipt"); return 2; }
       if (base.planPresentation?.schema === PLAN_PRESENTATION_DWP_SCHEMA) { console.error("DWP2-INFLIGHT-PRESENTATION-RETIRED: use present-plan --review-receipt"); return 2; }
-      const parsedApproval = parseAllowedOptionalFlags(approvalArgv, new Set(["by", "bootstrap-acknowledgement-receipt", "design-approval-request"]));
+      const parsedApproval = parseAllowedOptionalFlags(approvalArgv, new Set(["by", "bootstrap-acknowledgement-receipt", "design-approval-request", "mini-plan-approval-request"]));
       if (!parsedApproval.ok) {
-        console.error("Error: approve-plan accepts --by <name>, --bootstrap-acknowledgement-receipt <path>, and --design-workflow-approval-request <path> only in the combinations shown by inspect.");
+        console.error("Error: approve-plan accepts --by <name>, --bootstrap-acknowledgement-receipt <path>, --mini-plan-approval-request <path>, and --design-approval-request <path> only in the combinations shown by inspect.");
         return 2;
       }
       const approvalFlags = parsedApproval.value;
@@ -620,8 +620,13 @@ export function handleStateVerb_12(sCtx) {
       );
       let by = approvalFlags.by;
       const receiptFlag = approvalFlags["bootstrap-acknowledgement-receipt"];
+      const miniRequestFlag = approvalFlags["mini-plan-approval-request"];
       if (advisorRequired && receiptFlag !== undefined) {
         console.error("Error: the final complete package is the Epic/Feature PO decision; do not supply a bootstrap acknowledgement receipt.");
+        return 2;
+      }
+      if (advisorRequired && miniRequestFlag !== undefined) {
+        console.error("Error: epic/feature profile refuses mini-plan approval request; use --design-approval-request.");
         return 2;
       }
       // A global human-approval policy has exactly one policy-selected human
@@ -629,37 +634,51 @@ export function handleStateVerb_12(sCtx) {
       // either posture to fall through to legacy `--by` would let an agent
       // skip the acknowledgement receipt entirely after binding.
       if (usesSharedPolicy) {
-        if (typeof receiptFlag !== "string"
-          || (approvalMode.mode === "signature" && approvalFlags.by !== undefined)
-          || (approvalMode.mode === "chat" && isBlank(approvalFlags.by))) {
-          console.error("Error: approve-plan under the shared human-approval policy requires the exact bootstrap receipt; signature mode forbids --by, while chat mode requires the PO's explicit actor name.");
-          return 2;
+        if (approvalMode.mode === "signature" && typeof miniRequestFlag === "string" && base.bootstrapAcknowledgementRequired !== true) {
+          if (approvalFlags.by !== undefined || receiptFlag !== undefined) {
+            console.error("Error: approve-plan --mini-plan-approval-request forbids --by and --bootstrap-acknowledgement-receipt.");
+            return 2;
+          }
+          const mini = observeMiniPlanApproval({ dir, submission: base.planSubmission, authority: authority.value, requestPath: miniRequestFlag, deps, signature: true });
+          if (mini.status !== "verified") {
+            console.error(`Error: approve-plan requires a verified Ed25519 signature for the exact mini-plan approval request (MINI-PLAN-APPROVAL-${String(mini.status ?? "unavailable").toUpperCase()}).`);
+            return 2;
+          }
+          by = `verified:${mini.signer.keyReference}`;
+        } else {
+          if (typeof receiptFlag !== "string"
+            || miniRequestFlag !== undefined
+            || (approvalMode.mode === "signature" && approvalFlags.by !== undefined)
+            || (approvalMode.mode === "chat" && isBlank(approvalFlags.by))) {
+            console.error("Error: approve-plan under the shared human-approval policy requires the exact bootstrap receipt or signed mini-plan approval request; signature mode forbids --by, while chat mode requires the PO's explicit actor name.");
+            return 2;
+          }
+          let acknowledgement = defaultBootstrapAcknowledgement;
+          if (!acknowledgement) {
+            try {
+              acknowledgement = (deps.observeOnboardingBootstrapPlanApproval ?? observeOnboardingBootstrapPlanApproval)({
+                rootDir: dir,
+                authority: { planPath: authority.value.planPath, specPath: authority.value.specPath },
+                deps,
+              });
+            } catch { acknowledgement = { status: "unavailable" }; }
+          }
+          const expectedStatus = approvalMode.mode === "signature" ? "verified" : "chat";
+          if (acknowledgement?.status !== expectedStatus
+            || acknowledgement.receiptPath !== receiptFlag) {
+            console.error(`Error: approve-plan requires a current ${approvalMode.mode} bootstrap acknowledgement receipt (${acknowledgement?.status ?? "unavailable"}); a stale, foreign, or chat/signature-mismatched receipt is refused.`);
+            return 2;
+          }
+          if (approvalMode.mode === "signature") by = `verified:${acknowledgement.signer.keyReference}`;
         }
-        let acknowledgement = defaultBootstrapAcknowledgement;
-        if (!acknowledgement) {
-          try {
-            acknowledgement = (deps.observeOnboardingBootstrapPlanApproval ?? observeOnboardingBootstrapPlanApproval)({
-              rootDir: dir,
-              authority: { planPath: authority.value.planPath, specPath: authority.value.specPath },
-              deps,
-            });
-          } catch { acknowledgement = { status: "unavailable" }; }
-        }
-        const expectedStatus = approvalMode.mode === "signature" ? "verified" : "chat";
-        if (acknowledgement?.status !== expectedStatus
-          || acknowledgement.receiptPath !== receiptFlag) {
-          console.error(`Error: approve-plan requires a current ${approvalMode.mode} bootstrap acknowledgement receipt (${acknowledgement?.status ?? "unavailable"}); a stale, foreign, or chat/signature-mismatched receipt is refused.`);
-          return 2;
-        }
-        if (approvalMode.mode === "signature") by = `verified:${acknowledgement.signer.keyReference}`;
       } else if (!(advisorRequired && approvalMode?.mode === "signature")
-        && (isBlank(by) || receiptFlag !== undefined)) {
+        && (isBlank(by) || receiptFlag !== undefined || miniRequestFlag !== undefined)) {
         if (isBlank(by)) {
           console.error('Error: approve-plan requires --by <name> (non-empty) -- an unattributed approval is refused.');
           return 2;
         }
-        if (receiptFlag !== undefined) {
-          console.error("Error: this repository has no active shared-policy bootstrap receipt route; do not supply an unrelated receipt.");
+        if (receiptFlag !== undefined || miniRequestFlag !== undefined) {
+          console.error("Error: this repository has no active shared-policy bootstrap or mini-plan signature route; do not supply an unrelated receipt or request.");
           return 2;
         }
       }

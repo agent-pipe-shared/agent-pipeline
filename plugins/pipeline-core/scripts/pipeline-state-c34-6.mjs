@@ -20,7 +20,7 @@ import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "../lib/
 import { repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
 import { SCHEMA_ID, isBlank, parseExactFlags } from "../lib/pipeline-state-core.mjs";
 import { checkPoGateAuthority, physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
-import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
+import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, observeMiniPlanApproval, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
 import { acquireContinuityLock, safeUnlink, syncDirectory } from "../lib/pipeline-state-authority-lock-core.mjs";
 import { INSPECT_SCHEMA, PLUGIN_ROOT, RESULT_CASE_MIGRATION_APPLY_SCHEMA, RESULT_CASE_MIGRATION_JOURNAL_SCHEMA, RESULT_CASE_MIGRATION_LOCK_TOKEN, RESULT_CASE_MIGRATION_PLAN_SCHEMA, defaultGitCommonDir, psFacadeOps, readPrivateBootstrap, readStateRaw, writePrivateBootstrap } from "./pipeline-state-c34-1.mjs";
 import { assertContinuityLockOwned, parseExpectedRevision, sameJson } from "./pipeline-state-c34-2.mjs";
@@ -344,6 +344,49 @@ export function buildInspectNextAction(dir, state, lifecycle, deps = {}) {
           requiresConfirmation: humanMode.mode === "chat",
           expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
         };
+      }
+      if (humanMode.scope === "global" && humanMode.mode === "signature" && state.bootstrapAcknowledgementRequired !== true) {
+        const mini = observeMiniPlanApproval({ dir, submission, deps, signature: true });
+        if (mini.status === "verified") {
+          return {
+            kind: "command",
+            executable: process.execPath,
+            argv: [scriptPath, "approve-plan", "--mini-plan-approval-request", mini.requestPath],
+            mutation: true,
+            requiresConfirmation: false,
+            expected: { schema: INSPECT_SCHEMA, statuses: ["approved"] },
+          };
+        }
+        if (mini.status === "proof-missing" || mini.status === "proof-invalid") {
+          const signMini = boundedCopySafeCommand({
+            executable: process.execPath,
+            argv: [fileURLToPath(new URL("./po-human-approval.mjs", import.meta.url)), "sign-intent", "--repo-root", resolve(dir), "--request", resolve(dir, mini.requestPath)],
+            forceCopyCommand: true,
+          });
+          return {
+            kind: "command",
+            ...signMini,
+            invocation: "user-copy-only",
+            executionBoundary: "human-terminal",
+            mutation: true,
+            requiresConfirmation: true,
+            signaturePurpose: signatureHandoverPurpose({ kind: "design-approval", language: state?.continuity?.runtime?.humanFacingLanguage }),
+            ...awaitSignatureFields({ root: resolve(dir), proofPath: mini.proofPath, signCommand: signMini }),
+          };
+        }
+        if (mini.status === "request-missing" || mini.status === "request-invalid") {
+          const presenter = state.planPresentation?.presentedBy ?? resolveRecordedActorName(dir, deps);
+          if (typeof presenter === "string" && presenter.trim().length > 0) {
+            return {
+              kind: "command",
+              ...boundedCopySafeCommand({ executable: process.execPath, argv: [scriptPath, "present-plan", "--by", presenter] }),
+              mutation: true,
+              requiresConfirmation: false,
+              guidance: "Re-run present-plan to write the signable mini-plan approval request file in scratch/, then inspect again.",
+              expected: { schema: INSPECT_SCHEMA, statuses: ["awaiting-approval"] },
+            };
+          }
+        }
       }
       if (humanMode.scope === "global") {
         return {

@@ -36,6 +36,7 @@ export const PLUGIN_ROOT = resolve(dirname(SCRIPT), "..");
 export const USAGE = "Usage: po-human-approval.mjs setup --repo-root <repo> --directory <external-dir> [--key-reference <id>] [--existing-key <path-to-an-already-existing-private-key-pem>] | rotate-trust-anchor --repo-root <repo> (--directory <current-key-dir> | --lost-current-key --confirm-recovery) (--new-directory <new-key-dir> | --new-public-key <pem-path> --new-key-reference <id>) --reason <text> | prepare --repo-root <repo> --directory <external-dir> [--feature-id <id> --plan <repo-path> --spec <repo-path> --model <repo-path>] | prepare-all --repo-root <repo> --directory <external-dir> | approve --repo-root <repo> --directory <external-dir> [--feature-id <id>] | approve-all --repo-root <repo> --directory <external-dir> | verify --repo-root <repo> --directory <external-dir> [--feature-id <id>] | verify-all --repo-root <repo> --directory <external-dir> | prepare-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> --subject-sha256 <sha256> [--subject <repo-path>] --expires-at <ISO-8601> | approve-critical --repo-root <repo> --directory <external-dir> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> | verify-critical --repo-root <repo> --directory <external-dir> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> | sign-intent --repo-root <repo> [--directory <external-dir>] (--intent-sha256 <sha256> | --request <repo-scratch-relative-path>) | set-po-key-directory --directory <absolute-dir> [--replace <current-value>] | authorize-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind <push|deploy|publication|release-preflight|feature-package-reconcile> --subject-sha256 <sha256> [--subject <repo-path>] --expires-at <ISO-8601> | authorize-critical --repo-root <repo> --directory <external-dir> --feature-id <id> --plan <repo-path> --spec <repo-path> --kind accept-residual-critic-findings --critic-packet <32-hex-id> [--reason-class <class>] --expires-at <ISO-8601> (no --subject and no --subject-sha256: both come from the consumed Critic packet; pipeline-state.mjs approve-residual-acceptance then takes the request, trust policy and proof files from --directory as --proof-request, --proof-authority and --proof) | prepare-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> --expires-at <ISO-8601> | approve-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n> | verify-fork-disposition --repo-root <repo> --directory <external-dir> --repository-fingerprint <sha256> --stream-id <id> --sequence <n>";
 
 export const BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA = "pipeline.bootstrap-plan-acknowledgement-request.v1";
+export const MINI_PLAN_APPROVAL_REQUEST_SCHEMA = "pipeline.mini-plan-approval-request.v1";
 
 export function canonicalJson(value) {
   if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
@@ -66,6 +67,34 @@ export function describeBootstrapAcknowledgementRequest(record, intentSha256) {
       `staging specification: ${action.spec.path} (sha256 ${action.spec.sha256})`,
       `intake checkpoint: revision ${action.checkpoint.revision}, sha256 ${action.checkpoint.sha256}`,
       "decision: the PRD is content-sound and consistent with the specification",
+    ],
+  };
+}
+
+export function describeMiniPlanApprovalRequest(record, intentSha256) {
+  const action = record?.action;
+  const exactKeys = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+  const sha = (value) => typeof value === "string" && /^[a-f0-9]{64}$/u.test(value);
+  if (record?.schema !== MINI_PLAN_APPROVAL_REQUEST_SCHEMA || record.intentSha256 !== intentSha256
+    || !exactKeys(action, ["kind", "decision", "root", "featureId", "submissionSha256", "prd", "spec"])
+    || action.kind !== "mini-plan-approval" || action.decision !== "approve-mini-plan"
+    || typeof action.root !== "string" || typeof action.featureId !== "string"
+    || !sha(action.submissionSha256)
+    || !exactKeys(action.prd, ["path", "sha256"]) || !exactKeys(action.spec, ["path", "sha256"])
+    || !sha(action.prd.sha256) || !sha(action.spec.sha256)
+    || createHash("sha256").update(canonicalJson(action), "utf8").digest("hex") !== intentSha256) return null;
+  return {
+    resolved: true,
+    lines: [
+      "action: approve the submitted mini-profile plan for implementation",
+      `repository root: ${action.root}`,
+      `feature id: ${action.featureId}`,
+      "profile: mini (no design-review or advisor receipt required)",
+      `submission sha256: ${action.submissionSha256}`,
+      `PRD: ${action.prd.path} (sha256 ${action.prd.sha256})`,
+      `specification: ${action.spec.path} (sha256 ${action.spec.sha256})`,
+      "decision: approve this exact mini-profile PRD and specification for implementation",
     ],
   };
 }

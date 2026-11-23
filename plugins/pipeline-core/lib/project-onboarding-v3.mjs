@@ -80,22 +80,51 @@ export function applyProjectPartialAuthorityAdoption({ rootDir = process.cwd(), 
 function applyReinstallAfterUninstall(built, fs, runner) {
   const { plan, writes, restores } = built; const root = plan.root;
   const written = []; const created = [];
+  let governanceReenrolled = false;
   try {
     for (const write of writes) {
       const path = safePath(root, write.path, fs);
-      if (sha256(readBoundPhysicalFile(path, fs)) !== write.beforeSha256) throw new Error(`preimage changed: ${write.path}`);
-      replaceFileBytes(fs, path, write.afterBytes, write.mode); written.push({ path, previous: write.beforeBytes, mode: write.mode });
+      if (write.existed === false) {
+        if (fs.existsSync(path)) throw new Error(`preimage appeared: ${write.path}`);
+        fs.mkdirSync(dirname(path), { recursive: true });
+        fs.writeFileSync(path, write.afterBytes, { encoding: "utf8", flag: "wx", mode: write.mode });
+        created.push(path);
+      } else {
+        if (sha256(readBoundPhysicalFile(path, fs)) !== write.beforeSha256) throw new Error(`preimage changed: ${write.path}`);
+        replaceFileBytes(fs, path, write.afterBytes, write.mode); written.push({ path, previous: write.beforeBytes, mode: write.mode });
+      }
+    }
+    // Read back: the files on disk must now be a fixpoint of the source under the same generator.
+    const settled = planRuntimeProjectionV3(built.intent, { source: SOURCE, baselines: reinstallProjectionBaselines(root, built.intent, fs) });
+    if (settled.status !== "ready" || settled.targets.some((target) => target.changed && writes.some((write) => write.path === target.path))) throw new Error("the regenerated files are not a fixpoint of the source");
+    // Re-enroll governance from explicit-project-uninstall declined -> active BEFORE restoring
+    // retained pipeline-state.json so enrollmentHistory does not treat the restored closedFeatures state as unretired history.
+    let beforeScope = null;
+    try { beforeScope = observeGovernanceScope({ rootDir: root }); } catch { beforeScope = null; }
+    if (beforeScope?.state === "declined") {
+      const decision = planGovernanceScopeDecision({ rootDir: root, decision: "enroll", by: "explicit-reinstall-after-uninstall" });
+      const afterScope = applyGovernanceScopeDecision(decision, { activate: true, planSha256: decision.planSha256 });
+      if (afterScope.state === "active") {
+        governanceReenrolled = true;
+      } else {
+        let retired = null;
+        try { retired = readGovernanceEnrollmentRetirement({ rootDir: root }); } catch { retired = null; }
+        if (retired?.phase !== "pending") throw new Error(`governance re-enrollment failed (state=${afterScope.state})`);
+      }
     }
     for (const restore of restores) {
       const path = safePath(root, restore.path, fs);
       fs.mkdirSync(dirname(path), { recursive: true });
       fs.writeFileSync(path, restore.bytes, { flag: "wx", mode: restore.mode }); created.push(path);
     }
-    // Read back: the files on disk must now be a fixpoint of the source under the same generator.
-    const settled = planRuntimeProjectionV3(built.intent, { source: SOURCE, baselines: reinstallProjectionBaselines(root, built.intent, fs) });
-    if (settled.status !== "ready" || settled.targets.some((target) => target.changed && writes.some((write) => write.path === target.path))) throw new Error("the regenerated files are not a fixpoint of the source");
   } catch (error) {
     const failures = [];
+    if (governanceReenrolled) {
+      try {
+        const revert = planGovernanceScopeDecision({ rootDir: root, decision: "decline", by: "explicit-project-uninstall" });
+        applyGovernanceScopeDecision(revert, { activate: true, planSha256: revert.planSha256 });
+      } catch (rollbackError) { failures.push(rollbackError); }
+    }
     for (const path of created.reverse()) try { fs.unlinkSync(path); } catch (rollbackError) { failures.push(rollbackError); }
     for (const entryWritten of written.reverse()) try { replaceFileBytes(fs, entryWritten.path, entryWritten.previous, entryWritten.mode); } catch (rollbackError) { failures.push(rollbackError); }
     return { schema: REINSTALL_PLAN_SCHEMA, case: REINSTALL_AFTER_UNINSTALL, status: failures.length ? "rollback-failed" : "rolled-back", root, diagnostics: [diagnostic("$.transaction", failures.length ? "reinstall_rollback_failed" : "reinstall_apply_failed", error.message, "inspect the project files named above before retrying")] };

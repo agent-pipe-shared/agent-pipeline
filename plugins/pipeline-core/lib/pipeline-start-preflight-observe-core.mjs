@@ -22,7 +22,8 @@ import { inspectArchitectureDecisionContinuity } from "./architecture-decision-c
 import { ProjectOnboardingReadyError, requireProjectOnboardingReady } from "./project-onboarding-ready-gate.mjs";
 import { observeCodexPublicCoreIdentity, observePublicCoreIdentity } from "./public-core-observation.mjs";
 import { RULESET_SOURCE_SCHEMA } from "./ruleset-source.mjs";
-import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceScopeDiagnosticAction } from "./governance-scope.mjs";
+import { observeGovernanceScope, governanceScopeFailureDiagnostic, governanceScopeDiagnosticAction, readGovernanceEnrollmentRetirement } from "./governance-scope.mjs";
+import { deps as onboardingDeps, observeUninstalledState } from "./project-onboarding-v3-core.mjs";
 import { observeAntigravityLoadedTopologyWithWiring as observeAntigravityLoadedTopology } from "./antigravity-topology-refresh-host.mjs";
 import { assessWindowsAuthorityReadiness } from "./windows-authority-readiness.mjs";
 import { evaluateSelfApplicationAttestation, pluginRootHasSelfApplicationGit } from "./self-application-attestation-gate.mjs";
@@ -158,6 +159,17 @@ export function observePipelineStartPreflight(rawOptions = {}) {
   if (!validScope || governanceScope.state !== "active") {
     const state = validScope ? governanceScope.state : "unverifiable-active";
     const diagnostic = validScope ? governanceScopeFailureDiagnostic(governanceScope) : null;
+    let reinstallableAfterUninstall = false;
+    let retirementInProgress = false;
+    if (!diagnostic && state === "declined" && governanceScope.root !== null) {
+      try { reinstallableAfterUninstall = observeUninstalledState(governanceScope.root, onboardingDeps()) !== null; } catch { reinstallableAfterUninstall = false; }
+      if (!reinstallableAfterUninstall && governanceScope.repositoryKind === "git") {
+        try {
+          const retired = readGovernanceEnrollmentRetirement({ rootDir: governanceScope.root });
+          retirementInProgress = retired !== null && retired.phase !== "active";
+        } catch { retirementInProgress = false; }
+      }
+    }
     return {
       schema: SCHEMA, statusScope: "pipeline-governance-activation",
       status: state === "inactive" ? "pipeline-governance-inactive" : state === "declined" ? "pipeline-governance-declined" : "pipeline-governance-unverifiable",
@@ -178,7 +190,29 @@ export function observePipelineStartPreflight(rawOptions = {}) {
             expected: { schema: "pipeline.onboarding-init.v1" },
             guidance: "Ask once whether the project should use Agent-Pipeline. Run this read-only onboarding entry only after affirmative consent; it collects the remaining answers before any mutation.",
           }
-        : null,
+        : reinstallableAfterUninstall
+          ? {
+              kind: "command",
+              executable: process.execPath,
+              argv: [resolve(dirname(fileURLToPath(scriptUrl)), "project-onboarding-v3.mjs"), "plan-reinstall", "--root", governanceScope.root],
+              mutation: false,
+              requiresConfirmation: false,
+              executionBoundary: "host",
+              expected: { schema: "pipeline.project-onboarding-reinstall.v1" },
+              guidance: "This repository was previously uninstalled via project-uninstall. To re-enable Agent-Pipeline after explicit PO confirmation, inspect the journal-bound reinstall plan with plan-reinstall and apply it with apply-reinstall --activate.",
+            }
+          : retirementInProgress
+            ? {
+                kind: "command",
+                executable: process.execPath,
+                argv: [resolve(dirname(fileURLToPath(scriptUrl)), "project-onboarding-v3.mjs"), "inspect", "--root", governanceScope.root, "--runner", resolveActiveRunner({ env, read }), "--intent", "onboarding"],
+                mutation: false,
+                requiresConfirmation: false,
+                executionBoundary: "host",
+                expected: { schema: "pipeline.project-onboarding.v4" },
+                guidance: "This repository has an in-progress re-enrollment retirement. Inspect the onboarding lifecycle to complete fresh consent and activate enrollment.",
+              }
+            : null,
     };
   }
   const pluginRoot = resolve(dirname(fileURLToPath(scriptUrl)), "..");

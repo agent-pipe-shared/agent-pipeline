@@ -4175,3 +4175,79 @@ console.log("C29 R12 expired-proof hint complete.");
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 console.log("C30J-J1 phase list and plan route complete.");
+
+// C59: follow-up mini-profile feature in a global signature repo signs via mini-plan-approval-request without needing an onboarding bootstrap checkpoint.
+{
+  const { generateKeyPairSync, sign } = await import("node:crypto");
+  const { describeMiniPlanApprovalRequest } = await import("./po-human-approval-part-1.mjs");
+  const { isSanctionedPipelineStateArgs } = await import("../lib/guard/sanctioned-args-scripts.mjs");
+  const { root, deps } = awaitingApprovalFixture();
+  try {
+    const pair = generateKeyPairSync("ed25519");
+    const pubPem = pair.publicKey.export({ type: "spki", format: "pem" });
+    const pubSha = createHash("sha256").update(pubPem).digest("hex");
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project", "critical-human-proof.json"), `${JSON.stringify({
+      schema: "pipeline.critical-human-proof-policy.v3",
+      requiredKinds: ["push"],
+      waivedKinds: [],
+      trustAnchors: [{ keyReference: "mini-po-key", publicKeySha256: pubSha }],
+    }, null, 2)}\n`);
+    const sigDeps = {
+      ...deps,
+      readHumanApprovalMode: () => ({ mode: "signature", source: "pipeline.user.yaml", key: "human_approval", scope: "global" }),
+      observeOnboardingBootstrapPlanApproval: () => ({ status: "unavailable" }),
+    };
+
+    // 1. Pre-upgrade already-presented mini submission without request file -> inspect prompts runnable present-plan.
+    const beforeRequest = JSON.parse(capturedStdout(() => run(["inspect"], sigDeps)).lines.join("\n")).nextAction;
+    assert.equal(beforeRequest.kind, "command", JSON.stringify(beforeRequest));
+    assert.equal(beforeRequest.argv[1], "present-plan");
+
+    // 2. present-plan writes scratch/mini-plan-approval-request-<sha>.json and prints sign-intent guidance.
+    const presented = capturedStdout(() => run(["present-plan", "--by", "Presenter"], sigDeps));
+    assert.equal(presented.result, 0, presented.lines.join("\n"));
+    const requestMatch = presented.lines.join("\n").match(/scratch\/mini-plan-approval-request-[a-f0-9]{64}\.json/u);
+    assert.ok(requestMatch, `present-plan must emit mini-plan request path: ${presented.lines.join("\n")}`);
+    const requestRel = requestMatch[0];
+    const requestObj = JSON.parse(readFileSync(join(root, requestRel), "utf8"));
+    assert.equal(requestObj.schema, "pipeline.mini-plan-approval-request.v1");
+    const described = describeMiniPlanApprovalRequest(requestObj, requestObj.intentSha256);
+    assert.equal(described?.resolved, true, "po-human-approval must describe and validate the mini-plan request");
+
+    // 3. inspect before proof returns human-terminal user-copy-only sign-intent action.
+    const needSign = JSON.parse(capturedStdout(() => run(["inspect"], sigDeps)).lines.join("\n")).nextAction;
+    assert.equal(needSign.kind, "command");
+    assert.equal(needSign.invocation, "user-copy-only");
+    assert.equal(needSign.executionBoundary, "human-terminal");
+    assert.ok(needSign.argv.includes("sign-intent"));
+
+    // 4. approve-plan without proof or with --by is refused.
+    assert.equal(capturedStderr(() => run(["approve-plan", "--by", "PO"], sigDeps)).result, 2);
+    assert.equal(capturedStderr(() => run(["approve-plan", "--mini-plan-approval-request", requestRel], sigDeps)).result, 2);
+
+    // 5. Write valid Ed25519 proof -> inspect returns runnable approve-plan --mini-plan-approval-request, guard admits it, and approve-plan succeeds.
+    const proofRel = requestRel.replace("request-", "proof-");
+    const signatureBase64 = sign(null, Buffer.from(requestObj.intentSha256, "utf8"), pair.privateKey).toString("base64");
+    writeFileSync(join(root, proofRel), `${JSON.stringify({
+      schema: "pipeline.po-approval-proof.v1",
+      intentSha256: requestObj.intentSha256,
+      keyReference: "mini-po-key",
+      publicKey: pubPem,
+      signatureBase64,
+    }, null, 2)}\n`);
+
+    const readyApprove = JSON.parse(capturedStdout(() => run(["inspect"], sigDeps)).lines.join("\n")).nextAction;
+    assert.equal(readyApprove.kind, "command", JSON.stringify(readyApprove));
+    assert.equal(readyApprove.requiresConfirmation, false);
+    assert.deepEqual(readyApprove.argv.slice(1), ["approve-plan", "--mini-plan-approval-request", requestRel]);
+    assert.equal(isSanctionedPipelineStateArgs(["approve-plan", "--mini-plan-approval-request", requestRel], root), true);
+
+    const approved = capturedStdout(() => run(["approve-plan", "--mini-plan-approval-request", requestRel], sigDeps));
+    assert.equal(approved.result, 0, approved.lines.join("\n"));
+    const finalState = JSON.parse(readFileSync(statePath(root), "utf8"));
+    assert.equal(finalState.planApproved, true);
+    assert.equal(finalState.planApproval.approvedBy, "verified:mini-po-key");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+}
+console.log("C59 mini-profile signature approval flow complete.");
