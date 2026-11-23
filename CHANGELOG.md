@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 64 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 65 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -318,7 +318,14 @@ remains pending.
     from validated `toolInput.pipelineCommitScope.protectedPaths` on `git commit`
     requests carrying `pipeline.pre-commit-protected-scope.v1` (fail-closed on
     hard-/cross-boundary paths), completing the C61 pre-commit GS-1 `sign-intent`
-    exemption, PO disclosure path display, and Layer-1 capability coverage.
+    exemption, PO disclosure path display, and Layer-1 capability coverage; and
+    in Candidate 65 synced `config/runner-capabilities.json` row 11 with the
+    compact `happy-path.md` table, updated the G20-45 signature-mode
+    `present-plan` fixture in
+    `plan-submission-must-not-require-separate-po-approval.test.mjs`, and
+    compared root project names case-insensitively on `win32`/`darwin` in
+    `lib/project-calibration-identity.mjs` while keeping genuine aliases and
+    `linux` casing refused with `PCI-ALIAS-REFUSED`.
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
