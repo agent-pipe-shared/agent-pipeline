@@ -315,10 +315,11 @@ export function apply(options) {
     return { ...planned, status: "refused", code: "AGYI-APPLY-FAILED", paths: [],
       refusals: [refuse("AGYI-APPLY-FAILED", String(applied.err).trim().split("\n").slice(-2).join(" | "), "nothing was written (git apply is all-or-nothing); plan again")] };
   }
+  const worktreeCleanup = "Once committed, call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes the child's branched worktree (logs and artifacts are preserved).";
   const next = `the child's change is now in the working tree, uncommitted: commit it with the existing recovery route: node ${shellWord(RECOVER)} plan --root ${shellWord(planned.root)} --dispatch-id <the briefed dispatch id> ${planned.paths.map((p) => `--allowed-path ${shellWord(p)}`).join(" ")}, then the same command as apply with the --expect-sha256 digest it printed`;
-  if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, next };
+  if (options.commitDispatchId == null) return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, worktreeCleanup, next };
   const commit = commitThroughRecovery(planned, options.commitDispatchId, { briefing: options.briefing, handback: options.handback });
-  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit,
+  return { ...planned, status: "applied", code: "AGYI-APPLIED", authorshipPreserved: false, authorshipFallbackReason: fallbackReason, commit, worktreeCleanup,
     next: commit.status !== "committed" ? next
       : commit.record ? "nothing left to do for this child: its change is committed with the dispatch trailer and the typed orchestrator-attested dispatch record is written (not host-observed evidence)"
         : "its change is committed with the dispatch trailer; no dispatch record is written (the briefing and hand-back files were not passed): write it with dispatch-record-write.mjs --attested-request, or pass --briefing and --handback next time" };
@@ -354,7 +355,8 @@ function landWithAuthorship(planned, dispatchId) {
   const landed = git(planned.root, ["merge", "--ff-only", "--quiet", targetTip]);
   if (!landed.ok) return refused("AGYI-FAST-FORWARD-FAILED", String(landed.err).trim().split("\n").slice(-2).join(" | "), "nothing was landed (a fast-forward is all-or-nothing); plan again");
   const recordWriter = fileURLToPath(new URL("./dispatch-record-write.mjs", import.meta.url));
-  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId },
+  const worktreeCleanup = "Once committed, call manage_subagents(Action: \"kill\", ConversationIds: [\"<childId>\"]) so Antigravity deletes the child's branched worktree (logs and artifacts are preserved).";
+  return { ...planned, status: "landed", code: "AGYI-LANDED-WITH-AUTHORSHIP", landed: { mode, commits: landedCommits, originalCommits: replay.commits, dispatchId }, worktreeCleanup,
     next: `the child's commits are on HEAD with their original authorship (${mode}). Write the dispatch record over exactly these commits: put {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<generated briefing>","handbackPath":"<the child's hand-back text>","commits":${JSON.stringify(landedCommits)}} into a file under scratch/, then node ${shellWord(recordWriter)} --repo-root ${shellWord(planned.root)} --attested-request <that file>` };
 }
 

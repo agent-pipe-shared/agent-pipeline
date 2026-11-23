@@ -1,14 +1,15 @@
 // Purpose: run test files on isolated Linux workers at once, one disposable clone + private HOME + private TMPDIR per worker.
-// Usage:   node scripts/run-parallel.mjs <workers> <label> [--src <dir>] [--allow-dirty] <test-file>...
+// Usage:   node scripts/run-parallel.mjs <workers> <label> [--src <dir>] [--allow-dirty] [--keep-clones] <test-file>...
 //          (run from the repository root; use at most 3 workers; test paths are relative to the repository root)
 // Inputs:  --src <dir> = the repository whose COMMITTED HEAD the workers run (default: the current checkout).
 //          Git identity is copied from `git config user.name/user.email` of the current checkout.
 // Output:  one header line "run-parallel: src=<dir> commit=<sha> workers=<n>", then per file, in input order:
 //          GREEN/RED, exit code, tests/pass/fail/skip/todo counts, the file and the worker, plus failing case names.
 //          Exit 0 only when every file exits 0; exit 2 on a usage error or a dirty source (see below).
-// Data:    worker clones scratch/clones/pw-<label>-<n> (untracked, reused between runs); worker HOME/TMPDIR under
-//          <home>/.ptp/<8-hex digest of the label>/h<n> and t<n> (removed and recreated each run, outside every
-//          repository). The worker HOME is kept short on purpose: test fixtures place a synthetic home under it, and
+// Data:    worker clones scratch/clones/pw-<label>-<n> (untracked, removed on exit unless --keep-clones or
+//          PIPELINE_KEEP_TEST_HOMES=1 is set); worker HOME/TMPDIR under <home>/.ptp/<8-hex digest of the label>/h<n>
+//          and t<n> (removed on exit unless --keep-clones or PIPELINE_KEEP_TEST_HOMES=1 is set). The worker HOME is
+//          kept short on purpose: test fixtures place a synthetic home under it, and
 //          the session-power socket address beneath that home must fit Linux's 107-byte limit. A HOME over 40 bytes
 //          sent those fixtures into the checkout, where the address no longer fits (SP-ADDRESS, e.g. SHDQ002-007).
 // Not read-only: it writes only the worker clones and temp dirs, never the source checkout.
@@ -21,9 +22,11 @@ import { existsSync, mkdirSync, chmodSync, rmSync, writeFileSync } from "node:fs
 import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
+import { keepTestHomes, removeTestTree } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
 const argv = process.argv.slice(2);
 const allowDirty = argv.includes("--allow-dirty");
-const [nArg, label, ...rest0] = argv.filter((a) => a !== "--allow-dirty");
+const keepClones = argv.includes("--keep-clones") || keepTestHomes();
+const [nArg, label, ...rest0] = argv.filter((a) => a !== "--allow-dirty" && a !== "--keep-clones");
 // optional `--src <dir>` right after the label: the repository to clone for the workers (default: this checkout).
 const rest = rest0;
 const srcIdx = rest[0] === "--src" ? 1 : -1;
@@ -90,6 +93,14 @@ const runLane = async (lane) => {
     results[i] = { line, code: out.code };
   }
 };
-await Promise.all(lanes.map(runLane));
-for (const r of results) console.log(r.line);
+try {
+  await Promise.all(lanes.map(runLane));
+  for (const r of results) console.log(r.line);
+} finally {
+  // C62 clone rule: worker clones and worker homes are ephemeral caches and must not accumulate under scratch/clones/.
+  if (!keepClones) {
+    for (const lane of lanes) removeTestTree(lane.clone);
+    removeTestTree(base);
+  }
+}
 process.exit(results.some((r) => r.code !== 0) ? 1 : 0);

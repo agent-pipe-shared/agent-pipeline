@@ -1392,3 +1392,42 @@ test("the sweep never retires the worktree it is currently running from, even wh
 // Lives alongside the other bootstrap-wiring tests in pipeline-start-scratch-lifecycle.test.mjs
 // (see that file for the sibling case), so this file's own suite intentionally does not duplicate
 // it here.
+
+test("C62: restricted bootstrap sweep retires stale (>24h) clean Antigravity subagent worktrees, keeps recent (<24h) ones, and declines non-subagent paths", () => {
+  const root = freshWorktreeSweepRepo();
+  const fakeHome = realpathSync(mkdtempSync(join(tmpdir(), "c62-agy-home-")));
+  try {
+    const tip = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+    const convStale = join(fakeHome, ".gemini", "antigravity-cli", "worktrees", "conv-stale");
+    const convRecent = join(fakeHome, ".gemini", "antigravity-cli", "worktrees", "conv-recent");
+    mkdirSync(convStale, { recursive: true });
+    mkdirSync(convRecent, { recursive: true });
+    const staleWt = join(convStale, "subagent-Goldfish-1");
+    const recentWt = join(convRecent, "subagent-Goldfish-2");
+    const manualWt = join(convRecent, "manual-checkout");
+    for (const wt of [staleWt, recentWt, manualWt]) {
+      const add = spawnSync("git", ["worktree", "add", "--detach", wt, tip], { cwd: root, encoding: "utf8" });
+      assert.equal(add.status, 0, add.stderr);
+    }
+    backdateWorktreeLiveness(staleWt, 25 * 60 * 60 * 1000);
+    backdateWorktreeLiveness(recentWt, 7 * 60 * 60 * 1000); // older than 6h Claude threshold, younger than 24h Agy threshold
+    backdateWorktreeLiveness(manualWt, 48 * 60 * 60 * 1000);
+
+    const deps = { homeDir: fakeHome };
+    const plan = planRegisteredWorktreeRetirement({ rootDir: root, restrictToPipelineOwnedPaths: true, deps });
+    assert.equal(plan.status, "ready");
+    assert.equal(plan.entries.find((e) => e.path === realpathSync(staleWt))?.status, "retirable");
+    assert.equal(plan.entries.find((e) => e.path === realpathSync(recentWt))?.status, "declined-recent-activity");
+    assert.equal(plan.entries.find((e) => e.path === realpathSync(manualWt))?.status, "declined-outside-pipeline-paths");
+
+    const retired = retireRegisteredWorktrees({ rootDir: root, restrictToPipelineOwnedPaths: true, deps });
+    assert.equal(retired.retiredCount, 1);
+    assert.equal(existsSync(staleWt), false, "stale Antigravity subagent worktree is retired");
+    assert.equal(existsSync(convStale), false, "now-empty parent conversation folder is cleaned up");
+    assert.equal(existsSync(recentWt), true, "recent (<24h) Antigravity subagent worktree survives");
+    assert.equal(existsSync(manualWt), true, "non-subagent worktree survives");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+    rmSync(fakeHome, { recursive: true, force: true });
+  }
+});

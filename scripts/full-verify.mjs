@@ -22,16 +22,44 @@
 // Read-only toward the source: it writes only the output file, the run record verify itself writes in the clone, and the temp dirs.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { keepTestHomes, removeTestTree } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
-import { isLeftoverName, sweepLeftovers } from "./clean-test-leftovers.mjs";
+import { AGY_WORKTREE_KEEP_HOURS, isLeftoverName, sweepLeftovers } from "./clean-test-leftovers.mjs";
+import { KEEP_NAMES, sweepRepoScratch } from "./clean-repo-scratch.mjs";
 
 export const MAX_TMPDIR_CHARS = 29;
 /** Days a finished run's private home and clone are kept (the red-suite reruns need them); older ones go at the end of every run. */
 export const VERIFY_HOME_KEEP_DAYS = 3;
+
+/**
+ * C62 clone rule: returns true ONLY when `clonePath` is a real directory (not a symlink) that is a direct child of
+ * `<repoRoot>/scratch/clones` or `<homeDir>/fvc`, not a reserved keep name, and not equal to `repoRoot` or `cwd`.
+ * Only such throwaway verify clones are removed automatically on a GREEN run (unless `--keep-clone` or
+ * `PIPELINE_KEEP_TEST_HOMES=1` is set).
+ */
+export function isAutoRemovableClonePath({ clonePath, repoRoot, homeDir = homedir(), cwd = process.cwd(), keepNames = KEEP_NAMES } = {}) {
+  if (typeof clonePath !== "string" || clonePath === "" || typeof repoRoot !== "string" || repoRoot === "") return false;
+  let stat;
+  try { stat = lstatSync(clonePath); } catch { return false; }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+  let realClone;
+  try { realClone = realpathSync(clonePath); } catch { return false; }
+  try { if (realClone === realpathSync(repoRoot)) return false; } catch { /* ignore */ }
+  try { if (typeof cwd === "string" && cwd !== "" && realClone === realpathSync(cwd)) return false; } catch { /* ignore */ }
+  const name = basename(realClone);
+  if (keepNames.includes(name)) return false;
+  const allowedParents = [join(repoRoot, "scratch", "clones"), join(homeDir, "fvc")];
+  return allowedParents.some((parent) => {
+    try {
+      const parentStat = lstatSync(parent);
+      if (parentStat.isSymbolicLink() || !parentStat.isDirectory()) return false;
+      return dirname(realClone) === realpathSync(parent);
+    } catch { return false; }
+  });
+}
 
 /**
  * C30-5: names a run added directly to the home folder that look like a leaked fixture folder (a `mkdtemp` shape: a name ending in a
@@ -135,14 +163,16 @@ export function detectCheckoutMutation(before, after) {
 function main(argv) {
   const reuse = argv.includes("--reuse");
   const resume = argv.includes("--resume");
+  const keepClone = argv.includes("--keep-clone");
   // The folder with the verify runs of the clone is given as an argument, not named here: the control-plane script scan of the shell
   // guard (C19-Q5) refuses a repository script that spells out the Pipeline control directory, and this script only READS it.
   const runsRootIndex = argv.indexOf("--runs-root");
   const runsRootArg = runsRootIndex === -1 ? null : argv[runsRootIndex + 1] ?? null;
-  const positional = argv.filter((arg, index) => arg !== "--reuse" && arg !== "--resume" && arg !== "--runs-root" && !(runsRootIndex !== -1 && index === runsRootIndex + 1));
+  const positional = argv.filter((arg, index) => arg !== "--reuse" && arg !== "--resume" && arg !== "--keep-clone" && arg !== "--runs-root" && !(runsRootIndex !== -1 && index === runsRootIndex + 1));
   const [cloneArg, label = "fv"] = positional;
-  if (!cloneArg) { console.error("usage: full-verify.mjs <clone-dir> [<label>] [--reuse] [--resume --runs-root <verify runs folder of the clone>]"); return 2; }
+  if (!cloneArg) { console.error("usage: full-verify.mjs <clone-dir> [<label>] [--reuse] [--keep-clone] [--resume --runs-root <verify runs folder of the clone>]"); return 2; }
   if (resume && runsRootArg === null) { console.error("full-verify: REFUSED: --resume needs --runs-root <absolute path of the verify runs folder inside the clone's git control directory>"); return 2; }
+  const sourceRepoRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
   const clone = resolve(cloneArg);
   const base = join(homedir(), ".fv", label);
   const home = join(base, "h");
@@ -202,10 +232,26 @@ function main(argv) {
     }
     if (!keepTestHomes()) {
       const homeRemoved = code === 0 ? removeTestTree(base) : false;
-      const swept = sweepLeftovers({ minAgeHours: 12, apply: true, verifyHomeDays: VERIFY_HOME_KEEP_DAYS });
-      console.log(`cleanup: private home ${code === 0 ? (homeRemoved ? "removed" : "kept (removal failed)") : `kept ${VERIFY_HOME_KEEP_DAYS} days for the red-suite reruns`}; ${swept.removed} of ${swept.planned} leftovers removed, home-level and finished Verify homes and clones older than ${VERIFY_HOME_KEEP_DAYS} days (${(swept.bytes / 1073741824).toFixed(2)} GB)`);
+      const keepConversationIds = typeof process.env.ANTIGRAVITY_CONVERSATION_ID === "string" && process.env.ANTIGRAVITY_CONVERSATION_ID !== ""
+        ? [process.env.ANTIGRAVITY_CONVERSATION_ID] : [];
+      const swept = sweepLeftovers({ minAgeHours: 12, apply: true, verifyHomeDays: VERIFY_HOME_KEEP_DAYS, agyWorktreeHours: AGY_WORKTREE_KEEP_HOURS, keepConversationIds });
+      const repoSwept = sweepRepoScratch({ root: sourceRepoRoot, keepDays: 1, apply: true, excludePaths: [clone] });
       // The check: a run that left a new fixture-shaped folder in the home folder that the cleaner does not know fails the wrapper.
       try { leaked = leakedFixtureNames({ before: homeBefore, after: readdirSync(homedir()), isKnownLeftover: isLeftoverName }); } catch { leaked = []; }
+      let cloneCleanupNote = "clone kept";
+      if (code === 0 && leaked.length === 0 && mutated.length === 0 && !keepClone
+        && isAutoRemovableClonePath({ clonePath: clone, repoRoot: sourceRepoRoot, homeDir: homedir() })) {
+        try {
+          if (existsSync(recordPath)) {
+            const archiveDir = join(sourceRepoRoot, "scratch", "verify-records");
+            mkdirSync(archiveDir, { recursive: true });
+            copyFileSync(recordPath, join(archiveDir, `${label}-verify-latest.json`));
+          }
+        } catch { /* best-effort record preservation before clone removal */ }
+        const cloneRemoved = removeTestTree(clone);
+        cloneCleanupNote = cloneRemoved ? "green throwaway clone removed" : "green throwaway clone kept (removal failed)";
+      }
+      console.log(`cleanup: private home ${code === 0 ? (homeRemoved ? "removed" : "kept (removal failed)") : `kept ${VERIFY_HOME_KEEP_DAYS} days for the red-suite reruns`}; ${cloneCleanupNote}; ${swept.removed} of ${swept.planned} home/worktree leftovers removed (${(swept.bytes / 1073741824).toFixed(2)} GB); ${repoSwept.removed} of ${repoSwept.planned} stale repo scratch clones/dirs (>24h) removed (${(repoSwept.bytes / 1073741824).toFixed(2)} GB)`);
       if (leaked.length > 0) console.log(`LEAK: this run left ${leaked.length} unlisted fixture folder(s) in the home folder: ${leaked.join(", ")}. A suite must remove what it creates (PIPELINE_KEEP_TEST_HOMES=1 keeps them for a diagnosis), or the name joins the allowlist of scripts/clean-test-leftovers.mjs.`);
     }
     process.exit(code === 0 && (leaked.length > 0 || mutated.length > 0) ? 1 : code ?? 1);

@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -102,4 +102,15 @@ test("the worker HOME is <home>/.ptp/<8 hex>/h<n> whatever the label length (SHD
   });
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /GREEN/);
+  assert.equal(existsSync(join(work, "scratch", "clones", "pw-a-very-long-label-name-for-the-home-shape-0")), false, "C62 clone rule: ephemeral worker clone is removed on exit");
+});
+
+test("C62: --keep-clones opts out of ephemeral worker clone removal while default removes it", () => {
+  initSrc(1);
+  const kept = run("--keep-clones");
+  assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+  assert.equal(existsSync(join(work, "scratch", "clones", "pw-t-0")), true, "--keep-clones keeps the worker clone");
+  const cleaned = run();
+  assert.equal(cleaned.status, 0, cleaned.stdout + cleaned.stderr);
+  assert.equal(existsSync(join(work, "scratch", "clones", "pw-t-0")), false, "default removes the worker clone on exit");
 });

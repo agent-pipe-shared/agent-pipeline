@@ -673,6 +673,7 @@ test("C29 R5: apply --keep-authorship lands the child's own commits unchanged wh
     assert.equal(git(fx.workspace, "status", "--porcelain", "--", "src"), "", "nothing left uncommitted");
     assert.deepEqual(landed.landed.commits, planned.fastForward.commits);
     assert.match(landed.next, /--attested-request/u);
+    assert.match(landed.worktreeCleanup, /manage_subagents/u);
     assert.match(landed.next, new RegExp(planned.fastForward.commits[1], "u"), "the record step names exactly the landed commits");
     assert.equal(integrate.integratedResultCovers({ root: fx.workspace, commonDir: join(fx.workspace, ".git"), paths: ["src/a.mjs"] }), true, "the take-over record is written as on the patch route");
   } finally { rmSync(fx.base, { recursive: true, force: true }); }

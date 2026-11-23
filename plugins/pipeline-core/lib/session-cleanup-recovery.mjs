@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import { createHash, randomBytes } from "node:crypto";
-import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync, fsyncSync as sdcFsync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, rmdirSync, statSync, unlinkSync, writeFileSync, fsyncSync as sdcFsync } from "node:fs";
+import { homedir } from "node:os";
 import { basename, isAbsolute, dirname, join, relative, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { loadSessionDescriptor, inspectSignedDescriptorCustodyInputs, inspectSignedDescriptorCustodyRepository, inspectSessionOwnerRuntime, withSignedDescriptorCustodyManifestLock } from "./worktree-lifecycle.mjs";
@@ -191,6 +192,8 @@ function spawnHeadContainedInLocalBranch(root, headSha, deps) {
  * comfortably on the retire side of "definitely abandoned by everyone".
  */
 const WORKTREE_LIVENESS_THRESHOLD_MS = 6 * 60 * 60 * 1000;
+/** Antigravity host-provisioned subagent worktrees stay untouched for 24 hours of reflog inactivity before bootstrap sweeps them. */
+const AGY_WORKTREE_LIVENESS_THRESHOLD_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Read-only: milliseconds since `worktreePath`'s own linked gitdir (resolved via its `.git` FILE's
@@ -260,7 +263,19 @@ const PIPELINE_OWNED_WORKTREE_PREFIX_SEGMENTS = [
  * misclassified as inside "branch/", and so ".."-escaping or a different drive/root never
  * matches either.
  */
-function isUnderPipelineOwnedWorktreePrefix(primaryCheckoutRoot, candidatePath) {
+function isAntigravitySubagentWorktreePath(candidatePath, deps = {}) {
+  const home = typeof deps.homeDir === "string" && deps.homeDir !== "" ? deps.homeDir : homedir();
+  let agyRoot;
+  try { agyRoot = realpathSync(resolve(home, ".gemini", "antigravity-cli", "worktrees")); }
+  catch { return false; }
+  const rel = relative(agyRoot, candidatePath);
+  if (rel === "" || rel === ".." || rel.startsWith(".." + sep) || isAbsolute(rel)) return false;
+  const segments = rel.split(/[\\/]/u).filter(Boolean);
+  return segments.length === 2 && segments[1].startsWith("subagent-");
+}
+
+function isUnderPipelineOwnedWorktreePrefix(primaryCheckoutRoot, candidatePath, deps = {}) {
+  if (isAntigravitySubagentWorktreePath(candidatePath, deps)) return true;
   return PIPELINE_OWNED_WORKTREE_PREFIX_SEGMENTS.some((segments) => {
     const base = resolve(primaryCheckoutRoot, ...segments);
     if (candidatePath === base) return true;
@@ -320,7 +335,8 @@ function evaluateWorktreeCandidate({
   if (realPath === runningWorktreePath) {
     return { path: realPath, status: "skipped-running-worktree" };
   }
-  if (restrictToPipelineOwnedPaths && !isUnderPipelineOwnedWorktreePrefix(primaryCheckoutRoot, realPath)) {
+  const isAgySubagent = isAntigravitySubagentWorktreePath(realPath, deps);
+  if (restrictToPipelineOwnedPaths && !isUnderPipelineOwnedWorktreePrefix(primaryCheckoutRoot, realPath, deps)) {
     return { path: realPath, status: "declined-outside-pipeline-paths" };
   }
   if (item.headSha === null || !HEAD_SHA_SHAPE.test(item.headSha)) {
@@ -347,7 +363,8 @@ function evaluateWorktreeCandidate({
   if (livenessAgeMs === null) {
     return { path: realPath, headSha: item.headSha, status: "unknown-liveness-unavailable" };
   }
-  if (livenessAgeMs < WORKTREE_LIVENESS_THRESHOLD_MS) {
+  const livenessThresholdMs = isAgySubagent ? AGY_WORKTREE_LIVENESS_THRESHOLD_MS : WORKTREE_LIVENESS_THRESHOLD_MS;
+  if (livenessAgeMs < livenessThresholdMs) {
     return { path: realPath, headSha: item.headSha, status: "declined-recent-activity" };
   }
   return { path: realPath, headSha: item.headSha, status: "retirable" };
@@ -515,6 +532,9 @@ export function retireRegisteredWorktrees({ rootDir, deps = {}, restrictToPipeli
     if (!hasExpectedSpawnStatus(result, [0])) {
       retained.push({ ...entry, status: "removal-failed" });
       continue;
+    }
+    if (isAntigravitySubagentWorktreePath(entry.path, deps)) {
+      try { rmdirSync(dirname(entry.path)); } catch { /* non-empty or already removed */ }
     }
     retired += 1;
   }

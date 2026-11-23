@@ -4,12 +4,14 @@
 //          clones, the shared fixture/tmp folders). Candidate 30 (C30-5) runs it automatically: `scripts/full-verify.mjs` calls
 //          `sweepLeftovers` at the end of every run, `scripts/run-quiet.mjs` sweeps its own label folders, and the suites remove
 //          what they create. This file is also the manual form.
-// Usage:   node scripts/clean-test-leftovers.mjs [--apply] [--min-age-hours <n>] [--verify-homes <days>]
+// Usage:   node scripts/clean-test-leftovers.mjs [--apply] [--min-age-hours <n>] [--verify-homes <days>] [--agy-worktrees <hours>] [--keep-conversation <id>]
 //          Without --apply it only prints the plan (name, size, files, age) and removes nothing. --apply removes exactly the entries
 //          of the plan. Default minimum age 12 hours by the entry's own modification time: a younger entry may belong to a run that
 //          is still going and is skipped. --verify-homes <days> additionally plans the per-run homes of finished Full Verify runs
 //          (`.fv/<label>`) and their clones (`fvc/<name>`) that are older than <days> days; without the flag `.fv` and `fvc` are
-//          never touched (a red run keeps its home for the red-suite reruns).
+//          never touched (a red run keeps its home for the red-suite reruns). --agy-worktrees <hours> additionally plans stale
+//          Antigravity subagent worktree conversation folders under `.gemini/antigravity-cli/worktrees/<convId>` whose newest mtime
+//          (folder and direct children) is older than <hours> hours, never touching `brain/`, `config/` or `--keep-conversation` ids.
 // Safety:  only top-level entries of the home folder whose NAME matches the allowlist below are ever considered; a symbolic link is
 //          never followed or removed through; live state is not in the allowlist (.fv, fvc, .ptp, .apsp, .agent-pipeline, the
 //          installed plugin folder, the PO key folder, .ssh and every other dot folder not named here). The home folder is read
@@ -19,6 +21,8 @@ import { lstatSync, readdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { removeTestTree } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
+
+export const AGY_WORKTREE_KEEP_HOURS = 24;
 
 export const LEFTOVER_PATTERNS = Object.freeze([
   /^\.pipeline-signing-method-[A-Za-z0-9]{6}$/u,
@@ -48,13 +52,27 @@ function measure(path) {
   return { bytes, files };
 }
 
-export function planLeftovers({ home = homedir(), minAgeHours = 12, now = Date.now(), verifyHomeDays = null } = {}) {
+function newestDirectChildMtimeMs(dirPath, ownMtimeMs) {
+  let newest = ownMtimeMs;
+  let entries;
+  try { entries = readdirSync(dirPath); } catch { return newest; }
+  for (const child of entries) {
+    try {
+      const st = lstatSync(join(dirPath, child));
+      if (!st.isSymbolicLink() && st.mtimeMs > newest) newest = st.mtimeMs;
+    } catch { /* ignore vanished */ }
+  }
+  return newest;
+}
+
+export function planLeftovers({ home = homedir(), minAgeHours = 12, now = Date.now(), verifyHomeDays = null, agyWorktreeHours = null, keepConversationIds = [] } = {}) {
   const planned = [], skipped = [];
-  const consider = (name, path, limitHours) => {
+  const consider = (name, path, limitHours, effectiveMtimeMs = null) => {
     let stat;
     try { stat = lstatSync(path); } catch { return; }
     if (stat.isSymbolicLink()) { skipped.push({ name, reason: "symbolic link" }); return; }
-    const ageHours = (now - stat.mtimeMs) / 3600000;
+    const mtimeMs = effectiveMtimeMs ?? stat.mtimeMs;
+    const ageHours = (now - mtimeMs) / 3600000;
     if (ageHours < limitHours) { skipped.push({ name, reason: `younger than ${limitHours} h` }); return; }
     planned.push({ name, path, ageHours, ...(stat.isDirectory() ? measure(path) : { bytes: stat.size, files: 1 }) });
   };
@@ -68,16 +86,38 @@ export function planLeftovers({ home = homedir(), minAgeHours = 12, now = Date.n
       for (const child of children) consider(`${folder}/${child}`, join(home, folder, child), verifyHomeDays * 24);
     }
   }
+  // C62: stale Antigravity subagent worktree conversation folders under `.gemini/antigravity-cli/worktrees/<convId>`.
+  // Never touches `brain/`, `config/`, symlinks, or active conversations in `keepConversationIds`.
+  if (agyWorktreeHours !== null) {
+    const keepSet = new Set((Array.isArray(keepConversationIds) ? keepConversationIds : []).filter((id) => typeof id === "string" && id !== ""));
+    const wtRoot = join(home, ".gemini", "antigravity-cli", "worktrees");
+    let rootStat = null;
+    try { rootStat = lstatSync(wtRoot); } catch { rootStat = null; }
+    if (rootStat && rootStat.isDirectory() && !rootStat.isSymbolicLink()) {
+      let convs = [];
+      try { convs = readdirSync(wtRoot); } catch { convs = []; }
+      for (const conv of convs) {
+        const label = `.gemini/antigravity-cli/worktrees/${conv}`;
+        const full = join(wtRoot, conv);
+        let stat;
+        try { stat = lstatSync(full); } catch { continue; }
+        if (stat.isSymbolicLink()) { skipped.push({ name: label, reason: "symbolic link" }); continue; }
+        if (!stat.isDirectory()) continue;
+        if (keepSet.has(conv)) { skipped.push({ name: label, reason: "active conversation" }); continue; }
+        consider(label, full, agyWorktreeHours, newestDirectChildMtimeMs(full, stat.mtimeMs));
+      }
+    }
+  }
   return { planned, skipped };
 }
 
 /**
- * C30-5: plan and (with `apply`) remove the leftovers in one call, the form Verify uses at the end of a run. Returns counts only.
+ * C30-5 / C62: plan and (with `apply`) remove the leftovers in one call, the form Verify uses at the end of a run. Returns counts only.
  * Never throws; an entry that cannot be removed stays and is retried by the next sweep.
  */
-export function sweepLeftovers({ home = homedir(), minAgeHours = 12, now = Date.now(), apply = true, verifyHomeDays = null } = {}) {
+export function sweepLeftovers({ home = homedir(), minAgeHours = 12, now = Date.now(), apply = true, verifyHomeDays = null, agyWorktreeHours = null, keepConversationIds = [] } = {}) {
   try {
-    const { planned } = planLeftovers({ home, minAgeHours, now, verifyHomeDays });
+    const { planned } = planLeftovers({ home, minAgeHours, now, verifyHomeDays, agyWorktreeHours, keepConversationIds });
     const bytes = planned.reduce((sum, item) => sum + item.bytes, 0);
     if (!apply) return { planned: planned.length, removed: 0, bytes };
     let removed = 0;
@@ -94,7 +134,17 @@ function main(argv) {
   const verifyIndex = argv.indexOf("--verify-homes");
   const verifyHomeDays = verifyIndex === -1 ? null : Number(argv[verifyIndex + 1]);
   if (verifyHomeDays !== null && (!Number.isFinite(verifyHomeDays) || verifyHomeDays < 0)) { console.error("clean-test-leftovers: REFUSED: --verify-homes needs a non-negative number of days"); return 2; }
-  const { planned, skipped } = planLeftovers({ minAgeHours, verifyHomeDays });
+  const agyIndex = argv.indexOf("--agy-worktrees");
+  const agyWorktreeHours = agyIndex === -1 ? null : Number(argv[agyIndex + 1]);
+  if (agyWorktreeHours !== null && (!Number.isFinite(agyWorktreeHours) || agyWorktreeHours < 0)) { console.error("clean-test-leftovers: REFUSED: --agy-worktrees needs a non-negative number of hours"); return 2; }
+  const keepConversationIds = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === "--keep-conversation" && typeof argv[i + 1] === "string" && argv[i + 1] !== "") keepConversationIds.push(argv[i + 1]);
+  }
+  if (typeof process.env.ANTIGRAVITY_CONVERSATION_ID === "string" && process.env.ANTIGRAVITY_CONVERSATION_ID !== "") {
+    keepConversationIds.push(process.env.ANTIGRAVITY_CONVERSATION_ID);
+  }
+  const { planned, skipped } = planLeftovers({ minAgeHours, verifyHomeDays, agyWorktreeHours, keepConversationIds });
   for (const item of planned) console.log(`${(item.bytes / 1048576).toFixed(1).padStart(9)} MB ${String(item.files).padStart(8)} files ${(item.ageHours / 24).toFixed(1).padStart(6)} d  ${item.name}`);
   for (const item of skipped) console.log(`   skipped  ${item.name} (${item.reason})`);
   const total = planned.reduce((sum, item) => sum + item.bytes, 0);

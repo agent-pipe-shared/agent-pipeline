@@ -49,8 +49,13 @@ export function isInsideScratch(root, path) {
   } catch { return false; }
 }
 
-export function planScratch({ root, keepDays = 1, now = Date.now() } = {}) {
+export function planScratch({ root, keepDays = 1, now = Date.now(), excludePaths = [] } = {}) {
   const scratch = join(root, "scratch");
+  const excluded = new Set();
+  for (const raw of Array.isArray(excludePaths) ? excludePaths : []) {
+    if (typeof raw !== "string" || raw === "") continue;
+    try { excluded.add(realpathSync(raw)); } catch { excluded.add(resolve(raw)); }
+  }
   const planned = [], kept = [];
   for (const parent of SCAN_PARENTS) {
     let names;
@@ -63,6 +68,9 @@ export function planScratch({ root, keepDays = 1, now = Date.now() } = {}) {
       if (stat.isSymbolicLink()) { kept.push({ name: label, reason: "symbolic link" }); continue; }
       if (!stat.isDirectory()) continue;
       if (KEEP_NAMES.includes(name)) { kept.push({ name: label, reason: "kept by name" }); continue; }
+      let realPath = resolve(path);
+      try { realPath = realpathSync(path); } catch { /* handled by isInsideScratch below */ }
+      if (excluded.has(realPath)) { kept.push({ name: label, reason: "excluded (active)" }); continue; }
       const ageDays = (now - stat.mtimeMs) / 86400000;
       if (ageDays < keepDays) { kept.push({ name: label, reason: `younger than ${keepDays} d` }); continue; }
       if (!isInsideScratch(root, path)) { kept.push({ name: label, reason: "outside scratch (refused)" }); continue; }
@@ -93,6 +101,22 @@ export function applyPlan(planned) {
   let removed = 0;
   for (const item of planned) if (removeTestTree(item.path)) removed += 1; else console.error(`failed ${item.name}`);
   return removed;
+}
+
+/**
+ * C62: plan and (with `apply`) remove stale `scratch/clones/` and `scratch/agent-out/` trees in one call.
+ * Used at the end of Full Verify so throwaway clones and rehearsal dirs older than `keepDays` (default 1 = 24 h)
+ * never accumulate. Never throws; `excludePaths` keeps the active clone untouched.
+ */
+export function sweepRepoScratch({ root, keepDays = 1, now = Date.now(), apply = true, excludePaths = [] } = {}) {
+  try {
+    const { planned } = planScratch({ root, keepDays, now, excludePaths });
+    const bytes = planned.reduce((sum, item) => sum + item.bytes, 0);
+    if (!apply) return { planned: planned.length, removed: 0, bytes };
+    let removed = 0;
+    for (const item of planned) if (removeTestTree(item.path)) removed += 1;
+    return { planned: planned.length, removed, bytes };
+  } catch { return { planned: 0, removed: 0, bytes: 0 }; }
 }
 
 function main(argv) {

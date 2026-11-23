@@ -6,9 +6,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, uti
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { VERIFY_HOME_KEEP_DAYS, countResumed, detectCheckoutMutation, leakedFixtureNames, newestRunId, snapshotCheckoutIntegrity, summarize } from "./full-verify.mjs";
-import { isLeftoverName, planLeftovers, sweepLeftovers } from "./clean-test-leftovers.mjs";
-import { activeRunsIn, applyPlan, isInsideScratch, planScratch } from "./clean-repo-scratch.mjs";
+import { VERIFY_HOME_KEEP_DAYS, countResumed, detectCheckoutMutation, isAutoRemovableClonePath, leakedFixtureNames, newestRunId, snapshotCheckoutIntegrity, summarize } from "./full-verify.mjs";
+import { AGY_WORKTREE_KEEP_HOURS, isLeftoverName, planLeftovers, sweepLeftovers } from "./clean-test-leftovers.mjs";
+import { activeRunsIn, applyPlan, isInsideScratch, planScratch, sweepRepoScratch } from "./clean-repo-scratch.mjs";
 import { keepTestHomes, removeTestTree, sweepOldChildren } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
 
 test("newestRunId picks the most recently modified safe run directory name", () => {
@@ -231,4 +231,85 @@ test("tripwire detects tracked file, git config, and watched control directory m
     "git config changed",
     "watched control directories changed",
   ]);
+});
+
+// ---- C62: 24h TTL cleanup for Antigravity worktrees, repo scratch clones, and auto-removable green verify clones ----
+
+test("C62: agyWorktreeHours plans and sweeps only stale Antigravity worktree conversation folders, skipping active conversations, young children, symlinks, and brain/config", (t) => {
+  assert.equal(AGY_WORKTREE_KEEP_HOURS, 24);
+  const home = fakeHome(t);
+  const agy = join(home, ".gemini", "antigravity-cli");
+  const wtRoot = join(agy, "worktrees");
+  const stale = join(wtRoot, "conv-stale");
+  const young = join(wtRoot, "conv-young");
+  const oldParentYoungChild = join(wtRoot, "conv-mixed");
+  const active = join(wtRoot, "conv-active");
+  const brain = join(agy, "brain", "conv-stale");
+  const outside = join(home, "outside-target");
+  for (const dir of [join(stale, "subagent-1"), join(young, "subagent-1"), join(oldParentYoungChild, "subagent-recent"), join(active, "subagent-1"), brain, outside]) {
+    mkdirSync(dir, { recursive: true });
+  }
+  writeFileSync(join(outside, "keep.txt"), "keep\n");
+  symlinkSync(outside, join(wtRoot, "conv-link"));
+  agedBy(join(stale, "subagent-1"), 36);
+  agedBy(stale, 36);
+  agedBy(join(active, "subagent-1"), 48);
+  agedBy(active, 48);
+  agedBy(oldParentYoungChild, 48);
+  agedBy(join(oldParentYoungChild, "subagent-recent"), 2);
+  agedBy(brain, 72);
+
+  assert.deepEqual(planLeftovers({ home }).planned, [], "without agyWorktreeHours worktrees are untouched");
+  const plan = planLeftovers({ home, agyWorktreeHours: 24, keepConversationIds: ["conv-active"] });
+  assert.deepEqual(plan.planned.map((item) => item.name), [".gemini/antigravity-cli/worktrees/conv-stale"]);
+  assert.ok(plan.skipped.some((item) => item.name.endsWith("/conv-active") && item.reason === "active conversation"));
+  assert.ok(plan.skipped.some((item) => item.name.endsWith("/conv-mixed") && /younger/u.test(item.reason)));
+  assert.ok(plan.skipped.some((item) => item.name.endsWith("/conv-link") && item.reason === "symbolic link"));
+
+  const swept = sweepLeftovers({ home, agyWorktreeHours: 24, keepConversationIds: ["conv-active"] });
+  assert.equal(swept.removed, 1);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(young), true);
+  assert.equal(existsSync(oldParentYoungChild), true);
+  assert.equal(existsSync(active), true);
+  assert.equal(existsSync(brain), true, "brain/ is never touched");
+  assert.equal(existsSync(join(outside, "keep.txt")), true, "symlink target is untouched");
+});
+
+test("C62: sweepRepoScratch removes stale clones (>24h) while preserving excluded active clones and reserved names", (t) => {
+  const root = fakeRoot(t);
+  const stale = scratchDir(root, "clones/c60-stale", 2);
+  const active = scratchDir(root, "clones/fv-active", 5);
+  const recent = scratchDir(root, "clones/c62-recent", 0.2);
+  const fixtures = scratchDir(root, "clones/fixtures", 10);
+  const dry = sweepRepoScratch({ root, keepDays: 1, apply: false, excludePaths: [active] });
+  assert.deepEqual([dry.planned, dry.removed], [1, 0]);
+  const done = sweepRepoScratch({ root, keepDays: 1, apply: true, excludePaths: [active] });
+  assert.deepEqual([done.planned, done.removed], [1, 1]);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(active), true);
+  assert.equal(existsSync(recent), true);
+  assert.equal(existsSync(fixtures), true);
+});
+
+test("C62: isAutoRemovableClonePath admits only direct real child clones under scratch/clones/ or fvc/", (t) => {
+  const root = fakeRoot(t);
+  const home = fakeHome(t);
+  const scratchClone = join(root, "scratch", "clones", "fv-c62");
+  const fvcClone = join(home, "fvc", "fv-c62");
+  const reserved = join(root, "scratch", "clones", "fixtures");
+  const nested = join(root, "scratch", "clones", "fv-c62", "inner");
+  const outside = join(home, "my-real-repo");
+  for (const dir of [scratchClone, fvcClone, reserved, nested, outside]) mkdirSync(dir, { recursive: true });
+  const link = join(root, "scratch", "clones", "linked");
+  symlinkSync(outside, link);
+
+  assert.equal(isAutoRemovableClonePath({ clonePath: scratchClone, repoRoot: root, homeDir: home, cwd: root }), true);
+  assert.equal(isAutoRemovableClonePath({ clonePath: fvcClone, repoRoot: root, homeDir: home, cwd: root }), true);
+  assert.equal(isAutoRemovableClonePath({ clonePath: scratchClone, repoRoot: root, homeDir: home, cwd: scratchClone }), false, "never remove cwd");
+  assert.equal(isAutoRemovableClonePath({ clonePath: root, repoRoot: root, homeDir: home, cwd: home }), false, "never remove repoRoot");
+  assert.equal(isAutoRemovableClonePath({ clonePath: reserved, repoRoot: root, homeDir: home, cwd: root }), false, "never remove KEEP_NAMES");
+  assert.equal(isAutoRemovableClonePath({ clonePath: nested, repoRoot: root, homeDir: home, cwd: root }), false, "must be a direct child");
+  assert.equal(isAutoRemovableClonePath({ clonePath: outside, repoRoot: root, homeDir: home, cwd: root }), false, "never remove arbitrary dirs");
+  assert.equal(isAutoRemovableClonePath({ clonePath: link, repoRoot: root, homeDir: home, cwd: root }), false, "never remove symlinks");
 });

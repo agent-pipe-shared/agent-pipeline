@@ -76,6 +76,7 @@ test("Goldfish on Antigravity names invoke_subagent and adds no preparation step
   assert.equal(result.next.briefing, "scratch/w1.briefing.md");
   // Antigravity greenfield 2026-11-10: the run chose Workspace "inherit" and was refused AGY-NATIVE-WORKSPACE-NOT-ISOLATED.
   assert.match(result.next.arguments, /Workspace is "branch"/u);
+  assert.match(result.next.cleanupHint, /manage_subagents/u);
   assert.equal(steps.calls.length, 2);
 });
 
