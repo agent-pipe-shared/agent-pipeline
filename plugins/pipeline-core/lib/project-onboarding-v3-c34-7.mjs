@@ -330,6 +330,11 @@ function v4InspectionWithoutFirstIntakeBoundary(rootDir, fs, intent = "onboardin
     if (sourcePath && fs.existsSync(sourcePath)) {
       const migrated = inspectRunnerProfileMigrationV3({ rootDir: legacy.root, deps: fs });
       if (migrated.status !== "ready") {
+        if (observeUninstalledState(legacy.root, fs) !== null) {
+          return lifecycleResult({ status: "partial", root: legacy.root, runner, intent, repository, runtime: emptyRuntime(),
+            nextAction: commandAction(lifecycleArgv([ONBOARDING_SCRIPT, "plan-reinstall", "--root", legacy.root], runner, intent), false, false, REINSTALL_PLAN_SCHEMA, ["ready", "conflict", "unrepairable"]),
+            diagnostics: [lifecycleDiagnostic("$.manifest", "manifest_invalid", "the generated pipeline manifest is invalid because project-uninstall stripped its owned keys", "review the journal-bound reinstall plan: plan-reinstall upgrades and regenerates it from the current source")] });
+        }
         return lifecycleResult({
           status: "invalid",
           root: legacy.root,

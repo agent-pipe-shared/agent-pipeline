@@ -4195,6 +4195,7 @@ console.log("C30J-J1 phase list and plan route complete.");
     }, null, 2)}\n`);
     const sigDeps = {
       ...deps,
+      readCriticalHumanProofPolicy: undefined,
       readHumanApprovalMode: () => ({ mode: "signature", source: "pipeline.user.yaml", key: "human_approval", scope: "global" }),
       observeOnboardingBootstrapPlanApproval: () => ({ status: "unavailable" }),
     };
