@@ -148,8 +148,15 @@ function applyPlan(root, now) {
       retained: plan.delete.filter(path => !deleted.includes(path)) }) };
 }
 
+const USAGE = "Usage: scratch-sweep.mjs [--check | --sweep | --apply | --register-staging --staging-path <path> --package-commit <sha> --public-prefix <prefix>] [--root <dir>] [--now <ISO-8601>]";
+
 function main() {
-  const parsed = parseArgs(process.argv.slice(2));
+  const argv = process.argv.slice(2);
+  if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
+    process.stdout.write(`${USAGE}\n`);
+    return undefined;
+  }
+  const parsed = parseArgs(argv);
   if (parsed.error) return refuse('SCRATCH-SWEEP-USAGE', parsed.error);
   const { mode, root, now, registration } = parsed;
   if (!isRepositoryRoot(root)) return refuse('SCRATCH-SWEEP-NOT-A-REPOSITORY', 'the root is not a git work tree');

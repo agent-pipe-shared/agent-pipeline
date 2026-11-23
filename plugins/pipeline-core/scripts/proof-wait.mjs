@@ -33,7 +33,13 @@ function parse(argv) {
   return { flags: { ...flags, timeout } };
 }
 
+const USAGE = "Usage: proof-wait.mjs --root <project> --proof <scratch/<name>.json|/abs/proof-<64-hex>.json> [--timeout <1-600>] [--subject <64-hex>]";
+
 export function runProofWait(argv, out = (line) => process.stdout.write(line), deps = {}) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    out(`${USAGE}\n`);
+    return 0;
+  }
   const emit = (value, code) => { out(`${JSON.stringify({ schema: PROOF_WAIT_SCHEMA, ...value })}\n`); return code; };
   const parsed = parse(argv);
   if (parsed.error) return emit({ status: "refused", code: "PROOF-WAIT-ARGS", reason: parsed.error, repair: "pass the proofPath the signing step printed as --proof, with the project as --root" }, 2);

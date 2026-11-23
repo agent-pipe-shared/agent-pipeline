@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -201,5 +202,88 @@ test("a never-adopted repository keeps push-init and the preflight free of any a
     let code = null;
     try { preflightCriticDispatch({ root: f.dir, base: f.git("rev-list", "--max-parents=0", "HEAD"), candidate: f.commit(), specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: ["evidence/verify.json"] }); } catch (error) { code = error.code; }
     assert.equal(String(code).startsWith("CDP-ARCHITECTURE"), false, String(code));
+  } finally { rmSync(f.dir, { recursive: true, force: true }); }
+});
+
+test("greenfield initial implementation of pending contracts is covered by intact design-materialization, while post-close edits enforce Contract Notes", () => {
+  const dir = mkdtempSync(join(tmpdir(), "architecture-push-currency-gf-"));
+  const git = (...args) => {
+    const result = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+  try {
+    git("init", "-q", "-b", "main");
+    git("config", "user.name", "Fixture");
+    git("config", "user.email", "fixture@example.invalid");
+    mkdirSync(join(dir, "architecture", "map"), { recursive: true });
+    mkdirSync(join(dir, "project"), { recursive: true });
+    const indexMd = "# Architecture Navigation Map Index\n";
+    const coreMd = "---\nid: core\npublicContracts:\n  - src/contract.mjs\n---\n\n# Module: core\n";
+    const receipt = {
+      schema: "pipeline.architecture-design-materialization.v1",
+      featureId: "feat-1",
+      planPath: "specs/feat-1/prd.md",
+      planSha256: "a".repeat(64),
+      specSha256: "b".repeat(64),
+      designSha256: "c".repeat(64),
+      targets: [
+        { path: "architecture/map/index.md", sha256: sha(indexMd) },
+        { path: "architecture/map/core.md", sha256: sha(coreMd) },
+      ],
+    };
+    writeFileSync(join(dir, "architecture", "map", "index.md"), indexMd);
+    writeFileSync(join(dir, "architecture", "map", "core.md"), coreMd);
+    writeFileSync(join(dir, "architecture", "design-materialization.json"), `${JSON.stringify(receipt, null, 2)}\n`);
+    writeFileSync(join(dir, "project", "pipeline-state.json"), JSON.stringify({ activeFeature: { id: "feat-1" }, closedFeatures: [] }, null, 2));
+    git("add", "."); git("commit", "-q", "-m", "materialize greenfield design");
+
+    // Feature 1 implements the pending contract after materialization: covered (not stale) before AND after feature close.
+    mkdirSync(join(dir, "src"), { recursive: true });
+    writeFileSync(join(dir, "src", "contract.mjs"), "export const value = 1;\n");
+    git("add", "."); git("commit", "-q", "-m", "feat: implement pending contract");
+    const implCommit = git("rev-parse", "HEAD");
+    assert.equal(inspectArchitecturePushCurrency({ projectDir: dir, commit: implCommit }).stale, false, "greenfield initial fulfillment is not stale at Critic preflight");
+
+    // Feature 1 closes; push-init/guard-push on the close commit still sees contractCommit = implCommit (before close).
+    writeFileSync(join(dir, "project", "pipeline-state.json"), JSON.stringify({ activeFeature: null, closedFeatures: [{ id: "feat-1" }] }, null, 2));
+    git("add", "."); git("commit", "-q", "-m", "chore: close feat-1");
+    assert.equal(inspectArchitecturePushCurrency({ projectDir: dir, commit: git("rev-parse", "HEAD") }).stale, false, "feature-1 close commit stays not stale for push");
+
+    // Feature 2 edits the contract after feat-1 closed: D208 enforces a concept map update naming Contract Notes.
+    writeFileSync(join(dir, "src", "contract.mjs"), "export const value = 2;\n");
+    git("add", "."); git("commit", "-q", "-m", "feat: update contract in feat-2");
+    const feat2 = inspectArchitecturePushCurrency({ projectDir: dir, commit: git("rev-parse", "HEAD") });
+    assert.equal(feat2.stale, true, "post-close contract edit in Feature 2 must be stale");
+    const refusal = currencyModule.describeArchitectureCurrencyRefusal(feat2);
+    assert.match(refusal.remedy, /## Contract Notes/u, refusal.remedy);
+    assert.deepEqual(refusal.staleContracts, [{ contract: "src/contract.mjs", target: "architecture/map/core.md", module: "core" }]);
+
+    // Adding sanctioned ## Contract Notes clears staleness.
+    writeFileSync(join(dir, "architecture", "map", "core.md"), `${coreMd}\n## Contract Notes\n\n- \`src/contract.mjs\`: v2 exports value = 2.\n`);
+    git("add", "."); git("commit", "-q", "-m", "docs(architecture): update contract notes");
+    assert.equal(inspectArchitecturePushCurrency({ projectDir: dir, commit: git("rev-parse", "HEAD") }).stale, false, "Contract Notes commit clears staleness");
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("pre-existing contract at materialization or mismatched receipt hash fails closed as stale", () => {
+  const f = fixture();
+  const sha = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+  try {
+    mkdirSync(join(f.dir, "architecture", "map"), { recursive: true });
+    const coreMd = "---\nid: core\npublicContracts:\n  - src/contract.mjs\n---\n\n# Module: core\n";
+    const receipt = {
+      schema: "pipeline.architecture-design-materialization.v1",
+      featureId: "feat-1",
+      targets: [{ path: "architecture/map/core.md", sha256: sha(coreMd) }],
+    };
+    writeFileSync(join(f.dir, "architecture", "map", "index.md"), "# Map\n");
+    writeFileSync(join(f.dir, "architecture", "map", "core.md"), coreMd);
+    writeFileSync(join(f.dir, "architecture", "design-materialization.json"), `${JSON.stringify(receipt, null, 2)}\n`);
+    f.git("add", "."); f.git("commit", "-q", "-m", "materialize over existing contract");
+    writeFileSync(join(f.dir, "src", "contract.mjs"), "export const value = 2;\n");
+    f.git("add", "."); f.git("commit", "-q", "-m", "change existing contract");
+    assert.equal(inspectArchitecturePushCurrency({ projectDir: f.dir, commit: f.commit() }).stale, true, "contract already existed at mapCommit so edit is stale");
   } finally { rmSync(f.dir, { recursive: true, force: true }); }
 });

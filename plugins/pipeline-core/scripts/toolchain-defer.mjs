@@ -26,10 +26,15 @@ export function runToolchainDefer(argv, dependencies = {}) {
 }
 
 if (isDirectInvocation(import.meta.url)) {
-  try {
-    process.stdout.write(`${JSON.stringify(runToolchainDefer(process.argv.slice(2)))}\n`);
-  } catch (error) {
-    process.stderr.write(`toolchain-defer: ${error.message}\n`);
-    process.exitCode = 2;
+  const argv = process.argv.slice(2);
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(`${USAGE}\n`);
+  } else {
+    try {
+      process.stdout.write(`${JSON.stringify(runToolchainDefer(argv))}\n`);
+    } catch (error) {
+      process.stderr.write(`toolchain-defer: ${error.message}\n`);
+      process.exitCode = 2;
+    }
   }
 }

@@ -8,12 +8,12 @@
           {
             "type": "command",
             "command": "node hooks/antigravity-slicing-hint.mjs observe",
-            "timeout": 3
+            "timeout": 10
           },
           {
             "type": "command",
             "command": "node hooks/antigravity-pretool-guard.mjs",
-            "timeout": 45
+            "timeout": 120
           }
         ]
       }
@@ -22,7 +22,7 @@
       {
         "type": "command",
         "command": "node hooks/antigravity-stop-hook.mjs",
-        "timeout": 15
+        "timeout": 30
       },
       {
         "type": "command",
@@ -34,12 +34,12 @@
       {
         "type": "command",
         "command": "node hooks/antigravity-slicing-hint.mjs deliver",
-        "timeout": 3
+        "timeout": 10
       },
       {
         "type": "command",
         "command": "node hooks/antigravity-start-hint.mjs",
-        "timeout": 5
+        "timeout": 15
       }
     ]
   }

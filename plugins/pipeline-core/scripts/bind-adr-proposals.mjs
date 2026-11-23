@@ -265,7 +265,13 @@ function bind(root, values, slugs) {
       + "If a draft changes later, run create-adr.mjs --refresh and then this command again with the same arguments; it replaces its own files in place." };
 }
 
+const USAGE = "Usage: bind-adr-proposals.mjs --root <abs-root> --feature <featureId> --carrier <design.md> --selection <po-selection.json> --draft <slug> [--draft <slug>...]";
+
 export function main(argv = process.argv.slice(2)) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   try {
     const { values, drafts } = parseArgs(argv);
     const rootValue = values.get("--root");

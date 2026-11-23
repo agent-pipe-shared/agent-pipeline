@@ -357,10 +357,14 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
   writeManifest(dir, MANIFEST_BLOCKING);
   writeState(dir, APPROVED_STATE);
   mkdirSync(join(dir, "architecture", "map"), { recursive: true });
-  writeFileSync(join(dir, "architecture", "design-materialization.json"), JSON.stringify({ schema: "pipeline.architecture-design-materialization.v1", designSha256: "e".repeat(64), targets: [{ path: "architecture/map/index.md", sha256: "f".repeat(64) }] }));
+  writeFileSync(join(dir, "architecture", "design-materialization.json"), JSON.stringify({ schema: "pipeline.architecture-design-materialization.v1", designSha256: "e".repeat(64), targets: [{ path: "architecture/map/index.md", sha256: "f".repeat(64) }, { path: "architecture/map/core.md", sha256: "a".repeat(64) }] }));
   check("CGF-09 notice on an edit of an approved architecture file", "Edit", "architecture/map/index.md", ALLOW, {
     projectDir: dir,
     stderrIncludes: ["ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", "reopen-design", "e".repeat(64)],
+  });
+  check("CGF-09 notice on a concept file names sanctioned Contract Notes exception", "Edit", "architecture/map/core.md", ALLOW, {
+    projectDir: dir,
+    stderrIncludes: ["ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", "reopen-design", "## Contract Notes", "e".repeat(64)],
   });
   check("CGF-09 a file the design did not materialize stays silent", "Edit", "architecture/map/other.md", ALLOW, { projectDir: dir, stderrEmpty: true });
 }

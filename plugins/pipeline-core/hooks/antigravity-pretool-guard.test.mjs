@@ -1208,7 +1208,7 @@ check("17 Antigravity gives the cold lifecycle readback room inside the manifest
   assert.ok(budget < guardEntry.timeout * 1000, `the adapter budget ${budget} ms must stay under the host's ${guardEntry.timeout} s timeout, or the host kills the hook before it can deny`);
   assert.match(source, /LIFECYCLE_GUARD_BUDGET = Object\.freeze\(\{\s*capMs: Math\.floor\(HOOK_BUDGET_MS \/ 2\)/u, "the lifecycle share is derived from the budget");
   assert.ok(Math.floor(budget / 2) >= 10_000, "a cold lifecycle readback (about ten seconds) fits in its share");
-  assert.match(source, /"guard-push\.mjs": \{ capMs: 16_000/u, "the push guard has its own larger share");
+  assert.match(source, /"guard-push\.mjs": \{ capMs: 30_000/u, "the push guard has its own larger share");
 });
 
 check("17 Antigravity containment ignores node -e text inside a quoted argument but not a quoted flag", () => {
@@ -2054,7 +2054,7 @@ check("G20-48 an item-governed generated Antigravity Goldfish invoke_subagent is
 
 check("C34-EL01: Antigravity pretool guard configures dedicated guard-dispatch budget and enforces Stage-0 >60-line limit", () => {
   const source = readFileSync(adapter, "utf8");
-  assert.match(source, /"guard-dispatch\.mjs":\s*\{\s*capMs:\s*22_000,\s*reserveMs:\s*4_000\s*\}/u);
+  assert.match(source, /"guard-dispatch\.mjs":\s*\{\s*capMs:\s*90_000,\s*reserveMs:\s*6_000\s*\}/u);
   const root = nativeFixture();
   try {
     mkdirSync(join(root, "project"), { recursive: true });

@@ -88,6 +88,6 @@ The hashes bind this generated page to the exact manifest bytes it read.
 
 | Runner | Manifest | SHA-256 |
 | --- | --- | --- |
-| Claude Code | [`plugins/pipeline-core/hooks/hooks.json`](../plugins/pipeline-core/hooks/hooks.json) | `9c9a0107b56dccd4942509d312301e7f58d44b3c8c5001a78426c1b809f44c22` |
-| Codex | [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) | `55f141a454a38029e60ee2829109469b8fddac05c70785deacd5e3bc276c3c44` |
-| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `b0ea98b58c73db8f280aab029649d501fffa5452414ff002bf4ab8bfd2d98a7d` |
+| Claude Code | [`plugins/pipeline-core/hooks/hooks.json`](../plugins/pipeline-core/hooks/hooks.json) | `e5895c9ce3fa52c1a9bc591b77f41856e296435ea18824bd91f9c7fe56c17b5e` |
+| Codex | [`plugins/pipeline-core/hooks/codex-hooks.json`](../plugins/pipeline-core/hooks/codex-hooks.json) | `9ec0305e54edabc55612407426ff3cdd3e286fe353d469e402dcb7204f98b5b9` |
+| Antigravity | [`plugins/pipeline-core/hooks.json`](../plugins/pipeline-core/hooks.json) | `38a8af5f8bacface9ad5e1e3086167098e77f95408f989ccd97d404fc9feb36f` |

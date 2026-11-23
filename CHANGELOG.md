@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 43. Status words follow the
+Sprint Alfred scope built locally after `0.6.3` through Candidate 45. Status words follow the
 same contract as `0.6.2`: **built** (committed with green unit/contract tests),
 **gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Final `0.7.0`
@@ -153,6 +153,39 @@ acknowledgement, and signed PO acceptance) remains pending.
   sort keys, `prepare-dispatch.mjs design-review` in `draft`, and
   `prepare-dispatch.mjs critic --guardrail` past `GUARD-GATE-STRENGTH-SHELL`,
   and surfaced exact schema details on `CRITIC-VERDICT-JSON-REQUIRED`.
+  **Built. Gated. Wired.**
+- **Greenfield architecture-map currency vs. design materialization deadlock,
+  case-aware planning surface discovery, systemic cross-runner hook timeouts,
+  and Windows plugin snapshot performance**
+  (Candidates 44, 45):
+  - Discovered case-preserving custom module/scope roots (`Source/`, `Tools/`,
+    `Content/`, `Documentation/`, etc.) from `architecture/fitness-model.json`,
+    `architecture/adoption-state.json`, and `architecture/map/` in
+    `deriveArchitecturePlanningSurface`, and moved
+    `ARCHITECTURE-PLAN-SURFACE-MISSING` refusal into `submit-plan` before PO
+    signing (`pipeline-state-c34-1.mjs`, `architecture-entry-readiness.mjs`).
+  - Resolved the greenfield Catch-22 between AC-18 map currency (`D208`) and
+    sealed design materialization (`CGF-09`): initial greenfield implementation
+    of pending declared `publicContracts` (absent at materialization
+    `mapCommit`, intact `design-materialization.json`, feature not yet closed at
+    `contractCommit`) is covered in `architecture-push-currency.mjs`; post-close
+    Feature 2+ edits enforce updating a sanctioned `## Contract Notes` section
+    below the byte-sealed structural design header in `architecture/map/<mod>.md`
+    (with deterministically regenerated `overview.html`), preserved across K-13
+    additive extensions and `reopen-design` (`architecture-design.mjs`,
+    `guard-devplan-policy.mjs`).
+  - Eliminated redundant per-file `realpathSync`/`lstatSync` calls in
+    `snapshotPhysicalPluginRoot` (`public-core-observation.mjs`) while retaining
+    directory stability, `O_NOFOLLOW`, hardlink, and TOCTOU swap checks;
+    harmonized hook timeouts across all three runners (`hooks.json` Antigravity
+    PreToolUse `45s -> 120s` / `guard-dispatch.mjs capMs 22s -> 90s` /
+    `guard-push.mjs 16s -> 30s`; `codex-hooks.json` `spawn_agent`
+    `guard-dispatch.mjs 3s -> 120s`; Claude `hooks/hooks.json` `guard-push.mjs
+    10s -> 30s` and write guards `10s -> 20s`; all 3s cold-start hints raised to
+    `10s–15s`) and regenerated `docs/enforcement.md`.
+  - Added exit-0 `--help`/`-h` to seven additional CLIs (`architecture-fitness`,
+    `architecture-measure`, `bind-adr-proposals`, `project-uninstall`,
+    `proof-wait`, `toolchain-defer`, `scratch-sweep`).
   **Built. Gated. Wired.**
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
   (Candidates 38, 40): `project-authority-migration.mjs vendor-sync`

@@ -363,8 +363,11 @@ export function approvedArchitectureEditNotice(relPath, projectDir) {
   try { receipt = JSON.parse(readFileSync(join(projectDir, "architecture", "design-materialization.json"), "utf8")); } catch { return null; }
   if (receipt?.schema !== "pipeline.architecture-design-materialization.v1" || !Array.isArray(receipt.targets)) return null;
   if (!receipt.targets.some((target) => String(target?.path ?? "").toLowerCase() === slashed)) return null;
+  const conceptHint = /^architecture\/map\/(?!index\.md$)[^/]+\.md$/u.test(slashed)
+    ? ' Exception: adding or updating a "## Contract Notes" section below the sealed frontmatter and generated heading is admitted for AC-18 map currency (refresh architecture/map/overview.html via generate-architecture-overview.mjs --write if needed).'
+    : "";
   return `Notice: ${slashed} is a file of the approved architecture design (design digest ${receipt.designSha256}). This edit is admitted, but the next architecture inspection refuses it as ARCHITECTURE-DESIGN-ARTIFACT-DRIFT. `
-    + "To change the architecture, change the approved design through the PO's reopen-design step and a new approval, which writes this file again; otherwise restore its bytes before the next inspection.";
+    + `To change the architecture, change the approved design through the PO's reopen-design step and a new approval, which writes this file again; otherwise restore its bytes before the next inspection.${conceptHint}`;
 }
 
 export const CLOSED_FEATURE_ARTIFACT_DENIAL_CODE = "GUARD-CLOSED-FEATURE-ARTIFACT";

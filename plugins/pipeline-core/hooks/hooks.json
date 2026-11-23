@@ -95,7 +95,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-push.mjs\"",
-            "timeout": 10
+            "timeout": 30
           }
         ]
       },
@@ -105,12 +105,12 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-testpath.mjs\"",
-            "timeout": 10
+            "timeout": 20
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-devplan.mjs\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       },
@@ -120,12 +120,12 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-onboarding-consent-lock.mjs\"",
-            "timeout": 10
+            "timeout": 20
           },
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/guard-el01-tripwire.mjs\"",
-            "timeout": 10
+            "timeout": 20
           }
         ]
       },
@@ -232,7 +232,7 @@
           {
             "type": "command",
             "command": "node \"${CLAUDE_PLUGIN_ROOT}/hooks/codex-session-start-hint.mjs\" --runner claude",
-            "timeout": 3
+            "timeout": 10
           }
         ]
       },

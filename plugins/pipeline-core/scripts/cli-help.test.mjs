@@ -22,8 +22,16 @@ const CASES = [
   ["codex-native-dispatch-prepare", "codex-native-dispatch-prepare.mjs"],
   ["critic-dispatch-preflight", "critic-dispatch-preflight.mjs"],
   ["create-adr", "create-adr.mjs"],
+  // C45: architecture fitness/measure, ADR binding, uninstall, proof-wait, toolchain-defer, and scratch-sweep CLIs.
+  ["architecture-fitness", "architecture-fitness.mjs"],
+  ["architecture-measure", "architecture-measure.mjs"],
+  ["bind-adr-proposals", "bind-adr-proposals.mjs"],
+  ["project-uninstall", "project-uninstall.mjs"],
+  ["proof-wait", "proof-wait.mjs"],
+  ["toolchain-defer", "toolchain-defer.mjs"],
+  ["scratch-sweep", "scratch-sweep.mjs"],
 ];
-const SHORT_FLAG = new Set(["usage-ledger", "critic-split-merge", "finish-feature", "audit-bundle", "security-scan", "audit-index", "slice-queue", "codex-native-dispatch-prepare", "critic-dispatch-preflight", "create-adr"]);
+const SHORT_FLAG = new Set(["usage-ledger", "critic-split-merge", "finish-feature", "audit-bundle", "security-scan", "audit-index", "slice-queue", "codex-native-dispatch-prepare", "critic-dispatch-preflight", "create-adr", "architecture-fitness", "architecture-measure", "bind-adr-proposals", "project-uninstall", "proof-wait", "toolchain-defer", "scratch-sweep"]);
 const childEnv = () => {
   const env = { ...process.env };
   delete env.NODE_TEST_CONTEXT;

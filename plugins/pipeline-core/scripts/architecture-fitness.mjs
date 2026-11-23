@@ -53,9 +53,24 @@ export {
 } from "../lib/architecture-fitness-core.mjs";
 export { SCHEMA_ARCHITECTURE_BASELINE, loadBaseline } from "../lib/architecture-fitness-baseline.mjs";
 
+const USAGE = [
+  "Usage: architecture-fitness.mjs [--root <dir>] [--mode <planning|dispatch|candidate|pre-close|push|ci>]",
+  "  [--check] [--json] [--checkpoint] [--qualify --commit <sha>] [--diff <path>...]",
+  "  [--help|-h]",
+].join("\n");
+
 // CLI handler
 function runCli() {
   const args = process.argv.slice(2);
+  if (args.length === 1 && (args[0] === "--help" || args[0] === "-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return;
+  }
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stderr.write(`${USAGE}\n`);
+    process.exitCode = 2;
+    return;
+  }
   let rootDir = process.cwd();
   let mode = "candidate";
   let check = false;

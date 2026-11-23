@@ -9,7 +9,7 @@ import { makeAggregateFixture as actualAuthorityFixture } from "./architecture-p
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { generateAdoptionProposal } from "../scripts/architecture-adoption.mjs";
 import { loadConceptFile } from "../scripts/module-inventory.mjs";
-import { checkArchitectureOverview } from "../scripts/generate-architecture-overview.mjs";
+import { checkArchitectureOverview, writeArchitectureOverview } from "../scripts/generate-architecture-overview.mjs";
 import moduleSchema from "../schemas/pipeline.module-inventory.v1.json" with { type: "json" };
 
 function design() {
@@ -805,4 +805,75 @@ test("M3-08 a design whose modules own every non-module class gets no policy, an
   const settled = f1Fixture(stage, {});
   assert.equal(mod.inspectArchitectureDesign(settled.root, null, {}).status, "materialized");
   assert.deepEqual(mod.inspectArchitectureMaterializationTargets(settled.root, {}).targets, [], "a materialized map is not touched again, so the tree never changes later");
+});
+
+test("C45: sanctioned Contract Notes in a concept file and regenerated overview.html stay valid without drift, while frontmatter/arbitrary drift fails closed", async () => {
+  const { stage, mod } = await hf9Load();
+  const fixture = f1Fixture(stage, { edit: (r, f) => ({ ...r, featureId: HF9_FEATURE, planPath: HF9_PLAN, planSha256: f.prdSha, specSha256: hf9Sha(HF9_SPEC_TEXT) }) });
+  const conceptPath = join(fixture.root, "architecture/map/application.md");
+  const sealedConcept = readFileSync(conceptPath, "utf8");
+  const notes = "\n## Contract Notes\n\n- `src/app.mjs`: Public entry point documented after implementation.\n";
+
+  // Sanctioned notes section below exact sealed prefix is admitted for active design and with regenerated overview.html.
+  writeFileSync(conceptPath, `${sealedConcept}${notes}`);
+  assert.equal(mod.inspectArchitectureDesign(fixture.root, null, {}).status, "materialized", "Contract Notes below sealed prefix do not trigger drift");
+  writeArchitectureOverview(fixture.root);
+  assert.equal(checkArchitectureOverview(fixture.root).ok, true);
+  assert.equal(mod.inspectArchitectureDesign(fixture.root, null, {}).status, "materialized", "regenerated overview.html derived from valid Contract Notes stays valid");
+
+  // Also valid after feature close (inspectClosedFeatureArchitecture).
+  const statePath = join(fixture.root, "project/pipeline-state.json");
+  const closedState = JSON.parse(readFileSync(statePath, "utf8"));
+  delete closedState.planApproval;
+  closedState.planApproved = false;
+  closedState.closedFeatures = [{ id: HF9_FEATURE, planPath: HF9_PLAN }];
+  writeFileSync(statePath, JSON.stringify(closedState, null, 2));
+  assert.equal(mod.inspectClosedFeatureArchitecture(fixture.root).status, "closed-feature-design");
+
+  // Restore active state and verify negative controls fail closed.
+  const active = f1Fixture(stage, { edit: (r, f) => ({ ...r, featureId: HF9_FEATURE, planPath: HF9_PLAN, planSha256: f.prdSha, specSha256: hf9Sha(HF9_SPEC_TEXT) }) });
+  const activeConcept = join(active.root, "architecture/map/application.md");
+  const baseBytes = readFileSync(activeConcept, "utf8");
+  writeFileSync(activeConcept, `${baseBytes}\n## Contract Notes\n   \n`);
+  assert.equal(mod.inspectArchitectureDesign(active.root, null, {}).code, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", "empty Contract Notes section is rejected");
+  writeFileSync(activeConcept, `${baseBytes}\narbitrary drift\n`);
+  assert.equal(mod.inspectArchitectureDesign(active.root, null, {}).code, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", "non-sanctioned suffix is rejected");
+  writeFileSync(activeConcept, `${baseBytes.replace("application", "tampered")}${notes}`);
+  assert.equal(mod.inspectArchitectureDesign(active.root, null, {}).code, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", "frontmatter tamper with Contract Notes is rejected");
+  writeFileSync(activeConcept, `${baseBytes}${notes}`);
+  writeFileSync(join(active.root, "architecture/map/overview.html"), `${readFileSync(join(active.root, "architecture/map/overview.html"), "utf8")}\n<!-- hand edit -->\n`);
+  assert.equal(mod.inspectArchitectureDesign(active.root, null, {}).code, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", "hand-edited overview.html is rejected");
+});
+
+test("C45: follow-up K-13 additive extension and reopen-design preserve sanctioned Contract Notes and refresh overview.html", async () => {
+  const { stage, mod } = await hf9Load();
+  const fixture = k13Fixture(stage);
+  const enginePath = join(fixture.root, "architecture/map/engine.md");
+  const notes = "\n## Contract Notes\n\n- `src/engine.mjs`: Engine contract updated in Feature 2.\n";
+  writeFileSync(enginePath, `${readFileSync(enginePath, "utf8")}${notes}`);
+  writeArchitectureOverview(fixture.root);
+
+  const inspected = mod.inspectArchitectureDesign(fixture.root, null, {});
+  assert.equal(inspected.status, "materialization-required", inspected.code);
+  const lockPath = join(fixture.root, "project", "pipeline-state.json.lock");
+  writeFileSync(lockPath, JSON.stringify({ schema: "pipeline.continuity-lock.v0", token: "token-1", ownerNonce: "nonce-1" }));
+  const published = mod.materializeArchitectureDesign(fixture.root, { lock: { ok: true, path: lockPath, token: "token-1", ownerNonce: "nonce-1" } });
+  assert.equal(published.status, "materialized", published.code);
+  assert.ok(readFileSync(enginePath, "utf8").endsWith(notes), "Contract Notes on predecessor module are preserved across K-13 extension");
+  assert.equal(checkArchitectureOverview(fixture.root).ok, true, "re-rendered overview.html stays current with preserved Contract Notes");
+  assert.equal(mod.inspectArchitectureDesign(fixture.root, null, {}).status, "materialized", "extended design settles cleanly");
+
+  // Same preservation on reopen-design (refreshReceiptAfterReapproval).
+  const own = (r, f) => ({ ...r, featureId: HF9_FEATURE, planPath: HF9_PLAN, planSha256: "a".repeat(64), specSha256: hf9Sha(HF9_SPEC_TEXT) });
+  const reopened = f1Fixture(stage, { edit: own });
+  const appPath = join(reopened.root, "architecture/map/application.md");
+  const reopenNotes = "\n## Contract Notes\n\n- `src/app.mjs`: Preserved across reopen-design.\n";
+  writeFileSync(appPath, `${readFileSync(appPath, "utf8")}${reopenNotes}`);
+  writeArchitectureOverview(reopened.root);
+  const reopenLock = join(reopened.root, "project", "pipeline-state.json.lock");
+  writeFileSync(reopenLock, JSON.stringify({ schema: "pipeline.continuity-lock.v0", token: "token-2", ownerNonce: "nonce-2" }));
+  const republished = mod.materializeArchitectureDesign(reopened.root, { lock: { ok: true, path: reopenLock, token: "token-2", ownerNonce: "nonce-2" } });
+  assert.equal(republished.status, "materialized", republished.code);
+  assert.ok(readFileSync(appPath, "utf8").endsWith(reopenNotes), "Contract Notes preserved across reopen-design");
+  assert.equal(checkArchitectureOverview(reopened.root).ok, true, "overview.html stays current after reopen-design");
 });

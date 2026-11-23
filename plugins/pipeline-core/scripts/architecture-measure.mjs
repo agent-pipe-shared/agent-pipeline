@@ -183,7 +183,13 @@ export function applyArchitectureMeasure(rootDir, deps = {}) {
   }
 }
 
+const USAGE = "Usage: architecture-measure.mjs [--root <dir>] [--apply] [--json] [--help|-h]";
+
 function runCli(argv) {
+  if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+    process.stdout.write(`${USAGE}\n`);
+    return 0;
+  }
   let root = process.cwd();
   let apply = false;
   let json = false;

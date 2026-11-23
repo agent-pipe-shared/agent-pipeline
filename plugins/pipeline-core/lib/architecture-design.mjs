@@ -17,7 +17,7 @@ import { validateAgainstSchema } from "./schema-lite.mjs";
 import { initialGreenfieldMapTargets } from "./architecture-map-scaffold.mjs";
 import { resolveModuleForPath } from "./architecture-module-inventory.mjs";
 import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
-import { renderArchitectureOverview } from "./architecture-overview.mjs";
+import { architectureOverview, renderArchitectureOverview } from "./architecture-overview.mjs";
 const moduleSchema = JSON.parse(readFileSync(new URL("../schemas/pipeline.module-inventory.v1.json", import.meta.url), "utf8"));
 
 export const ARCHITECTURE_DESIGN_SCHEMA = "pipeline.architecture-design.v1";
@@ -53,6 +53,35 @@ function physical(root, name) {
   return current;
 }
 function bytes(root, name) { return readFileSync(physical(root, name), "utf8"); }
+const CONCEPT_MAP_TARGET = /^architecture\/map\/(?!index\.md$)[^/]+\.md$/u;
+const CONCEPT_NOTES_MARKER = /(?<=\n)(?:\r?\n)?## Contract Notes\r?\n/u;
+const OVERVIEW_TARGET = "architecture/map/overview.html";
+function splitConceptNotes(diskBytes) {
+  const match = CONCEPT_NOTES_MARKER.exec(diskBytes);
+  if (match === null) return { sealedPrefix: diskBytes, notes: "", hasNotes: false };
+  const notes = diskBytes.slice(match.index);
+  if (!/\S/u.test(notes.slice(match[0].length))) return { sealedPrefix: diskBytes, notes: "", hasNotes: false };
+  return { sealedPrefix: diskBytes.slice(0, match.index), notes, hasNotes: true };
+}
+function targetBytesMatchDesign(root, target, nonOverviewClean) {
+  const observed = bytes(root, target.path);
+  if (observed === target.bytes) return true;
+  if (CONCEPT_MAP_TARGET.test(target.path)) {
+    const split = splitConceptNotes(observed);
+    return split.hasNotes && split.sealedPrefix === target.bytes;
+  }
+  if (target.path === OVERVIEW_TARGET && nonOverviewClean) {
+    try { return observed === architectureOverview(root).html; } catch { return false; }
+  }
+  return false;
+}
+function driftedDesignTargets(root, targets) {
+  const nonOverview = targets.filter((target) => target.path !== OVERVIEW_TARGET);
+  const drifted = nonOverview.filter((target) => !targetBytesMatchDesign(root, target, true));
+  const overview = targets.find((target) => target.path === OVERVIEW_TARGET);
+  if (overview && !targetBytesMatchDesign(root, overview, drifted.length === 0)) drifted.push(overview);
+  return drifted;
+}
 function covers(scope, name) { return scope.some(prefix => name === prefix || (prefix.endsWith("/") && name.startsWith(prefix))); }
 /** Throws ARCHITECTURE-DESIGN-SCOPE-MISMATCH naming (bounded) the required paths `disposition.scope` does not cover. One rule for the draft check
  * (before the PO signs) and for the approved inspection (before materialization), so the refusal can no longer appear only after a signature. */
@@ -337,7 +366,7 @@ export function inspectClosedFeatureArchitecture(rootDir) {
     const targets = architectureDesignTargets(input);
     requireValue(hash(json(input)) === receipt.designSha256
       && JSON.stringify(targets.map(target => ({ path: target.path, sha256: hash(target.bytes) }))) === JSON.stringify(receipt.targets), "ARCHITECTURE-DESIGN-RECEIPT-STALE");
-    const drifted = targets.filter((target) => bytes(root, target.path) !== target.bytes);
+    const drifted = driftedDesignTargets(root, targets);
     if (drifted.length > 0) return { ok: false, status: "unavailable", code: "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT", driftedTargets: drifted.map((target) => ({ path: target.path, change: committedOrWorkingTree(root, target.path) })) };
     return { ok: true, status: "closed-feature-design", featureId: receipt.featureId, designSha256: receipt.designSha256,
       scope: input.disposition.scope, rationale: input.disposition.rationale };
@@ -358,13 +387,13 @@ function committedOrWorkingTree(root, path) {
  * The caller has already proven the current approval. Null when the receipt is not that case; each recorded target must still hold the bytes the receipt recorded.
  * Returns the current targets, each replaceable only over its recorded preimage.
  */
-function refreshReceiptAfterReapproval(root, stored, receipt, targets) {
+function refreshReceiptAfterReapproval(root, stored, receipt, targets, modules) {
   let previous = null;
   try { previous = JSON.parse(stored); } catch { return null; }
   if (previous === null || typeof previous !== "object" || previous.schema !== receipt.schema || previous.featureId !== receipt.featureId
     || previous.planPath !== receipt.planPath || !Array.isArray(previous.targets)
     || (previous.planSha256 === receipt.planSha256 && previous.specSha256 === receipt.specSha256)) return null;
-  return replaceOverRecorded(root, previous, targets);
+  return replaceOverRecorded(root, previous, targets, modules);
 }
 
 /**
@@ -416,8 +445,8 @@ function hasDependencyCycle(modules) {
   return [...edges.keys()].some(visit);
 }
 
-/** Shared by a reopened design and a follow-up extension: each recorded target must still hold the recorded bytes and is replaceable only over them; a recorded file the new design drops is refused. */
-function replaceOverRecorded(root, previous, targets) {
+/** Shared by a reopened design and a follow-up extension: each recorded target must still hold the recorded bytes (or its sealed prefix plus sanctioned Contract Notes) and is replaceable only over them; a recorded file the new design drops is refused. */
+function replaceOverRecorded(root, previous, targets, modules = null) {
   const recorded = new Map(previous.targets.map(row => [row?.path, row?.sha256]));
   const current = new Set(targets.map(target => target.path));
   const orphaned = [...recorded.keys()].filter(path => !current.has(path) && existsSync(physical(root, path)));
@@ -425,10 +454,62 @@ function replaceOverRecorded(root, previous, targets) {
     throw Object.assign(new Error("ARCHITECTURE-DESIGN-TARGET-REMOVED"), { field: "architecture/map",
       expected: "the new design no longer names these files: delete them, commit, and run materialize-architecture again", rejectedValue: orphaned });
   }
+  const preimages = new Map();
+  const preservedNotes = new Map();
   for (const target of targets) {
-    if (recorded.has(target.path)) requireValue(existsSync(physical(root, target.path)) && hash(bytes(root, target.path)) === recorded.get(target.path), "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+    if (!recorded.has(target.path) || target.path === OVERVIEW_TARGET) continue;
+    requireValue(existsSync(physical(root, target.path)), "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+    const diskBytes = bytes(root, target.path);
+    if (hash(diskBytes) === recorded.get(target.path)) {
+      preimages.set(target.path, recorded.get(target.path));
+      continue;
+    }
+    if (CONCEPT_MAP_TARGET.test(target.path)) {
+      const split = splitConceptNotes(diskBytes);
+      if (split.hasNotes && hash(split.sealedPrefix) === recorded.get(target.path)) {
+        preimages.set(target.path, hash(diskBytes));
+        preservedNotes.set(target.path, split.notes);
+        continue;
+      }
+    }
+    requireValue(false, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
   }
-  return targets.map(target => recorded.has(target.path) ? { ...target, preimageSha256: recorded.get(target.path) } : target);
+  if (recorded.has(OVERVIEW_TARGET) && current.has(OVERVIEW_TARGET)) {
+    requireValue(existsSync(physical(root, OVERVIEW_TARGET)), "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+    const diskOverview = bytes(root, OVERVIEW_TARGET);
+    const exactOverview = hash(diskOverview) === recorded.get(OVERVIEW_TARGET);
+    let derivedOverview = false;
+    if (!exactOverview) {
+      try { derivedOverview = diskOverview === architectureOverview(root).html; } catch { derivedOverview = false; }
+    }
+    requireValue(exactOverview || derivedOverview, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+    preimages.set(OVERVIEW_TARGET, hash(diskOverview));
+  }
+  const updated = targets.map(target => {
+    const notes = preservedNotes.get(target.path) ?? "";
+    const nextBytes = notes ? `${target.bytes}${notes}` : target.bytes;
+    return preimages.has(target.path) ? { ...target, bytes: nextBytes, preimageSha256: preimages.get(target.path) } : { ...target, bytes: nextBytes };
+  });
+  if (preservedNotes.size > 0 && Array.isArray(modules)) {
+    const indexTarget = updated.find(target => target.path === "architecture/map/index.md");
+    const overviewIndex = updated.findIndex(target => target.path === OVERVIEW_TARGET);
+    if (indexTarget && overviewIndex !== -1) {
+      const digest = createHash("sha256");
+      digest.update("index\0");
+      digest.update(indexTarget.bytes);
+      const conceptSources = new Map();
+      for (const module of [...modules].sort((a, b) => a.id.localeCompare(b.id))) {
+        const source = updated.find(target => target.path === `architecture/map/${module.id}.md`)?.bytes ?? "";
+        digest.update(`${module.id}\0`);
+        digest.update(source);
+        conceptSources.set(module.id, source);
+      }
+      updated[overviewIndex] = { ...updated[overviewIndex], bytes: renderArchitectureOverview(
+        modules.map(module => ({ ...module, type: "Governed Module" })), conceptSources, digest.digest("hex"),
+      ) };
+    }
+  }
+  return updated;
 }
 
 /** Read-only authority projection: no adoption record or second PO decision is fabricated. */
@@ -507,7 +588,7 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
       const stored = bytes(root, receiptPath);
       let inheritedFrom = null;
       if (stored !== json(receipt)) {
-        const refreshed = refreshReceiptAfterReapproval(root, stored, receipt, targets);
+        const refreshed = refreshReceiptAfterReapproval(root, stored, receipt, targets, input.modules);
         if (refreshed) return { ok: true, status: "materialization-required", input, targets: refreshed, receipt, receiptPreimageSha256: hash(stored), scope: input.disposition.scope };
         // C19-F1: the receipt of a CLOSED predecessor feature is accepted when the design and every target digest are equal.
         // Only a parseable receipt of the same schema qualifies; the receipt on disk is never rewritten.
@@ -525,7 +606,7 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
         if (!equalDesign) {
           // K-13: a different design is accepted only as an addition to the closed predecessor's; everything else stays stale.
           const extended = closedPredecessor && Array.isArray(predecessor.targets) && typeof predecessor.planPath === "string" && additiveExtensionOf(root, predecessor, input)
-            ? replaceOverRecorded(root, predecessor, targets) : null;
+            ? replaceOverRecorded(root, predecessor, targets, input.modules) : null;
           if (extended !== null) {
             return { ok: true, status: "materialization-required", input, targets: extended, receipt, receiptPreimageSha256: hash(stored), scope: input.disposition.scope,
               extendsClosedFeature: { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 } };
@@ -537,12 +618,12 @@ export function inspectArchitectureDesign(rootDir, taskScope = null, deps = {}) 
             try { return hash(bytes(root, predecessor.planPath)) === predecessor.planSha256; } catch { return false; }
           })();
           requireValue(lineageIntact === true, "ARCHITECTURE-DESIGN-RECEIPT-STALE");
-          return { ok: true, status: "materialization-required", input, targets: replaceOverRecorded(root, predecessor, targets), receipt, receiptPreimageSha256: hash(stored), scope: input.disposition.scope,
+          return { ok: true, status: "materialization-required", input, targets: replaceOverRecorded(root, predecessor, targets, input.modules), receipt, receiptPreimageSha256: hash(stored), scope: input.disposition.scope,
             supersedesDiscardedFeature: { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 } };
         }
         inheritedFrom = { featureId: predecessor.featureId, planPath: predecessor.planPath, designSha256: predecessor.designSha256 };
       }
-      requireValue(targets.every(target => bytes(root, target.path) === target.bytes), "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
+      requireValue(driftedDesignTargets(root, targets).length === 0, "ARCHITECTURE-DESIGN-ARTIFACT-DRIFT");
       const pendingPhysicalSurfaces = [...new Set([
         ...input.implementationSurface,
         ...input.modules.flatMap(module => [...module.publicContracts, ...module.verificationEntryPoints]),

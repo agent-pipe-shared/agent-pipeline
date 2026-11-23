@@ -35,19 +35,19 @@ export { allow, antigravityGuardPayload, bootstrapBarrierConsumeCommand, bootstr
 
 const LIFECYCLE_GUARD = join(PLUGIN_ROOT, "hooks", "guard-lifecycle-ready.mjs");
 
-// 17 / C43 (runner neutrality + Windows cold-cache headroom): the Antigravity manifest (hooks.json at the plugin root) gives this hook 45 s
-// (parity with codex-hooks.json), so the adapter's own budget sits at 42 s and LIFECYCLE_GUARD_BUDGET.capMs = Math.floor(HOOK_BUDGET_MS / 2) = 21 s
-// (preventing cold-cache Windows ETIMEDOUT at the old 14 s cap while still failing closed well inside the 45 s host timeout).
-const HOOK_BUDGET_MS = 42_000;
+// 17 / C45 (systemic Windows timeout headroom): the Antigravity manifest (hooks.json at the plugin root) gives this hook 120 s
+// so Windows invoke_subagent -> guard-dispatch.mjs (snapshotPhysicalPluginRoot + registry lock) never hits ETIMEDOUT and leaves a dead lock;
+// HOOK_BUDGET_MS sits at 110 s, LIFECYCLE_GUARD_BUDGET.capMs = Math.floor(HOOK_BUDGET_MS / 2) = 55 s, guard-dispatch = 90 s, guard-push = 30 s.
+const HOOK_BUDGET_MS = 110_000;
 
 const LIFECYCLE_GUARD_BUDGET = Object.freeze({
   capMs: Math.floor(HOOK_BUDGET_MS / 2),
-  reserveMs: 4_500,
+  reserveMs: 6_000,
 });
 
 const NESTED_GUARD_BUDGETS = Object.freeze({
-  "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET, "guard-dispatch.mjs": { capMs: 22_000, reserveMs: 4_000 },
-  "guard-push.mjs": { capMs: 16_000, reserveMs: 6_000 }, default: { capMs: 8_000, reserveMs: 5_000 },
+  "guard-lifecycle-ready.mjs": LIFECYCLE_GUARD_BUDGET, "guard-dispatch.mjs": { capMs: 90_000, reserveMs: 6_000 },
+  "guard-push.mjs": { capMs: 30_000, reserveMs: 6_000 }, default: { capMs: 15_000, reserveMs: 5_000 },
 });
 
 function remainingBudgetMs(reserveMs = 0) {

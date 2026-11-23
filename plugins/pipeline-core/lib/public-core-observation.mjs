@@ -188,21 +188,24 @@ function pathInside(root, path) {
   return rel !== "" && !rel.startsWith(`..${sep}`) && rel !== ".." && !isAbsolute(rel);
 }
 
-function physicalEntry(path, root, code) {
+function physicalEntry(path, root, code, { parentCanonical = false } = {}) {
   let info;
   try { info = lstatSync(path, { bigint: true }); } catch { fail(code); }
   if (info.isSymbolicLink()) fail("SNT-A2-PLUGIN-SYMLINK");
-  try {
-    if (!pathInside(root, path) || realpathSync(path) !== path) fail("SNT-A2-PLUGIN-PATH-UNSAFE");
-  } catch (error) {
-    if (error instanceof ObservationError) throw error;
-    fail("SNT-A2-PLUGIN-PATH-UNSAFE");
+  if (!pathInside(root, path)) fail("SNT-A2-PLUGIN-PATH-UNSAFE");
+  if (!parentCanonical) {
+    try {
+      if (realpathSync(path) !== path) fail("SNT-A2-PLUGIN-PATH-UNSAFE");
+    } catch (error) {
+      if (error instanceof ObservationError) throw error;
+      fail("SNT-A2-PLUGIN-PATH-UNSAFE");
+    }
   }
   return info;
 }
 
-function stableFile(root, path, relativePath, afterOpen) {
-  const pathBefore = physicalEntry(path, root, "SNT-A2-PLUGIN-CHANGED");
+function stableFile(root, path, relativePath, afterOpen, preStat = null) {
+  const pathBefore = preStat ?? physicalEntry(path, root, "SNT-A2-PLUGIN-CHANGED");
   if (!pathBefore.isFile() || pathBefore.nlink !== 1n) fail("SNT-A2-PLUGIN-NONREGULAR");
   let descriptor;
   try {
@@ -219,7 +222,7 @@ function stableFile(root, path, relativePath, afterOpen) {
     if (afterOpen !== undefined) afterOpen({ root, relativePath });
     const bytes = readFileSync(descriptor);
     const descriptorAfter = fstatSync(descriptor, { bigint: true });
-    const pathAfter = physicalEntry(path, root, "SNT-A2-PLUGIN-CHANGED");
+    const pathAfter = physicalEntry(path, root, "SNT-A2-PLUGIN-CHANGED", { parentCanonical: preStat !== null });
     if (!sameIdentity(descriptorBefore, descriptorAfter)
       || !sameIdentity(descriptorAfter, pathAfter)
       || descriptorAfter.size !== BigInt(bytes.length)) fail("SNT-A2-PLUGIN-CHANGED");
@@ -263,17 +266,15 @@ function snapshotPluginRoot(pluginRoot, afterOpen, rootCode) {
     try { names = readdirSync(directory).sort(lexical); } catch { fail("SNT-A2-PLUGIN-UNREADABLE"); }
     assertDirectoryStable(directory, root, expectedIdentity);
     for (const name of names) {
-      assertDirectoryStable(directory, root, expectedIdentity);
       if (name === "" || name === "." || name === ".." || name.includes("/") || name.includes("\\") || name.includes("\0")) {
         fail("SNT-A2-PLUGIN-PATH-UNSAFE");
       }
       const child = join(directory, name);
       const relativePath = [...parts, name].join("/");
-      const info = physicalEntry(child, root, "SNT-A2-PLUGIN-CHANGED");
-      if (info.isDirectory()) visit(child, [...parts, name], info);
-      else if (info.isFile()) files.push(stableFile(root, child, relativePath, afterOpen));
+      const info = physicalEntry(child, root, "SNT-A2-PLUGIN-CHANGED", { parentCanonical: true });
+      if (info.isDirectory()) visit(child, [...parts, name], physicalEntry(child, root, "SNT-A2-PLUGIN-CHANGED"));
+      else if (info.isFile()) files.push(stableFile(root, child, relativePath, afterOpen, info));
       else fail("SNT-A2-PLUGIN-NONREGULAR");
-      assertDirectoryStable(directory, root, expectedIdentity);
     }
     assertDirectoryStable(directory, root, expectedIdentity);
   }
