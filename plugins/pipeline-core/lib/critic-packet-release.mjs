@@ -11,6 +11,7 @@
  */
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 
 export const CRITIC_PACKET_RELEASE_AUDIT_SCHEMA = "pipeline.critic-packet-release-audit.v1";
 export const CRITIC_PACKET_RELEASE_RESULT_SCHEMA = "pipeline.critic-packet-release.v1";
@@ -51,7 +52,11 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
   const state = readJson(join(packetDir, "state.json"), "CPR-STATE");
   if (typeof state?.phase !== "string") fail("CPR-STATE");
   if (!RELEASABLE.has(state.phase)) fail("CPR-PHASE");
-  if (existsSync(releasedDir)) physicalDir(releasedDir, "CPR-RELEASED-DIR"); else mkdirSync(releasedDir, { mode: 0o700 });
+  if (existsSync(releasedDir)) physicalDir(releasedDir, "CPR-RELEASED-DIR");
+  else {
+    mkdirSync(releasedDir, { mode: 0o700 });
+    if (process.platform === "win32") hardenWindowsPrivateDirectory(releasedDir);
+  }
   if (existsSync(parked)) fail("CPR-ALREADY-PARKED");
   // The audit record is durable before the packet moves; a crash in between leaves a retryable, never a silent, state.
   const record = {

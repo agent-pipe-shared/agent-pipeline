@@ -6,7 +6,6 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { discoverRepository } from "./worktree-lifecycle.mjs";
 import { derivePoGateRepositoryFingerprint } from "./po-gate-authority.mjs";
-import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
 import { admitReviewAttempt, sha256Canonical } from "./review-economy.mjs";
 import { isSuccessfulSpawn } from "./successful-spawn.mjs";
 import { createDiagnosticBundle } from "./critic-diagnostic-packet.mjs";
@@ -16,17 +15,25 @@ import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-pa
 import { normalizePacketPath, inspectCandidatePacket, inspectClaimedCandidatePacket } from "./critic-packet-checkout.mjs";
 import { readCriticCourseAdmission } from "./critic-course-admission.mjs";
 import { receiptMatchesVerdict } from "./critic-round-pass.mjs";
-import { CORRECTION, DECLARATION, GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, HELD_LOCK_DETAIL, ID, LEGACY_CORRECTION_KEY, LOCK_OWNER_FILE, MAX_BATCH_DELTA_ORDINAL, MEMBER, OID, REGISTRATION, SHA, assertNamespace, boundIndex, compare, directory, eq, exact, fail, genericCriticBatchIo, hostIdentity, indexPath, indexValue, invoke, lockOwnerRecord, logical, packetConsumed, packetDigest, paths, physicalStep, procStartTicks, readLockOwner, ref, registration, releaseActionsOf, reservationAt, reservationFile, reservations, shape, stableJson, unlocked, writeLockOwner } from "./critic-generic-batch-support.mjs";
+import { CORRECTION, DECLARATION, GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, HELD_LOCK_DETAIL, ID, LEGACY_CORRECTION_KEY, LOCK_OWNER_FILE, MAX_BATCH_DELTA_ORDINAL, MEMBER, OID, REGISTRATION, SHA, aclPlatform, assertNamespace, boundIndex, compare, directory, eq, exact, fail, genericCriticBatchIo, hostIdentity, indexPath, indexValue, invoke, lockOwnerRecord, logical, packetConsumed, packetDigest, paths, physicalStep, procStartTicks, readLockOwner, ref, registration, releaseActionsOf, reservationAt, reservationFile, reservations, shape, stableJson, unlocked, writeLockOwner } from "./critic-generic-batch-support.mjs";
 
 export { GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, GenericCriticBatchError, genericCriticBatchIo } from "./critic-generic-batch-support.mjs";
 
 let activeTransaction = null;
 
+const WIN_DIR_FSYNC_UNSUPPORTED = new Set(["EPERM", "EINVAL", "EISDIR", "EACCES", "ENOTSUP"]);
+
 function createDirectory(p) {
   if (!existsSync(p)) {
     mkdirSync(p, { mode: 0o700 });
     if (activeTransaction) activeTransaction.dirty = true;
-    if (process.platform === "win32" && hardenWindowsPrivateDirectory(p).status !== "secure") fail("CGB-PHYSICAL");
+    if (aclPlatform() === "win32") {
+      const hardened = genericCriticBatchIo.hardenWindowsPrivateDirectoryFn(p);
+      if (hardened?.status !== "secure") fail("CGB-PHYSICAL", `CGB-PHYSICAL: createDirectory hardening failed (windows-acl=${hardened?.status ?? "unavailable"}${hardened?.reason ? `: ${hardened.reason}` : ""}).`);
+    }
+  } else if (aclPlatform() === "win32" && genericCriticBatchIo.assessWindowsPrivatePathFn(p).status !== "secure") {
+    const repaired = genericCriticBatchIo.repairOwnedWindowsPrivateDirectoryFn(p);
+    if (repaired?.status !== "secure") fail("CGB-PHYSICAL", `CGB-PHYSICAL: createDirectory repair failed (windows-acl=${repaired?.status ?? "unavailable"}${repaired?.reason ? `: ${repaired.reason}` : ""}).`);
   }
   directory(p);
 }
@@ -45,9 +52,9 @@ function durable(p, value) {
     parent = openSync(dirname(p), constants.O_RDONLY);
     genericCriticBatchIo.fsyncDirFn(parent);
   } catch (error) {
-    // Windows cannot fsync a directory handle (EPERM); the file fsync above stays strict and every other
-    // directory error, and EPERM on any other platform, still fails.
-    if (!(genericCriticBatchIo.platform === "win32" && error?.code === "EPERM")) physicalStep("directory-fsync", error);
+    // Windows cannot fsync a directory handle (EPERM/EINVAL/EISDIR/EACCES/ENOTSUP); the file fsync above stays strict and every other
+    // directory error, and these codes on any other platform, still fail.
+    if (!(genericCriticBatchIo.platform === "win32" && WIN_DIR_FSYNC_UNSUPPORTED.has(error?.code))) physicalStep("directory-fsync", error);
   } finally { if (parent !== undefined) closeSync(parent); }
 }
 
@@ -57,22 +64,44 @@ function git(root, args) {
   return String(r.stdout);
 }
 
+function repairWindowsControlDirs(canonical, commonPhysical) {
+  if (aclPlatform() !== "win32") return;
+  if (genericCriticBatchIo.assessWindowsPrivatePathFn(dirname(canonical)).status !== "secure") {
+    try { genericCriticBatchIo.ensureAgentPipelineRootFn(commonPhysical); } catch { /* directory() below surfaces CGB-PHYSICAL */ }
+  }
+  if (genericCriticBatchIo.assessWindowsPrivatePathFn(canonical).status !== "secure") {
+    genericCriticBatchIo.repairOwnedWindowsPrivateDirectoryFn(canonical);
+  }
+}
+
 function context(repoRoot, controlRoot, create = false) {
   const repo = discoverRepository(realpathSync(repoRoot));
-  const canonical = join(realpathSync(repo.commonDir), "agent-pipeline", "critic-packets");
+  const commonPhysical = realpathSync(repo.commonDir);
+  const canonical = join(commonPhysical, "agent-pipeline", "critic-packets");
   if (resolve(controlRoot) !== canonical || realpathSync(controlRoot) !== canonical) fail("CGB-CONTROL");
+  repairWindowsControlDirs(canonical, commonPhysical);
   directory(dirname(canonical)); directory(canonical);
   const root = join(canonical, "generic-batches");
   if (create) createDirectory(root); else if (!existsSync(root)) fail("CGB-REGISTRATION-REQUIRED");
+  if (!create && aclPlatform() === "win32" && genericCriticBatchIo.assessWindowsPrivatePathFn(root).status !== "secure") {
+    genericCriticBatchIo.repairOwnedWindowsPrivateDirectoryFn(root);
+  }
   directory(root);
   const fingerprint = derivePoGateRepositoryFingerprint({ gitCommonDir: repo.commonDir, primaryRoot: repo.primaryRoot });
-  const repository = { schema: "pipeline.critic-generic-repository.v1", repoRoot: realpathSync(repo.primaryRoot), commonDir: realpathSync(repo.commonDir), repositoryFingerprint: fingerprint };
+  const repository = { schema: "pipeline.critic-generic-repository.v1", repoRoot: realpathSync(repo.primaryRoot), commonDir: commonPhysical, repositoryFingerprint: fingerprint };
   return { root, controlRoot: canonical, fingerprint, repository,
     namespace: [canonical, root].map(p => ({ p, dev: directory(p).dev, ino: directory(p).ino })) };
 }
 
 function readContext(controlRoot) {
   const p = resolve(controlRoot);
+  if (aclPlatform() === "win32") {
+    repairWindowsControlDirs(p, dirname(dirname(p)));
+    const batches = join(p, "generic-batches");
+    if (existsSync(batches) && genericCriticBatchIo.assessWindowsPrivatePathFn(batches).status !== "secure") {
+      genericCriticBatchIo.repairOwnedWindowsPrivateDirectoryFn(batches);
+    }
+  }
   directory(dirname(p)); directory(p); directory(join(p, "generic-batches"));
   const stored = stableJson(join(p, "generic-batches", "repository.json"));
   shape(stored, ["schema", "repoRoot", "commonDir", "repositoryFingerprint"]);
@@ -85,7 +114,14 @@ function readContext(controlRoot) {
 function transaction(c, action) {
   const lock = join(c.root, "transaction.lock");
   try { mkdirSync(lock, { mode: 0o700 }); } catch (error) { if (error.code === "EEXIST") fail("CGB-HELD", HELD_LOCK_DETAIL); throw error; }
-  const held = directory(lock);
+  let held;
+  try {
+    if (aclPlatform() === "win32" && genericCriticBatchIo.assessWindowsPrivatePathFn(lock).status !== "secure") {
+      const hardened = genericCriticBatchIo.hardenWindowsPrivateDirectoryFn(lock);
+      if (hardened?.status !== "secure") fail("CGB-PHYSICAL", `CGB-PHYSICAL: transaction.lock hardening failed (windows-acl=${hardened?.status ?? "unavailable"}${hardened?.reason ? `: ${hardened.reason}` : ""}).`);
+    }
+    held = directory(lock);
+  } catch (error) { try { rmdirSync(lock); } catch {} throw error; }
   if (activeTransaction !== null) fail("CGB-HELD", HELD_LOCK_DETAIL);
   const owner = lockOwnerRecord(); const ownerPath = join(lock, LOCK_OWNER_FILE);
   try { writeLockOwner(ownerPath, owner); }

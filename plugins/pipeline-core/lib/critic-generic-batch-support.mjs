@@ -5,7 +5,8 @@ import { randomBytes, createHash } from "node:crypto";
 import { constants, closeSync, existsSync, fstatSync, fsyncSync, lstatSync, openSync, readFileSync, readdirSync, readlinkSync, realpathSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { assessWindowsPrivatePath } from "./windows-private-state.mjs";
+import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+import { ensureAgentPipelineRoot, repairOwnedWindowsPrivateDirectory } from "./hardened-private-directory.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-packet-preflight-read.mjs";
 import { normalizePacketPath } from "./critic-packet-checkout.mjs";
@@ -74,38 +75,62 @@ function samePhysical(a, b) {
     && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs;
 }
 
+export function aclPlatform() { return genericCriticBatchIo.aclPlatform ?? process.platform; }
+
 export function directory(p) {
   const s = lstatSync(p);
-  if (!s.isDirectory() || s.isSymbolicLink() || realpathSync(p) !== resolve(p)
-    || (process.platform !== "win32" && ((s.mode & 0o777) !== 0o700 || (process.getuid && s.uid !== process.getuid())))
-    || (process.platform === "win32" && assessWindowsPrivatePath(p).status !== "secure")) fail("CGB-PHYSICAL");
+  if (!s.isDirectory()) fail("CGB-PHYSICAL", "CGB-PHYSICAL: directory check failed (not-directory).");
+  if (s.isSymbolicLink()) fail("CGB-PHYSICAL", "CGB-PHYSICAL: directory check failed (symlink).");
+  if (realpathSync(p) !== resolve(p)) fail("CGB-PHYSICAL", "CGB-PHYSICAL: directory check failed (realpath-mismatch).");
+  if (aclPlatform() !== "win32") {
+    if ((s.mode & 0o777) !== 0o700 || (process.getuid && s.uid !== process.getuid())) fail("CGB-PHYSICAL", "CGB-PHYSICAL: directory check failed (posix-mode-or-uid).");
+  } else {
+    const assessed = genericCriticBatchIo.assessWindowsPrivatePathFn(p);
+    if (assessed?.status !== "secure") fail("CGB-PHYSICAL", `CGB-PHYSICAL: directory check failed (windows-acl=${assessed?.status ?? "unavailable"}${assessed?.reason ? `: ${assessed.reason}` : ""}).`);
+  }
   return s;
 }
 
 export function stableJson(p) {
   directory(dirname(p));
   const before = lstatSync(p);
-  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > 8 * 1024 * 1024
-    || (process.platform !== "win32" && ((before.mode & 0o777) !== 0o600 || (process.getuid && before.uid !== process.getuid())))
-    || (process.platform === "win32" && assessWindowsPrivatePath(p).status !== "secure")) fail("CGB-PHYSICAL");
+  if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > 8 * 1024 * 1024) {
+    fail("CGB-PHYSICAL", "CGB-PHYSICAL: file check failed (not-bounded-regular-file).");
+  }
+  if (aclPlatform() !== "win32") {
+    if ((before.mode & 0o777) !== 0o600 || (process.getuid && before.uid !== process.getuid())) fail("CGB-PHYSICAL", "CGB-PHYSICAL: file check failed (posix-mode-or-uid).");
+  } else {
+    const assessed = genericCriticBatchIo.assessWindowsPrivatePathFn(p);
+    if (assessed?.status !== "secure") fail("CGB-PHYSICAL", `CGB-PHYSICAL: file check failed (windows-acl=${assessed?.status ?? "unavailable"}${assessed?.reason ? `: ${assessed.reason}` : ""}).`);
+  }
   const fd = openSync(p, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
-    if (!samePhysical(before, fstatSync(fd))) fail("CGB-PHYSICAL");
+    if (!samePhysical(before, fstatSync(fd))) fail("CGB-PHYSICAL", "CGB-PHYSICAL: file check failed (stat-mismatch).");
     const bytes = readFileSync(fd);
     if (!samePhysical(before, fstatSync(fd)) || !samePhysical(before, lstatSync(p))) fail("CGB-STALE");
     const value = JSON.parse(bytes.toString("utf8"));
-    if (!bytes.equals(Buffer.from(canonicalJson(value)))) fail("CGB-PHYSICAL");
+    if (!bytes.equals(Buffer.from(canonicalJson(value)))) fail("CGB-PHYSICAL", "CGB-PHYSICAL: file check failed (non-canonical-json).");
     return value;
-  } catch (error) { if (error instanceof GenericCriticBatchError) throw error; fail("CGB-PHYSICAL"); }
+  } catch (error) { if (error instanceof GenericCriticBatchError) throw error; fail("CGB-PHYSICAL", `CGB-PHYSICAL: file read failed (${typeof error?.code === "string" ? error.code : error?.name ?? "unknown"}).`); }
   finally { closeSync(fd); }
 }
 
 /** Test seam (mutable, restored by tests): the public functions take exact-shape inputs, so deps cannot ride on them. */
-export const genericCriticBatchIo = { platform: process.platform, fsyncFileFn: fsyncSync, fsyncDirFn: fsyncSync };
+export const genericCriticBatchIo = {
+  platform: process.platform,
+  aclPlatform: null,
+  fsyncFileFn: fsyncSync,
+  fsyncDirFn: fsyncSync,
+  assessWindowsPrivatePathFn: assessWindowsPrivatePath,
+  hardenWindowsPrivateDirectoryFn: hardenWindowsPrivateDirectory,
+  repairOwnedWindowsPrivateDirectoryFn: repairOwnedWindowsPrivateDirectory,
+  ensureAgentPipelineRootFn: ensureAgentPipelineRoot,
+};
 
 export function physicalStep(step, error) {
-  const refusal = new GenericCriticBatchError("CGB-PHYSICAL");
-  refusal.cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
+  const cause = typeof error?.code === "string" ? error.code : typeof error?.name === "string" ? error.name : "unknown";
+  const refusal = new GenericCriticBatchError("CGB-PHYSICAL", `CGB-PHYSICAL: ${step} failed (${cause}).`);
+  refusal.cause = cause;
   refusal.step = step;
   throw refusal;
 }

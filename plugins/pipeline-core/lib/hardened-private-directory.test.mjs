@@ -862,3 +862,122 @@ describe("ensureAgentPipelineRoot (Ruling 141 D0 root entry point)", () => {
     }
   });
 });
+
+describe("C56: repairOwnedWindowsPrivateDirectory and critic-generic-batch Windows ACL hardening", () => {
+  const withDir = (prefix, fn) => {
+    const base = mkdtempSync(join(tmpdir(), prefix));
+    try { return fn(base, join(base, "target")); } finally { rmSync(base, { recursive: true, force: true }); }
+  };
+
+  test("repairOwnedWindowsPrivateDirectory repairs owned insecure dirs and refuses foreign-owned or reparse dirs", async () => {
+    const { repairOwnedWindowsPrivateDirectory } = await import("./hardened-private-directory.mjs");
+    withDir("c56-repair-", (_base, root) => {
+      mkdirSync(root);
+      const hardened = [];
+      const res = repairOwnedWindowsPrivateDirectory(root, {
+        platform: "win32",
+        observe: () => ({ observation: { exists: true, reparsePoint: false, currentOwner: "HOST\\me", owner: "HOST\\me", principals: ["HOST\\me", "BUILTIN\\Users"] } }),
+        harden: (p) => { hardened.push(p); return { status: "secure" }; },
+        assess: () => ({ status: "secure" }),
+      });
+      assert.deepEqual(res, { status: "secure", repaired: true });
+      assert.deepEqual(hardened, [root]);
+
+      const foreignHardened = [];
+      const foreign = repairOwnedWindowsPrivateDirectory(root, {
+        platform: "win32",
+        observe: () => ({ observation: { exists: true, reparsePoint: false, currentOwner: "HOST\\me", owner: "HOST\\other", principals: ["HOST\\other"] } }),
+        harden: (p) => { foreignHardened.push(p); return { status: "secure" }; },
+        assess: () => ({ status: "insecure" }),
+      });
+      assert.equal(foreign.status, "insecure");
+      assert.equal(foreign.repaired, false);
+      assert.deepEqual(foreignHardened, []);
+    });
+  });
+
+  test("critic-generic-batch directory/stableJson surface diagnostic detail on CGB-PHYSICAL and bootstrap private dir hardens on win32", async () => {
+    const { directory, genericCriticBatchIo } = await import("./critic-generic-batch-support.mjs");
+    const { ensureBootstrapPrivateDirectory } = await import("../scripts/pipeline-state-c34-1.mjs");
+    withDir("c56-cgb-", (_base, root) => {
+      mkdirSync(root, { mode: 0o700 });
+      const saved = { ...genericCriticBatchIo };
+      try {
+        genericCriticBatchIo.aclPlatform = "win32";
+        genericCriticBatchIo.assessWindowsPrivatePathFn = () => ({ status: "insecure", reason: "foreign ACE" });
+        assert.throws(
+          () => directory(root),
+          (error) => error?.code === "CGB-PHYSICAL" && /windows-acl=insecure: foreign ACE/u.test(error.message),
+        );
+      } finally {
+        Object.assign(genericCriticBatchIo, saved);
+      }
+      // ensureBootstrapPrivateDirectory hardens newly created directories on win32 before assessing.
+      const ns = join(root, "agent-pipeline");
+      const base = join(ns, "source-bootstrap");
+      const hardened = [];
+      const ok = ensureBootstrapPrivateDirectory(
+        { namespace: ns, base },
+        {
+          platform: "win32",
+          hardenWindowsPrivate: (p) => { hardened.push(p); return { status: "secure" }; },
+          assessWindowsPrivate: (p) => ({ status: hardened.includes(p) ? "secure" : "insecure" }),
+        },
+      );
+      assert.equal(ok, true);
+      assert.deepEqual(hardened, [ns, base]);
+    });
+  });
+
+  test("critic-generic-batch transaction hardens transaction.lock on win32 and removes empty lock if hardening fails", async () => {
+    const { execFileSync } = await import("node:child_process");
+    const { realpathSync, writeFileSync } = await import("node:fs");
+    const { genericCriticBatchIo, republishGenericCriticBatchIndex } = await import("./critic-generic-batch.mjs");
+    const { derivePoGateRepositoryFingerprint } = await import("./po-gate-authority.mjs");
+    const { canonicalJson } = await import("./critic-packet-preflight-read.mjs");
+    withDir("c56-txn-", (base) => {
+      const repo = realpathSync(base);
+      execFileSync("git", ["-C", repo, "init", "-q"]);
+      const commonDir = realpathSync(join(repo, ".git"));
+      const ap = join(commonDir, "agent-pipeline");
+      const controlRoot = join(ap, "critic-packets");
+      const batches = join(controlRoot, "generic-batches");
+      mkdirSync(batches, { recursive: true, mode: 0o700 });
+      const repoRecord = {
+        schema: "pipeline.critic-generic-repository.v1",
+        repoRoot: repo,
+        commonDir,
+        repositoryFingerprint: derivePoGateRepositoryFingerprint({ gitCommonDir: commonDir, primaryRoot: repo }),
+      };
+      const repoJson = join(batches, "repository.json");
+      writeFileSync(repoJson, canonicalJson(repoRecord), { mode: 0o600 });
+      const saved = { ...genericCriticBatchIo };
+      const securePaths = new Set([repoJson]);
+      const hardened = [];
+      const repaired = [];
+      try {
+        genericCriticBatchIo.aclPlatform = "win32";
+        genericCriticBatchIo.assessWindowsPrivatePathFn = (p) => ({ status: securePaths.has(p) ? "secure" : "insecure", reason: "inherited ACE" });
+        genericCriticBatchIo.ensureAgentPipelineRootFn = (common) => { const r = join(common, "agent-pipeline"); securePaths.add(r); repaired.push(r); return { path: r, repaired: true }; };
+        genericCriticBatchIo.repairOwnedWindowsPrivateDirectoryFn = (p) => { securePaths.add(p); repaired.push(p); return { status: "secure", repaired: true }; };
+        genericCriticBatchIo.hardenWindowsPrivateDirectoryFn = (p) => {
+          hardened.push(p);
+          if (p.endsWith("transaction.lock")) return { status: "insecure", reason: "simulated lock harden failure" };
+          securePaths.add(p);
+          return { status: "secure" };
+        };
+        assert.throws(
+          () => republishGenericCriticBatchIndex({ controlRoot, batchRef: { batchId: "a".repeat(32), registrationSha256: "b".repeat(64) } }),
+          (error) => error?.code === "CGB-PHYSICAL" && /transaction\.lock hardening failed.*simulated lock harden failure/u.test(error.message),
+        );
+        assert.equal(existsSync(join(batches, "transaction.lock")), false, "failed lock hardening must not leave an orphan transaction.lock");
+        assert.ok(repaired.includes(ap), "repaired pre-existing unhardened agent-pipeline root");
+        assert.ok(repaired.includes(controlRoot), "repaired pre-existing unhardened critic-packets root");
+        assert.ok(repaired.includes(batches), "repaired pre-existing unhardened generic-batches root");
+        assert.ok(hardened.some((p) => p.endsWith("transaction.lock")), "transaction attempted to harden transaction.lock");
+      } finally {
+        Object.assign(genericCriticBatchIo, saved);
+      }
+    });
+  });
+});

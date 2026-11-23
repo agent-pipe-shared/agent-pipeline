@@ -9,7 +9,8 @@ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { fileURLToPath } from "node:url";
 import { canonicalJson as canonicalPhxJson, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
 import { planFeaturePackageBootstrap, planFeaturePackageTransition, validateFeaturePackage } from "../lib/feature-package-topology.mjs";
-import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
+import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+import { repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
 import { SCHEMA_ID, statePath } from "../lib/pipeline-state-core.mjs";
 import { physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { SHA256_RE, defaultGitCandidate } from "../lib/pipeline-state-plan-approval-core.mjs";
@@ -438,11 +439,21 @@ function bootstrapPrivateDirectorySecure(path, info, deps) {
 
 export function ensureBootstrapPrivateDirectory(paths, deps = {}) {
   if (paths === null) return false;
+  const platform = deps.platform ?? process.platform;
+  const hardenWindowsPrivate = deps.hardenWindowsPrivate ?? hardenWindowsPrivateDirectory;
   try {
     for (const path of [paths.namespace, paths.base]) {
-      if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+      let created = false;
+      if (!existsSync(path)) { mkdirSync(path, { mode: 0o700 }); created = true; }
       const info = lstatSync(path);
       if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path) return false;
+      if (platform === "win32") {
+        if (created && (deps.hardenWindowsPrivate !== undefined || deps.assessWindowsPrivate === undefined)) {
+          if (hardenWindowsPrivate(path)?.status !== "secure") return false;
+        } else if (!created && deps.assessWindowsPrivate === undefined && assessWindowsPrivatePath(path).status !== "secure") {
+          repairOwnedWindowsPrivateDirectory(path);
+        }
+      }
       if (!bootstrapPrivateDirectorySecure(path, info, deps)) return false;
     }
     return true;

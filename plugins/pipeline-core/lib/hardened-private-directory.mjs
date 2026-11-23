@@ -366,3 +366,34 @@ export function ensureAgentPipelineRoot(common, {
     ? ensureWindowsRoot({ ...context, observe })
     : ensurePosixRoot({ ...context, unrecordedPosture, chmod, getuid });
 }
+
+/**
+ * C56: repair an existing insecure Windows private directory in place ONLY when it is a physical
+ * non-symlink directory owned by the current principal (the exact same ownership check
+ * `ensureWindowsRoot` uses). Foreign-owned directories, symlinks, and reparse points are never
+ * modified. Returns `{ status: "secure" | "insecure" | "unavailable", repaired: boolean, reason?: string }`.
+ */
+export function repairOwnedWindowsPrivateDirectory(path, {
+  platform = process.platform,
+  harden = hardenWindowsPrivateDirectory,
+  assess = assessWindowsPrivatePath,
+  observe = observeWindowsPrivatePath,
+} = {}) {
+  if (platform !== "win32") return { status: "secure", repaired: false };
+  const resolved = resolve(path);
+  let info;
+  try { info = lstatSync(resolved); } catch { return { status: "unavailable", repaired: false, reason: "path unreadable" }; }
+  if (!info.isDirectory() || info.isSymbolicLink()) return { status: "insecure", repaired: false, reason: "not a physical directory" };
+  const seen = observe(resolved);
+  const observation = seen?.status ? null : (seen?.observation ?? null);
+  if (observation === null) return { status: seen?.status ?? "unavailable", repaired: false, reason: seen?.reason ?? "observation unavailable" };
+  const verdict = evaluateWindowsPrivateState(observation);
+  if (verdict.status === "secure") return { status: "secure", repaired: false };
+  const ownedBySelf = evaluateWindowsPrivateState({ ...observation, principals: [observation.currentOwner] }).status === "secure";
+  if (verdict.status === "insecure" && ownedBySelf) {
+    harden(resolved);
+    const after = assess(resolved);
+    return { status: after?.status ?? "unavailable", repaired: after?.status === "secure", ...(after?.reason ? { reason: after.reason } : {}) };
+  }
+  return { status: verdict.status, repaired: false, ...(verdict.reason ? { reason: verdict.reason } : {}) };
+}

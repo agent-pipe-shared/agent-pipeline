@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: SUL-1.0
 // Guard module "session-critic-finalizer-cli-support" (layer 0), split out of session-critic-finalizer.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
-import { chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
+import { chmodSync, closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from "node:fs";
 import { isPhysicalScratchTarget } from "../lib/physical-scratch-boundary.mjs";
+import { ensureAgentPipelineRoot, repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
+import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
@@ -239,8 +241,16 @@ export function controlRootFor(repoRoot) {
   const common = realpathSync(resolve(repoRoot, gitText(repoRoot, ["rev-parse", "--git-common-dir"])));
   const parent = join(common, "agent-pipeline");
   const controlRoot = join(parent, "critic-packets");
-  mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
-  if (process.platform !== "win32") {
+  if (process.platform === "win32") {
+    ensureAgentPipelineRoot(common);
+    if (!existsSync(controlRoot)) {
+      mkdirSync(controlRoot, { mode: 0o700 });
+      hardenWindowsPrivateDirectory(controlRoot);
+    } else {
+      repairOwnedWindowsPrivateDirectory(controlRoot);
+    }
+  } else {
+    mkdirSync(controlRoot, { recursive: true, mode: 0o700 });
     chmodSync(parent, 0o700);
     chmodSync(controlRoot, 0o700);
   }

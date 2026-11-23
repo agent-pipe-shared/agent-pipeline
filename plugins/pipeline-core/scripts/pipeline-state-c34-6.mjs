@@ -16,7 +16,8 @@ import { derivePlanLifecycle, sha256CanonicalJson } from "../lib/plan-spec-state
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
 import { observeOnboardingBootstrapPlanApproval } from "../lib/onboarding-continuity.mjs";
-import { assessWindowsPrivatePath } from "../lib/windows-private-state.mjs";
+import { assessWindowsPrivatePath, hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
+import { repairOwnedWindowsPrivateDirectory } from "../lib/hardened-private-directory.mjs";
 import { SCHEMA_ID, isBlank, parseExactFlags } from "../lib/pipeline-state-core.mjs";
 import { checkPoGateAuthority, physicalRebindFile, sha256Bytes } from "../lib/pipeline-state-accepted-contract-core.mjs";
 import { DESIGN_WORKFLOW_PACKAGE_PATH_RE, PLAN_PRESENTATION_DESIGN_SCHEMA, PLAN_PRESENTATION_DWP_SCHEMA, SHA256_RE, observeDesignApprovalRequest, stateRelativePath, validPlanPresentation } from "../lib/pipeline-state-plan-approval-core.mjs";
@@ -759,11 +760,20 @@ function ensureCaseMigrationDirectory(paths, deps = {}) {
   if (paths === null) return false;
   const platform = deps.platform ?? process.platform;
   const assessWindowsPrivate = deps.assessWindowsPrivate ?? assessWindowsPrivatePath;
+  const hardenWindowsPrivate = deps.hardenWindowsPrivate ?? hardenWindowsPrivateDirectory;
   try {
     for (const path of [paths.namespace, paths.base]) {
-      if (!existsSync(path)) mkdirSync(path, { mode: 0o700 });
+      let created = false;
+      if (!existsSync(path)) { mkdirSync(path, { mode: 0o700 }); created = true; }
       const info = lstatSync(path);
       if (!info.isDirectory() || info.isSymbolicLink() || realpathSync(path) !== path) return false;
+      if (platform === "win32") {
+        if (created && (deps.hardenWindowsPrivate !== undefined || deps.assessWindowsPrivate === undefined)) {
+          if (hardenWindowsPrivate(path)?.status !== "secure") return false;
+        } else if (!created && deps.assessWindowsPrivate === undefined && assessWindowsPrivate(path).status !== "secure") {
+          repairOwnedWindowsPrivateDirectory(path);
+        }
+      }
       const secure = platform === "win32" ? assessWindowsPrivate(path).status === "secure" : (info.mode & 0o077) === 0;
       if (!secure) return false;
     }

@@ -76,6 +76,7 @@ import { readRecordedFitnessObservation, readRigorVerifyObservation } from "../l
 import { architectureVerdictLabel, currentArchitectureProjection, fitnessObservationVerdictLabel } from "../lib/architecture-verdict-label.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { describeWindowsAuthorityRefusal } from "../lib/windows-authority-readiness.mjs";
+import { hardenWindowsPrivateDirectory } from "../lib/windows-private-state.mjs";
 import { porcelainPaths } from "../lib/pipeline-owned-files.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
@@ -336,7 +337,8 @@ function mkdirPrivate(base, path) {
     current = join(current, part);
     if (existsSync(current)) continue;
     mkdirSync(current, { mode: 0o700 });
-    chmodSync(current, 0o700); // the umask may only narrow a mode; state it explicitly anyway
+    if (process.platform === "win32") hardenWindowsPrivateDirectory(current);
+    else chmodSync(current, 0o700); // the umask may only narrow a mode; state it explicitly anyway
   }
 }
 
