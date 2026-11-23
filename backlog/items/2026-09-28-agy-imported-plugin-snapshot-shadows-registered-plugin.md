@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.agy-imported-plugin-snapshot-shadows-registered-plugin
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "PO Claude handover and independent read-only verification, 2026-09-28; backlog/evidence/agy-imported-snapshot-20260928-readback.json and -verification.md. Physical stale copy/current registry and one stale-version fixture lock confirmed; exact load precedence remains pending."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 99e0fba9516f362a4bbcdfbe17a6c56313875467
+closure_evidence: plugins/pipeline-core/lib/pins/agy-imported-plugin-snapshot-shadows-registered-plugin.test.mjs
 ---
 
 # Imported Agy snapshot conflicts with the registered Pipeline source

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-packet-claimed-under-an-older-version-cannot-finalize
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-28
 sprint: alfred
 source: "PO relay of a consumer session, 2026-10-28 (see the item body)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e8834589d97d94c0d4f1e4055a5a4960ae755f29
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # A Critic packet claimed under an older plugin version cannot be finalized or released (Glossover PF-93, P0)

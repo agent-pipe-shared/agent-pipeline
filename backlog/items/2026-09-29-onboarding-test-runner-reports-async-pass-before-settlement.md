@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.onboarding-test-runner-reports-async-pass-before-settlement
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 tracking: "0.7 test integrity and bounded runtime; Source repair delivered, final candidate verification pending."
 source: "Confirmed during the PO-requested long-test optimization: source-bound216/eight-worker run run-A39Ey5 finished before900s but exited1; SECGATE2 was marked PASS before its promise rejected."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 2df172bb5f5128fdd1f332e30274334c5daa5220
+closure_evidence: plugins/pipeline-core/lib/pins/onboarding-test-runner-reports-async-pass-before-settlement.test.mjs
 ---
 
 # The onboarding runner reports async PASS before the callback settles

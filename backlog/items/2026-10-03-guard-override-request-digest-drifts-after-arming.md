@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.guard-override-request-digest-drifts-after-arming
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "Claude/Windows greenfield analysis 2026-10-03 (Claude test repo docs/pipeline-analyse-greenfield.md, finding V-3, T:1151/T:1168/T:1171)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f10fb9025e13d35a426f801d9de1fb5e5d0a561
+closure_evidence: plugins/pipeline-core/lib/pins/guard-override-request-digest-drifts-after-arming.test.mjs
 ---
 
 # A signed guard override is burnt because the request digest changes after arming

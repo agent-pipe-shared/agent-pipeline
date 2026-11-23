@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.approved-lifecycle-state-refuses-its-own-recovery-and-backlog-writes
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Live observation, Claude Code session on native Windows, 2026-10-04, feat/sprint-alfred at ae7ef5a23, lifecycle approved (between approve-plan and set-phase)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3cb138f8e8c34ab161d433f0d4aed6fd445e8c27
+closure_evidence: plugins/pipeline-core/lib/pins/approved-lifecycle-state-refuses-its-own-recovery-and-backlog-writes.test.mjs
 ---
 
 # The `approved` lifecycle state refuses its own recovery command and backlog writes

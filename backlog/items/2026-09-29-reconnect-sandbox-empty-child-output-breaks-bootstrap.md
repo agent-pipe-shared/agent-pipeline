@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.reconnect-sandbox-empty-child-output-breaks-bootstrap
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Codex reconnect reproduced: pipeline-start preflight ready, then project-onboarding-v3 inspect printed Unexpected end of JSON input because a nested Node reader received empty stdout in the managed sandbox; the same read-only command at the host boundary returned ready."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 582c9dee90c2cb2d994b8ed58159afbed4615725
+closure_evidence: plugins/pipeline-core/lib/pins/reconnect-sandbox-empty-child-output-breaks-bootstrap.test.mjs
 ---
 
 # Return a typed host recovery when nested bootstrap output is unavailable

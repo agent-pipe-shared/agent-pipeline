@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-large-tracked-inventory-reads-as-git-identity-unavailable-in-the-security-scan
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Elephant, 2026-10-29, own security scan of this repository (snapshot mode) stopped with git-identity-unavailable"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: cd5d5e591f2c90c6e7d742e0949db064a4e325a2
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # A large tracked inventory makes the security scan report git-identity-unavailable

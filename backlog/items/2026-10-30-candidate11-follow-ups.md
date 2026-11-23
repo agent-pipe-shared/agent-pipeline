@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P3
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Open items named in the candidate 11 held-patch notes (N25, N26, N29, reinstall) and a consumer report"
 done_when: manual
 ---
@@ -31,3 +31,8 @@ done_when: manual
    release-adapter carve-out of the published-tag pass has no dedicated case.
 6. Toolbox consumer: the guard refuses a Glob on `project/` (the calibration directory); the install hint does not say
    that a hook refresh is required after install.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

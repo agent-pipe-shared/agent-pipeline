@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.the-signature-command-reaches-the-po-only-after-the-blocking-wait
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-20
 source: "PO observation 2026-11-20 on a live push-signature request in Claude Code, reported by the Elephant session of the other machine (hypothesis not yet confirmed against a transcript)"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 24a8e6a7c75b5e60ae35ca21a04e7d1938555440
+closure_evidence: plugins/pipeline-core/scripts/finish-feature.test.mjs
 ---
 
 # The signing command can reach the PO only after the blocking wait that depends on the signature

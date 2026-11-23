@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.three-runner-happy-path-with-two-po-approvals
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "PO requirement after the 0.7.0 three-runner greenfield tests (local mini HTML game), 2026-10-03; Codex run needed several signatures, Claude run needed two guard-override signatures (docs/pipeline-analyse-greenfield.md in the Claude test repo, section 4)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3cb138f8e8c34ab161d433f0d4aed6fd445e8c27
+closure_evidence: plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
 ---
 
 # All three runners walk the happy path without detours and with two PO approvals

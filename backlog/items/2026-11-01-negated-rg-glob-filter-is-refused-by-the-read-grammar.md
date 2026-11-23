@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-11-01
-sprint: alfred
+sprint: batman
 source: "PO instruction (2026-11-01): glob and ls are only reads, allow them. Measured: a negated rg glob is refused; ls -lh on an admitted directory is already admitted."
 ---
 
@@ -30,3 +30,8 @@ Held patch `w11-rg-negated-glob-filters-are-read-only-d232` (decision D232): neg
 
 - Where was `ls` refused (runner, Windows PowerShell, the native Glob tool, an older installed hook)? The exact command and the denial text decide.
 - Positive filters beyond the closed extension grammar (`**/*.md`, `*.tar.gz`, `*.{md,txt}`): admit, and how far (they override ignore rules).
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

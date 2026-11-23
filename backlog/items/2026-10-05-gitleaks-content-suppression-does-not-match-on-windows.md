@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.gitleaks-content-suppression-does-not-match-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observed live on native Windows, Alfred session, 2026-10-05."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 0f617733aeb2088222d7f7f89ca03efcab6f01fa
+closure_evidence: plugins/pipeline-core/lib/pins/gitleaks-content-suppression-does-not-match-on-windows.test.mjs
 ---
 
 # gitleaks content suppression does not match on Windows

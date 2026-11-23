@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.protected-baseline-rejects-canonical-discarded-idle-state
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 source: "Actual Guard CLI positives after public onboarding, canonical discard, ready-gate validation and active governance-scope observation."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 105ed7b74a2fc883c706675b05761a57063956f9
+closure_evidence: plugins/pipeline-core/lib/pins/protected-baseline-rejects-canonical-discarded-idle-state.test.mjs
 ---
 
 # Accept the canonical optional close-history shape in protected path discovery

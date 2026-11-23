@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.capability-inventory-checker-is-red-at-head
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Elephant decision R1, 2026-10-05 (round 3 of the signed bundle, commit 866be2139)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5cc6b70066970d2b577a90b5c72f92d5ebf85602
+closure_evidence: plugins/pipeline-core/lib/pins/capability-inventory-checker-is-red-at-head.test.mjs
 ---
 
 # Capability-inventory checker is red at HEAD

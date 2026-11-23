@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.dispatch-record-log-stays-empty-despite-mandatory-phase-entries
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation 2026-10-05 (Alfred session): three Goldfish dispatches in a row; ALFRED-BACKLOG-20261005 defect 3."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: fa67c5e7ba3a83ba8e0ef2056c5ba2181e15c0ef
+closure_evidence: plugins/pipeline-core/lib/pins/dispatch-record-log-stays-empty-despite-mandatory-phase-entries.test.mjs
 ---
 
 # Dispatch-record log stays empty despite the mandatory per-phase entries

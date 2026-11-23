@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Toolbox finding N38 (2026-10-31): register-feature-package --add-delta-request refused with FPR-DELTA-TRANSPORT after a PO-signed feature-package-reconcile commit, although the evidence and the delta input were correct."
 ---
 
@@ -37,3 +37,8 @@ produced again for it.
 One predicate for both places: either the candidate choice treats a commit that changes the manifest core (a reconcile) as not evidence-only and
 takes it as the candidate, or the transport check accepts it. In both cases the refusal must name the candidate the verb chose, so the deviation
 is visible. Add a test that runs the verb with a PO-signed reconcile commit between the candidate and HEAD.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

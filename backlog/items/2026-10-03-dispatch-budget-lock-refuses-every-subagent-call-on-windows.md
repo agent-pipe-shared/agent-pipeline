@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.dispatch-budget-lock-refuses-every-subagent-call-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "Live observation, Agent-Pipeline Claude/Windows session 2026-10-03: a pipeline-core:goldfish-deep authoring dispatch (ALFRED-FR-AUTHOR-1) was refused on every tool call, including Read."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/pins/dispatch-budget-lock-refuses-every-subagent-call-on-windows.test.mjs
 ---
 
 # On native Windows every Pipeline subagent tool call is refused by the dispatch-budget lock

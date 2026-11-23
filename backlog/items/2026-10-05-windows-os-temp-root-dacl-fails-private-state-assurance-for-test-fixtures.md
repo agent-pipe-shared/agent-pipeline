@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Measurement 2026-10-05 (Alfred session, readiness follow-up RDY3), scratch IC-2 plan; ALFRED-BACKLOG-20261005 defect 13."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 18bfd534ddd8f2ee1c009540d3619d4c1caeb5f0
+closure_evidence: plugins/pipeline-core/lib/pins/windows-os-temp-root-dacl-fails-private-state-assurance-for-test-fixtures.test.mjs
 ---
 
 # Windows OS temp root DACL fails private-state assurance for every fixture under os.tmpdir()

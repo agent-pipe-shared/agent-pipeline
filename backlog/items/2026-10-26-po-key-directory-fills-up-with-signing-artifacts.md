@@ -5,7 +5,7 @@ type: workflow-improvement
 owner: pipeline
 status: open
 created: 2026-10-26
-sprint: alfred
+sprint: batman
 priority: P2
 release: 0.7.1
 source: "PO remark 2026-10-26 with a directory listing of the PO key directory on a Windows consumer machine"
@@ -51,3 +51,8 @@ Nothing tells the PO which of these are still needed, and the private key and th
 
 It is a usability and hygiene problem, not a correctness one: signing works, the PO just cannot find or trust
 their way around the directory. The key custody rules stay unchanged, so this is not a release blocker for 0.7.0.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

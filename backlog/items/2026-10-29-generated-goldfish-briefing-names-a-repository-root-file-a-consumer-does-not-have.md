@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.generated-goldfish-briefing-names-a-repository-root-file-a-consumer-does-not-have
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Glossover consumer handover PF-100, relayed by the PO 2026-10-29"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e2909ee23c240744a2478451c1c7a2173153441
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # The generated Goldfish briefing sends the agent to an obligations file at the repository root that a consumer does not have (PF-100)

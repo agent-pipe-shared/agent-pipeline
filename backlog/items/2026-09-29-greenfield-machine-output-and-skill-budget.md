@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield-machine-output-and-skill-budget
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows greenfield review M6/M7: pending asks appear twice, guard denials emit lengthy inline override instructions, and the mandatory start skill is roughly 35 KB across three runner contexts."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 01680fa2659a326bb8c8714ec6f99d2b97204858
+closure_evidence: plugins/pipeline-core/lib/pins/greenfield-machine-output-and-skill-budget.test.mjs
 ---
 
 # Bound startup and refusal output to the active runner and next action

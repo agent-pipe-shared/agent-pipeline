@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.completion-fd-suites-cannot-run-as-single-files
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observed live during the Alfred night run, 2026-10-05/06 (FANOUT-S9 regression check, S2-72 adapter suites)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e72521d25651c73665055562786ccdd4244e52ee
+closure_evidence: plugins/pipeline-core/lib/pins/completion-fd-suites-cannot-run-as-single-files.test.mjs
 ---
 
 # Suites with a hard-coded completion descriptor cannot run as single files

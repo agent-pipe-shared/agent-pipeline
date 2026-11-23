@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.antigravity-greenfield-findings-for-candidate-34
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "Forensic report of an Antigravity greenfield run on the stamp ending 700f405 (candidate 33, feature profile, signature mode), handed in by the PO on 2026-11-21 for candidate 34: fix every finding or present it for a decision"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b805574964132a35148068e1d85220e44f769e3b
+closure_evidence: specs/sprint-alfred-epic/plans/candidate-34-plan-2026-11-21.md
 ---
 
 # Findings of the Antigravity greenfield run for candidate 34

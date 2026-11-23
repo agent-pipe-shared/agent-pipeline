@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield-design-course-cost-and-proportionality
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Codex 0.7.0 greenfield review: an approximately 3 h 41 min elapsed design course ended before implementation, with three completed readiness rounds, two material authority signatures, ten local commits and no product files. The reported time split is an estimate, not measured telemetry."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3cb138f8e8c34ab161d433f0d4aed6fd445e8c27
+closure_evidence: plugins/pipeline-core/lib/pins/greenfield-design-course-cost-and-proportionality.test.mjs
 ---
 
 # Make small greenfield design courses bounded and measurable

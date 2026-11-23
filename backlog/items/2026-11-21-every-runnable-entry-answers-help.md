@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.every-runnable-entry-answers-help
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "PO tile of 2026-11-21 during candidate 33: heal text and the help of the heal routes go into 33; help for every entry goes to 0.7.1"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 48ca10b0a660d9263321de47d110d62b40ef2fc3
+closure_evidence: plugins/pipeline-core/scripts/cli-help.test.mjs
 ---
 
 # Every runnable entry answers --help, and a check keeps it that way

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.node-v24-on-windows-creates-a-real-nul-file
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live measurement with a probe, Agent-Pipeline Claude/Windows session 2026-10-05 (Node v24.19.0, win32)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: a8284bae2efddbb24064db06e8c3830802d248cc
+closure_evidence: plugins/pipeline-core/lib/pins/node-v24-on-windows-creates-a-real-nul-file.test.mjs
 ---
 
 # Node v24 on Windows creates a real `NUL` file

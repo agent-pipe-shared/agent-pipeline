@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-17
 source: "Sprint Alfred Claude continuation 2026-10-17, Route A attempt for protected patches; PO decision 2026-10-17 (fix after 0.7.0)."
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -46,3 +46,8 @@ instead of swallowing it.
 - **Rationale:** The quality package works; only Pipeline self-development is affected.
 - **Assignment (if accepted):**
 - **Date:** 2026-10-17
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

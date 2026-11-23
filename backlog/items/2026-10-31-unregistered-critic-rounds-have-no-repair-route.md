@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Toolbox finding N37 (2026-10-31): a multi-round Critic course whose rounds 2-4 were finalized before candidate 15's automatic lineage."
 ---
 
@@ -30,3 +30,8 @@ commit path (CRL-LINEAGE-UNREGISTERED), so no new course reaches this state. A c
 A repair route for an existing course: derive the missing lineage entries from the exported receipts, verify each against the packet digests,
 and register them, or refuse with a typed reason that names what is missing. The refusal text should say why the transport check fails
 (source drift against which bytes) instead of only naming the code. Out of scope for candidate 15.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

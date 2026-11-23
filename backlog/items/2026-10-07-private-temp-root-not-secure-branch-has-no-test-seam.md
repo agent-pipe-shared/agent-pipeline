@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.private-temp-root-not-secure-branch-has-no-test-seam
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "B-S1-T2 dispatch report, evidence/dispatch-record-B-S1-T2.json"
 sprint: alfred
 done_when: manual
 due: 2026-10-20
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e939278bf41fce6d190707a49bacfd3d0f988ef
+closure_evidence: plugins/pipeline-core/lib/pins/private-temp-root-not-secure-branch-has-no-test-seam.test.mjs
 ---
 
 # The private temp root's NOT_SECURE refusal has no test seam

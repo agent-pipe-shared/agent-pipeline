@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.close-gate-rejects-critic-evidence-for-attested-records
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer report N33 on 0.7.0+claude.20261030222500.21a5a8a (feature close of a live feature)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8206f861412a2e1ba233570d795ff2faf4082602
+closure_evidence: plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
 ---
 
 # The close gate rejects every Critic evidence for an orchestrator-attested record

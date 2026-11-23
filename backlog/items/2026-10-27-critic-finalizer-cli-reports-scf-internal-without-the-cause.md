@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-finalizer-cli-reports-scf-internal-without-the-cause
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer finding relayed 2026-10-27 (Glossover, PF-80): the admit step printed only SCF-INTERNAL; the real cause was found only by calling the same function directly"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 66cc41df5fdb0f13841a2145098738d244bb7300
+closure_evidence: plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
 ---
 
 # The Critic finalizer CLI prints SCF-INTERNAL and drops the real cause

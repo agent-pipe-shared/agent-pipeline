@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.model-role-bootstrap-is-always-unavailable-on-native-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-08
 source: "Live bootstrap, Agent-Pipeline Claude/Windows session 2026-10-08 (installed 0.7.0+claude.20261005202045.7170ed20, win32); cause read from source, not yet reproduced by a test."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e215c4a89c247857eda7b35232ecc88ab112f67
+closure_evidence: plugins/pipeline-core/lib/pins/model-role-bootstrap-is-always-unavailable-on-native-windows.test.mjs
 ---
 
 # Model-role bootstrap is always unavailable on native Windows

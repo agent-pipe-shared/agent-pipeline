@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield.r2.agent-frontmatter-effort-overrides-configured-route
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO observation 2026-10-26: dispatches ran at xhigh although the config routes medium"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: bdb11450cdd510cdffe9b1ca23d5cfa993a8b536
+closure_evidence: plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
 ---
 
 # Agent-Frontmatter-Effort übersteuert die konfigurierte Route

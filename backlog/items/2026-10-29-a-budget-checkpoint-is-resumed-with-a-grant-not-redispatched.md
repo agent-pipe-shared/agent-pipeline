@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-budget-checkpoint-is-resumed-with-a-grant-not-redispatched
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "PO direction 2026-10-29 (chat): Goldfish keep failing at the budget limit, splitting into small successor dispatches costs more than it saves, and 'everyone will do it wrong' unless the standard procedure is enforced; Elephant analysis the same day"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 7ad12eb2a2a735229fa06e2d9638bd7182a95f94
+closure_evidence: plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
 ---
 
 # A budget checkpoint is resumed with a grant, not re-dispatched as a successor

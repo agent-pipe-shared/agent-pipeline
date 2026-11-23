@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield.r2.ref-updating-git-runs-before-bootstrap
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO observation 2026-10-26 (WSL PC); PO decision Q18"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e6ce32bbe62b57fde3eb7fb60994b023cc697b70
+closure_evidence: plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
 ---
 
 # Ref-ändernde Git-Befehle laufen vor dem Pflicht-Bootstrap

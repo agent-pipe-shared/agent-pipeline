@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.delivery-after-the-verified-candidate-has-no-route
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer handover 2026-10-30 (findings N27 and N23); PO 2026-10-30: major, into candidate 11"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/scripts/push-prepare.test.mjs
 ---
 
 # Delivery after the verified candidate has no route

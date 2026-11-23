@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.audit-trail-keeps-raw-dispatch-evidence-and-orchestrator-attested-integrations
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "PO 2026-11-21, from §6.2 (audit trail and auditor evidence package) of the Antigravity greenfield report: record this gap and close it in candidate 34"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 48ca10b0a660d9263321de47d110d62b40ef2fc3
+closure_evidence: plugins/pipeline-core/scripts/audit-bundle.mjs
 ---
 
 # Two gaps in the auditor evidence package

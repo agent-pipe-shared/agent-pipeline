@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.antigravity-routes-name-gemini-3-models
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "PO tiles of 2026-11-21: Gemini 4 routing for Antigravity (balanced option), done in candidate 34 with a registry-pin migration, every Antigravity cell moved"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ef471b03f5115e9cf6317bce3e3f0fd73534402c
+closure_evidence: plugins/pipeline-core/lib/model-role-v3-baseline.mjs
 ---
 
 # The Antigravity routes still name Gemini 3 models

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.git-for-windows-2-56-rejects-git-config-global-nul
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "Claude/Windows session 2026-10-06: preflight pipeline-governance-unverifiable / GS-GIT-UNAVAILABLE; measured by the PO with a direct discoverRepository call and a value matrix."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 58ae0afed8f1456eb50fceb5b36eb72cbca89906
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # Git for Windows 2.56.0 rejects `GIT_CONFIG_GLOBAL=NUL`, which every hardened git spawn uses

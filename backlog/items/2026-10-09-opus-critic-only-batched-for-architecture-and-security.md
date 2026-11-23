@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.opus-critic-only-batched-for-architecture-and-security
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-09
 source: "PO general rule, 2026-10-09, Sprint Alfred Rulings 156 and 158; original item Source section"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c0c210c36f9d111cdadde98f6b28162ce63af748
+closure_evidence: plugins/pipeline-core/lib/pins/opus-critic-only-batched-for-architecture-and-security.test.mjs
 ---
 
 # Opus Critic only for critical architecture and security, once per batch, re-critic on the diff only

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.approval-verification-demands-head-equals-candidate
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-08
 source: "Haupt-PC session 2026-10-08 late, installed candidate 0.7.0+claude.20261008194106.da20519d: after restoring the device-local approval files, onboarding inspect still demanded reopen-design with DWP-READINESS-HOST-RECEIPT-INVALID; a PO-run step-by-step diagnosis (scratch/diag-readiness.mjs) located the throw."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: a62566df6ba68ad04d13e7cac716352a1191d0cf
+closure_evidence: plugins/pipeline-core/lib/pins/approval-verification-demands-head-equals-candidate.test.mjs
 ---
 
 # Implementation-boundary approval verification demands HEAD == the approved candidate

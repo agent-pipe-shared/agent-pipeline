@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.git-hook-runtime-snapshots-go-stale-after-plugin-changes
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Live observation, Claude Code session on native Windows, 2026-10-04, feat/sprint-alfred, lifecycle implementing (first commits after set-phase)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 4ea7a86b7fc257621a006f0d4b379baae6784d68
+closure_evidence: plugins/pipeline-core/lib/pins/git-hook-runtime-snapshots-go-stale-after-plugin-changes.test.mjs
 ---
 
 # Git hook runtime snapshots go stale after plugin changes, and a read from the installed plugin is refused as a cross-repo write

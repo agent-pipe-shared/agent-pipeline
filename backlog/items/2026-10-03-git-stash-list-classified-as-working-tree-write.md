@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.git-stash-list-classified-as-working-tree-write
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "Manual observation, Claude Code session on Windows, 2026-10-03, feat/sprint-alfred at a0d83ce78, lifecycle draft."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3bbdb7c121ecedd359614715f2484f26b1fbc63e
+closure_evidence: plugins/pipeline-core/lib/pins/git-stash-list-classified-as-working-tree-write.test.mjs
 ---
 
 # `git stash list` is classified as a working-tree write

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-scratch-notes-write-is-refused-again
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "Live observation, night run 2026-10-06 (Claude × native Windows × own repo): DOCCAP2 and GLREP-t2 Critic dispatches; earlier the same night FX5B, package-split and GPGL-8 Critic rounds reported notes persistence refused or unavailable."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: d760fcc6bb4b9271f7de960c7fedfc4665f8fbe8
+closure_evidence: plugins/pipeline-core/lib/pins/critic-scratch-notes-write-is-refused-again.test.mjs
 ---
 
 # Critic scratch-notes writes are refused again

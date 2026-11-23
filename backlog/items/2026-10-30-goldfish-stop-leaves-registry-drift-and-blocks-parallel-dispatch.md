@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Elephant observation 2026-10-30, candidate 11 build (nine Goldfish dispatches)"
 done_when: manual
 ---
@@ -47,3 +47,8 @@ namespace drifts under that member, which the registry refuses strictly (PF-55).
   The structural gap remains: no per-member abandon transition for a settled slice, so the registry is discarded wholesale.
 - Wanted 4 is held: `w27` (the generator no longer warns `DBG-CHECKPOINTED-OWNER` for a started slice whose recorded write scope is disjoint from the new one; an overlapping or unknown scope keeps it; `docs/parallel-work.md` states the D205 rule).
 - Wanted 3 (the integration-dependency hold) is not reproduced from the code, so nothing is built on it. Measured 2026-11-01: `orderAndCoverAdmittedSlice` (`lib/native-goldfish-host-state.mjs`) adds a `dependsOn` only when `scopesOverlap` finds an overlap with another live slice, and `scopesOverlap` reports two disjoint file lists in one directory as disjoint (a directory entry or a glob does overlap). The hold therefore comes from a real overlap in the stored queue rows, from an explicit `dependsOn` written into the queue, or from a slice that depends on one that is not integrated. Needed to go on: the queue rows (`slice-queue.json` slices with id, writeScope and dependsOn) of the N27-next-to-N25 case and the refusal reason text, which names the held slice.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-own-session-audit-export-missing
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Codex 0.7.0 greenfield review: the approved transcript recovery lists prior sessions only and cannot provide an own-session path or reliable phase/token accounting for the running session."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 62dfc76b5090a29ed611db1dcfc60315ed499307
+closure_evidence: plugins/pipeline-core/lib/pins/codex-own-session-audit-export-missing.test.mjs
 ---
 
 # Export bounded current-session audit metadata without exposing transcripts

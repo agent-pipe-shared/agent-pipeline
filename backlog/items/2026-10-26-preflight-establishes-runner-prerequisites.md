@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.preflight-establishes-runner-prerequisites
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO decision D164 (3), 2026-10-26, after the hotfix install on the WSL PC"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c0b837599fd023cc7e1b9f9db0d002c090a724e0
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # The preflight establishes runner prerequisites with the user instead of only reporting them

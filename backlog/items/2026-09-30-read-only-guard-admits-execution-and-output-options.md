@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.read-only-guard-admits-execution-and-output-options
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-30
 source: "Independent security critique of the proposed external passive-read repair; existing guard source examined before mutation."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 97c1fd9136f67a105a7e40b88338f86f1a2f9dc2
+closure_evidence: plugins/pipeline-core/lib/pins/read-only-guard-admits-execution-and-output-options.test.mjs
 ---
 
 # Close execution and output options in the passive-read guard

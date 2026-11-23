@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.guard-dispatch-suite-red-before-the-hotfix
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "D165 fix wave, 2026-10-26: baseline measurement of hooks/guard-dispatch.test.mjs in fresh clones"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b206d17cb41b61bc66903cd2b18409cf0531a97b
+closure_evidence: plugins/pipeline-core/hooks/guard-dispatch.test.mjs
 ---
 
 # The guard-dispatch suite is red at the pre-hotfix commit too

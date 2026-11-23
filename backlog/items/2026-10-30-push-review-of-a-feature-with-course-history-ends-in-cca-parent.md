@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.push-review-of-a-feature-with-course-history-ends-in-cca-parent
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 sprint: alfred
 priority: P0
 release: 0.7.0
 source: "Consumer report PF-102 follow-up relayed by the PO 2026-10-30 (installed candidate 0.7.0+claude.20261030091213.ca4e1c4)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/critic-course-admission.test.mjs
 ---
 
 # A push review of a feature with course history ends in CCA-PARENT with no route

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.scratch-must-remain-writable-across-lifecycle-states
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 sprint: alfred
 done_when: manual
 source: "PO ruling, 2026-09-27: 'scratch muss immer gehen'; live Alfred design/draft write probe and guard-lifecycle-ready.test.mjs session-capability-unavailable fixture."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c0c61a3766ee58ceec7dc4e0c314afd15432a7c4
+closure_evidence: plugins/pipeline-core/lib/pins/scratch-must-remain-writable-across-lifecycle-states.test.mjs
 ---
 
 # Keep contained scratch writes available in every lifecycle state

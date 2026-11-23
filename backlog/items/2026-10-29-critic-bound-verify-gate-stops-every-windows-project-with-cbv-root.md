@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-bound-verify-gate-stops-every-windows-project-with-cbv-root
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P0
 release: 0.7.0
 sprint: alfred
 source: "Windows consumer finding N11, relayed by the PO 2026-10-29"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 6c72f7408a69857e49de8a05479fc2c8f9824b27
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # The Critic-bound Verify gate stops the push of every Windows project with CBV-ROOT before it reads any Critic state (N11)

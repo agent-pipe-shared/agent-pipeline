@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.first-enrollment-enters-retirement-before-consent
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 source: "Actual public fresh-root onboarding qualification after delivery of the signed retirement writer."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 18c06f27b65f569a3780ebc258dd0cef5aea10ac
+closure_evidence: plugins/pipeline-core/lib/pins/first-enrollment-enters-retirement-before-consent.test.mjs
 ---
 
 # Keep first enrollment separate from retained enrollment retirement

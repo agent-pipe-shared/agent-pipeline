@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.brownfield-architecture-gate-never-passes
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 priority: P0
 release: 0.7.0
 sprint: alfred
 source: "PO relay of a consumer handover (Toolbox, Windows), 2026-10-26, on the D163 hotfix candidate; full handover with code sites, fix proposals and a regression test is on the PO's Windows machine at D:/Dev/Web/Toolbox/scratch/defekt-uebergabe-architektur-gate.md (not yet in this repository)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 837dfc353f26c4f5e0f7531bf79bd0f8c2f1f6ec
+closure_evidence: plugins/pipeline-core/lib/architecture-entry-readiness.mjs
 ---
 
 # A brownfield project never reaches implementation: the architecture gate cannot pass (D1-D5)

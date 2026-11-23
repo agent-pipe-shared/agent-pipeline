@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.claude-windows-guard-refuses-every-in-repo-read
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "Manual observation, Claude Code session on Windows, 2026-10-03; reproduced after a clean session start on feat/sprint-alfred at a0d83ce78 with the locally installed 0.7.0 candidate."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8805878f866c16e64548836460e10fcf23ee1ef5
+closure_evidence: plugins/pipeline-core/lib/pins/claude-windows-guard-refuses-every-in-repo-read.test.mjs
 ---
 
 # Claude on Windows: the lifecycle guard refuses every in-repository read

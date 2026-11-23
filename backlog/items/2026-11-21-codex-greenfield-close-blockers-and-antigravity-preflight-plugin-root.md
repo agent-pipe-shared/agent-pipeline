@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-greenfield-close-blockers-and-antigravity-preflight-plugin-root
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "Forensic close report of a Codex greenfield run on candidate 33 (stamp ending 700f405) and Antigravity Elephant bootstrap observation on candidate 33a (2026-11-21)"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 24a8e6a7c75b5e60ae35ca21a04e7d1938555440
+closure_evidence: plugins/pipeline-core/scripts/finish-feature.test.mjs
 ---
 
 # Codex greenfield close blockers and Antigravity preflight plugin-root resolution

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.protected-guard-imports-unprotected-grammar-and-classifier
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-21
 source: "PO question 2026-10-21 during the K13 package cut, specs/sprint-alfred-epic/plans/full-verify-correction-plan-2026-10-20.md K13 measurement 1"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3cb138f8e8c34ab161d433f0d4aed6fd445e8c27
+closure_evidence: plugins/pipeline-core/lib/guard/guard-split-contract.test.mjs
 ---
 
 # Protected guard sources import an unprotected command grammar and test-path classifier

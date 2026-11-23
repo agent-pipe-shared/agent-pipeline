@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.worktrees-share-onboarding-private-state-with-root-bound-intake
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Source-confirmed dependency of the approved re-enrollment correction: codex-onboarding-runtime.mjs local private-state resolver shares Git-common onboarding slots, while onboarding-continuity.mjs validates an exact physical intake root. No live cross-worktree corruption or real PO approval replay is asserted."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e215c4a89c247857eda7b35232ecc88ab112f67
+closure_evidence: plugins/pipeline-core/lib/pins/worktrees-share-onboarding-private-state-with-root-bound-intake.test.mjs
 ---
 
 # Separate selected-root onboarding ownership from shared Git storage

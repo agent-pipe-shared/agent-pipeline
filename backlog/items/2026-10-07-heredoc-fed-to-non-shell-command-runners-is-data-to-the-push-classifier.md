@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "Critic finding F5 (minor, QG-06), Q12 round 1, specs/sprint-alfred-epic/evidence/critic-2026-10-07/q12-round1.md"
 sprint: alfred
 done_when: manual
 due: 2026-10-20
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/pins/heredoc-fed-to-non-shell-command-runners-is-data-to-the-push-classifier.test.mjs
 ---
 
 # A heredoc fed to a non-shell command runner is data to the push classifier

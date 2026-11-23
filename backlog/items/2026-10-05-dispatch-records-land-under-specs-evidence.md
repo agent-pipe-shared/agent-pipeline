@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.dispatch-records-land-under-specs-evidence
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observed live, Alfred session, 2026-10-05."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b0835183429117147517aa9cf4596be33b34604d
+closure_evidence: plugins/pipeline-core/lib/pins/dispatch-records-land-under-specs-evidence.test.mjs
 ---
 
 # Dispatch records land under specs/.../evidence instead of the repository-root evidence/

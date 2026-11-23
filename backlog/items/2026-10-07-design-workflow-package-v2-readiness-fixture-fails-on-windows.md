@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-workflow-package-v2-readiness-fixture-fails-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "CLOSEOUT-T2 dispatch stop report, evidence/dispatch-record-CLOSEOUT-T2.json"
 sprint: alfred
 done_when: manual
 due: 2026-11-04
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 77e130304ca86c17ae366b5b245ba7e4ecad5efb
+closure_evidence: plugins/pipeline-core/lib/pins/design-workflow-package-v2-readiness-fixture-fails-on-windows.test.mjs
 ---
 
 # The design-workflow package v2 readiness fixture fails on Windows

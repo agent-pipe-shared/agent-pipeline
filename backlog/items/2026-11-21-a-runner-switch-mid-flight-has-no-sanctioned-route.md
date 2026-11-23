@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-runner-switch-mid-flight-has-no-sanctioned-route
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "Requirement of a consumer project's PO, relayed by its Elephant session on 2026-11-21 for plan 34: a full runner switch in the same repository on the same machine, Antigravity taking over mid-flight"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 66cc41df5fdb0f13841a2145098738d244bb7300
+closure_evidence: plugins/pipeline-core/scripts/runner-switch.mjs
 ---
 
 # A runner switch mid-flight has no sanctioned route

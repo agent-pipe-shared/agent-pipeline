@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.disjoint-signed-hgo-actions-invalidate-one-another
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "0.7 evening integration: three disjoint exact native actions were signed and armed; delivering the nine-file action changed whole-repository status and invalidated the two remaining capabilities despite unchanged tool-input digests and target preimages. See scratch/0.7-evening-signature-batch-20260929/serial-override-invalidates-disjoint-plans.md."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ffdd0e8127e0515913b030c088935ee44b12417b
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # Disjoint signed HGO actions invalidate one another after the first delivery

@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-11-01
-sprint: alfred
+sprint: batman
 source: "Consumer request relayed by the consumer session (2026-11-01, PO wish): an agent may not restart a failed CI run, nor wait for its result; the PO had to restart it by hand."
 ---
 
@@ -48,3 +48,8 @@ effect outside the machine (it spends runner minutes and can re-trigger deployme
 ## Interim route in 0.7.0
 
 The PO runs the rerun and reports the status in chat.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

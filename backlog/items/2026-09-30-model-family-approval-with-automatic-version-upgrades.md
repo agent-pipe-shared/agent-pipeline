@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.model-family-approval-with-automatic-version-upgrades
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-30
 source: "Explicit PO direction: approve new model types once; automatically select their latest version; retain old versions only on explicit PO request."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 02eb66be39fba7e28cdaf6dccbd0022a5831aa62
+closure_evidence: plugins/pipeline-core/lib/pins/model-family-approval-with-automatic-version-upgrades.test.mjs
 ---
 
 # Modellfamilien einmal freigeben, neue Versionen automatisch verwenden

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.scaffold-map-inventory-stays-design-pending-after-materialization
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-13
 source: "Codex greenfield run 3 report, point C13 (P2); PO tile 2026-11-13 places it after candidate 29"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e2252899dd393fe5f9982d25d9670cee0efe32fe
+closure_evidence: plugins/pipeline-core/lib/architecture-design.test.mjs
 ---
 
 # The scaffold map inventory stays design-pending after materialization

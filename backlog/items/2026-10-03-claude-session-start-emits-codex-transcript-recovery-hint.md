@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.claude-session-start-emits-codex-transcript-recovery-hint
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "Manual observation, Claude Code session on Windows, 2026-10-03, SessionStart:startup additional context."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c52fbaeb2d5776a0ac61efaa2d95cef34f58a0e6
+closure_evidence: plugins/pipeline-core/lib/pins/claude-session-start-emits-codex-transcript-recovery-hint.test.mjs
 ---
 
 # Claude SessionStart emits a Codex-specific transcript recovery hint

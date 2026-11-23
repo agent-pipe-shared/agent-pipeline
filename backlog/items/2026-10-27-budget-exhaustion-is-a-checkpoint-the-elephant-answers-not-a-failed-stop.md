@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.budget-exhaustion-is-a-checkpoint-the-elephant-answers-not-a-failed-stop
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "PO direction 2026-10-27: dispatches should report to the Elephant at budget exhaustion and keep running; the Elephant decides to let them run or abort"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 7ad12eb2a2a735229fa06e2d9638bd7182a95f94
+closure_evidence: plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
 ---
 
 # Budget exhaustion is a checkpoint the Elephant answers, not a failed stop

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.the-agy-installer-writes-a-machine-path-into-a-tracked-file
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-21
 source: "coverage-gaps-2026-10-19.md (Measurement gaps: 'It needs a backlog item (an installer must not write a machine path into a tracked file)'); 2026-10-21 coverage read found no item for it"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c7e5be925d9dba488a61673e0168bc3a709231d4
+closure_evidence: plugins/pipeline-core/install-agy.test.mjs
 ---
 
 # The Antigravity installer writes an absolute machine path into a tracked file

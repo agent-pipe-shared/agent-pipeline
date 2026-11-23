@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.briefing-generator-is-not-a-product-capability
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-21
 source: "PO decision D78 2026-10-21, specs/sprint-alfred-epic/plans/po-decisions-2026-10-18.md"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 95837d2bc6adafcccce5a8b1b1ffe6c2511b85ec
+closure_evidence: plugins/pipeline-core/lib/dispatch-briefing-build.mjs
 ---
 
 # The Goldfish briefing generator is sprint-local, not a product capability

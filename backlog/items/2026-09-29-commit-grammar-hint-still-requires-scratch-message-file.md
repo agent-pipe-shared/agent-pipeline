@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.commit-grammar-hint-still-requires-scratch-message-file
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 tracking: "The commit parser already accepts repeated -m and Git --trailer, but the lifecycle grammar denial and commit skill still direct ordinary multi-paragraph commits through a scratch message file."
 source: "PO feedback on 2026-09-29; guard-lifecycle-ready.mjs commitMessageFileRemediation; commit-message-policy.test.mjs CMP3a/CMP3c."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 29c83b29b8313e0d3945b86090fb03cd1010df68
+closure_evidence: plugins/pipeline-core/lib/pins/commit-grammar-hint-still-requires-scratch-message-file.test.mjs
 ---
 
 # Normal commits still receive obsolete scratch-file guidance

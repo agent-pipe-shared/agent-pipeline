@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: Greenfield finding F37 and the PO tile of 2026-11-10 placing it after 0.7.0
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -24,3 +24,8 @@ After a refused push a run can end its turn without saying that the push did not
 ## Done when
 
 A test covers a refused push followed by turn end, and the PO accepts the wording.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.early-dispatches-are-layer-packages-not-vertical-slices
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-13
 source: "Codex greenfield run 3 report, point C10 (P1); PO tile 2026-11-13 places it after candidate 29"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: bdb11450cdd510cdffe9b1ca23d5cfa993a8b536
+closure_evidence: plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
 ---
 
 # Early dispatches are layer packages, not the planned vertical slices

@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.close-feature-unreachable-without-result-authority
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer handover 2026-10-30 (finding N29, build 0.7.0+claude.20261030131902.8fc9c8b); PO direction 2026-10-30: major, into the next candidate, because work cannot be closed today"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: f2e3163c3f4c876f328c3d15d87a0f14fdca3d02
+closure_evidence: plugins/pipeline-core/scripts/close-coordinator.test.mjs
 ---
 
 # A feature whose package has no result authority cannot be closed

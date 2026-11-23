@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.bounded-reader-terminal-binding
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 sprint: alfred
 done_when: manual
 source: "Documentation-owner 2+2 course decision, 2026-09-27; source Reader skill, harness/reader-review-protocol.md, check-doc-reader-binding.mjs and release-preflight reader gate."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 9b915ddd19d9d0ffc9467884fae94ea1c8729f09
+closure_evidence: plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs
 ---
 
 # Bind a terminal Reader correction without another review loop

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.elephant-main-context-spent-on-wake-ups-and-inline-reads
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Measurement of one long Elephant session (main thread, about 1,900 API responses), Agent-Pipeline Claude/Windows 2026-10-05; first findings in scratch/elephant-load/FINDINGS.md."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: f114d7c6f4c39e0fa87ad9a78d1e1bd52da41300
+closure_evidence: plugins/pipeline-core/lib/pins/elephant-main-context-spent-on-wake-ups-and-inline-reads.test.mjs
 ---
 
 # Elephant main context spent on wake-ups and inline reads

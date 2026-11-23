@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-diagnostic-evidence-has-no-sanctioned-route-into-the-feature-manifest
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P0
 release: 0.7.0
 source: "PO relay of a consumer handover (Critic blocker on the signed-push path), 2026-10-26; the consumer's anonymised handover note is not in this repository"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e7fc393b2b912e2f031c7a85b30898c669efa492
+closure_evidence: plugins/pipeline-core/lib/critic-diagnostic-producer.mjs
 ---
 
 # The Critic cannot start: its diagnostic evidence has no sanctioned route into the feature manifest (CCA-DETERMINISTIC-UNAVAILABLE)

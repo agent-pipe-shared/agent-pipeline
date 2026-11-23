@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.draft-guard-blocks-the-sanctioned-recovery-wrappers
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "PO relay of the Toolbox consumer handover (Windows, 2026-10-26, findings D21 and the open rest of D3): phoenix-authority-revision.mjs plan|apply and materialize-architecture are refused in draft as opaque-script-execution"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 82b2566d533bab835f987552f5f6c55b86914aa0
+closure_evidence: plugins/pipeline-core/lib/guard/devplan-shell-sanctioned-recovery.test.mjs
 ---
 
 # The draft guard blocks the sanctioned recovery wrappers the agent is told to use

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-signed-candidate-worktree-admission
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-11
 source: Alfred intermediate integration attempt on 2026-10-11; native guard refusal e3e896bc94895a8415f9d4089b3124ad8183d34b4c04fc96b1c48f83a9bc517c; explicit PO requirement to fix in the next candidate
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 2d7f4bd3caf7b9511171fd83b2f50365e5d15481
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # Signed candidate integration requires an external terminal despite an exact Worktree target

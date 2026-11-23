@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.claude-greenfield-seeds-unselected-codex-targets
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows greenfield review M3: a Claude-only project enabled Codex and generated .codex targets, then reported missing Codex runtime files."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b6ef48160618d5fbc2c3452f3ee6bcd7b9315f9e
+closure_evidence: plugins/pipeline-core/lib/pins/claude-greenfield-seeds-unselected-codex-targets.test.mjs
 ---
 
 # Seed only the selected runner's native runtime

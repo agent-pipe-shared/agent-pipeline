@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Consumer handover 2026-10-30 (gate hints and command builder); PO 2026-10-30: minor, filed after 0.7.0"
 done_when: manual
 ---
@@ -27,3 +27,8 @@ command builder for `authorize-critical --kind accept-residual-critic-findings` 
 1. `push-init` names the residual-acceptance route when the bound Critic verdict is FAIL with only minor
    findings.
 2. An `authorizeCriticalResidualCommand` builder with the same copy-safe line forms as the push one.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

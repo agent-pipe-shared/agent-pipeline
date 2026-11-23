@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.approval-bound-design-package-lives-in-an-ignored-directory
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "Device switch, Claude/Windows session 2026-10-06 (IC-2d install on the second PC): onboarding inspect demanded reopen-design with DWP-PACKAGE-PHYSICAL because the approved package file does not exist on that machine."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: bcdad04c3d1f019a24400c6143983d8392124cf6
+closure_evidence: plugins/pipeline-core/lib/pins/approval-bound-design-package-lives-in-an-ignored-directory.test.mjs
 ---
 
 # The approval-bound design workflow package lives in an ignored directory

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.claude-windows-greenfield-lifecycle-not-walkable
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "PO observation after the 0.7.0 three-runner greenfield tests, 2026-10-03, and the Claude/Windows analysis in the Claude test repo (docs/pipeline-analyse-greenfield.md)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 43e524ea60eb3a6ac581c98eb69321c64d1efa41
+closure_evidence: plugins/pipeline-core/lib/pins/claude-windows-greenfield-lifecycle-not-walkable.test.mjs
 ---
 
 # Claude on Windows cannot make all required lifecycle calls

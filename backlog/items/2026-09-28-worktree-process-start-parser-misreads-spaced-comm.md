@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.worktree-process-start-parser-misreads-spaced-comm
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "Real synthetic Linux process replay on 2026-09-28; scratch/worktree-spaced-process-identity-probe.json, source 200014e939cfab9b8dcf0a82d9030955fb6c599b."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: be9d8615b14b0334d3f266ebd865b6f57c93d16a
+closure_evidence: plugins/pipeline-core/lib/pins/worktree-process-start-parser-misreads-spaced-comm.test.mjs
 ---
 
 # Worktree process ownership parses the wrong start time for spaced names

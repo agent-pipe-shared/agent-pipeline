@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Toolbox finding N36 (2026-10-31): a PO residual acceptance given the day before was invalid at feature close and had to be signed again."
 ---
 
@@ -31,3 +31,8 @@ decision is captured. A decision that was valid when it was signed becomes inval
 Check the expiry only at capture time (the consumption ledger already proves validity at the moment of acceptance), or at least make the
 refusal distinguish "missing" from "expired" and name the route: capture the acceptance again, then approve it again. To be decided by the PO:
 whether a read of an already consumed acceptance may ignore the window (the weaker reading) or the window must be extended by policy.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

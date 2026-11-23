@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.shell-classifier-faults-on-heredoc-body-text
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observed live 2026-10-05 (Alfred session)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 7e23d06ff432a6d4ed5d3f8600fd5ebc2d96aabc
+closure_evidence: plugins/pipeline-core/lib/pins/shell-classifier-faults-on-heredoc-body-text.test.mjs
 ---
 
 # Shell classifier faults on heredoc body text

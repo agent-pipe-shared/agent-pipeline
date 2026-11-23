@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.semgrep-partial-parsing-warnings-fail-the-whole-scan
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "SEMG-d / SEMG-r measurements, Alfred night 2026-10-05/06 (specs/sprint-alfred-epic/evidence/night-2026-10-05/semgrep-scanner-error.md)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 72dbaffeff521c22b64a29136e0ba818c139a246
+closure_evidence: plugins/pipeline-core/lib/pins/semgrep-partial-parsing-warnings-fail-the-whole-scan.test.mjs
 ---
 
 # semgrep partial-parsing warnings fail the whole security scan

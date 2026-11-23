@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.role-route-preflight-with-self-dispatch-fallback
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "PO requirement after the 0.7.0 three-runner greenfield tests, 2026-10-03; Claude Advisor producer failed silently (Claude test repo analysis V-2, V-11), Antigravity lacked Critic/Advisor routes."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3cb138f8e8c34ab161d433f0d4aed6fd445e8c27
+closure_evidence: plugins/pipeline-core/lib/pins/role-route-preflight-with-self-dispatch-fallback.test.mjs
 ---
 
 # Fast role-route preflight with a recorded self-dispatch fallback

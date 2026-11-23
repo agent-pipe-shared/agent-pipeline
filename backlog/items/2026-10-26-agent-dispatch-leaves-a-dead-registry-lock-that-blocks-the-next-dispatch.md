@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.agent-dispatch-leaves-a-dead-registry-lock-that-blocks-the-next-dispatch
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "Elephant session 2026-10-26 on the WSL PC: two consecutive Agent dispatches, the second refused with SDC-LOCK-HELD; plus the PO's consumer reports that user repositories cannot dispatch without an error"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: bbc5cbe220a15c1f0c1d6ad577ca7ffff0e1b3ce
+closure_evidence: plugins/pipeline-core/lib/dispatch-record-liveness.mjs
 ---
 
 # A successful Agent dispatch leaves a dead-owner registry lock that blocks the next dispatch

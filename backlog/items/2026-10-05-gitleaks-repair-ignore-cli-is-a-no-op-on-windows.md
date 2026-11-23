@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.gitleaks-repair-ignore-cli-is-a-no-op-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observed live on native Windows, Alfred session, 2026-10-05."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: a86424075bd9371a68f88f0273c5b91e230a629e
+closure_evidence: plugins/pipeline-core/lib/pins/gitleaks-repair-ignore-cli-is-a-no-op-on-windows.test.mjs
 ---
 
 # gitleaks-repair-ignore CLI is a no-op on Windows

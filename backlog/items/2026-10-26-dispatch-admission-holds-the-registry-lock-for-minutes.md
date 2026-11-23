@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.dispatch-admission-holds-the-registry-lock-for-minutes
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 priority: P0
 release: 0.7.0
 sprint: alfred
 source: "Elephant session 2026-10-26: three consecutive background Agent dispatches hung in the PreToolUse hooks (3 of 4 finished, over five minutes) and were interrupted by the PO; each interrupt left a dead registry lock; measured with a CPU profile of guard-dispatch.mjs"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3cb138f8e8c34ab161d433f0d4aed6fd445e8c27
+closure_evidence: plugins/pipeline-core/hooks/guard-dispatch.test.mjs
 ---
 
 # Dispatch admission holds the session-authority lock for minutes and gives no sign of life

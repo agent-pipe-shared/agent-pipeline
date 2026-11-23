@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-11-01
-sprint: alfred
+sprint: batman
 source: "Consumer finding (2026-11-01): close-feature step 3, `pipeline-state.mjs continuity-result-bootstrap-plan`, is refused SDC-AUTHORITY-UNAVAILABLE (companion-owning-lifecycle-context-required) in a project whose session-authority registry exists; another consumer ran the same step directly and it succeeded."
 ---
 
@@ -66,3 +66,8 @@ measured). Tile B above avoids the new issuer. D231 is NOT part of candidate 15c
 ## Interim route in 0.7.0
 
 None found by reading. The consumer must not force the registry or the member.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

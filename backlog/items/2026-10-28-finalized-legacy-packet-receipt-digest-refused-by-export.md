@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.finalized-legacy-packet-receipt-digest-refused-by-export
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-28
 sprint: alfred
 source: "PO relay of a consumer session, 2026-10-28 (see the item body)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 66cc41df5fdb0f13841a2145098738d244bb7300
+closure_evidence: plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
 ---
 
 # Export still ends in SCF-EXPORT-UNCONSUMED for a legacy packet finalized by the previous build: the receipt digest is not the one the readers compute (Glossover PF-93, third report, P0)

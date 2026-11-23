@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-phase-runs-critic-advisor-and-readiness-instead-of-one-review
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "PO statement 2026-10-07 (chat) during the Alfred revision-5 approval: critic, advisor and readiness reviewer all run in design, which is not the intended flow."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ff21799887a20fe8de87df0262c72e5a0c1a05e3
+closure_evidence: plugins/pipeline-core/lib/pins/design-phase-runs-critic-advisor-and-readiness-instead-of-one-review.test.mjs
 ---
 
 # The design phase stacks Critic rounds, a mandatory Advisor course and a readiness reviewer instead of one review before the PO decision

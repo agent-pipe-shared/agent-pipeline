@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.report-05-consumer-findings
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO consumer report pipeline-feedback-05 (findings PF-58 to PF-70, plugin 0.7.0+claude.20261025134513.977dad8), relayed 2026-10-26"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c23df261d0c3ea53b3296a7a6c1d83c81fad7d0f
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # Report 05: consumer findings after handover 04

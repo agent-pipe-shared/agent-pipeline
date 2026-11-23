@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-workflow-package-omits-contract
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "Independent provisional Codex five-source readiness comparison on 2026-09-28; scratch/codex-readiness-provisional-report.json."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8926f12863717cc2c91f045c4807298c2c48e390
+closure_evidence: plugins/pipeline-core/lib/pins/design-workflow-package-omits-contract.test.mjs
 ---
 
 # The five-source design package omits material workflow rules

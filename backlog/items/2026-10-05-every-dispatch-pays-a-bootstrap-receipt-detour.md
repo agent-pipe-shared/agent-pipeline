@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.every-dispatch-pays-a-bootstrap-receipt-detour
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation, Agent-Pipeline Claude/Windows session 2026-10-05: SST2, QP5-PREP and NULSWEEP2 dispatches."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 061e208f5b0218d137fe7614ca44635a6a2a388a
+closure_evidence: plugins/pipeline-core/lib/pins/every-dispatch-pays-a-bootstrap-receipt-detour.test.mjs
 ---
 
 # Every dispatch pays a bootstrap-receipt detour

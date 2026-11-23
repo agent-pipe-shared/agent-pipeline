@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield.r2.transfer-invalidates-plan-approval
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "Live WSL PC re-entry after the 2026-10-25 PC/runner transfer (D155)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 80c2eac9d21f5a86a145a20905024d5fdfc57624
+closure_evidence: plugins/pipeline-core/scripts/rebind-approval.test.mjs
 ---
 
 # Eine PC-/Runner-Übergabe entwertet die Planfreigabe trotz identischer PRD/Spec

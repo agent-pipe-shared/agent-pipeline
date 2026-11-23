@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-wsl-required-advisor-has-no-completable-route
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 source: "PO observation and Codex/WSL greenfield review on 2026-09-27; independently checked against the installed 0.7 Codex route and the consumer's awaiting-approval readback. See specs/sprint-alfred-epic/evidence/0.7-codex-greenfield-advisor-triage-2026-09-27.md."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f1d38376e72e27c12c0adffe711bc5799b90def
+closure_evidence: plugins/pipeline-core/lib/pins/codex-wsl-required-advisor-has-no-completable-route.test.mjs
 ---
 
 # A required Advisor must have a completable Codex/WSL route or a governed unavailable outcome

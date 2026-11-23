@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.claude-design-readiness-cannot-start-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Live observation, Agent-Pipeline Claude/Windows session 2026-10-03: three consecutive design-course readiness runs failed before any model call; a diagnostic probe located each cause."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 13a0dbc1ea647fcf8a20c48dbdd465934b589ec2
+closure_evidence: plugins/pipeline-core/lib/pins/claude-design-readiness-cannot-start-on-windows.test.mjs
 ---
 
 # Claude design readiness cannot start on native Windows

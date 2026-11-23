@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Consumer handover 2026-10-30 (finding N24, not retested on c23df26); PO 2026-10-30: minor, filed after 0.7.0"
 done_when: manual
 ---
@@ -25,3 +25,8 @@ The hint text says none of this.
 
 Either `--mode push` accepts the Critic carry input, or the `push-init` hint names the exact release-mode
 command, including what to do with an existing output file.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

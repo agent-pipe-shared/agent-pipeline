@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-11-01
-sprint: alfred
+sprint: batman
 source: "Toolbox close question (2026-11-01): a consumer feature with slices recorded only by their `Dispatch: <slice> (goldfish)` commit can close only on the audit route, and that route needs organization policy packs the consumer does not have."
 ---
 
@@ -39,3 +39,8 @@ organization. The only minimal pack in the repository is a test fixture (`lib/fe
   default, so a consumer without an organization closes on the audit route without inventing a policy.
 - B: the PO supplies a pack per consumer through the existing policy workflow; the pipeline documents the route and the minimal shape.
 - C: no change; a consumer with commit-only slices cannot close.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

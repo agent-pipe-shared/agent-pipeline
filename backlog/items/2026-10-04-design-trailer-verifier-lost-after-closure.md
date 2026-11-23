@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-trailer-verifier-lost-after-closure
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Alfred triage batch A (2026-10-04), confirmed by the Elephant with git log -S on the current branch."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 7ffc96a5076cc24a294823a19e57b320b955b910
+closure_evidence: plugins/pipeline-core/lib/pins/design-trailer-verifier-lost-after-closure.test.mjs
 ---
 
 # The design-commit trailer verifier was lost after its item was closed

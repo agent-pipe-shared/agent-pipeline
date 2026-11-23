@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.commit-producer-path-order-failures-count-against-the-tool-cap
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation 2026-10-05 (Alfred session): ALFRED-BACKLOG-20261005 defect 4."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8db1f0193101997f89b0f4666106dd30ae9401c7
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # Commit-producer path-order failures count against the hard tool cap

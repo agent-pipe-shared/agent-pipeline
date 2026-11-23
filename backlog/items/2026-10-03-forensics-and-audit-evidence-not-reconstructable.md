@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-03
 source: "0.7.0 three-runner greenfield analyses 2026-10-03: Codex report P0 (transcript reader), P1 (continuity digests), P2 (Verify null, audit index); Claude report §0/V-8; Antigravity report §2.3."
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 

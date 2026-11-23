@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.powershell-bypasses-onboarding-read-boundary
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 source: "Claude/Windows greenfield review F-02, 2026-09-27; consumer reported safe path-listing and command probes; guard source confirms PowerShell returns allow before lifecycle and read-scope checks."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ee05ce971b7f5e241f0f7efbe0dedde43a5fb883
+closure_evidence: plugins/pipeline-core/lib/pins/powershell-bypasses-onboarding-read-boundary.test.mjs
 ---
 
 # PowerShell bypasses onboarding lifecycle and outside-root read admission

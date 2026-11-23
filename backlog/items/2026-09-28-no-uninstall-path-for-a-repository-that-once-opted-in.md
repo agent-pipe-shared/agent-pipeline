@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.no-uninstall-path-for-a-repository-that-once-opted-in
 type: requirement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "PO request 2026-09-28 (read-only diagnosis session): once the Pipeline was activated in a repository, there is no sanctioned way to remove it again without deleting content or leaving something broken. Findings from source reading of scripts/project-reset.mjs, scripts/{pre-push,pre-commit,commit-msg}-hook-install.mjs, lib/project-onboarding-v3.mjs, and the ungoverned-hook probe."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 041819ac7ff21363e9f711aad7177329d7539b5c
+closure_evidence: plugins/pipeline-core/lib/pins/no-uninstall-path-for-a-repository-that-once-opted-in.test.mjs
 ---
 
 # No uninstall path for a repository that once opted in

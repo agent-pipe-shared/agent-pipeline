@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: Claude greenfield report 070_6 (F-READONLY-WIN) and the PO tile of 2026-11-10 placing it after 0.7.0
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -25,3 +25,8 @@ A greenfield run on native Windows needed to read a folder next to its project o
 ## Done when
 
 The PO accepts the allowlist behaviour on Windows and Linux, and the guard text names the configured route.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

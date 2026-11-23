@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-08
 source: "admin-step inventory (docs/admin-steps-inventory.md), decision AO"
-sprint: alfred
+sprint: batman
 done_when: manual
 due: 2026-10-31
 ---
@@ -41,3 +41,8 @@ Owner: pipeline; due 2026-10-31.
 - **Rationale:** decision AO: automatable admin step.
 - **Assignment (if accepted):** post-0.7.0 automation lane unless pulled in.
 - **Date:** 2026-10-08
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

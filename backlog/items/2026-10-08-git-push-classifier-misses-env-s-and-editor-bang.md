@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.git-push-classifier-misses-env-s-and-editor-bang
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-08
 source: "Critic record pr-s1-full.md PR-F1 (shared gaps)"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 1e2592108d510931724e2e3847aa3092206f179b
+closure_evidence: plugins/pipeline-core/lib/pins/git-push-classifier-misses-env-s-and-editor-bang.test.mjs
 ---
 
 # git push classifier misses env -S and editor bang

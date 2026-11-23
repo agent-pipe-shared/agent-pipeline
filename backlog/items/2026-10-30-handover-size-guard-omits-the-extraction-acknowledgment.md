@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Consumer handover 2026-10-30 (finding N28); PO 2026-10-30: minor, filed after 0.7.0"
 done_when: manual
 ---
@@ -24,3 +24,8 @@ is acknowledged (ADR-0066 Decision 7). Both are intended, but the first text doe
 
 The size-guard text names the `--acknowledge-extraction-done` step (as deliberate review work, not a formality)
 or lists which sections are already acknowledged.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

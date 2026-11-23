@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-one-off-guard-warning-disarms-an-armed-override
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P2
 release: 0.7.0
 sprint: alfred
 source: "Elephant, 2026-10-29, measured while diagnosing case 17 of plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs (Pipeline Author Repair), see specs/sprint-alfred-epic/evidence/held-patches/w7-codex-pretool-author-repair-private-state-mode-q1.notes.md"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c206f3370902e9549c5a3ec624688b14d05b415b
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # A one-off warning in a guard child's stderr silently disarms a one-time override capability

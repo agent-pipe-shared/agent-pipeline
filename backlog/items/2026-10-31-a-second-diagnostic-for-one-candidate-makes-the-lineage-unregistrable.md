@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Toolbox finding N44 (2026-10-31): after a second diagnostic for the same candidate, preflight, admit, finalize and export pass but the lineage cannot be registered (FPR-LINEAGE-COMPILE / CCA-DELTA-BINDING); confirmed on the consumer manifest."
 ---
 
@@ -36,3 +36,8 @@ should name the paths that differ. Meanwhile: register exactly one diagnostic pe
 
 Triage 2026-11-01 (candidate 15c): the selection half is held as `w37` (the lineage compile takes the newest matching request). The
 early refusal at registration time and the preflight/admit selection check are not built.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

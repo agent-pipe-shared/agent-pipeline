@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.close-addendum-ignores-residual-acceptance-and-course-chain
 type: defect
 owner: pipeline
-status: open
+status: closed
 done_when: manual
 release: 0.7.0
 created: 2026-10-31
 sprint: alfred
 source: "Consumer hand-over N35 of 2026-10-31, retested on the installed stamp a2099ff5f (0.7.0+claude.20261031060558.62b553e) with a read-only probe; both causes checked by the Elephant against the tree."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8206f861412a2e1ba233570d795ff2faf4082602
+closure_evidence: plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
 ---
 
 # The close addendum refuses a course closed by residual acceptance and covers only one round's range (N35)

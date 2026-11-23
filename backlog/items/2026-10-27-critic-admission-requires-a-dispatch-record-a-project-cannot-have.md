@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-admission-requires-a-dispatch-record-a-project-cannot-have
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 priority: P0
 release: 0.7.0
 sprint: alfred
 source: "Consumer blocker relayed 2026-10-27 (Glossover, PF-79, handover-07 Nachtrag 2) on the installed build 0.7.0+claude.20261026222010.17e002a: Epic 1 cannot start its Critic, so there is no signed push"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: a7359e4d3ca6b44a16d501063d45c55340fadc2a
+closure_evidence: plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
 ---
 
 # The last step before the Critic (packet admission) demands a dispatch record the project cannot honestly have

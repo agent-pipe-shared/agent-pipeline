@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.windows-greenfield-scratch-write-denied
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows 11 greenfield review B1: intake-required rejected native absolute Write and PowerShell scratch paths."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e215c4a89c247857eda7b35232ecc88ab112f67
+closure_evidence: plugins/pipeline-core/lib/pins/windows-greenfield-scratch-write-denied.test.mjs
 ---
 
 # Admit physically contained Windows scratch writes during onboarding

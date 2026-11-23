@@ -3,11 +3,15 @@ schema: "pipeline.backlog-item.v1"
 id: "pipeline.the-pipeline-does-not-meet-the-module-and-size-rules-it-imposes-on-projects"
 type: "defect"
 owner: "pipeline"
-status: "open"
+status: closed
 created: "2026-11-19"
 source: "PO observation 2026-11-19 (the Pipeline's own modules probably break the boundaries it enforces), measured with architecture-boundary-check.mjs and a size and import survey of the candidate 32 tree"
 sprint: "alfred"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 66f72e27a745e02a1f976e52c4befacd776d19fc
+closure_evidence: scripts/arch-release-numbers.mjs
 ---
 
 # The Pipeline does not meet the module and size rules it imposes on projects

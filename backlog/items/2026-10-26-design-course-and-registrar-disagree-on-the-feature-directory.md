@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-course-and-registrar-disagree-on-the-feature-directory
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 priority: P0
 release: 0.7.0
 sprint: alfred
 source: "PO relay of the Toolbox consumer handover (Windows, 2026-10-26, findings D7, D15, D16, D17, D24): the design course wrote the PRD and Spec to a date-prefixed folder the feature package registrar rejects; the correction cost three signatures, one passphrase ceremony, one discard-feature and one new review round"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8b1d90e2dd014721f2f4e04b6ecfac1c07e6248c
+closure_evidence: plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
 ---
 
 # The design course and the feature package registrar disagree on the spec folder; the correction is disproportionately expensive

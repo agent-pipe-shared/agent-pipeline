@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-17
 source: "Sprint Alfred Claude continuation 2026-10-17, triage of interruption-receipts.test.mjs after fixture fix e06c3df08; PO decision 2026-10-17 (backlog, after 0.7.0)."
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -40,3 +40,8 @@ all. That is a design question, not a mechanical fix.
 
 - `specs/sprint-alfred-epic/evidence/windows-verify-sample-20261017.md`,
   triage table, row interruption-receipts.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

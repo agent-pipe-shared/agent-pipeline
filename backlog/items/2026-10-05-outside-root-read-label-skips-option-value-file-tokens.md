@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.outside-root-read-label-skips-option-value-file-tokens
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Round-2/3 review of the read-target fixes in the signed bundle commit 866be2139, left over from finding F-2; Alfred session 2026-10-05."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e601dfd23318a7cdd7f87e0796797abb736ebe03
+closure_evidence: plugins/pipeline-core/lib/pins/outside-root-read-label-skips-option-value-file-tokens.test.mjs
 ---
 
 # Outside-root read label does not verify option-value file tokens

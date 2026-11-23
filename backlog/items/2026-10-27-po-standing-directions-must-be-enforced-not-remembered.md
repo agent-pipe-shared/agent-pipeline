@@ -7,7 +7,7 @@ status: open
 created: 2026-10-27
 priority: P1
 release: 0.8.0
-sprint: alfred
+sprint: batman
 source: "Elephant session 2026-10-27: after a context compaction three acknowledged PO directions were dropped; PO direction that hooks, templates and hand-backs carry such rules fresh"
 done_when: manual
 ---
@@ -51,3 +51,8 @@ are projected into the places the agent reads at the moment it acts.
 ## Not wanted
 
 A new tracked directions file, a longer CLAUDE.md, or reliance on per-user memory.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

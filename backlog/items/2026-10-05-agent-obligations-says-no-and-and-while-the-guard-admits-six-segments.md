@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.agent-obligations-says-no-and-and-while-the-guard-admits-six-segments
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observation 2026-10-05 (Alfred session): ALFRED-BACKLOG-20261005 defect 6."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8c9597e042f8880b63234d2ca7ba839cdcb255cd
+closure_evidence: plugins/pipeline-core/lib/pins/agent-obligations-says-no-and-and-while-the-guard-admits-six-segments.test.mjs
 ---
 
 # agent-obligations section 1 says "No `&&`" while the guard admits up to six `&&` segments

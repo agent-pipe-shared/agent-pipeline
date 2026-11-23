@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield.r2.windows-lock-release-postcondition
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-25
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO-supplied second Greenfield reports, consolidated under D152"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ab6eab48a737aef25bdaba7466d94035dbd012ad
+closure_evidence: plugins/pipeline-core/scripts/win-authority-rest.test.mjs
 ---
 
 # Windows-Lockfreigabe meldet tatsächlichen Zustand trotz Sync-Fehler korrekt

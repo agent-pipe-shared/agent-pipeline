@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.governance-scope-rejects-readonly-host-git-control
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 done_when: manual
 sprint: alfred
 source: "Complete original onboarding run and physical host-layout contract analysis, 2026-09-29."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ce86fc0c08cb30497d9c5a77933dd669230290e3
+closure_evidence: plugins/pipeline-core/lib/pins/governance-scope-rejects-readonly-host-git-control.test.mjs
 ---
 
 # Governance enrollment rejects the supported readonly host Git control mount

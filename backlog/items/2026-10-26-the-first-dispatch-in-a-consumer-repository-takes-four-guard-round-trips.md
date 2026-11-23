@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.the-first-dispatch-in-a-consumer-repository-takes-four-guard-round-trips
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO consumer run 2026-10-26: about eight minutes and two dozen tool calls for a first native dispatch that was still not admitted"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: de4956085cbae9efded7cd60ce1734253c30e783
+closure_evidence: plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
 ---
 
 # The first dispatch in a consumer repository takes four guard round-trips and still fails

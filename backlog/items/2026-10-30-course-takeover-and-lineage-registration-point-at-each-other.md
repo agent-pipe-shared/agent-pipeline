@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.course-takeover-and-lineage-registration-point-at-each-other
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 sprint: alfred
 priority: P0
 release: 0.7.0
 source: "Consumer report relayed by the PO 2026-10-30 (installed 0.7.0 candidate, after the hook refresh)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/critic-course-admission.test.mjs
 ---
 
 # The course takeover and the lineage registration point at each other

@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Toolbox finding N45 (2026-10-31) and PO decision D227: a live feature has a Critic major that concerns commit trailers of past commits and cannot be corrected by a commit."
 ---
 
@@ -35,3 +35,8 @@ today.
 
 A kernel slice (deep Goldfish): the class field in the signed intent and the private record, the severity check keyed on it, the close
 projection and the refusal text naming the class, tests with a revert proof, a chain run through accept, approve and close. Candidate 15b.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

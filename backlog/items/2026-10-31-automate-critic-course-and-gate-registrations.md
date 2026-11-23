@@ -7,7 +7,7 @@ status: open
 created: 2026-10-31
 priority: P1
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "PO decision D223 (2026-10-31) after the Glossover Critic-course loops: every refusal names the next command, but a human or agent still has to run it at every round"
 done_when: manual
 ---
@@ -51,3 +51,8 @@ Delta request: only a path skeleton (changed paths, empty invariant map) is prep
 
 The PO's residual acceptance (`approve-residual-acceptance`), stamping, installation, push approval and handover
 rotation are decisions or gates and stay human steps. gitleaks fingerprints for new findings stay a review decision.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

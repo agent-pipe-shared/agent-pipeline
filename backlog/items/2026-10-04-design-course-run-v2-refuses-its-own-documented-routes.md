@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-course-run-v2-refuses-its-own-documented-routes
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Live observation, Agent-Pipeline Claude/Windows session 2026-10-03/04 while walking the Alfred design course; confirmed in source."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/pins/design-course-run-v2-refuses-its-own-documented-routes.test.mjs
 ---
 
 # `design-course-session --run-v2` refuses its own documented routes

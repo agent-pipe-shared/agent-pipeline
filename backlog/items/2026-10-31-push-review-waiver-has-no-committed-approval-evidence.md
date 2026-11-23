@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.push-review-waiver-has-no-committed-approval-evidence
 type: defect
 owner: pipeline
-status: open
+status: closed
 done_when: manual
 release: 0.7.0
 created: 2026-10-31
 sprint: alfred
 source: "D214 slice of candidate 14 (2026-10-31): the build stopped at its own stop condition; evidence survey in specs/sprint-alfred-epic/evidence/held-patches/w8-d214-committed-rigor-source-for-the-push-review-waiver.notes.md."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/scripts/push-prepare.test.mjs
 ---
 
 # The independent-review waiver for an approved mini feature cannot be proven from committed bytes (D214 blocked)

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.installed-design-trailer-example-is-rejected-by-git-guard
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 source: "Codex greenfield review B3 and independent 2026-09-27 self-application: installed obligations print `Dispatch: design (elephant)`, active Git guard rejects it."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 38827ea599ab43d0462bbcb3fa619746699ef03d
+closure_evidence: plugins/pipeline-core/lib/pins/installed-design-trailer-example-is-rejected-by-git-guard.test.mjs
 ---
 
 # Installed obligations teach a direct-design trailer that the Git guard rejects

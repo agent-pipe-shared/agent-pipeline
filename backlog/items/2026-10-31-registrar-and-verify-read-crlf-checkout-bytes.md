@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Toolbox finding N39 and its 2026-10-31 follow-up (Windows consumer, git core.autocrlf=true): verify-evidence-producer --commit fails with VEP-ADAPTER-CONFLICT, and a checkout of another commit and back makes the registrar report FTP-ARTIFACT-44/45/46."
 ---
 
@@ -43,3 +43,8 @@ evidence bytes after a `core.autocrlf` checkout) is not touched: it needs the me
 Read the committed blob (`git show <commit>:<path>`) for every digest comparison of tracked evidence and for the adapter check, or hash
 CRLF-neutral. Measure first which readers compare bytes (registrar, Verify adapter check, any evidence validator) and cover each with a test
 that runs under `core.autocrlf=true`; a native Windows run is the real check.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.unasked-advisor-export-consent-in-fresh-seed
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows greenfield review M2: fresh pipeline.user.yaml set advisor_export.consent to approved before the PO answered an export question."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 76d9fbbd69eb3e81099368d6574114e4330ca31e
+closure_evidence: plugins/pipeline-core/lib/pins/unasked-advisor-export-consent-in-fresh-seed.test.mjs
 ---
 
 # Require the PO's explicit Advisor-export choice

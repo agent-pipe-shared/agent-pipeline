@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Elephant observation 2026-10-30, baseline comparisons of the candidate 11 held patches"
 done_when: manual
 ---
@@ -107,3 +107,8 @@ Red on the plain candidate (identical in every baseline clone this session):
 
 1. Each red is fixed or restated with its intent; the onboarding suite runs every chunk even when one chunk fails.
 2. Then RIU-07..12 run inside the full suite once.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

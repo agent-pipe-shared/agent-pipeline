@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-04
 source: "Live observation, W0-3 dispatches, Claude Code session on native Windows, 2026-10-04, feat/sprint-alfred, lifecycle implementing."
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -144,3 +144,8 @@ Text sweep K59-BACKLOG-TEXT-SWEEP-3. Superseded sentences above, kept as history
 The Antigravity isolated-worktree preparation stays outside this item's acceptance (D63, deferred past 0.7.0); it is a 0.7.x follow-up. For 0.7.0 the item is accepted on Claude and Codex. Open acceptance run: a live parallel Critic plus Goldfish run on an installed host, then reading the session-authority registry (owner native-host).
 
 Source: PO decision tiles of 2026-10-23, batch 11 (`specs/sprint-alfred-epic/plans/po-decisions-2026-10-23-tiles.md`).
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-03
 source: "Claude/Windows greenfield analysis 2026-10-03 (Claude test repo docs/pipeline-analyse-greenfield.md, findings V-1, V-4, V-6, V-8) and the Agent-Pipeline Claude/Windows session of the same day."
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -163,3 +163,8 @@ Read-only survey of the open clauses that the delivery remeasure assigned to nat
 
 - **WINDOWS-INTEROP-RUN** — Run the design-course end-to-end on Windows Git Bash to present-plan with zero overrides (point 5)
   The pin's AC-207 point 5 case is a typed skip: on win32 it reads 'not implemented', so an agent first has to write the Git Bash end-to-end (fresh repo, real guards, stubbed hosts, no model call) and then run it with Windows node plus Git for Windows' bash via cmd.exe. Closes when it reaches present-plan with zero human overrides; POSIX admission is already pinned by catalogue-admit-prescribed-lifecycle-verbs.test.mjs. Authoring is real work and the run is slow (installed-hook commits 10-60 s).
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

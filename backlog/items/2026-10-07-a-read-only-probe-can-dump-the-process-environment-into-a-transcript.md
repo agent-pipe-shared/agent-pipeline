@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-read-only-probe-can-dump-the-process-environment-into-a-transcript
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "Q12 Critic round 1 disclosure, specs/sprint-alfred-epic/evidence/critic-2026-10-07/q12-round1.md; toil T46"
 sprint: alfred
 done_when: manual
 due: 2026-10-20
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3901ebee4e6663530761146768f186066600022f
+closure_evidence: plugins/pipeline-core/lib/pins/a-read-only-probe-can-dump-the-process-environment-into-a-transcript.test.mjs
 ---
 
 # A read-only probe can dump the process environment into a transcript

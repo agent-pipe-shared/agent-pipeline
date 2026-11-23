@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.pipeline-hooks-act-in-repositories-that-never-opted-in
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "PO question 2026-09-28 (read-only diagnosis session): with a global (user-scope) plugin install, must every Pipeline hook stay inert in a repository that never opted in? Measured with backlog/evidence/2026-09-28-ungoverned-hook-probe.mjs (334 hook runs, Claude + Codex + Antigravity wiring, ungoverned git and non-git fixtures, isolated HOME) plus source reading."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 99e0fba9516f362a4bbcdfbe17a6c56313875467
+closure_evidence: plugins/pipeline-core/lib/pins/pipeline-hooks-act-in-repositories-that-never-opted-in.test.mjs
 ---
 
 # Pipeline hooks act in repositories that never opted in

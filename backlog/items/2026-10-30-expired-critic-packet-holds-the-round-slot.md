@@ -7,7 +7,7 @@ status: open
 created: 2026-10-30
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Consumer handover 2026-10-30 (finding N21, not retested on c23df26); PO 2026-10-30: minor, filed after 0.7.0"
 done_when: manual
 ---
@@ -28,3 +28,8 @@ was cut off mid-sentence ("A new commit (for examp…").
    `session-critic-finalizer release` with its request shape.
 2. No refusal text is truncated.
 3. The lifetime of a claimed packet is visible in the admit result.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

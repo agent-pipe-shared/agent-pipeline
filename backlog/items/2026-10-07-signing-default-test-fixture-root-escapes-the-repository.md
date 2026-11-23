@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.signing-default-test-fixture-root-escapes-the-repository
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "CLOSEOUT-T2 dispatch stop report, evidence/dispatch-record-CLOSEOUT-T2.json"
 sprint: alfred
 done_when: manual
 due: 2026-10-20
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 08752960915d1576a7de91041feb22cecfacb1f2
+closure_evidence: plugins/pipeline-core/lib/pins/signing-default-test-fixture-root-escapes-the-repository.test.mjs
 ---
 
 # The signing-default test fixture root escapes the repository and breaks on Windows

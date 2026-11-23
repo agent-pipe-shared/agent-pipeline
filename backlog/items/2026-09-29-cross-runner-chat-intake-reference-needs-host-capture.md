@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.cross-runner-chat-intake-reference-needs-host-capture
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows greenfield review M5: the agent emitted an existing chat request twice into a scratch write, about 7k output tokens per failed attempt."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: befb0eea37e887eb5d2f6558a3fd90a1c2ad0379
+closure_evidence: plugins/pipeline-core/lib/pins/cross-runner-chat-intake-reference-needs-host-capture.test.mjs
 ---
 
 # Capture an already supplied chat turn by stable host reference

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.brownfield-implementation-entry-demands-a-greenfield-design-block
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Live observation, Claude Code session on native Windows, 2026-10-04, feat/sprint-alfred at ae7ef5a23, lifecycle approved (final design-workflow package signed and approved)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 4782553f21708ac01355ef76ebb6ca7bb6861efe
+closure_evidence: plugins/pipeline-core/lib/pins/brownfield-implementation-entry-demands-a-greenfield-design-block.test.mjs
 ---
 
 # A brownfield repository cannot enter implementation: entry readiness demands a greenfield architecture design block

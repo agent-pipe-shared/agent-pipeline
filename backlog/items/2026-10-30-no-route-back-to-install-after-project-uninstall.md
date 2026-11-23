@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.no-route-back-to-install-after-project-uninstall
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer handover 2026-10-30 (third consumer, build 0.7.0+claude.20261030131902.8fc9c8b, all observations read-only); PO direction 2026-10-30: major, into candidate 11; after an uninstall no new version can be installed"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 844ddec0c284ff23adaf5fd5aabfd3b47af65531
+closure_evidence: plugins/pipeline-core/lib/project-uninstall.test.mjs
 ---
 
 # No route back to an install after `project-uninstall`

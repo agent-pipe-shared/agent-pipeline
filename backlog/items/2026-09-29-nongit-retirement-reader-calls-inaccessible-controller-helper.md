@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.nongit-retirement-reader-calls-inaccessible-controller-helper
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 source: "Complete unfiltered four-shard Source onboarding qualification, 2026-09-29."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b6ef48160618d5fbc2c3452f3ee6bcd7b9315f9e
+closure_evidence: plugins/pipeline-core/lib/pins/nongit-retirement-reader-calls-inaccessible-controller-helper.test.mjs
 ---
 
 # Read non-Git enrollment scope through the public sealed controller

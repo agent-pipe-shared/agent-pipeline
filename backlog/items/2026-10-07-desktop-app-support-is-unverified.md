@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.desktop-app-support-is-unverified
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "PO question 2026-10-07 evening; documentation research (code.claude.com/docs desktop, desktop-wsl, hooks)"
 sprint: alfred
 done_when: manual
 due: 2026-10-20
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 19d64d4c949b48f21459aff30007917b1c54b92f
+closure_evidence: plugins/pipeline-core/lib/pins/desktop-app-support-is-unverified.test.mjs
 ---
 
 # Pipeline support in the Claude Desktop app is unverified

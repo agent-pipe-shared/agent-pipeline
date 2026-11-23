@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.sign-intent-bare-openssl-spawn-searches-the-working-directory-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "Critic round 4 (F-B) on the R7 design amendment, 2026-10-07; mechanism: Node child_process spawn with shell false on win32 resolves a bare name via libuv search_path(), which checks the current directory before PATH unless NoDefaultCurrentDirectoryInExePath is set. Not machine-verified in-session (the probe was refused by the guard)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: d49737b34cc2c87c90cedafad11ac7ad22b026e7
+closure_evidence: plugins/pipeline-core/lib/pins/sign-intent-bare-openssl-spawn-searches-the-working-directory-on-windows.test.mjs
 ---
 
 # `sign-intent` spawns a bare `openssl`, which on Windows can be taken from the working directory

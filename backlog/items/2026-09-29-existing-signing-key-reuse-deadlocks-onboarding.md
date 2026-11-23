@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.existing-signing-key-reuse-deadlocks-onboarding
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows greenfield review B2/B3: onboarding tried to import a key already at the canonical destination, while its human override needed that key."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5908b61345ac2cce0a0bff7a5dc2d2611627cc6a
+closure_evidence: plugins/pipeline-core/lib/pins/existing-signing-key-reuse-deadlocks-onboarding.test.mjs
 ---
 
 # Reuse a canonical PO key and provide attended first-anchor recovery

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation 2026-10-05 (Alfred session): ALFRED-BACKLOG-20261005 defect 10."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b16529e110d0770b4bc349aa143d5c5edd1ae9b5
+closure_evidence: plugins/pipeline-core/lib/pins/guard-push-refuses-a-read-only-git-grep-no-index-as-ambiguous-push-target.test.mjs
 ---
 
 # guard-push refuses a read-only `git grep --no-index` with "push target is not unambiguous"

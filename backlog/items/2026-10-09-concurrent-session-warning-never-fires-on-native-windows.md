@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.concurrent-session-warning-never-fires-on-native-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-09
 source: "TR-J-D2 diagnosis, specs/sprint-alfred-epic/evidence/tr-j-d-native-preflight-reds-2026-10-09.md"
 sprint: alfred
 done_when: manual
 due: 2026-10-12
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 853af051d4a9b3e16d377b71817237a301ac25d4
+closure_evidence: plugins/pipeline-core/lib/pins/concurrent-session-warning-never-fires-on-native-windows.test.mjs
 ---
 
 # The concurrent-session warning never fires on native Windows

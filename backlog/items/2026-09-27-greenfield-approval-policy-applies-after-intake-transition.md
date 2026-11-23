@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.greenfield-approval-policy-applies-after-intake-transition
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 source: "Codex/WSL greenfield review B4 and Claude/Windows greenfield review F-03, 2026-09-27; Codex historical ordering remains unverified, Claude reports guard refusals in three lifecycle phases."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 76d9fbbd69eb3e81099368d6574114e4330ca31e
+closure_evidence: plugins/pipeline-core/lib/pins/greenfield-approval-policy-applies-after-intake-transition.test.mjs
 ---
 
 # Greenfield approval preference can be applied only after an intake phase transition

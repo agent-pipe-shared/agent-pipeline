@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.follow-up-round-lineage-fails-in-session-mode
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer handover 2026-10-30 (finding N20, not retested on c23df26); PO 2026-10-30: major, into candidate 11"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 66cc41df5fdb0f13841a2145098738d244bb7300
+closure_evidence: plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
 ---
 
 # Follow-up round lineage fails in session mode

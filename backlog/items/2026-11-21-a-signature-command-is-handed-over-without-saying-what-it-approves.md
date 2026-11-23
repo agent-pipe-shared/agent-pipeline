@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-signature-command-is-handed-over-without-saying-what-it-approves
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-21
 source: "PO 2026-11-21, after the Antigravity greenfield review: with every signature command the runner must explain once, in plain terms, what the signature is for"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
 ---
 
 # A signature command is handed over without saying what it approves

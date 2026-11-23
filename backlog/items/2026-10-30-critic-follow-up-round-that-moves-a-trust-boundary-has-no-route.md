@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-follow-up-round-that-moves-a-trust-boundary-has-no-route
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer finding 2026-10-30 (Elephant session on 0.7.0+claude.20261030114801.c23df26); PO direction 2026-10-30: when a diff round is no longer admissible because too much changed, a new full run must be admissible, end to end, with no chain of follow-up errors"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/critic-course-admission.test.mjs
 ---
 
 # A Critic follow-up round that moves a trust boundary has no route

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.gitleaks-repair-does-not-check-that-the-moved-value-is-the-reviewed-one
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "FX5B Opus Critic round, 2026-10-06 (specs/sprint-alfred-epic/evidence/critic-2026-10-05/fx5b.md), observation outside the review object."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: f63ddfce293c9b03eb7de32ce7b72971bc72551f
+closure_evidence: plugins/pipeline-core/lib/pins/gitleaks-repair-does-not-check-that-the-moved-value-is-the-reviewed-one.test.mjs
 ---
 
 # The gitleaks ignore repair does not check that the moved value is the reviewed one

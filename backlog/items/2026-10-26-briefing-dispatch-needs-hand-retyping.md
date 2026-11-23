@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.briefing-dispatch-needs-hand-retyping
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "PO remarks during the D165 fix wave, 2026-10-26: the briefing generator is used permanently and must work reliably; later the same day a consumer repository session hit the same refusal on its first dispatch (CMS-ADMIN-ACCESS-01) and the PO noted that user repositories can never dispatch without an error"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 134612be2a4b2179ca84e3e0f0c5cde95b2f8687
+closure_evidence: plugins/pipeline-core/lib/briefing-file-reference.mjs
 ---
 
 # A generated briefing reaches the dispatch only by the Elephant retyping it byte-exact

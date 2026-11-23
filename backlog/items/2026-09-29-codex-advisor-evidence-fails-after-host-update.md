@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-advisor-evidence-fails-after-host-update
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Codex greenfield 0.7.0 review: a fourth design-readiness preparation failed with advisor-private-execution-binding-invalid after a plugin/host refresh, although the retained advisor-finalization document passed its structural validator."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b516d38cae913c9c760d80917a87c1953163e885
+closure_evidence: plugins/pipeline-core/lib/pins/codex-advisor-evidence-fails-after-host-update.test.mjs
 ---
 
 # Keep a sealed Advisor result readable after a host update

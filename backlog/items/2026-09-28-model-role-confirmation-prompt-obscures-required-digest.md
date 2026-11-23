@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.model-role-confirmation-prompt-obscures-required-digest
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "Attended PO model-role bootstrap: noninteractive Codex shell could not confirm; subsequent terminal input Confirm was rejected; exact displayed digest succeeded and installed bootstrap reused all seven receipts."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c4cd785a502499279fd7c16177eec27a04a01708
+closure_evidence: plugins/pipeline-core/lib/pins/model-role-confirmation-prompt-obscures-required-digest.test.mjs
 ---
 
 # Make model-role confirmation usable on the first attempt

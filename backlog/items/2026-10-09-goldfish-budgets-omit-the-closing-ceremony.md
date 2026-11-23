@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.goldfish-budgets-omit-the-closing-ceremony
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-09
 source: "toil log 2026-10-06-07, row T86"
 sprint: alfred
 done_when: manual
 due: 2026-10-31
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 79f2919f773063dcba9711c1c8101bf51cef4994
+closure_evidence: plugins/pipeline-core/lib/pins/goldfish-budgets-omit-the-closing-ceremony.test.mjs
 ---
 
 # Goldfish budgets omit the closing ceremony

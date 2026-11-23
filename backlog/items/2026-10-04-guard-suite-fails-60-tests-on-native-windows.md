@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.guard-suite-fails-60-tests-on-native-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Baseline measurement, native Windows, 2026-10-04, feat/sprint-alfred, repository copy unchanged."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 4c4599ff4c3bf0ce3a8ce439c3586d6c59376469
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # The guard suite fails 60 tests on native Windows

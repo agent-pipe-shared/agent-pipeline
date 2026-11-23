@@ -7,7 +7,7 @@ status: open
 created: 2026-10-29
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "PO, 2026-10-29 (answer to the PF-99 decision): a path in which, with a PO exception, a user repository can define further exceptions as well; Elephant triage 2026-10-29"
 done_when: manual
 ---
@@ -25,3 +25,8 @@ A route in which a consumer proposes a further, narrowly scoped exception (path 
 ## Not covered here
 
 The course-key exemption, the osv waiver and the correction-budget accounting have their own entries.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.concurrent-stop-terminal-release-livelock-under-load
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-11-14
 source: "Candidate 29d clean-clone runs (stop-pair suite NGSP7, NGSP9D) and the NGSP7 red of an earlier Full Verify"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e2252899dd393fe5f9982d25d9670cee0efe32fe
+closure_evidence: plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs
 ---
 
 # Two concurrent stops can invalidate each other's terminal release until the budget ends

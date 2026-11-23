@@ -7,7 +7,7 @@ status: open
 created: 2026-10-29
 priority: P2
 release: 0.7.1
-sprint: alfred
+sprint: batman
 source: "Consumer handover (PF-99 part b), 2026-10-29; Elephant triage 2026-10-29"
 done_when: manual
 ---
@@ -25,3 +25,8 @@ A documented, reviewed waiver for a scanner finding with an owner, an expiry dat
 ## Not covered here
 
 The gitleaks course-key exemption (PF-99 part a) is done separately; the consumer-defined scanner exceptions and the correction-budget accounting have their own items.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

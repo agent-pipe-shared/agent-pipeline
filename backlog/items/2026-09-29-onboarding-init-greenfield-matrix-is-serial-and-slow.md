@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.onboarding-init-greenfield-matrix-is-serial-and-slow
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 tracking: "The four targeted onboarding-init greenfield cases pass but take over six minutes because independent runner/key fixtures are sequential inside individual tests."
 source: "Focused onboarding-init test run on 2026-09-29: 4/4 pass in 368.5 seconds."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 0f3c65c28882a98392e4ff8d1c8bd4274189994e
+closure_evidence: plugins/pipeline-core/lib/pins/onboarding-init-greenfield-matrix-is-serial-and-slow.test.mjs
 ---
 
 # Greenfield onboarding tests serialize independent fixtures

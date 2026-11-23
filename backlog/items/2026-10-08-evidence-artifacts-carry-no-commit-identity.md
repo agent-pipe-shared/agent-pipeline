@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.evidence-artifacts-carry-no-commit-identity
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-08
 source: "Critic records specs/sprint-alfred-epic/evidence/critic-2026-10-07/ (rv-s1s4-full.md RV-F7, fsync-full.md Trajectory, ac34-full.md Trajectory)"
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 65d8334f24727fcd5ad2fdf7c5beb8bee77d358c
+closure_evidence: plugins/pipeline-core/lib/pins/evidence-artifacts-carry-no-commit-identity.test.mjs
 ---
 
 # Evidence artifacts carry no commit identity

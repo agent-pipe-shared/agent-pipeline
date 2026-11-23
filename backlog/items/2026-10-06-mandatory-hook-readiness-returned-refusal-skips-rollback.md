@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.mandatory-hook-readiness-returned-refusal-skips-rollback
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "HOOKREFRESH S5 Critic, finding F3 (specs/sprint-alfred-epic/evidence/critic-2026-10-05/hookrefresh-s1-s5.md)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: c17ea62e03c80e1ebdd6a73f9395524ccd3f437c
+closure_evidence: plugins/pipeline-core/lib/pins/mandatory-hook-readiness-returned-refusal-skips-rollback.test.mjs
 ---
 
 # Mandatory hook readiness rolls back only on a thrown install, not on a returned refusal

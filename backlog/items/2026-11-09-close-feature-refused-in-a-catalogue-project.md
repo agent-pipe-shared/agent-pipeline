@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-09
 source: "live Claude greenfield close on native Windows, build 0.7.0+claude.20261109080736.4b9add3, reported by the PO on 2026-11-09"
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -43,3 +43,8 @@ The fix is proven on Linux with real commands up to `push-prepare`. Native Windo
 - **Rationale:** the PO asked on 2026-11-09 for a fix so the Claude run can finish its close and push.
 - **Assignment (if accepted):** candidate 21f for CFC-1 and CFC-4, candidate 21g for CFC-2 and CFC-3.
 - **Date:** 2026-11-09
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

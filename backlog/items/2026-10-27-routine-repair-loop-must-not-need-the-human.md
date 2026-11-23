@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.routine-repair-loop-must-not-need-the-human
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "PO direction 2026-10-27: routine repairs run without asking and are only reported, as a rule for every user repository; the frequency of the repair loops must stop"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: dd7a422b12c277a3ad7e98c15448c7c67fda90d6
+closure_evidence: plugins/pipeline-core/lib/routine-repair.mjs
 ---
 
 # The routine repair loop must not need the human, and must stop recurring

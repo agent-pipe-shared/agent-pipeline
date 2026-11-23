@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.half-moved-feature-directory-locks-every-shell-and-source-write
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "PO relay of the Toolbox consumer handover (Windows, 2026-10-26, findings D14 and D18): a half-finished move of the bound spec folder locked every shell and every source write, including scratch/"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: e6ce32bbe62b57fde3eb7fb60994b023cc697b70
+closure_evidence: plugins/pipeline-core/hooks/guard-lifecycle-ready.test.mjs
 ---
 
 # A half-moved feature directory locks every shell and every source write, including the repair

@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-11-01
-sprint: alfred
+sprint: batman
 source: "Finding of the D229 core-pack slice (2026-11-01), read from the code and not executed: the feature-close audit route needs a feature package in state completed with a candidate and a Verify candidate-evidence entry, and no shipped verb writes either."
 ---
 
@@ -44,3 +44,8 @@ Triage 2026-11-01 (candidate 15d, PO exception: built by the Elephant): the gap 
 `invalid-transition` and the null candidate). The fix is held as `w38`: `register-feature-package.mjs --add-verify-evidence <path>` registers passing Verify evidence, and the first
 `feature-package-plan`/`-apply` into `verifying` binds the candidate to the current HEAD when such evidence names exactly that HEAD. A chain test ends in the audit preflight planning the package.
 Open: native Windows, a real consumer run, Full Verify, Critic, acceptance.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

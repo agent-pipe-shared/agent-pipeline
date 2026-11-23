@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: "Claude greenfield report, section 6.2; PO tile 2026-11-10 places it after 0.7.0"
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -23,3 +23,8 @@ PO tile 2026-11-10: after 0.7.0.
 ## Done when
 
 The PO decides what a device test records and where, and that decision is carried out.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

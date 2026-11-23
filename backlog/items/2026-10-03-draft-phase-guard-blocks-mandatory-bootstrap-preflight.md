@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.draft-phase-guard-blocks-mandatory-bootstrap-preflight
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "Manual observation, Claude Code session on Windows, 2026-10-03, feat/sprint-alfred at a0d83ce78, active feature sprint-alfred-epic in lifecycle draft."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e215c4a89c247857eda7b35232ecc88ab112f67
+closure_evidence: plugins/pipeline-core/lib/pins/draft-phase-guard-blocks-mandatory-bootstrap-preflight.test.mjs
 ---
 
 # Draft-phase dev-plan gate blocks the mandatory bootstrap preflight

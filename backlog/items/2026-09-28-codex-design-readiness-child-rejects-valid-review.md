@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.codex-design-readiness-child-rejects-valid-review
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "Local Codex 0.157.1 design-readiness replay on 2026-09-27/28; scratch/codex-readiness-provisional-report.json and scratch/codex-readiness-fix.patch."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: be3a832191fd2c91606db103ac27a1b07b333158
+closure_evidence: plugins/pipeline-core/lib/pins/codex-design-readiness-child-rejects-valid-review.test.mjs
 ---
 
 # Codex design-readiness host discards the independent review

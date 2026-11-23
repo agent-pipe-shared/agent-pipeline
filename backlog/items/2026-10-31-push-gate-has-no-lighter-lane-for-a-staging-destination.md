@@ -7,7 +7,7 @@ status: open
 done_when: manual
 release: 0.7.1
 created: 2026-10-31
-sprint: alfred
+sprint: batman
 source: "Consumer request (2026-10-31, PO decision relayed by the consumer session): a staging deployment branch needs a lighter push lane than main; today it costs a full release Verify and a Critic round before every push."
 ---
 
@@ -48,3 +48,8 @@ scan, which the consumer wants to keep for staging.
 
 None found. The only lighter lane is the `feat/` checkpoint, which is a backup and not a publication; deploying from it would use that lane as a
 publication and is a PO decision, not a configuration.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

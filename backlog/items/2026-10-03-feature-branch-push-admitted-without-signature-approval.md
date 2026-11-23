@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.feature-branch-push-admitted-without-signature-approval
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "PO special finding, 2026-10-03: the last push of feat/sprint-alfred to origin (handover commit a0d83ce78) was admitted without a push signature, although gates.push_approval is signature in this repository."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 629edbc776b287c4d3b168c1973f24fbe138fd71
+closure_evidence: plugins/pipeline-core/lib/pins/feature-branch-push-admitted-without-signature-approval.test.mjs
 ---
 
 # Feature-branch push was admitted without a signature approval

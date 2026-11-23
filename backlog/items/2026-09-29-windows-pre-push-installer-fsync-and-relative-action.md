@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.windows-pre-push-installer-fsync-and-relative-action
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Claude Windows greenfield review H1: fsync on a read-only descriptor returned EPERM; the offered installer argv was relative to the plugin rather than the consumer repository."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: f309462a87b7011235d0d7b0c029c9a82218486c
+closure_evidence: plugins/pipeline-core/lib/pins/windows-pre-push-installer-fsync-and-relative-action.test.mjs
 ---
 
 # Install the push backstop from a Windows consumer repository

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.signed-quality-package-route-is-not-agent-operable-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Live pilot of the signed quality package route (hotfix 10 package, intent f15f4f96), native Windows, 2026-10-04, feat/sprint-alfred, lifecycle implementing."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8ba575bff8dbb4b71023421133f26808f156c6dc
+closure_evidence: plugins/pipeline-core/lib/pins/signed-quality-package-route-is-not-agent-operable-on-windows.test.mjs
 ---
 
 # The signed quality package route is not agent-operable on native Windows

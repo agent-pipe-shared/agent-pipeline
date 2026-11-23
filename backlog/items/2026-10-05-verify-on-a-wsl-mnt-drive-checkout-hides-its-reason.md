@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.verify-on-a-wsl-mnt-drive-checkout-hides-its-reason
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Reproduced on two WSL checkouts under /mnt/<drive> on 2026-10-05 (Alfred session, round 3b drafts)."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5e215c4a89c247857eda7b35232ecc88ab112f67
+closure_evidence: plugins/pipeline-core/lib/pins/verify-on-a-wsl-mnt-drive-checkout-hides-its-reason.test.mjs
 ---
 
 # Verify on a WSL `/mnt/<drive>` checkout cannot run and hides the reason

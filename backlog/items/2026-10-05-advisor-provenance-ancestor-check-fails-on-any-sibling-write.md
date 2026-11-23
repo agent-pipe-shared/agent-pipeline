@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.advisor-provenance-ancestor-check-fails-on-any-sibling-write
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Observed live under parallel agents, Alfred session, 2026-10-05; diagnosis specs/sprint-alfred-epic/evidence/verify-2026-10-05/flap3-devplan-diagnosis.md."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: d11a0b2665159186bdd71c2f96a689d262afc084
+closure_evidence: plugins/pipeline-core/lib/pins/advisor-provenance-ancestor-check-fails-on-any-sibling-write.test.mjs
 ---
 
 # The advisor provenance ancestor check fails on any sibling write

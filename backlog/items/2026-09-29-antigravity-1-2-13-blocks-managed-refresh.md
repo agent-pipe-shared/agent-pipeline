@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.antigravity-1-2-13-blocks-managed-refresh
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 source: "Antigravity greenfield 0.7.0 report: installed agy 1.2.13 is refused by the source's exact 1.2.12 topology refresh checks; a stale managed copy remains loaded."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 0b1fc7699f5d677693756759acf1e7d342667135
+closure_evidence: plugins/pipeline-core/lib/antigravity-topology-refresh-host.test.mjs
 ---
 
 # Allow the observed Antigravity 1.2.13 plugin lifecycle

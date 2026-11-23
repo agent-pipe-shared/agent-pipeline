@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.critic-range-with-state-or-handover-files-has-no-admissible-briefing
 type: defect
 owner: pipeline
-status: open
+status: closed
 done_when: manual
 created: 2026-10-28
 sprint: alfred
 source: "Hit live, 2026-10-28, by a consumer repository: a feature-course Critic stopped with a briefing violation before reading anything; checked afterwards against templates/prompts/critic-review.md, harness/review-protocol.md section 2.2 and roles/critic.md."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: a7359e4d3ca6b44a16d501063d45c55340fadc2a
+closure_evidence: plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
 ---
 
 # A Critic range that contains project-state or handover files, or a retained prior result, cannot be briefed admissibly

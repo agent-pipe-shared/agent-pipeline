@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: "PO tile of 2026-11-10 on parallel Agent starts on native Windows, placing a queue after 0.7.0"
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -28,3 +28,8 @@ The whole budget is used on purpose today (G20-40), and CGR-07 recorded no queue
 ## Done when
 
 Four Agent calls in one message on native Windows are all admitted, or a failure is reported early and a retry succeeds without manual repair, and the PO accepts the behaviour.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

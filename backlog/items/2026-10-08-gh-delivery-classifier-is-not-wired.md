@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.gh-delivery-classifier-is-not-wired
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-08
 source: "Critic record pr-s1-full.md PR-F3"
 sprint: alfred
 done_when: manual
 due: 2026-10-12
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: d39f0b27509d4145211f6920321fbbe089afbc43
+closure_evidence: plugins/pipeline-core/lib/pins/gh-delivery-classifier-is-not-wired.test.mjs
 ---
 
 # gh delivery classifier is not wired

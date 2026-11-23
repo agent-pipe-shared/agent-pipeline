@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.native-patch-rename-drops-protected-content-markers
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 source: "Source-confirmed guard-apply-patch content scan during the Alfred native EOF correction."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: dcf29893e7142ab2fc83b687c27c430477ef3647
+closure_evidence: plugins/pipeline-core/lib/pins/native-patch-rename-drops-protected-content-markers.test.mjs
 ---
 
 # Preserve protected content facts when a native patch renames a file

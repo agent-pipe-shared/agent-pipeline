@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.signing-prompt-prints-the-whole-review-package
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "PO observation, native Windows PowerShell, 2026-10-04, po-human-approval.mjs sign-intent for the Alfred revision-4 design-workflow package."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
 ---
 
 # The signing prompt prints the whole review package to the terminal

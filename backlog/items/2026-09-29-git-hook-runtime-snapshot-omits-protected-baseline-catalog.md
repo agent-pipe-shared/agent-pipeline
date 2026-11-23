@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.git-hook-runtime-snapshot-omits-protected-baseline-catalog
 type: defect
 owner: pipeline
-status: open
+status: closed
 done_when: manual
 created: 2026-09-29
 sprint: alfred
 tracking: "0.7 local candidate remediation — shipped hook runtime dependency closure"
 source: "Original four-shard onboarding qualification and bounded runtime snapshot import-path diagnosis."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 16ea61d9316994cb931ae771ad50a311f691aa98
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # Git-hook runtime snapshot omits its protected-baseline catalog

@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.empty-trust-anchors-admit-any-self-made-key-at-the-design-approval-boundary
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-09
 source: "ADR0085-T2c dispatch observation; Elephant read of critical-human-proof-policy.mjs and guard-devplan-policy.mjs"
 sprint: alfred
 done_when: manual
 due: 2026-10-31
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: b9fba577860d12bf099d3a9fb74139cef91606be
+closure_evidence: backlog/items/2026-10-09-empty-trust-anchors-admit-any-self-made-key-at-the-design-approval-boundary.md
 ---
 
 # Empty trust anchors admit any self-made key at the design-approval boundary

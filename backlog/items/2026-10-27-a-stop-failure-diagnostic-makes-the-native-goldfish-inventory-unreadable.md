@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-stop-failure-diagnostic-makes-the-native-goldfish-inventory-unreadable
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Observed in the Elephant session of 2026-10-27 after dispatch W6-D174-PF81-PNPMLOCK-C1-20261027 stopped with NGHR-FINAL-JSON"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: bdb11450cdd510cdffe9b1ca23d5cfa993a8b536
+closure_evidence: plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
 ---
 
 # A stop-failure diagnostic makes the native Goldfish inventory unreadable and blocks every later dispatch

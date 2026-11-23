@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-17
 source: "Critic C6g1 DIFF 1, candidate C-A (specs/sprint-alfred-epic/implementation/claude-2026-10-12/critic/C6g1-diff-result.md); PO decision 2026-10-17 (backlog)."
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -38,3 +38,8 @@ the guardrail.
 - **Rationale:** Hardening; it does not by itself let the agent bypass a signature.
 - **Assignment (if accepted):**
 - **Date:** 2026-10-17
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

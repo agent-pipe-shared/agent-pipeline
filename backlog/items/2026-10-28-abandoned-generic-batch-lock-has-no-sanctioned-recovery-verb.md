@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.abandoned-generic-batch-lock-has-no-sanctioned-recovery-verb
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-28
 sprint: alfred
 source: "PO relay of a consumer session, 2026-10-28 (see the item body)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 77af545826b850d3729381628589f0f6ec36e7b9
+closure_evidence: plugins/pipeline-core/lib/critic-generic-batch.test.mjs
 ---
 
 # Admit still ends in CGB-HELD on a leftover generic-batch `transaction.lock` of a dead owner over an empty store, and no sanctioned command reaches the recovery that exists (Toolbox D61, P0)

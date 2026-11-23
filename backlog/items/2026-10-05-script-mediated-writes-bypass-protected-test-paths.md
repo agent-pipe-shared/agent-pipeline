@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.script-mediated-writes-bypass-protected-test-paths
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation, ALFRED-NULSWEEP dispatch, Agent-Pipeline Claude/Windows session 2026-10-05: an agent-authored node script rewrote a protected test file."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: f9c7c0a14ff353d101285e2474f7c411c3f38034
+closure_evidence: plugins/pipeline-core/lib/pins/script-mediated-writes-bypass-protected-test-paths.test.mjs
 ---
 
 # Script-mediated writes bypass the protected test paths

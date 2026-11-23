@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.signature-ceremony-requires-operator-work-and-breaks
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-03
 source: "0.7.0 three-runner greenfield analyses 2026-10-03: Antigravity report §5.2/E25, Codex report (P1 'PO had to run recovery commands', HGO-SIGNATURE-INTENT-INVALID, HGO-DRIFT), Claude report §4/E25."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 18e0a24d3191960131fb8fe423bbed2485bab0b9
+closure_evidence: plugins/pipeline-core/lib/pins/signature-ceremony-requires-operator-work-and-breaks.test.mjs
 ---
 
 # Signature ceremonies demand operator work beyond signing and break on common states

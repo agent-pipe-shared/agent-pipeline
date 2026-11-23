@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.passive-read-policy-admits-uncovered-credential-files-and-rg-follow
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-04
 source: "Code reading during the Alfred W1-5 read-policy prework (2026-10-04); not probed against a real credential store."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 97c1fd9136f67a105a7e40b88338f86f1a2f9dc2
+closure_evidence: plugins/pipeline-core/lib/pins/passive-read-policy-admits-uncovered-credential-files-and-rg-follow.test.mjs
 ---
 
 # Passive read policy admits uncovered credential files, and the rg grammar admits `-L`

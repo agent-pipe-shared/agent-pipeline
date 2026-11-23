@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.host-crash-during-verify-leaves-a-descriptor-no-recovery-verb-can-clear
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Incident 2026-10-05 morning (Alfred session): ALFRED-BACKLOG-20261005 defect 14."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 1e2592108d510931724e2e3847aa3092206f179b
+closure_evidence: plugins/pipeline-core/lib/pins/host-crash-during-verify-leaves-a-descriptor-no-recovery-verb-can-clear.test.mjs
 ---
 
 # Host crash during a full Verify leaves a session descriptor that no recovery verb can clear

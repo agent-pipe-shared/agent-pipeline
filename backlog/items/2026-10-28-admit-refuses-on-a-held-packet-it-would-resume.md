@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.admit-refuses-on-a-held-packet-it-would-resume
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-28
 sprint: alfred
 source: "PO relay of a consumer session, 2026-10-28 (see the item body)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 66cc41df5fdb0f13841a2145098738d244bb7300
+closure_evidence: plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
 ---
 
 # Critic batch admit refuses with CGB-HELD on the half-finished packet an earlier failed attempt left behind, and no sanctioned command discards it (Toolbox D60, P0)

@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: "PO tile of 2026-11-10 on a one-value design change during implementation, placing an addendum after 0.7.0"
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -27,3 +27,8 @@ The PO decided on 2026-11-10 that an addendum follows after 0.7.0.
 ## Done when
 
 A one-value change reaches implementation without a new signature, a change that does not qualify is refused with the reopen route, and the PO accepts the behaviour.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

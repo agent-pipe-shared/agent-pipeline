@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.verify-for-an-older-commit-demands-package-lock-in-a-pnpm-project
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-27
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer finding relayed 2026-10-27 (Glossover, PF-81): Verify for an older commit asks for package-lock.json although the project uses pnpm"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 25afd4140ad4edbe54f3e23f952dc123a3c5854a
+closure_evidence: plugins/pipeline-core/lib/sbom-lockfile-readers.test.mjs
 ---
 
 # Verify for an older commit asks for package-lock.json in a pnpm project

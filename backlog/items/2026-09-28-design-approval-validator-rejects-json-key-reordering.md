@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.design-approval-validator-rejects-json-key-reordering
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-28
 source: "Actual Source validator reproduction against the genuinely approved package: original request accepted; semantically identical recursively sorted JSON rejected as DWP-APPROVAL-INTENT-DRIFT. Terminal 03e031, exit 0; no signing or provider call."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 19e454fd91c5198cd86ca3df80c3907fd4268312
+closure_evidence: plugins/pipeline-core/lib/pins/design-approval-validator-rejects-json-key-reordering.test.mjs
 ---
 
 # Design approval validation incorrectly depends on JSON key order

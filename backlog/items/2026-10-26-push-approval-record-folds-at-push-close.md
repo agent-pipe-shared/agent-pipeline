@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.push-approval-record-folds-at-push-close
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P1
 release: 0.7.0
 source: "Re-entry handover on the WSL PC, 2026-10-26, reproduced the trailing push-approval write after the closed item pipeline.push-approval-record-always-trails-the-signed-commit; PO decision D161 (Q21 (a))"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/scripts/push-prepare.test.mjs
 ---
 
 # The push-approval record is folded at push close

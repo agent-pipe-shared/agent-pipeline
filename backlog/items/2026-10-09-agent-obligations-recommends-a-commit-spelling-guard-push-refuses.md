@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.agent-obligations-recommends-a-commit-spelling-guard-push-refuses
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-09
 source: "toil log 2026-10-06-07, row T106"
 sprint: alfred
 done_when: manual
 due: 2026-10-31
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: afe6b7f61ef8bc92442490169bac5a8e78e2ab49
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # agent-obligations recommends a commit spelling that guard-push refuses

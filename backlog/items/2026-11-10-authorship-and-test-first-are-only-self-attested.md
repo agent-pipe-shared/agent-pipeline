@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: "Codex greenfield report, point R5 (P1); PO tile 2026-11-10 places it after 0.7.0"
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -27,3 +27,8 @@ PO tile 2026-11-10: after 0.7.0. It is not part of the 0.7.0 scope.
 ## Done when
 
 The PO decides whether a host-observed red-to-green chain is built and on which runners, and that decision is carried out.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

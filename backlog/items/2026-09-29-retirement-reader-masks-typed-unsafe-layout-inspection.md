@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.retirement-reader-masks-typed-unsafe-layout-inspection
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-29
 sprint: alfred
 done_when: manual
 source: "Actual public unsafe-layout probe after the complete onboarding controller's bounded timeout, 2026-09-29."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 43419638cdfe057515e5046fa3453209221914cb
+closure_evidence: plugins/pipeline-core/lib/pins/retirement-reader-masks-typed-unsafe-layout-inspection.test.mjs
 ---
 
 # Preserve typed unsafe-layout inspection before reading retirement history

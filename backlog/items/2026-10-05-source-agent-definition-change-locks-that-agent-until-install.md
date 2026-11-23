@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.source-agent-definition-change-locks-that-agent-until-install
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation 2026-10-05 (Alfred session), scratch IC-2 plan; ALFRED-BACKLOG-20261005 defect 9."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 3ec87cfc1aa43da590ab816c3d0b6cc1f36df95f
+closure_evidence: plugins/pipeline-core/lib/pins/source-agent-definition-change-locks-that-agent-until-install.test.mjs
 ---
 
 # A source-tree agent definition change locks that agent until the plugin is installed

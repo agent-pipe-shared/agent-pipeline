@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.kernel-closure-check-masks-violations-after-the-first
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-05
 source: "Live observation, Agent-Pipeline Claude/Windows session 2026-10-05: ratchet GMWKC01 found red and a repair prepared."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 13b09fa008529e882ddf7e9905f12742e6a3e6e1
+closure_evidence: plugins/pipeline-core/lib/pins/kernel-closure-check-masks-violations-after-the-first.test.mjs
 ---
 
 # Kernel closure check masks violations after the first

@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-briefing-package-cannot-carry-an-effort-escalation
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-30
 sprint: alfred
 priority: P2
 release: 0.7.0
 source: "Elephant observation 2026-10-30 while packaging candidate 8 slices"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: bdb11450cdd510cdffe9b1ca23d5cfa993a8b536
+closure_evidence: plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
 ---
 
 # A briefing package cannot carry an effort escalation

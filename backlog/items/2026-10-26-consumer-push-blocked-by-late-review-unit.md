@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.consumer-push-blocked-by-late-review-unit
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 sprint: alfred
 priority: P0
 release: 0.7.0
 source: "PO relay of a consumer handover (push block), 2026-10-26, plugin 0.7.0+claude.20261026134650.9ce6c23 local-development; preflight and onboarding ready, hooks refreshed"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/scripts/push-prepare.test.mjs
 ---
 
 # Consumer cannot push: a late review unit excludes the delivered code from the Critic (PF-75, PF-58 addendum 2)

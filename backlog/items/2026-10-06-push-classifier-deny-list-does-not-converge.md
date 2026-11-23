@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.push-classifier-deny-list-does-not-converge
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-06
 source: "GPGL-8 Opus Critic round, 2026-10-06 (specs/sprint-alfred-epic/evidence/critic-2026-10-05/gpgl-8.md), fifth consecutive round with new bypasses."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 5c8fb499dec23cd66a48813c4519e41d875b7633
+closure_evidence: plugins/pipeline-core/lib/pins/push-classifier-deny-list-does-not-converge.test.mjs
 ---
 
 # The push classifier's deny-list of hidden-push shapes does not converge

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.goldfish-test-briefs-lack-targeted-and-quick-command-routes
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-22
 source: "Original Alfred item (AC-187); original body lost, restated 2026-10-22 per D111 from the pin, the code and the portable requirement record."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 792b6348bf3c49149e34fe26b26377256a71f397
+closure_evidence: plugins/pipeline-core/lib/pins/goldfish-test-briefs-lack-targeted-and-quick-command-routes.test.mjs
 ---
 
 # Goldfish test briefs lack targeted and quick command routes

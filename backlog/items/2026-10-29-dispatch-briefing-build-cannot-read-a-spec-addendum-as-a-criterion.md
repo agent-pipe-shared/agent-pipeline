@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.dispatch-briefing-build-cannot-read-a-spec-addendum-as-a-criterion
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P2
 release: 0.7.0
 sprint: alfred
 source: "Toolbox consumer finding N16 (PO relay, 2026-10-29, from the consumer's handover list of 2026-10-27); not yet reproduced here"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 2ae35d1ae66d66c6b5ce2be6f57823e8de6202e8
+closure_evidence: plugins/pipeline-core/lib/spec-addendum.mjs
 ---
 
 # dispatch-briefing build cannot read a spec addendum as a criterion

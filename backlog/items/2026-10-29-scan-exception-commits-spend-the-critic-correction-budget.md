@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.scan-exception-commits-spend-the-critic-correction-budget
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Consumer handover (PF-99 part d), 2026-10-29; Elephant triage 2026-10-29; raised to P1/0.7.0 the same evening: the Toolbox consumer feature is blocked at its push gate by exactly this budget (N10, see Update)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: a7d9e7d45fb3593fa6e8c223fe259a8b572362d4
+closure_evidence: specs/sprint-alfred-epic/evidence/delivery-status-current.md
 ---
 
 # A scan-exception commit counts as a Critic correction commit and can exhaust the course budget

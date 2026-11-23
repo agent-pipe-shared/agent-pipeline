@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.dispatch-authority-store-check-fails-on-windows
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-26
 priority: P0
 release: 0.7.0
 sprint: alfred
 source: "PO relay of the Toolbox consumer handover (Windows, 2026-10-26, finding D25, build 0.7.0+claude.20261026152532.b8a2ec6): the first Goldfish dispatch fails before start with SDC-AUTHORITY-UNAVAILABLE / item-delivery-registry-initialization-failed (AGY-AUTHORITY-PRIVATE-PATH)"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: ab6eab48a737aef25bdaba7466d94035dbd012ad
+closure_evidence: plugins/pipeline-core/scripts/win-authority-rest.test.mjs
 ---
 
 # A dispatch can never succeed on Windows: the dispatch authority store checks POSIX mode bits

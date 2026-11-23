@@ -3,12 +3,16 @@ schema: pipeline.backlog-item.v1
 id: pipeline.semgrep-console-coverage-note-has-no-test
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-07
 source: "Critic finding F-1 (minor, QG-06), SEM delta review 2026-10-07, specs/sprint-alfred-epic/evidence/critic-2026-10-07/sem-delta.md"
 sprint: alfred
 done_when: manual
 due: 2026-10-20
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 4c04340aad22ee3533b3ba7df8aeca2079390ebe
+closure_evidence: plugins/pipeline-core/lib/pins/semgrep-console-coverage-note-has-no-test.test.mjs
 ---
 
 # The semgrep console coverage note has no test

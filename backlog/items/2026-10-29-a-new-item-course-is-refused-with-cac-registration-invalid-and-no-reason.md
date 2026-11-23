@@ -3,13 +3,17 @@ schema: pipeline.backlog-item.v1
 id: pipeline.a-new-item-course-is-refused-with-cac-registration-invalid-and-no-reason
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-29
 priority: P1
 release: 0.7.0
 sprint: alfred
 source: "Toolbox consumer finding N14 (PO relay, 2026-10-29, from the consumer's handover list of 2026-10-27); not yet reproduced here"
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8f606e3629d92c4ff8e0e1625b28a6efd13a244c
+closure_evidence: plugins/pipeline-core/lib/critic-course-admission.test.mjs
 ---
 
 # A new item course is refused with CAC-REGISTRATION-INVALID and the refusal names no reason

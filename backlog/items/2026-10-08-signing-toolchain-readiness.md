@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-10-08
 source: "admin-step inventory (docs/admin-steps-inventory.md), decision AO"
-sprint: alfred
+sprint: batman
 done_when: manual
 due: 2026-10-31
 ---
@@ -52,3 +52,8 @@ Read-only survey of the open clauses that the delivery remeasure assigned to nat
 
 - **WINDOWS-INTEROP-RUN** — The recurrence was a non-default Git root on a Windows PowerShell PATH; no counted native-Windows run of the pin exists
   Run the readiness-report pin natively through cmd.exe with a controlled PATH that omits openssl and a Git under a non-default root (ucrt64 layout), expecting the typed missing-OpenSSL repair. Fast, no secrets.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.hgo-patch-preflight-before-signature
 type: workflow-improvement
 owner: pipeline
-status: open
+status: closed
 created: 2026-09-27
 sprint: alfred
 done_when: manual
 source: "Alfred 0.7 Reader terminal correction, 2026-09-27: two exact signed apply_patch actions failed on missing blank-line context before a third root-guide signature applied."
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 8b779b160018fe41a7e7ec447e37690873dddd52
+closure_evidence: plugins/pipeline-core/lib/pins/hgo-patch-preflight-before-signature.test.mjs
 ---
 
 # Verify an exact HGO patch before requesting a human signature

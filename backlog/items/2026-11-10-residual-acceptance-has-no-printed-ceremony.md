@@ -6,7 +6,7 @@ owner: pipeline
 status: open
 created: 2026-11-10
 source: Greenfield transcript finding F33; PO tile 2026-11-10 places it after 0.7.0
-sprint: alfred
+sprint: batman
 done_when: manual
 ---
 
@@ -23,3 +23,8 @@ PO tile 2026-11-10: after 0.7.0. It is not part of the 0.7.0 scope. Since candid
 ## Done when
 
 The refusal or the course report prints the exact acceptance command for the open round, and a chain test runs it through to the next gate.
+
+## Triage
+
+- **Decision:** deferred — post-0.7.0 (moved to `sprint: batman` at Sprint Alfred pre-release closure).
+- **Date:** 2026-11-23

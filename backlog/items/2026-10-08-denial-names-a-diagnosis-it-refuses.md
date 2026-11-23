@@ -3,11 +3,15 @@ schema: pipeline.backlog-item.v1
 id: pipeline.denial-names-a-diagnosis-it-refuses
 type: defect
 owner: pipeline
-status: open
+status: closed
 created: 2026-10-08
 source: "Haupt-PC session 2026-10-08 late: GUARD-DEVPLAN-SHELL denial during an unverifiable approval."
 sprint: alfred
 done_when: manual
+closed_at: 2026-11-23
+closure_repository: self
+closure_commit: 82b2566d533bab835f987552f5f6c55b86914aa0
+closure_evidence: plugins/pipeline-core/lib/pins/denial-names-a-diagnosis-it-refuses.test.mjs
 ---
 
 # A guard denial names a read-only diagnosis that the same guard refuses
