@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 62 (`0` open
+Sprint Alfred scope built locally after `0.6.3` through Candidate 63 (`0` open
 `sprint: alfred` backlog items). Status words follow the same contract as
 `0.6.2`: **built** (committed with green unit/contract tests), **gated**
 (registered in the Verify gate), **wired** (hook/entrypoint active),
@@ -302,7 +302,18 @@ remains pending.
     `sweepRepoScratch` in `scripts/clean-repo-scratch.mjs`; green throwaway
     clone auto-removal + >24h scratch/worktree sweep in `scripts/full-verify.mjs`;
     and default ephemeral worker clone/home removal in `scripts/run-parallel.mjs`
-    with `--keep-clones` opt-out).
+    with `--keep-clones` opt-out); and in Candidate 63 resolved WSL2 VM reboot
+    `stat.dev` drift in onboarding intake scope resolution by hashing only
+    reboot-stable `{ path, ino }` in `resolveOnboardingIntakeScope`
+    (`lib/codex-onboarding-runtime.mjs`) plus a fail-closed prior-scope read
+    fallback over mode-`0700` non-symlink `<legacy>/scopes/<sha256>` directories
+    in `resolveIntakeCheckpointPaths` (`lib/onboarding-continuity-c34-7.mjs`,
+    `INTAKE-CHECKPOINT-AMBIGUOUS` on >1 matches), scoped
+    `intakeProfile !== initial.intakeProfile` in `inspectSelectedPlanProfile`
+    (`scripts/pipeline-state-c34-5.mjs`) to `!hasClosedFeature`, and sorted
+    blocking findings ahead of legacy/advisory notices before `.slice(0, 6)` in
+    `composeArchitectureDecisionContinuity`
+    (`lib/architecture-decision-continuity.mjs`).
   **Built. Gated. Wired. Exercised** (Round 9 greenfields across Claude Code,
   Codex, and Antigravity Desktop Windows + live consumer closes).
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
