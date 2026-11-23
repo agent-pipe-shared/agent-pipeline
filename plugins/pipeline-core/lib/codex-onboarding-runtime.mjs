@@ -926,7 +926,8 @@ export function resolveOnboardingIntakeScope(rootDir,repositoryCapability='local
  const rootIdentity=directoryIdentity(root,fs);
  const common=repositoryCapability==='local'?readGitCommonDirectory(root,spawn,fs):null;
  const commonIdentity=common===null?null:directoryIdentity(common,fs);
- const scopeKey=canonicalSha256({schema:'pipeline.onboarding-intake-scope.v2',rootIdentity,commonIdentity});
+ const stableIdentity=(id)=>id===null?null:{path:id.path,ino:id.ino};
+ const scopeKey=canonicalSha256({schema:'pipeline.onboarding-intake-scope.v2',rootIdentity:stableIdentity(rootIdentity),commonIdentity:stableIdentity(commonIdentity)});
  const parts=['scopes',scopeKey],directory=create?ensurePrivateDirectory(legacy.directory,parts,[],[],fs):safeJoin(legacy.directory,...parts);
  if(!create&&fs.existsSync(directory)){
   for(const part of [safeJoin(legacy.directory,'scopes'),directory]){

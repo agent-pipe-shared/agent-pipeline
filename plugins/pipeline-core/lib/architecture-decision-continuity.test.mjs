@@ -136,3 +136,31 @@ test("AC-19 productive readback binds local ADR and configured signed inherited 
   assert.equal(compareArchitectureDecisionContinuity(first, revised).code,
     "ARCH-CONTINUITY-PARITY-DIVERGENCE");
 });
+
+test("C63: blocked composition surfaces blocking findings ahead of legacy/advisory notices before slicing to 6", () => {
+  const advisoryHeavy = {
+    ...local,
+    status: "blocked",
+    projectionSha256: null,
+    findings: [
+      { code: "legacy-decision-without-sidecar", path: "docs/adr/0001.md" },
+      { code: "legacy-decision-without-sidecar", path: "docs/adr/0002.md" },
+      { code: "legacy-decision-without-sidecar", path: "docs/adr/0003.md" },
+      { code: "module-applicability-unresolved", path: "docs/adr/0004.json" },
+      { code: "legacy-decision-without-sidecar", path: "docs/adr/0005.md" },
+      { code: "legacy-decision-without-sidecar", path: "docs/adr/0006.md" },
+      { code: "DDB-REFERENCE-DRIFT", path: "docs/adr/0007.json" },
+      { code: "decision-sidecar-invalid-or-drifted", path: "docs/adr/0008.json" },
+    ],
+  };
+  const blocked = composeArchitectureDecisionContinuity({ local: advisoryHeavy, inherited, area: "pipeline-core" });
+  assert.equal(blocked.status, "blocked");
+  assert.equal(blocked.code, "ARCH-CONTINUITY-SOURCE-UNRESOLVED");
+  assert.deepEqual(
+    blocked.findings.slice(0, 2).map((entry) => entry.code),
+    ["DDB-REFERENCE-DRIFT", "decision-sidecar-invalid-or-drifted"],
+    "blocking findings must appear first and never be truncated behind >6 legacy notices",
+  );
+  assert.equal(blocked.findings.at(-1).code, "source-unresolved");
+  assert.equal(blocked.findings.length, 7, "6 local findings + trailing source-unresolved");
+});

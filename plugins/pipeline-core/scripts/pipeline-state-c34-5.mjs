@@ -297,8 +297,9 @@ export function inspectSelectedPlanProfile(dir, state) {
   if (activeHistory !== null) {
     const initial = activeHistory[0].binding;
     const latest = activeHistory.at(-1).binding;
-    if ((!hasClosedFeature && initial.intakeProfile !== null && initial.from !== initial.intakeProfile)
-      || intakeProfile !== initial.intakeProfile || state.selectedProfile !== latest.to) {
+    if ((!hasClosedFeature && ((initial.intakeProfile !== null && initial.from !== initial.intakeProfile)
+      || intakeProfile !== initial.intakeProfile))
+      || state.selectedProfile !== latest.to) {
       return { ok: false, code: "PROFILE-AUTHORITY-CONFLICT" };
     }
     const submission = state.planSubmission;

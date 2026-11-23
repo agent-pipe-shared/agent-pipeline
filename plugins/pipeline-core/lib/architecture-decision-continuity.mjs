@@ -7,6 +7,10 @@ import { inspectConfiguredOrganizationArchitectureSources } from "./organization
 import { inspectArchitectureDecisionWaivers } from "./architecture-decision-waiver-store.mjs";
 
 export const ARCHITECTURE_DECISION_CONTINUITY_SCHEMA = "pipeline.architecture-decision-continuity.v1";
+const CONTINUITY_ADVISORY_CODES = new Set([
+  "legacy-decision-without-sidecar",
+  "module-applicability-unresolved",
+]);
 const sha = (value) => createHash("sha256").update(canonical(value)).digest("hex");
 const fail = (code, area, findings) => ({ schema: ARCHITECTURE_DECISION_CONTINUITY_SCHEMA,
   status: "blocked", code, area, decisions: [], activeExceptions: [],
@@ -23,10 +27,14 @@ export function composeArchitectureDecisionContinuity({ local, inherited, area,
     || waivers.status === "blocked" || !Array.isArray(waivers.waivers)
     || !Array.isArray(waivers.findings)
     || typeof local.projectionSha256 !== "string") {
-    // C31b: keep the blocked local source's own findings (with the reader's typed cause) in front of the generic code; they were
-    // dropped, so a refusal said only "source-unresolved" and the cause was invisible to every session.
+    // C31b / C63: keep the blocked local source's own findings (with the reader's typed cause) in front of the generic code,
+    // sorting blocking findings ahead of advisory notices so legacy hints never crowd out the real blocker past .slice(0, 6).
     const kept = local?.status === "blocked" && Array.isArray(local.findings)
-      ? local.findings.filter((entry) => entry && typeof entry.code === "string").slice(0, 6) : [];
+      ? local.findings
+        .filter((entry) => entry && typeof entry.code === "string")
+        .sort((left, right) => Number(CONTINUITY_ADVISORY_CODES.has(left.code)) - Number(CONTINUITY_ADVISORY_CODES.has(right.code)))
+        .slice(0, 6)
+      : [];
     return fail("ARCH-CONTINUITY-SOURCE-UNRESOLVED", area ?? null,
       [...kept, { code: "source-unresolved" }]);
   }

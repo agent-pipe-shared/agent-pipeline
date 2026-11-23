@@ -4252,3 +4252,59 @@ console.log("C30J-J1 phase list and plan route complete.");
   } finally { rmSync(root, { recursive: true, force: true }); }
 }
 console.log("C59 mini-profile signature approval flow complete.");
+
+// C63: WSL2 reboot dev-drift resilience (reboot-stable scopeKey, prior-scope fallback + ambiguity refusal, and hasClosedFeature profile history tolerance).
+{
+  const { resolveOnboardingIntakeScope } = await import("../lib/codex-onboarding-runtime.mjs");
+  const { chmodSync } = await import("node:fs");
+  const { dirname } = await import("node:path");
+  const fixture = persistedProfileFixture("epic");
+  try {
+    // 1. resolveOnboardingIntakeScope scopeKey ignores stat.dev changes across WSL2 reboots while preserving path+ino isolation.
+    const nativeFs = await import("node:fs");
+    const withDev = (devValue) => ({
+      ...nativeFs,
+      lstatSync: (p, opts) => {
+        const st = nativeFs.lstatSync(p, opts);
+        return new Proxy(st, { get: (target, prop) => (prop === "dev" ? devValue : typeof target[prop] === "function" ? target[prop].bind(target) : target[prop]) });
+      },
+    });
+    const beforeReboot = resolveOnboardingIntakeScope(fixture.root, "local", { fs: withDev(2096) });
+    const afterReboot = resolveOnboardingIntakeScope(fixture.root, "local", { fs: withDev(2128) });
+    assert.equal(beforeReboot.scopeKey, afterReboot.scopeKey, "scopeKey must remain stable when stat.dev changes across WSL2 reboots");
+
+    // 2. Prior-scope read fallback recovers an existing checkpoint stored under a pre-C63 dev-hashed scopeKey, and fails closed when >1 match.
+    const scopesDir = dirname(dirname(fixture.checkpointPath));
+    const oldScopeKey = "1".repeat(64);
+    const oldScopeDir = join(scopesDir, oldScopeKey);
+    mkdirSync(oldScopeDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") chmodSync(oldScopeDir, 0o700);
+    const savedBytes = readFileSync(fixture.checkpointPath);
+    writeFileSync(join(oldScopeDir, "intake-checkpoint.json"), savedBytes);
+    rmSync(fixture.checkpointPath);
+    const recovered = readOnboardingIntakeCheckpoint({ rootDir: fixture.root });
+    assert.equal(recovered.status, "present", "prior scoped checkpoint under old dev-hashed scopeKey must be recovered");
+    assert.equal(recovered.value.values.profile, "epic");
+
+    // Adding a second valid matching scoped checkpoint for the same root must fail closed with INTAKE-CHECKPOINT-AMBIGUOUS.
+    const secondScopeDir = join(scopesDir, "2".repeat(64));
+    mkdirSync(secondScopeDir, { recursive: true, mode: 0o700 });
+    if (process.platform !== "win32") chmodSync(secondScopeDir, 0o700);
+    writeFileSync(join(secondScopeDir, "intake-checkpoint.json"), savedBytes);
+    assert.throws(() => resolveIntakeCheckpointPaths({ rootDir: fixture.root }), { code: "INTAKE-CHECKPOINT-AMBIGUOUS" });
+    rmSync(secondScopeDir, { recursive: true, force: true });
+
+    // 3. After at least one closed feature, an active feature with poGateAcknowledgement.profileChanges does not hit PROFILE-AUTHORITY-CONFLICT if historical intake is absent.
+    const planned = profilePlan(fixture, "mini", "Follow-up mini feature after closed epic.");
+    const applied = invokeCaptured(acknowledgedApplyArgs(planned), attendedProfileDeps(fixture));
+    assert.equal(applied.status, 0, applied.err);
+    const state = JSON.parse(readFileSync(statePath(fixture.root), "utf8"));
+    state.closedFeatures = [{ id: "epic-prior", planPath: "specs/epic-prior/prd.md", closedAt: now, closedBy: "PO" }];
+    writeFileSync(statePath(fixture.root), `${JSON.stringify(state, null, 2)}\n`);
+    rmSync(oldScopeDir, { recursive: true, force: true });
+    assert.equal(readOnboardingIntakeCheckpoint({ rootDir: fixture.root }).status, "absent");
+    const submitted = invokeCaptured(["submit-plan", "--by", "coordinator", "--profile", "mini"], fixture.deps);
+    assert.equal(submitted.status, 0, `follow-up feature with closed predecessor and absent intake must not fail with PROFILE-AUTHORITY-CONFLICT: ${submitted.err}`);
+  } finally { rmSync(fixture.root, { recursive: true, force: true }); }
+}
+console.log("C63 WSL2 scopeKey, fallback, and closed-feature profile continuity complete.");

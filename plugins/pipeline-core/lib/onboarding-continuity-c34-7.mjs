@@ -720,11 +720,46 @@ export function validateIntakeCheckpoint(root, value) {
   return canonicalSha256(unsigned) === contentSha256;
 }
 
+function findPriorScopedIntakePaths(root, legacyDirectory, currentDirectory) {
+  const scopesDir = join(legacyDirectory, "scopes");
+  if (!existsSync(scopesDir)) return null;
+  let scopesStat;
+  try { scopesStat = lstatSync(scopesDir); } catch { return null; }
+  if (scopesStat.isSymbolicLink() || !scopesStat.isDirectory()) return null;
+  if (process.platform !== "win32" && (scopesStat.mode & 0o777) !== 0o700) return null;
+  let entries;
+  try { entries = readdirSync(scopesDir).sort(); } catch { return null; }
+  const matches = [];
+  for (const entry of entries) {
+    if (!SHA256_RE.test(entry)) continue;
+    const candidateDir = join(scopesDir, entry);
+    if (candidateDir === currentDirectory) continue;
+    let stat;
+    try { stat = lstatSync(candidateDir); } catch { continue; }
+    if (stat.isSymbolicLink() || !stat.isDirectory()) continue;
+    if (process.platform !== "win32" && (stat.mode & 0o777) !== 0o700) continue;
+    const candidate = intakePathsForDirectory(root, candidateDir);
+    const observed = readIntakeCheckpointRaw(candidate.checkpoint);
+    if (observed.status !== "present") continue;
+    if (observed.value?.root !== root) continue;
+    if (!validateIntakeCheckpoint(root, observed.value)) {
+      fail("INTAKE-CHECKPOINT-MALFORMED", "prior scoped intake checkpoint is malformed");
+    }
+    matches.push(candidate);
+  }
+  if (matches.length > 1) {
+    fail("INTAKE-CHECKPOINT-AMBIGUOUS", "multiple scoped intake checkpoints match this repository root");
+  }
+  return matches.length === 1 ? matches[0] : null;
+}
+
 export function resolveIntakeCheckpointPaths({rootDir,repositoryCapability='local',spawn=defaultGitSpawn,create=false,forceScoped=false}={}) {
  const root=physicalRoot(rootDir),selected=resolveOnboardingIntakeScope(root,repositoryCapability,{create:false,spawn});
  const scoped=intakePathsForDirectory(root,selected.directory),legacy=intakePathsForDirectory(root,selected.legacyDirectory);
  const current=readIntakeCheckpointRaw(scoped.checkpoint);
  if(current.status==='present'){if(!validateIntakeCheckpoint(root,current.value))fail('INTAKE-CHECKPOINT-MALFORMED','selected intake is malformed');return scoped;}
+ const priorScoped=findPriorScopedIntakePaths(root,selected.legacyDirectory,selected.directory);
+ if(priorScoped!==null)return priorScoped;
  const prior=readIntakeCheckpointRaw(legacy.checkpoint);
  if(prior.status==='present'){
   if(!validateIntakeCheckpoint(prior.value?.root,prior.value))fail('INTAKE-CHECKPOINT-MALFORMED','legacy intake is unresolved');
