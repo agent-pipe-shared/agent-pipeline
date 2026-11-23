@@ -41,7 +41,7 @@ export function mirrorCriticalArtifacts(repository, gitCommonDir, kind, request,
 // "did you mean" suggestion on an unrecognised one -- a single list, never
 // two that could drift apart. Includes the fork-disposition trio (ADR-0072)
 // so an unrecognised fork-disposition subcommand also gets a suggestion.
-const KNOWN_COMMANDS = ["setup", "prepare", "prepare-all", "approve", "approve-all", "verify", "verify-all", "prepare-critical", "approve-critical", "verify-critical", "authorize-critical", "sign-intent", ...FORK_DISPOSITION_COMMANDS];
+const KNOWN_COMMANDS = ["setup", "rotate-trust-anchor", "prepare", "prepare-all", "approve", "approve-all", "verify", "verify-all", "prepare-critical", "approve-critical", "verify-critical", "authorize-critical", "sign-intent", ...FORK_DISPOSITION_COMMANDS];
 
 // NVA-CLI-FEEDBACK-1: standard O(len(a)*len(b)) Levenshtein edit distance
 // (insert/delete/substitute, each cost 1) between two subcommand strings.
@@ -129,13 +129,23 @@ const isoTimestamp = (value) => text(value) && Number.isFinite(Date.parse(value)
 
 export function parseHumanArgs(argv, dependencies = {}) {
   const [command, ...tokens] = argv; const values = { command, keyReference: "local-po-key" }; const supplied = new Set();
+  const BOOLEAN_FLAGS = new Set(["--lost-current-key", "--confirm-recovery"]);
   for (let index = 0; index < tokens.length; index += 1) {
-    const key = tokens[index]; const value = tokens[index + 1];
+    const key = tokens[index];
+    if (command === "rotate-trust-anchor" && BOOLEAN_FLAGS.has(key)) {
+      const normalized = key.slice(2).replace(/-([a-z])/gu, (_, letter) => letter.toUpperCase());
+      if (supplied.has(normalized)) return { error: USAGE };
+      supplied.add(normalized); values[normalized] = true;
+      continue;
+    }
+    const value = tokens[index + 1];
     if (!key?.startsWith("--") || typeof value !== "string" || value.startsWith("--")) return { error: USAGE };
     const normalized = key.slice(2).replace(/-([a-z])/gu, (_, letter) => letter.toUpperCase());
-    if (!new Set(["directory", "repoRoot", "keyReference", "humanName", "featureId", "plan", "spec", "model", "kind", "subject", "subjectSha256", "criticPacket", "addendum", "reasonClass", "expiresAt", "intentSha256", "request", "repositoryFingerprint", "streamId", "sequence", "existingKey"]).has(normalized) || supplied.has(normalized)) return { error: USAGE };
+    if (!new Set(["directory", "repoRoot", "keyReference", "humanName", "featureId", "plan", "spec", "model", "kind", "subject", "subjectSha256", "criticPacket", "addendum", "reasonClass", "expiresAt", "intentSha256", "request", "repositoryFingerprint", "streamId", "sequence", "existingKey", "newDirectory", "newPublicKey", "newKeyReference", "reason"]).has(normalized) || supplied.has(normalized)) return { error: USAGE };
     supplied.add(normalized); values[normalized] = value; index += 1;
   }
+  const ROTATE_ONLY_KEYS = ["newDirectory", "newPublicKey", "newKeyReference", "reason", "lostCurrentKey", "confirmRecovery"];
+  if (command !== "rotate-trust-anchor" && ROTATE_ONLY_KEYS.some((k) => supplied.has(k))) return { error: USAGE };
   // GF-104: keyReference always carries a default ("local-po-key") even when the
   // caller never passed --key-reference, so `setup`'s own mismatch check (below,
   // in po-human-approval.mjs) cannot tell "explicitly asked for this key-reference"
@@ -172,13 +182,28 @@ export function parseHumanArgs(argv, dependencies = {}) {
       if (resolution.legacy) Object.defineProperty(values, "legacy", { value: true, enumerable: false, configurable: true });
     }
   }
-  if (!text(values.directory) || !isAbsolute(values.directory)) {
+  const skipDirectoryCheck = command === "rotate-trust-anchor" && values.lostCurrentKey === true;
+  if (!skipDirectoryCheck && (!text(values.directory) || !isAbsolute(values.directory))) {
     const required = `${USAGE}\napproval directory is required and must be an absolute path: pass --directory <path>, configure poKeyDirectory in the machine-scoped configuration plane (one value per OS user), let this repository's legacy remembered value stand (persisted by an earlier 'setup --directory'), or set $${PO_APPROVAL_DIRECTORY_ENV} to an absolute path to choose a non-default key for one terminal (an explicit --directory always overrides the environment variable, which overrides the machine-scoped plane, which overrides the repository's legacy remembered value).`;
     // Absent, as opposed to present but relative: the typed SIGN-KEY-DIRECTORY-UNSET result with its setup action.
     if (!text(values.directory)) {
       return { error: `${required}\nSIGN-KEY-DIRECTORY-UNSET: key-directory-unset; repair: set-po-key-directory (agent-executable, no signature) with the absolute key directory the PO states.`, code: "SIGN-KEY-DIRECTORY-UNSET", finding: keyDirectoryUnsetFinding() };
     }
     return { error: required };
+  }
+  if (command === "rotate-trust-anchor") {
+    if (values.lostCurrentKey === true && values.confirmRecovery !== true) {
+      return { error: `${USAGE}\nrotate-trust-anchor with --lost-current-key requires --confirm-recovery` };
+    }
+    if (values.confirmRecovery === true && values.lostCurrentKey !== true) {
+      return { error: `${USAGE}\n--confirm-recovery is only valid together with --lost-current-key` };
+    }
+    const hasNewDir = text(values.newDirectory);
+    const hasNewPub = text(values.newPublicKey);
+    if (hasNewDir === hasNewPub) return { error: `${USAGE}\nrotate-trust-anchor requires exactly one of --new-directory <abs-dir> or --new-public-key <abs-pem-path> --new-key-reference <id>` };
+    if (hasNewDir && !isAbsolute(values.newDirectory)) return { error: `${USAGE}\n--new-directory must be an absolute path` };
+    if (hasNewPub && (!isAbsolute(values.newPublicKey) || !text(values.newKeyReference))) return { error: `${USAGE}\n--new-public-key requires an absolute path and --new-key-reference <id>` };
+    if (!text(values.reason) || values.reason.trim().length < 3 || values.reason.length > 500) return { error: `${USAGE}\nrotate-trust-anchor requires --reason <3..500 characters>` };
   }
   if (!text(values.repoRoot) || !isAbsolute(values.repoRoot)) {
     return { error: `${USAGE}\nrepository root is required and must be an absolute path: pass --repo-root <path> naming the repository this ceremony operates on (a relative path such as "." is not accepted).` };

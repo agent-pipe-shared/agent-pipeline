@@ -7423,3 +7423,136 @@ test("C42-APPROVE-QUOTES: requireExplicitConfirmation accepts quoted \"approve\"
   }
 });
 
+test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signature and by lost-key recovery, immediately revoking the old key and writing an audit log", async () => {
+  assert.equal(HUMAN_PO_SIGNING_COMMANDS.includes("rotate-trust-anchor"), true, "rotate-trust-anchor must be human-only");
+  const { readCriticalHumanProofPolicy, TRUST_ANCHOR_ROTATION_AUDIT_PATH } = await import("../lib/critical-human-proof-policy.mjs");
+  const { createFeatureAcceptanceRequest, verifyFeatureAcceptanceProof } = await import("../lib/close-acceptance-record.mjs");
+  const { sign } = await import("node:crypto");
+
+  const dirs = c30i6Fixture();
+  const newKeyDir = mkdtempSync(join(tmpdir(), "po-rotate-new-"));
+  try {
+    const oldPair = generateKeyPairSync("ed25519");
+    const newPair = generateKeyPairSync("ed25519");
+    const thirdPair = generateKeyPairSync("ed25519");
+    const oldPubPem = oldPair.publicKey.export({ type: "spki", format: "pem" });
+    const newPubPem = newPair.publicKey.export({ type: "spki", format: "pem" });
+    const thirdPubPem = thirdPair.publicKey.export({ type: "spki", format: "pem" });
+    const oldSha = createHash("sha256").update(oldPubPem).digest("hex");
+    const newSha = createHash("sha256").update(newPubPem).digest("hex");
+    const thirdSha = createHash("sha256").update(thirdPubPem).digest("hex");
+
+    // Seed old key directory (unencrypted fixture key wrapped with passphrase header check bypassed via fake spawn)
+    writeFileSync(join(dirs.directory, "po-private.pem"), oldPair.privateKey.export({ type: "pkcs8", format: "pem", cipher: "aes-256-cbc", passphrase: "test" }));
+    writeFileSync(join(dirs.directory, "po-public.pem"), oldPubPem);
+    writeFileSync(join(dirs.directory, "trust-policy.json"), JSON.stringify({ keyReference: "po-old", publicKeySha256: oldSha, humanName: "Operator One" }, null, 2));
+
+    writeFileSync(join(newKeyDir, "po-public.pem"), newPubPem);
+    writeFileSync(join(newKeyDir, "trust-policy.json"), JSON.stringify({ keyReference: "po-new", publicKeySha256: newSha, humanName: "Operator One" }, null, 2));
+
+    mkdirSync(join(dirs.repoRoot, "project"), { recursive: true });
+    writeFileSync(join(dirs.repoRoot, "project/critical-human-proof.json"), JSON.stringify({
+      schema: "pipeline.critical-human-proof-policy.v3",
+      requiredKinds: ["push"],
+      waivedKinds: [],
+      trustAnchors: [{ keyReference: "po-old", publicKeySha256: oldSha }],
+    }, null, 2) + "\n");
+
+    const observed = { commit: "a".repeat(40), tree: "b".repeat(40) };
+    const signWithKey = (privKey) => (executable, args) => {
+      if (executable === "openssl" && args[0] === "pkeyutl" && args[1] === "-sign") {
+        const inPath = args[args.indexOf("-in") + 1];
+        const outPath = args[args.indexOf("-out") + 1];
+        const sig = sign(null, readFileSync(inPath), privKey);
+        writeFileSync(outPath, sig);
+        return { status: 0, stdout: "", stderr: "" };
+      }
+      return { status: 0, stdout: "", stderr: "" };
+    };
+
+    // 1. Normal signed rotation:
+    const rotated = runHumanApproval([
+      "rotate-trust-anchor",
+      "--repo-root", dirs.repoRoot,
+      "--directory", dirs.directory,
+      "--new-directory", newKeyDir,
+      "--reason", "planned annual key rotation",
+    ], {
+      observeCandidate: () => observed,
+      readConfirmation: () => "approve",
+      isAttendedTerminal: () => true,
+      spawn: signWithKey(oldPair.privateKey),
+      now: () => "2026-11-23T13:00:00.000Z",
+    });
+    assert.equal(rotated.ok, true);
+    assert.equal(rotated.code, "TRUST-ANCHOR-ROTATED");
+    assert.equal(rotated.mode, "signed-by-current-anchor");
+
+    const afterSigned = readCriticalHumanProofPolicy(dirs.repoRoot);
+    assert.equal(afterSigned.ok, true);
+    assert.deepEqual(afterSigned.trustAnchors, [{ keyReference: "po-new", publicKeySha256: newSha }]);
+
+    // Old key proof is immediately rejected; new key proof succeeds:
+    const accReq = createFeatureAcceptanceRequest({ featureId: "demo-feat", candidate: observed, criticCourseKey: null, openChecks: ["manual check"] });
+    const oldProof = { schema: "pipeline.po-approval-proof.v1", intentSha256: accReq.intentSha256, keyReference: "po-old", publicKey: oldPubPem, signatureBase64: sign(null, Buffer.from(accReq.intentSha256, "utf8"), oldPair.privateKey).toString("base64") };
+    const newProof = { schema: "pipeline.po-approval-proof.v1", intentSha256: accReq.intentSha256, keyReference: "po-new", publicKey: newPubPem, signatureBase64: sign(null, Buffer.from(accReq.intentSha256, "utf8"), newPair.privateKey).toString("base64") };
+    assert.equal(verifyFeatureAcceptanceProof({ featureId: "demo-feat", candidate: observed, criticCourseKey: null, openChecks: ["manual check"], proof: oldProof, trustAnchors: afterSigned.trustAnchors }).code, "ACCEPTANCE-PROOF-KEY-UNTRUSTED");
+    assert.equal(verifyFeatureAcceptanceProof({ featureId: "demo-feat", candidate: observed, criticCourseKey: null, openChecks: ["manual check"], proof: newProof, trustAnchors: afterSigned.trustAnchors }).verified, true);
+
+    // 2. Trying to rotate again using the revoked old key is refused:
+    const thirdPubPath = join(newKeyDir, "third-public.pem");
+    writeFileSync(thirdPubPath, thirdPubPem);
+    assert.throws(() => runHumanApproval([
+      "rotate-trust-anchor",
+      "--repo-root", dirs.repoRoot,
+      "--directory", dirs.directory,
+      "--new-public-key", thirdPubPath,
+      "--new-key-reference", "po-third",
+      "--reason", "attempt with revoked key",
+    ], {
+      observeCandidate: () => observed,
+      readConfirmation: () => "approve",
+      isAttendedTerminal: () => true,
+      spawn: signWithKey(oldPair.privateKey),
+    }), /TRUST-ANCHOR-ROTATE-CURRENT-KEY-UNTRUSTED/u);
+
+    // 3. Lost-key recovery without --confirm-recovery is refused:
+    assert.throws(() => runHumanApproval([
+      "rotate-trust-anchor",
+      "--repo-root", dirs.repoRoot,
+      "--lost-current-key",
+      "--new-public-key", thirdPubPath,
+      "--new-key-reference", "po-third",
+      "--reason", "hardware key lost",
+    ], { readConfirmation: () => "approve" }), /--confirm-recovery/u);
+
+    // 4. Lost-key recovery with --confirm-recovery succeeds and appends second audit entry:
+    const recovered = runHumanApproval([
+      "rotate-trust-anchor",
+      "--repo-root", dirs.repoRoot,
+      "--lost-current-key",
+      "--confirm-recovery",
+      "--new-public-key", thirdPubPath,
+      "--new-key-reference", "po-third",
+      "--reason", "hardware key lost",
+    ], {
+      readConfirmation: () => "approve",
+      now: () => "2026-11-23T13:05:00.000Z",
+    });
+    assert.equal(recovered.ok, true);
+    assert.equal(recovered.mode, "lost-key-attended-recovery");
+    const afterRecovery = readCriticalHumanProofPolicy(dirs.repoRoot);
+    assert.deepEqual(afterRecovery.trustAnchors, [{ keyReference: "po-third", publicKeySha256: thirdSha }]);
+
+    const auditLines = readFileSync(join(dirs.repoRoot, TRUST_ANCHOR_ROTATION_AUDIT_PATH), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(auditLines.length, 2);
+    assert.equal(auditLines[0].mode, "signed-by-current-anchor");
+    assert.equal(auditLines[0].authorization.signedByKeyReference, "po-old");
+    assert.equal(auditLines[1].mode, "lost-key-attended-recovery");
+    assert.equal(auditLines[1].newAnchor.keyReference, "po-third");
+  } finally {
+    cleanup(dirs);
+    rmSync(newKeyDir, { recursive: true, force: true });
+  }
+});
+

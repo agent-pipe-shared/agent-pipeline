@@ -75,7 +75,7 @@ const REASONS = Object.freeze({
   "PUSH-PROOF-SUBJECT-MISMATCH": "the signed subject does not match this commit, tree, remote and destination",
   "PUSH-PROOF-STATE-AUTHORITY": "the approved plan and spec authority needed to check the signature is missing",
   "PUSH-PROOF-INTENT-MISMATCH": "the approval was signed under a different plan or spec authority",
-  "PUSH-PROOF-TRUST-MISMATCH": "the approval was signed by a key that is not a trusted operator key",
+  "PUSH-PROOF-TRUST-MISMATCH": "the approval was signed by a key that is not a trusted operator key (verify your key directory with po-human-approval.mjs set-po-key-directory or rotate the anchor with po-human-approval.mjs rotate-trust-anchor)",
   "PUSH-PROOF-SIGNATURE-MISMATCH": "the approval signature does not verify",
   "PUSH-PROOF-INVALID": "the approval proof is not valid",
   "PUSH-PROOF-DIGEST-MISMATCH": "the recorded proof digest does not match the recorded proof",

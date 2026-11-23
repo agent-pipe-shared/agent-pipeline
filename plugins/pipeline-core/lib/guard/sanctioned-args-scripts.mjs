@@ -930,6 +930,34 @@ export function sanctionedOnboardingConsentMarkArgs(args, root) {
     && args[8].length >= 1 && args[8].length <= 400 && !/[\u0000-\u001f\u007f]/u.test(args[8]);
 }
 
+export function sanctionedScratchSweepRemoveArgs(args, root) {
+  if (!Array.isArray(args)) return false;
+  let target = null;
+  if (args.length === 2 && args[0] === "--remove") {
+    target = args[1];
+  } else if (args.length === 4 && args[0] === "--remove" && exactRoot(args, root, 2)) {
+    target = args[1];
+  } else if (args.length === 4 && exactRoot(args, root, 0) && args[2] === "--remove") {
+    target = args[3];
+  } else {
+    return false;
+  }
+  if (typeof target !== "string" || target.length === 0 || target.length > 256
+    || isAbsolute(target) || /[\\*\?\[\]\0\r\n]/u.test(target)) return false;
+  const parts = target.split("/");
+  if (parts[0] !== "scratch" || parts.length < 2 || parts.some((part) => part === "" || part === "." || part === "..")) return false;
+  if (parts[1].toLowerCase() === "dispatch") return false;
+  const full = resolve(root, target);
+  if (!isRealpathedWithinBoundary(full, root) || !isPhysicalScratchTarget(target, { rootDir: root })) return false;
+  try {
+    const st = lstatSync(full);
+    if (st.isSymbolicLink() || !st.isFile()) return false;
+  } catch (error) {
+    if (error?.code !== "ENOENT") return false;
+  }
+  return true;
+}
+
 // Reader admission preserves the existing readiness gate; observations are method seams.
 export function sanctionedDocReaderCourseArgs(args,root,options={}){
  try{

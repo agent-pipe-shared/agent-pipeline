@@ -248,6 +248,8 @@ export function designAdvisoryRemediation(code) {
     `Current design approval binding differs from the stored approval. ${REOPEN_DESIGN_PO_STEP} After it, finish the sources, run one review, then present-plan --review-receipt, approve-plan and set-phase --phase implementation.`].join("\n");
   if (code === "DAA-PO-APPROVAL-TRUST-ANCHOR-SETUP") return [prefix,
     "Complete PO key setup and pin a matching public trust anchor, then run present-plan --review-receipt and approve-plan in the configured mode."].join("\n");
+  if (code === "DAA-PO-APPROVAL-TRUST-MISMATCH") return [prefix,
+    "The recorded design approval was signed by a key not anchored in project/critical-human-proof.json. Verify your key directory with po-human-approval.mjs set-po-key-directory or rotate the trust anchor with po-human-approval.mjs rotate-trust-anchor, then re-present and approve the design."].join("\n");
   const contentDrift = ["DAA-DESIGN-SOURCE-DRIFT", "DWP-APPROVAL-SOURCE-DRIFT", "DWP-APPROVAL-PLAN-SPEC-MISMATCH", "DAA-DWP-APPROVAL-SOURCE-DRIFT", "DAA-DWP-APPROVAL-PLAN-SPEC-MISMATCH"];
   if (contentDrift.includes(code)) return [prefix,
     `Current design content differs from the approved sources. ${SPEC_ADDENDUM_INSTEAD} Otherwise: ${REOPEN_DESIGN_PO_STEP} After it, finish the sources, run one review, then present-plan --review-receipt, approve-plan and set-phase --phase implementation.`].join("\n");

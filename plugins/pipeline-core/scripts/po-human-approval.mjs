@@ -36,7 +36,7 @@ import { own, text } from "../lib/po-human-approval-read.mjs";
 import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
 import { ADOPTION_APPROVAL_REQUEST_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, FORK_DISPOSITION_COMMANDS, PLUGIN_ROOT, SCRIPT, SETUP_NEW_AUTHORITY_NEEDS_NAME, SET_OPERATOR_LABEL_COMMAND, SET_PO_KEY_DIRECTORY_COMMAND, SHA, SIGNING_REVIEW_MAX_BYTES, USAGE, canonicalJson, checkPortableAgyAuthorshipRequestOnHost, checkPortableCriticExportRequestOnHost, compactSigningDisclosure, describeAdoptionApprovalRequest, describeArchitectureInheritedSourcesRequest, describeBootstrapAcknowledgementRequest, describePortableAgyAuthorshipRequest, designSigningApprovalModeRefusal, designSigningGit, designSigningHash, directorySourceLabel, formatHumanApprovalCliResult, json, localAuthority, persistExplicitDirectoryPointers, publishSigningReviewMaterial, readDesignSigningFile, repoScratchRelativePath, runSetOperatorLabel, runSetPoKeyDirectory, scratchSiblingPath, signingApprovalModeRefusal, signingConfirmationCard } from "./po-human-approval-part-1.mjs";
 import { assertPoPrivateKeyProtected, assertSigningReadyBeforePrompt, failParse, formatHumanApprovalFailure, inspectKeyDirectory, isPrivateKeyPassphraseProtected, mirrorCriticalArtifacts, parseHumanArgs, probeKeyDirectory, readPoPrivateKeyOrRefuse, readinessFailure, refuseUnencryptedPoPrivateKey, runOpenssl, spawnOpenssl } from "./po-human-approval-part-2.mjs";
-import { assertPoKeyPairing, criticAcknowledgementConfirmationLines, criticalApprovalRequest, forkDispositionSubject, interruptionPromotionConfirmationLines, printDisclosureOnly, releasePreflightConfirmationLines, requireExplicitConfirmation, residualAcceptanceConfirmationLines, resolveHumanFacingLanguage, signIntentIntoProof, specAddendumConfirmationLines } from "./po-human-approval-part-3.mjs";
+import { assertPoKeyPairing, criticAcknowledgementConfirmationLines, criticalApprovalRequest, forkDispositionSubject, interruptionPromotionConfirmationLines, printDisclosureOnly, releasePreflightConfirmationLines, requireExplicitConfirmation, residualAcceptanceConfirmationLines, resolveHumanFacingLanguage, runRotateTrustAnchor, signIntentIntoProof, specAddendumConfirmationLines } from "./po-human-approval-part-3.mjs";
 
 export { DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, HUMAN_SIGNING_COMMANDS, SIGNING_APPROVAL_MODE_UNCOMMITTED, compactSigningDisclosure, criticalPushScratchArtifactPaths, criticalScratchArtifactPaths, currentGitCandidate, describeArchitectureInheritedSourcesRequest, designSigningApprovalModeRefusal, designSigningGit, formatHumanApprovalCliResult, persistExplicitDirectoryIntoMachinePlane, signingApprovalModeRefusal, signingConfirmationCard, spawnTrustedGit } from "./po-human-approval-part-1.mjs";
 export { formatHumanApprovalFailure, keyDirectoryUnsetFinding, parseHumanArgs, probeSigningReadiness, resolveOpensslExecutable } from "./po-human-approval-part-2.mjs";
@@ -225,7 +225,7 @@ export function runHumanApproval(argv = process.argv.slice(2), dependencies = {}
 function executeHumanApproval(args, dependencies = {}) {
   // Preparations/readbacks create no human ceremony; -all delegates to its
   // original individually parsed children, preserving one signing body.
-  if(!new Set(["setup","approve","approve-critical","authorize-critical","sign-intent"]).has(args.command)) {
+  if(!new Set(["setup","rotate-trust-anchor","approve","approve-critical","authorize-critical","sign-intent"]).has(args.command)) {
     return executeHumanApprovalCore(args,dependencies);
   }
   const openOperation=registerPoHumanApprovalCeremonyExecutor(executeHumanApprovalCore);
@@ -271,6 +271,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
   // (English on any failure), so it cannot change which error a command reports or
   // in what order.
   const humanFacingLanguage = resolveHumanFacingLanguage(repository, dependencies);
+  if (args.command === "rotate-trust-anchor" && args.lostCurrentKey === true) {
+    return runRotateTrustAnchor({ args, repository, paths: null, directory: null, dependencies, humanFacingLanguage });
+  }
   // PO-KEYDIR-01: resolved once and reused by both fixes below -- fix (A)'s setup
   // auto-persist target and fix (B)'s filename fingerprint segment.
   const gitCommonDir = resolveGitCommonDir(repository, dependencies);
@@ -309,6 +312,9 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     signer: artifactPath(directory, `signer${suffix}.json`),
   };
   const write = dependencies.writeFile ?? writeFileSync; const read = dependencies.readFile ?? readFileSync; const exists = dependencies.exists ?? existsSync;
+  if (args.command === "rotate-trust-anchor") {
+    return runRotateTrustAnchor({ args, repository, paths, directory, dependencies, humanFacingLanguage });
+  }
   if (args.command === "setup") {
     const present = { privateKey: exists(paths.privateKey), publicKey: exists(paths.publicKey), authority: exists(paths.authority) };
     // NVA-CF-KEYBOOTSTRAP (backlog: pipeline.onboarding-has-no-happy-path-for-an-

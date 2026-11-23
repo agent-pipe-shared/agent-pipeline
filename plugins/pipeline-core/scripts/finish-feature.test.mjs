@@ -1607,7 +1607,7 @@ test("C33-ACC-S3: signature mode: an untrusted key, a wrong signature and an unr
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
-test("C33-ACCEPT-HEAL2 (AC-108 closest): an untrusted signing key names both heals: the key directory command, and a human reviewed edit of the anchor; the code and stop are unchanged", () => {
+test("C33-ACCEPT-HEAL2 (updated by ADR-0117): an untrusted signing key names both heals: the key directory command and rotate-trust-anchor; the code and stop are unchanged", () => {
   const f = signatureFixture();
   try {
     const asked = oneShotClose(f.input, { runCommand: f.runner }); const requestPath = requestPathOf(asked.stop);
@@ -1618,10 +1618,36 @@ test("C33-ACCEPT-HEAL2 (AC-108 closest): an untrusted signing key names both hea
     assert.match(refused.stop.repair, /project\/critical-human-proof\.json/u);
     assert.match(refused.stop.repair, /po-human-approval\.mjs set-po-key-directory --directory <directory that holds the anchored key>/u);
     assert.match(refused.stop.repair, /\[--replace <current value>\]/u);
-    assert.match(refused.stop.repair, /lost key or an intended key change: the trust anchor in project\/critical-human-proof\.json is changed only by a human, as a reviewed and committed edit/iu);
-    assert.match(refused.stop.repair, /no command (?:rotates|does)/u);
+    assert.match(refused.stop.repair, /po-human-approval\.mjs rotate-trust-anchor/u);
+    assert.match(refused.stop.repair, /--lost-current-key --confirm-recovery/u);
     nothingRecorded(f);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C52-K39: detectUncoveredDispatchChecks emits non-blocking dispatch-checks-not-in-verify notice only when tracked *.check.test.mjs are omitted from verify", async () => {
+  const { detectUncoveredDispatchChecks } = await import("./finish-feature-support.mjs");
+  const root = mkdtempSync(join(tmpdir(), "ff-dispatch-checks-"));
+  try {
+    mkdirSync(join(root, "project"), { recursive: true });
+    writeFileSync(join(root, "project/pipeline.json"), JSON.stringify({ project: "demo", handover: "docs/state.md", verify: "npm run verify:ci" }));
+    const uncovered = detectUncoveredDispatchChecks(root, {
+      runGit: () => ({ status: 0, stdout: "src/app.mjs\ntests/item1.check.test.mjs\n" }),
+    });
+    assert.equal(uncovered?.code, "dispatch-checks-not-in-verify");
+    assert.deepEqual(uncovered?.checks, ["tests/item1.check.test.mjs"]);
+    assert.match(uncovered.notice, /tests\/item1\.check\.test\.mjs/u);
+
+    // When verify references check.test.mjs or the check file, returns null:
+    writeFileSync(join(root, "project/pipeline.json"), JSON.stringify({ project: "demo", handover: "docs/state.md", verify: "node --test tests/item1.check.test.mjs" }));
+    assert.equal(detectUncoveredDispatchChecks(root, {
+      runGit: () => ({ status: 0, stdout: "src/app.mjs\ntests/item1.check.test.mjs\n" }),
+    }), null);
+
+    // When no *.check.test.mjs files exist, returns null:
+    assert.equal(detectUncoveredDispatchChecks(root, {
+      runGit: () => ({ status: 0, stdout: "src/app.mjs\ntests/unit.test.mjs\n" }),
+    }), null);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("C33-ACCEPT-HEAL2 (AC-108 closest): ONESHOT-HEAD-UNREADABLE names the read-only diagnosis, in the signature stop and in the candidate read; code and stop unchanged", () => {

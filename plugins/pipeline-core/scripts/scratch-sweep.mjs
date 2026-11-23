@@ -39,12 +39,13 @@ function parseArgs(argv) {
   const modes = [];
   let root = null;
   let now = null;
+  let removePath = null;
   const values = {}, seen = new Set();
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (MODES.has(arg)) {
       modes.push(arg.slice(2));
-    } else if (['--root', '--now', '--staging-path', '--package-commit', '--public-prefix'].includes(arg)) {
+    } else if (['--root', '--now', '--remove', '--staging-path', '--package-commit', '--public-prefix'].includes(arg)) {
       if (seen.has(arg)) return { error: 'duplicate value flag' };
       seen.add(arg);
       const value = argv[i + 1];
@@ -52,6 +53,7 @@ function parseArgs(argv) {
       i += 1;
       if (arg === '--root') root = value;
       else if (arg === '--now') now = value;
+      else if (arg === '--remove') { modes.push('remove'); removePath = value; }
       else values[arg.slice(2)] = value;
     } else {
       return { error: 'unknown argument' };
@@ -59,17 +61,17 @@ function parseArgs(argv) {
   }
   if (modes.length > 1) return { error: 'at most one mode flag is allowed' };
   // --now would let a caller age every file past the 14-day floor; a deletion uses the real clock.
-  if (['apply', 'register-staging'].includes(modes[0]) && now !== null) return { error: '--now cannot enter registration or deletion' };
+  if (['apply', 'register-staging', 'remove'].includes(modes[0]) && now !== null) return { error: '--now cannot enter registration or deletion' };
   const registrationKeys = ['staging-path', 'package-commit', 'public-prefix'];
   if (modes[0] === 'register-staging') {
     if (!registrationKeys.every(key => typeof values[key] === 'string')) return { error: 'registration requires staging path, full package commit and public prefix' };
-  } else if (Object.keys(values).length > 0) return { error: 'registration arguments cannot enter check, sweep or apply' };
+  } else if (Object.keys(values).length > 0) return { error: 'registration arguments cannot enter check, sweep, apply or remove' };
   let nowDate = new Date();
   if (now !== null) {
     nowDate = new Date(now);
     if (Number.isNaN(nowDate.getTime())) return { error: '--now must be an ISO-8601 timestamp' };
   }
-  return { mode: modes[0] ?? 'check', root: resolve(root ?? process.cwd()), now: nowDate, registration: values };
+  return { mode: modes[0] ?? 'check', root: resolve(root ?? process.cwd()), now: nowDate, registration: values, removePath };
 }
 
 const normalize = (p) => p.replaceAll('\\', '/').replace(/\/+$/u, '').toLowerCase();
@@ -148,7 +150,59 @@ function applyPlan(root, now) {
       retained: plan.delete.filter(path => !deleted.includes(path)) }) };
 }
 
-const USAGE = "Usage: scratch-sweep.mjs [--check | --sweep | --apply | --register-staging --staging-path <path> --package-commit <sha> --public-prefix <prefix>] [--root <dir>] [--now <ISO-8601>]";
+function removeScratchFile(root, targetPath) {
+  if (typeof targetPath !== 'string' || targetPath.length === 0 || targetPath.length > 256
+    || isAbsolute(targetPath) || /[\\*\?\[\]\0\r\n]/u.test(targetPath)) {
+    return { ok: false, message: 'target path must be a single repo-relative regular file under scratch/ with no globs or escapes' };
+  }
+  const parts = targetPath.split('/');
+  if (parts[0] !== 'scratch' || parts.length < 2 || parts.some((part) => part === '' || part === '.' || part === '..')) {
+    return { ok: false, message: 'target path must stay strictly inside scratch/ with no traversal segments' };
+  }
+  if (parts[1].toLowerCase() === 'dispatch') {
+    return { ok: false, message: 'files under scratch/dispatch/ cannot be removed via --remove' };
+  }
+  // Refuse git-tracked files.
+  try {
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', targetPath], {
+      cwd: root, stdio: ['ignore', 'ignore', 'ignore'], windowsHide: true,
+    });
+    return { ok: false, message: 'git-tracked files cannot be removed via scratch-sweep --remove' };
+  } catch { /* untracked: proceed */ }
+  let physicalScratch;
+  try {
+    const scratchStat = lstatSync(join(root, 'scratch'));
+    if (scratchStat.isSymbolicLink() || !scratchStat.isDirectory()) return { ok: false, message: 'scratch/ is not a physical directory' };
+    physicalScratch = realpathSync(join(root, 'scratch'));
+  } catch {
+    return { ok: false, message: 'scratch/ directory does not exist' };
+  }
+  // Walk every path segment to refuse intermediate symlinks before reading target.
+  let cursor = join(root, 'scratch');
+  for (let i = 1; i < parts.length; i += 1) {
+    cursor = join(cursor, parts[i]);
+    let st;
+    try { st = lstatSync(cursor); } catch { return { ok: false, message: `target does not exist: ${targetPath}` }; }
+    if (st.isSymbolicLink()) return { ok: false, message: 'symbolic links cannot be removed via --remove' };
+    if (i < parts.length - 1 && !st.isDirectory()) return { ok: false, message: 'intermediate segment is not a directory' };
+    if (i === parts.length - 1 && !st.isFile()) return { ok: false, message: 'only regular files (not directories) can be removed via --remove' };
+  }
+  const resolved = realpathSync(cursor);
+  const inner = relative(physicalScratch, resolved);
+  if (inner === '' || inner === '..' || inner.startsWith(`..${sep}`) || inner.startsWith(sep) || isAbsolute(inner) || /^dispatch[\\/]/iu.test(inner)) {
+    return { ok: false, message: 'resolved path escapes physical scratch/ boundary' };
+  }
+  const liveRoots = scratchLivePluginRoots().flatMap((liveRoot) => {
+    try { return [liveRoot, realpathSync(liveRoot)]; } catch { return [liveRoot]; }
+  });
+  if (liveRoots.some((liveRoot) => insideRoot(liveRoot, resolved))) {
+    return { ok: false, message: 'cannot remove a file inside a live plugin root' };
+  }
+  unlinkSync(cursor);
+  return { ok: true, removed: targetPath };
+}
+
+const USAGE = "Usage: scratch-sweep.mjs [--check | --sweep | --apply | --remove <scratch/...file> | --register-staging --staging-path <path> --package-commit <sha> --public-prefix <prefix>] [--root <dir>] [--now <ISO-8601>]";
 
 function main() {
   const argv = process.argv.slice(2);
@@ -158,8 +212,15 @@ function main() {
   }
   const parsed = parseArgs(argv);
   if (parsed.error) return refuse('SCRATCH-SWEEP-USAGE', parsed.error);
-  const { mode, root, now, registration } = parsed;
+  const { mode, root, now, registration, removePath } = parsed;
   if (!isRepositoryRoot(root)) return refuse('SCRATCH-SWEEP-NOT-A-REPOSITORY', 'the root is not a git work tree');
+
+  if (mode === 'remove') {
+    const result = removeScratchFile(root, removePath);
+    if (!result.ok) return refuse('SCRATCH-SWEEP-REMOVE-REFUSED', result.message);
+    process.stdout.write(`${JSON.stringify({ schema: SCHEMA, mode: 'remove', removed: result.removed })}\n`);
+    return undefined;
+  }
 
   if (mode === 'register-staging') {
     const result = registerPackageStaging({ root, stagingPath: registration['staging-path'],

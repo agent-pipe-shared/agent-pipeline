@@ -10,4 +10,5 @@ export const HUMAN_PO_SIGNING_COMMANDS = Object.freeze([
   "authorize-critical",
   "sign-intent",
   "approve-fork-disposition",
+  "rotate-trust-anchor",
 ]);

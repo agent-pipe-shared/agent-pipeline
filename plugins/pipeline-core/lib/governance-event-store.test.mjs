@@ -1269,6 +1269,34 @@ test("PHX-WP-HAC11-WINACL: a pre-existing restricted root on simulated win32 is 
   assert.equal(hardenCalled, false);
 });
 
+test("WIN-GES-D3: create:true on an existing, secure restricted root on simulated win32 assesses and skips re-hardening", async (t) => {
+  const root = await fixtureRoot(); t.after(() => cleanup(root));
+  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-existing-secure-")); t.after(() => cleanup(restrictedRoot));
+  let hardenCalled = false;
+  let assessCalledWith = null;
+  const io = secureWindowsIo({
+    harden: () => { hardenCalled = true; return { status: "secure" }; },
+    assess: (target) => { assessCalledWith = target; return { status: "secure" }; },
+  });
+  const resolved = await assertRestrictedRoot(root, restrictedRoot, { create: true }, io);
+  assert.equal(resolved, restrictedRoot);
+  assert.equal(assessCalledWith, restrictedRoot);
+  assert.equal(hardenCalled, false);
+});
+
+test("WIN-GES-D3: create:true on an existing, insecure restricted root on simulated win32 assesses and repairs via harden", async (t) => {
+  const root = await fixtureRoot(); t.after(() => cleanup(root));
+  const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-existing-insecure-")); t.after(() => cleanup(restrictedRoot));
+  const calls = [];
+  const io = secureWindowsIo({
+    assess: (target) => { calls.push(["assess", target]); return { status: "insecure" }; },
+    harden: (target) => { calls.push(["harden", target]); return { status: "secure" }; },
+  });
+  const resolved = await assertRestrictedRoot(root, restrictedRoot, { create: true }, io);
+  assert.equal(resolved, restrictedRoot);
+  assert.deepEqual(calls, [["assess", restrictedRoot], ["harden", restrictedRoot]]);
+});
+
 test("PHX-WP-HAC11-WINACL: a non-secure simulated win32 DACL assessment fails closed", async (t) => {
   const root = await fixtureRoot(); t.after(() => cleanup(root));
   const restrictedRoot = await mkdtemp(path.join(os.tmpdir(), "governance-restricted-winacl-insecure-")); t.after(() => cleanup(restrictedRoot));

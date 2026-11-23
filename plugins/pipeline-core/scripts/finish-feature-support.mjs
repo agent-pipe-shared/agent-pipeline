@@ -11,6 +11,7 @@ import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
 import { LEGACY_STATE, NEUTRAL_STATE, resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
 import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
 import { readCriticalHumanProofPolicy } from "../lib/critical-human-proof-policy.mjs";
+import { readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 
 const HERE = new URL(".", import.meta.url);
 
@@ -173,6 +174,58 @@ export const SIGNATURE_EVIDENCE = Object.freeze({ request: "acceptance-signature
 export const readJsonFile = (root, path) => { try { return JSON.parse(readFileSync(resolve(root, path), "utf8")); } catch { return null; } };
 
 export function trustAnchorsOf(root) { const policy = readCriticalHumanProofPolicy(root); return policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : []; }
+
+/**
+ * Detect tracked `*.check.test.mjs` dispatch check files that are not referenced by the
+ * consumer's configured verify command (`verify` or `verifyImpact`). Advisory only: returns
+ * null when no dispatch check files exist or all are referenced; never blocks a close.
+ */
+export function detectUncoveredDispatchChecks(root, deps = {}) {
+  const runGit = deps.runGit ?? ((args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 5000 }));
+  const listed = runGit(["ls-files"]);
+  if (listed?.status !== 0) return null;
+  const checkFiles = String(listed.stdout ?? "")
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((file) => file.endsWith(".check.test.mjs") && !file.startsWith("scratch/") && !file.includes("node_modules/"))
+    .sort();
+  if (checkFiles.length === 0) return null;
+  let fullCommand = null;
+  let allCommands = [];
+  try {
+    const config = (deps.readConsumerVerifyConfigurationFn ?? readConsumerVerifyConfiguration)(root);
+    fullCommand = config?.fullCommand ?? null;
+    allCommands = [
+      ...(fullCommand ? [fullCommand] : []),
+      ...(config?.baseline ?? []).map((entry) => entry.command),
+      ...(config?.areas ?? []).flatMap((area) => area.commands.map((entry) => entry.command)),
+    ];
+  } catch {
+    try {
+      const cal = JSON.parse(readFileSync(resolve(root, "project/pipeline.json"), "utf8"));
+      if (typeof cal?.verify === "string" && cal.verify.trim() !== "") {
+        fullCommand = cal.verify.trim();
+        allCommands = [fullCommand];
+      }
+    } catch { /* no calibration */ }
+  }
+  const covered = (file) => {
+    const base = file.split("/").at(-1);
+    const parent = file.includes("/") ? file.slice(0, file.lastIndexOf("/")) : "";
+    return allCommands.some((cmd) => cmd.includes(file)
+      || cmd.includes(base)
+      || cmd.includes("check.test.mjs")
+      || (parent !== "" && cmd.includes("--test") && cmd.includes(parent)));
+  };
+  const uncovered = checkFiles.filter((file) => !covered(file));
+  if (uncovered.length === 0) return null;
+  return {
+    code: "dispatch-checks-not-in-verify",
+    checks: uncovered,
+    verifyCommand: fullCommand,
+    notice: `Dispatch check file(s) (${uncovered.join(", ")}) run per item under the host but are not referenced by the configured verify command${fullCommand ? ` (${fullCommand})` : ""}; add them to your verify command or verifyImpact configuration if full verify runs should cover them.`,
+  };
+}
 
 /**
  * `--stage` (C28c, PO decision 2026-11-11), the last argument of `--one-shot`: when the result names the commit the close needs (status commit-required, or the commit-pending stop),

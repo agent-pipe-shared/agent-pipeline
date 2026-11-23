@@ -1167,5 +1167,49 @@ describe('scratch-sweep CLI (PO decision P, slice C-S2)', () => {
         previewApplyAgree(fx, 'scratch/..draft.md');
       }));
   });
+
+  describe('C52-N15: narrow --remove <scratch/...file> deletes one regular scratch file and refuses escapes', () => {
+    test('removes one regular untracked file under scratch/ and refuses outside scratch/, traversal, dispatch/, globs, directories, symlinks and tracked files', async () => {
+      const { isSanctionedLifecycleCommand } = await import('../lib/guard/command-catalogue.mjs');
+      await inFixture({}, (fx) => {
+        fx.write('scratch/notes/temp.txt', 'hello\n');
+        fx.write('scratch/dispatch/keep.json', '{}\n');
+        fx.commitFiles({ 'outside.txt': 'keep\n' });
+        fx.write('scratch/tracked.txt', 'tracked\n');
+        git(fx.root, ['add', '-f', 'scratch/tracked.txt']);
+        git(fx.root, [...GIT_IDENTITY, '-c', 'commit.gpgsign=false', '-c', `core.hooksPath=${path.join(fx.root, '.no-hooks')}`, 'commit', '-q', '-m', 'track scratch file']);
+        fs.mkdirSync(path.join(fx.root, 'scratch/adir'), { recursive: true });
+        fs.symlinkSync(path.join(fx.root, 'outside.txt'), path.join(fx.root, 'scratch/link.txt'));
+
+        // Guard admission checks:
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove scratch/notes/temp.txt --root ${fx.root}`, fx.root), true);
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove outside.txt --root ${fx.root}`, fx.root), false);
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove scratch/../outside.txt --root ${fx.root}`, fx.root), false);
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove scratch/dispatch/keep.json --root ${fx.root}`, fx.root), false);
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove scratch/notes/*.txt --root ${fx.root}`, fx.root), false);
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove scratch/adir --root ${fx.root}`, fx.root), false);
+        assert.equal(isSanctionedLifecycleCommand(`node ${CLI} --remove scratch/link.txt --root ${fx.root}`, fx.root), false);
+
+        // Positive CLI removal:
+        const ok = runCli(fx, ['--remove', 'scratch/notes/temp.txt', '--root', fx.root]);
+        assert.equal(ok.status, 0, ok.stderr);
+        const parsed = parseStdout(ok);
+        assert.equal(parsed.mode, 'remove');
+        assert.equal(parsed.removed, 'scratch/notes/temp.txt');
+        assert.equal(fx.exists('scratch/notes/temp.txt'), false);
+
+        // Negative CLI refusals:
+        for (const bad of ['outside.txt', 'scratch/../outside.txt', 'scratch/dispatch/keep.json', 'scratch/*.txt', 'scratch/adir', 'scratch/link.txt', 'scratch/tracked.txt']) {
+          const refused = runCli(fx, ['--remove', bad, '--root', fx.root]);
+          assert.equal(refused.status, 1, `expected refusal for ${bad}`);
+          assert.equal(parseStdout(refused).code, 'SCRATCH-SWEEP-REMOVE-REFUSED', bad);
+        }
+        assert.equal(fx.exists('outside.txt'), true);
+        assert.equal(fx.exists('scratch/dispatch/keep.json'), true);
+        assert.equal(fx.exists('scratch/tracked.txt'), true);
+        assert.equal(fx.exists('scratch/adir'), true);
+      });
+    });
+  });
   });
 });

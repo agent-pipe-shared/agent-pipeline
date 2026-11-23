@@ -123,6 +123,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required 
 | [0114](0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md) | Parallel Correction Goldfish are admitted when every finding is local to one module and architecture ownership separates the modules; `dispatch-briefing.mjs` enforces module-local non-overlapping ownership, otherwise one Correction Goldfish takes the batch | accepted | 2026-11-21 |
 | [0115](0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md) | Mid-flight runner handover classifies state across Claude, Codex and Antigravity and rebinds open claimed Critic packets (preserving settled split returns) only with PO approval (`runner-switch.mjs`) | accepted | 2026-11-21 |
 | [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic delta scope boundary and auto-stripped authorship evidence | accepted | 2026-11-22 |
+| [0117](0117-po-trust-anchor-rotation.md) | Attended PO trust-anchor rotation command (`po-human-approval.mjs rotate-trust-anchor`) with current-key signature and lost-key recovery | accepted | 2026-11-23 |
 | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
 | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
 | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
@@ -227,6 +228,7 @@ Architecture Decision Records der Agent-Pipeline. Die ADRs formalisieren das kan
 | [0083](0083-governance-action-events.md) | Governance-Aktionen ohne Dispatch verwenden einen eigenen geschlossenen Payload im Lifecycle-Stream | akzeptiert | 2026-09-12 |
 
 | [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic-Delta-Scopegrenze und automatisch gestrippte Authorship-Nachweise | akzeptiert | 2026-11-22 |
+| [0117](0117-po-trust-anchor-rotation.md) | Begleitetes Kommando zur PO-Trust-Anchor-Rotation (`po-human-approval.mjs rotate-trust-anchor`) mit Altschlüssel-Signatur und Lost-Key-Recovery | akzeptiert | 2026-11-23 |
 
 ## Wiedervorlagen
 

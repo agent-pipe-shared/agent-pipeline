@@ -246,6 +246,8 @@ export const PROJECT_AUTHORITY_MIGRATION_SCRIPT = fileURLToPath(new URL("../../s
 
 export const RESUME_HINT_SCRIPT = fileURLToPath(new URL("../../scripts/resume-hint.mjs", import.meta.url));
 
+export const SCRATCH_SWEEP_SCRIPT = fileURLToPath(new URL("../../scripts/scratch-sweep.mjs", import.meta.url));
+
 export const HUMAN_OVERRIDE_SCRIPT = fileURLToPath(new URL("../../scripts/guard-human-override.mjs", import.meta.url));
 
 export const PRIVATE_OVERLAY_SCRIPT = fileURLToPath(new URL("../../scripts/codex-private-overlay-activation.mjs", import.meta.url));

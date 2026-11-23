@@ -2,7 +2,7 @@
 // Guard module "po-human-approval-part-3" (layer 2), split out of po-human-approval.mjs; declarations moved verbatim (s2-guard-split-plan.md).
 
 import { createHash } from "node:crypto";
-import { readFileSync, readSync, rmSync } from "node:fs";
+import { readFileSync, readSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { observeCleanCandidate } from "./po-approval-request.mjs";
 import { decodeTypedLine } from "../lib/chat-gate-ceremony.mjs";
@@ -17,9 +17,10 @@ import { buildMaintenanceAcknowledgementSubjectAtHead } from "../lib/maintenance
 import { buildVerifyReplacementSubject } from "../lib/verify-replacement.mjs";
 import { governanceForkDispositionApprovalSubject, inspectForkedGovernanceStream } from "../lib/governance-event-store.mjs";
 import { resolveAuthorityArtifactPath } from "../lib/project-authority.mjs";
+import { createTrustAnchorRotationIntent, isWellFormedEd25519PublicKey, readCriticalHumanProofPolicy, rotateTrustAnchorPolicy, verifyAgainstTrustAnchors } from "../lib/critical-human-proof-policy.mjs";
 import { own, text } from "../lib/po-human-approval-read.mjs";
-import { fail, publicKeyPolicy } from "../lib/po-human-approval-core.mjs";
-import { SHA, json } from "./po-human-approval-part-1.mjs";
+import { artifactPath, externalDirectory, fail, publicKeyPolicy } from "../lib/po-human-approval-core.mjs";
+import { SHA, currentGitCandidate, json } from "./po-human-approval-part-1.mjs";
 import { CONFIRMATION_TOKEN, DEFAULT_HUMAN_FACING_LANGUAGE, RESIDUAL_ACCEPTANCE_KIND, assertAttendedTerminalWhenPassphraseKey, assertPoPrivateKeyProtected, isPrivateKeyPassphraseProtected, runSigningOpenssl, spawnOpenssl } from "./po-human-approval-part-2.mjs";
 
 const CONFIRMATION_PROMPT_FRAME = Object.freeze({
@@ -571,4 +572,119 @@ export async function forkDispositionSubject(args, repository, sequence) {
     forkedEventDigests: fork.entries.map((entry) => entry.eventDigest),
   });
   return { ...subject, acknowledgedEventIds: fork.entries.map((entry) => entry.eventId) };
+}
+
+/**
+ * Attended PO trust-anchor rotation (ADR-0117):
+ * - Normal mode: current anchored key in `--directory` signs a canonical rotation intent over the
+ *   previous anchors, new anchor, and reason; proof is verified against the current anchor set before
+ *   replacing `trustAnchors` in `project/critical-human-proof.json` and appending the audit entry.
+ * - Lost-key recovery mode (`--lost-current-key --confirm-recovery`): requires explicit attended
+ *   terminal confirmation, replaces `trustAnchors`, and records the recovery basis in the audit log.
+ */
+export function runRotateTrustAnchor({ args, repository, paths, dependencies, humanFacingLanguage }) {
+  const read = dependencies.readFile ?? readFileSync;
+  const write = dependencies.writeFile ?? writeFileSync;
+  const policy = readCriticalHumanProofPolicy(repository);
+  if (!policy.ok) fail(`TRUST-ANCHOR-ROTATE-POLICY: project/critical-human-proof.json could not be read (${policy.code})`);
+  const currentAnchors = Array.isArray(policy.trustAnchors) && policy.trustAnchors.length > 0
+    ? policy.trustAnchors
+    : (policy.trustAnchor !== null ? [policy.trustAnchor] : []);
+  if (currentAnchors.length === 0) {
+    fail("TRUST-ANCHOR-ROTATE-NO-ANCHOR: project/critical-human-proof.json has no trust anchor yet; run setup first instead of rotate-trust-anchor");
+  }
+  let newPublicKeyPem;
+  let newKeyReference;
+  if (text(args.newDirectory)) {
+    const newDir = externalDirectory(repository, args.newDirectory, { create: false, source: "--new-directory" });
+    const newPubPath = artifactPath(newDir, "po-public.pem");
+    const newAuthPath = artifactPath(newDir, "trust-policy.json");
+    newPublicKeyPem = read(newPubPath, "utf8");
+    const newAuth = JSON.parse(read(newAuthPath, "utf8"));
+    newKeyReference = text(args.newKeyReference) ? args.newKeyReference : newAuth.keyReference;
+  } else {
+    newPublicKeyPem = read(args.newPublicKey, "utf8");
+    newKeyReference = args.newKeyReference;
+  }
+  if (!isWellFormedEd25519PublicKey(newPublicKeyPem)) {
+    fail("TRUST-ANCHOR-ROTATE-NEW-KEY-INVALID: new public key is not a valid Ed25519 PEM public key");
+  }
+  const newAnchor = publicKeyPolicy(newPublicKeyPem, newKeyReference);
+  if (currentAnchors.length === 1 && currentAnchors[0].publicKeySha256 === newAnchor.publicKeySha256 && currentAnchors[0].keyReference === newAnchor.keyReference) {
+    fail("TRUST-ANCHOR-ROTATE-SAME-KEY: the new anchor is identical to the current trust anchor");
+  }
+
+  const summaryBase = [
+    "action: rotate PO trust anchor in project/critical-human-proof.json",
+    `previous anchors: ${currentAnchors.map((a) => `${a.keyReference} (${a.publicKeySha256.slice(0, 16)}...)`).join(", ")}`,
+    `new anchor: ${newAnchor.keyReference} (${newAnchor.publicKeySha256})`,
+    `reason: ${args.reason.trim()}`,
+    "consequence: all previous trust anchor key(s) are immediately revoked; commit project/critical-human-proof.json and evidence/trust-anchor-rotations.ndjson afterwards",
+  ];
+
+  if (args.lostCurrentKey === true) {
+    requireExplicitConfirmation([
+      ...summaryBase,
+      "mode: LOST-CURRENT-KEY ATTENDED RECOVERY (no signature from the retiring key)",
+    ], dependencies, humanFacingLanguage);
+    const rotated = rotateTrustAnchorPolicy(repository, {
+      newAnchor,
+      reason: args.reason,
+      mode: "lost-key-attended-recovery",
+      authorization: { recoveryConfirmed: true, lostCurrentKey: true },
+      ...(dependencies.now ? { now: dependencies.now } : {}),
+    });
+    if (!rotated.ok) fail(`TRUST-ANCHOR-ROTATE-FAILED: ${rotated.code}`);
+    return { ...rotated, ok: true, mode: "lost-key-attended-recovery" };
+  }
+
+  const currentAuthority = json(paths.authority);
+  const currentPub = read(paths.publicKey, "utf8");
+  const currentPolicy = publicKeyPolicy(currentPub, currentAuthority.keyReference);
+  const matched = currentAnchors.find((a) => a.keyReference === currentPolicy.keyReference && a.publicKeySha256 === currentPolicy.publicKeySha256);
+  if (!matched) {
+    fail("TRUST-ANCHOR-ROTATE-CURRENT-KEY-UNTRUSTED: the key in --directory does not match any active trust anchor in project/critical-human-proof.json; supply the retiring key directory or use --lost-current-key --confirm-recovery");
+  }
+  const candidate = (dependencies.observeCandidate ?? currentGitCandidate)(repository);
+  const rotationIntent = createTrustAnchorRotationIntent({
+    previousAnchors: currentAnchors,
+    newAnchor,
+    reason: args.reason,
+    candidate,
+  });
+  requireExplicitConfirmation([
+    ...summaryBase,
+    `mode: signed by current anchor ${matched.keyReference}`,
+    `rotation intent sha256: ${rotationIntent.intentSha256}`,
+  ], dependencies, humanFacingLanguage);
+  const signed = signIntentIntoProof({
+    intentSha256: rotationIntent.intentSha256,
+    keys: paths,
+    artifacts: paths,
+    io: { read, write },
+    dependencies,
+  });
+  const verified = verifyAgainstTrustAnchors({
+    intent: rotationIntent.approvalIntent,
+    anchors: currentAnchors,
+    proof: signed.proof,
+  });
+  if (!verified.verified) {
+    fail(`TRUST-ANCHOR-ROTATE-PROOF-INVALID: signature from current anchor did not verify (${verified.code})`);
+  }
+  const rotated = rotateTrustAnchorPolicy(repository, {
+    newAnchor,
+    reason: args.reason,
+    mode: "signed-by-current-anchor",
+    authorization: {
+      signedByKeyReference: verified.signer.keyReference,
+      signedByPublicKeySha256: verified.signer.publicKeySha256,
+      intentSha256: rotationIntent.intentSha256,
+      proofSha256: verified.proofSha256,
+      candidateCommit: candidate.commit,
+    },
+    ...(dependencies.now ? { now: dependencies.now } : {}),
+  });
+  if (!rotated.ok) fail(`TRUST-ANCHOR-ROTATE-FAILED: ${rotated.code}`);
+  return { ...rotated, ok: true, mode: "signed-by-current-anchor", intentSha256: rotationIntent.intentSha256, proofSha256: verified.proofSha256 };
 }

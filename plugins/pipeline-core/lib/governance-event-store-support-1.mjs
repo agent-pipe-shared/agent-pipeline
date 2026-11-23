@@ -221,7 +221,11 @@ export async function assertNoSymlinkAncestry(target) {
  */
 export async function assertRestrictedRoot(repositoryRoot, storeRoot, { create = false } = {}, io = {}) {
   const target = assertAbsoluteOutsideRepository(repositoryRoot, storeRoot);
-  if (create) await mkdir(target, { recursive: true, mode: 0o700 });
+  let created = false;
+  if (create) {
+    const made = await mkdir(target, { recursive: true, mode: 0o700 });
+    created = typeof made === "string";
+  }
   await assertNoSymlinkAncestry(target);
   await assertNoSymlink(target, { directory: true });
   const metadata = await stat(target);
@@ -232,7 +236,18 @@ export async function assertRestrictedRoot(repositoryRoot, storeRoot, { create =
   if (platform === "win32") {
     const harden = io.harden ?? hardenWindowsPrivateDirectory;
     const assess = io.assess ?? assessWindowsPrivatePath;
-    const state = create ? harden(target) : assess(target);
+    // Only harden unconditionally when this call created the root. For an existing root under create:true,
+    // assess first and skip re-hardening when already secure (saving two PowerShell spawns per write on win32),
+    // repairing via harden only when the existing root is insecure (PO Option A).
+    let state;
+    if (create && created) {
+      state = harden(target);
+    } else if (create) {
+      state = assess(target);
+      if (state.status !== "secure") state = harden(target);
+    } else {
+      state = assess(target);
+    }
     if (state.status !== "secure") fail("GES-RESTRICTED-WINDOWS-ASSURANCE", `Restricted storage Windows DACL assurance is ${state.status}${state.reason ? `: ${state.reason}` : ""}.`);
   }
   return target;
