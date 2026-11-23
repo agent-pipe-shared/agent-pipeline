@@ -582,4 +582,14 @@ export const KERNEL_PATHS_B = Object.freeze([
   "plugins/pipeline-core/lib/guard/shell-grammar-core-2.mjs",
   "plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs",
   "plugins/pipeline-core/scripts/pipeline-state-c34-3.mjs",
+  // Candidate 37 / 50 kernel-closure (GMWKC01): review-quality, delta-confinement, parallel-wave and correction-wave modules
+  // imported by hooks/guard-dispatch.mjs, lib/dispatch-policy.mjs, lib/critic-source-return.mjs and scripts/session-critic-finalizer.mjs.
+  "plugins/pipeline-core/lib/design-review-briefing.mjs",
+  "plugins/pipeline-core/lib/critic-delta-targets.mjs",
+  "plugins/pipeline-core/lib/critic-delta-confinement-core.mjs",
+  "plugins/pipeline-core/lib/parallel-wave-gate.mjs",
+  "plugins/pipeline-core/lib/correction-wave-policy.mjs",
+  "plugins/pipeline-core/lib/fanout-governor.mjs",
+  "plugins/pipeline-core/lib/module-dispatch-scope.mjs",
+  "plugins/pipeline-core/lib/module-slice-proposal.mjs",
 ]);

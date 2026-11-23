@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 49. Status words follow the
+Sprint Alfred scope built locally after `0.6.3` through Candidate 50. Status words follow the
 same contract as `0.6.2`: **built** (committed with green unit/contract tests),
 **gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Final `0.7.0`
@@ -207,7 +207,11 @@ acknowledgement, and signed PO acceptance) remains pending.
     `scratch/` briefing copies in `projectCloseDispatches` (`durable-evidence.mjs`),
     kept `critic-evidence-carry.mjs` strictly inside `critic-dispatch-preflight`'s
     read-only import closure, and added new-branch regular-push guidance on `GG-01`
-    (`--force-with-lease`) refusals (Candidate 49).
+    (`--force-with-lease`) refusals (Candidate 49); closed the 8 C37
+    review-quality/wave modules in `NEVER_LIFTABLE_KERNEL_PATHS` + threat model
+    and resolved the `SCF-RANGE-ALREADY-ADMITTED` deadlock for released delta
+    rounds or re-admissions whose `preflightSha256`/`splitSha256` changed
+    (Candidate 50).
   **Built. Gated. Wired.**
 - **Brownfield V2-to-V3 vendor-sync deadlock and concurrent-stop livelock**
   (Candidates 38, 40): `project-authority-migration.mjs vendor-sync`

@@ -87,13 +87,28 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
 /**
  * C33A PR-2 (PO demand 2026-11-21: one full Critic round per candidate, then diff checks only): the first ADMITTED packet, still open (claimed)
  * or released without a verdict, other than `packetId`, whose review range is exactly `base`..`candidate`; null when there is none. Only a packet that holds a
- * session admission counts: a packet released before admission never reviewed anything. Unreadable entries are skipped (this is a refusal
- * aid, never an authority), and the scan reads only 32-hex directory names, as the held-packet scan does.
+ * session admission counts: a packet released before admission never reviewed anything.
+ *
+ * C50 deadlock fix: a packet already parked under `released/` never blocks (a) a correction-diff delta round (`isCorrectionDiff === true`,
+ * since C33A PR-2 governs full rounds only) or (b) a re-admission whose `preflightSha256` or `splitSha256` changed after a briefing/exclusion
+ * fix. An open (`claimed`) packet on the same range is ALWAYS returned so callers continue it instead of doubling it, and a released full round
+ * with identical preflight/split bindings stays refused.
  */
-export function admittedPacketForRange({ controlRoot, base, candidate, packetId, courseSourceSha256 = null }) {
+export function admittedPacketForRange({
+  controlRoot,
+  base,
+  candidate,
+  packetId,
+  courseSourceSha256 = null,
+  preflightSha256 = null,
+  splitSha256 = undefined,
+  isCorrectionDiff = false,
+}) {
   const root = resolve(controlRoot);
   const homes = [root, join(root, "released")].filter((dir) => existsSync(dir) && !lstatSync(dir).isSymbolicLink() && lstatSync(dir).isDirectory());
   for (const home of homes) {
+    const isReleasedHome = home !== root;
+    if (isReleasedHome && isCorrectionDiff === true) continue;
     for (const id of readdirSync(home).filter((name) => PACKET_ID.test(name) && name !== packetId).sort()) {
       const dir = join(home, id);
       if (lstatSync(dir).isSymbolicLink() || !lstatSync(dir).isDirectory() || !existsSync(join(dir, "session-admission.json"))) continue;
@@ -101,16 +116,21 @@ export function admittedPacketForRange({ controlRoot, base, candidate, packetId,
       if (packet?.candidate?.base !== base || packet?.candidate?.commit !== candidate) continue;
       // A finished round (a consumed packet) is followed by a correction-diff round the course admission already enforces, or by a sanctioned
       // takeover that reviews the range again under another feature: only a round still open, or released without a verdict, counts here.
-      if (home === root) {
+      if (!isReleasedHome) {
         let state; try { state = JSON.parse(readFileSync(join(dir, "state.json"), "utf8")); } catch { continue; }
         if (state?.phase !== "claimed") continue;
       }
-      // A course taken over by another feature (supersede-course-takeover) reviews the same range under a new course: only the same course counts.
-      if (courseSourceSha256 !== null) {
-        let admission; try { admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8")); } catch { continue; }
-        if (admission?.courseSourceSha256 !== courseSourceSha256) continue;
+      let admission = null;
+      if (courseSourceSha256 !== null || isReleasedHome) {
+        try { admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8")); } catch { continue; }
       }
-      return Object.freeze({ packetId: id, released: home !== root });
+      // A course taken over by another feature (supersede-course-takeover) reviews the same range under a new course: only the same course counts.
+      if (courseSourceSha256 !== null && admission?.courseSourceSha256 !== courseSourceSha256) continue;
+      if (isReleasedHome) {
+        if (preflightSha256 !== null && typeof admission?.preflightSha256 === "string" && admission.preflightSha256 !== preflightSha256) continue;
+        if (splitSha256 !== undefined && (admission?.splitSha256 ?? null) !== (splitSha256 ?? null)) continue;
+      }
+      return Object.freeze({ packetId: id, released: isReleasedHome });
     }
   }
   return null;

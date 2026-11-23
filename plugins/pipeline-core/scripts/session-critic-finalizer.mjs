@@ -225,9 +225,20 @@ export function admitSessionCriticReview(options, deps = {}) {
     return Object.freeze({ schema: SESSION_CRITIC_ADMISSION_RESULT_SCHEMA, status: "already-admitted", packetId,
       packetDigest: current.admission.packetDigest, admissionSha256: sha256(canonicalJson(current.admission)), replay: true });
   }
-  // C33A PR-2: one full round per range. A second packet over a range an admitted packet already holds is refused before anything is written.
-  const prior = admittedPacketForRange({ controlRoot, base: candidateFor(preflight).base, candidate: preflight.candidate.commit, packetId,
-    courseSourceSha256: genericBatch === null ? courseDigestsFor(preflight).courseSourceSha256 ?? null : null });
+  // C33A PR-2 + C50: one full round per range. Open packets always block duplicate admission; released packets block only an unchanged full round
+  // (never a correction-diff delta round or a re-admission whose preflight/split changed after a briefing/exclusion fix).
+  const isCorrectionDiff = Number.isSafeInteger(preflight?.course?.round) && preflight.course.round > 1 && preflight.course.fallbackFull !== true;
+  const splitSha256 = split === null ? null : criticSplitDigest(split);
+  const prior = admittedPacketForRange({
+    controlRoot,
+    base: candidateFor(preflight).base,
+    candidate: preflight.candidate.commit,
+    packetId,
+    courseSourceSha256: genericBatch === null ? courseDigestsFor(preflight).courseSourceSha256 ?? null : null,
+    preflightSha256,
+    splitSha256,
+    isCorrectionDiff,
+  });
   if (prior !== null) fail("SCF-RANGE-ALREADY-ADMITTED", `packet ${prior.packetId}${prior.released ? " (released)" : ""} already reviewed this exact range; one full round per range: ${prior.released ? "request the next round as a correction-diff review (register-feature-package.mjs --add-delta-request) from the last reviewed candidate" : "continue that packet: dispatch a fresh Critic only for each entry without a usable return, then merge and finalize it with its own packet id"}`);
   const prepared = (deps.prepareCandidatePacketFn ?? prepareCandidatePacket)({
     repoRoot: root,

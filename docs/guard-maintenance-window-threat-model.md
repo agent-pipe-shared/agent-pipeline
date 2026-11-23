@@ -357,6 +357,16 @@ below assumes it holds and is written to catch a change that would break it.
   The already-kernel `hooks/guard-dispatch.mjs` imports it to count readiness-review
   rounds that never reached a receipt (the dispatch-side round cap), so a maintenance
   window cannot rewrite that count and hide an unreceipted round.
+- The 2026-11-23 candidate 50 closure (GMWKC01) adds
+  `lib/design-review-briefing.mjs`, `lib/critic-delta-targets.mjs`,
+  `lib/critic-delta-confinement-core.mjs`, `lib/parallel-wave-gate.mjs`,
+  `lib/correction-wave-policy.mjs`, `lib/fanout-governor.mjs`,
+  `lib/module-dispatch-scope.mjs`, and `lib/module-slice-proposal.mjs`.
+  Already-kernel `hooks/guard-dispatch.mjs`, `lib/dispatch-policy.mjs`,
+  `lib/critic-source-return.mjs`, and `scripts/session-critic-finalizer.mjs`
+  import these modules for review-briefing binding, delta-hunk confinement,
+  parallel-wave fan-out governance, and module-scoped correction enforcement,
+  so a maintenance window must not be able to rewrite any of them.
 - The 2026-09-18 Nova B candidate promotion and evidence closure adds
   `scripts/capture-evidence.mjs` and `lib/release-promotion-envelope.mjs`.
   `guard-lifecycle-ready.mjs` imports `capture-evidence.mjs` and

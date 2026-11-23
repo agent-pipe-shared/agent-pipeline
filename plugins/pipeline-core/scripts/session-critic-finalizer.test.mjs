@@ -1821,6 +1821,26 @@ test("C33A PR-2 a second packet over a range an open or released admitted packet
     assert.equal(existsSync(join(controlRoot, second)), false, "the refusal writes no packet");
     assert.equal(releaseCriticPacket({ controlRoot, packetId: fx.request.packetId, reason: "test release without verdict" }).status, "released");
     assert.equal(refusedCode(), "SCF-RANGE-ALREADY-ADMITTED", "a round released without a verdict is not replaced by a second full round");
+    // C50: a released packet whose preflightSha256/splitSha256 changed (e.g. after an exclusion fix) or a correction-diff delta round is not deadlocked.
+    const { admittedPacketForRange } = await import("../lib/critic-packet-release.mjs");
+    const releasedDir = join(controlRoot, "released", fx.request.packetId);
+    const pkt = JSON.parse(readFileSync(join(releasedDir, "packet.json"), "utf8"));
+    const adm = JSON.parse(readFileSync(join(releasedDir, "session-admission.json"), "utf8"));
+    assert.deepEqual(
+      admittedPacketForRange({ controlRoot, base: pkt.candidate.base, candidate: pkt.candidate.commit, packetId: second, courseSourceSha256: adm.courseSourceSha256, preflightSha256: adm.preflightSha256, splitSha256: adm.splitSha256 ?? null, isCorrectionDiff: false }),
+      { packetId: fx.request.packetId, released: true },
+      "unchanged released full round remains refused"
+    );
+    assert.equal(
+      admittedPacketForRange({ controlRoot, base: pkt.candidate.base, candidate: pkt.candidate.commit, packetId: second, courseSourceSha256: adm.courseSourceSha256, preflightSha256: "f".repeat(64), splitSha256: adm.splitSha256 ?? null, isCorrectionDiff: false }),
+      null,
+      "C50: changed preflightSha256 after a briefing/exclusion fix is re-admittable"
+    );
+    assert.equal(
+      admittedPacketForRange({ controlRoot, base: pkt.candidate.base, candidate: pkt.candidate.commit, packetId: second, courseSourceSha256: adm.courseSourceSha256, preflightSha256: adm.preflightSha256, splitSha256: adm.splitSha256 ?? null, isCorrectionDiff: true }),
+      null,
+      "C50: released delta round (isCorrectionDiff=true) is re-admittable on its exact delta range"
+    );
   } finally { cleanup(fx); }
 });
 
