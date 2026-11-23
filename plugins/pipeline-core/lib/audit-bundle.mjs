@@ -209,7 +209,7 @@ const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-rec
 const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes" });
 // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
 const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
-const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "human-guard-override", "po-acknowledgement"]);
+const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
 function gateChangesRecordHolds(record) {
   return record !== null && typeof record === "object" && record.schema === GATE_CHANGES_SCHEMA && record.status === "proven" && Array.isArray(record.changes) && Array.isArray(record.unproven) && record.unproven.length === 0
     && record.changes.every((change) => change !== null && typeof change === "object" && OID.test(change.commit ?? "") && typeof change.path === "string" && /^[AMD]$/u.test(change.change ?? "")

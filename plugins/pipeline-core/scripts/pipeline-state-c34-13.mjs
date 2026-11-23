@@ -375,6 +375,30 @@ export function handleStateVerb_0(sCtx) {
 
 }
 
+const VERIFY_SELF_REFERENCE_RE = /verify-evidence-producer\.mjs|consumer-verify\.mjs|consumer-verify-check\.mjs/u;
+const NODE_TEST_SINGLE_ARG_RE = /^node(?:\.exe)?\s+--test\s+(?:["']?)([^"'\s*]+)(?:["']?)\s*$/u;
+
+function verifyCommandConfigurationProblem(command, dir) {
+  if (typeof command !== "string") return null;
+  if (VERIFY_SELF_REFERENCE_RE.test(command)) {
+    return "Error: --verify-command must name the project's own test command, not verify-evidence-producer.mjs or consumer-verify-check.mjs.";
+  }
+  const singleArg = NODE_TEST_SINGLE_ARG_RE.exec(command.trim());
+  if (singleArg) {
+    const rawTarget = singleArg[1];
+    const hasTrailingSlash = rawTarget.endsWith("/") || rawTarget.endsWith("\\");
+    let isExistingDir = false;
+    if (!hasTrailingSlash && typeof dir === "string" && dir !== "") {
+      try { isExistingDir = lstatSync(resolve(dir, rawTarget)).isDirectory(); } catch { isExistingDir = false; }
+    }
+    if (hasTrailingSlash || isExistingDir) {
+      const cleanDir = rawTarget.replace(/[/\\]+$/u, "");
+      return `Error: --verify-command "${command}" passes a directory to \`node --test\`, which fails on Node 24 ("Cannot find module"). Use a glob or explicit test files instead, e.g. \`node --test "${cleanDir}/**/*.test.mjs"\`.`;
+    }
+  }
+  return null;
+}
+
 export function handleStateVerb_2(sCtx) {
   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
   {
@@ -413,6 +437,10 @@ export function handleStateVerb_2(sCtx) {
       if (requestedVerifyCommand !== undefined && classifyVerifyCommand(requestedVerifyCommand) !== "configured") {
         console.error('Error: --verify-command must be a real, non-blank verification command -- not the plugin\'s UNCONFIGURED_VERIFY placeholder text.');
         return 2;
+      }
+      if (requestedVerifyCommand !== undefined) {
+        const verifyProblem = verifyCommandConfigurationProblem(requestedVerifyCommand, dir);
+        if (verifyProblem !== null) { console.error(verifyProblem); return 2; }
       }
       let calibrationNeeded = false;
       let architecture = null;
@@ -564,11 +592,17 @@ export function handleStateVerb_4(sCtx) {
   {
       // ADR-0100: an explicit --replace takes the replacement route; without it the configured-tier refusal below is unchanged.
       if (rest.filter((arg) => arg === "--replace").length === 1) return runConfigureVerifyReplace({ dir, rest: rest.filter((arg) => arg !== "--replace"), base, now, deps });
+      if (rest.includes("--root")) {
+        console.error('Error: configure-verify does not accept --root; run it from the repository root with --verify-command "<command>" (or add --replace --by <label> to replace an already-configured verify command).');
+        return 2;
+      }
       const parsed = parseExactFlags(rest, new Set(["verify-command"]));
       if (!parsed.ok || classifyVerifyCommand(parsed.value["verify-command"]) !== "configured") {
         console.error('Error: configure-verify requires exactly --verify-command <real, non-blank verification command>; the seeded UNCONFIGURED_VERIFY placeholder is refused.');
         return 2;
       }
+      const verifyProblem = verifyCommandConfigurationProblem(parsed.value["verify-command"], dir);
+      if (verifyProblem !== null) { console.error(verifyProblem); return 2; }
       const lifecycle = derivePlanLifecycle(base);
       if (!isLateVerifyRecoveryLifecycle(lifecycle)) {
         console.error(`Error: configure-verify requires an established implementing lifecycle (${lifecycle.code ?? "PS-LIFECYCLE-NOT-IMPLEMENTING"}); zero calibration write.`);
@@ -632,6 +666,7 @@ export function handleStateVerb_4(sCtx) {
       console.log(`git add -- ${commitReady.paths.join(" ")}`);
       printVerificationTierCommit();
       console.log("Keep the private State untracked; the normal hook rechecks this exact transition at commit time.");
+      console.log('Tip: run the configured verify command once now to confirm it passes on this runtime; if it ever needs changing later, use `configure-verify --replace --by <label> --verify-command "<command>"`.');
       return 0;
     }
 

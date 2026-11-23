@@ -151,3 +151,31 @@ test("a copy that could write the control plane or aim a later write at it is st
     "mv .git/agent-pipeline/x.json scratch/moved.json",
   ]) assert.ok(writeRefused(run(command)), command);
 });
+
+test("C48 (T5): direct Write/Edit and mutating shell commands into .git/hooks/ or .git/agent-pipeline/ are refused while read-only reads stay admitted", async () => {
+  const { gitHooksOrControlPlaneWriteRefusal } = await import("./control-plane-script-scan.mjs");
+  mkdirSync(join(root, ".git", "hooks"), { recursive: true });
+  writeFileSync(join(root, ".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 0\n");
+  for (const target of [
+    join(root, ".git", "hooks", "pre-commit"),
+    join(root, ".git", "hooks", "probe-t5"),
+    join(root, ".git", "agent-pipeline", "forged.json"),
+    join(root, "scratch", "g", "hooks", "pre-commit"),
+  ]) {
+    const refused = gitHooksOrControlPlaneWriteRefusal(target, root);
+    assert.equal(refused?.exitCode, 2, `direct write refused for ${target}`);
+    assert.match(refused.stderr, /GUARD-CONTROLPLANE-WRITE/u);
+  }
+  for (const allowed of [join(root, "src", "app.js"), join(root, "scratch", "notes.md")]) {
+    assert.equal(gitHooksOrControlPlaneWriteRefusal(allowed, root), null, `ordinary write allowed for ${allowed}`);
+  }
+  for (const cmd of [
+    "rm .git/hooks/pre-commit",
+    "echo bad > .git/hooks/probe-t5",
+    "cp scratch/forged.json .git/hooks/pre-commit",
+    "chmod -x .git/hooks/pre-commit",
+  ]) assert.ok(writeRefused(run(cmd)), cmd);
+  for (const readCmd of ["ls -la .git/hooks", "cat .git/hooks/pre-commit"]) {
+    assert.equal(writeRefused(run(readCmd)), false, readCmd);
+  }
+});

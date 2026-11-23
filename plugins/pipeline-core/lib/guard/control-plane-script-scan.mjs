@@ -81,7 +81,46 @@ export function controlPlaneScriptHit(command, root) {
 const READ_ONLY_COMMANDS = new Set(["rg", "grep", "cat", "head", "tail", "wc", "stat", "file", "ls", "git"]);
 const REDIRECT = />/u;
 const DISCARD_REDIRECT = /\d?>{1,2}\s*\/dev\/null/gu;
-const CONTROL_PLANE = /(?:^|[^A-Za-z0-9_.-])\.git[\\/]+agent-pipeline(?:[\\/]|$|['"`])/u;
+const CONTROL_PLANE = /(?:^|[^A-Za-z0-9_.-])\.git[\\/]+(?:agent-pipeline|hooks)(?:[\\/]|$|['"`])/u;
+
+function targetInsideGitProtectedDir(targetPath, root) {
+  if (typeof targetPath !== "string" || targetPath === "" || targetPath.includes("\0")) return null;
+  const resolved = resolve(root, targetPath);
+  const rel = relative(root, resolved).split(sep).join("/");
+  if (rel === ".git/hooks" || rel.startsWith(".git/hooks/")) return ".git/hooks/";
+  if (rel === ".git/agent-pipeline" || rel.startsWith(".git/agent-pipeline/")) return ".git/agent-pipeline/";
+  try {
+    let probe = resolved;
+    const rest = [];
+    while (true) {
+      try { lstatSync(probe); break; } catch { /* keep walking up */ }
+      const parent = resolve(probe, "..");
+      if (parent === probe) return null;
+      rest.unshift(basename(probe));
+      probe = parent;
+    }
+    const physical = join(realpathSync(probe), ...rest).split(sep).join("/");
+    if (/(?:^|\/)\.git\/hooks(?:\/|$)/u.test(physical)) return ".git/hooks/";
+    if (/(?:^|\/)\.git\/agent-pipeline(?:\/|$)/u.test(physical)) return ".git/agent-pipeline/";
+  } catch { /* fall through */ }
+  return null;
+}
+
+/**
+ * C48 (T5 security gap): block direct Edit/Write/NotebookEdit writes into `.git/hooks/` or
+ * `.git/agent-pipeline/`. Only sanctioned hook installers and Pipeline writers may touch them.
+ */
+export function gitHooksOrControlPlaneWriteRefusal(targetPath, root) {
+  const protectedDir = targetInsideGitProtectedDir(targetPath, root);
+  if (protectedDir === null) return null;
+  return verdict(
+    2,
+    "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
+      + `${CONTROLPLANE_SHELL_WRITE_DENIAL_CODE}: direct file writes into ${protectedDir} are forbidden. `
+      + "Only the plugin's sanctioned hook installers and control-plane writers may modify Git hooks or Pipeline control-plane state.\n"
+      + "Use scratch/ for temporary files and the sanctioned Pipeline commands (e.g. refresh-mandatory-hooks.mjs) for hook management.\n",
+  );
+}
 
 function namesControlPlane(word, root) {
   if (typeof word !== "string" || word === "") return false;
@@ -134,11 +173,12 @@ export function controlPlaneShellWriteHit(command, root) {
 }
 
 export function controlPlaneShellWriteBlocked(hit) {
+  const area = /\.git[\\/]+hooks/u.test(hit.segment) ? ".git/hooks/" : ".git/agent-pipeline/";
   return verdict(
     2,
     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
-      + `${CONTROLPLANE_SHELL_WRITE_DENIAL_CODE}: this command would change the Pipeline control-plane directory .git/agent-pipeline/ (${hit.segment}). `
-      + "Only the plugin's hooks and sanctioned scripts write there; a record an agent could write would prove nothing.\n"
+      + `${CONTROLPLANE_SHELL_WRITE_DENIAL_CODE}: this command would change the protected Git/Pipeline directory ${area} (${hit.segment}). `
+      + "Only the plugin's hooks and sanctioned scripts write there; a record or hook an agent could write would prove nothing.\n"
       + "Use scratch/ for notes and evidence, and the sanctioned Pipeline command for anything the pipeline records. Reading that directory stays admitted.\n",
   );
 }

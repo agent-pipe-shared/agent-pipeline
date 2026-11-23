@@ -149,7 +149,7 @@ function readBoundAt(repoReal, commit, path, role) {
 // C32 (Claude greenfield 2026-11-19): the refusal printed the FILE path as "the output directory" and named no repair. It names the directory and the way out.
 function missingParentMessage(outPath) {
   const directory = outPath.includes("/") ? outPath.slice(0, outPath.lastIndexOf("/")) : ".";
-  return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath})`;
+  return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}; during draft place design review receipts inside specs/<feature>/ rather than evidence/)`;
 }
 
 /** Resolve the output location: a new file in an existing directory inside the repository. */

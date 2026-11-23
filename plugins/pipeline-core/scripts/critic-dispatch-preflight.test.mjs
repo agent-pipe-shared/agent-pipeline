@@ -1465,6 +1465,33 @@ test("CCI (2d) C20 w252 (G20-11): the reader-review skill's retained reports are
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+test("CCI (2e) C48: prior close artifacts (Critic addenda, disposition evidence, feature result.md, audit-bundles) are retained prior results; look-alikes stay source", () => {
+  const fx = cciFixture();
+  const retained = [
+    "audit-bundles/feat-x/b1/README.md",
+    "backlog/evidence/critic-disposition-evidence-t2.md",
+    "backlog/evidence/dispatch-critic-addendum-t2.json",
+    "evidence/critic-disposition-evidence-t1.md",
+    "evidence/dispatch-critic-addendum-t1.json",
+    "specs/2026-10-26-feat-x/result.md",
+  ];
+  const lookalikes = [
+    "evidence/dispatch-critic-addendum.json",
+    "evidence/other/result.md",
+    "specs/2026-10-26-feat-x/notes/result.md",
+  ];
+  try {
+    for (const path of retained) cciWrite(fx.root, path, "prior review PASS reference\n");
+    for (const path of lookalikes) cciWrite(fx.root, path, "ordinary file\n");
+    cciWrite(fx.root, "src/fix.ts", "export const ok = true;\n");
+    const head = commit(fx.root, "late fix after close attempt");
+    const doc = deriveCriticCorrectionInputBindings({ repoRoot: fx.root, base: fx.base, head });
+    assert.deepEqual(doc.exclusions.map((e) => e.path), retained);
+    for (const entry of doc.exclusions) assert.equal(entry.role, "retained prior result");
+    assert.deepEqual(doc.sourcePaths, [...lookalikes, "src/fix.ts"].sort());
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 // D213: the calibration names, positively, the files that quote earlier Critic findings (the finding-disposition record role).
 const cciCalibration = (root, extra) => cciWrite(root, "project/pipeline.json", `${JSON.stringify({ project: "fixture", handover: "docs/state.md", ...extra })}\n`);
 test("CCI (2c) files named by the calibration finding-record list are finding-disposition records; a file never declares itself and look-alikes stay source (D213)", () => {

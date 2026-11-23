@@ -22,7 +22,17 @@ const CHANGE_NAMES = { A: "added", M: "modified", D: "deleted", T: "type-changed
 // C20 w252 (G20-11, Codex greenfield): the reader-review skill retains its reports under specs/<feature-id>/evidence/reader-review/<phase>/<round>.md
 // (skills/reader-review/SKILL.md, lib/doc-reader-plan-scope.mjs). They are another review's retained results, not source; listed as source they made
 // the first independent Critic stop on a briefing violation before any substantive review.
-const RETAINED_PATTERN = /^(?:specs\/[^/]+\/)?evidence\/(?:critic\/[^/]+(?:\/[^/]+)*|critic-(?:lineage|delta-request)-[0-9a-f]{64}\.json|reader-review\/[^/]+(?:\/[^/]+)*)$/u;
+const RETAINED_PATTERNS = Object.freeze([
+  /^(?:specs\/[^/]+\/)?evidence\/(?:critic\/[^/]+(?:\/[^/]+)*|critic-(?:lineage|delta-request)-[0-9a-f]{64}\.json|reader-review\/[^/]+(?:\/[^/]+)*)$/u,
+  // C48: prior close-attempt artifacts (Critic disposition addenda, their Markdown companion
+  // evidence, feature result.md bootstrap, and retained close audit bundles) quote prior Critic
+  // verdicts and are never product source. Excluding them prevents split explosions and
+  // CRITIC-FAIL-CLOSED reference-only-stop on late delta rounds after a close attempt.
+  /^(?:backlog\/)?evidence\/dispatch-critic-addendum-[^/]+\.json$/u,
+  /^(?:backlog\/)?evidence\/critic-disposition-evidence-[^/]+\.md$/u,
+  /^specs\/[^/]+\/result\.md$/u,
+  /^audit-bundles\/[^/]+(?:\/[^/]+)*$/u,
+]);
 
 export class CriticCorrectionInputBindingsError extends Error {
   constructor(code, detail) {
@@ -92,7 +102,7 @@ function classify(path, handover, findingRecords = []) {
   if (handover !== null && path === handover) return ROLE_PROJECT_STATE_RECORD;
   if (handover !== null && posix.dirname(path) === posix.dirname(handover) && /^pipeline-handover[^/]*\.md$/u.test(posix.basename(path))) return ROLE_PROJECT_STATE_RECORD;
   if (PROJECT_STATE_CONVENTION_FILES.includes(path) || PROJECT_STATE_CONVENTION_DIRECTORIES.some((directory) => path.startsWith(directory))) return ROLE_PROJECT_STATE_RECORD;
-  if (RETAINED_PATTERN.test(path)) return ROLE_RETAINED_PRIOR_RESULT;
+  if (RETAINED_PATTERNS.some((pattern) => pattern.test(path))) return ROLE_RETAINED_PRIOR_RESULT;
   if (findingRecords.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry))) return ROLE_FINDING_DISPOSITION_RECORD;
   return "source";
 }

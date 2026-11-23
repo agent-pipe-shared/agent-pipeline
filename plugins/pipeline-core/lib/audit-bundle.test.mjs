@@ -323,6 +323,9 @@ test("ADR-0096 the bundle carries the gate-definition change list, codes a label
   assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
   const labelled = gateChangesBundle(fixture(), record([change({ kind: "po-acknowledgement", ref: "f".repeat(64), label: "acknowledged after the fact" })]));
   assert.deepEqual(labelled.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["gate-changes:carried:GATE-CHANGE-LABELLED"]);
+  // C48: verify-replacement (ADR-0100) emitted by gate-definition-changes.mjs must be carried, not gap:UNREADABLE.
+  const verifyReplaced = gateChangesBundle(fixture(), record([change({ kind: "verify-replacement", ref: "1".repeat(64), label: null })]));
+  assert.deepEqual(verifyReplaced.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["gate-changes:carried:null"]);
   const unproven = gateChangesBundle(fixture(), record([change(null)], { status: "unproven", unproven: [change(null)] }));
   assert.deepEqual(unproven.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["gate-changes:gap:UNREADABLE"], "an unproven list never reaches a bundle as carried");
   const foreign = gateChangesBundle(fixture(), record([], { head: "9".repeat(40) }));

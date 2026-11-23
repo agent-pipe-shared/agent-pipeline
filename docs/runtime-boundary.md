@@ -75,6 +75,10 @@ remains denied. The Codex native Critic host validates the saved consent and
 the physical source/evidence bytes before it creates a candidate-bearing child;
 missing, revoked, or mismatching consent fails without launching one.
 
+## Defense-in-depth boundary (Layer 1 vs. Layer 2)
+
+PreToolUse tool guards (Layer 1) inspect recognized tool calls, file write targets (including direct writes to `.git/hooks/` and `.git/agent-pipeline/`), and shell command strings. They are **not** an OS sandbox: arbitrary scripts invoked through an interpreter or paths assembled dynamically at runtime can bypass Layer-1 static inspection. Enforcement for protected paths, commits, pushes, and release evidence therefore relies on Layer 2 as well: installed Git `pre-commit`/`commit-msg`/`pre-push` hooks, cryptographic Ed25519 PO proofs bound to exact repository hashes, and offline audit-bundle digest verification. Full process and filesystem isolation remains the host environment's responsibility.
+
 ## Portable responsibilities
 
 Roles, specifications, evidence, review separation, handover, and the
@@ -167,6 +171,10 @@ garantiert keine Provider-Zulassung. Ein abgelehnter Host bleibt abgelehnt.
 Der native Codex-Critic-Host validiert Zustimmung und physische Source-/
 Evidence-Bytes, bevor er ein kandidatentragendes Child startet; fehlende,
 widerrufene oder abweichende Zustimmung scheitert ohne Child-Start.
+
+## Mehrstufige Grenze (Schicht 1 vs. Schicht 2)
+
+`PreToolUse`-Tool-Guards (Schicht 1) prüfen erkannte Tool-Aufrufe, Dateischreibziele (einschließlich direkter Schreibzugriffe auf `.git/hooks/` und `.git/agent-pipeline/`) sowie Shell-Befehlszeichenfolgen. Sie sind **keine** OS-Sandbox: beliebige Skripte über einen Interpreter oder erst zur Laufzeit zusammengesetzte Pfade können die statische Schicht-1-Prüfung umgehen. Die Durchsetzung für geschützte Pfade, Commits, Pushes und Release-Evidenz stützt sich daher zusätzlich auf Schicht 2: installierte Git-`pre-commit`/`commit-msg`/`pre-push`-Hooks, kryptografische Ed25519-PO-Proofs gebunden an exakte Repository-Hashes sowie Offline-Digest-Verifikation des Audit-Bundles. Vollständige Prozess- und Dateisystem-Isolation bleibt Aufgabe der Host-Umgebung.
 
 Rollen, Spezifikationen, Evidenz, Review-Trennung, Handover und die Praxis,
 deterministische Checks vor dem Review auszuführen, funktionieren unter jeder

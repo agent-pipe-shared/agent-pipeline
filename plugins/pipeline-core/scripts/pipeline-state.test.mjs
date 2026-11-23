@@ -2569,6 +2569,14 @@ function awaitingApprovalFixture() {
   const beforeInvalid = [readFileSync(neutralPath, "utf8"), readFileSync(legacyPath, "utf8")];
   assert.equal(capturedStderr(() => run(["configure-verify", "--verify-command", "  "], deps)).result, 2,
     "a blank command must fail before touching either calibration twin");
+  const withRootFlag = capturedStderr(() => run(["configure-verify", "--root", root, "--verify-command", "node --test tests/a.test.mjs"], deps));
+  assert.equal(withRootFlag.result, 2, "--root is rejected on configure-verify");
+  assert.ok(withRootFlag.lines.some((line) => line.includes("does not accept --root")), withRootFlag.lines.join(" "));
+  const trailingDir = capturedStderr(() => run(["configure-verify", "--verify-command", "node --test tests/"], deps));
+  assert.equal(trailingDir.result, 2, "Node 24 trailing-slash directory arg is rejected");
+  assert.ok(trailingDir.lines.some((line) => line.includes("Node 24")), trailingDir.lines.join(" "));
+  const selfRef = capturedStderr(() => run(["configure-verify", "--verify-command", "node scripts/verify-evidence-producer.mjs"], deps));
+  assert.equal(selfRef.result, 2, "self-referential verify command is rejected");
   assert.deepEqual([readFileSync(neutralPath, "utf8"), readFileSync(legacyPath, "utf8")], beforeInvalid);
 
   const realVerify = `${process.execPath} --test harness/scripts/check-consumer-safe-paths.test.mjs`;

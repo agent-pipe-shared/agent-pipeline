@@ -197,6 +197,46 @@ function isTrustAnchorBootstrap(git, change) {
 
 const isAncestor = (git, older, newer) => older === newer || ok(git(["merge-base", "--is-ancestor", older, newer]));
 
+const CALIBRATION_VERIFY_TWINS = new Set(["project/pipeline.json", ".claude/pipeline.json"]);
+
+function differsOnlyInVerifyField(beforeBytes, afterBytes) {
+  try {
+    const before = JSON.parse(beforeBytes.toString("utf8"));
+    const after = JSON.parse(afterBytes.toString("utf8"));
+    if (!object(before) || !object(after)) return false;
+    const strip = (value) => { const copy = { ...value }; delete copy.verify; return copy; };
+    return typeof after.verify === "string" && after.verify.trim() !== ""
+      && JSON.stringify(strip(before)) === JSON.stringify(strip(after));
+  } catch { return false; }
+}
+
+/**
+ * C48 (V4 / Claude run finding 17): true iff a calibration twin change between `fromCommit` and
+ * `toCommit` changes ONLY the `verify` field and matches a PO-approved `verify-replacement`
+ * transition record in this device's private store (`replacementApproved === true` and matching
+ * post-image `afterSha256`). Fails closed on any non-verify edit, missing approval, or read error.
+ */
+export function isApprovedVerifyReplacementCalibrationChange({ rootDir, fromCommit, toCommit, path, beforeBytes, afterBytes, runGit = null } = {}) {
+  try {
+    if (typeof rootDir !== "string" || rootDir === "" || !CALIBRATION_VERIFY_TWINS.has(path)
+      || !OID.test(fromCommit ?? "") || !OID.test(toCommit ?? "")
+      || !Buffer.isBuffer(beforeBytes) || !Buffer.isBuffer(afterBytes)) return false;
+    if (!differsOnlyInVerifyField(beforeBytes, afterBytes)) return false;
+    const git = runGit ?? gitRunner(rootDir);
+    const commonRes = git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+    if (!ok(commonRes)) return false;
+    const commonDir = String(commonRes.stdout).trim();
+    if (commonDir === "") return false;
+    const afterSha256 = sha256(afterBytes);
+    const records = readConfigureVerifyReady(commonDir);
+    return records.some((record) => record.replacementApproved === true
+      && OID.test(record.head ?? "")
+      && isAncestor(git, fromCommit, record.head)
+      && isAncestor(git, record.head, toCommit)
+      && record.entries.some((item) => item?.path === path && item?.afterSha256 === afterSha256));
+  } catch { return false; }
+}
+
 /**
  * The proof of one change, or null. `context`: { git, overrides, configureVerify, acknowledgements } (see `gateDefinitionChangeReadback`).
  */

@@ -299,7 +299,10 @@ environment dump or a credential read; it reads such strings as text only.
   Never exclude all evidence, JSON or any directory/file class. Mixed
   source/verdict content, unknown roles, unexplained paths or unbound versions
   trigger the reference-boundary stop above. Do not request an unrestricted
-  patch-producing diff/show that exposes excluded report bytes. This is a
+  patch-producing diff/show that exposes excluded report bytes, and do not
+  inspect commit-subject prose (`git log --oneline`) of commits that only
+  touched excluded paths — a commit subject from an excluded-only commit is not
+  a briefing violation once its files are properly excluded in the bindings. This is a
   methodological boundary, not OS filtering; if the transport cannot respect
   it, stop. Prior-result reconciliation stays Coordinator-side. Existing
   correction-range, direct-contract, PASS and review-budget rules still apply.

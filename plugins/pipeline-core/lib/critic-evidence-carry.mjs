@@ -18,6 +18,7 @@ import { join } from "node:path";
 import { GIT_NULL_DEVICE } from "./git-null-device.mjs";
 import { CALIBRATION_PATHS } from "./project-authority-read.mjs";
 import { administrationDocumentationClassOf } from "./administration-documentation-paths.mjs";
+import { isApprovedVerifyReplacementCalibrationChange } from "./gate-definition-changes.mjs";
 import { promoteRepositoryModeBytes } from "./repository-mode-promote-core.mjs";
 
 const OID = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
@@ -77,6 +78,22 @@ function isRepositoryModePromotion(entry, ctx) {
 }
 
 /**
+ * C48 (V4 / Claude run finding 17): a PO-approved `configure-verify --replace` commit changes only
+ * the `verify` field of `project/pipeline.json` / `.claude/pipeline.json` (zero product code). Carry
+ * Critic evidence over it only when `isApprovedVerifyReplacementCalibrationChange` proves both the
+ * verify-only diff and the stored `replace-verify-command` PO approval for those exact bytes.
+ */
+function isApprovedVerifyReplacementChange(entry, ctx) {
+  if (ctx === null || entry.status !== "M" || entry.oldMode !== "100644" || entry.newMode !== "100644" || !CALIBRATION_TWINS.has(entry.path)) return false;
+  const before = blobBytes(ctx.root, ctx.from, entry.path);
+  const after = blobBytes(ctx.root, ctx.to, entry.path);
+  if (before === null || after === null) return false;
+  return isApprovedVerifyReplacementCalibrationChange({
+    rootDir: ctx.root, fromCommit: ctx.from, toCommit: ctx.to, path: entry.path, beforeBytes: before, afterBytes: after,
+  });
+}
+
+/**
  * Candidate 29 (AGY run 3 R1 and the Codex run of 2026-11-13, PO tile "admit the push-preparation paths"). Two more push-preparation changes land
  * after the feature close and ended the carry although the Critic has nothing to review in them:
  *   - the push threat model `project/push-threat-model.md` (push-threat-model-gate.mjs), created or answered when push-init asks for it: a
@@ -125,6 +142,7 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
 function offending(entries, featureIds, ctx = null) {
   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
+      && !isApprovedVerifyReplacementChange(entry, ctx)
       && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds))).map((entry) => entry.path);
 }
 

@@ -405,3 +405,66 @@ test("C46: discoverCoursesAtHead caches specs/ enumeration per (repoRoot, HEAD) 
   assert.equal(postReviewCarryAddendumFinding({ root: r.root, addendum: addendum2, recordBytes: recordBytes2, bound, gitRead, gitIsAncestor, gitIsAtOrBeforeBase: gitIsAncestor }), null);
   assert.equal(lsTreeCalls, 2, "new HEAD invalidates cache and enumerates once");
 });
+
+test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence, while unapproved or non-verify edits stay refused", async (t) => {
+  const { createHash } = await import("node:crypto");
+  const { VERIFY_REPLACEMENT_KIND } = await import("./critical-action-approval-request.mjs");
+  const { writeCriticalApproval } = await import("./critical-action-authorization.mjs");
+  const sha = (buf) => createHash("sha256").update(buf).digest("hex");
+  const r = repo(t);
+  const beforeCal = JSON.stringify({ schema: "pipeline.project.v1", verify: "node --test tests/", stakes: "standard" }, null, 2) + "\n";
+  r.write("project/pipeline.json", beforeCal);
+  r.write(".claude/pipeline.json", beforeCal);
+  r.write("src/app.js", "export const v = 1;\n");
+  const reviewed = r.commit("reviewed");
+
+  const afterCal = JSON.stringify({ schema: "pipeline.project.v1", verify: 'node --test "tests/**/*.test.mjs"', stakes: "standard" }, null, 2) + "\n";
+  r.write("project/pipeline.json", afterCal);
+  r.write(".claude/pipeline.json", afterCal);
+  const replaced = r.commit("chore: replace project verification command");
+
+  // Without stored PO approval + ready record, calibration change is still refused.
+  assert.equal(administrationDocumentationOnlyCommit(r.root, replaced), false, "unapproved calibration change refused");
+  assert.equal(decide(r, reviewed, replaced).carried, false);
+
+  // Record matching private calibration-verify-commit ready record + stored PO approval of kind replace-verify-command.
+  const commonDir = r.git(["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+  const afterSha = sha(Buffer.from(afterCal, "utf8"));
+  const subjectSha = "2".repeat(64);
+  const proofSha = "3".repeat(64);
+  const readyDir = join(commonDir, "agent-pipeline", "calibration-verify-commit");
+  mkdirSync(readyDir, { recursive: true });
+  writeFileSync(join(readyDir, `${"a".repeat(64)}.ready.json`), JSON.stringify({
+    schema: "pipeline.calibration-verify-commit-transition.v1",
+    phase: "ready",
+    facts: {
+      head: reviewed,
+      entries: [
+        { path: "project/pipeline.json", afterSha256: afterSha },
+        { path: ".claude/pipeline.json", afterSha256: afterSha },
+      ],
+      replacement: { subjectSha256: subjectSha, mode: "signature", proofSha256: proofSha },
+    },
+  }));
+  const stored = writeCriticalApproval({
+    gitCommonDir: commonDir,
+    kind: VERIFY_REPLACEMENT_KIND,
+    approval: {
+      forCommit: reviewed,
+      approvedAt: "2026-11-23T10:00:00.000Z",
+      subjectSha256: subjectSha,
+      criticalProof: { proofSha256: proofSha },
+    },
+  });
+  assert.equal(stored.ok, true, JSON.stringify(stored));
+
+  assert.equal(administrationDocumentationOnlyCommit(r.root, replaced), true, "PO-approved verify-replacement commit carries");
+  assert.equal(decide(r, reviewed, replaced).carried, true, "decideCriticEvidenceCarry carries over PO-approved verify-replacement");
+
+  // Tampering stakes in a follow-up commit must NOT carry even if verify-replacement exists.
+  const tamperedCal = JSON.stringify({ schema: "pipeline.project.v1", verify: 'node --test "tests/**/*.test.mjs"', stakes: "low" }, null, 2) + "\n";
+  r.write("project/pipeline.json", tamperedCal);
+  r.write(".claude/pipeline.json", tamperedCal);
+  const tampered = r.commit("tamper stakes");
+  assert.equal(decide(r, reviewed, tampered).carried, false, "non-verify field edit stays refused");
+});

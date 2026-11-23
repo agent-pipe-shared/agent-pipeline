@@ -11,7 +11,7 @@ Format based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/). Versio
 ## [Unreleased] — 0.7.0 local architecture candidate
 
 Not a tag, not a release, not a publication claim. This section accumulates the
-Sprint Alfred scope built locally after `0.6.3` through Candidate 46. Status words follow the
+Sprint Alfred scope built locally after `0.6.3` through Candidate 48. Status words follow the
 same contract as `0.6.2`: **built** (committed with green unit/contract tests),
 **gated** (registered in the Verify gate), **wired** (hook/entrypoint active),
 **exercised** (observed in a live consumer/greenfield run). Final `0.7.0`

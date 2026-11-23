@@ -124,6 +124,20 @@ For a criterion that deletes, replaces, imports or migrates stored data, also as
 whether its journeys name recoverability and unintended valid input (an empty,
 partial or older input that passes validation); a missing one is a question, not a block.
 
+Data-loss and environment risk: in the full round, when the feature stores user state
+locally (browser storage, files, offline cache) or manages PINs, credentials, or
+financial records, raise one question if the Spec does not name what external event
+can wipe data or break trust (for example clearing browser data, storage eviction,
+offline reload, or unauthenticated restore) and whether an acceptance criterion
+covers mitigation (snapshots, storage persistence) or an explicit user warning.
+This is a question, never a blocking finding.
+
+UI and browser verification honesty: in the full round, when an acceptance criterion
+claims browser, visual, touch-target, or offline-reload verification, check whether
+the Spec names a real browser/headless check in the verify path or explicitly marks
+device-only checks as manual PO checks rather than relying solely on static HTML/CSS
+text assertions. Raise any gap as a question, never a blocking finding.
+
 Decisions to record: read the design for choices that need an ADR (module
 boundaries, data keeping, offline and error strategy, a security trade-off). When
 the design makes such a choice and no module names an ADR path for it in
