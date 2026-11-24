@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { human, main, measure, parseArgs } from "./disk-footprint.mjs";
+import { human, main, measure, occupiedBytes, parseArgs } from "./disk-footprint.mjs";
 
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), "disk-footprint-"));
@@ -76,6 +76,22 @@ test("malformed arguments are refused with exit 2 and a reason", () => {
   console.error = (...args) => errors.push(args.join(" "));
   try { assert.equal(main(["--depth", "x", "/x"]), 2); } finally { console.error = prior; }
   assert.match(errors[0], /^disk-footprint: /u);
+});
+
+test("a block count is trusted only below the apparent size: sparse files count as stored, drvfs placeholders never exceed their size", () => {
+  assert.equal(occupiedBytes({ size: 1000, blocks: 8 }), 1000, "normal slack: the apparent size");
+  assert.equal(occupiedBytes({ size: 10 * 1024 ** 2, blocks: 16 }), 16 * 512, "sparse: the allocated blocks");
+  assert.equal(occupiedBytes({ size: 2048, blocks: 2 ** 52 }), 2048, "an absurd block count (OneDrive placeholder via drvfs) is ignored");
+  assert.equal(occupiedBytes({ size: 77 }), 77, "no block count: the apparent size");
+});
+
+test("--skip leaves every entry with that name out of the walk", () => {
+  const root = fixture();
+  try {
+    const measured = measure(root, { wantChildren: true, skip: ["big"] });
+    assert.deepEqual(measured.children.map((child) => child.path.slice(root.length + 1)).sort(), ["small", "top.txt"]);
+    assert.deepEqual(parseArgs([root, "--skip", "OneDrive", "--skip", "big"]).skip, ["OneDrive", "big"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test("sizes print in binary units", () => {
