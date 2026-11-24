@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 66: 4 held patches exported from the build clone chain 40d1ab808..589e65b90
+# PO apply script for candidate 66: 5 held patches exported from the build clone chain 40d1ab808..dd1387926
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -18,6 +18,7 @@ step 01-144c5a66c 'fix(po-approval): C66 one human act at the push gate, no type
 step 02-8c01e9f51 'fix(po-approval): C66 keep sign-intent'"'"'s pinned inline NVA-SIGNONCE-1 branch'
 step 03-336791534 'fix(po-approval): C66 show signature expiry in the PO'"'"'s local time first'
 step 04-589e65b90 'test(po-approval): C66 read the authorize-critical disclosure from stdout in the round-trip suite'
+step 05-dd1387926 'docs(po-approval): C66 changelog, ADR-0064 addendum and test-header note for the one-act signing'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config

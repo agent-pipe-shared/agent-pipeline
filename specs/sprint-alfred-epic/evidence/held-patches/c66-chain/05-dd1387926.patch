@@ -1,0 +1,60 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index 15d00e784c3fe9b6b128bad36f22f70252f80ee4..cfec7e66268241ba892f00fbb92dea5485345a07 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -115,6 +115,16 @@ remains pending.
+   `po-human-approval` accepts matching quotes around `approve` (`"approve"`,
+   `'approve'`) and attaches `awaitSignatureFields` to close signature stops.
+   **Built. Gated. Wired.**
++- **One human act per signature, expiry in local time** (Candidate 66,
++  `po-human-approval.mjs`, `critical-action-approval-card.mjs`): the push gate
++  and every other command that signs with the passphrase-protected PO key
++  (`authorize-critical`, `approve`, `approve-critical`, the signed trust-anchor
++  rotation) no longer ask for a typed `approve` before the passphrase; the
++  disclosure is printed in full and the passphrase is the human act, as
++  `sign-intent` already did (the lost-key recovery, which signs nothing, keeps
++  the typed word). The signing cards state the expiry in the machine's local
++  time first, with zone and offset, before the unchanged UTC rendering and
++  stored value. **Built.**
+ 
+ ### Fixed
+ 
+diff --git a/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md b/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md
+index 36ab888a7a7fca935a12cf49ac571a1433c69ab7..47aec4da3d38bc8638d9d3e6b90d6b555493ff24 100644
+--- a/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md
++++ b/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md
+@@ -314,6 +314,16 @@ so it is chosen deliberately rather than discovered.
+   repository write inside the one command that must look identical for every
+   kind.
+ 
++## Addendum 2026-11-25 (Candidate 66, PO instruction 2026-11-24)
++
++The ceremony this decision reuses lost its typed `approve`: the PO judged a
++typed word before the passphrase a duplicate human act. Every command that
++signs with the passphrase-protected PO key now prints the disclosure and leaves
++the human act to the passphrase (`confirmBeforeSigning`, C66-SIGNONCE;
++`docs/po-human-approval.md`). The release-preflight consent is therefore:
++copy one command, read the disclosure, enter the passphrase. Nothing else in
++this decision changes.
++
+ ## Follow-up
+ 
+ Proposed 2026-08-16; a human must accept it before it is cited. On acceptance,
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index c4e95cd6cd696c16b6a8319a64a8f267b994dde5..2a11100b3607556cf2ef68130502415fbdd3f867 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -2252,9 +2252,10 @@ test("NVA-W5-TTYSIGN: sign-intent for an UNPROTECTED key is unaffected by a miss
+  * the reason/scope/expiry case, the German frame, the English fallback, the identical-data-lines loop) were
+  * dropped or re-pointed at the consequence sentence. Every other assertion in those cases stays.
+  *
+- * Literal-word measurement (Ruling 78(b)): authorize-critical and approve/approve-critical call
+- * requireExplicitConfirmation unconditionally (po-human-approval.mjs), encrypted key or not, so the two
+- * "still requires the literal word approve" cases MOVE with the lever and are green without any edit.
++ * Literal-word measurement (Ruling 78(b)), superseded by C66-SIGNONCE (PO 2026-11-24): authorize-critical and
++ * approve/approve-critical used to call requireExplicitConfirmation unconditionally. They now go through
++ * confirmBeforeSigning, the same rule as sign-intent: an encrypted key gets the printed disclosure and no typed
++ * word. The two former "still requires the literal word approve" cases are the C66-SIGNONCE pins.
+  *
+  * Acceptance shape (Ruling 91(a)): under a TYPED simulated gate the pins and the five retired-subject cases
+  * assert exactly the typed refusal and turn GREEN; only NVA-SWEEP-F2f-REWORK stays red. Without a gate the

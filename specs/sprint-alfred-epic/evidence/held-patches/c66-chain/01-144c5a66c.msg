@@ -7,9 +7,9 @@ fix(po-approval): C66 one human act at the push gate, no typed approve before a 
   without an attended terminal, so a passphrase never arrives unattended.
 - Route authorize-critical (push/release/critical kinds), approve,
   approve-critical (and approve-fork-disposition through it) and the signed
-  rotate-trust-anchor through it; sign-intent uses the same helper instead of
-  its inline NVA-SIGNONCE-1 branch. The lost-key recovery, which signs
-  nothing, keeps the typed token.
+  rotate-trust-anchor through it; sign-intent keeps its pinned inline
+  NVA-SIGNONCE-1 branch, which applies the identical rule (commit 02). The
+  lost-key recovery, which signs nothing, keeps the typed token.
 - Restate the po-human-approval.test.mjs cases that read the disclosure
   through readConfirmation onto the existing disclosureChannel adapter
   (QG-04); the two "literal word approve" cases become C66-SIGNONCE pins
