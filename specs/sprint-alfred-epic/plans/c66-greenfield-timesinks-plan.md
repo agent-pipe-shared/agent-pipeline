@@ -905,6 +905,29 @@ so that the next measurement does not count them against the candidate.
    (protected, TP-13); if WP-4 needs a new hook event wired, that is `hooks.json` (protected,
    TP-4). Either is a stop for that package and a PO step, not something the package does.
 
+### PO answers 2026-11-25
+
+- Decision 1: yes. The signed close call reuses the pre-signature Verify result when candidate
+  commit, tree, Critic packet and private receipt are identical; any difference reruns.
+- Decision 3: yes. Codex and Antigravity children get the briefing as a verified file (digest
+  recorded at preparation, checked again at the stop).
+- Decision 4: yes, both. One unusable entry may run again in the same packet after its briefing
+  is repaired, and missing provenance is refused before dispatch with an agent-runnable repair.
+- Decision 2: the PO asked to validate the bound against long runs (a Full Verify of this
+  repository takes close to two hours). Coordinator validation, 2026-11-25:
+  - Full Verify (`scripts/full-verify.mjs`, `harness/scripts/verify.mjs`) does not run through
+    `capture-evidence`, so S1 change A never bounds it.
+  - `lib/critic-diagnostic-producer.mjs:127` calls `captureEvidence` from
+    `lib/capture-evidence-core.mjs` and may run a project's whole suite before a Critic. The
+    default bound therefore belongs in the Goldfish-facing CLI (`scripts/capture-evidence.mjs`)
+    only, never in the core; WP-2 tests that a core call without a timeout stays unbounded.
+  - A package may declare a longer `checkTimeoutSeconds`; the cap rises from 3600 s to 14400 s
+    so a consumer suite of several hours can be declared rather than cut.
+  - The `stalled` answer of S1 change B and the stop continuation of change C are notices with a
+    repair, never a kill: a child that is silent because a long foreground run is legitimately in
+    progress is inspected, not stopped. Change C holds a turn once per dispatch, as planned.
+  - Pending the PO's confirmation of this adjusted form.
+
 ## Deliberately not planned
 
 - Budget grants and resumes of exhausted subagents, and the dirty-baseline launch refusal
