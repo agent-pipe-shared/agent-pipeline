@@ -123,7 +123,9 @@ test("C30I-S5: the decline part says only what the code does -- nothing signed, 
     const text = card(kind, FIXTURES[kind].subject);
     const line = text.split("\n").find((entry) => entry.startsWith("IF YOU DECLINE:"));
     assert.match(line, /Nothing is signed and no proof is written/u, kind);
-    assert.match(line, /approval cancelled/u, kind);
+    // C66-SIGNONCE: the passphrase is the one human act, so declining means not entering it (no typed word, no "approval cancelled").
+    assert.match(line, /unless you enter the passphrase/u, kind);
+    assert.doesNotMatch(line, /approval cancelled/u, kind);
     assert.doesNotMatch(line, /agent is told|notif/iu, kind);
   }
 });
@@ -133,6 +135,35 @@ test("C30I-S5: the expiry is rendered the same on every machine (UTC, fixed mont
   assert.match(card("push", null, "de"), /18\. November 2026, 10:30 Uhr UTC \(gespeichert als 2026-11-18T10:30:00\.000Z\)/u);
   const odd = criticalActionApprovalCard({ kind: "push", candidate: CANDIDATE, expiresAt: "not a time", featureId: FEATURE, subject: null, language: "en" }).join("\n");
   assert.ok(odd.includes("not a time") && !/NaN|undefined/u.test(odd));
+});
+
+// C66-LOCALTIME: the expiry leads with this machine's wall-clock time (zone and offset named), then the unchanged UTC rendering and stored value.
+// Every case names its zone explicitly, so the result does not depend on the zone of the machine running the suite.
+const pushCardIn = (timeZone, language = "en", expiresAt = EXPIRES) => criticalActionApprovalCard({ kind: "push", candidate: CANDIDATE, expiresAt, featureId: FEATURE, subject: null, language, timeZone }).join("\n");
+
+test("C66-LOCALTIME: the expiry is shown in local time first, with zone and offset, and still carries the UTC rendering and the stored ISO time", () => {
+  assert.match(pushCardIn("Europe/Berlin"), /18 November 2026, 11:30 local time \(Europe\/Berlin, UTC\+01:00\), which is 18 November 2026, 10:30 UTC \(stored as 2026-11-18T10:30:00\.000Z\)/u);
+  assert.match(pushCardIn("Europe/Berlin", "de"), /18\. November 2026, 11:30 Uhr Ortszeit \(Europe\/Berlin, UTC\+01:00\), entspricht 18\. November 2026, 10:30 Uhr UTC \(gespeichert als 2026-11-18T10:30:00\.000Z\)/u);
+});
+
+test("C66-LOCALTIME: the offset follows daylight saving at the expiry instant, and a local date may differ from the UTC date", () => {
+  assert.match(pushCardIn("Europe/Berlin", "en", "2026-07-01T22:30:00.000Z"), /2 July 2026, 00:30 local time \(Europe\/Berlin, UTC\+02:00\), which is 1 July 2026, 22:30 UTC/u);
+  assert.match(pushCardIn("America/New_York", "en", "2026-11-18T03:00:00.000Z"), /17 November 2026, 22:00 local time \(America\/New_York, UTC-05:00\), which is 18 November 2026, 03:00 UTC/u);
+});
+
+test("C66-LOCALTIME: a UTC machine, an unknown zone or no zone shows the UTC rendering alone, never a guessed local time", () => {
+  for (const timeZone of ["UTC", "Etc/UTC", "No/Such_Zone", "../etc", null]) {
+    const text = pushCardIn(timeZone);
+    assert.match(text, /This holds until 18 November 2026, 10:30 UTC \(stored as 2026-11-18T10:30:00\.000Z\); after that/u, String(timeZone));
+    assert.doesNotMatch(text, /local time/u, String(timeZone));
+  }
+  assert.equal(typeof cardModule.systemTimeZone(), "string", "the runtime resolves a zone on a normal machine");
+});
+
+const OVERRIDE_FACTS_LOCALTIME = Object.freeze({ toolName: "Write", commandClass: "in-root-write", expiresAt: EXPIRES, pathCount: 1 });
+test("C66-LOCALTIME: the guard-override ceremony card shows the same local-first expiry", () => {
+  const text = cardModule.signingCeremonyCard({ kind: "guard-override", facts: OVERRIDE_FACTS_LOCALTIME, language: "de", timeZone: "Europe/Berlin" }).join("\n");
+  assert.match(text, /Das gilt bis 18\. November 2026, 11:30 Uhr Ortszeit \(Europe\/Berlin, UTC\+01:00\), entspricht 18\. November 2026, 10:30 Uhr UTC/u);
 });
 
 test("C30I-S5: kind-specific limits the code knows are stated", () => {

@@ -35,17 +35,53 @@ const short = (oid) => (typeof oid === "string" ? oid.slice(0, 12) : "");
 const list = (value) => (Array.isArray(value) ? value : []);
 const plural = (count, one, many) => (count === 1 ? one : many);
 
-/** The stored ISO time next to a fixed-format UTC rendering in the human's language; identical on every machine. */
-function expiryText(language, iso) {
+// C66-LOCALTIME: zone names that ARE UTC; for them the local rendering would only repeat the UTC one.
+const UTC_ZONE_NAMES = new Set(["UTC", "Etc/UTC", "Etc/GMT", "GMT", "Etc/Universal", "Universal", "Etc/Zulu", "Zulu", "Etc/UCT", "UCT"]);
+const IANA_ZONE = /^[A-Za-z][A-Za-z0-9_+\-]*(?:\/[A-Za-z0-9_+\-]+){0,2}$/u;
+
+/** The machine's own IANA time zone as the runtime resolves it (TZ, /etc/localtime, the Windows setting), or null. */
+export function systemTimeZone() {
+  try {
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof zone === "string" && IANA_ZONE.test(zone) ? zone : null;
+  } catch { return null; }
+}
+
+/** Wall-clock parts of `at` in `timeZone`, with the offset that zone has at that instant (so daylight saving is right), or null. */
+function zonedParts(at, timeZone) {
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat("en-US", {
+      timeZone, year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23", timeZoneName: "longOffset",
+    }).formatToParts(at).map((part) => [part.type, part.value]));
+    const offset = parts.timeZoneName === "GMT" ? "UTC+00:00" : String(parts.timeZoneName).replace(/^GMT/u, "UTC");
+    const month = Number(parts.month) - 1;
+    if (!/^UTC[+-]\d{2}:\d{2}$/u.test(offset) || !(month >= 0 && month <= 11)) return null;
+    return { day: Number(parts.day), month, year: Number(parts.year), clock: `${parts.hour}:${parts.minute}`, offset };
+  } catch { return null; }
+}
+
+/**
+ * The expiry as the human reads it: the local wall-clock time of this machine (zone name and offset stated), then the fixed-format UTC
+ * rendering and the stored ISO value, which stay identical on every machine. C66-LOCALTIME: before this, only UTC was shown, which never
+ * matched the PO's clock. A UTC machine, an unknown zone or an unreadable time shows the UTC rendering alone, never a guessed local time.
+ */
+function expiryText(language, iso, timeZone = systemTimeZone()) {
   const parsed = Date.parse(iso);
   const stored = line(iso) ?? "unknown";
   if (!Number.isFinite(parsed) || new Date(parsed).toISOString() !== iso) return stored;
   const at = new Date(parsed);
   const clock = `${String(at.getUTCHours()).padStart(2, "0")}:${String(at.getUTCMinutes()).padStart(2, "0")}`;
   const month = MONTHS[language][at.getUTCMonth()];
-  return language === "de"
+  const utc = language === "de"
     ? `${at.getUTCDate()}. ${month} ${at.getUTCFullYear()}, ${clock} Uhr UTC (gespeichert als ${stored})`
     : `${at.getUTCDate()} ${month} ${at.getUTCFullYear()}, ${clock} UTC (stored as ${stored})`;
+  if (typeof timeZone !== "string" || !IANA_ZONE.test(timeZone) || UTC_ZONE_NAMES.has(timeZone)) return utc;
+  const local = zonedParts(at, timeZone);
+  if (local === null) return utc;
+  const localMonth = MONTHS[language][local.month];
+  return language === "de"
+    ? `${local.day}. ${localMonth} ${local.year}, ${local.clock} Uhr Ortszeit (${timeZone}, ${local.offset}), entspricht ${utc}`
+    : `${local.day} ${localMonth} ${local.year}, ${local.clock} local time (${timeZone}, ${local.offset}), which is ${utc}`;
 }
 
 /** "id1 (minor), id2 (minor) and 4 more" -- bounded, so a long list never floods the card. */
@@ -201,12 +237,12 @@ const count = (value) => (Number.isSafeInteger(value) && value > 0 ? value : nul
 
 const CEREMONY_SPECS = Object.freeze({
   // The signature digest of a guard override: facts { toolName, commandClass, expiresAt, pathCount } from the structured plan the request resolves to.
-  "guard-override": (f, de, language) => {
+  "guard-override": (f, de, language, timeZone) => {
     const tool = line(f.toolName); const klass = line(f.commandClass); const paths = count(f.pathCount); const expiry = line(f.expiresAt);
     const call = [tool === null ? null : (de ? `Werkzeug "${tool}"` : `tool "${tool}"`), klass === null ? null : (de ? `Befehlsklasse "${klass}"` : `command class "${klass}"`)].filter(Boolean).join(", ");
     const until = expiry === null
       ? (de ? "Diese Bestätigung zeigt den Ablauf nicht an." : "This confirmation does not show the expiry.")
-      : (de ? `Das gilt bis ${expiryText(language, expiry)}; danach ist eine neue Anfrage mit neuer Signatur nötig.` : `This holds until ${expiryText(language, expiry)}; after that a new request and a new signature are needed.`);
+      : (de ? `Das gilt bis ${expiryText(language, expiry, timeZone)}; danach ist eine neue Anfrage mit neuer Signatur nötig.` : `This holds until ${expiryText(language, expiry, timeZone)}; after that a new request and a new signature are needed.`);
     return {
       what: de
         ? `Ihre Signatur unter eine Freigabe, mit der der Agent genau einen von einem Guard abgelehnten Werkzeugaufruf${call === "" ? "" : ` (${call})`} wiederholen darf${paths === null ? "" : `; ${paths} ${plural(paths, "zulässiger Pfad", "zulässige Pfade")} stehen unten`}.`
@@ -257,13 +293,13 @@ export const CEREMONY_CARD_KINDS = Object.freeze(Object.keys(CEREMONY_SPECS));
  * The card for a `sign-intent` ceremony, as lines ending in CARD_END_LINE; an unknown kind has no card (empty list). `facts` is what the request
  * holds for that kind (see CEREMONY_SPECS); the decline part covers both ways of saying no, since a passphrase-protected key has no typed token.
  */
-export function signingCeremonyCard({ kind, facts, language, requestFile = true } = {}) {
+export function signingCeremonyCard({ kind, facts, language, requestFile = true, timeZone = systemTimeZone() } = {}) {
   const spec = Object.hasOwn(CEREMONY_SPECS, kind) ? CEREMONY_SPECS[kind] : null;
   if (spec === null) return [];
   const lang = Object.hasOwn(LABELS, language) ? language : "en";
   const de = lang === "de";
   const labels = LABELS[lang];
-  const parts = spec(isObject(facts) ? facts : {}, de, lang);
+  const parts = spec(isObject(facts) ? facts : {}, de, lang, timeZone);
   // `requestFile` is false on the digest-only route (`sign-intent --intent-sha256`), where no request file exists; derived by the caller, never stored.
   const left = requestFile !== false
     ? (de ? "Die Anfrage bleibt ohne Signatur in scratch/ und gewährt nichts" : "The request file stays in scratch/ without a signature and grants nothing")
@@ -286,17 +322,18 @@ export function signingCeremonyCard({ kind, facts, language, requestFile = true 
  * The card as lines (without indentation), ending in CARD_END_LINE. An unknown kind has no card (empty list).
  * `subject` is the subject preimage the request holds (or null); `language` is the resolved human-facing language.
  */
-export function criticalActionApprovalCard({ kind, candidate, expiresAt, featureId, subject, language } = {}) {
+export function criticalActionApprovalCard({ kind, candidate, expiresAt, featureId, subject, language, timeZone = systemTimeZone() } = {}) {
   const spec = Object.hasOwn(SPECS, kind) ? SPECS[kind] : null;
   if (spec === null || !isObject(candidate)) return [];
   const lang = Object.hasOwn(LABELS, language) ? language : "en";
   const de = lang === "de";
   const labels = LABELS[lang];
   const parts = spec({ commit: candidate.commit, tree: candidate.tree, feature: line(featureId) ?? "?", subject: isObject(subject) ? subject : null }, de);
-  const allows = `${parts.allows} ${de ? `Das gilt bis ${expiryText(lang, expiresAt)}; danach ist eine neue Freigabe nötig.` : `This holds until ${expiryText(lang, expiresAt)}; after that a new approval is needed.`}`;
+  const allows = `${parts.allows} ${de ? `Das gilt bis ${expiryText(lang, expiresAt, timeZone)}; danach ist eine neue Freigabe nötig.` : `This holds until ${expiryText(lang, expiresAt, timeZone)}; after that a new approval is needed.`}`;
+  // C66-SIGNONCE: with a passphrase-protected key (the only kind every signing command admits) declining means not entering the passphrase.
   const decline = de
-    ? `Es wird nichts signiert und kein Nachweis geschrieben; der Befehl endet mit "approval cancelled". Die unsignierte Anfrage bleibt ohne jede Freigabe im Freigabe-Verzeichnis und wird beim nächsten Lauf überschrieben; ${parts.closed}.`
-    : `Nothing is signed and no proof is written; the command stops with "approval cancelled". The unsigned request stays in the approval directory without any approval and is overwritten by the next run; ${parts.closed}.`;
+    ? `Solange Sie die Passphrase nicht eingeben, wird nichts signiert und kein Nachweis geschrieben. Die unsignierte Anfrage bleibt ohne jede Freigabe im Freigabe-Verzeichnis und wird beim nächsten Lauf überschrieben; ${parts.closed}.`
+    : `Nothing is signed and no proof is written unless you enter the passphrase. The unsigned request stays in the approval directory without any approval and is overwritten by the next run; ${parts.closed}.`;
   const reading = de
     ? "Die Zeilen oben sind die Bedeutung. Die Zeilen darunter sind der Beleg, an den die Signatur gebunden ist: Commit- und Tree-Hashes, der Subject-Digest und der Digest der Freigabe-Absicht; Ihr Schlüssel signiert diesen Digest."
     : "The lines above are the meaning. The lines below are the evidence this signature is bound to: the commit and tree hashes, the subject digest and the approval intent digest; your key signs that digest.";
