@@ -1,0 +1,250 @@
+diff --git a/plugins/pipeline-core/agents/readiness-reviewer.md b/plugins/pipeline-core/agents/readiness-reviewer.md
+index fa6422c03..59f333b01 100644
+--- a/plugins/pipeline-core/agents/readiness-reviewer.md
++++ b/plugins/pipeline-core/agents/readiness-reviewer.md
+@@ -12,7 +12,7 @@ prior review reaches you only in a delta round, as the open blocking findings
+ the briefing restates (see Rounds).
+ 
+ The explicit readiness call site is runner-specific. Codex uses the committed
+-model-family selector and `codex-design-readiness-host.mjs`; Claude and
++model-family selector and the CLI `codex-design-readiness-bootstrap.mjs`; Claude and
+ Antigravity use `runner-design-readiness-bootstrap.mjs`. The coordinator binds
+ the selected route and its host receipt to the same committed candidate and
+ source references. A typed unavailable result ends the duty without a child
+diff --git a/plugins/pipeline-core/hooks/post-compact-reground.mjs b/plugins/pipeline-core/hooks/post-compact-reground.mjs
+index 79e37e51a..e0578c223 100644
+--- a/plugins/pipeline-core/hooks/post-compact-reground.mjs
++++ b/plugins/pipeline-core/hooks/post-compact-reground.mjs
+@@ -42,6 +42,7 @@ import { resolveFanoutConfig } from "../lib/fanout-governor.mjs";
+ import { loadSliceQueue, readyAndLive } from "../lib/slice-queue.mjs";
+ import { resolveGovernedItemQueue, inspectNativeGoldfishItemDelivery, itemDeliveryUnobservedLine } from "../lib/native-goldfish-host-state.mjs";
+ import { PARALLEL_REMINDER, readParallelReminderEvery } from "../lib/parallel-reminder.mjs";
++import { inspectPublicHandoverDuty } from "../lib/onboarding-continuity-c34-5.mjs";
+ 
+ const FANOUT_MAX_RECORD_BYTES = 1024 * 1024;
+ const FANOUT_SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+@@ -310,7 +311,7 @@ const STATE_MD_READ_INSTRUCTION_DE =
+  * language. `stateNarrative` is the `loadStateNarrativeExcerptSafe`/
+  * `boundedNarrativeExcerpt` result shape, or null (no excerpt available).
+  */
+-function buildStateNarrativeLines(stateNarrative, language) {
++function buildStateNarrativeLines(stateNarrative, language, handoverStale = false) {
+   const instruction = language === "de" ? STATE_MD_READ_INSTRUCTION_DE : STATE_MD_READ_INSTRUCTION_EN;
+   if (!stateNarrative || typeof stateNarrative.value !== "string" || stateNarrative.value.length === 0) {
+     return [instruction];
+@@ -318,11 +319,23 @@ function buildStateNarrativeLines(stateNarrative, language) {
+   const label = language === "de"
+     ? "docs/state.md (aktueller offener Stand, wörtlich):"
+     : "docs/state.md (current live open state, verbatim):";
+-  return [label, stateNarrative.value, instruction];
++  const stale = language === "de" ? HANDOVER_STALE_LINE_DE : HANDOVER_STALE_LINE_EN;
++  return handoverStale ? [label, stateNarrative.value, stale, instruction] : [label, stateNarrative.value, instruction];
++}
++
++const HANDOVER_STALE_LINE_EN =
++  "The public handover above may be stale: its duty is not current. Run `pipeline-state.mjs update-public-handover` to refresh it (this hook never writes it).";
++const HANDOVER_STALE_LINE_DE =
++  "Das öffentliche Handover oben kann veraltet sein: seine Pflicht ist nicht aktuell. Führe `pipeline-state.mjs update-public-handover` aus, um es zu erneuern (dieser Hook schreibt es nie).";
++
++/** True when the public handover duty (the one `pipeline-state.mjs inspect` reports) is anything but `current`; read-only, never throws. */
++function publicHandoverIsStale(state, rootDir) {
++  if (!rootDir || !state) return false;
++  try { return inspectPublicHandoverDuty(rootDir, state).status !== "current"; } catch { return false; }
+ }
+ 
+ /** Render only validated runtime language; invalid projections use a code-only stop. */
+-export function buildRegroundMessage(stateOrProjection, { stateNarrative = null } = {}) {
++export function buildRegroundMessage(stateOrProjection, { stateNarrative = null, handoverStale = false } = {}) {
+   const projection = REGROUND_CODES.includes(stateOrProjection?.code)
+     ? stateOrProjection
+     : resolveRegroundProjection(stateOrProjection);
+@@ -346,7 +359,7 @@ export function buildRegroundMessage(stateOrProjection, { stateNarrative = null
+   }
+   const language = projection.runtime?.humanFacingLanguage ?? "en";
+   const activeDuty = projection.runtime?.activeDuty ?? null;
+-  const narrativeLines = buildStateNarrativeLines(stateNarrative, language);
++  const narrativeLines = buildStateNarrativeLines(stateNarrative, language, handoverStale);
+   if (language === "de") {
+     return [
+       "Re-Grounding nach /compact.",
+@@ -394,7 +407,9 @@ export function decideOutput(input, state, { rootDir = null, env = process.env }
+   const stateNarrative = rootDir
+     ? loadStateNarrativeExcerptSafe(join(rootDir, "docs", "state.md"))
+     : null;
+-  const baseMessage = buildRegroundMessage(bounded.value, { stateNarrative });
++  const baseMessage = buildRegroundMessage(bounded.value, {
++    stateNarrative, handoverStale: stateNarrative ? publicHandoverIsStale(state, rootDir) : false,
++  });
+   const fanoutLine = projection.runtime === null ? null : buildFanoutSummaryLine(input, rootDir, env);
+   let message = fanoutLine === null ? baseMessage : `${baseMessage}\n${fanoutLine}`;
+   if(rootDir){
+diff --git a/plugins/pipeline-core/hooks/post-compact-reground.test.mjs b/plugins/pipeline-core/hooks/post-compact-reground.test.mjs
+index df115b37b..3a9a3ac0e 100644
+--- a/plugins/pipeline-core/hooks/post-compact-reground.test.mjs
++++ b/plugins/pipeline-core/hooks/post-compact-reground.test.mjs
+@@ -242,6 +242,20 @@ check("decideOutput with rootDir embeds the docs/state.md live excerpt bilingual
+   assert.match(deMessage, /Falls hier etwas unklar ist oder unvollständig wirkt, lies docs\/state\.md direkt, bevor du doppelte Arbeit riskierst\./);
+ });
+ 
++check("C66 F31: a quoted docs/state.md whose public handover duty is not current names pipeline-state.mjs update-public-handover and writes nothing", () => {
++  const root = freshRoot("narrative-stale-handover");
++  mkdirSync(join(root, "docs"), { recursive: true });
++  const text = "# Project state\n\n**Last updated:** long ago -- an old next step.\n\nA stale live paragraph.\n";
++  writeFileSync(join(root, "docs", "state.md"), text);
++  const en = decideOutput({ source: "compact" }, outer(), { rootDir: root }).payload.systemMessage;
++  assert.ok(en.includes("A stale live paragraph."));
++  assert.match(en, /pipeline-state\.mjs update-public-handover/);
++  const de = decideOutput({ source: "compact" }, outer({ runtime: { humanFacingLanguage: "de", activeDuty: "Koordinator", sessionCleanup: null } }), { rootDir: root }).payload.systemMessage;
++  assert.match(de, /pipeline-state\.mjs update-public-handover/);
++  assert.equal(readFileSync(join(root, "docs", "state.md"), "utf8"), text, "the hook never writes the handover");
++  assert.equal(decideOutput({ source: "compact" }, outer()).payload.systemMessage.includes("update-public-handover"), false, "no rootDir, no excerpt, no line");
++});
++
+ check("C29e T10: the compact re-grounding ends with the parallel reminder unless pipeline.user.yaml sets it to 0", () => {
+   const root = freshRoot("parallel-reminder");
+   const withDefault = decideOutput({ source: "compact" }, outer(), { rootDir: root }).payload.systemMessage;
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity-c34-7.mjs b/plugins/pipeline-core/lib/onboarding-continuity-c34-7.mjs
+index 3ba9a3237..c88257163 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity-c34-7.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity-c34-7.mjs
+@@ -829,7 +829,7 @@ export function resolveBootstrapBindInputs({ rootDir, repositoryCapability = "lo
+     fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires transactionState generated (run intake-generate-apply first)");
+   }
+   if (!PROMOTION_PROFILES.has(checkpoint.values.profile)) {
+-    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires a profile already recorded on the checkpoint");
++    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires a profile already recorded on the checkpoint; run: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-consent-apply --root <project-dir> --granted --profile <epic|feature|mini> --activate");
+   }
+   const featureId = deriveIntakeFeatureId(checkpoint);
+   const designDirectory = intakeDesignDirname(featureId);
+@@ -862,11 +862,11 @@ export function observeBootstrapBindAcknowledgement({
+   const resolved = resolveBootstrapBindInputs({ rootDir, repositoryCapability, spawn });
+   const prd = observeOptionalProjectFile(resolved.root, resolved.prdPath, "promotion PRD");
+   if (prd.status !== "present") {
+-    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging PRD");
++    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging PRD; run: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-generate-apply --root <project-dir> --plan-sha256 <sha256> --activate");
+   }
+   const spec = observeOptionalProjectFile(resolved.root, resolved.specPath, "promotion specification");
+   if (spec.status !== "present") {
+-    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging specification");
++    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging specification; run: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-generate-apply --root <project-dir> --plan-sha256 <sha256> --activate");
+   }
+   const acknowledged = [...prd.raw.toString("utf8").matchAll(PRD_ACKNOWLEDGEMENT_MARKER)].length === 1;
+   return {
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity.test.mjs b/plugins/pipeline-core/lib/onboarding-continuity.test.mjs
+index c4792a2ae..feebff16d 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity.test.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity.test.mjs
+@@ -5817,7 +5817,19 @@ check("continuity live operation refusal reason: more than one candidate matches
+     "more-than-one-match; candidates=3 matches=2");
+ });
+ 
+-assert.equal(cases.length, 333,"the complete onboarding continuity corpus must be registered before execution begins");
++check("C66 F37a: the bootstrap-bind profile precondition names the exact intake-consent-apply repair with its flags", () => {
++  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "onboarding-continuity-c34-7.mjs"), "utf8");
++  const match = source.match(/fail\("BOOTSTRAP-BIND-PRECONDITION", "(coordinator-sourced binding requires a profile already recorded on the checkpoint[^"]*)"\)/u);
++  assert.ok(match, "the profile precondition message exists");
++  assert.match(match[1], /project-onboarding-v3\.mjs intake-consent-apply --root <project-dir> --granted --profile <epic\|feature\|mini> --activate/u);
++  for (const part of ["staging PRD", "staging specification"]) {
++    const m = source.match(new RegExp(`fail\\("BOOTSTRAP-BIND-PRECONDITION", "(coordinator-sourced binding requires an existing ${part}[^"]*)"\\)`, "u"));
++    assert.ok(m, `the ${part} precondition message exists`);
++    assert.match(m[1], /project-onboarding-v3\.mjs intake-generate-apply/u);
++  }
++});
++
++assert.equal(cases.length, 334,"the complete onboarding continuity corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/design-course-coordinator.mjs b/plugins/pipeline-core/scripts/design-course-coordinator.mjs
+index 09373112c..5b34ebcad 100644
+--- a/plugins/pipeline-core/scripts/design-course-coordinator.mjs
++++ b/plugins/pipeline-core/scripts/design-course-coordinator.mjs
+@@ -48,7 +48,7 @@ export function inspectDesignCourse({ rootDir, runner = null, read = readFileSyn
+       ? { status: "runner-required", script: null, childStarted: false, inputSubmitted: false }
+       : { status: "native-initial-answer-provenance-unavailable", script: "scripts/design-advisory-coordinator.mjs", runner, childStarted: false, inputSubmitted: false, implementationAuthority: false };
+   const readiness = runner === "codex"
+-    ? { status: "route-available", script: "scripts/codex-design-readiness-host.mjs", runner }
++    ? { status: "route-available", script: "scripts/codex-design-readiness-bootstrap.mjs", runner }
+     : runner === null
+       ? { status: "runner-required", script: null }
+       : { status: "route-available", script: "scripts/runner-design-readiness-bootstrap.mjs", runner };
+diff --git a/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs b/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
+index 287208e03..173b0c815 100644
+--- a/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
++++ b/plugins/pipeline-core/scripts/design-course-coordinator.test.mjs
+@@ -2,7 +2,8 @@
+ import assert from "node:assert/strict";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ import { openSync as openCompletionDescriptor } from "node:fs";
+-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
++import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { fileURLToPath } from "node:url";
+ import { tmpdir, devNull } from "node:os";
+ import { join, resolve } from "node:path";
+ import { DESIGN_COURSE_RETIRED } from "../lib/retired-design-codes.mjs";
+@@ -38,7 +39,19 @@ test("retired course inspection returns DESIGN-COURSE-RETIRED for every runner,
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
+-if (completionCases.length !== 1) throw new Error("case completion count drift: expected 1, got " + completionCases.length);
++// C66 F26a: the Codex readiness route a reader is pointed at is the real CLI (it parses argv),
++// never the library host that has no entry point.
++test("the Codex readiness route names the CLI codex-design-readiness-bootstrap.mjs, in the coordinator and in the reviewer definition", () => {
++  const here = fileURLToPath(new URL(".", import.meta.url));
++  const coordinator = readFileSync(join(here, "design-course-coordinator.mjs"), "utf8");
++  const reviewer = readFileSync(join(here, "..", "agents", "readiness-reviewer.md"), "utf8");
++  assert.match(coordinator, /script: "scripts\/codex-design-readiness-bootstrap\.mjs"/u);
++  assert.doesNotMatch(coordinator, /codex-design-readiness-host\.mjs/u);
++  assert.match(reviewer, /codex-design-readiness-bootstrap\.mjs/u);
++  assert.doesNotMatch(reviewer, /codex-design-readiness-host\.mjs/u);
++});
++
++if (completionCases.length !== 2) throw new Error("case completion count drift: expected 2, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/skills/pipeline-start/SKILL.md b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+index a4eb28031..b727cc02e 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/SKILL.md
++++ b/plugins/pipeline-core/skills/pipeline-start/SKILL.md
+@@ -259,7 +259,9 @@ calibration, handover, Verify and continuation checks.
+ 
+ The applicable Operating Model, compiled runtime manifest and recorded active
+ plan are the only gate authority. Never add a chat or human checkpoint for a
+-routine implementation step.
++routine implementation step. After each Goldfish return and each Critic round,
++print one non-blocking status line (feature, phase, next step) in the chat; it
++is not a checkpoint and waits for nothing.
+ 
+ Once bootstrap is ready and the required plan gate is recorded, continue the
+ approved implementation autonomously: scoped edits, focused tests, state
+diff --git a/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs b/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs
+index 7a9dcb9f1..3136fe89e 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs
++++ b/plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs
+@@ -19,6 +19,7 @@ const cases = [
+   { id: "PSV06", name: "kickoff reference pointer carries every trigger state", run: checkKickoffPointer },
+   { id: "PSV07", name: "session bootstrap obligations remain embedded or typed", run: checkSessionBootstrap },
+   { id: "PSV08", name: "mandatory skill stays under 24 KiB and loads only the active runner's model detail", run: checkRunnerBudget },
++  { id: "PSV09", name: "gate authority section asks for one non-blocking status line and keeps the no-checkpoint rule", run: checkStatusLine },
+ ];
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+@@ -58,6 +59,17 @@ for (const name of new Set(namedReferences)) {
+ }
+ }
+ 
++// C66 F33 (PO 2026-11-25): a status line after each Goldfish return and Critic round is not a checkpoint.
++function checkStatusLine() {
++  const { core } = loadInputs();
++  const start = core.indexOf("## Gate authority and autonomous continuation");
++  assert.ok(start >= 0, "the gate authority section exists");
++  const next = core.indexOf("\n## ", start + 1);
++  const section = core.slice(start, next === -1 ? undefined : next).replace(/\s+/gu, " ");
++  assert.match(section, /Never add a chat or human checkpoint for a routine implementation step\./u);
++  assert.match(section, /After each Goldfish return and each Critic round, print one non-blocking status line \(feature, phase, next step\) in the chat; it is not a checkpoint and waits for nothing\./u);
++}
++
+ function checkRunnerBudget() {
+   const { core } = loadInputs();
+   assert.ok(Buffer.byteLength(core, "utf8") <= 24 * 1024,
