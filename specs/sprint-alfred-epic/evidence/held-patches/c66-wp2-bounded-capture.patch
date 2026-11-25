@@ -1,0 +1,279 @@
+diff --git a/plugins/pipeline-core/lib/capture-evidence-core.mjs b/plugins/pipeline-core/lib/capture-evidence-core.mjs
+index abdc28b2d..c4622ec0a 100644
+--- a/plugins/pipeline-core/lib/capture-evidence-core.mjs
++++ b/plugins/pipeline-core/lib/capture-evidence-core.mjs
+@@ -11,7 +11,8 @@ import { spawnSync } from "node:child_process";
+ export const REPO_ROOT_PLACEHOLDER = "<repo-root>";
+ export const HOME_PLACEHOLDER = "<home>";
+ export const HOST_PATH_PLACEHOLDER = "<host-path>";
+-export const DEFAULT_CAPTURE_TIMEOUT_MS = 180_000;
++// No default bound here: a core call without timeoutMs stays unbounded. The Goldfish-facing CLI
++// (scripts/capture-evidence.mjs) applies its own 600 s default.
+ 
+ /** Resolve the Git repository root for `cwd` via `git rev-parse --show-toplevel`. Throws --
+  * never guesses -- when `cwd` is not inside a Git working tree. */
+@@ -404,7 +405,7 @@ export function planEvidenceCommandLaunch(command, {
+ export function spawnEvidenceCommand(command, {
+   cwd = process.cwd(),
+   maxBuffer = 64 * 1024 * 1024,
+-  timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS,
++  timeoutMs,
+   platform = process.platform,
+   environment,
+   lstatSyncFn = lstatSync,
+@@ -422,10 +423,28 @@ export function spawnEvidenceCommand(command, {
+   const childEnvironment = normalized ? Object.freeze({ ...(environment ?? process.env) }) : environment;
+   const plan = planEvidenceCommandLaunch(command, { cwd, platform, environment: childEnvironment, lstatSyncFn });
+   const options = { cwd, encoding: "utf8", maxBuffer };
+-  if (timeoutMs !== undefined) { options.timeout = timeoutMs; options.killSignal = "SIGTERM"; }
++  if (timeoutMs !== undefined) {
++    options.timeout = timeoutMs;
++    options.killSignal = "SIGKILL";
++    // Own process group on POSIX so a timeout can end the whole tree, not just the direct child.
++    if (platform !== "win32") options.detached = true;
++  }
+   if (childEnvironment !== undefined) options.env = childEnvironment;
+   if (plan.windowsBatch) { options.shell = false; options.windowsVerbatimArguments = true; }
+-  return spawnSyncFn(plan.executable, plan.args, options);
++  const result = spawnSyncFn(plan.executable, plan.args, options);
++  if (timeoutMs !== undefined && result?.error?.code === "ETIMEDOUT" && Number.isInteger(result.pid) && result.pid > 0) {
++    endProcessTree(result.pid, platform, spawnSyncFn);
++  }
++  return result;
++}
++
++/** Best-effort end of the timed-out child's whole tree: process group on POSIX, `taskkill /T /F` on
++ * Windows (not proven on a native Windows host by the portable tests). Never throws. */
++function endProcessTree(pid, platform, spawnSyncFn) {
++  try {
++    if (platform === "win32") spawnSyncFn("taskkill", ["/T", "/F", "/PID", String(pid)], { encoding: "utf8", windowsHide: true });
++    else process.kill(-pid, "SIGKILL");
++  } catch { /* the tree is already gone */ }
+ }
+ 
+ /**
+@@ -442,7 +461,7 @@ export function captureEvidence({
+   repoRoot,
+   homeDir = homedir(),
+   maxBuffer = 64 * 1024 * 1024,
+-  timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS,
++  timeoutMs,
+   format = "text",
+ }) {
+   if (!Array.isArray(command) || command.length === 0) {
+@@ -456,10 +475,8 @@ export function captureEvidence({
+   const startedCandidate = format === "json" ? cleanCandidateIdentity(cwd) : null;
+   const identity = readHeadIdentity(cwd);
+   const result = spawnEvidenceCommand(command, { cwd, maxBuffer, timeoutMs });
+-  if (result.error) {
+-    if (result.error.code === "ETIMEDOUT") {
+-      throw new Error(`capture-evidence: the wrapped command timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s (ETIMEDOUT); pass --timeout <seconds> if a longer run is expected. No artifact was written.`);
+-    }
++  const timedOut = result.error?.code === "ETIMEDOUT";
++  if (result.error && !timedOut) {
+     // The wrapped command never produced a real exit code -- a spawn failure (e.g. ENOENT), or a
+     // `maxBuffer` overflow (Node reports this as an ENOBUFS-shaped `error`, with `status: null`
+     // and truncated/absent `stdout`/`stderr`). Writing an artifact in either case would report a
+@@ -470,7 +487,10 @@ export function captureEvidence({
+   }
+   const exitCode = result.status === null ? 1 : result.status;
+   const stdout = redactText(result.stdout ?? "", root, homeDir);
+-  const stderr = redactText(result.stderr ?? "", root, homeDir);
++  const timeoutNote = timedOut
++    ? `\nCAPTURE-TIMEOUT: the command exceeded ${Math.max(1, Math.round(timeoutMs / 1000))}s and its process tree was ended; the output above is partial.`
++    : "";
++  const stderr = redactText(result.stderr ?? "", root, homeDir) + timeoutNote;
+   const commandLine = redactText(command.map(quoteIfNeeded).join(" "), root, homeDir);
+   const finishedCandidate = format === "json" ? cleanCandidateIdentity(cwd) : null;
+   if (format === "json" && (startedCandidate.commit !== finishedCandidate.commit || startedCandidate.tree !== finishedCandidate.tree)) {
+@@ -502,5 +522,5 @@ export function captureEvidence({
+   const resolvedOut = resolve(cwd, out);
+   publishCaptureArtifact(resolvedOut, artifactText, format);
+ 
+-  return { exitCode, out: resolvedOut };
++  return timedOut ? { exitCode, out: resolvedOut, timedOut: true, timeoutMs } : { exitCode, out: resolvedOut };
+ }
+diff --git a/plugins/pipeline-core/scripts/capture-evidence.mjs b/plugins/pipeline-core/scripts/capture-evidence.mjs
+index 53c2d2163..794f68316 100644
+--- a/plugins/pipeline-core/scripts/capture-evidence.mjs
++++ b/plugins/pipeline-core/scripts/capture-evidence.mjs
+@@ -62,7 +62,6 @@ export {
+   REPO_ROOT_PLACEHOLDER,
+   HOME_PLACEHOLDER,
+   HOST_PATH_PLACEHOLDER,
+-  DEFAULT_CAPTURE_TIMEOUT_MS,
+   findRepoRoot,
+   redactText,
+   findResidualHostPath,
+@@ -76,6 +75,14 @@ export {
+   captureEvidence
+ } from "../lib/capture-evidence-core.mjs";
+ 
++/** The CLI bound when --timeout is absent. The core (lib/capture-evidence-core.mjs) has no default. */
++export const DEFAULT_CAPTURE_TIMEOUT_MS = 600_000;
++const MAX_TIMEOUT_SECONDS = 14_400;
++
++export function resolveCliTimeoutMs(parsed) {
++  return parsed.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
++}
++
+ export function parseArgs(argv) {
+   const sepIndex = argv.indexOf("--");
+   if (sepIndex < 0) {
+@@ -103,8 +110,8 @@ export function parseArgs(argv) {
+     } else if (flags[i] === "--timeout") {
+       const raw = flags[i + 1];
+       const seconds = typeof raw === "string" && /^\d+$/u.test(raw) ? Number.parseInt(raw, 10) : NaN;
+-      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
+-        throw new Error("usage: capture-evidence.mjs --timeout must be an integer number of seconds between 1 and 3600");
++      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_TIMEOUT_SECONDS) {
++        throw new Error(`usage: capture-evidence.mjs --timeout must be an integer number of seconds between 1 and ${MAX_TIMEOUT_SECONDS}`);
+       }
+       timeoutMs = seconds * 1000;
+       i += 1;
+@@ -189,8 +196,16 @@ function runCli() {
+     return;
+   }
+   try {
+-    const { exitCode, out } = captureEvidence({ ...parsed, cwd, repoRoot, homeDir });
++    const { exitCode, out, timedOut, timeoutMs } = captureEvidence({ ...parsed, timeoutMs: resolveCliTimeoutMs(parsed), cwd, repoRoot, homeDir });
+     const safeOut = redactedOrNull(out, repoRoot, homeDir);
++    if (timedOut) {
++      const safeCommand = redactedOrNull(parsed.command.join(" "), repoRoot, homeDir) ?? "<command withheld: contains a host path>";
++      process.stderr.write(
++        `CAPTURE-TIMEOUT: \`${safeCommand}\` exceeded the ${Math.max(1, Math.round(timeoutMs / 1000))}s bound; process tree ended; partial evidence ${safeOut ?? "written (path withheld)"}\n`,
++      );
++      process.exitCode = 1;
++      return;
++    }
+     if (safeOut === null) {
+       process.stdout.write(
+         `capture-evidence: wrote the artifact (wrapped exit code ${exitCode}); its path cannot be safely printed -- it contains an absolute host path outside the redaction boundary.\n`,
+diff --git a/plugins/pipeline-core/scripts/capture-evidence.test.mjs b/plugins/pipeline-core/scripts/capture-evidence.test.mjs
+index 565052672..028603094 100644
+--- a/plugins/pipeline-core/scripts/capture-evidence.test.mjs
++++ b/plugins/pipeline-core/scripts/capture-evidence.test.mjs
+@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
+ import { existsSync } from "node:fs";
+ import {
+   captureEvidence,
++  DEFAULT_CAPTURE_TIMEOUT_MS,
++  resolveCliTimeoutMs,
++  spawnEvidenceCommand,
+   formatJsonArtifact,
+   findRepoRoot,
+   findResidualHostPath,
+@@ -761,34 +764,97 @@ test("EVID-T / T60 characterisation pin (TR-I-T, GREEN today): one artifact head
+   }
+ });
+ 
+-test("C55: captureEvidence enforces a bounded timeout and writes no artifact on ETIMEDOUT", () => {
++// C66 WP-2 (PO 2026-11-25): the CORE has no default bound; only the Goldfish-facing CLI applies 600 s.
++// A timed-out run is no longer "throw, write nothing": the artifact is written with the partial
++// output and the caller is told it timed out (AC-175: a fresh bounded attempt leaves evidence).
++test("C66 WP-2: captureEvidence on timeout writes the partial output and reports timedOut", () => {
+   const workDir = mkdtempSync(join(tmpdir(), "capture-evidence-timeout-"));
+   try {
+     const outPath = join(workDir, "timed-out.txt");
+-    assert.throws(
+-      () =>
+-        captureEvidence({
+-          command: ["node", "-e", "setTimeout(() => {}, 10000);"],
+-          label: "timeout-hang",
+-          out: outPath,
+-          repoRoot: syntheticRoot("repo"),
+-          homeDir: syntheticRoot("home"),
+-          timeoutMs: 150,
+-        }),
+-      /timed out.*ETIMEDOUT/u,
+-    );
+-    assert.throws(() => readFileSync(outPath, "utf8"), "a timed-out command must not write an artifact");
++    const result = captureEvidence({
++      command: ["node", "-e", "process.stdout.write('partial-line\\n'); setTimeout(() => {}, 10000);"],
++      label: "timeout-hang",
++      out: outPath,
++      repoRoot: syntheticRoot("repo"),
++      homeDir: syntheticRoot("home"),
++      timeoutMs: 1000,
++    });
++    assert.equal(result.timedOut, true);
++    assert.notEqual(result.exitCode, 0);
++    const artifact = readFileSync(outPath, "utf8");
++    assert.match(artifact, /partial-line/u);
++    assert.match(artifact, /CAPTURE-TIMEOUT/u);
+   } finally {
+     rmSync(workDir, { recursive: true, force: true });
+   }
+ });
+ 
+-test("C55: parseArgs accepts --timeout <seconds> (1..3600) and rejects out-of-range values", () => {
++test("C66 WP-2: the core passes no timeout to the spawn when the caller gives none", () => {
++  let seen = null;
++  spawnEvidenceCommand(["node", "--version"], {
++    spawnSyncFn: (_exe, _args, options) => { seen = options; return { status: 0, stdout: "", stderr: "" }; },
++  });
++  assert.equal(seen.timeout, undefined, "no default bound in the core");
++});
++
++test("C66 WP-2: the CLI default is 600 s, an explicit --timeout wins, the accepted maximum is 14400 s", () => {
++  assert.equal(DEFAULT_CAPTURE_TIMEOUT_MS, 600_000);
++  assert.equal(resolveCliTimeoutMs(parseArgs(["--out", "e.txt", "--label", "r", "--", "node", "--version"])), 600_000);
++  assert.equal(resolveCliTimeoutMs(parseArgs(["--out", "e.txt", "--label", "r", "--timeout", "45", "--", "node", "--version"])), 45_000);
++  assert.equal(parseArgs(["--out", "e.txt", "--label", "r", "--timeout", "14400", "--", "node", "--version"]).timeoutMs, 14_400_000);
++  assert.throws(() => parseArgs(["--out", "e.txt", "--label", "r", "--timeout", "14401", "--", "node", "--version"]), /--timeout must be an integer/u);
++});
++
++test("C66 WP-2: the CLI exits non-zero with one CAPTURE-TIMEOUT line and keeps the partial artifact", () => {
++  const dir = makeTempRepo();
++  try {
++    const result = spawnSync(
++      process.execPath,
++      [CLI_PATH, "--out", "evidence.txt", "--label", "to", "--timeout", "1", "--", "node", "-e", "process.stdout.write('before-hang\\n'); setTimeout(() => {}, 20000);"],
++      { cwd: dir, encoding: "utf8" },
++    );
++    assert.notEqual(result.status, 0);
++    const lines = result.stderr.split("\n").filter((line) => line !== "");
++    assert.equal(lines.length, 1, result.stderr);
++    assert.match(lines[0], /^CAPTURE-TIMEOUT/u);
++    assert.match(lines[0], /node/u);
++    assert.match(lines[0], /\b1s\b/u);
++    assert.match(readFileSync(join(dir, "evidence.txt"), "utf8"), /before-hang/u);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C66 WP-2: a timeout ends the whole process tree, not only the direct child", { skip: process.platform === "win32" }, async () => {
++  const dir = makeTempRepo();
++  try {
++    const grandchild = "require('fs').writeFileSync('gc.pid', String(process.pid)); setTimeout(() => {}, 60000);";
++    const parent = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'ignore' }); setTimeout(() => {}, 60000);`;
++    const result = spawnSync(
++      process.execPath,
++      [CLI_PATH, "--out", "evidence.txt", "--label", "tree", "--timeout", "2", "--", "node", "-e", parent],
++      { cwd: dir, encoding: "utf8" },
++    );
++    assert.notEqual(result.status, 0, result.stderr);
++    const pid = Number.parseInt(readFileSync(join(dir, "gc.pid"), "utf8"), 10);
++    let alive = true;
++    for (let i = 0; i < 20 && alive; i += 1) {
++      try { process.kill(pid, 0); await new Promise((r) => setTimeout(r, 100)); }
++      catch { alive = false; }
++    }
++    if (alive) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
++    assert.equal(alive, false, "the grandchild must be gone after the timeout");
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C55: parseArgs accepts --timeout <seconds> (1..14400) and rejects out-of-range values", () => {
+   const parsed = parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--timeout", "45", "--", "node", "--version"]);
+   assert.equal(parsed.timeoutMs, 45_000);
+   const defaultParsed = parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--", "node", "--version"]);
+   assert.equal(defaultParsed.timeoutMs, undefined);
+-  for (const bad of ["0", "-5", "abc", "3601", "12.5"]) {
++  for (const bad of ["0", "-5", "abc", "14401", "12.5"]) {
+     assert.throws(
+       () => parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--timeout", bad, "--", "node", "--version"]),
+       /--timeout must be an integer/u,
