@@ -8,24 +8,39 @@ compliance certification.
 Words you meet here, such as PO or Driver, are explained in the
 [documentation map](README.md#terms-used-across-these-documents). The next
 release line, `0.7.0`, is not released and not accepted yet; see the
-[overview](overview.md).
+[overview](overview.md). Parts of this page that describe only that line are
+marked "In the `0.7.0` line". On an older approved version, skip those parts.
 
 ## Start or adopt a project
 
 1. Install the plugin for your runner (Claude Code, Codex or Antigravity) as
    described in [Setup](../SETUP.md).
-2. Open the project directory in the runner and start the Pipeline from the
-   runner's public start path.
-3. For a new project, an onboarding Driver looks at the directory and returns
+2. Open the project directory in the runner and start the Pipeline. On Claude
+   Code the command is `/pipeline-core:pipeline-start`. On Codex and
+   Antigravity you start the runner's `pipeline-start` skill.
+3. The first thing you see is one consent question. Its yes lets the agent
+   take every preparation step up to presenting the design. It also carries the
+   [Advisor and Critic export consent](#private-review-export). Answer it
+   before anything else happens.
+4. For a new project, an onboarding Driver looks at the directory and returns
    the next step. Follow it as returned and fill in only the placeholders it
    marks for you. Do not build your own sequence of onboarding commands.
 
 You are asked for a few things: project and author details, answers about what
 the project is, the approval strength (`signature` or `chat`, see
 [below](#choose-the-human-approval-strength-deliberately)), and, where the
-chosen profile requires it, a plan decision. A new project starts with a
-shipped, clearly labelled baseline check. You must configure a real full Verify
-command before a release.
+chosen profile requires it, a plan decision. The agent proposes the profile of
+a task (`epic`, `feature` or `mini`) from its shape, and you confirm it.
+
+Onboarding also creates the project's own `pipeline.user.yaml`, seeded with the
+approval strength you chose. Every project has its own copy. Never paste the
+Pipeline source's file into your project.
+
+A new project starts with a shipped, clearly labelled baseline check. You must
+configure a real full Verify command before a release.
+
+To see which version is installed, read the line `Agent Pipeline start: version
+<x.y.z>` that the start command prints.
 
 With `signature`, the default, you create a signing key once, outside the
 repository, before the first step that needs your signature. See
@@ -35,23 +50,60 @@ repository, before the first step that needs your signature. See
 When a step stops, it names the reason and the repair. Use that repair. Do not
 edit generated state files by hand to get past a stop.
 
+## Choose the human-approval strength deliberately
+
+The approval strength is set in the project's `pipeline.user.yaml`, which
+onboarding seeded for you. The repository-wide setting is
+`gates.human_approval`:
+
+```yaml
+gates:
+  human_approval: "signature" # or "chat"
+```
+
+Two older, action-specific settings also exist. `gates.push_approval` sets the
+strength for a push. `gates.reconcile_approval` sets it for the action that
+reconciles a changed feature package across repositories; it is optional and
+defaults to `signature`. Onboarding writes `gates.human_approval` and
+`gates.push_approval` with the same answer. If your installed version does not
+list `gates.human_approval` in the file, read the version as described under
+[Start or adopt a project](#start-or-adopt-a-project) and use
+`gates.push_approval`.
+
+- **`signature`** is the default and the only strong option. A key outside the
+  repository signs each approval. See the
+  [key setup](../SETUP.md#human-approval-key-one-time-setup).
+- **`chat`** records an answer you give in the session as
+  `chat-attributed-unattested`. It needs no key and no terminal command. It does
+  not prove who or what answered. Use it only for a repository you have
+  deliberately classified as low-consequence.
+
+Do not use `chat` for security-sensitive, regulated, production-critical or
+financially consequential repositories.
+
+In `chat` mode, approving a push from a plain shell instead of the agent session
+is refused and records nothing; the refusal names the repair. An agent cannot
+raise the strength by editing `pipeline.user.yaml`. A human allows that one edit
+with a signed one-time override that uses the same key.
+
 ## From an idea to the implementation phase
 
-This is the path of one `feature` or `epic` in a new project. The agent runs
-every preparation step. You decide at four points.
+This is the path of one `feature` or `epic` in a new project. In the `0.7.0`
+line this guided path is the way to work. The agent runs every preparation
+step. You make three decisions per feature. For an application project, a
+release adds a fourth, only when you cut a release.
 
 | Step | The agent | You |
 | --- | --- | --- |
 | 1. Describe the feature | drafts the requirements document (PRD) and the spec from what you say | answer questions, correct the draft |
-| 2. Review the design | has an independent read-only reviewer read both and fixes the findings | nothing, unless a finding needs your call |
+| 2. Review the design | has an independent read-only design reviewer (the readiness reviewer) read both and fixes the findings | nothing, unless a finding needs your call |
 | 3. Present the design | shows it and, in `signature` mode, prints the exact signing command | **decision 1: sign the design once** (in `chat` mode, confirm it in the session) |
 | 4. Enter implementation | registers the feature, builds the architecture map, sets the phase | nothing |
 | 5. Build, review, close | builds the work module by module, runs the boundary check, the independent review and the Verify | **decision 2: answer the acceptance question** after the Verify passed |
-| 6. Push and release | prepares the push and, for an application project, the release notes and the tag | **decisions 3 and 4: approve the push and, for a release, the release** |
+| 6. Push | prepares the push | **decision 3: approve the push** ([Push your work](#push-approval)) |
+| 7. Release (only when you cut one) | for an application project, prepares the release notes and the tag | **a fourth decision: approve the release.** A signed release also covers the push of that release commit |
 
-The command chain behind each step is in the plugin's
-[happy-path guide](../plugins/pipeline-core/skills/pipeline-start/references/happy-path.md).
-You do not type these commands yourself.
+The agent runs the commands behind each step. You do not type them yourself.
 
 **The PRD and the spec.** Each acceptance criterion is one row: when this
 happens, the system does that, checked by this test. A criterion a user sees
@@ -61,11 +113,13 @@ also holds the architecture design: the modules and the exact files or
 directories each one owns. A file that still carries the generated draft
 marking is not a design yet, and the start check says which marker is left.
 
-**The design review.** There is one full review round and at most two follow-up
-rounds that read only the open findings. After the third round, findings that
-are still open are shown to you when you sign. If the design changes the
-architecture rules of code that already exists, you can see beforehand what the
-boundary check will say. That preview needs no signature and writes nothing.
+**The design review.** A fresh read-only reviewer, the readiness reviewer, reads
+the design before you sign. There is one full review round and at most two
+follow-up rounds that read only the open findings. After the third round,
+findings that are still open are shown to you when you sign. If the design
+changes the architecture rules of code that already exists, you can see
+beforehand what the boundary check will say. That preview needs no signature
+and writes nothing.
 
 **The signature.** In `signature` mode you sign in your own terminal with the
 key that lives outside the repository. In `chat` mode you confirm in the
@@ -81,14 +135,10 @@ is fixed before the independent review reads the result. The close is one
 command that the agent runs. It collects the Verify result and the records and
 prints a quality readback: the acceptance criteria with their journeys, the
 risk trace and the scanner results. After a passing Verify it asks you one
-acceptance question. A plain yes, for example `yes, I accept`, records the
-acceptance. Anything else, such as a bug report or a change request, is recorded
-as declined, and the close lists the correction steps in order.
-
-**Push and release.** A push needs an approval for the exact commit, in the
-strength you configured. A release of an application project is one annotated
-version tag on the pushed, closed feature, with one release approval. The steps
-are in [push and release flow](push-release-flow.md).
+acceptance question. The acceptance is always required; no setting skips it. A
+plain yes, for example `yes, I accept`, records the acceptance. Anything else,
+such as a bug report or a change request, is recorded as declined, and the
+close lists the correction steps in order.
 
 **Restarting a session.** If you gave scope, constraints or open questions
 since the last update of the PRD or spec, the agent keeps them in a short note
@@ -98,6 +148,71 @@ and reads it back when the next session starts.
 differences are listed in
 [runner support](runner-support.md#what-differs-along-the-feature-path). The
 limits you may meet are in [known issues](known-issues.md).
+
+### Push your work
+
+<a id="push-approval"></a>
+
+A push needs an approval for the exact commit, in the strength you configured.
+The agent prepares it; you give one signing act:
+
+1. The agent runs `push-init`. It checks that the push can be approved and
+   prints the exact signing command. It never signs.
+2. You sign. In `signature` mode you run that one printed command in your own
+   terminal and enter your passphrase. That is the whole human act; you type no
+   separate approve command. In `chat` mode you confirm in the session, which
+   is an attribution record, not proof.
+3. The agent records the approval with `approve-push`.
+4. The agent runs `git push`. It never forces a push.
+
+The push gate is on by default for every project, and a fresh project starts
+local-only, which never authorizes a push by itself. A push of a feature
+branch checkpoint needs no approval. The maintainer-level detail of every
+layer is in [push and release flow](push-release-flow.md); you do not need it
+to push.
+
+A release of an application project is one annotated version tag on the pushed,
+closed feature, with one release approval. A signed release approval stands in
+for the push approval of exactly that release commit.
+
+## Deliver work after readiness
+
+Once the project is ready and any required plan decision is recorded, delivery
+continues on its own inside the approved scope. The steps and their owners are
+in [Pipeline Flow](../PIPELINE_FLOW.md#3-deliver-in-independently-checkable-packages);
+scheduling is in [parallel work](parallel-work.md).
+
+<a id="review-rounds"></a>
+
+**Review rounds.** The agent plans one batch of related items and reviews it
+once. One fresh, independent, read-only reviewer (the Critic) reads the whole
+batch against the original criteria. The agent starts and follows the review
+itself; you do not launch it. If the host denies it, you are told and nothing
+is bypassed.
+
+- **Round one is a full review** of the whole batch. Every later round reads
+  only the correction diff, the exact range from the last reviewed commit to the
+  new one. There is no cap on these correction rounds.
+- **Fixers.** One fresh Correction Goldfish fixes all findings of a batch. Several
+  run in parallel only when every finding is local to one architecture module
+  and the modules' owned paths are disjoint.
+- **No new budget by renaming.** Renaming or splitting a batch never buys a
+  new full review.
+- **Evidence kept between rounds:** the reviewed commit, the exact diff range,
+  the receipts and what happened to each finding. Earlier verdict text never
+  reaches the fresh reviewer.
+- **Design review** is a separate budget: one full round plus at most two
+  follow-up rounds, by the readiness reviewer (see the table above).
+
+Two other reviewers exist. The Advisor is an on-demand, consent-gated reader
+for one concrete question; it never gates anything.
+
+**Verify.** The full Verify runs once on the integrated, reviewed state. A
+failed check needs a repair; it cannot be called an acceptance.
+
+**You decide** on material scope changes, the configured approvals and remote or
+irreversible actions. Ordering tasks, fixing tests and collecting evidence are
+not extra approval steps. No step changes the approval strength for you.
 
 ## Verify a consumer project
 
@@ -116,8 +231,16 @@ node <plugin-root>/scripts/verify-evidence-producer.mjs --prepare --root <projec
 `<plugin-root>` is the installed plugin directory, never a source checkout.
 `<project-root>` is your project. Your configured verify command is kept.
 
-Run Verify on a clean, committed state. Choose one command for the point you are
+Run Verify on a clean, committed state. Choose the mode for the point you are
 at, with the exact commit you compare against:
+
+| Mode | When | Base |
+| --- | --- | --- |
+| `work` | while you build a task | the commit the task started from |
+| `critic` | before the independent review, to give its range its evidence | the reviewed base |
+| `push` | before the push approval, as its evidence | the remote base |
+| `candidate` (the default) | the final run for a feature, after the independent review, on the integrated state; the one-shot close runs it | the reviewed base, with `--critic-packet-id` |
+| `release` | preparing a release and its tag | the release base, with `--critic-packet-id` |
 
 ```bash
 node <plugin-root>/scripts/verify-evidence-producer.mjs --root <project-root> --mode work --base <work-base>
@@ -129,7 +252,7 @@ node <plugin-root>/scripts/verify-evidence-producer.mjs --root <project-root> --
 - `work`, `critic` and `push` run a fixed baseline plus the commands you
   registered for the changed areas. Where the changed paths are unknown or the
   registration is incomplete, they run the full project command.
-- `release` always runs the full project command.
+- `candidate` and `release` always run the full project command.
 - The baseline checks project settings, JSON syntax, merge-conflict markers and
   `git diff --check`. If no product command exists yet, the result is marked
   `baseline-only`. That is not test coverage, and `release` refuses it.
@@ -138,11 +261,9 @@ node <plugin-root>/scripts/verify-evidence-producer.mjs --root <project-root> --
   everything.
 - One installed runner is enough. Verify does not need the other two.
 
-The final run for a feature happens after the independent review, with the ID of
-the reviewed packet. It uses `--mode candidate`, the default when you give no
-mode, which runs the full project command on the integrated state; add
-`--critic-packet-id <reviewed-packet-id>`. Afterwards, this read-only check tells you
-whether the Verify record still matches the checkout and the review:
+For the final `candidate` run, add `--critic-packet-id <reviewed-packet-id>`.
+Afterwards, this read-only check tells you whether the Verify record still
+matches the checkout and the review:
 
 ```bash
 node <plugin-root>/scripts/check-critic-bound-verify.mjs --root <project-root>
@@ -163,64 +284,66 @@ This check grants no release or publication right.
 - A changed commit, a failed run or an interrupted run never borrows an old
   green result.
 
-## Deliver work after readiness
-
-Once the project is ready and any required plan decision is recorded, delivery
-continues on its own inside the approved scope. The steps and their owners are
-in [Pipeline Flow](../PIPELINE_FLOW.md#3-deliver-in-independently-checkable-packages);
-scheduling is in [parallel work](parallel-work.md).
-
-**Review.** The agent plans one batch of related items and reviews it once. One
-fresh, independent, read-only reviewer reads the whole batch against the
-original criteria. If it finds problems, one fresh agent fixes all of them for
-the batch, and the reviewer then reads only what changed, until it passes or you
-decide otherwise. The agent starts and follows the review itself; you do not
-launch it. If the host denies it, you are told and nothing is bypassed.
-
-**Verify.** The full Verify runs once on the integrated, reviewed state. A
-failed check needs a repair; it cannot be called an acceptance.
-
-**You decide** on material scope changes, the configured approvals and remote or
-irreversible actions. Ordering tasks, fixing tests and collecting evidence are
-not extra approval steps. No step changes the approval strength for you.
-
-## Choose the human-approval strength deliberately
-
-Two settings exist. Check that your installed version supports the repository
-wide one before you use it; until it does, the action-specific settings
-`gates.push_approval` and, where supported, `gates.reconcile_approval` apply.
-Both default to `signature`.
-
-The repository-wide setting is `gates.human_approval` in `pipeline.user.yaml`:
-
-```yaml
-gates:
-  human_approval: "signature" # or "chat"
-```
-
-- **`signature`** is the default and the only strong option. A key outside the
-  repository signs each approval. See the
-  [key setup](../SETUP.md#human-approval-key-one-time-setup).
-- **`chat`** records an answer you give in the session as
-  `chat-attributed-unattested`. It needs no key and no terminal command. It does
-  not prove who or what answered. Use it only for a repository you have
-  deliberately classified as low-consequence.
-
-Do not use `chat` for security-sensitive, regulated, production-critical or
-financially consequential repositories.
-
-In `chat` mode, approving a push from a plain shell instead of the agent session
-is refused and records nothing; the refusal names the repair. An agent cannot
-raise the strength by editing `pipeline.user.yaml`. A human allows that one edit
-with a signed one-time override that uses the same key.
-
 ## Private review export
 
-You can send review material to an outside reviewer under one consent that is
-bound to the repository. Secrets, credentials, caches, transcripts and other
-projects stay out. The provider, the paths, the digests and how to revoke are in
+You can let an outside reviewer read review material under one consent that is
+bound to the repository: the Advisor and Critic export consent. It is stored as
+`advisor_export.consent` in your `pipeline.user.yaml` (`approved` or
+`declined`) and is asked inside the first Pipeline consent question at
+onboarding. The outside reviewer is the Advisor or the Critic, a fresh
+read-only agent. The Critic's export is limited by a separate allowlist policy.
+Secrets, credentials, caches, transcripts and other projects stay out. The
+provider, the paths, the digests and how to revoke are in
 [runtime boundary](runtime-boundary.md#private-review-export-consent). A change
 of recipient or data needs a new consent.
+
+## Assess architecture adoption in an existing project
+
+In the `0.7.0` line. Use this only if the installed plugin contains the
+adoption tool. Check the installed plugin version in a fresh start session
+first.
+
+Two read-only commands show where a repository stands. They create no map, no
+baseline and no decision:
+
+```bash
+node <plugin-root>/scripts/architecture-adoption.mjs status --root <project-root> --json
+node <plugin-root>/scripts/architecture-adoption.mjs propose --root <project-root> --json
+```
+
+`adoption-required` means the project has neither a usable architecture
+baseline nor a valid adoption decision. The proposal has four stages and is a
+planning aid, not an approval. You then choose one of three paths: adopt a
+bounded scope, defer with a review or expiry date, or record a partial scope.
+Do not write `architecture/adoption-state.json` by hand.
+
+To record the decision, the tool's `prepare` command builds the exact request.
+Review it, then run `apply` with the same arguments, the `--request` it printed
+and your authority: a `--proof` in `signature` mode, or a `--chat-approval`
+record in `chat` mode. A missing, stale or mismatched authority is rejected.
+Afterwards, `check --scope` tells you whether the decision covers your task.
+
+A deferral stays valid until its review or expiry date or until it is replaced.
+A plain commit does not end it. If a decision is missing, expired, malformed or
+out of scope, work that depends on the architecture controls is stopped.
+
+A new repository gets its first architecture map from the guided initial design.
+For an existing repository, review the proposal against your real modules,
+record the decision and extend the existing architecture files rather than
+replacing them. A deferral can be the right answer; do not create a map only to
+make `status` look adopted.
+
+Once a map exists, these commands check it. `--check` reads only; `--write`
+regenerates the overview page, which you do not edit by hand:
+
+```bash
+node <plugin-root>/scripts/module-inventory.mjs --root <project-root> --check
+node <plugin-root>/scripts/generate-architecture-overview.mjs --root <project-root> --check
+node <plugin-root>/scripts/generate-architecture-overview.mjs --root <project-root> --write
+```
+
+The size and dependency rules the boundary check applies are in the
+[reference at the end of this page](#architecture-size-rules).
 
 ## Know the boundary
 
@@ -233,6 +356,10 @@ of recipient or data needs a new consent.
 - There is no cost or delivery-time estimate across runners. See
   [measurement](cost-and-measurement.md).
 - Missing or stale evidence is reported as a failure, never as a pass.
+- For a hand-over to an auditor, see [audit and evidence](audit-and-evidence.md).
+  An [audit bundle](audit-bundles.md) collects the records of a feature for an
+  offline integrity check. It does not prove where the source came from, what
+  was deployed, who approved or compliance.
 - The [known issues](known-issues.md) list what you may meet on the way, each
   with its repair.
 
@@ -240,13 +367,16 @@ More: the [documentation map](README.md) and the
 [Operating Model](operating-model.md), which is the binding contract for roles
 and gates.
 
-## File and module size
+## Reference: file and module size
 
-The architecture boundary check blocks on one size rule: a hand-written source
-file longer than the project's line bound (default 1000 lines) is a finding,
-unless the project accepted it with a reason in its architecture policy. Beside
-that rule the check only reports. None of these reports blocks, changes an exit
-code or asks you for a decision:
+<a id="architecture-size-rules"></a>
+<a id="file-and-module-size"></a>
+
+In the `0.7.0` line. The architecture boundary check blocks on one size rule: a
+hand-written source file longer than the project's line bound (default 1000
+lines) is a finding, unless the project accepted it with a reason in its
+architecture policy. Beside that rule the check only reports. None of these
+reports blocks, changes an exit code or asks you for a decision:
 
 - the size of the hand-written files in lines and bytes, with the median, the
   90th and 99th percentile and the largest file of your project;
@@ -311,52 +441,3 @@ design additively through the normal PRD approval and materialization flow:
 Any edit that removes a predecessor module, alters an immutable predecessor
 field, introduces a dependency cycle, or rests on an unclosed predecessor is
 refused with `ARCHITECTURE-DESIGN-RECEIPT-STALE`.
-
-## Assess architecture adoption in an existing project
-
-Use this only if the installed plugin contains the adoption tool. Check the
-installed plugin version in a fresh start session first.
-
-Two read-only commands show where a repository stands. They create no map, no
-baseline and no decision:
-
-```bash
-node <plugin-root>/scripts/architecture-adoption.mjs status --root <project-root> --json
-node <plugin-root>/scripts/architecture-adoption.mjs propose --root <project-root> --json
-```
-
-`adoption-required` means the project has neither a usable architecture
-baseline nor a valid adoption decision. The proposal has four stages and is a
-planning aid, not an approval. You then choose one of three paths: adopt a
-bounded scope, defer with a review or expiry date, or record a partial scope.
-Do not write `architecture/adoption-state.json` by hand.
-
-To record the decision, the tool's `prepare` command builds the exact request.
-Review it, then run `apply` with the same arguments, the `--request` it printed
-and your authority: a `--proof` in `signature` mode, or a `--chat-approval`
-record in `chat` mode. A missing, stale or mismatched authority is rejected.
-Afterwards, `check --scope` tells you whether the decision covers your task.
-
-A deferral stays valid until its review or expiry date or until it is replaced.
-A plain commit does not end it. If a decision is missing, expired, malformed or
-out of scope, work that depends on the architecture controls is stopped.
-
-A new repository gets its first architecture map from the guided initial design.
-For an existing repository, review the proposal against your real modules,
-record the decision and extend the existing architecture files rather than
-replacing them. A deferral can be the right answer; do not create a map only to
-make `status` look adopted.
-
-Once a map exists, these commands check it. `--check` reads only; `--write`
-regenerates the overview page, which you do not edit by hand:
-
-```bash
-node <plugin-root>/scripts/module-inventory.mjs --root <project-root> --check
-node <plugin-root>/scripts/generate-architecture-overview.mjs --root <project-root> --check
-node <plugin-root>/scripts/generate-architecture-overview.mjs --root <project-root> --write
-```
-
-For a hand-over to an auditor, see [audit and evidence](audit-and-evidence.md).
-An [audit bundle](audit-bundles.md) collects the records of a feature for an
-offline integrity check. It does not prove where the source came from, what was
-deployed, who approved or compliance.
