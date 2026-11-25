@@ -115,6 +115,16 @@ remains pending.
   `po-human-approval` accepts matching quotes around `approve` (`"approve"`,
   `'approve'`) and attaches `awaitSignatureFields` to close signature stops.
   **Built. Gated. Wired.**
+- **One human act per signature, expiry in local time** (Candidate 66,
+  `po-human-approval.mjs`, `critical-action-approval-card.mjs`): the push gate
+  and every other command that signs with the passphrase-protected PO key
+  (`authorize-critical`, `approve`, `approve-critical`, the signed trust-anchor
+  rotation) no longer ask for a typed `approve` before the passphrase; the
+  disclosure is printed in full and the passphrase is the human act, as
+  `sign-intent` already did (the lost-key recovery, which signs nothing, keeps
+  the typed word). The signing cards state the expiry in the machine's local
+  time first, with zone and offset, before the unchanged UTC rendering and
+  stored value. **Built.**
 
 ### Fixed
 

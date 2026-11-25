@@ -314,6 +314,16 @@ so it is chosen deliberately rather than discovered.
   repository write inside the one command that must look identical for every
   kind.
 
+## Addendum 2026-11-25 (Candidate 66, PO instruction 2026-11-24)
+
+The ceremony this decision reuses lost its typed `approve`: the PO judged a
+typed word before the passphrase a duplicate human act. Every command that
+signs with the passphrase-protected PO key now prints the disclosure and leaves
+the human act to the passphrase (`confirmBeforeSigning`, C66-SIGNONCE;
+`docs/po-human-approval.md`). The release-preflight consent is therefore:
+copy one command, read the disclosure, enter the passphrase. Nothing else in
+this decision changes.
+
 ## Follow-up
 
 Proposed 2026-08-16; a human must accept it before it is cited. On acceptance,

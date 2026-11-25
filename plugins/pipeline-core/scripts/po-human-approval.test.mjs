@@ -2252,9 +2252,10 @@ test("NVA-W5-TTYSIGN: sign-intent for an UNPROTECTED key is unaffected by a miss
  * the reason/scope/expiry case, the German frame, the English fallback, the identical-data-lines loop) were
  * dropped or re-pointed at the consequence sentence. Every other assertion in those cases stays.
  *
- * Literal-word measurement (Ruling 78(b)): authorize-critical and approve/approve-critical call
- * requireExplicitConfirmation unconditionally (po-human-approval.mjs), encrypted key or not, so the two
- * "still requires the literal word approve" cases MOVE with the lever and are green without any edit.
+ * Literal-word measurement (Ruling 78(b)), superseded by C66-SIGNONCE (PO 2026-11-24): authorize-critical and
+ * approve/approve-critical used to call requireExplicitConfirmation unconditionally. They now go through
+ * confirmBeforeSigning, the same rule as sign-intent: an encrypted key gets the printed disclosure and no typed
+ * word. The two former "still requires the literal word approve" cases are the C66-SIGNONCE pins.
  *
  * Acceptance shape (Ruling 91(a)): under a TYPED simulated gate the pins and the five retired-subject cases
  * assert exactly the typed refusal and turn GREEN; only NVA-SWEEP-F2f-REWORK stays red. Without a gate the
