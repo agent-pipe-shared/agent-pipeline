@@ -141,6 +141,20 @@ export function printDisclosureOnly(summaryLines, language = DEFAULT_HUMAN_FACIN
   process.stdout.write(`${composeDisclosureLines(summaryLines, language).join("\n")}\n`);
 }
 
+/**
+ * C66-SIGNONCE: the one rule every signing command shares (sign-intent, authorize-critical, approve,
+ * approve-critical, the signed trust-anchor rotation). When the key about to sign is passphrase-protected,
+ * the passphrase entered at OpenSSL's own prompt is the deliberate human act, so only the disclosure is
+ * printed; signIntentIntoProof refuses that case without an attended terminal, so a passphrase can never
+ * arrive unattended. A key without a passphrase keeps the typed token, because it would otherwise leave no
+ * human act at all. Commands that sign nothing (the lost-key recovery) call requireExplicitConfirmation
+ * directly and keep the token.
+ */
+export function confirmBeforeSigning(summaryLines, privateKeyPath, dependencies, language = DEFAULT_HUMAN_FACING_LANGUAGE) {
+  if (isPrivateKeyPassphraseProtected(privateKeyPath, dependencies)) printDisclosureOnly(summaryLines, language);
+  else requireExplicitConfirmation(summaryLines, dependencies, language);
+}
+
 /** Pairing gate (ALF-C-F2-01): the public key the OpenSSL derivation yields from `po-private.pem` must equal the
  * stored `po-public.pem` before setup reuses, recovers or anchors that pair. Nothing is written by this check.
  * The derivation runs through the module's own spawn route; a passphrase prompt is the same terminal prompt
@@ -652,11 +666,11 @@ export function runRotateTrustAnchor({ args, repository, paths, dependencies, hu
     reason: args.reason,
     candidate,
   });
-  requireExplicitConfirmation([
+  confirmBeforeSigning([
     ...summaryBase,
     `mode: signed by current anchor ${matched.keyReference}`,
     `rotation intent sha256: ${rotationIntent.intentSha256}`,
-  ], dependencies, humanFacingLanguage);
+  ], paths.privateKey, dependencies, humanFacingLanguage);
   const signed = signIntentIntoProof({
     intentSha256: rotationIntent.intentSha256,
     keys: paths,

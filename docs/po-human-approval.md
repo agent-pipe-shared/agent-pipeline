@@ -50,15 +50,28 @@ state. A changed Git candidate causes the agent to refresh the request before
 it asks again. Every helper command resolves symlinks before using the external
 directory and rejects a directory that reaches the repository.
 
-## Before any signature: one explicit confirmation
+## Before any signature: one disclosure, one human act
 
-Every signing command — `approve`, `approve-critical`, `approve-fork-disposition`,
-`sign-intent`, and each signature `approve-all` performs on your behalf — first
-prints a plain-language summary of what is about to be authorized and waits for
-you to type the exact word `approve`. Anything else, including an empty line,
-cancels: OpenSSL is never invoked and no proof artifact is written. The summary
-names the approval kind and the candidate (plus the action subject digest and
-expiry for a critical action), or the intent digest for `sign-intent`.
+Every signing command — `approve`, `approve-critical`, `authorize-critical`,
+`approve-fork-disposition`, `sign-intent`, the signed `rotate-trust-anchor`, and
+each signature `approve-all` performs on your behalf — first prints a
+plain-language summary of what is about to be authorized. The summary names the
+approval kind and the candidate (plus the action subject digest and expiry for a
+critical action), or the intent digest for `sign-intent`.
+
+The one deliberate human act is the passphrase of your private key, entered at
+OpenSSL's own prompt right after the summary. The PO key must be
+passphrase-protected (an unencrypted key is refused before any prompt), and a
+passphrase prompt needs an attended terminal (the command refuses without one),
+so no typed word is asked for in addition: a second act would only train you to
+type past the summary without reading it. Not entering the passphrase, or
+cancelling the prompt, signs nothing and writes no proof artifact.
+
+The typed word `approve` remains only where no passphrase follows: a key
+without a passphrase (refused by every signing command today) and the
+`rotate-trust-anchor --lost-current-key --confirm-recovery` route, which signs
+nothing. There, anything other than the exact word, including an empty line,
+cancels.
 
 One exception to read carefully, because the line looks like a commit and is
 not: for the `governance-fork-disposition` kind the `candidate commit` field is
@@ -69,15 +82,16 @@ conflicting entries instead. Check the `action subject sha256` line against the
 digest the agent showed you; that is the value that identifies what you are
 authorizing for this kind.
 
-The confirmation is deliberately placed *before* the passphrase prompt, so the
-question "should this be authorized, with this consequence?" is answered while
-you can still read the terms, rather than being implied by having typed a
-passphrase. `setup` creates key material and signs nothing, so it does not ask.
+The summary is deliberately printed *before* the passphrase prompt, so the
+question "should this be authorized, with this consequence?" is in front of you
+while you can still read the terms. `setup` creates key material and signs
+nothing, so it does not ask.
 
 ### The prompt speaks your language; the word you type does not
 
-The three framing lines of that prompt — the heading, the sentence naming the
-consequence, and the instruction to type the token — are printed in the
+The framing lines of that prompt — the heading, the sentence naming the
+consequence and, on the routes above that still ask for it, the instruction to
+type the token — are printed in the
 human-facing language the governed project is configured for
 (`continuity.runtime.humanFacingLanguage` in the project-state artifact;
 `de` and `en` are the values that contract admits). A repository configured for

@@ -2617,10 +2617,11 @@ test("a fork-disposition request built by the CLI, signed with the PO key, is ac
     assert.equal(written.action.subjectSha256, prepared.subjectSha256);
 
     const confirmations = [];
-    const dependencies = { readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; } };
+    // C66-SIGNONCE: approve-critical (which this delegates to) prints the disclosure and leaves the human act to the passphrase.
+    const dependencies = disclosureChannel({ readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; } });
     const approved = await runForkDispositionApproval(["approve-fork-disposition", ...forkArgs(dirs)], dependencies);
     assert.equal(approved.code, "PO-HUMAN-PROOF-READY", "signing must run through the existing critical-approval branch, unchanged");
-    assert.equal(confirmations.length, 1, "the human must confirm exactly once before OpenSSL is reached");
+    assert.equal(confirmations.length, 1, "the human sees the disclosure exactly once before OpenSSL is reached");
     assert.match(confirmations[0], new RegExp(prepared.subjectSha256, "u"), "the confirmation must name the exact subject being authorized");
 
     const verified = await runForkDispositionApproval(["verify-fork-disposition", ...forkArgs(dirs)], {});
@@ -2987,7 +2988,7 @@ test("approve-critical accepts a 3-key trust policy carrying humanName and the c
     const confirmations = [];
     const result = runHumanApproval([
       "approve-critical", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--kind", "push",
-    ], { readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; } });
+    ], disclosureChannel({ readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; } }));
     assert.equal(result.ok, true);
     assert.equal(confirmations.length, 1);
     assert.match(confirmations[0], new RegExp(`intent sha256: ${prepared.intentSha256}`, "u"), "the confirmation must name the intent digest actually signed");
@@ -3177,11 +3178,11 @@ test("authorize-critical states what it is about to authorize -- and what it doe
     const expiresAt = futureExpiry();
     const subjectSha256 = subjectDigest("nova-onecmd-disclosure");
     const prompts = [];
-    runHumanApproval(criticalArgv("authorize-critical", dirs, { subjectSha256, expiresAt }), {
+    runHumanApproval(criticalArgv("authorize-critical", dirs, { subjectSha256, expiresAt }), disclosureChannel({
       observeCandidate: () => ({ ...CANDIDATE }),
       readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; },
-    });
-    assert.equal(prompts.length, 1, "exactly one human confirmation, per ADR-0061 Decision 1");
+    }));
+    assert.equal(prompts.length, 1, "exactly one disclosure, per ADR-0061 Decision 1");
     const [prompt] = prompts;
     const facts = {
       "action kind": "action kind: push",
@@ -3194,7 +3195,9 @@ test("authorize-critical states what it is about to authorize -- and what it doe
       assert.ok(prompt.includes(fact), `the disclosure must state the ${label}`);
     }
     assert.match(prompt, /does not cover/iu, "the disclosure must state what the approval does NOT cover");
-    assert.match(prompt, /type exactly "approve"/iu, "the existing typed-token gate must still be the last thing asked");
+    // C66-SIGNONCE: the passphrase is the one human act; the disclosure ends with the consequence sentence.
+    assert.doesNotMatch(prompt, /type exactly/iu, "no typed word is asked for in addition to the passphrase");
+    assert.match(prompt, /This authorizes OpenSSL to sign the digest above with your private key/u);
   } finally {
     cleanup(dirs);
   }
@@ -3226,10 +3229,10 @@ test("authorize-critical --kind release-preflight with --subject derives --subje
       "authorize-critical", "--repo-root", dirs.repoRoot, "--directory", dirs.directory,
       "--feature-id", FEATURE_ID, "--plan", PLAN, "--spec", SPEC,
       "--kind", "release-preflight", "--subject", "subject.json", "--expires-at", expiresAt,
-    ], {
+    ], disclosureChannel({
       observeCandidate: () => ({ ...CANDIDATE }),
       readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; },
-    });
+    }));
     assert.equal(result.ok, true);
     assert.equal(result.action.subjectSha256, expected, "--subject-sha256 must be DERIVED from --subject, not left unset");
     assert.equal(prompts.length, 1);
@@ -3278,10 +3281,10 @@ test("authorize-critical --kind release-preflight without --subject still states
     keyFixture(dirs.directory);
     const expiresAt = futureExpiry();
     const prompts = [];
-    runHumanApproval(criticalArgv("authorize-critical", dirs, { kind: "release-preflight", subjectSha256: subjectDigest("bare-digest-only"), expiresAt }), {
+    runHumanApproval(criticalArgv("authorize-critical", dirs, { kind: "release-preflight", subjectSha256: subjectDigest("bare-digest-only"), expiresAt }), disclosureChannel({
       observeCandidate: () => ({ ...CANDIDATE }),
       readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; },
-    });
+    }));
     assert.equal(prompts.length, 1);
     assert.match(prompts[0], /not a release, not a publication authorization/u, "the scope sentence is a fact about the KIND, shown even without a decoded preimage");
     assert.ok(!prompts[0].includes("release version:"), "nothing to decode without --subject: no field lines invented");
@@ -3384,29 +3387,36 @@ test("authorize-critical never signs a stale request left in the external direct
   }
 });
 
-test("authorize-critical still requires the literal word approve: anything else cancels before OpenSSL and writes no proof", () => {
-  for (const answer of ["nope", "", "APPROVE", "yes", "approve "]) {
-    const dirs = criticalDirs();
-    try {
-      keyFixture(dirs.directory);
-      let spawnCalled = false;
-      const argv = criticalArgv("authorize-critical", dirs, { subjectSha256: subjectDigest("nova-onecmd-cancel"), expiresAt: futureExpiry() });
-      assert.throws(
-        () => runHumanApproval(argv, { observeCandidate: () => ({ ...CANDIDATE }), readConfirmation: () => answer, spawn: () => { spawnCalled = true; return { status: 0 }; } }),
-        /approval cancelled: explicit confirmation was not given/u,
-        `answer ${JSON.stringify(answer)} must cancel`,
-      );
-      assert.equal(spawnCalled, false);
-      const paths = criticalArtifacts(dirs);
-      assert.equal(existsSync(paths.proof), false, "a cancelled ceremony must leave no proof");
-      assert.equal(existsSync(paths.signature), false);
-      assert.equal(existsSync(paths.intent), false);
-      // The request of THIS invocation stays on disk; it is this command's own, never a
-      // signature, and the next authorize-critical overwrites it before reading anything.
-      assert.deepEqual(JSON.parse(readFileSync(paths.request, "utf8")).candidate, { ...CANDIDATE });
-    } finally {
-      cleanup(dirs);
-    }
+test("C66-SIGNONCE: authorize-critical with a passphrase-protected key reads no typed word; the disclosure comes before OpenSSL, and a passphrase never entered writes no proof", () => {
+  const dirs = criticalDirs();
+  try {
+    keyFixture(dirs.directory);
+    const events = [];
+    const argv = criticalArgv("authorize-critical", dirs, { subjectSha256: subjectDigest("nova-onecmd-cancel"), expiresAt: futureExpiry() });
+    const stop = c66StopAtPassphrase();
+    const dependencies = disclosureChannel({
+      observeCandidate: () => ({ ...CANDIDATE }),
+      readConfirmation: (chunk) => { events.push({ kind: "disclosure", chunk }); return "ignored"; },
+      spawn: (executable, args, options) => { if (executable === "openssl" && Array.isArray(args) && args[0] === "pkeyutl") events.push({ kind: "sign" }); return stop(executable, args, options); },
+    });
+    // The disclosure adapter ignores the stub's answer; a typed-token read would print requireExplicitConfirmation's
+    // instruction line ("Type exactly ..."), which therefore must never appear on this channel.
+    assert.throws(() => runHumanApproval(argv, dependencies), new RegExp(C66_PASSPHRASE_NOT_ENTERED, "u"));
+    const disclosures = events.filter((event) => event.kind === "disclosure");
+    assert.equal(disclosures.length, 1, "the disclosure is printed exactly once");
+    assert.doesNotMatch(disclosures[0].chunk, /type exactly/iu, "no typed word is asked for when the passphrase is the human act");
+    assert.match(disclosures[0].chunk, /read before you enter your passphrase/u);
+    assert.match(disclosures[0].chunk, /does NOT cover/u);
+    assert.deepEqual(events.map((event) => event.kind), ["disclosure", "sign"], "the disclosure is complete before OpenSSL is reached");
+    const paths = criticalArtifacts(dirs);
+    assert.equal(existsSync(paths.proof), false, "a passphrase never entered leaves no proof");
+    assert.equal(existsSync(paths.signature), false);
+    assert.equal(existsSync(paths.intent), false);
+    // The request of THIS invocation stays on disk; it is this command's own, never a
+    // signature, and the next authorize-critical overwrites it before reading anything.
+    assert.deepEqual(JSON.parse(readFileSync(paths.request, "utf8")).candidate, { ...CANDIDATE });
+  } finally {
+    cleanup(dirs);
   }
 });
 
@@ -3418,15 +3428,30 @@ test("authorize-critical still requires the literal word approve: anything else 
 
 const C30I5_EN_LABELS = ["WHAT YOU ARE SIGNING:", "WHY YOU ARE ASKED NOW:", "WHAT THIS ALLOWS, AND UNTIL WHEN:", "WHAT THIS DOES NOT ALLOW:", "IF YOU DECLINE:", "HOW TO READ THE LINES BELOW:"];
 
-/** Runs `argv` and declines at the prompt; returns the one prompt the human saw plus the request the command wrote. */
+/**
+ * C66-SIGNONCE: authorize-critical, approve and approve-critical follow sign-intent's one-human-act rule
+ * (NVA-SIGNONCE-1): with a passphrase-protected key (the lever re-encrypts every fixture key) the disclosure is
+ * printed to stdout and no typed word is read. The decline point is therefore OpenSSL's own passphrase prompt:
+ * this spawn seam stops the run exactly at the signing call, as a human who does not enter the passphrase would.
+ */
+const C66_PASSPHRASE_NOT_ENTERED = "c66-signonce: the human did not enter the passphrase";
+function c66StopAtPassphrase(dependencies = {}) {
+  const base = dependencies.spawn ?? spawnSync;
+  return (executable, args, options) => {
+    if (executable === "openssl" && Array.isArray(args) && args[0] === "pkeyutl") throw new Error(C66_PASSPHRASE_NOT_ENTERED);
+    return base(executable, args, options);
+  };
+}
+
+/** Runs `argv` and stops at the passphrase prompt; returns the one disclosure the human saw. */
 function c30i5DeclinedPrompt(dirs, argv, dependencies = {}) {
   const prompts = [];
-  assert.throws(() => runHumanApproval(argv, {
+  assert.throws(() => runHumanApproval(argv, disclosureChannel({
     observeCandidate: () => ({ ...CANDIDATE }),
-    readConfirmation: (prompt) => { prompts.push(prompt); return "nope"; },
-    spawn: () => { throw new Error("a declined confirmation must never reach OpenSSL"); },
     ...dependencies,
-  }), /approval cancelled: explicit confirmation was not given/u);
+    readConfirmation: (prompt) => { prompts.push(prompt); return "ignored: no typed word is read on this channel"; },
+    spawn: c66StopAtPassphrase(dependencies),
+  })), new RegExp(C66_PASSPHRASE_NOT_ENTERED, "u"));
   assert.equal(prompts.length, 1);
   return prompts[0];
 }
@@ -3463,9 +3488,9 @@ test("C30I-S5: authorize-critical (push) opens with the plain-language card and 
       `  approval intent sha256: ${intentSha256}`,
       "  this approval does NOT cover: any other commit or tree than the candidate above, any other subject digest, any action attempted after the expiry above, and any action of a different kind -- each of those needs its own approval.",
       "This authorizes OpenSSL to sign the digest above with your private key; it cannot be undone once signed.",
-      "Type exactly \"approve\" to continue; anything else cancels: ",
     ].join("\n");
-    assert.equal(rest, before);
+    // C66-SIGNONCE: the disclosure ends with the consequence sentence; no typed-word instruction follows.
+    assert.equal(rest, `${before}\n`);
     // A bare digest holds no remote, destination or counts: the card says so instead of guessing.
     assert.match(card, /does not show the remote or the destination ref/u);
     assert.ok(!/origin|refs\/heads|\b\d+ (commits?|files?)\b/u.test(card));
@@ -5568,10 +5593,10 @@ test("authorize-critical prepares and signs in ONE invocation, and the resulting
     const observed = { commit: "d".repeat(40), tree: "e".repeat(40) };
     const subjectSha256 = "a".repeat(64);
     const confirmations = [];
-    const dependencies = {
+    const dependencies = disclosureChannel({
       observeCandidate: () => observed,
       readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; },
-    };
+    });
     const result = runHumanApproval(["authorize-critical", ...criticalRequestArgs(dirs, { subjectSha256 })], dependencies);
     assert.equal(result.ok, true);
     assert.equal(result.code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
@@ -5579,7 +5604,7 @@ test("authorize-critical prepares and signs in ONE invocation, and the resulting
     assert.equal(result.action.kind, "push");
     assert.equal(result.action.subjectSha256, subjectSha256);
 
-    assert.equal(confirmations.length, 1, "authorize-critical must ask for exactly one explicit confirmation before signing");
+    assert.equal(confirmations.length, 1, "authorize-critical must show exactly one disclosure before signing (C66-SIGNONCE: the passphrase is the human act)");
     assert.match(confirmations[0], new RegExp(subjectSha256, "u"), "the confirmation must state the exact subject being authorized");
     assert.match(confirmations[0], /does NOT cover/u, "the confirmation must state the approval's bounds (ADR-0061 Decision 4)");
 
@@ -5622,10 +5647,10 @@ test("authorize-critical round-trips kind publication exactly like push: one inv
     const observed = { commit: "d".repeat(40), tree: "e".repeat(40) };
     const subjectSha256 = "a".repeat(64);
     const confirmations = [];
-    const dependencies = {
+    const dependencies = disclosureChannel({
       observeCandidate: () => observed,
       readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; },
-    };
+    });
     const result = runHumanApproval(["authorize-critical", ...criticalRequestArgs(dirs, { kind: "publication", subjectSha256 })], dependencies);
     assert.equal(result.ok, true);
     assert.equal(result.code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
@@ -5633,7 +5658,7 @@ test("authorize-critical round-trips kind publication exactly like push: one inv
     assert.equal(result.action.kind, "publication");
     assert.equal(result.action.subjectSha256, subjectSha256);
 
-    assert.equal(confirmations.length, 1, "authorize-critical must ask for exactly one explicit confirmation before signing");
+    assert.equal(confirmations.length, 1, "authorize-critical must show exactly one disclosure before signing (C66-SIGNONCE: the passphrase is the human act)");
     assert.match(confirmations[0], new RegExp(subjectSha256, "u"), "the confirmation must state the exact subject being authorized");
     assert.match(confirmations[0], /does NOT cover/u, "the confirmation must state the approval's bounds (ADR-0061 Decision 4)");
 
@@ -5712,10 +5737,10 @@ test("authorize-critical never signs a stale request left in the external direct
     const confirmations = [];
     const result = runHumanApproval([
       "authorize-critical", ...criticalRequestArgs(dirs, { subjectSha256: currentSubjectSha256 }),
-    ], {
+    ], disclosureChannel({
       observeCandidate: () => observed,
       readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; },
-    });
+    }));
     assert.equal(result.action.subjectSha256, currentSubjectSha256, "the signed action must be the current call's subject, never the stale one");
     assert.match(confirmations[0], new RegExp(currentSubjectSha256, "u"), "the human must be shown the CURRENT subject, not the stale one");
     assert.doesNotMatch(confirmations[0], new RegExp(staleSubjectSha256, "u"), "the stale subject must never appear in what the human is asked to confirm");
@@ -5743,28 +5768,31 @@ test("authorize-critical never signs a stale request left in the external direct
   }
 });
 
-test("authorize-critical still requires the literal word approve: anything else cancels before OpenSSL and writes no proof (fixtureDirs variant)", () => {
+test("C66-SIGNONCE: approve-critical with a passphrase-protected key reads no typed word either; the disclosure precedes OpenSSL and a passphrase never entered writes no proof (fixtureDirs variant)", () => {
   const dirs = fixtureDirs();
   try {
     writeFileSync(join(dirs.repoRoot, "plan.md"), "plan bytes\n");
     writeFileSync(join(dirs.repoRoot, "spec.md"), "spec bytes\n");
+    const observed = { commit: "d".repeat(40), tree: "e".repeat(40) };
+    runHumanApproval(["prepare-critical", ...criticalRequestArgs(dirs)], { observeCandidate: () => observed });
     keyFixture(dirs.directory);
-    let spawnCalled = false;
-    const dependencies = {
-      observeCandidate: () => ({ commit: "d".repeat(40), tree: "e".repeat(40) }),
-      readConfirmation: () => "nope",
-      spawn: () => { spawnCalled = true; return { status: 0 }; },
-    };
+    const events = [];
+    const stop = c66StopAtPassphrase();
+    const dependencies = disclosureChannel({
+      observeCandidate: () => observed,
+      readConfirmation: (chunk) => { events.push({ kind: "disclosure", chunk }); return "nope"; },
+      spawn: (executable, args, options) => { if (executable === "openssl" && Array.isArray(args) && args[0] === "pkeyutl") events.push({ kind: "sign" }); return stop(executable, args, options); },
+    });
     assert.throws(
-      () => runHumanApproval(["authorize-critical", ...criticalRequestArgs(dirs)], dependencies),
-      /approval cancelled: explicit confirmation was not given/,
+      () => runHumanApproval(["approve-critical", "--repo-root", dirs.repoRoot, "--directory", dirs.directory, "--kind", "push"], dependencies),
+      new RegExp(C66_PASSPHRASE_NOT_ENTERED, "u"),
     );
-    assert.equal(spawnCalled, false, "OpenSSL must never be invoked once confirmation is cancelled");
+    assert.deepEqual(events.map((event) => event.kind), ["disclosure", "sign"], "one disclosure, then the passphrase prompt");
+    assert.doesNotMatch(events[0].chunk, /type exactly/iu);
     const artifacts = criticalArtifacts(dirs);
     assert.equal(existsSync(artifacts.proof), false);
     assert.equal(existsSync(artifacts.intent), false);
-    // The request itself IS written before the prompt (it must exist for the
-    // confirmation to describe it), but no signature/proof follows a refusal.
+    // The request was written by prepare-critical; no signature/proof follows a passphrase never entered.
     assert.equal(existsSync(artifacts.request), true);
   } finally {
     cleanup(dirs);
@@ -6953,9 +6981,9 @@ test("authorize-critical --kind accept-residual-critic-findings derives the subj
     keyFixture(dirs.directory);
     const expected = criticalActionSubjectSha256({ kind: RESIDUAL_ROUTE_KIND, candidate: CANDIDATE, subject: residualRouteExpectedSubject(RESIDUAL_ROUTE_MINOR) });
     const prompts = [];
-    const result = runHumanApproval(residualRouteArgv("authorize-critical", dirs), residualRouteDependencies(RESIDUAL_ROUTE_MINOR, {
+    const result = runHumanApproval(residualRouteArgv("authorize-critical", dirs), disclosureChannel(residualRouteDependencies(RESIDUAL_ROUTE_MINOR, {
       readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; },
-    }));
+    })));
     assert.equal(result.ok, true);
     assert.equal(result.action.kind, RESIDUAL_ROUTE_KIND);
     assert.equal(result.action.subjectSha256, expected, "the digest must be rebuilt from the packet, not supplied");
@@ -7000,7 +7028,7 @@ test("C21B authorize-critical --kind acknowledge-caller-authored-critic --critic
     const subject = { packetId: RESIDUAL_ROUTE_PACKET, criticReceiptSha256: residualRouteSha256(residualRouteCanonicalJson(receipt)), independence: "caller-authored-fallback" };
     const expected = criticalActionSubjectSha256({ kind, candidate: CANDIDATE, subject });
     const prompts = [];
-    const result = runHumanApproval(argv("authorize-critical"), deps({ readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; } }));
+    const result = runHumanApproval(argv("authorize-critical"), disclosureChannel(deps({ readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; } })));
     assert.equal(result.ok, true);
     assert.deepEqual(result.candidate, CANDIDATE, "the reviewed candidate, not HEAD");
     assert.equal(result.action.subjectSha256, expected);
@@ -7085,9 +7113,9 @@ test("authorize-critical with --reason-class shows the class and the accepted ma
   try {
     keyFixture(dirs.directory);
     const prompts = [];
-    const result = runHumanApproval(residualRouteArgv("authorize-critical", dirs, ["--reason-class", RESIDUAL_ROUTE_CLASS]), residualRouteDependencies(RESIDUAL_ROUTE_MAJOR, {
+    const result = runHumanApproval(residualRouteArgv("authorize-critical", dirs, ["--reason-class", RESIDUAL_ROUTE_CLASS]), disclosureChannel(residualRouteDependencies(RESIDUAL_ROUTE_MAJOR, {
       readConfirmation: (prompt) => { prompts.push(prompt); return "approve"; },
-    }));
+    })));
     assert.equal(result.ok, true);
     assert.equal(prompts.length, 1);
     assert.match(prompts[0], /reason class: uncorrectable-past-authorship/u);
@@ -7369,8 +7397,9 @@ test("C30I-S6: a failed signing (a mistyped passphrase) ends the ceremony cleanl
 
 function c30i6Confirming(dirs, state, confirmations) {
   const observed = { commit: "d".repeat(40), tree: "e".repeat(40) };
+  // C66-SIGNONCE: the disclosure is printed (not a typed confirmation), and it is printed once per run, not once per passphrase attempt.
   return runHumanApproval(["authorize-critical", ...criticalRequestArgs(dirs, { subjectSha256: "a".repeat(64) })],
-    { observeCandidate: () => observed, readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; }, spawn: c30i6Spawn(state) });
+    disclosureChannel({ observeCandidate: () => observed, readConfirmation: (prompt) => { confirmations.push(prompt); return "approve"; }, spawn: c30i6Spawn(state) }));
 }
 
 test("C30I-S6 (4): a mistyped passphrase may be retyped inside the same run; every attempt signs the same confirmed intent and the confirmation is not repeated", () => {

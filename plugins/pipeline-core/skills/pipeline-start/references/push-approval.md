@@ -217,8 +217,9 @@ node plugins/pipeline-core/scripts/po-human-approval.mjs authorize-critical \
 Prepares the candidate-bound request and signs **that** request in one
 invocation, stating the action kind, candidate commit/tree, subject binding,
 expiry, and what the approval does not cover immediately before the passphrase
-prompt. The human types `approve`, then the passphrase. That is the whole human
-ceremony. The agent cannot run it — signing needs the private key, and
+prompt. The human reads it and enters the passphrase; no typed `approve` is
+asked for, because the passphrase of the protected key is the one human act.
+That is the whole human ceremony. The agent cannot run it — signing needs the private key, and
 `po-approval-gate.mjs` deliberately cannot reach `authorize-critical` at all.
 
 **Do not hand-format this command.** It carries seven dynamic, hash-bearing

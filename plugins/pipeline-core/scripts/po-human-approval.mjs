@@ -36,7 +36,7 @@ import { own, text } from "../lib/po-human-approval-read.mjs";
 import { fail, publicKeyPolicy, externalDirectory, assertUnlinkedRegularFileOrAbsent, artifactPath, RUNNER_SWITCH_REBIND_REQUEST_SCHEMA, describeRunnerSwitchRebindRequest } from "../lib/po-human-approval-core.mjs";
 import { ADOPTION_APPROVAL_REQUEST_SCHEMA, BOOTSTRAP_ACKNOWLEDGEMENT_REQUEST_SCHEMA, DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, FORK_DISPOSITION_COMMANDS, MINI_PLAN_APPROVAL_REQUEST_SCHEMA, PLUGIN_ROOT, SCRIPT, SETUP_NEW_AUTHORITY_NEEDS_NAME, SET_OPERATOR_LABEL_COMMAND, SET_PO_KEY_DIRECTORY_COMMAND, SHA, SIGNING_REVIEW_MAX_BYTES, USAGE, canonicalJson, checkPortableAgyAuthorshipRequestOnHost, checkPortableCriticExportRequestOnHost, compactSigningDisclosure, describeAdoptionApprovalRequest, describeArchitectureInheritedSourcesRequest, describeBootstrapAcknowledgementRequest, describeMiniPlanApprovalRequest, describePortableAgyAuthorshipRequest, designSigningApprovalModeRefusal, designSigningGit, designSigningHash, directorySourceLabel, formatHumanApprovalCliResult, json, localAuthority, persistExplicitDirectoryPointers, publishSigningReviewMaterial, readDesignSigningFile, repoScratchRelativePath, runSetOperatorLabel, runSetPoKeyDirectory, scratchSiblingPath, signingApprovalModeRefusal, signingConfirmationCard } from "./po-human-approval-part-1.mjs";
 import { assertPoPrivateKeyProtected, assertSigningReadyBeforePrompt, failParse, formatHumanApprovalFailure, inspectKeyDirectory, isPrivateKeyPassphraseProtected, mirrorCriticalArtifacts, parseHumanArgs, probeKeyDirectory, readPoPrivateKeyOrRefuse, readinessFailure, refuseUnencryptedPoPrivateKey, runOpenssl, spawnOpenssl } from "./po-human-approval-part-2.mjs";
-import { assertPoKeyPairing, criticAcknowledgementConfirmationLines, criticalApprovalRequest, forkDispositionSubject, interruptionPromotionConfirmationLines, printDisclosureOnly, releasePreflightConfirmationLines, requireExplicitConfirmation, residualAcceptanceConfirmationLines, resolveHumanFacingLanguage, runRotateTrustAnchor, signIntentIntoProof, specAddendumConfirmationLines } from "./po-human-approval-part-3.mjs";
+import { assertPoKeyPairing, confirmBeforeSigning, criticAcknowledgementConfirmationLines, criticalApprovalRequest, forkDispositionSubject, interruptionPromotionConfirmationLines, printDisclosureOnly, releasePreflightConfirmationLines, requireExplicitConfirmation, residualAcceptanceConfirmationLines, resolveHumanFacingLanguage, runRotateTrustAnchor, signIntentIntoProof, specAddendumConfirmationLines } from "./po-human-approval-part-3.mjs";
 
 export { DESIGN_SIGNING_APPROVAL_MODE_UNCOMMITTED, HUMAN_SIGNING_COMMANDS, SIGNING_APPROVAL_MODE_UNCOMMITTED, compactSigningDisclosure, criticalPushScratchArtifactPaths, criticalScratchArtifactPaths, currentGitCandidate, describeArchitectureInheritedSourcesRequest, designSigningApprovalModeRefusal, designSigningGit, formatHumanApprovalCliResult, persistExplicitDirectoryIntoMachinePlane, signingApprovalModeRefusal, signingConfirmationCard, spawnTrustedGit } from "./po-human-approval-part-1.mjs";
 export { formatHumanApprovalFailure, keyDirectoryUnsetFinding, parseHumanArgs, probeSigningReadiness, resolveOpensslExecutable } from "./po-human-approval-part-2.mjs";
@@ -459,7 +459,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     // has no path to a signature.
     write(paths.request, `${JSON.stringify(request, null, 2)}\n`, { mode: 0o600 });
     const intentSha256 = request.approvalIntent.sha256;
-    requireExplicitConfirmation([
+    const criticalConfirmationLines = [
       // C30I-S5 (AC-112): the plain-language card, built only from what the request above already holds; every line after it is unchanged.
       ...criticalActionApprovalCard({ kind: request.action.kind, candidate: request.candidate, expiresAt: request.action.expiresAt, featureId, subject: subjectPreimage, language: humanFacingLanguage }),
       `action kind: ${request.action.kind}`,
@@ -478,7 +478,12 @@ function executeHumanApprovalCore(args, dependencies = {}) {
       ...(request.action.kind === MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND ? maintenanceAcknowledgementConfirmationLines(subjectPreimage) : []),
       ...(request.action.kind === VERIFY_REPLACEMENT_KIND ? verifyReplacementConfirmationLines(subjectPreimage) : []),
       "this approval does NOT cover: any other commit or tree than the candidate above, any other subject digest, any action attempted after the expiry above, and any action of a different kind -- each of those needs its own approval.",
-    ], dependencies, humanFacingLanguage);
+    ];
+    // C66-SIGNONCE: the same one-human-act rule sign-intent follows (NVA-SIGNONCE-1). The key was just proven
+    // passphrase-protected (TR-S1 above) and signIntentIntoProof refuses without an attended terminal, so the
+    // passphrase entered at OpenSSL's own prompt IS the deliberate human act; the disclosure is printed in full
+    // either way. Only a key without a passphrase (unreachable in production after TR-S1) keeps the typed token.
+    confirmBeforeSigning(criticalConfirmationLines, paths.privateKey, dependencies, humanFacingLanguage);
     const signed = signIntentIntoProof({ intentSha256, keys: paths, artifacts: { intent: paths.intent, signature: paths.signature, proof: paths.proof, signer: paths.signer }, io: { write, read }, dependencies });
     // The human terminal owns durable external artifacts. For pushes, the next
     // agent-side `approve-push` consumes a repository-local mirror instead, so
@@ -721,11 +726,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     // confirmation remains the only human gate in that case, and removing it too
     // would leave none.
     revalidateSigningDisclosure();
-    if (isPrivateKeyPassphraseProtected(paths.privateKey, dependencies)) {
-      printDisclosureOnly(confirmationLines, humanFacingLanguage);
-    } else {
-      requireExplicitConfirmation(confirmationLines, dependencies, humanFacingLanguage);
-    }
+    confirmBeforeSigning(confirmationLines, paths.privateKey, dependencies, humanFacingLanguage);
     // A shared external key directory is normal: it must never make one
     // ceremony overwrite the proof returned by an earlier ceremony.  The
     // digest is already the signed identity, so use it in every authoritative
@@ -786,7 +787,7 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     }
     // AC-261: the push/critical-action signing command shows the same compact,
     // digest-bound disclosure as sign-intent, never a free-form dump.
-    requireExplicitConfirmation(compactSigningDisclosure({ intentSha256, record: { resolved: true, lines: facts } }), dependencies, humanFacingLanguage);
+    confirmBeforeSigning(compactSigningDisclosure({ intentSha256, record: { resolved: true, lines: facts } }), paths.privateKey, dependencies, humanFacingLanguage);
     const signed = signIntentIntoProof({ intentSha256, keys: paths, artifacts: { intent: paths.intent, signature: paths.signature, proof: paths.proof, signer: paths.signer }, io: { write, read }, dependencies });
     // NVA-CLI-FEEDBACK-1: state the paths this call just wrote (proof/signer
     // survive; intent/signature are removed by signIntentIntoProof).
