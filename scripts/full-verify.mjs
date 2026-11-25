@@ -27,7 +27,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { keepTestHomes, removeTestTree } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
-import { AGY_WORKTREE_KEEP_HOURS, isLeftoverName, sweepLeftovers } from "./clean-test-leftovers.mjs";
+import { AGY_WORKTREE_KEEP_HOURS, PTP_HOME_KEEP_HOURS, isLeftoverName, sweepLeftovers } from "./clean-test-leftovers.mjs";
 import { KEEP_NAMES, sweepRepoScratch } from "./clean-repo-scratch.mjs";
 
 export const MAX_TMPDIR_CHARS = 29;
@@ -234,7 +234,7 @@ function main(argv) {
       const homeRemoved = code === 0 ? removeTestTree(base) : false;
       const keepConversationIds = typeof process.env.ANTIGRAVITY_CONVERSATION_ID === "string" && process.env.ANTIGRAVITY_CONVERSATION_ID !== ""
         ? [process.env.ANTIGRAVITY_CONVERSATION_ID] : [];
-      const swept = sweepLeftovers({ minAgeHours: 12, apply: true, verifyHomeDays: VERIFY_HOME_KEEP_DAYS, agyWorktreeHours: AGY_WORKTREE_KEEP_HOURS, keepConversationIds });
+      const swept = sweepLeftovers({ minAgeHours: 12, apply: true, verifyHomeDays: VERIFY_HOME_KEEP_DAYS, agyWorktreeHours: AGY_WORKTREE_KEEP_HOURS, keepConversationIds, ptpHours: PTP_HOME_KEEP_HOURS });
       const repoSwept = sweepRepoScratch({ root: sourceRepoRoot, keepDays: 1, apply: true, excludePaths: [clone] });
       // The check: a run that left a new fixture-shaped folder in the home folder that the cleaner does not know fails the wrapper.
       try { leaked = leakedFixtureNames({ before: homeBefore, after: readdirSync(homedir()), isKnownLeftover: isLeftoverName }); } catch { leaked = []; }

@@ -4,7 +4,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -113,4 +113,19 @@ test("C62: --keep-clones opts out of ephemeral worker clone removal while defaul
   const cleaned = run();
   assert.equal(cleaned.status, 0, cleaned.stdout + cleaned.stderr);
   assert.equal(existsSync(join(work, "scratch", "clones", "pw-t-0")), false, "default removes the worker clone on exit");
+});
+
+test("C66: a run sweeps worker folders a killed run left under ~/.ptp (older than 24 h) and keeps young ones", () => {
+  initSrc(1);
+  const stale = join(home, ".ptp", "deadbeef");
+  const young = join(home, ".ptp", "feedface");
+  for (const dir of [join(stale, "h0"), join(young, "h0")]) mkdirSync(dir, { recursive: true });
+  const old = new Date(Date.now() - 48 * 3600000);
+  for (const dir of [join(stale, "h0"), stale]) utimesSync(dir, old, old);
+  const r = run();
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stderr, /removed 1 stale worker folder/);
+  assert.equal(existsSync(stale), false, "the stale folder of a killed run is swept");
+  assert.equal(existsSync(young), true, "a young folder may belong to a run still going and stays");
+  rmSync(young, { recursive: true, force: true });
 });

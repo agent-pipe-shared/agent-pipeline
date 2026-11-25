@@ -8,7 +8,8 @@
 //          Exit 0 only when every file exits 0; exit 2 on a usage error or a dirty source (see below).
 // Data:    worker clones scratch/clones/pw-<label>-<n> (untracked, removed on exit unless --keep-clones or
 //          PIPELINE_KEEP_TEST_HOMES=1 is set); worker HOME/TMPDIR under <home>/.ptp/<8-hex digest of the label>/h<n>
-//          and t<n> (removed on exit unless --keep-clones or PIPELINE_KEEP_TEST_HOMES=1 is set). The worker HOME is
+//          and t<n> (removed on exit unless --keep-clones or PIPELINE_KEEP_TEST_HOMES=1 is set; at start, other runs' folders
+//          older than 24 h, left by a killed run, are swept: C66). The worker HOME is
 //          kept short on purpose: test fixtures place a synthetic home under it, and
 //          the session-power socket address beneath that home must fit Linux's 107-byte limit. A HOME over 40 bytes
 //          sent those fixtures into the checkout, where the address no longer fits (SP-ADDRESS, e.g. SHDQ002-007).
@@ -23,6 +24,7 @@ import { join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { createHash } from "node:crypto";
 import { keepTestHomes, removeTestTree } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
+import { PTP_HOME_KEEP_HOURS, sweepLeftovers } from "./clean-test-leftovers.mjs";
 const argv = process.argv.slice(2);
 const allowDirty = argv.includes("--allow-dirty");
 const keepClones = argv.includes("--keep-clones") || keepTestHomes();
@@ -44,7 +46,14 @@ if (dirty.length > 0 && !allowDirty) {
   for (const d of dirty.slice(0, 10)) console.error(`  ${d}`);
   process.exit(2);
 }
-const base = join(homedir(), ".ptp", createHash("sha256").update(label).digest("hex").slice(0, 8));
+const runId = createHash("sha256").update(label).digest("hex").slice(0, 8);
+const base = join(homedir(), ".ptp", runId);
+// C66: worker folders of killed or crashed runs (they never reached the removal below) are swept here, older than
+// PTP_HOME_KEEP_HOURS by their newest mtime; this run's own folder is reset just after and never counted.
+if (!keepTestHomes()) {
+  const swept = sweepLeftovers({ apply: true, ptpHours: PTP_HOME_KEEP_HOURS, keepPtpNames: [runId], onlyPtp: true });
+  if (swept.removed > 0) console.error(`run-parallel: removed ${swept.removed} stale worker folder(s) under ~/.ptp (${(swept.bytes / 1073741824).toFixed(2)} GB, older than ${PTP_HOME_KEEP_HOURS} h)`);
+}
 rmSync(base, { recursive: true, force: true });
 mkdirSync(base, { recursive: true, mode: 0o700 });
 const syncClone = (clone) => {

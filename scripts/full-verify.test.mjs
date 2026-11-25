@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { VERIFY_HOME_KEEP_DAYS, countResumed, detectCheckoutMutation, isAutoRemovableClonePath, leakedFixtureNames, newestRunId, snapshotCheckoutIntegrity, summarize } from "./full-verify.mjs";
-import { AGY_WORKTREE_KEEP_HOURS, isLeftoverName, planLeftovers, sweepLeftovers } from "./clean-test-leftovers.mjs";
+import { AGY_WORKTREE_KEEP_HOURS, PTP_HOME_KEEP_HOURS, isLeftoverName, planLeftovers, sweepLeftovers } from "./clean-test-leftovers.mjs";
 import { activeRunsIn, applyPlan, isInsideScratch, planScratch, sweepRepoScratch } from "./clean-repo-scratch.mjs";
 import { keepTestHomes, removeTestTree, sweepOldChildren } from "../plugins/pipeline-core/lib/test-home-cleanup.mjs";
 
@@ -273,6 +273,45 @@ test("C62: agyWorktreeHours plans and sweeps only stale Antigravity worktree con
   assert.equal(existsSync(oldParentYoungChild), true);
   assert.equal(existsSync(active), true);
   assert.equal(existsSync(brain), true, "brain/ is never touched");
+  assert.equal(existsSync(join(outside, "keep.txt")), true, "symlink target is untouched");
+});
+
+test("C66: ptpHours plans and sweeps only stale run-parallel worker folders, skipping the own run, young children and symlinks", (t) => {
+  assert.equal(PTP_HOME_KEEP_HOURS, 24);
+  const home = fakeHome(t);
+  const ptp = join(home, ".ptp");
+  const stale = join(ptp, "aaaaaaaa");
+  const mixed = join(ptp, "bbbbbbbb");
+  const own = join(ptp, "cccccccc");
+  const outside = join(home, "outside-target");
+  for (const dir of [join(stale, "h0"), join(stale, "t0"), join(mixed, "h0"), join(mixed, "h1"), join(own, "h0"), outside]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(outside, "keep.txt"), "keep\n");
+  symlinkSync(outside, join(ptp, "dddddddd"));
+  for (const dir of [join(stale, "h0"), join(stale, "t0"), stale]) agedBy(dir, 36);
+  agedBy(join(mixed, "h0"), 48);
+  agedBy(join(mixed, "h1"), 2);
+  agedBy(mixed, 48);
+  agedBy(join(own, "h0"), 72);
+  agedBy(own, 72);
+
+  assert.deepEqual(planLeftovers({ home }).planned, [], "without ptpHours .ptp is untouched");
+  const plan = planLeftovers({ home, ptpHours: 24, keepPtpNames: ["cccccccc"] });
+  assert.deepEqual(plan.planned.map((item) => item.name), [".ptp/aaaaaaaa"]);
+  assert.ok(plan.skipped.some((item) => item.name === ".ptp/cccccccc" && item.reason === "own run"));
+  assert.ok(plan.skipped.some((item) => item.name === ".ptp/bbbbbbbb" && /younger/u.test(item.reason)));
+  assert.ok(plan.skipped.some((item) => item.name === ".ptp/dddddddd" && item.reason === "symbolic link"));
+
+  mkdirSync(join(home, "fixtures"));
+  agedBy(join(home, "fixtures"), 48);
+  const onlyPtp = planLeftovers({ home, ptpHours: 24, keepPtpNames: ["cccccccc"], onlyPtp: true });
+  assert.deepEqual(onlyPtp.planned.map((item) => item.name), [".ptp/aaaaaaaa"], "onlyPtp leaves the other leftovers to their own sweep");
+
+  const swept = sweepLeftovers({ home, ptpHours: 24, keepPtpNames: ["cccccccc"], onlyPtp: true });
+  assert.equal(swept.removed, 1);
+  assert.equal(existsSync(stale), false);
+  assert.equal(existsSync(mixed), true);
+  assert.equal(existsSync(own), true);
+  assert.equal(existsSync(join(home, "fixtures")), true);
   assert.equal(existsSync(join(outside, "keep.txt")), true, "symlink target is untouched");
 });
 
