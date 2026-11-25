@@ -1,0 +1,116 @@
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index b0325465d..697bc21f2 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -456,6 +456,8 @@ const cites = (text, path) => {
+ // C33-T29: the route that runs first for an UNUSABLE child return of one entry (a fresh Critic of that entry replaces it, see `splitChildUnusable` and `settleSplitReturns`);
+ // the release of the packet and a new round of the batch is the last resort.
+ export const splitFreshCriticRoute = (entryId) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again`;
++// C66 WP-7: where the briefing is the defect (a wrong commit reference, a violation the child named), the same entry is run again in the same packet once the briefing is regenerated.
++export const splitRerunRoute = (entryId) => `repair the briefing (fill it again from the generated Critic briefing so every reference is the one the preflight printed), then run exactly entry ${entryId} again in this same packet with the repaired generated briefing and merge again`;
+ // An unusable-child refusal also carries the entry id (a plain return property, nothing stored), so the finalizer can name the route first in its short detail line.
+ const unusableFail = (entry, code, what, repair) => ({ ...fail(code, what, repair), entryId: entry.id });
+ 
+@@ -464,6 +466,11 @@ function childFormProblem(entry, verdict) {
+   if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${splitFreshCriticRoute(entry.id)} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
+   const contradiction = verdictPassContradiction(verdict);
+   if (contradiction !== null) {
++    // C66 WP-7 (S4 change A): a briefing violation means the briefing is the defect, so neither a resume nor a fresh Critic with the unchanged briefing helps: repair it and rerun this one entry.
++    if (verdict.briefing_violations.length > 0) {
++      const named = verdict.briefing_violations.slice(0, 3).map((text) => JSON.stringify(String(text).slice(0, 200))).join("; ");
++      return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `the child named the briefing violation ${named}; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
++    }
+     return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
+   }
+   return null;
+@@ -521,7 +528,7 @@ export function mergeSplitVerdicts(split, children, exception = null) {
+     }
+     const reviewed = split.entries.filter((entry) => !excepted.includes(entry.id));
+     const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+-    if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing)`);
++    if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
+     const seen = new Map();
+     for (const entry of reviewed) {
+       const verdict = byEntry.get(entry.id);
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 579f37abb..00a888b5b 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -74,8 +74,11 @@ function repairRoute(code, root) {
+   return ` Repair route, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. It does not apply to a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing.`;
+ }
+ 
+-function repoFile(root, path, label) {
+-  if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
++function repoFile(root, given, label) {
++  if (typeof given !== "string" || given === "") throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
++  // C66 WP-7 (greenfield F8): an absolute path that lies inside the repository is converted, then the containment check below applies as before; one outside it is still refused.
++  const path = isAbsolute(given) ? relative(root, given) : given;
++  if (isAbsolute(path)) throw new MergeUsageError(`${label} must stay inside the repository; repair: ${USAGE}`);
+   const target = resolve(root, path);
+   const inside = relative(root, target);
+   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new MergeUsageError(`${label} must stay inside the repository; repair: ${USAGE}`);
+@@ -90,7 +93,8 @@ function readJsonFile(root, path, label) {
+ }
+ 
+ /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
+-function mergeRepairSuffix(code, input, root) {
++function mergeRepairSuffix(code, input, root, cause) {
++  if (cause === "briefing-violation") return ""; // C66 WP-7: the library message already names the repair (briefing, then rerun of that entry); a resume cannot fix a defective briefing
+   if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
+   if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
+   return "";
+@@ -133,7 +137,7 @@ export function runCriticSplitMergeCli(argv) {
+       exception = { entries: cleared.request.scope.entries };
+     }
+     const merged = mergeSplitVerdicts(input.split, input.children, exception);
+-    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root)}` })}\n` };
++    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root, merged.cause)}` })}\n` };
+     if (flags.out !== undefined) {
+       const out = repoFile(root, flags.out, "--out");
+       let fd;
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+index 21ed3a95a..49ed7cb24 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -164,3 +164,40 @@ test("C33-T29 the merge script names the fresh-Critic route before the repair-re
+     assert.ok(result.message.indexOf("dispatch-budget-grant.mjs") > fresh, "the new route is named first");
+   });
+ });
++
++// C66 WP-7 (AC-175, S4 change A): an unusable child by a briefing violation is routed by its cause (repair the briefing, rerun exactly that entry in the same packet).
++const WP7_VIOLATION = "the commit reference 0000000 given in the briefing does not resolve";
++const WP7_RERUN = /run exactly entry api again in this same packet with the repaired generated briefing/u;
++test("C66-WP7 a child that says pass true against its own briefing violation names the violation and the same-packet rerun of that entry, not the unchanged briefing", () => {
++  const verdict = t29Verdict("api", { briefing_violations: [WP7_VIOLATION] });
++  const result = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict }, { entryId: "core", verdict: t29Usable("core") }]);
++  assert.equal(result.code, "CSM-CHILD-INVALID");
++  assert.ok(result.message.includes(WP7_VIOLATION), "the child's own violation text is named");
++  assert.match(result.message, /repair the briefing[\s\S]*run exactly entry api again in this same packet with the repaired generated briefing/u, result.message);
++  assert.doesNotMatch(result.message, /unchanged briefing/u, "the unchanged-briefing route is not offered when the briefing is the defect");
++  assert.equal(result.entryId, "api");
++  assert.equal(splitLib.splitChildUnusable(SPLIT, "api", verdict), "CSM-CHILD-INVALID");
++});
++
++test("C66-WP7 the merge script keeps the cause route for a briefing violation and a missing child tells how to rerun one entry after a briefing repair", () => {
++  withRoot((root, write) => {
++    const violation = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${write("api.json", t29Verdict("api", { briefing_violations: [WP7_VIOLATION] }))}`, "--child", `core=${write("core.json", t29Usable("core"))}`]));
++    assert.equal(violation.code, "CSM-CHILD-INVALID");
++    assert.match(violation.message, WP7_RERUN);
++    const missing = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "core", verdict: t29Usable("core") }]);
++    assert.equal(missing.code, "CSM-CHILD-MISSING");
++    assert.match(missing.message, WP7_RERUN, "a missing entry can be rerun alone");
++  });
++});
++
++test("C66-WP7 F8: an absolute path inside the repository is accepted for --split, --child and --out; one outside it is still refused", () => {
++  withRoot((root, write) => {
++    const core = write("core.json", t29Usable("core")), api = write("api.json", t29Usable("api"));
++    const ok = runCriticSplitMergeCli(["--root", root, "--split", join(root, "scratch", "split.json"), "--child", `api=${join(root, api)}`, "--child", `core=${join(root, core)}`, "--out", join(root, "scratch", "merged.json")]);
++    assert.equal(ok.exitCode, 0, ok.stderr);
++    assert.equal(JSON.parse(ok.stdout).status, "merged");
++    const outside = refusal(runCriticSplitMergeCli(["--root", root, "--split", join(tmpdir(), "elsewhere.json"), "--child", `api=${api}`]));
++    assert.equal(outside.code, "CSM-USAGE");
++    assert.match(outside.message, /inside the repository/u);
++  });
++});
