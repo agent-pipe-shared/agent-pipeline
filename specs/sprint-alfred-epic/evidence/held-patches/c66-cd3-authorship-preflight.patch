@@ -1,0 +1,163 @@
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index 608de5ea3..9b0c74d33 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -5,7 +5,7 @@ import { readDispatchBudgetLaunchObservation } from "../lib/dispatch-budget-laun
+ import { CriticCorrectionInputBindingsError, PROJECT_STATE_CONVENTION_DIRECTORIES, PROJECT_STATE_CONVENTION_FILES, deriveCriticCorrectionInputBindings, historyPathsInBindings } from "../lib/critic-correction-input-bindings.mjs";
+ import { randomBytes } from "node:crypto";
+ import { CRITIC_DIAGNOSTIC_SCHEMA, inspectCriticVerifyDiagnostic, validateCriticDiagnostic } from "../lib/critic-diagnostic-evidence.mjs";
+-import { readFileSync, readdirSync, realpathSync } from "node:fs";
++import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } from "../lib/architecture-push-currency.mjs";
+ import { isSafeTaskId } from "../lib/dispatch-record.mjs";
+@@ -166,6 +166,35 @@ function commitReferenceRefusal(root, { base, candidate, registrationCommit }) {
+   return error;
+ }
+ 
++/**
++ * C66 CD3 (S4 B, second half): what a Critic child grades "not verifiable" or cannot open, knowable before dispatch. Every Goldfish commit
++ * (`Dispatch: <id> (goldfish)` trailer, read by git's own trailer reader) of the reviewed range must have a dispatch record (taskId = the
++ * trailer id) or the stripped authorship projection prepare-dispatch builds (ADR-0116); every --evidence path must exist on disk. Existence
++ * only, never content. All misses come back as one CDP-INPUTS-MISSING refusal with the repair filled in; null when nothing is missing.
++ */
++function missingRequestInputs(root, { baseCommit, candidateCommit, scope, evidence }) {
++  const missingEvidencePaths = evidence.filter((path) => { try { lstatSync(resolve(root, path)); return false; } catch (error) { return error?.code === "ENOENT"; } });
++  const goldfish = [];
++  const listed = scope !== null ? null : gitOrNull(root, ["log", "--reverse", "--format=%x1e%H%x1f%(trailers:key=Dispatch,valueonly)", baseCommit === null ? candidateCommit : `${baseCommit}..${candidateCommit}`]);
++  for (const entry of (listed ?? "").split("\x1e")) {
++    const [commit, trailers = ""] = entry.split("\x1f");
++    for (const line of trailers.split(/\r?\n/u)) { const id = /^(\S+) \(goldfish\)$/u.exec(line.trim())?.[1]; if (id !== undefined) goldfish.push({ commit: commit.trim(), dispatchId: id }); }
++  }
++  let recorded = null;
++  const covered = ({ dispatchId }) => {
++    if (!isSafeTaskId(dispatchId)) return false;
++    recorded ??= new Set(walkDispatchRecordsForReview(root, []).records.map(({ record }) => record?.taskId));
++    return recorded.has(dispatchId) || existsSync(resolve(root, `scratch/critic-briefing/${String(baseCommit).slice(0, 12)}-${candidateCommit.slice(0, 12)}/stripped-dispatch/dispatch-record-${dispatchId}.stripped.json`));
++  };
++  const missingAuthorship = goldfish.filter((entry) => !covered(entry)).map((entry) => ({ ...entry, repair:
++    `record that dispatch: node \${PIPELINE_PLUGIN_ROOT}/scripts/dispatch-record-write.mjs --repo-root <root> --attested-request <request.json> (a closed request {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<briefing file>","handbackPath":"<hand-back file>","commits":${JSON.stringify(goldfish.filter(({ dispatchId }) => dispatchId === entry.dispatchId).map(({ commit }) => commit))}}), or node \${PIPELINE_PLUGIN_ROOT}/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${entry.dispatchId} --briefing <briefing file> --handback <hand-back file>` }));
++  if (missingAuthorship.length === 0 && missingEvidencePaths.length === 0) return null;
++  const reason = `Request inputs missing, every one at once. ${missingAuthorship.length === 0 ? "" : `Goldfish commits without a dispatch record or stripped authorship projection (a Critic child grades these "not verifiable" and the round is lost): ${missingAuthorship.map((entry) => `${entry.commit} (Dispatch: ${entry.dispatchId}); ${entry.repair}`).join(" | ")}. `}${missingEvidencePaths.length === 0 ? "" : `Evidence paths that do not exist: ${missingEvidencePaths.join(", ")}; produce them for the exact candidate ${candidateCommit} or correct the --evidence path. `}Nothing was dispatched.`;
++  const error = new CriticDispatchPreflightError("CDP-INPUTS-MISSING", `Request inputs missing: ${missingAuthorship.length} Goldfish commit(s) without authorship record, ${missingEvidencePaths.length} missing evidence path(s).`, { reason, missingAuthorship, missingEvidencePaths });
++  sourceFailureCodes.set(error, "CDP-INPUTS-MISSING");
++  return error;
++}
++
+ function requiredCandidateReadback(root, candidate, byPath, paths, label) {
+   return paths.map((path) => {
+     const file = byPath.get(path);
+@@ -309,6 +338,8 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
+       { reason: refusal.lines.join("\n"), staleContracts: refusal.staleContracts, repair: refusal.remedy });
+   }
+   stage = "evidence";
++  const missingInputs = missingRequestInputs(realRoot, { baseCommit, candidateCommit, scope, evidence });
++  if (missingInputs !== null) throw missingInputs;
+   const evidenceReadback =evidence.map((path) => matchingCandidateEvidence(localEvidence(realRoot, path), candidateCommit, candidateTree, path, realRoot, specReadback, guardrailReadback, baseCommit));
+   stage = "prior-evidence";
+   const priorReadback = prior === null ? null : { path: prior, sha256: sha256(localEvidence(realRoot, prior)) };
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 2b1fc06a4..4511c2fcd 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -1030,8 +1030,10 @@ test("actual evidence and prior-evidence failures retain their owning stages and
+     [{ evidencePaths: ["evidence/prior-critic.json"], priorCriticEvidencePath: null }, "evidence", "CDP-EVIDENCE-BINDING"],
+     [{ priorCriticEvidencePath: "evidence" }, "prior-evidence", "CDP-EVIDENCE-FILE"],
+   ]) captureRejection(input(fx, patch), expectedSource(fx, { stage, outcome: "rejected", code }));
++  // C66 CD3 (AC-175) restatement, criterion kept (a refusal at the owning stage "evidence", nothing admitted): a missing --evidence file used to surface as a raw ENOENT
++  // (observed CDP-UNEXPECTED); it is now the typed CDP-INPUTS-MISSING naming the path. The prior-Critic row below is unchanged (that path is coordinator-only).
++  captureRejection(input(fx, { evidencePaths: ["evidence/missing.json"] }), expectedSource(fx, { stage: "evidence", outcome: "rejected", code: "CDP-INPUTS-MISSING" }));
+   for (const [patch, stage] of [
+-    [{ evidencePaths: ["evidence/missing.json"] }, "evidence"],
+     [{ priorCriticEvidencePath: "evidence/missing.json" }, "prior-evidence"],
+   ]) {
+     const seen = [];
+@@ -3019,4 +3021,88 @@ test("C66 WP-8 the no-evidence refusal of a feature package opens with the runna
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
+ 
++// C66 CD3 (S4 change B, second half; AC-175 forensics-and-audit-evidence): a Goldfish commit of the reviewed range with no authorship record is what the Critic children
++// graded "not verifiable" in the Claude greenfield run; it is refused here, before any child, with the commit named and the repair command filled in. Existence only, never content.
++const cd3Trailer = (id, role = "goldfish") => `\n\nAI-Assisted: true\nDispatch: ${id} (${role})`;
++function cd3Fixture(messages) {
++  const fx = fixture();
++  const commits = messages.map((message, index) => { writeFileSync(join(fx.root, "specs", `cd3-${index}.md`), `change ${index}\n`); return commit(fx.root, message); });
++  const candidate = commits.at(-1);
++  const tree = git(fx.root, ["rev-parse", "HEAD^{tree}"]);
++  writeFileSync(join(fx.root, "evidence", "verify.json"), `${JSON.stringify(verifyValue(candidate, tree))}\n`);
++  return { ...fx, candidate, tree, commits };
++}
++
++test("C66 CD3 a Goldfish commit of the range without a dispatch record is refused CDP-INPUTS-MISSING naming the commit, its id and the attest and recover commands", () => {
++  const fx = cd3Fixture([`goldfish work${cd3Trailer("CD3-A")}`]);
++  try {
++    const refusal = cdpRefusal(() => preflightCriticDispatch(input(fx)), "CDP-INPUTS-MISSING");
++    assert.deepEqual(refusal.details.missingAuthorship.map(({ commit, dispatchId }) => ({ commit, dispatchId })), [{ commit: fx.commits[0], dispatchId: "CD3-A" }]);
++    assert.deepEqual(refusal.details.missingEvidencePaths, []);
++    assert.match(refusal.details.reason, new RegExp(`${fx.commits[0]}.*CD3-A`, "u"));
++    const { repair } = refusal.details.missingAuthorship[0];
++    assert.match(repair, /dispatch-record-write\.mjs --repo-root <root> --attested-request <request\.json>/u);
++    assert.match(repair, /goldfish-host-commit-recover\.mjs plan --root <root> --dispatch-id CD3-A/u);
++    assert.ok(repair.includes(fx.commits[0]), "the attest request commits list names the commit");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 CD3 every unrecorded Goldfish commit and every missing evidence path arrive in one refusal; a stage-0 trailer and a body-prose mention are not Goldfish commits", () => {
++  const fx = cd3Fixture([`one${cd3Trailer("CD3-A")}`, `elephant${cd3Trailer("stage-0", "elephant")}`, `two${cd3Trailer("CD3-B")}`, `prose only\n\nDispatch: CD3-PROSE (goldfish)\nmore prose`, `three${cd3Trailer("CD3-A")}`]);
++  try {
++    writeFileSync(join(fx.root, "evidence", "dispatch-record-CD3-B.json"), `${JSON.stringify({ taskId: "CD3-B" })}\n`);
++    const refusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/verify.json", "evidence/nope-1.json", "evidence/nope-2.json"] })), "CDP-INPUTS-MISSING");
++    assert.deepEqual(refusal.details.missingAuthorship.map(({ commit, dispatchId }) => ({ commit, dispatchId })), [{ commit: fx.commits[0], dispatchId: "CD3-A" }, { commit: fx.commits[4], dispatchId: "CD3-A" }]);
++    assert.deepEqual(refusal.details.missingEvidencePaths, ["evidence/nope-1.json", "evidence/nope-2.json"]);
++    for (const needle of [fx.commits[0], fx.commits[4], "evidence/nope-1.json", "evidence/nope-2.json"]) assert.ok(refusal.details.reason.includes(needle), needle);
++    assert.equal(refusal.details.reason.includes("CD3-PROSE"), false);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 CD3 a missing evidence path alone is the same typed refusal with no authorship entries", () => {
++  const fx = fixture();
++  try {
++    const refusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { evidencePaths: ["evidence/verify.json", "evidence/absent.json"] })), "CDP-INPUTS-MISSING");
++    assert.deepEqual(refusal.details.missingAuthorship, []);
++    assert.deepEqual(refusal.details.missingEvidencePaths, ["evidence/absent.json"]);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 CD3 a dispatch record, or the stripped projection prepare-dispatch builds, covers the Goldfish commit; an Elephant-only range is unchanged", () => {
++  const fx = cd3Fixture([`one${cd3Trailer("CD3-A")}`, `two${cd3Trailer("CD3-B")}`]);
++  try {
++    writeFileSync(join(fx.root, "evidence", "dispatch-record-CD3-A.json"), `${JSON.stringify({ taskId: "CD3-A", outcome: "completed-orchestrator-attested" })}\n`);
++    const stripped = join(fx.root, "scratch", "critic-briefing", `${fx.base.slice(0, 12)}-${fx.candidate.slice(0, 12)}`, "stripped-dispatch");
++    mkdirSync(stripped, { recursive: true });
++    writeFileSync(join(stripped, "dispatch-record-CD3-B.stripped.json"), "{}\n");
++    assert.equal(preflightCriticDispatch(input(fx)).status, "packet-ready");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++  const elephant = cd3Fixture([`doc${cd3Trailer("stage-0", "elephant")}`, `design${cd3Trailer("design", "elephant")}`]);
++  try { assert.equal(preflightCriticDispatch(input(elephant)).status, "packet-ready"); } finally { rmSync(elephant.root, { recursive: true, force: true }); }
++});
++
++test("C66 CD3 a root-commit base (empty tree) checks every commit up to the candidate; a current-artifact review has no range and is unchanged", () => {
++  const fx = cd3Fixture([`one${cd3Trailer("CD3-A")}`]);
++  try {
++    const emptyTree = git(fx.root, ["hash-object", "-t", "tree", "--stdin"]);
++    const rooted = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: emptyTree })), "CDP-INPUTS-MISSING");
++    assert.deepEqual(rooted.details.missingAuthorship.map(({ commit }) => commit), [fx.commits[0]]);
++    const result = preflightCriticDispatch({ root: fx.root, candidate: fx.candidate, reviewScope: { kind: "current-artifacts", paths: ["specs/spec.md"] }, specPath: "specs/spec.md", guardrailPaths: [], evidencePaths: ["evidence/verify.json"] });
++    assert.equal(result.status, "packet-ready");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 CD3 the direct CLI prints the unrecorded commits and the repair on stderr and exits 1 with empty stdout", () => {
++  const fx = cd3Fixture([`one${cd3Trailer("CD3-A")}`]);
++  try {
++    const run = directCli(fx, producerArgv(input(fx)));
++    assert.equal(run.status, 1);
++    assert.equal(run.stdout, "");
++    const body = JSON.parse(run.stderr);
++    assert.equal(body.code, "CDP-INPUTS-MISSING");
++    assert.equal(body.missingAuthorship[0].commit, fx.commits[0]);
++    assert.match(body.missingAuthorship[0].repair, /dispatch-record-write\.mjs/u);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});
