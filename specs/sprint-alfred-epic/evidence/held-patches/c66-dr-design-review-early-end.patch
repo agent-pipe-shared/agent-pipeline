@@ -1,0 +1,344 @@
+diff --git a/plugins/pipeline-core/lib/design-review-briefing.mjs b/plugins/pipeline-core/lib/design-review-briefing.mjs
+index f61448d33..1bd73ec4f 100644
+--- a/plugins/pipeline-core/lib/design-review-briefing.mjs
++++ b/plugins/pipeline-core/lib/design-review-briefing.mjs
+@@ -138,6 +138,12 @@ export function buildDesignReviewBriefing({
+     if (earlier.round >= DESIGN_REVIEW_POLICY_ROUNDS) {
+       return { ok: false, code: "DRR-ROUND-CAP", message: `previous receipt is already round ${earlier.round} (max ${DESIGN_REVIEW_POLICY_ROUNDS})` };
+     }
++    // C66-DR (PO 2026-11-25): a pass over these very documents completes the course; no briefing for another round is made.
++    const sameDocuments = allPaths.length === 2 + earlier.sources.companions.length
++      && allPaths.every((p) => [earlier.sources.prd, earlier.sources.spec, ...earlier.sources.companions].some((ref) => ref.path === p && ref.sha256 === sourceDigests.get(p)));
++    if (earlier.verdict === "pass" && sameDocuments) {
++      return { ok: false, code: "DRR-COURSE-COMPLETE", message: "the previous receipt is a pass over unchanged PRD, Spec and companions: the design review course is complete. Next: submit-plan, then present-plan with every receipt so far (initial first). A round after a pass needs a changed document." };
++    }
+     kind = "delta";
+     round = earlier.round + 1;
+     previousReceiptSha256 = parsed.sha256;
+diff --git a/plugins/pipeline-core/lib/design-review-receipt.mjs b/plugins/pipeline-core/lib/design-review-receipt.mjs
+index 3c7644d8e..20bec4f37 100644
+--- a/plugins/pipeline-core/lib/design-review-receipt.mjs
++++ b/plugins/pipeline-core/lib/design-review-receipt.mjs
+@@ -30,6 +30,8 @@ export const DESIGN_REVIEW_MAX_ROUNDS = 64;
+  * (`DRR-ROUND-CAP`) and `present-plan` stops refusing an open review after this round (the PO signs the open findings knowingly,
+  * the binding already carries them). It is a creation and presentation rule only: `DESIGN_REVIEW_MAX_ROUNDS` stays the parse bound,
+  * so a longer chain made before this rule still parses and an approval already signed keeps verifying.
++ * C66-DR (PO 2026-11-25): the course also ends after a PASS unless the PRD, the Spec or a companion changed since it
++ * (`DRR-COURSE-COMPLETE`); the cap stays the ceiling.
+  */
+ export const DESIGN_REVIEW_POLICY_ROUNDS = 3;
+ export const DESIGN_REVIEW_RECEIPT_MAX_BYTES = 65536;
+@@ -441,6 +443,8 @@ export function createDesignReviewReceipt(input) {
+     if (earlier.round >= DESIGN_REVIEW_POLICY_ROUNDS) return refuse("DRR-ROUND-CAP");
+     if (earlier.featureId !== featureId || earlier.sources.prd.path !== normalized.prd.path || earlier.sources.spec.path !== normalized.spec.path) return refuse("DRR-DELTA-CHAIN");
+     if (sameSources(earlier.sources, normalized)) {
++      // C66-DR (PO 2026-11-25): a pass over these very documents completes the course; only a changed document reopens a delta.
++      if (earlier.verdict === "pass") return refuse("DRR-COURSE-COMPLETE");
+       const withdrawn = earlier.openFindingIds.filter((id) => !ids.includes(id));
+       if (withdrawn.length === 0 || !ids.every((id) => earlier.openFindingIds.includes(id))) return refuse("DRR-DELTA-UNCHANGED");
+       withdrawnFindingIds = withdrawn;
+diff --git a/plugins/pipeline-core/lib/design-review-receipt.test.mjs b/plugins/pipeline-core/lib/design-review-receipt.test.mjs
+index 3e34ea779..f9ebaa35c 100644
+--- a/plugins/pipeline-core/lib/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/lib/design-review-receipt.test.mjs
+@@ -572,13 +572,14 @@ test("U2-11: a delta without open findings is a round-2 PASS", () => {
+ 
+ // ------------------------------------------------------------------ U2-12
+ 
++// C66-DR: the previous receipt of these three cases is an open-findings round (a PASS over unchanged sources is DRR-COURSE-COMPLETE since PO 2026-11-25); the unchanged-sources rule they pin is untouched.
+ test("U2-12: a delta over identical sources is DRR-DELTA-UNCHANGED", () => {
+-  const previous = previousOf(initialObject());
+-  assert.deepStrictEqual(create({ previous, sources: clone(SOURCES_1), report: clone(REPORT_2) }), refuse("DRR-DELTA-UNCHANGED"));
++  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
++  assert.deepStrictEqual(create({ previous, sources: clone(SOURCES_1), report: clone(REPORT_2), openFindingIds: ["F-1"] }), refuse("DRR-DELTA-UNCHANGED"));
+ });
+ 
+ test("U2-12: a different report, findings or timestamp does not make unchanged sources changed", () => {
+-  const previous = previousOf(initialObject());
++  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
+   const result = create({
+     previous, sources: clone(SOURCES_1), report: clone(REPORT_2), openFindingIds: ["F-3", "AC-ONE"], reviewedAt: "2026-10-08T08:00:00.000Z",
+   });
+@@ -586,9 +587,9 @@ test("U2-12: a different report, findings or timestamp does not make unchanged s
+ });
+ 
+ test("U2-12: unchanged is judged on canonical sources, so companion input order does not matter", () => {
+-  const previous = previousOf(initialObject());
++  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
+   const reordered = sourcesWith((s) => { s.companions.reverse(); });
+-  assert.deepStrictEqual(create({ previous, sources: reordered, report: clone(REPORT_2) }), refuse("DRR-DELTA-UNCHANGED"));
++  assert.deepStrictEqual(create({ previous, sources: reordered, report: clone(REPORT_2), openFindingIds: ["F-1"] }), refuse("DRR-DELTA-UNCHANGED"));
+ });
+ 
+ test("PO 2026-11-09: a delta over unchanged sources may withdraw findings and names them on the receipt", () => {
+@@ -1132,3 +1133,37 @@ test("AC-155-8: Spec bytes that are not the bound Spec are refused (DRR-SPEC-BYT
+   assert.equal(specBytes instanceof Uint8Array, true);
+   assert.equal(createDesignReviewReceipt(withoutBytes).ok, true);
+ });
++
++// ------------------------------------------------------------------ C66-DR (PO 2026-11-25): the course ends after a pass
++
++test("C66-DR: a round after a PASS over unchanged documents is DRR-COURSE-COMPLETE, at round 1 and round 2 alike", () => {
++  const afterInitial = previousOf(initialObject());
++  assert.deepStrictEqual(create({ previous: afterInitial, sources: clone(SOURCES_1), report: clone(REPORT_2) }), refuse("DRR-COURSE-COMPLETE"));
++  const afterDelta = previousOf(deltaObject({ verdict: "pass", openFindingIds: [] }), RECEIPT2_PATH);
++  const report = { path: "specs/feat-x/review/design-review-3.md", sha256: sha("report-3") };
++  assert.deepStrictEqual(create({ previous: afterDelta, sources: clone(SOURCES_2), report }), refuse("DRR-COURSE-COMPLETE"));
++  assert.deepStrictEqual(create({ previous: afterDelta, sources: clone(SOURCES_2), report, openFindingIds: ["F-9"] }), refuse("DRR-COURSE-COMPLETE"), "new findings over unchanged documents do not reopen the course");
++});
++
++test("C66-DR: a round after a PASS with a changed PRD, Spec or companion stays admitted as a delta", () => {
++  const previous = previousOf(initialObject());
++  const variants = [
++    sourcesWith((s) => { s.spec.sha256 = sha("spec-answered"); }),
++    sourcesWith((s) => { s.prd.sha256 = sha("prd-answered"); }),
++    sourcesWith((s) => { s.companions[0].sha256 = sha("design-answered"); }),
++    sourcesWith((s) => { s.companions.pop(); }),
++  ];
++  for (const sources of variants) {
++    const result = create({ previous, sources, report: clone(REPORT_2) });
++    assert.equal(result.ok, true, JSON.stringify(result));
++    assert.deepStrictEqual([result.receipt.kind, result.receipt.round], ["delta", 2]);
++  }
++});
++
++test("C66-DR: DRR-DELTA-UNCHANGED stays the answer after an open-findings round; the round cap of 3 stays the ceiling", () => {
++  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
++  assert.deepStrictEqual(create({ previous, sources: clone(SOURCES_1), report: clone(REPORT_2), openFindingIds: ["F-1"] }), refuse("DRR-DELTA-UNCHANGED"));
++  const roundThreePass = previousOf(deltaObject({ round: 3, verdict: "pass", openFindingIds: [] }), RECEIPT2_PATH);
++  const changed = sourcesWith((s) => { s.companions[0].sha256 = sha("design-4"); }, SOURCES_2);
++  assert.deepStrictEqual(create({ previous: roundThreePass, sources: changed, report: { path: "specs/feat-x/review/design-review-4.md", sha256: sha("report-4") } }), refuse("DRR-ROUND-CAP"));
++});
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index 7128d8276..d4ba830ad 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -23,7 +23,7 @@
+  * Refusals are typed. Library codes (DRR-*) pass through unchanged; this command adds DRC-USAGE,
+  * DRC-UNKNOWN-FLAG, DRC-FORBIDDEN-FLAG, DRC-PATH-UNSAFE, DRC-OUT-EXISTS, DRC-OUT-PARENT-MISSING,
+  * DRC-FILE-MISSING, DRC-FILE-UNSAFE, DRC-NO-RUNNER, DRC-CLOCK,
+- * DRC-REPO-INVALID, DRC-WRITE-FAILED, DRC-OBSERVATION-REPLAYED and DRC-INTERNAL; `export-report` adds DRC-OBSERVATION-STORE,
++ * DRC-REPO-INVALID, DRC-WRITE-FAILED, DRC-STAGE-FAILED (`--stage`), DRC-OBSERVATION-REPLAYED and DRC-INTERNAL; `export-report` adds DRC-OBSERVATION-STORE,
+  * DRC-OBSERVATION-MISSING and DRC-OBSERVATION-AMBIGUOUS.
+  *
+  * Its pure counterpart is lib/design-review-receipt-write-guard.mjs, which recognises a receipt that
+@@ -44,7 +44,7 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ export const DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA = "pipeline.design-review-receipt-create.v1";
+ 
+ const USAGE = "Usage: design-review-receipt.mjs create --repo <repo-root> --feature <feature-id> --report <critic-report> --prd <prd> --spec <spec> "
+-  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] --out <receipt>\n"
++  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] [--stage [--answer <path>]...] --out <receipt>\n"
+   + "       design-review-receipt.mjs export-report --repo <repo-root> --out <report> [--observation <sha256>]\n"
+   + "Every path is repo-relative. The review time, runner, reviewer model and all digests are derived, never supplied. On Claude the "
+   + "reviewer model is read from the host's record of the readiness-reviewer dispatch, found by the report's digest (export-report "
+@@ -66,7 +66,7 @@ const SINGLE_FLAGS = new Map([
+ // K128: the one fallback route name, as the canonical fallback result and the recovery state spell it.
+ const FALLBACK_ROUTE = "fallback-self-dispatch";
+ const FALLBACK_REASON_CODE_PATTERN = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7}$/u;
+-const REPEATED_FLAGS = new Map([["companion", "companionPaths"], ["open-finding", "openFindingIds"]]);
++const REPEATED_FLAGS = new Map([["companion", "companionPaths"], ["open-finding", "openFindingIds"], ["answer", "answerPaths"]]);
+ const REQUIRED = ["repo", "feature", "report", "prd", "spec", "out"];
+ // A flag whose name asks for a value the producer derives (time, digest, runner, model) is named as such.
+ const DERIVED_VALUE_FLAG = /(?:time|date|stamp|reviewed|clock|now|sha|hash|digest|model|runner|reviewer)/iu;
+@@ -399,6 +399,10 @@ export function createReceiptFromDisk(input, deps = {}) {
+     if (created.code === "DRR-ROUND-CAP") {
+       return refuse(created.code, "design review receipt refused: DRR-ROUND-CAP: the design review is one full round and at most two delta rounds (C30-6), and the previous receipt is already round 3. No round 4 is made. Correct what you can, commit, and run present-plan with every receipt of the chain: the findings still open after round 3 are carried in the design binding and shown to the PO before the one signature, who accepts them knowingly or sends the design back.");
+     }
++    // C66-DR (PO 2026-11-25): the course ends after a pass unless a bound document changed since it.
++    if (created.code === "DRR-COURSE-COMPLETE") {
++      return refuse(created.code, "design review receipt refused: DRR-COURSE-COMPLETE: the previous receipt is a pass and the PRD, Spec and companions are unchanged since it, so the design review course is complete and no further round is made. Next: submit-plan, then present-plan with every receipt of the chain, initial first. Only a change to the PRD, the Spec or a bound companion makes another delta round admissible.");
++    }
+     if (created.code === "DRR-DELTA-UNCHANGED") {
+       return refuse(created.code, "design review receipt refused: DRR-DELTA-UNCHANGED: the documents did not change, so a second receipt may only withdraw findings of the first (fewer open ids, no new id, the reviewer's report says so). Otherwise change a document and review again.");
+     }
+@@ -488,11 +492,19 @@ function parseArgv(argv) {
+   if (command === "export-report") return parseExportArgv(rest);
+   if (command !== "create") return refuse("DRC-USAGE", `expected the subcommand \`create\` or \`export-report\`\n${USAGE}`);
+   const single = new Map();
+-  const repeated = { companionPaths: [], openFindingIds: [] };
++  const repeated = { companionPaths: [], openFindingIds: [], answerPaths: [] };
++  let stage = false;
+   let index = 0;
+   while (index < rest.length) {
+     const token = rest[index];
+     if (typeof token !== "string" || !token.startsWith("--")) return refuse("DRC-USAGE", `unexpected argument ${JSON.stringify(token)}\n${USAGE}`);
++    // C66-DR: the one value-less flag; it stages the receipt, its report and the named answer files after the receipt is written.
++    if (token === "--stage") {
++      if (stage) return refuse("DRC-USAGE", `--stage was given more than once\n${USAGE}`);
++      stage = true;
++      index += 1;
++      continue;
++    }
+     const equals = token.indexOf("=");
+     const name = token.slice(2, equals === -1 ? undefined : equals);
+     const isSingle = SINGLE_FLAGS.has(name);
+@@ -515,7 +527,8 @@ function parseArgv(argv) {
+   }
+   const missing = REQUIRED.find((name) => !single.has(name));
+   if (missing !== undefined) return refuse("DRC-USAGE", `missing --${missing}\n${USAGE}`);
+-  const request = { ...repeated, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
++  if (repeated.answerPaths.length > 0 && !stage) return refuse("DRC-USAGE", `--answer names files to stage and needs --stage\n${USAGE}`);
++  const request = { ...repeated, stage, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
+   for (const [name, key] of SINGLE_FLAGS) if (single.has(name)) request[key] = single.get(name);
+   return { ok: true, command: "create", request };
+ }
+@@ -536,6 +549,41 @@ function parseExportArgv(rest) {
+   return { ok: true, command: "export-report", request };
+ }
+ 
++/** C66-DR: each --answer path is a safe repo-relative regular file inside the repository, else a typed refusal. */
++function checkAnswerFiles(request) {
++  let repoReal;
++  try { repoReal = realpathSync(request.repo); } catch { return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory"); }
++  for (const path of request.answerPaths) {
++    if (!isSafePath(path)) return refuse("DRC-PATH-UNSAFE", `--answer ${JSON.stringify(String(path).slice(0, 80))} is not a safe repo-relative path`);
++    const read = readBound(repoReal, path, "answer");
++    if (!read.ok) return read;
++  }
++  return { ok: true };
++}
++
++const shellWord = (path) => (/^[A-Za-z0-9_.\/-]+$/u.test(path) ? path : JSON.stringify(path));
++
++/**
++ * C66-DR (toil sweep T3): the one call after a review returns. The receipt is already written; stage exactly the receipt, its bound
++ * report and the named answer files (never `git add -A`, never anything else), and hand back the one commit command. This script
++ * commits nothing itself: a commit of Pipeline-written files has no sanctioned Pipeline-owned route here, and the commit stays the
++ * agent's one plain command, which the commit guards read.
++ */
++function stageReceiptFiles(request, result) {
++  const paths = [...new Set([result.path, request.reportPath, ...request.answerPaths])];
++  try {
++    execFileSync("git", ["add", "--", ...paths], { cwd: request.repo, stdio: ["ignore", "ignore", "ignore"], maxBuffer: 1 << 20 });
++  } catch {
++    return refuse("DRC-STAGE-FAILED", `the receipt ${result.path} was written, but git add of ${paths.join(" ")} failed (is ${request.repo} a git repository, and are the files ignored?); stage them yourself with git add -- <those paths>`);
++  }
++  const subject = `docs(design): design review round ${result.receipt.round} receipt (${result.receipt.verdict})`;
++  return {
++    ok: true,
++    paths,
++    commitCommand: `git commit -m "${subject}" --trailer "AI-Assisted: true" --trailer "Dispatch: design (elephant)" -- ${paths.map(shellWord).join(" ")}`,
++  };
++}
++
+ export function main(argv = process.argv.slice(2), env = process.env, deps = {}) {
+   const write = deps.writeFn ?? ((text) => process.stdout.write(text));
+   const writeError = deps.errorFn ?? ((text) => process.stderr.write(text));
+@@ -558,8 +606,15 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
+       write(`${JSON.stringify({ schema: DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA, status: "exported", path: exported.path, resultSha256: exported.resultSha256, model: exported.model, assurance: exported.assurance })}\n`);
+       return 0;
+     }
++    // C66-DR: every answer file is checked BEFORE the receipt is written, so a refused answer leaves nothing behind.
++    if (parsed.request.stage) {
++      const checked = checkAnswerFiles(parsed.request);
++      if (!checked.ok) return refused(checked);
++    }
+     const result = createReceiptFromDisk(parsed.request, { env, now: deps.now, commonDirFn: deps.commonDirFn });
+     if (!result.ok) return refused(result);
++    const staged = parsed.request.stage ? stageReceiptFiles(parsed.request, result) : null;
++    if (staged !== null && !staged.ok) return refused(staged);
+     write(`${JSON.stringify({
+       schema: DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA,
+       status: "created",
+@@ -575,6 +630,7 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
+       ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
+       ...(result.reviewerObservation === undefined ? {} : { reviewerObservation: result.reviewerObservation }),
+       ...(result.notice === undefined ? {} : { notice: result.notice }),
++      ...(staged === null ? {} : { staged: staged.paths, commitCommand: staged.commitCommand }),
+     })}\n`);
+     return 0;
+   } catch (error) {
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index 023ba35c8..bdb8b1dd3 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -491,8 +491,10 @@ test("library refusals pass through under their own code and write nothing", wit
+ }));
+ 
+ test("a delta over unchanged sources is refused by the library and writes nothing", withRepo((repo) => {
+-  assert.equal(createReceiptFromDisk(request(repo), { env: CLAUDE, now }).ok, true);
+-  const result = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2 }), { env: CLAUDE, now });
++  // C66-DR: the earlier round has an open finding (after a PASS the refusal is DRR-COURSE-COMPLETE, pinned below).
++  writeFileSync(join(repo, REPORT1), "# Critic report\n\nVerdict: NOT READY\n\nBlocking findings:\n- F-1 text\n");
++  assert.equal(createReceiptFromDisk(request(repo, { openFindingIds: ["F-1"] }), { env: CLAUDE, now }).ok, true);
++  const result = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2, openFindingIds: ["F-1"] }), { env: CLAUDE, now });
+   assert.deepEqual([result.ok, result.code], [false, "DRR-DELTA-UNCHANGED"]);
+   assert.equal(existsSync(join(repo, RECEIPT2)), false);
+ }));
+@@ -874,3 +876,49 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: DRR-QUESTION-NOT-BLOCKING, DRR-DELTA-
+   assert.equal(existsSync(join(repo, built.deltaDiffPath)), true);
+   assert.deepEqual(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: built.text }).findings, []);
+ }));
++
++// ------------------------------------------------------------------ C66-DR (PO 2026-11-25)
++
++test("C66-DR: after a PASS over unchanged documents the receipt route and the briefing both end the course and name the next step", withRepo(async (repo) => {
++  assert.equal(createReceiptFromDisk(request(repo), { env: CLAUDE, now }).ok, true);
++  const refused = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2 }), { env: CLAUDE, now });
++  assert.deepEqual([refused.ok, refused.code], [false, "DRR-COURSE-COMPLETE"]);
++  assert.match(refused.message, /submit-plan/u);
++  assert.match(refused.message, /present-plan/u);
++  assert.equal(existsSync(join(repo, RECEIPT2)), false);
++  const { buildDesignReviewBriefing } = await import("../lib/design-review-briefing.mjs");
++  const unchanged = buildDesignReviewBriefing({ root: repo, featureId: "feat-x", prdPath: PRD, specPath: SPEC, previousPath: RECEIPT1, rulesetSha: "0f38b425", modelId: "claude-sonnet-5" });
++  assert.deepEqual([unchanged.ok, unchanged.code], [false, "DRR-COURSE-COMPLETE"]);
++  assert.match(unchanged.message, /present-plan/u);
++  writeFileSync(join(repo, SPEC), "# Spec\n\nspec text v2 after an answer\n");
++  const changed = buildDesignReviewBriefing({ root: repo, featureId: "feat-x", prdPath: PRD, specPath: SPEC, previousPath: RECEIPT1, rulesetSha: "0f38b425", modelId: "claude-sonnet-5" });
++  assert.equal(changed.ok, true, JSON.stringify(changed));
++}));
++
++test("C66-DR: create --stage writes the receipt, stages exactly receipt, report and named answer files, and prints the one commit command", withRepo((repo) => {
++  gitIn(repo, "init", "-q");
++  const answer = "specs/feat-x/answers.md";
++  writeFileSync(join(repo, answer), "# Answers\n");
++  writeFileSync(join(repo, "specs/feat-x/unrelated.md"), "not staged\n");
++  const run = runMain([...baseArgv(repo), "--answer", answer, "--stage"]);
++  assert.equal(run.code, 0, run.stderr);
++  assert.deepEqual(gitIn(repo, "diff", "--cached", "--name-only").split("\n").sort(), [answer, RECEIPT1, REPORT1].sort());
++  assert.deepEqual([...run.json.staged].sort(), [answer, RECEIPT1, REPORT1].sort());
++  assert.match(run.json.commitCommand, /^git commit -m "docs\(design\): design review round 1 receipt \(pass\)" --trailer "AI-Assisted: true" --trailer "Dispatch: design \(elephant\)" -- /u);
++  for (const path of [answer, RECEIPT1, REPORT1]) assert.ok(run.json.commitCommand.includes(path), path);
++  assert.equal(run.json.commitCommand.includes("unrelated.md"), false);
++}));
++
++test("C66-DR: without --stage nothing is staged and no commit command is printed; --answer alone is refused; an unsafe or missing answer stages nothing", withRepo((repo) => {
++  gitIn(repo, "init", "-q");
++  const plain = runMain(baseArgv(repo));
++  assert.equal(plain.code, 0, plain.stderr);
++  assert.equal(gitIn(repo, "diff", "--cached", "--name-only"), "");
++  assert.equal(Object.hasOwn(plain.json, "commitCommand"), false);
++  const alone = runMain([...baseArgv(repo, { out: RECEIPT2, report: REPORT2 }), "--answer", REPORT1]);
++  assert.equal(alone.json.code, "DRC-USAGE");
++  const missing = runMain([...baseArgv(repo, { out: RECEIPT2, report: REPORT2 }), "--answer", "specs/feat-x/nope.md", "--stage"]);
++  assert.equal(missing.json.code, "DRC-FILE-MISSING");
++  assert.equal(existsSync(join(repo, RECEIPT2)), false, "a refused answer writes no receipt");
++  assert.equal(gitIn(repo, "diff", "--cached", "--name-only"), "");
++}));
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+index 6668d4808..44d8ae58b 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/design-course.md
+@@ -135,6 +135,22 @@ was needed; capability evidence is not an Advisor answer.
+    reviewed bytes unchanged; an edit of the PRD, the Spec or an ADR draft after a
+    receipt makes the next round a delta (`present-plan` refuses
+    `DCC-REVIEW-RECEIPT-BINDING` until it has one), so choose that knowingly.
++   **The course is complete after a pass (C66-DR, PO 2026-11-25).** When a round's
++   receipt says `pass`, do not dispatch another reviewer: a further round over the
++   same PRD, Spec and companions is refused (`DRR-COURSE-COMPLETE`, from `create` and
++   from `prepare-dispatch.mjs design-review`), and the next step is `submit-plan`,
++   then `present-plan` with every receipt so far, initial first. Only a change to
++   the PRD, the Spec or a bound companion since the pass (an answer written into
++   one of them counts; a separate answers file next to the Spec does not) keeps a
++   further delta round admissible, within the cap of 3.
++   **One call after a reviewer returns (C66-DR, toil sweep T3):** add `--stage` to
++   `design-review-receipt.mjs create` (and `--answer <path>` once per answer file
++   written for the round). It writes the receipt, runs `git add --` on exactly the
++   receipt, its bound report and the named answer files (nothing else, never
++   `git add -A`), and prints `staged` and `commitCommand`: the one plain
++   `git commit ... -- <those paths>` to run next, as its own call. The script itself
++   commits nothing; the commit stays your single command. Without `--stage` nothing
++   is staged, as before.
+    Before `submit-plan` a correction
+    is an ordinary edit and commit; `reopen-design` exists only for a package
+    that was already submitted. A delta over unchanged documents may only withdraw findings of the round before.
