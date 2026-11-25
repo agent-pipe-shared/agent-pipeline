@@ -1,11 +1,18 @@
 # V3 consumer onboarding and Codex lifecycle V4
 
-This guide covers fresh Codex lifecycle V4 onboarding and preview-first
-migration of a consumer project with a valid legacy
-(`pipeline.user.v0`/`pipeline.user.v1`/V2) `pipeline.user.yaml` and no generated
-`.claude/**` or `.codex/**` projections. Migration uses the Public Core
-authority; do not hand-author runtime files, an authority lock, or a
-projection plan.
+"V3" is the name of the current project authority format: the machine-readable
+source and calibration files that `pipeline-start` and the onboarding commands
+create and check. "Lifecycle V4" is the version of the Codex onboarding
+procedure that walks a new project to that format (its results are named
+`pipeline.project-onboarding.v4`).
+
+This page is for two cases only. Use it when you onboard a fresh project on
+Codex (Codex lifecycle V4 below), or when you migrate a consumer project that
+has a valid legacy (`pipeline.user.v0`/`pipeline.user.v1`/V2)
+`pipeline.user.yaml` and no generated `.claude/**` or `.codex/**` projections.
+Claude Code and Antigravity users follow [SETUP](../SETUP.md) and the
+`pipeline-start` result instead. Migration uses the Public Core authority; do
+not hand-author runtime files, an authority lock, or a projection plan.
 
 ## Preconditions
 
@@ -18,23 +25,17 @@ projection plan.
 
 ## After installation consent, bind the runner integration
 
-In an ungoverned folder, ask for and receive explicit installation consent
-before installing, invoking `pipeline-start`, or writing project files. The
-install, update, and restart commands for Claude Code, Codex, and Antigravity
-(Agy) are maintained in one place,
+Installation consent, and the install, update, and restart commands for Claude
+Code, Codex, and Antigravity (Agy), are maintained in one place,
 [SETUP step 0](../SETUP.md#0-bind-the-supported-runner-integration-and-fully-restart-its-host);
 this guide does not repeat them. After binding and the restart, invoke
 `/pipeline-core:pipeline-start` as the first Pipeline action: its preflight
-supplies the exact onboarding action for the observed project state. Do not
-repeat the Codex lifecycle V4 steps below for Antigravity; follow the installed
-Agy [Driver](README.md#terms-used-across-these-documents)'s returned
-classification action.
-
-For Claude Code the plugin hook uses `node` and `${CLAUDE_PLUGIN_ROOT}`; Claude
-resolves the quoted plugin-root command on Windows, and lifecycle commands
-remain Node argv rather than shell-specific scripts. Update as in SETUP step 0.
-Accept the update only after a new `pipeline-start` identity line names
-the expected version and root.
+supplies the exact onboarding action for the observed project state. Accept an
+update only after a new `pipeline-start` identity line names the expected
+version and root. Do not repeat the Codex lifecycle V4 steps below for
+Antigravity; follow the installed Agy
+[Driver](README.md#terms-used-across-these-documents)'s returned classification
+action.
 
 ## Fresh Codex lifecycle V4
 
@@ -47,8 +48,8 @@ classification and progression. Read the result as
 
 The installed integration exposes a session-entry hint where the runner host
 supports it; the three runner integrations do not have identical host hooks.
-The next two paragraphs describe the agent's behavior; the human only answers
-the consent question. In a folder without Pipeline governance, the first assistant
+The next three paragraphs describe the agent's behavior; the human only
+answers the consent question. In a folder without Pipeline governance, the first assistant
 response must briefly explain
 that Agent-Pipeline provides a structured, verifiable delivery workflow and ask
 whether the user wants to install it. It must then stop. Before an affirmative
@@ -60,10 +61,6 @@ Every `pipeline-start` begins by printing the manifest version and absolute
 plugin root that it actually loaded. A missing root, a deleted cache path, or a
 version/root mismatch is a reload incident, not permission to locate another
 cache version heuristically.
-
-| Runner | Linux and macOS | Windows | Update/readback requirement |
-| --- | --- | --- | --- |
-| Codex CLI | The plugin hook uses `node` and `${PLUGIN_ROOT}`. | The manifest's `commandWindows` uses the same Node entry point and resolved plugin root; no POSIX-only shell syntax is required. | Install, update, and restart as in [SETUP step 0](../SETUP.md#0-bind-the-supported-runner-integration-and-fully-restart-its-host). Accept the update only when the `pipeline-start` identity line names the expected version and an existing root. |
 
 The lifecycle planner returns an executable plus an argv array. Agents must
 render that exact action for the current shell when an operator has to execute
@@ -94,9 +91,9 @@ over existing project files.
 | `intake-required` | Follow the returned consent/capture action to record the project brief and required local identity fields. | The private intake checkpoint contains consent and the captured material input; it is not yet a generated specification. |
 | `intake-design-questions-required` | Answer the one bundled question round, correct wrong answers before generation when needed, then run the returned read-only generation plan and its digest-bound apply. | The complete input is durable and staging generation is bound to its digest. |
 | `bootstrap-binding-required` | Review the generated PRD/Spec, add the requested acknowledgement, then run the returned bind plan/apply. | The generated package becomes the initial project authority only after its own validation and binding readback. |
-| `kickoff-required` | Continue a repository already recognized as using the earlier kickoff sequence; collect and validate the project goal, then produce the read-only sanctioned kickoff plan (see the [kickoff apply contract](#kickoff-apply-contract) under *Recovery and exceptional migrations*). | The compatibility plan proposes initial machine continuity, separate initial PRD/Spec authority, private history, and a human handover projection. |
+| `kickoff-required` | A repository on the earlier kickoff sequence: see [Kickoff apply contract](#kickoff-apply-contract). | See that section. |
 | `host-repository-init-required` | For a Codex host-managed root with valid continuity, follow the exact host-repository-init plan and confirmed action described below. It can follow either the fresh binding path or the earlier kickoff route; it is not a second kickoff. | The host initializes local Git without a commit. A fresh readback is still required, and dispatch remains blocked until the first commit. |
-| `continuity-damaged` | Run the exact read-only `plan-repair`. A supported bounded repair requires a separate digest-bound confirmation; an unsupported result stops with no next action. | Only the recognized active-turn resume mismatch or an established PO-bound pre-continuity state is repairable. Kickoff history is never rewritten. |
+| `continuity-damaged` | Stop the normal sequence: see [Recovery and exceptional migrations](#recovery-and-exceptional-migrations). | See that section. |
 | `ready` | No onboarding mutation. Continue through the intent-appropriate bootstrap/session/dispatch gate. | Repository capability, current source/runtime/readback, continuity, and every capability required by that intent passed together. |
 
 For the first two write stages, execute the complete `argv` returned by the
@@ -116,19 +113,6 @@ readback. A completed replay makes no unintended write. Terminal states such
 as `partial`, `invalid`, `unsafe`, capability unavailable, projection drift,
 damaged continuity, or an unavailable required App Server are not permission
 to skip ahead or edit generated files manually.
-
-Before intake staging is generated, a mistaken design answer can be replaced
-without deleting or hand-editing the checkpoint. Re-submit the complete answer
-array through the separately named command:
-
-```sh
-node <plugin-root>/scripts/project-onboarding-v3.mjs intake-design-questions-replace --root <project-root> --answers-json '<complete JSON array>' --activate
-```
-
-The ordinary `intake-design-questions-apply` remains idempotent and refuses
-changed content. Replacement increments the checkpoint revision and is refused
-after staging has been generated or bound; later corrections use the normal
-specification-amendment path.
 
 ### Host-managed Codex handoff
 
@@ -154,27 +138,16 @@ first commit. This path creates no remote, push, merge, tag or release claim.
 The exact private transaction, crash-recovery and host-control checks are
 documented in the [Codex onboarding threat model](codex-onboarding-threat-model.md).
 
-### Candidate and release boundary
-
-The lifecycle procedures here do not assert a particular installed version or
-release status. Onboarding inspect/plan/apply operations
-do not change `VERSION` or plugin manifests and do not commit, push, tag,
-publish, merge, close an Issue, or create a release. Those actions remain
-separate, explicitly accepted gates after same-candidate verification and the
-operator's live onboarding acceptance.
-
 ### Advisor export consent
 
-Advisor and Critic export consent is not an onboarding precondition; see
-[private review export](usage.md#private-review-export). Whether the Advisor may
-receive repository data depends on the recorded `advisor_export.consent`
-(`approved` or `declined`). The Advisor export is part of the first Pipeline
-consent question (the question names it, and a yes records it in the same consent
-record), so the first onboarding round no longer asks it a second time; a project
-whose consent record does not name it (an older record, a no, none) is still asked
-`approved` or `declined` explicitly by the onboarding Driver. Nothing is exported
-without a recorded consent, and this guide does not state a default for a missing field. Do not run a
-consultation merely to activate or bootstrap.
+The Advisor and Critic export consent (`advisor_export.consent`, `approved` or
+`declined`; see [private review export](usage.md#private-review-export)) is
+asked inside the first Pipeline consent question, which names it; a yes records
+it in the same consent record. A project whose consent record does not name it
+(an older record, a no, none) is asked `approved` or `declined` explicitly by
+the onboarding Driver. Nothing is exported without a recorded consent, so a
+missing field means no export. Do not run a consultation merely to activate or
+bootstrap.
 
 ## Legacy consumer with no projections
 
@@ -216,29 +189,49 @@ Use only the named, preview-first recovery action. The separate
 authority updates, neutral authority migration, and externally archived
 worktree recovery; these are not routine steps after `ready`.
 
+### Damaged continuity
+
+For `continuity-damaged`, run the exact read-only `plan-repair`. A supported
+bounded repair requires a separate digest-bound confirmation; an unsupported
+result stops with no next action. Only the recognized active-turn resume
+mismatch or an established pre-continuity state bound to the project owner is
+repairable. Kickoff history is never rewritten.
+
+### Correcting a design answer
+
+Before intake staging is generated, a mistaken design answer can be replaced
+without deleting or hand-editing the checkpoint. Re-submit the complete answer
+array through the separately named command:
+
+```sh
+node <plugin-root>/scripts/project-onboarding-v3.mjs intake-design-questions-replace --root <project-root> --answers-json '<complete JSON array>' --activate
+```
+
+The ordinary `intake-design-questions-apply` remains idempotent and refuses
+changed content. Replacement is refused after staging has been generated or
+bound; later corrections use the normal specification-amendment path.
+
 ### Kickoff apply contract
 
 This belongs to the earlier compatibility route (the `kickoff-required` row
-above), not to the V4 path. Supply the validated goal to `kickoff plan` as one
-argv element. The command trims and validates 1–8192 bytes of NUL-free UTF-8
-text and remains read-only:
+above), not to the V4 path: a repository already on the earlier kickoff sequence
+collects and validates the project goal, then runs a read-only kickoff plan. The
+goal is one argv element of 1–8192 bytes of NUL-free UTF-8 text:
 
 ```sh
 node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff plan --root <project-root> --goal '<project goal>'
 ```
 
-The returned plan contains the exact digest-bound apply `argv`:
+The returned plan contains the exact digest-bound apply `argv`; execute it
+without splitting or reinterpreting the goal:
 
 ```sh
 node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff apply --root <project-root> --goal '<same validated project goal>' --plan-sha256 <digest-from-kickoff-plan> --activate
 ```
 
-Execute the returned argument array without splitting or reinterpreting the
-goal. Apply validates the goal again, deterministically reconstructs the same
-closed plan, verifies the supplied plan SHA-256, and binds both goal and plan
-before writing. It never recovers a goal from a digest and uses no cache,
-environment variable, or file payload fallback. A matching completed replay is
-byte-null; a changed goal, digest, calibration, preimage, or target fails closed.
+Apply verifies the goal and the plan digest again before writing. A matching
+completed replay writes nothing; a changed goal, digest, calibration or target
+fails closed.
 
 ## Claude Code permission readback reference
 

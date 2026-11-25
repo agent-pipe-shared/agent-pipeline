@@ -12,10 +12,18 @@ JSON and confirm its compatibility with the selected Core version using the
 [policy-pack inspection procedure](organization-policy-packs.md). The pack is
 an explicit governance input, not a file the Audit Bundle command creates or
 an authority substitute. If there is no approved pack, stop rather than
-inventing one. Then use the local CLI to emit a reviewable plan, build from
-that plan, and verify an existing bundle. `<plugin-root>` is the installed
-plugin directory (the command convention in the [documentation map](README.md));
-`<feature-id>` is the Feature Package's folder name under `specs/`:
+inventing one. (The feature close can instead select the shipped baseline pack
+by id in its own audit; the `plan` command below takes only a pack file.) Then
+use the local CLI to emit a reviewable plan, build from that plan, and verify
+an existing bundle. In the commands:
+
+- `<plugin-root>` is the installed plugin directory (the command convention in
+  the [documentation map](README.md)).
+- `<feature-id>` is the Feature Package's folder name under `specs/`.
+- `<core-version>` is the installed plugin version as plain `x.y.z`, without
+  any `+build` suffix; the `pipeline-start` version line shows it.
+- `<bundle-id>` is a name you choose for this bundle (the one-shot close uses
+  the feature id).
 
 ```bash
 node <plugin-root>/scripts/audit-bundle.mjs plan \
@@ -24,9 +32,10 @@ node <plugin-root>/scripts/audit-bundle.mjs plan \
   --pack-file <policy-pack.json>
 ```
 
-The `plan` command writes one JSON object to standard output. Save that exact
-output as a pending JSON file in an operator-controlled location, review the
-file, and pass the same file path as `--plan-file` to `build`. Do not pipe an
+The `plan` command writes one JSON object to standard output. Redirect that
+exact output into a pending JSON file in an operator-controlled location (for
+example, append `> /absolute/path/to/reviewed-plan.json` to the command), review
+the file, and pass the same file path as `--plan-file` to `build`. Do not pipe an
 unreviewed plan directly into a build. Use `verify --bundle …` for the offline
 digest check. Signing remains a separate provider boundary.
 
@@ -61,15 +70,20 @@ or tampered byte.
 `verify` confirms that the bundle's present files still match its manifest.
 `verified` means consistent, not complete: the check covers only what the
 manifest names, and the generated README says which approvals this bundle type
-does not enumerate. When the one-shot close builds a bundle, an approval it
+does not enumerate.
+
+The one-shot close (the single finish step that closes a feature; see
+[Usage](usage.md)) can build a bundle for you. When it does, an approval it
 could not carry (a chat-mode plan approval, a human-guard override) appears as a
-typed gap item in the manifest; a bundle planned by hand with the commands above
+typed gap item in the manifest. A bundle planned by hand with the commands above
 names no such item, so a missing item is not evidence that none exists. Push and
 release approvals and the final Verify and Security records are added to the
-bundle by later follow-up lists under `proofs/`. It does not prove who created or approved them, when they were produced, or how
-an exported bundle was stored or transported. Signing and long-term retention
-are separate operations: a signature can bind bytes but cannot prove legal
-identity, key custody, trusted time, or external authorization.
-Keep the bundle under your own access and retention policy. For the exact
+bundle by later follow-up lists under `proofs/`.
+
+A verified bundle does not prove who created or approved its contents, when they
+were produced, or how an exported bundle was stored or transported. Signing and
+long-term retention are separate operations: a signature can bind bytes but
+cannot prove legal identity, key custody, trusted time, or external
+authorization. Keep the bundle under your own access and retention policy. For the exact
 threats, code-level checks and policy derivation, see the
 [maintainer's Audit Bundle reference](audit-bundles-technical.md).
