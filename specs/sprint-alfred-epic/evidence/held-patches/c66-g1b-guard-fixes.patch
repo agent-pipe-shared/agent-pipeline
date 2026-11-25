@@ -1,0 +1,344 @@
+diff --git a/guardrails/git.md b/guardrails/git.md
+index 37bc9dbaa..9f9191dd4 100644
+--- a/guardrails/git.md
++++ b/guardrails/git.md
+@@ -116,7 +116,7 @@ Existing explicitly approved fixed registration exceptions remain unchanged.
+ 
+   A guardrail diff that implements the override mechanism is itself Critic-mandatory (trigger T1).
+ - **The signed-push admission that needs no phrase at all is a separate, broader mechanism — not `GG-03` ([ADR-0061](../docs/adr/0061-uniform-human-approval-ceremony.md)).** `GG-03` itself (`plugins/pipeline-core/hooks/guard-git.mjs:332-338`) matches only a push that deletes or directly overwrites `main`/`master` — via `--delete`/`-d ... main|master` or a `:refs/heads/main`-style colon refspec — so an ordinary push to a feature branch is never "matched by `GG-03`" in the first place; that route is unreachable for it. The mechanism that actually governs an ordinary branch push is the separate `guard-push.mjs` hook: its own `isPush` test (`plugins/pipeline-core/hooks/guard-push.mjs:335`) matches any `git push` (plus direct and shell-wrapper forms) regardless of destination branch, and its approval-enforcement branch (`plugins/pipeline-core/hooks/guard-push.mjs:1681-1759`) runs whenever the project's `gates.push_approval` resolves to `"required"` (or is absent — the safer default) rather than `"standing-approved"`. That branch verifies, via `authorizeRecordedPush`, a recorded approval for exactly this candidate commit, remote and destination ref against the committed trust anchor, and admits with no arming, no token, and no typed `OVERRIDE GG-03` — writing an audit entry naming the authorization it relied on; a denial names the returned `PUSH-PROOF-*` code. The reason this is not a weakening is ADR-0061's disposal test: the typed phrase prevents no agent behaviour the signature does not already prevent, and the signature is strictly stronger — per-commit, per-destination, verified against a committed anchor, and impossible for the agent to produce. `GG-03` itself keeps blocking a destructive push to `main`/`master` exactly as before, unattended-agent case included; a `--force` or `+refspec` push also matches `GG-01`/`GG-02` and therefore still blocks, approval or not. **The push must write out its destination ref** (`HEAD:refs/heads/<branch>` or `<sha>:refs/heads/<branch>`) — a command that does not name a ref cannot be matched against an attestation without guessing.
+-- **Mechanism status: shipped.** Every deny rule (union `GG-01`…`GG-16`, file order, append-only; per-project extras `PX-<n>` or an explicit `"id"`) prints its stable rule ID in every BLOCK message — the referent `OVERRIDE <rule-id>` needs. **MUST NOT** (agents): self-arm the override — arming is for the PO's confirmed decision only, never an agent's own initiative.
++- **Mechanism status: shipped.** Every deny rule (union `GG-01`…`GG-23`, file order, append-only; per-project extras `PX-<n>` or an explicit `"id"`) prints its stable rule ID in every BLOCK message — the referent `OVERRIDE <rule-id>` needs. **MUST NOT** (agents): self-arm the override — arming is for the PO's confirmed decision only, never an agent's own initiative.
+   - **Arming (visible inline prefix, parsed from the raw command before quote-stripping):**
+     - Bash: `PIPELINE_GUARD_OVERRIDE="<RULE-ID>|<token>|<reason>" <blocked command>`
+     - PowerShell: `$env:PIPELINE_GUARD_OVERRIDE='<RULE-ID>|<token>|<reason>'; <blocked command>`
+@@ -244,6 +244,28 @@ Existing explicitly approved fixed registration exceptions remain unchanged.
+ - **Verification:** `plugins/pipeline-core/hooks/guard-git.mjs` (search
+   `GG-22`); `node plugins/pipeline-core/hooks/guard-git.test.mjs`.
+ 
++## GIT-09a — GG-23: no wildcard `git add` without a named path
++
++- **MUST NOT** run `git add` with `-A`, `--all`, `-u`, `--update` (or an
++  unambiguous abbreviation), a `.` pathspec or a bare glob (`*`, `*.mjs`)
++  when no named pathspec other than `.` follows. In a shared working tree a
++  wildcard add lets another agent's files ride along on the commit.
++- **MUST** name the paths: `git add -- <path> [<path>...]`. `git add <path>`,
++  `git add -- <path>`, `git add -A -- <path>` and `git add -u -- <path>`
++  stay admitted, as does a glob below a named directory (`git add src/*.mjs`).
++  A glob in the first path segment (`*`, `*.mjs`, `*/x`, `**/*.mjs`, `./*`),
++  `.`, `./`, `.\` and `:/` count as wildcards.
++- Enforced by the git-guard union as `GG-23`, a hard deny that prints the repair
++  `git add -- <path>`; like `GG-11` it is overridable in an enrolled project
++  only through the `OVERRIDE` route of GIT-04 (it is not one of the
++  non-overridable hook-bypass rules). It sits in the union, so it also applies,
++  without any override handling, in a project that is not enrolled. The rule
++  only sees commands that pass the Bash/PowerShell hook; the Pipeline's own
++  commits run through `execFile` and are not touched.
++- **Verification:** `plugins/pipeline-core/hooks/git-dangerous-policy.mjs`
++  (search `GG-23`); `node plugins/pipeline-core/hooks/guard-git.test.mjs` (the
++  `R23` cases).
++
+ ## GIT-10 — Run the backlog-state checker before committing any ledger change
+ 
+ - **MUST** use the exact open-registration precheck above for the first new-item commit; use the default strict checker for every ledger/projection commit and existing status/closure change.
+diff --git a/plugins/pipeline-core/guardrails/git.md b/plugins/pipeline-core/guardrails/git.md
+index 37bc9dbaa..9f9191dd4 100644
+--- a/plugins/pipeline-core/guardrails/git.md
++++ b/plugins/pipeline-core/guardrails/git.md
+@@ -116,7 +116,7 @@ Existing explicitly approved fixed registration exceptions remain unchanged.
+ 
+   A guardrail diff that implements the override mechanism is itself Critic-mandatory (trigger T1).
+ - **The signed-push admission that needs no phrase at all is a separate, broader mechanism — not `GG-03` ([ADR-0061](../docs/adr/0061-uniform-human-approval-ceremony.md)).** `GG-03` itself (`plugins/pipeline-core/hooks/guard-git.mjs:332-338`) matches only a push that deletes or directly overwrites `main`/`master` — via `--delete`/`-d ... main|master` or a `:refs/heads/main`-style colon refspec — so an ordinary push to a feature branch is never "matched by `GG-03`" in the first place; that route is unreachable for it. The mechanism that actually governs an ordinary branch push is the separate `guard-push.mjs` hook: its own `isPush` test (`plugins/pipeline-core/hooks/guard-push.mjs:335`) matches any `git push` (plus direct and shell-wrapper forms) regardless of destination branch, and its approval-enforcement branch (`plugins/pipeline-core/hooks/guard-push.mjs:1681-1759`) runs whenever the project's `gates.push_approval` resolves to `"required"` (or is absent — the safer default) rather than `"standing-approved"`. That branch verifies, via `authorizeRecordedPush`, a recorded approval for exactly this candidate commit, remote and destination ref against the committed trust anchor, and admits with no arming, no token, and no typed `OVERRIDE GG-03` — writing an audit entry naming the authorization it relied on; a denial names the returned `PUSH-PROOF-*` code. The reason this is not a weakening is ADR-0061's disposal test: the typed phrase prevents no agent behaviour the signature does not already prevent, and the signature is strictly stronger — per-commit, per-destination, verified against a committed anchor, and impossible for the agent to produce. `GG-03` itself keeps blocking a destructive push to `main`/`master` exactly as before, unattended-agent case included; a `--force` or `+refspec` push also matches `GG-01`/`GG-02` and therefore still blocks, approval or not. **The push must write out its destination ref** (`HEAD:refs/heads/<branch>` or `<sha>:refs/heads/<branch>`) — a command that does not name a ref cannot be matched against an attestation without guessing.
+-- **Mechanism status: shipped.** Every deny rule (union `GG-01`…`GG-16`, file order, append-only; per-project extras `PX-<n>` or an explicit `"id"`) prints its stable rule ID in every BLOCK message — the referent `OVERRIDE <rule-id>` needs. **MUST NOT** (agents): self-arm the override — arming is for the PO's confirmed decision only, never an agent's own initiative.
++- **Mechanism status: shipped.** Every deny rule (union `GG-01`…`GG-23`, file order, append-only; per-project extras `PX-<n>` or an explicit `"id"`) prints its stable rule ID in every BLOCK message — the referent `OVERRIDE <rule-id>` needs. **MUST NOT** (agents): self-arm the override — arming is for the PO's confirmed decision only, never an agent's own initiative.
+   - **Arming (visible inline prefix, parsed from the raw command before quote-stripping):**
+     - Bash: `PIPELINE_GUARD_OVERRIDE="<RULE-ID>|<token>|<reason>" <blocked command>`
+     - PowerShell: `$env:PIPELINE_GUARD_OVERRIDE='<RULE-ID>|<token>|<reason>'; <blocked command>`
+@@ -244,6 +244,28 @@ Existing explicitly approved fixed registration exceptions remain unchanged.
+ - **Verification:** `plugins/pipeline-core/hooks/guard-git.mjs` (search
+   `GG-22`); `node plugins/pipeline-core/hooks/guard-git.test.mjs`.
+ 
++## GIT-09a — GG-23: no wildcard `git add` without a named path
++
++- **MUST NOT** run `git add` with `-A`, `--all`, `-u`, `--update` (or an
++  unambiguous abbreviation), a `.` pathspec or a bare glob (`*`, `*.mjs`)
++  when no named pathspec other than `.` follows. In a shared working tree a
++  wildcard add lets another agent's files ride along on the commit.
++- **MUST** name the paths: `git add -- <path> [<path>...]`. `git add <path>`,
++  `git add -- <path>`, `git add -A -- <path>` and `git add -u -- <path>`
++  stay admitted, as does a glob below a named directory (`git add src/*.mjs`).
++  A glob in the first path segment (`*`, `*.mjs`, `*/x`, `**/*.mjs`, `./*`),
++  `.`, `./`, `.\` and `:/` count as wildcards.
++- Enforced by the git-guard union as `GG-23`, a hard deny that prints the repair
++  `git add -- <path>`; like `GG-11` it is overridable in an enrolled project
++  only through the `OVERRIDE` route of GIT-04 (it is not one of the
++  non-overridable hook-bypass rules). It sits in the union, so it also applies,
++  without any override handling, in a project that is not enrolled. The rule
++  only sees commands that pass the Bash/PowerShell hook; the Pipeline's own
++  commits run through `execFile` and are not touched.
++- **Verification:** `plugins/pipeline-core/hooks/git-dangerous-policy.mjs`
++  (search `GG-23`); `node plugins/pipeline-core/hooks/guard-git.test.mjs` (the
++  `R23` cases).
++
+ ## GIT-10 — Run the backlog-state checker before committing any ledger change
+ 
+ - **MUST** use the exact open-registration precheck above for the first new-item commit; use the default strict checker for every ledger/projection commit and existing status/closure change.
+diff --git a/plugins/pipeline-core/hooks/git-dangerous-policy.mjs b/plugins/pipeline-core/hooks/git-dangerous-policy.mjs
+index 043980b03..1eb642a65 100644
+--- a/plugins/pipeline-core/hooks/git-dangerous-policy.mjs
++++ b/plugins/pipeline-core/hooks/git-dangerous-policy.mjs
+@@ -40,6 +40,39 @@ function stagingMatcher(gate) {
+   };
+ }
+ 
++// GG-23 matcher (PO decision 2026-11-25, F24): `git add` with a wildcard (-A/--all, -u/--update or any unambiguous abbreviation, a `.` pathspec or a bare
++// glob such as `*` / `*.mjs`) and no named pathspec other than `.`. Per `git add` segment (one line, up to the next | & ; or redirection): a flag stops
++// being a flag after `--`; `-A -- <path>`, `-u -- <path>`, `-- <path>` and `<path>` name a path and stay admitted. After leading `./` or `.\` segments
++// are dropped, a path is a wildcard when it is empty or `.` (the whole tree), `:/` (the repository top) or its FIRST segment holds a glob character
++// (`*`, `*.mjs`, `*/x`, `**/*.mjs`, `./*`); a glob below a named directory (`src/*.mjs`) names that directory. A quoted path was blanked by the quote
++// stripping to `""`, which counts as named.
++const isAddWildcardFlag = (token) => /^-[a-z]*[au][a-z]*$/.test(token)
++  || (token.length >= 3 && token.startsWith("--") && ("--all".startsWith(token) || "--update".startsWith(token)));
++function isAddWildcardPath(token) {
++  const path = token.replace(/^(?:\.[\\/])+/, "");
++  return path === "" || path === "." || path === ":/" || /[*?[]/.test(path.split(/[\\/]/)[0]);
++}
++function wildcardAddMatcher() {
++  return {
++    test(str) {
++      for (const m of str.matchAll(/\bgit\s+add\b([^|&;\r\n<>]*)/g)) {
++        const tokens = m[1].split(/\s+/).map((raw) => raw.replace(/[)}]+$/, "")).filter(Boolean);
++        if (/[<>]/.test(str[m.index + m[0].length] ?? "") && /^\d+$/.test(tokens[tokens.length - 1] ?? "")) tokens.pop(); // `2>/dev/null` fd number
++        let broad = false;
++        let named = false;
++        let pathsOnly = false;
++        for (const token of tokens) {
++          if (!pathsOnly && token === "--") { pathsOnly = true; continue; }
++          if (!pathsOnly && token.startsWith("-")) { if (isAddWildcardFlag(token)) broad = true; continue; }
++          if (isAddWildcardPath(token)) broad = true; else named = true;
++        }
++        if (broad && !named) return true;
++      }
++      return false;
++    },
++  };
++}
++
+ export const UNION_BLOCKERS = [
+   {
+     id: "GG-01",
+@@ -131,6 +164,12 @@ export const UNION_BLOCKERS = [
+     why: "Staging secrets/state (.env*, secrets.yaml, SSH keys, .pem/.key) — these never belong in a repo. D17 admission: env templates (.env.example, .env.sample, .env.template, .env.<x>.example) and any path under a tests/fixtures/ directory may be staged; every other .env* file stays blocked, and secrets.yaml, SSH keys, .pem and .key stay blocked even under tests/fixtures/. secrets.yaml uses a negative-lookbehind boundary so fakesecrets.yaml (a real, intentional CI fixture) does not match by substring coincidence (GG-11, backlog item two-guards-block-an-unrelated-file-via-substring-name-matching).",
+     origin: ".env: all three · secrets.yaml: <PROJECT_B> · SSH keys/.pem/.key: <PROJECT_C>",
+   },
++  {
++    id: "GG-23",
++    re: wildcardAddMatcher(),
++    why: "git add with -A/--all, -u/--update, `.` or a bare glob and no named path stages every matching change in the working tree, including files other agents share it with. Repair: name the paths, `git add -- <path> [<path>...]` (`git add -A -- <path>` and `git add -u -- <path>` name a path too).",
++    origin: "PO decision 2026-11-25 (greenfield 070_10 F24; the text rule of templates/prompts/agent-obligations.md, now enforced)",
++  },
+   {
+     id: "GG-12",
+     // [hardened] flag/path order independent; /config only as absolute path start
+diff --git a/plugins/pipeline-core/hooks/guard-git.test.mjs b/plugins/pipeline-core/hooks/guard-git.test.mjs
+index 5519b3e83..1d31f6db3 100644
+--- a/plugins/pipeline-core/hooks/guard-git.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-git.test.mjs
+@@ -216,6 +216,27 @@ check("R21 block  checkout --force branch", "git checkout --force origin/feat/re
+ check("R21 block  switch -f branch", "git switch -f origin/feat/remote-adoption", BLOCK, { stderrIncludes: ["GG-21"] });
+ check("R21 allow  ordinary fetch", "git fetch origin refs/heads/main:refs/remotes/origin/main", ALLOW);
+ 
++// ---- Rule 23: a wildcard `git add` without a named pathspec (PO decision 2026-11-25, F24) -------------
++// A wildcard add lets another agent's files ride along on a commit in a shared working tree; every wildcard form is refused unless a named path
++// other than `.` follows, and the refusal names the repair.
++for (const [label, command] of [
++  ["add -A", "git add -A"], ["add --all", "git add --all"], ["add -u", "git add -u"], ["add --update", "git add --update"],
++  ["add .", "git add ."], ["add ./", "git add ./"], ["add -- .", "git add -- ."], ["add bare *", "git add *"], ["add bare glob *.mjs", "git add *.mjs"],
++  ["add -A .", "git add -A ."], ["add -u .", "git add -u ."], ["add -Av cluster", "git add -Av"], ["add -n .", "git add -n ."],
++  ["add -A then commit", "git add -A && git commit -m x"], ["global option -C add -A", "git -C sub add -A"],
++  ["add . then a second line", "git add .\necho hi"], ["add . then a redirect", "git add . 2>/dev/null"], ["add ./*", "git add ./*"],
++  ["add **/*.mjs", "git add **/*.mjs"], ["add */x", "git add */x"], ["add .\\", "git add .\\"], ["add :/", "git add :/"], ["add --al abbreviation", "git add --al"],
++  ["add -- ./", "git add -- ./"],
++]) check(`R23 block  ${label}`, command, BLOCK, { stderrIncludes: ["GG-23", "git add -- <path>"] });
++for (const [label, command] of [
++  ["add -A -- path", "git add -A -- src/a.mjs"], ["add -u -- path", "git add -u -- src"], ["add -- path", "git add -- src/a.mjs"],
++  ["add path", "git add src/a.mjs"], ["add two paths", "git add README.md src/a.mjs"], ["add dir glob src/*.mjs", "git add src/*.mjs"],
++  ["add -A -- quoted path with a space", "git add -A -- \"my file.txt\""], ["add -p interactive", "git add -p"],
++  ["add -A named path without --", "git add -A src/a.mjs"], ["quoted prose mentioning git add .", "echo \"never git add . or git add -A\""],
++  ["add dotfile path", "git add .gitignore"], ["add ./relative path", "git add ./src/a.mjs"], ["add file named -A after --", "git add -- -A"],
++  ["add ./src/*.mjs", "git add ./src/*.mjs"],
++]) check(`R23 allow  ${label}`, command, ALLOW);
++
+ // ---- Rule 11: secret/state staging block (.env all three; secrets.yaml <PROJECT_B>; <PROJECT_C> SSH keys) ----------
+ check("R11 block  add .env", "git add .env", BLOCK);
+ check("R11 block  add .env.production", "git add .env.production", BLOCK);
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index c84966156..f9361ba28 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -167,10 +167,26 @@ function assistantTextShowsSigningCommand(text, proofPath) {
+     return criticalKind === null || haystack.includes(criticalKind);
+   }
+   if (!/\bsign-intent\b/u.test(haystack)) return false;
+-  const siblingRequest = name.includes("proof-")
++  const siblingRequest = siblingRequestName(name);
++  return (siblingRequest !== null && haystack.includes(siblingRequest)) || haystack.includes(name);
++}
++
++function siblingRequestName(name) {
++  return name.includes("proof-")
+     ? name.replace("proof-", "request-")
+     : (name.endsWith("-proof.json") ? name.replace(/-proof\.json$/u, "-request.json") : null);
+-  return (siblingRequest !== null && haystack.includes(siblingRequest)) || haystack.includes(name);
++}
++
++// The token assistantTextShowsSigningCommand looked for, said in words so a refusal names what was missing (C66 F13).
++function signingTokenLookedFor(proofPath) {
++  const name = basename(proofPath);
++  if (proofReferenceKind(proofPath) === "key-directory") {
++    return `a sign-intent command naming the intent digest ${KEY_DIRECTORY_PROOF_NAME.exec(name)?.[1] ?? name}`;
++  }
++  if (name.startsWith("critical-")) {
++    return `an authorize-critical or approve-critical command naming the kind "${CRITICAL_PROOF_KIND.exec(name)?.[1] ?? name}"`;
++  }
++  return `a sign-intent command naming the request ${siblingRequestName(name) ?? name} (or ${name})`;
+ }
+ 
+ function toolResultText(content) {
+@@ -213,6 +229,20 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
+   return shown;
+ }
+ 
++// C66 F13: the host may not have flushed the assistant text block that holds the signing command when the wait is attempted. Only the REFUSING
++// branch waits: three more reads, 200 ms apart (about 600 ms in all; this runs synchronously inside a PreToolUse hook). A command already shown
++// returns on the first read.
++const PROOF_WAIT_REREAD_DELAYS_MS = [200, 200, 200];
++
++function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath) {
++  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
++  for (const delayMs of PROOF_WAIT_REREAD_DELAYS_MS) {
++    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
++    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
++  }
++  return false;
++}
++
+ /**
+  * C47 (Claude live run): prose instructions alone repeatedly failed to keep Claude from entering `proof-wait.mjs`
+  * without first printing the PO's copy-safe signing command in visible chat text, or from launching the wait in the
+@@ -229,11 +259,12 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
+     return null;
+   }
+-  if (!transcriptShowsPendingSigningCommand(transcriptPath, target.proofPath)) {
++  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath)) {
+     return verdict(
+       2,
+       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
+         + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
++        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}.\n`
+         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+         + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true and end your turn without further text.\n",
+     );
+diff --git a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+index 85f765b73..13ef2b0bd 100644
+--- a/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
++++ b/plugins/pipeline-core/lib/guard/powershell-dialect.mjs
+@@ -80,7 +80,7 @@ const ENV_ASSIGNMENT = /^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"$`;|&<>
+ // Read-only verbs of the sanctioned scripts (they print or plan, they do not apply); the apply/approve/configure verbs of the same scripts are not here.
+ const READY_READ_ONLY_VERBS = new Map([
+   [PIPELINE_STATE_SCRIPT, ["continuity-authority-revision-plan", "continuity-result-bootstrap-plan"]],
+-  [DISPATCH_BRIEFING_SCRIPT, ["binding"]],
++  [DISPATCH_BRIEFING_SCRIPT, ["binding", "probe"]],
+ ]);
+ 
+ const samePhysicalPath = (left, right) => {
+diff --git a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+index 8c7f6e57e..428f73600 100644
+--- a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
++++ b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+@@ -25,7 +25,7 @@
+ import assert from "node:assert/strict";
+ import { after, test } from "node:test";
+ import { createHash, generateKeyPairSync } from "node:crypto";
+-import { spawnSync } from "node:child_process";
++import { spawn, spawnSync } from "node:child_process";
+ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { devNull, tmpdir } from "node:os";
+ import { dirname, isAbsolute, join, resolve } from "node:path";
+@@ -1119,6 +1119,76 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
+   assert.match(wired.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+ });
+ 
++// C66 F13 (verified greenfield finding): the host may not have flushed the assistant text block that holds the signing command when the wait
++// is attempted, so the refusing branch re-reads the transcript a few times (about 600 ms in all) before it refuses, and the refusal names the
++// token it looked for. A transcript that already shows the command returns at once.
++test("C66 F13: proof-wait visibility re-reads the transcript before refusing and the refusal names the token it looked for", async () => {
++  const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "c66-f13-")));
++  acceptanceRoots.push(root);
++  mkdirSync(join(root, "scratch"), { recursive: true });
++  const transcriptPath = join(root, "claude-session.jsonl");
++  const line = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
++  const check = (proof) => {
++    const command = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
++    return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command, run_in_background: true }, transcript_path: transcriptPath }, command, root, toolName: "Bash", runner: "claude" });
++  };
++  const designProof = "scratch/design-approval-proof-0123456789ab.json";
++  const signing = line("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json");
++
++  // 1. A transcript that already shows the command: admitted at once (no re-read wait).
++  writeFileSync(transcriptPath, signing);
++  let started = Date.now();
++  assert.equal(check(designProof), null);
++
++  // 2. The command is flushed to the transcript while the guard waits (about 250 ms after the call): the re-read finds it and admits.
++  writeFileSync(transcriptPath, line("Now from you: run the signing command below."));
++  // The child prints "ready" once its own 250 ms timer is armed, so its start-up time never counts against the window the guard re-reads for.
++  const flusher = spawn(process.execPath, ["-e", "const [p, l] = process.argv.slice(1); setTimeout(() => require('node:fs').appendFileSync(p, l), 250); process.stdout.write('ready');", transcriptPath, signing], { stdio: ["ignore", "pipe", "ignore"] });
++  const flushed = new Promise((done) => flusher.once("close", done));
++  await new Promise((ready) => flusher.stdout.once("data", ready));
++  assert.equal(check(designProof), null, "a command flushed during the re-read window is found, not refused");
++  await flushed;
++
++  // 3. Never shown: refused after the bounded re-read (several hundred ms, never a long hold) and the refusal names the token for each proof kind.
++  writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
++  started = Date.now();
++  const refusal = check(designProof);
++  const refusedAfter = Date.now() - started;
++  assert.equal(refusal?.exitCode, 2);
++  assert.match(refusal.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  assert.ok(refusal.stderr.includes("design-approval-request-0123456789ab.json"), "the refusal names the sign-intent request it looked for");
++  writeFileSync(transcriptPath, signing);
++  started = Date.now();
++  assert.equal(check(designProof), null);
++  const foundAfter = Date.now() - started;
++  assert.ok(refusedAfter - foundAfter >= 450 && refusedAfter < 5000, `the refusing branch alone re-reads for about 600 ms (refused ${refusedAfter} ms, found ${foundAfter} ms)`);
++  writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
++  const intent = "d".repeat(64);
++  assert.ok(check(`/keys/proof-${intent}.json`)?.stderr.includes(intent), "a key-directory proof names the intent digest");
++  assert.match(check("scratch/critical-push-proof-0123456789ab.json")?.stderr ?? "", /authorize-critical[^\n]*push/u, "a critical proof names the critical kind");
++});
++
++// C66 F27 (verified greenfield finding): the PowerShell tool refused the dispatch-briefing readiness probe, a dry-run that prints and writes nothing,
++// although the Bash lane reaches it. The PowerShell ready lane admits it beside `binding` (ready session only) and still refuses every other verb.
++test("C66 F27: the PowerShell ready lane admits the read-only dispatch-briefing probe verb and no other verb", async () => {
++  const { evaluateLifecycleReadyGuard } = await import("../guard/evaluate.mjs");
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "c66-f27-")));
++  acceptanceRoots.push(root);
++  const briefing = fileURLToPath(new URL("../../scripts/dispatch-briefing.mjs", import.meta.url));
++  const ready = { requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++  const notReady = { requireProjectOnboardingReadyFn() { throw new Error("not ready"); } };
++  const run = (verb, dependencies) => evaluateLifecycleReadyGuard(
++    { tool_name: "PowerShell", tool_input: { command: `node "${briefing}" ${verb} --package scratch/p.json` } },
++    { projectDir: root, runner: "claude", observeGovernanceScopeFn: () => ({ requiresEnforcement: true }), ...dependencies },
++  );
++  for (const verb of ["probe", "binding"]) {
++    assert.equal(run(verb, ready).exitCode, 0, `${verb} is admitted in a ready session`);
++    assert.equal(run(verb, notReady).exitCode, 2, `${verb} is not admitted when the session is not ready`);
++  }
++  for (const verb of ["build", "apply"]) assert.equal(run(verb, ready).exitCode, 2, `${verb} stays refused`);
++});
++
+ test("E: per-runner end-to-end greenfield scenario (Claude Windows, Codex, Antigravity) reaches a pushed branch with exactly two PO proofs and zero guard overrides",
+   { skip: "E-HOLD pipeline.three-runner-happy-path-with-two-po-approvals: needs genuine installed host runs per runner (native/installed host evidence); not producible in-repo" },
+   () => {});
