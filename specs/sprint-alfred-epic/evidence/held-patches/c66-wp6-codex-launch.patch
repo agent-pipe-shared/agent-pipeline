@@ -1,0 +1,446 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+index 540e43487..4b58ccccc 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+@@ -123,7 +123,7 @@ function nativeCodexWorkerPrompt(extra = {}) {
+ // typed NGHS-CANDIDATE-MISMATCH and publishes nothing.
+ const generatedRoots = [];
+ process.once("exit", () => { for (const root of generatedRoots) rmSync(root, { recursive: true, force: true }); });
+-function generatedCodexFixture(label) {
++function generatedCodexFixture(label, { effort = "high" } = {}) {
+   const root = realpathSync(mkdtempSync(join(nativeContractFixtureParent(), `guard-dispatch-native-${label}-`)));
+   generatedRoots.push(root);
+   const pipelineUserSource = readFileSync(join(nativeContractFixtureRepositoryRoot(), "pipeline.user.yaml"), "utf8").replace("gates:\n", "gates:\n  human_approval: chat\n");
+@@ -140,11 +140,26 @@ function generatedCodexFixture(label) {
+   const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg.json"], {
+     observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
+     resolveBaseline: () => ({ status: "ready", entries: [] }),
+-    codexRoute: (taskRoute) => ({ taskRoute, runner: "codex", role: "worker", effort: "high", state: "default", selector: { kind: "model-id", value: "gpt-6-luna" } }),
++    codexRoute: (taskRoute) => ({ taskRoute, runner: "codex", role: "worker", effort, state: "default", selector: { kind: "model-id", value: "gpt-6-luna" } }),
+   });
+   assert.equal(built.ok, true, `the generator must build the fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
+   return { root, text: built.text };
+ }
++// C66 WP-6: a SECOND generated Codex briefing (another dispatch id and write scope) of the same fixture repository, for the launch handshake.
++function secondCodexBriefing(root) {
++  writeFileSync(join(root, "scratch", "pkg2.json"), JSON.stringify({
++    id: "GD15N-CODEX-SECOND", item: "unit-item", criterion: "AC-1", agentType: "goldfish-implementor", runner: "codex", modelId: "gpt-6-luna", modelWhy: "role default",
++    check: "src/change.test.mjs", paths: ["src/second.mjs"], newFiles: ["src/second.mjs"], spec: "specs/unit/spec.md", title: "Second fixture title", ac: "AC-1", goal: "Second fixture goal text.",
++    context: ["`src/second.mjs` -- the second module."], targeted: ["`node --test src/change.test.mjs` (green)"], forbidden: ["Fixture forbidden rule."], stops: ["Fixture stop rule."],
++  }));
++  const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg2.json"], {
++    observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
++    resolveBaseline: () => ({ status: "ready", entries: [] }),
++    codexRoute: (taskRoute) => ({ taskRoute, runner: "codex", role: "worker", effort: "high", state: "default", selector: { kind: "model-id", value: "gpt-6-luna" } }),
++  });
++  assert.equal(built.ok, true, `the generator must build the second fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
++  return built.text;
++}
+ const pendingCodexFiles = (root) => {
+   const privateDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+   return existsSync(privateDir) ? readdirSync(privateDir).filter((name) => name.startsWith("pending-codex-") && name.endsWith(".json")).map((name) => join(privateDir, name)) : [];
+@@ -230,8 +245,8 @@ function codexEnv(root, session = CODEX_SESSION) {
+   delete env.CODEX_SESSION_ID;
+   return env;
+ }
+-function runPrepare(root, briefingRelative, session = CODEX_SESSION) {
+-  const res = spawnSync(process.execPath, [PREPARE, "prepare", "--root", root, "--briefing", briefingRelative], { encoding: "utf8", env: codexEnv(root, session) });
++function runPrepare(root, briefingRelative, session = CODEX_SESSION, extraEnv = {}) {
++  const res = spawnSync(process.execPath, [PREPARE, "prepare", "--root", root, "--briefing", briefingRelative], { encoding: "utf8", env: { ...codexEnv(root, session), ...extraEnv } });
+   let json = null;
+   try { json = JSON.parse(res.stdout.trim().split("\n").filter(Boolean).at(-1) ?? ""); } catch { /* the assertion below names it */ }
+   return { code: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", json };
+@@ -340,7 +355,101 @@ manualCheck("GDW09 G20-63 the SubagentStop finalizer host-commits the Codex chil
+   assert.notEqual(execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(), candidate, "HEAD moved by the host commit");
+ });
+ 
+-assert.equal(cases.length, 9, "the native-worker dispatch regression corpus must register nine cases (G20-63 adds five)");
++// C66 WP-6 (AC-175; greenfield F4: Codex children ran unbound when several prepared dispatches were open at once). These cases are written from the
++// plan's S2/S3 changes, not from the implementation: the launch handshake is serial (one unclaimed prepared dispatch per session), a route mismatch is
++// refused at preparation before any state exists, and the by-reference spawn message is off unless the route switch says it is supported.
++const privateStateNames = (root) => readdirSync(join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit")).sort();
++manualCheck("GDW10 C66-WP6 the Codex launch handshake refuses a second prepare while the first prepared dispatch is unclaimed and admits it once that child started", () => {
++  const { root } = preparedFixture("handshake");
++  writeFileSync(join(root, "scratch", "briefing-second.md"), secondCodexBriefing(root));
++  const first = runPrepare(root, "scratch/briefing-prep.md");
++  assert.equal(first.code, 0, `${first.stdout} ${first.stderr}`);
++  const stateBefore = privateStateNames(root), queueBefore = queueRows(root).join(",");
++  const refused = runPrepare(root, "scratch/briefing-second.md");
++  assert.equal(refused.code, 2, `a second dispatch is refused while the first is unclaimed: ${refused.stdout}`);
++  assert.equal(refused.json.status, "rejected");
++  assert.equal(refused.json.code, "CODEX-PREPARE-UNCLAIMED-PENDING");
++  assert.match(refused.json.reason, /GD15N-CODEX-WORKER/u, "the refusal names the dispatch that is still unclaimed");
++  assert.match(refused.json.repair, /spawn_agent/u, "the repair says to spawn the prepared dispatch first");
++  assert.match(refused.json.repair, /parallel/u, "the repair says workers still run in parallel");
++  assert.deepEqual(privateStateNames(root), stateBefore, "a refusal leaves no state: no pending state, no association");
++  assert.equal(queueRows(root).join(","), queueBefore, "a refusal writes no queue row");
++  assert.equal(existsSync(join(root, "evidence", "dispatch-route-GD15N-CODEX-SECOND.json")), false, "a refusal writes no route record");
++  assert.equal(runPrepare(root, "scratch/briefing-prep.md").code, 0, "preparing the SAME dispatch again stays idempotent and is not a second dispatch");
++  const start = { hook_event_name: "SubagentStart", agent_id: "c66wp6-agent-1", agent_type: "worker", model: "gpt-6-luna" };
++  assert.equal(runHost(root, start).code, 0);
++  const next = runPrepare(root, "scratch/briefing-second.md");
++  assert.notEqual(next.json?.code, "CODEX-PREPARE-UNCLAIMED-PENDING", `once the first child is bound the handshake no longer blocks: ${next.stdout}`);
++  // The fixture's second slice is a dependent of the first one (same item), so the guard's own admission still holds it until the first is integrated:
++  // that is the guard judging it, i.e. the handshake no longer stands in the way. The prepared-after-claim path of an independent dispatch is the unit case NGHS05B.
++  assert.equal(next.json?.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD", `the guard, not the handshake, now judges the second dispatch: ${next.stdout}`);
++});
++manualCheck("GDW11 C66-WP6 a model or effort that differs from the configured route is refused at preparation with its own typed code and leaves no state", () => {
++  const { root, text } = generatedCodexFixture("route-mismatch", { effort: "medium" });
++  writeFileSync(join(root, "scratch", "briefing-prep.md"), text);
++  const refused = runPrepare(root, "scratch/briefing-prep.md");
++  assert.equal(refused.code, 2, `a briefing whose route differs from the configured one is refused before any spawn: ${refused.stdout}`);
++  assert.equal(refused.json.status, "rejected");
++  assert.equal(refused.json.code, "CODEX-PREPARE-ROUTE-MISMATCH");
++  assert.match(refused.json.repair, /dispatch-briefing\.mjs/u, "the repair says to regenerate the briefing from the configured route");
++  assert.equal(pendingCodexFiles(root).length, 0, "no pending state");
++  assert.equal(queueRows(root).includes("GD15N-CODEX-WORKER"), false, "no queue row");
++  assert.equal(existsSync(routeRecordPath(root)), false, "no route record");
++});
++manualCheck("GDW12 C66-WP6 the spawn message is the full briefing by default and a short verified pointer only when the route switch says it is supported", () => {
++  const { root, text } = preparedFixture("pointer");
++  const digest = createHash("sha256").update(text, "utf8").digest("hex");
++  const off = runPrepare(root, "scratch/briefing-prep.md");
++  assert.equal(off.code, 0, `${off.stdout} ${off.stderr}`);
++  assert.equal(off.json.spawn_agent.message, text, "route off: the full briefing bytes, as before");
++  assert.equal(off.json.briefingDelivery, "full-text", "the answer says which form it carries");
++  const on = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "supported" });
++  assert.equal(on.code, 0, `${on.stdout} ${on.stderr}`);
++  assert.equal(on.json.briefingDelivery, "pointer");
++  assert.equal(on.json.briefingSha256, digest, "the prepared answer records the briefing digest");
++  const message = on.json.spawn_agent.message;
++  assert.ok(message.length < 400, `the pointer message is short (${message.length} characters)`);
++  assert.ok(message.includes(`pipeline-briefing-file: scratch/briefing-prep.md sha256=${digest}`), "the message names the file and its digest");
++  assert.ok(message.includes("<!-- pipeline-briefing-generator:v1 sha256="), "the message keeps the generator marker line");
++  assert.ok(!message.includes("NATIVE HOST-COMMIT RULE"), "the briefing body does not travel through the model");
++  assert.equal(on.json.spawn_agent.agent_type, "worker");
++  assert.equal(pendingCodexFiles(root).length, 1, "the pointer route prepares the same single pending state");
++  const wrong = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "yes" });
++  assert.equal(wrong.json.briefingDelivery, "full-text", "only the exact value `supported` opens the route; anything else keeps the full text");
++});
++
++manualCheck("GDW13 C66-WP6 the stop of a child launched by pointer commits an unchanged briefing file and refuses the host commit, with a typed code and no commit, when the file changed after preparation", () => {
++  for (const changed of [false, true]) {
++    const { root } = preparedFixture(changed ? "pointer-changed" : "pointer-intact");
++    for (const [name, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) execFileSync("git", ["config", name, value], { cwd: root });
++    const candidate = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
++    const prepared = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "supported" });
++    assert.equal(prepared.code, 0, `${prepared.stdout} ${prepared.stderr}`);
++    assert.equal(prepared.json.briefingDelivery, "pointer");
++    const start = { hook_event_name: "SubagentStart", agent_id: "c66wp6-agent-ptr", agent_type: "worker", model: "gpt-6-luna" };
++    const bound = runHost(root, start);
++    assert.equal(bound.code, 0);
++    assert.equal(bound.stdout, "", `a bound child gets no notice; the start must bind it with the extra digest record in place: ${bound.stdout} ${bound.stderr}`);
++    assert.ok(readdirSync(join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit")).some((name) => name.startsWith("agent-codex-")), `the start wrote its agent binding: ${bound.stderr}`);
++    writeFileSync(join(root, "src", "change.mjs"), "// C66 WP-6 pointer child change\nexport const value = 'expected';\n");
++    if (changed) writeFileSync(join(root, "scratch", "briefing-prep.md"), `${readFileSync(join(root, "scratch", "briefing-prep.md"), "utf8")}\nEdited after the briefing was prepared.\n`);
++    const last = JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "GD15N-CODEX-WORKER", candidateCommit: candidate, outcome: "succeeded",
++      report: "Implemented the fixture change.", changedPaths: ["src/change.mjs"] });
++    const stop = runHost(root, { hook_event_name: "SubagentStop", agent_id: "c66wp6-agent-ptr", agent_type: "worker", model: "gpt-6-luna", last_assistant_message: last });
++    assert.equal(stop.code, 0, "a stop hook never blocks the stop itself");
++    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
++    if (changed) {
++      assert.match(stop.stderr, /NGHF-BRIEFING-FILE-CHANGED/u, `a briefing file changed after preparation is refused at the stop: ${stop.stderr}`);
++      assert.match(stop.stderr, /scratch\/briefing-prep\.md/u, "the refusal names the file");
++      assert.equal(head, candidate, "no host commit is made");
++    } else {
++      assert.match(stop.stderr, /Goldfish host commit verified/u, `an unchanged briefing file commits as before: ${stop.stderr}`);
++      assert.notEqual(head, candidate, "HEAD moved by the host commit");
++    }
++  }
++});
++
++assert.equal(cases.length, 13, "the native-worker dispatch regression corpus must register thirteen cases (G20-63 adds five, C66 WP-6 adds four)");
+ 
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+diff --git a/plugins/pipeline-core/hooks/native-goldfish-host.mjs b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+index 4f0bc0a17..e50953c50 100644
+--- a/plugins/pipeline-core/hooks/native-goldfish-host.mjs
++++ b/plugins/pipeline-core/hooks/native-goldfish-host.mjs
+@@ -6,7 +6,9 @@ import { join } from "node:path";
+ import { describeGrantRecord, isValidGrantAgentId } from "../lib/dispatch-budget-core.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+-import { integrateNativeGoldfishItemDelivery, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
++import { createHash } from "node:crypto";
++import { CODEX_POINTER_RECORD_SUBDIRS } from "../lib/briefing-file-reference.mjs";
++import { integrateNativeGoldfishItemDelivery, nativeGoldfishHostStateInternals, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
+ import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
+ export { readNativeGoldfishStopFailure };
+ import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
+@@ -42,6 +44,31 @@ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir:
+ if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
+ 
+ 
++/**
++ * C66 WP-6 (S3): a Codex child launched from a pointer message read its briefing from the prepared file. The prepare command keeps a private record
++ * (path and sha256, keyed by the prepared token); at the child's stop the file must still match it, else no host commit is made. `null` when the stop is
++ * not a Codex stop, the child was not launched by pointer (no record) or its pending state cannot be read (the finalizer then decides, as before).
++ */
++export function codexPointerBriefingCheck({ root, commonDir, input } = {}) {
++  try {
++    if (input?.hook_event_name !== "SubagentStop") return null;
++    // Plain private reads, not readNativeCodexPending: that one authenticates a delivery state under the registry lock, which the finalizer does itself.
++    const { key, readPrivate } = nativeGoldfishHostStateInternals;
++    let association, pending, record;
++    try {
++      association = readPrivate(commonDir, key("agent", "codex", `${input.session_id}\0${input.agent_id}`)).value;
++      if (!/^pending-codex-[A-Za-z0-9._-]+\.json$/u.test(association?.pendingFile ?? "")) return null;
++      pending = { state: readPrivate(commonDir, association.pendingFile).value };
++      record = readPrivate(commonDir, key("briefing", "codex", pending.state.toolUseId), [...CODEX_POINTER_RECORD_SUBDIRS]).value;
++    } catch { return null; }
++    const parts = typeof record?.path === "string" ? record.path.split("/") : [];
++    if (parts[0] !== "scratch" || parts.length < 2 || parts.includes("..") || parts.includes("") || !/^[a-f0-9]{64}$/u.test(record.sha256 ?? "")) return null;
++    let actual = null;
++    try { actual = createHash("sha256").update(readFileSync(join(root, ...parts)).toString("utf8"), "utf8").digest("hex"); } catch { actual = null; }
++    return actual === record.sha256 ? null : { code: "NGHF-BRIEFING-FILE-CHANGED", dispatchId: pending.state.binding?.dispatchId ?? record.dispatchId ?? null, path: record.path };
++  } catch { return null; }
++}
++
+ /** Called by the original Elephant host return adapter after actual checks.
+  * This readback never runs ordinary checks again or trusts terminal prose. */
+ export function qualifyNativeGoldfishHookDelivery({root,result,deadlineMs=null}={}) {
+@@ -230,6 +257,9 @@ function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null)
+     const prepared = typeof result.preparationCode === "string" ? ` The pre-launch preparation failed with ${result.preparationCode}.` : "";
+     return `Goldfish host commit was not completed (${result.code}): ${why}.${prepared} No commit or authorship record is claimed. Recovery: ${recoverySentence(result.dispatchId, { root })} scripts/dispatch-record-write.mjs still refuses a v4 authored-commit Claude record without host observation.`;
+   }
++  if (result.code === "NGHF-BRIEFING-FILE-CHANGED") {
++    return `Goldfish host commit was not completed (${result.code}): the briefing file ${String(result.briefingPath).slice(0, 200)} no longer matches the digest recorded when this by-reference Codex dispatch was prepared, so the child may have worked from different bytes. No commit or authorship record is claimed. Repair: restore the file to the prepared bytes (build it again from the same package with dispatch-briefing.mjs), verify the child's diff, then ${recoverySentence(result.dispatchId, { root })}`;
++  }
+   if (result.code === "NGHF-COMMIT-EXCEPTION") {
+     return `Goldfish host commit was not completed (${result.code}). No commit or authorship record is claimed; inspect the worktree (Git may have changed).${healSentence(failureReason(result), result)} Recovery: ${recoverySentence(result.dispatchId ?? result.stopDispatchId, { root })}${describeFailureDetail(result.detail)}`;
+   }
+@@ -325,7 +355,10 @@ if (isDirectInvocation(import.meta.url)) {
+     } catch { /* fall through to the Goldfish route, which treats a non-Goldfish stop as not applicable */ }
+   }
+   let result;
+-  try {
++  const changedBriefing = runner === "codex" ? codexPointerBriefingCheck({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(),
++    commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
++  if (changedBriefing) result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
++  else try {
+     result = finalizeNativeGoldfishHostReturn({ runner,
+       root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
+   } catch { result = { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION" }; }
+diff --git a/plugins/pipeline-core/lib/briefing-file-reference.mjs b/plugins/pipeline-core/lib/briefing-file-reference.mjs
+index 6b7a5a387..254327a5f 100644
+--- a/plugins/pipeline-core/lib/briefing-file-reference.mjs
++++ b/plugins/pipeline-core/lib/briefing-file-reference.mjs
+@@ -108,6 +108,24 @@ export function loadReferencedBriefing({ root, prompt, subagentType, readFile =
+   return { ok: true, text, path: ref.path };
+ }
+ 
++/**
++ * C66 WP-6: where the prepare command keeps its digest record of a by-reference Codex dispatch (under the Git common directory, like the pending states).
++ * Deliberately NOT inside native-goldfish-host-commit/: that directory is inventoried against a closed list of entry names and an extra file refuses every start.
++ */
++export const CODEX_POINTER_RECORD_SUBDIRS = Object.freeze(["agent-pipeline", "run", "codex-briefing-by-reference"]);
++
++/** C66 WP-6: the one fixed sentence that follows the two pointer lines in a Codex spawn message. */
++export const CODEX_POINTER_SENTENCE = "Read that file now and follow it as your whole briefing.";
++
++/**
++ * C66 WP-6: the Codex spawn message by reference (marker line, pointer line, the fixed sentence), or null when the text carries no generator marker
++ * line. The Claude pointer prompt above stays exactly two lines; only a Codex message, which no PreToolUse hook expands, carries the sentence.
++ */
++export function renderCodexPointerMessage({ text, path }) {
++  if (!text.split("\n").some(anyMarkerLine)) return null;
++  return `${renderPointerPrompt({ text, path })}${CODEX_POINTER_SENTENCE}\n`;
++}
++
+ /** The exact pointer prompt for a generated briefing file (marker line + pointer line). */
+ export function renderPointerPrompt({ text, path }) {
+   const marker = text.split("\n").find(anyMarkerLine);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index dece48b13..20fc2ed4e 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -310,10 +310,15 @@ function claimedCodexPendingFiles(commonDir, dir, sessionId) {
+  * G20-63: the pending Codex state of this session and dispatch that no started agent has claimed yet, or null-like `{ok:false}`.
+  * `binding` (optional) must equal the stored binding byte for byte, so a changed briefing of the same dispatch id is not "the same".
+  * Used by the Codex prepare command's readback and by the idempotent preparation below; it only reads private files.
++ * C66 WP-6 (the serial launch handshake): with `exceptDispatchId` instead of `dispatchId` it answers the other question, "does ANOTHER dispatch of this
++ * session still wait for its child?": the newest unclaimed state of a different dispatch whose bind window (`nowEpochMs`, default now) has not passed.
++ * The bind rule itself is untouched: it still refuses two unclaimed states of one session and type as ambiguous.
+  */
+-export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, binding } = {}) {
++export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, binding, exceptDispatchId, nowEpochMs } = {}) {
+   try {
+-    if (!ID.test(sessionId ?? "") || !ID.test(dispatchId ?? "")) return fail("NGHS-CODEX-PENDING-INPUT");
++    const others = exceptDispatchId !== undefined;
++    if (!ID.test(sessionId ?? "") || (others ? dispatchId !== undefined || !ID.test(exceptDispatchId ?? "") : !ID.test(dispatchId ?? ""))) return fail("NGHS-CODEX-PENDING-INPUT");
++    const now = Number.isSafeInteger(nowEpochMs) ? nowEpochMs : Date.now();
+     const dir = privateDirectory(commonDir, false);
+     const claimed = claimedCodexPendingFiles(commonDir, dir, sessionId);
+     const found = [];
+@@ -322,9 +327,10 @@ export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, bi
+       try {
+         const { value, sha256 } = readPrivate(commonDir, filename);
+         if (nativeStateSchema(value.schema) && value.runner === "codex" && value.sessionId === sessionId && value.agentId === null
+-          && value.binding?.dispatchId === dispatchId && Number.isSafeInteger(value.createdAtMs)
++          && (others ? ID.test(value.binding?.dispatchId ?? "") && value.binding.dispatchId !== exceptDispatchId : value.binding?.dispatchId === dispatchId)
++          && Number.isSafeInteger(value.createdAtMs) && (!others || now - value.createdAtMs <= codexBindWindowMs(value.toolUseId))
+           && (binding === undefined || JSON.stringify(value.binding) === JSON.stringify(binding))) {
+-          found.push({ ok: true, code: "NGHS-CODEX-PENDING-FOUND", filename, sha256, createdAtMs: value.createdAtMs, toolUseId: value.toolUseId });
++          found.push({ ok: true, code: "NGHS-CODEX-PENDING-FOUND", filename, sha256, createdAtMs: value.createdAtMs, toolUseId: value.toolUseId, dispatchId: value.binding.dispatchId });
+         }
+       } catch { /* corrupt private evidence is never a match */ }
+     }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index a57e1c708..dd5cd09ff 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -10,7 +10,7 @@ import { tmpdir, devNull } from "node:os";
+ import { dirname, join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+-import { bindNativeCodexStart, prepareNativeGoldfishHostState,
++import { bindNativeCodexStart, findUnclaimedCodexPending, prepareNativeGoldfishHostState,
+   readNativeCodexPending, readNativeGoldfishPending } from "./native-goldfish-host-state.mjs";
+ import { NATIVE_GOLDFISH_HOST_DIRECTIVE, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ import { resolveGovernedItemQueue, executeGovernedItemDeliveryChecks, inspectGovernedItemDeliveryChecks, prepareGovernedItemQueue, checkpointNativeGoldfishItemDelivery, inspectNativeGoldfishItemDelivery, cancelNativeGoldfishItemDelivery, integrateNativeGoldfishItemDelivery, requalifyNativeGoldfishItemDelivery, amendNativeGoldfishItemWriteScope, observeGovernedItemIntegrationReadiness, readOrchestratorCommitIntegratedSlices, sessionAuthorityRegistryAbsent, createNativeGoldfishAuthorityProducerPort, heldDependencyReason, cancelUnstartedGovernedItemSlice, rollbackGovernedItemQueue } from "./native-goldfish-host-state.mjs";
+@@ -473,6 +473,31 @@ const cases = [
+     assert.equal(bindNativeCodexStart({ commonDir: join(root, ".git"), input: start,
+       nowEpochMs: 121_002 }).ok, true);
+   }) },
++  // C66 WP-6 (S2 change A, AC-175): the question the Codex prepare handshake asks. The bind rule itself (two unclaimed states of one session and type
++  // stay ambiguous, NGHS03) is unchanged; this only reads the same private states to say whether ANOTHER dispatch of this session still waits for its child.
++  { id: "NGHS05B", name: "the Codex handshake question names another unclaimed dispatch of the session inside its bind window and nothing else", run: () => fixture(({ root, commit, tree, dependencies }) => {
++    const commonDir = join(root, ".git");
++    const a = makeBinding({ dispatchId: "TASK-CODEX-HS-A", commit, tree, runner: "codex" });
++    assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
++      input: toolInput("codex", { root, session: "session-hs", toolUseId: "tool-hs-a", binding: a }) }, { ...dependencies, nowEpochMs: () => 1_000 }).ok, true);
++    const ask = (extra) => findUnclaimedCodexPending({ commonDir, sessionId: "session-hs", nowEpochMs: 2_000, ...extra });
++    const other = ask({ exceptDispatchId: "TASK-CODEX-HS-B" });
++    assert.equal(other.ok, true, "another dispatch is waiting");
++    assert.equal(other.dispatchId, "TASK-CODEX-HS-A");
++    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-A" }).code, "NGHS-CODEX-PENDING-ABSENT", "the same dispatch is not another dispatch (an idempotent prepare is never blocked)");
++    assert.equal(findUnclaimedCodexPending({ commonDir, sessionId: "session-hs-other", exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 2_000 }).code, "NGHS-CODEX-PENDING-ABSENT", "another session's state never blocks");
++    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 1_000 + 120_001 }).code, "NGHS-CODEX-PENDING-ABSENT", "a state whose bind window passed no longer blocks");
++    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 1_000 + 120_000 }).ok, true, "the window is inclusive, as in the bind rule");
++    assert.equal(findUnclaimedCodexPending({ commonDir, sessionId: "session-hs", dispatchId: "TASK-CODEX-HS-A" }).ok, true, "the lookup by dispatch id keeps its shape");
++    assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart", session_id: "session-hs", agent_id: "child-hs-1", agent_type: a.agentType, model: a.model }, nowEpochMs: 2_000 }).ok, true);
++    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B" }).code, "NGHS-CODEX-PENDING-ABSENT", "once its child started the state is claimed and no longer blocks");
++    const p = makeBinding({ dispatchId: "TASK-CODEX-HS-P", commit, tree, runner: "codex" });
++    const prepared = prepareNativeGoldfishHostState({ root, runner: "codex",
++      input: toolInput("codex", { root, session: "session-hs", toolUseId: `prepared-codex-${"a".repeat(64)}`, binding: p }) }, { ...dependencies, nowEpochMs: () => 10_000 });
++    assert.equal(prepared.ok, true, prepared.code);
++    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 10_000 + 300_000 }).dispatchId, "TASK-CODEX-HS-P", "a prepared-token state keeps its longer 300 s window");
++    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 10_000 + 300_001 }).code, "NGHS-CODEX-PENDING-ABSENT");
++  }) },
+ 
+   {id:"NGHS06",name:"governed approved course refuses missing and legacy queue independently of fanout environment",run:()=>fixture(({root,commit,tree,dependencies})=>{
+     const controller=createGovernanceScopeController({hostStateRoot:join(root,"fixture-host")});
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index 157599782..d5c0bfcc4 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -36,7 +36,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
+ import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
+-import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending } from "../lib/native-goldfish-host-state.mjs";
++import { CODEX_POINTER_RECORD_SUBDIRS, loadReferencedBriefing, renderCodexPointerMessage, renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
++import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending, nativeGoldfishHostStateInternals } from "../lib/native-goldfish-host-state.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+ 
+@@ -50,6 +51,20 @@ const clean = (text, max) => String(text).replace(/[\u0000-\u001f\u007f]+/gu, "
+ // The one digest definition of the briefing text (guard-dispatch briefingSha256): CRLF normalised to LF, nothing else.
+ const briefingDigest = (text) => createHash("sha256").update(text.replace(/\r\n/gu, "\n"), "utf8").digest("hex");
+ const rejected = (code, reason, repair) => ({ schema: CODEX_PREPARE_SCHEMA, status: "rejected", code, reason, ...(repair ? { repair } : {}), modelCalls: 0 });
++// C66 WP-6 (S3): the spawn message may be a verified pointer to the prepared briefing file instead of the retyped briefing. No host probe of Codex start
++// context has run (not probed), so the route is OFF unless this exact value is set; any other value keeps the full text. The stop hook re-checks the digest.
++export const CODEX_BRIEFING_BY_REFERENCE_ENV = "PIPELINE_CODEX_BRIEFING_BY_REFERENCE";
++export const CODEX_BRIEFING_BY_REFERENCE_SUPPORTED = "supported";
++export const CODEX_POINTER_RECORD_SCHEMA = "pipeline.codex-briefing-by-reference.v1";
++const rawSha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
++/** The private record of a pointer delivery, keyed by the prepared token; the SubagentStop hook compares the file with it. `false` when it cannot be kept. */
++function recordPointerBriefing({ commonDir, pendingToken, sessionId, dispatchId, path, sha256 }) {
++  const { key, writeExclusive, readPrivate } = nativeGoldfishHostStateInternals;
++  const name = key("briefing", "codex", pendingToken);
++  const subdirs = [...CODEX_POINTER_RECORD_SUBDIRS];
++  try { writeExclusive(commonDir, name, { schema: CODEX_POINTER_RECORD_SCHEMA, sessionId, dispatchId, path, sha256 }, subdirs); return true; }
++  catch { try { return readPrivate(commonDir, name, subdirs).value.sha256 === sha256; } catch { return false; } }
++}
+ 
+ function readBriefing(root, relativePath) {
+   const fail = (reason) => rejected("CODEX-PREPARE-BRIEFING-FILE", reason,
+@@ -86,13 +101,35 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   if (!observeGovernanceScope({ rootDir: physicalRoot }).requiresEnforcement) {
+     return { schema: CODEX_PREPARE_SCHEMA, status: "not-applicable", code: "CODEX-PREPARE-NOT-GOVERNED",
+       reason: "this repository is not enrolled in Pipeline governance, so no admission applies and no state was written",
+-      spawn_agent: { agent_type: agentType, message: text }, modelCalls: 0 };
++      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text }, modelCalls: 0 };
+   }
+   const identity = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
+   if (!identity.ok) {
+     return rejected("CODEX-PREPARE-SESSION-UNAVAILABLE", `the Codex session id is unavailable (${identity.code})`,
+       "run this command from the Codex session's own shell (it exposes CODEX_THREAD_ID); the pending state is bound to that session, and a shell outside it cannot prepare a dispatch for it");
+   }
++  const commonDir = resolveGitCommonDir(physicalRoot);
++  const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
++  // C66 WP-6 (S2 change A, greenfield F4): the launch handshake is serial. A started child is matched to its prepared state by session, agent type, model and
++  // age only (the start event carries no dispatch id), so a second unclaimed state of this session would leave a child unbound. Refuse BEFORE the admission
++  // runs (a refusal leaves no state); the same dispatch prepared again is idempotent and never "another dispatch"; a state whose window passed does not block.
++  const waiting = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId }) : null;
++  if (waiting?.ok) {
++    return rejected("CODEX-PREPARE-UNCLAIMED-PENDING",
++      `this session still holds the prepared dispatch ${waiting.dispatchId}, whose child has not started yet; a child is bound to its prepared state by session, agent type and model only, so a second prepared dispatch would leave one child unbound`,
++      `spawn the prepared dispatch ${waiting.dispatchId} first (spawn_agent with the agent_type and message of its prepare answer, within its ${Math.round(NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS / 1000)} second bind window), then run this prepare again; workers still run in parallel, only the launch handshake is one at a time. If that spawn will not happen, this refusal ends when its bind window passes`);
++  }
++  // C66 WP-6 (S3): the route that hands the child a pointer instead of the retyped briefing is verified BEFORE the admission too, so a pointer that does not
++  // verify leaves no state. Off unless the switch above says it is supported.
++  const byReference = env[CODEX_BRIEFING_BY_REFERENCE_ENV] === CODEX_BRIEFING_BY_REFERENCE_SUPPORTED;
++  const pointerMessage = byReference ? renderCodexPointerMessage({ text, path: briefing }) : null;
++  if (byReference) {
++    const loaded = pointerMessage === null ? null : loadReferencedBriefing({ root: physicalRoot, prompt: renderPointerPrompt({ text, path: briefing }), subagentType: "worker" });
++    if (!loaded?.ok || loaded.text !== text) {
++      return rejected("CODEX-PREPARE-POINTER-UNVERIFIED", `the briefing file does not verify as a pointer target (${loaded?.code ?? "no generator marker line"}${loaded?.message ? `: ${clean(loaded.message, 300)}` : ""})`,
++        `regenerate the briefing with node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> --out ${briefing} and run prepare again; without the by-reference switch the full briefing text is returned`);
++    }
++  }
+   // Each prepare names its pending state with a fresh token (the briefing digest and the time), so a state whose bind window passed never
+   // collides with the next prepare; a reused state keeps the token it was written with, and that one is reported below.
+   const freshToken = `prepared-codex-${createHash("sha256").update(`${briefingDigest(text)}\0${Date.now()}`).digest("hex")}`;
+@@ -106,13 +143,18 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+       "run the same command again; if it repeats, inspect the session authority with node <plugin-root>/scripts/session-authority-repair.mjs inspect --root <repository-root>");
+   }
+   if (ran.status === 2) {
++    // C66 WP-6 (S2 change B): the admission already compares the briefing's model and effort with the configured route and refuses a difference here, at
++    // preparation and before any spawn, but under a generic code (SDC-AUTHORITY-UNAVAILABLE). Name it, and name the repair that fixes it.
++    if (/native-configured-route-mismatch/u.test(stderr)) {
++      return rejected("CODEX-PREPARE-ROUTE-MISMATCH",
++        `the briefing's model or effort (${parsed.ok ? `${clean(parsed.binding.model, 60)} / ${clean(parsed.binding.effort, 20)}` : "unreadable"}) differs from the route configured for this role, or the route is not in its default state, or the checkout is not on a branch; a Codex child launched like this would be refused its host commit at the stop (${clean(stderr, 600)})`,
++        "regenerate the briefing with node <plugin-root>/scripts/dispatch-briefing.mjs build (it reads the configured route), make sure the checkout is on a branch, and run prepare again; a refusal leaves no state. A route that should change is changed by the PO in pipeline.user.yaml, never in the briefing");
++    }
+     const code = /BLOCKED \(guard-dispatch[^)]*\): ([A-Za-z0-9][A-Za-z0-9._-]{0,63}):/u.exec(stderr)?.[1] ?? "CODEX-PREPARE-GUARD-REFUSED";
+     return rejected(code, clean(stderr, 1500), "the refusal text carries its own repair; fix the briefing or the state it names, then run prepare again (a refusal leaves no state)");
+   }
+   // Exit 0 does not prove a pending state exists: the guard also admits a dispatch whose native preparation failed with a WARNING.
+-  const commonDir = resolveGitCommonDir(physicalRoot);
+   try { recordSplitWaveLaunches({ commonDir, prompts: [text] }); } catch { /* diagnostic wave tracking */ }
+-  const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
+   const pending = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, dispatchId }) : null;
+   if (!pending?.ok) {
+     return rejected("CODEX-PREPARE-NOT-PREPARED", `the admission ran but left no pending state for this session${stderr.trim() === "" ? "" : `: ${clean(stderr, 800)}`}`,
+@@ -121,11 +163,16 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   const bindWindowSeconds = Math.round(NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS / 1000);
+   const warnings = stderr.trim() === "" ? [] : [clean(stderr, 1500)];
+   const preparedToken = pending.toolUseId;
+-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds,
+-    spawn_agent: { agent_type: agentType, message: text },
++  // C66 WP-6 (S3): the pointer is delivered only when its private digest record is kept (the stop hook compares the file with it); otherwise the full text.
++  const briefingSha256 = rawSha256(text);
++  const pointer = pointerMessage !== null && recordPointerBriefing({ commonDir, pendingToken: preparedToken, sessionId: identity.sessionId, dispatchId, path: briefing, sha256: briefingSha256 });
++  if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
++  const briefingDelivery = pointer ? "pointer" : "full-text";
++  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, briefingSha256,
++    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text },
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+     ...(warnings.length > 0 ? { warnings } : {}),
+-    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (the verified briefing bytes) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
++    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"}) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
+     modelCalls: 0 };
+ }
+ 
