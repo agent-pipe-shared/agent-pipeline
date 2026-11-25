@@ -726,7 +726,12 @@ function executeHumanApprovalCore(args, dependencies = {}) {
     // confirmation remains the only human gate in that case, and removing it too
     // would leave none.
     revalidateSigningDisclosure();
-    confirmBeforeSigning(confirmationLines, paths.privateKey, dependencies, humanFacingLanguage);
+    // C66-SIGNONCE: kept inline (pinned by C30J-J12); confirmBeforeSigning applies the identical rule to the other signing commands.
+    if (isPrivateKeyPassphraseProtected(paths.privateKey, dependencies)) {
+      printDisclosureOnly(confirmationLines, humanFacingLanguage);
+    } else {
+      requireExplicitConfirmation(confirmationLines, dependencies, humanFacingLanguage);
+    }
     // A shared external key directory is normal: it must never make one
     // ceremony overwrite the proof returned by an earlier ceremony.  The
     // digest is already the signed identity, so use it in every authoritative
