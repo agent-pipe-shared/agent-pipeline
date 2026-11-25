@@ -1,0 +1,311 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index 56a18a5de..0fd4bccf9 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -45,7 +45,9 @@ function commitSplitSection(split) {
+   }
+   return "\n## Commits of the feature range\n\nThe commits of the feature range could not be counted at the time this bundle was built; no count is stated.\n";
+ }
+-function auditorReadme(manifest, commitSplit) {
++function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`) {
++  // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
++  const where = String(outputPath).replace(/\/+$/u, "");
+   const artifactLines = manifest.artifacts.map((artifact) => `- \`${artifact.path}\` (source: \`${artifact.sourcePath}\`, SHA-256: \`${artifact.sha256}\`)`).join("\n");
+   return `# Audit bundle: ${manifest.bundleId}
+ 
+@@ -55,7 +57,7 @@ This directory is a candidate-bound audit bundle. It contains the copied artifac
+ 
+ - Commit: \`${manifest.candidate.commit}\`
+ - Tree: \`${manifest.candidate.tree}\`
+-- Bundle directory convention: \`audit-bundles/${manifest.bundleId}/\` (the producer may choose another explicit output path).
++- Bundle directory: \`${where}/\`
+ 
+ ## Artifacts
+ 
+@@ -65,9 +67,9 @@ ${evidenceSection(manifest)}${proofsSection(manifest)}${evidenceIndexSection(man
+ 
+ Prerequisites: Node.js and a copy of the repository containing \`plugins/pipeline-core/scripts/audit-bundle.mjs\`; no network, provider, key, or deployment access is required.
+ 
+-From that repository checkout, with this bundle copied to \`audit-bundles/${manifest.bundleId}\`:
++From that repository checkout, with this bundle copied to \`${where}\`:
+ 
+-\`node plugins/pipeline-core/scripts/audit-bundle.mjs verify --bundle ./audit-bundles/${manifest.bundleId}\`
++\`node plugins/pipeline-core/scripts/audit-bundle.mjs verify --bundle ./${where}\`
+ 
+ The command exits 0 only for \`verified\` and nonzero for \`invalid\` or a command error. A verified result means the manifest shape, listed artifact bytes, and this README's recorded digest were internally consistent at verification time. An invalid result includes findings naming the failed check.
+ 
+@@ -524,7 +526,7 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
+   const baseManifest = { schema: "pipeline.audit-bundle-manifest.v1", bundleId: plan.bundleId, candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, artifacts: plan.artifacts.map((entry) => ({ path: entry.bundlePath, sourcePath: entry.sourcePath, sha256: entry.sha256 })), ...(hasExportMetadata(plan) ? { exportMetadata: plan.exportMetadata } : {}), ...(Object.hasOwn(plan, "evidence") ? { evidence: plan.evidence } : {}), ...(Object.hasOwn(plan, "proofs") ? { proofs: proofsManifest(plan.proofs) } : {}), ...(Object.hasOwn(plan, "evidenceIndex") ? { evidenceIndex: plan.evidenceIndex } : {}) };
+   if (Object.hasOwn(plan, "proofs")) { await mkdir(join(output, "proofs")); for (const entry of plan.proofs) await writeFile(join(output, entry.bundlePath), proofBytes(entry.proof), { flag: "wx", mode: 0o644 }); }
+   await copyLocalRawDispatchEvidence(root, output, plan);
+-  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit), "utf8");
++  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath), "utf8");
+   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
+   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
+   return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256 });
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index 0f1d35d93..509baf015 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -847,3 +847,19 @@ test("C34-AUD part 1: local audit bundle carries git-ignored raw dispatch record
+   rmSync(join(bundleDir, "local-raw"), { recursive: true, force: true });
+   assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
+ });
++
++test("C66-CM F18: the README names the real stamped bundle path (audit-bundles/<feature>/<commit>), not only the bundle id, and still verifies", async () => {
++  const input = fixture(); const plan = planAuditBundle({ repositoryRoot: input.root, manifestPath: input.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
++  const out = `audit-bundles/release-evidence/${"a".repeat(40)}`;
++  mkdirSync(join(input.root, "audit-bundles", "release-evidence"), { recursive: true });
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: out, plan });
++  const readme = readFileSync(join(input.root, out, "README.md"), "utf8");
++  assert.ok(readme.includes(`- Bundle directory: \`${out}/\``), "the directory line names the real path");
++  assert.ok(readme.includes(`copied to \`${out}\``), "the offline instruction names the real path");
++  assert.ok(readme.includes(`verify --bundle ./${out}\``), "the verify command names the real path");
++  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, out) })).status, "verified");
++  mkdirSync(join(input.root, "elsewhere"));
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "elsewhere/one", plan });
++  const other = readFileSync(join(input.root, "elsewhere", "one", "README.md"), "utf8");
++  assert.ok(other.includes("`elsewhere/one/`") && other.includes("verify --bundle ./elsewhere/one`"), "another explicit output path is named as it is");
++});
+diff --git a/plugins/pipeline-core/lib/open-minors.mjs b/plugins/pipeline-core/lib/open-minors.mjs
+index e57ba9891..8e06b5146 100644
+--- a/plugins/pipeline-core/lib/open-minors.mjs
++++ b/plugins/pipeline-core/lib/open-minors.mjs
+@@ -14,7 +14,7 @@
+  * Wiring (done by the close, not here): a Critic round or the close calls `recordOpenMinors` with the minors of the consumed
+  * verdict; the close summary prints `openMinorsCloseLine(...)` (its value comes from `summarizeOpenMinors`).
+  */
+-import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+ import { dirname, isAbsolute, join } from "node:path";
+ 
+ export const OPEN_MINORS_HEADING = "## Open minor findings";
+@@ -99,6 +99,34 @@ export function summarizeOpenMinors({ root, handoverPath }) {
+   } catch { return { open: 0, accepted: 0, entries: [], readable: false, handoverPath }; }
+ }
+ 
++/**
++ * C66-CM F28 (PO decision 2026-11-25): every open minor ALSO becomes one backlog item (backlog/items/<created>-open-minor-<slug>.md, the shape of
++ * backlog/items/TEMPLATE.md). The directory is created when the project has none. An entry whose item already exists (any date) is skipped, so a
++ * rerun adds nothing. Returns the repository-relative paths written.
++ */
++export function writeMinorBacklogItems({ root, entries, reportPath, created = new Date().toISOString().slice(0, 10) }) {
++  if (!Array.isArray(entries) || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u.test(created)) throw new TypeError("OPEN-MINORS-BACKLOG-INPUT");
++  const dir = join(root, "backlog", "items");
++  mkdirSync(dir, { recursive: true });
++  const existing = readdirSync(dir);
++  const written = [];
++  for (const entry of entries) {
++    if (!ID.test(entry?.id ?? "")) throw new TypeError("OPEN-MINORS-ENTRY");
++    const slug = entry.id.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
++    if (existing.some((name) => name.endsWith(`-open-minor-${slug}.md`))) continue;
++    const name = `${created}-open-minor-${slug}.md`;
++    const title = oneLine(entry.summary) || "(no text)";
++    const report = typeof reportPath === "string" && reportPath !== "" ? reportPath : "the Critic report of the closed round";
++    const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-minor-${slug}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\n`
++      + `source: "minor Critic finding ${entry.id} left open by the close; report ${report}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
++      + `## Description\n\n${title}\n\n## Triggering situation\n\nMinor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}. The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
++      + `## Affected artifact\n\nSee the finding in ${report}.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
++    writeFileSync(join(dir, name), text, { encoding: "utf8", flag: "wx" });
++    written.push(`backlog/items/${name}`);
++  }
++  return written;
++}
++
+ /** Merge `entries` into the handover file (temp file, then rename in the same directory). Returns the new counts. */
+ export function recordOpenMinors({ root, handoverPath, entries }) {
+   const file = handoverFile(root, handoverPath);
+diff --git a/plugins/pipeline-core/lib/open-minors.test.mjs b/plugins/pipeline-core/lib/open-minors.test.mjs
+index 65901963a..90108e3fe 100644
+--- a/plugins/pipeline-core/lib/open-minors.test.mjs
++++ b/plugins/pipeline-core/lib/open-minors.test.mjs
+@@ -8,8 +8,9 @@ import { join } from "node:path";
+ import { test } from "node:test";
+ import {
+   OPEN_MINORS_BEGIN, OPEN_MINORS_END, OPEN_MINORS_HEADING, minorsFromVerdictFindings, openMinorsCloseLine, readOpenMinors,
+-  recordOpenMinors, summarizeOpenMinors, upsertOpenMinors,
++  recordOpenMinors, summarizeOpenMinors, upsertOpenMinors, writeMinorBacklogItems,
+ } from "./open-minors.mjs";
++import { existsSync, readdirSync } from "node:fs";
+ 
+ const PACKET = "0123456789abcdef0123456789abcdef";
+ const finding = (severity, gap) => ({ gap, risk: "r", severity, evidence: "e", spec_ref: "s" });
+@@ -81,3 +82,28 @@ test("record and summarize work on the real handover file and refuse a path that
+     } catch (error) { if (error?.code !== "EPERM") throw error; }
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++test("C66-CM F28: every minor becomes one backlog item in the item shape; a project without backlog/ gets the directory; a second call writes nothing again", () => {
++  const root = mkdtempSync(join(tmpdir(), "open-minors-backlog-"));
++  try {
++    const entries = minorsFromVerdictFindings({ featureId: "feat-a", packetId: PACKET, findings: verdict });
++    assert.equal(entries.length, 2);
++    assert.equal(existsSync(join(root, "backlog")), false);
++    const reportPath = `specs/feat-a/evidence/critic/${PACKET}/report.md`;
++    const written = writeMinorBacklogItems({ root, entries, reportPath, created: "2026-11-25" });
++    assert.equal(written.length, 2);
++    assert.deepEqual(readdirSync(join(root, "backlog", "items")).sort(), written.map((path) => path.split("/").pop()).sort());
++    for (const [index, path] of written.entries()) {
++      assert.match(path, /^backlog\/items\/2026-11-25-open-minor-crf-/u);
++      const text = readFileSync(join(root, path), "utf8");
++      assert.match(text, /^---\nschema: pipeline\.backlog-item\.v1\nid: pipeline\.open-minor-crf-/u);
++      for (const line of ["type: defect", "owner: pipeline", "status: open", "created: 2026-11-25", "sprint: none", "done_when: manual"]) assert.ok(text.includes(`\n${line}\n`), line);
++      assert.ok(text.includes(entries[index].summary), "the title is the finding's own text");
++      assert.ok(text.includes(reportPath), "the item links the Critic report");
++      assert.ok(text.includes(entries[index].id));
++    }
++    assert.deepEqual(writeMinorBacklogItems({ root, entries, reportPath, created: "2026-11-26" }), [], "idempotent: a rerun on another day adds no duplicate");
++    assert.equal(readdirSync(join(root, "backlog", "items")).length, 2);
++    assert.deepEqual(writeMinorBacklogItems({ root, entries: [], reportPath, created: "2026-11-25" }), []);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs b/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
+index 911b84ab1..30666b67e 100644
+--- a/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
++++ b/plugins/pipeline-core/lib/pins/signing-prompt-prints-the-whole-review-package.test.mjs
+@@ -130,11 +130,22 @@ test("P4: the post-sign result for a human is exactly one short line; machine ca
+     paths: { proof: "/x/proof.json", signer: "/x/signer.json", scratchProofPath: "/r/p.json", scratchSignerPath: "/r/s.json" } };
+   const human = formatHumanApprovalCliResult(result, { humanFacing: true });
+   assert.equal(human.trimEnd().split("\n").length, 1);
+-  assert.deepEqual(JSON.parse(human), { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", proofPath: "/x/proof.json" });
++  // C66-CM F15 (QG-04, restated in place): the line used to carry only the key-directory proof path; it now also names the scratch proof the close waits for.
++  // Same subject (the one short line a human sees), same strength: still one line, still short, and the key-directory path is unchanged.
++  assert.deepEqual(JSON.parse(human), { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", proofPath: "/x/proof.json", scratchProofPath: "/r/p.json" });
+   assert.ok(human.length < 200);
+   assert.ok(formatHumanApprovalCliResult(result, { humanFacing: false }).split("\n").length > 5);
+ });
+ 
++test("C66-CM F15: a result without a scratch proof path prints the old one-key line, and a non-string scratch path is never printed", () => {
++  const base = { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", intentSha256: INTENT, paths: { proof: "/x/proof.json", signer: "/x/signer.json" } };
++  assert.deepEqual(JSON.parse(formatHumanApprovalCliResult(base, { humanFacing: true })), { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", proofPath: "/x/proof.json" });
++  const odd = { ...base, paths: { ...base.paths, scratchProofPath: 7 } };
++  assert.equal(Object.hasOwn(JSON.parse(formatHumanApprovalCliResult(odd, { humanFacing: true })), "scratchProofPath"), false);
++  const ready = { ...base, code: "PO-HUMAN-PROOF-READY", paths: { ...base.paths, scratchProofPath: "/r/q.json" } };
++  assert.equal(JSON.parse(formatHumanApprovalCliResult(ready, { humanFacing: true })).scratchProofPath, "/r/q.json");
++});
++
+ test("P5 (structural): sign-intent prints a progress line first, dispatches one describer per request schema and binds the review file digest", () => {
+   const src = `${readFileSync(SCRIPT, "utf8")}\n${readFileSync(join(SCRIPT, "..", "po-human-approval-part-1.mjs"), "utf8")}`;
+   const at = (needle) => { const i = src.indexOf(needle); assert.ok(i >= 0, needle); return i; };
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index b578350ab..ed835df3d 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -16,7 +16,7 @@ import { listReleasedPacketsForFeature } from "../lib/critic-packet-release.mjs"
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+-import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors } from "../lib/open-minors.mjs";
++import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+ import { prepareCloseAuditFollowUp } from "../lib/audit-proof-collection.mjs";
+ import { declaredRepositoryMode } from "./repository-freshness.mjs";
+@@ -824,7 +824,9 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+   // C22: the calibrated handover is part of the one close commit when the close rewrote it (CGF-12).
+   const commitFacts = () => commitOf([statePath, `specs/${closedFeatureId}`, `audit-bundles/${closedFeatureId}`, ...(externalResultPath === null ? [] : [externalResultPath]), ...(existsSync(resolve(root, handoverPath)) ? [handoverPath] : []),
+     // C29 (C2): an ignore line added on the close's postimage stop travels in the same one close commit, so the freeze and the final scan see it.
+-    ...(existsSync(resolve(root, ".gitleaksignore")) ? [".gitleaksignore"] : [])], `chore(close): close feature ${closedFeatureId}`);
++    ...(existsSync(resolve(root, ".gitleaksignore")) ? [".gitleaksignore"] : []),
++    // C66-CM F28: the backlog items the close wrote for the open minors travel in the same commit (also on a rerun in a new process).
++    ...(existsSync(resolve(root, "backlog", "items")) ? ["backlog/items/*-open-minor-*.md"] : [])], `chore(close): close feature ${closedFeatureId}`);
+   // C31-B4 (lane L6 stage 1): at closed-local the final Verify and the security verdict the close just recorded go into the bundle as the typed evidence follow-up.
+   // C31-B8 (PO decision 2026-11-19): the close commits exactly those files itself, with the writer's own commit facts (commitOf: paths, subject, capability armed for a protected path) and the standard
+   // trailers. The paths are the ones the writer just wrote; a rerun at the same HEAD (the list exists, the commit does not) derives them from git, limited to the names the writer gives its files.
+@@ -867,7 +869,11 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+         const readResult = deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult;
+         const consumed = bound === null ? null : readResult({ controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets"), packetId: bound });
+         const entries = consumed === null ? [] : minorsFromVerdictFindings({ featureId: closedFeatureId, packetId: bound, findings: consumed.result.verdict.findings });
+-        if (entries.length > 0) recordOpenMinors({ root, handoverPath, entries });
++        if (entries.length > 0) {
++          recordOpenMinors({ root, handoverPath, entries });
++          // C66-CM F28: the same minors also become one backlog item each, written before the close commit is read (the pathspec below carries them).
++          writeMinorBacklogItems({ root, entries, reportPath: `specs/${closedFeatureId}/evidence/critic/${bound}/report.md` });
++        }
+       } catch { /* the close line below reports only what the handover really lists */ }
+       openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath);
+     }
+@@ -941,15 +947,17 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+     let declaredMode = null; try { declaredMode = declaredRepositoryMode(root)?.mode ?? null; } catch { declaredMode = null; }
+     const remotes = declaredMode === "local-only" ? String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
+     const repositoryMode = remotes.length === 0 ? null : { declared: "local-only", remotes, status: "calibration-behind-the-remote", next: "Correct it before the push, in this same feature, as its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (push-init names the step; no signature): the Critic carry admits exactly that one-token change, and Verify runs again on the new HEAD." };
++    // C66-CM F17: a local-only project with no remote at all is not an error; the close says so and names the way to a remote.
++    const remoteSetup = declaredMode === "local-only" && remotes.length === 0 ? { declared: "local-only", status: "no-remote-yet", next: "add a remote (git remote add <name> <url>), then promote the calibration in its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature), then run the security scan with the remote present before the push." } : null;
+     let dispatchCheckCoverage = null;
+     try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
+     let adrCoverage = null;
+     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 8d49abe92..3d5105990 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -2893,3 +2893,45 @@ test("C55: detectMissingProjectAdrs and closed-local surface a non-blocking noti
+     assert.equal(withAdr.adrCoverage, undefined);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
++  const f = closedLocalFixture();
++  try {
++    assert.equal(Object.hasOwn(oneShotClose(f.resumed, { runCommand: f.runner }), "remoteSetup"), false, "no local-only calibration: nothing to say");
++    const calibration = join(f.root, ".claude", "pipeline.json");
++    const before = existsSync(calibration) ? JSON.parse(readFileSync(calibration, "utf8")) : {};
++    mkdirSync(join(f.root, ".claude"), { recursive: true });
++    writeFileSync(calibration, JSON.stringify({ ...before, repositoryMode: "local-only" }));
++    const done = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 400));
++    assert.equal(done.remoteSetup.status, "no-remote-yet");
++    assert.match(done.message, /no-remote-yet/u);
++    assert.match(done.message, /add a remote/u);
++    assert.match(done.message, /repository-mode-promote\.mjs/u);
++    assert.match(done.message, /scan/u);
++    assert.equal(Object.hasOwn(done, "repositoryMode"), false, "the remote-exists notice is a different state");
++    f.git("remote", "add", "publish", "https://example.invalid/x.git");
++    const withRemote = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(Object.hasOwn(withRemote, "remoteSetup"), false);
++    assert.doesNotMatch(withRemote.message, /no-remote-yet/u);
++    assert.match(withRemote.message, /still says local-only although a remote exists/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C66-CM F28: the close writes one backlog item per open minor into the one close commit (directory created), and keeps the handover section", () => {
++  const verdict = { verdict: { findings: [{ severity: "minor", gap: "a small gap" }, { severity: "major", gap: "not a minor" }, { severity: "minor", gap: "another small gap" }] } };
++  const f = oneShotFixture(); mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/state.md"), "# State\n");
++  try {
++    assert.equal(existsSync(join(f.root, "backlog")), false);
++    const result = oneShotClose(f.input, { runCommand: f.runner, readConsumedCandidateResultFn: () => ({ result: verdict }) });
++    assert.equal(result.status, "commit-required");
++    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
++    assert.equal(items.length, 2, `the commit carries one item per minor: ${result.commit.paths}`);
++    assert.ok(items.every((path) => /-open-minor-crf-/u.test(path)));
++    const texts = items.map((path) => readFileSync(join(f.root, path), "utf8")).join("\n");
++    assert.ok(texts.includes("a small gap") && texts.includes("another small gap") && !texts.includes("not a minor"));
++    assert.ok(texts.includes(`specs/feature-abc/evidence/critic/${f.packetId}/report.md`), "links the Critic report path");
++    assert.match(readFileSync(join(f.root, "docs/state.md"), "utf8"), /## Open minor findings/u, "the handover section stays");
++    assert.match(result.openMinors, /2 open/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+index c53d010f1..99eec8208 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval-part-1.mjs
+@@ -482,7 +482,9 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
+     if (result.code === "PO-HUMAN-CRITICAL-AUTHORIZATION-READY" && result.action?.kind !== undefined && result.action.kind !== "push") {
+       return JSON.stringify({ ok: true, code: result.code, ...nonPushCriticalHandoff(result) }) + "\n";
+     }
+-    return JSON.stringify({ ok: true, code: result.code, proofPath }) + "\n";
++    // C66-CM F15: the key-directory proof is not the file the close waits for; the scratch copy next to the request is. Named when the result carries it.
++    const scratchProofPath = result.code === "PO-HUMAN-CRITICAL-AUTHORIZATION-READY" ? undefined : result.paths?.scratchProofPath;
++    return JSON.stringify({ ok: true, code: result.code, proofPath, ...(typeof scratchProofPath === "string" && scratchProofPath !== "" ? { scratchProofPath } : {}) }) + "\n";
+   }
+   // C18-11 (AC-262): a non-TTY (agent-run) non-push critical result carries the same path
+   // keys as the TTY shape, on top of the full result. Paths only, never key material.
