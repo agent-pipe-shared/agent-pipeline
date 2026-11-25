@@ -83,3 +83,64 @@ test("the complete German Operating Model copy retains its boundary-aware Verify
   assert.match(german, /eine vollständige unabhängige Critic-Prüfung und Prüfungen des\s+Korrektur-Diffs bis zum echten PASS oder zu einer ausdrücklichen\s+PO-Entscheidung \(D190: keine Rundenzahl\)/);
   assert.doesNotMatch(german, /Insgesamt sind höchstens vier/);
 });
+
+// Reader course t7-release-070 batch 1, package P3 (AC-118): the Flow guide states the facts the code has today,
+// and its German edition never contradicts the English one. The cases come from the findings, not from the new text.
+const flowEn = () => readFileSync(join(repoRoot, "PIPELINE_FLOW.md"), "utf8");
+const flowDe = () => readFileSync(join(repoRoot, "PIPELINE_FLOW.de.md"), "utf8");
+
+test("the Flow guide keeps all fourteen capability markers, each with its anchor line", () => {
+  const markers = [...flowEn().matchAll(/<!-- capability:([a-z0-9-]+) -->\n<a id="capability-\1"><\/a>/g)].map((m) => m[1]);
+  assert.equal(markers.length, 14);
+  assert.equal(new Set(markers).size, 14);
+});
+
+test("the Flow guide points to the review rounds, states that correction-diff rounds have no cap, and the German row follows (3, 36)", () => {
+  const en = flowEn();
+  const de = flowDe();
+  assert.match(en, /docs\/usage\.md#review-rounds/);
+  assert.match(en, /no round cap/i);
+  assert.match(de, /docs\/usage\.md#review-rounds/);
+  assert.match(de, /ADR-0114/);
+  assert.match(de, /parallel/i);
+  assert.doesNotMatch(de, /Derselbe Owner für alle Befunde/);
+});
+
+test("the Flow guide defines V3 and the Advisor and says who confirms the profile (24, 25, 26, 27)", () => {
+  const en = flowEn();
+  assert.match(en, /\bV3 is\b/);
+  assert.match(en, /\*\*Advisor\*\*[^]*?never a gate/);
+  assert.match(en, /readiness reviewer/i);
+  assert.match(en, /you confirm[^]{0,200}design approval/i);
+  assert.doesNotMatch(en, /Four terms prevent most confusion/);
+  assert.match(flowDe(), /V3 ist/);
+});
+
+test("the Flow guide moves the skills paragraph toward section 5 and names the Verify modes (28, 30)", () => {
+  const en = flowEn();
+  assert.ok(en.indexOf("capability:session-and-delivery-skills") > en.indexOf("## 5. Close deliberately"));
+  assert.match(en, /Verify — mandatory[^\n]*`work`/);
+  assert.match(en, /Final Verify — mandatory[^\n]*`candidate`/);
+});
+
+test("the Flow guide makes acceptance fixed and shows the push step with its pointer (31, 32)", () => {
+  const en = flowEn();
+  const de = flowDe();
+  assert.doesNotMatch(en, /Human acceptance required\?/);
+  assert.doesNotMatch(en, /Calibration or stakes require final acceptance/);
+  assert.doesNotMatch(de, /Menschliche Abnahme erforderlich\?/);
+  assert.doesNotMatch(de, /Kalibrierung oder Stakes finale Abnahme verlangen/);
+  assert.match(en, /docs\/usage\.md#push-approval/);
+  assert.match(de, /docs\/usage\.md#push-approval/);
+  assert.doesNotMatch(en, /Maintainer reference only/);
+  assert.match(en, /\| Push/);
+});
+
+test("the Flow guide shortens the channel and handover paragraphs, defines AFK and retargets the Sprint pointer (33, 34, 35)", () => {
+  const en = flowEn();
+  assert.doesNotMatch(en, /non-exact/);
+  assert.doesNotMatch(en, /Availability is read-only information/);
+  assert.match(en, /SETUP\.md#update-channels/);
+  assert.match(en, /AFK \(away from keyboard\)/);
+  assert.doesNotMatch(en, /promotion\. See \[parallel work\]/);
+});

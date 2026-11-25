@@ -3,7 +3,10 @@
 > _German reader version: [Pipeline Flow auf Deutsch](PIPELINE_FLOW.de.md)._
 
 This is the **one maintained visual guide to the user-facing V3 flow**. It helps
-you choose a route and understand who does what. It is not permission to skip a
+you choose a route and understand who does what. V3 is the current generation of
+the Pipeline's configuration and flow: the project's `pipeline.user.yaml` plus
+generated runtime settings, with a registered route for each profile, phase,
+runner and duty. This guide is not permission to skip a
 gate or change a project. The active PRD and Spec define the work; the
 [Operating Model](docs/operating-model.md), the project's `pipeline.user.yaml`,
 its optional manifest, and its project calibration define the applicable
@@ -22,7 +25,14 @@ fresh **Goldfish** contexts implement bounded packages; a read-only **Critic**
 checks the result independently. You remain the human decision-maker at the
 approval and escalation points.
 
-Four terms prevent most confusion:
+Two more reviewers appear in the tables. The **readiness reviewer** is a fresh,
+read-only reviewer that checks the design and Spec before you approve them. The
+**Advisor** is an on-demand, read-only consultant for one concrete question in
+an `epic` or `feature`. It needs your Advisor and Critic export consent. It
+gives advice only: it is never a gate and never replaces the Critic or the
+readiness reviewer.
+
+These terms come up throughout:
 
 - A **profile** (`epic`, `feature`, or `mini`) is the V3 *session envelope*. It
   selects the registered route and allowable lifecycle ceremony. It is not a
@@ -36,8 +46,10 @@ Four terms prevent most confusion:
 - A **Phase** is a lifecycle position: `design_phase` shapes and approves work;
   `execution_phase` delivers it. A phase is not a profile.
 
-Confirm the active profile for this task, then use
-`/pipeline-core:pipeline-start` before delivery work. Its confirmation is bootstrap
+The Elephant proposes the profile from the shape of the task, and you confirm it
+with the design approval (for a `mini`, with the plan acknowledgement, which is
+the same decision). Before delivery work the Elephant runs
+`/pipeline-core:pipeline-start` with that profile. Its confirmation is bootstrap
 evidence: it validates the V3 source/runtime projection, calibration, applicable
 state, and available verify gate. It uses the active profile and phase.
 
@@ -65,17 +77,6 @@ The arrows do not promise that every change visits every box. The tables state
 when a branch exists, who owns it, the evidence that makes it real, and where it
 returns.
 
-<!-- capability:session-and-delivery-skills -->
-<a id="capability-session-and-delivery-skills"></a>
-
-The plugin ships skills for starting a session, bounded advice and observation
-intake, technical and reader-facing review, and deliberate closeout. They make
-those steps discoverable, but a skill does not itself approve a plan, commit,
-or release.
-In a consuming repository, use the relevant skill at its named lifecycle step;
-its output still needs the repository's configured checks and any applicable
-human decision before the next protected action.
-
 ## 1. Confirm the V3 profile before bootstrap
 
 <!-- capability:v3-routed-duties -->
@@ -95,12 +96,22 @@ a successful dispatch nor proof that the selected model actually ran.
 
 | Profile | Enter it when | Owner | Evidence / guard | Rejoin or stop |
 |---|---|---|---|---|
-| `epic` | Work spans architecture, several blocks, or a broad coordinated outcome. | Elephant; human decides material scope. | Registered V3 `epic` route plus model-free V2 capability state and assurance. Consultation exists only for one concrete demand. | Continue to triage immediately; capability `unknown` or `unavailable` is honest evidence, not a bootstrap timeout or consultation result. |
-| `feature` | A bounded product change still needs normal design and delivery discipline. | Elephant. | Registered V3 `feature` route plus model-free V2 capability state and assurance. Consultation exists only for one concrete demand. | Continue to triage immediately; session start, resume and Compact never launch an Advisor. |
-| `mini` | A genuinely small, tightly bounded feature or hotfix. | Elephant. | V3 `mini` route; advisory is deliberately disabled. The light boundary is about five files, no guardrail/canonical files, and no new dependency. | Continue on the light path. If scope grows or a protected surface appears, escalate to `feature` or `epic` and re-enter the full path. |
+| `epic` | Work spans architecture, several blocks, or a broad coordinated outcome. | Elephant proposes and acts; you decide material scope and confirm the profile. | Registered V3 `epic` route plus model-free V2 capability state and assurance. Consultation exists only for one concrete demand. | Continue to triage immediately; capability `unknown` or `unavailable` is honest evidence, not a bootstrap timeout or consultation result. |
+| `feature` | A bounded product change still needs normal design and delivery discipline. | Elephant proposes and acts; you confirm the profile. | Registered V3 `feature` route plus model-free V2 capability state and assurance. Consultation exists only for one concrete demand. | Continue to triage immediately; session start, resume and Compact never launch an Advisor. |
+| `mini` | A genuinely small, tightly bounded feature or hotfix. | Elephant proposes and acts; you confirm the profile. | V3 `mini` route; advisory is deliberately disabled. The light boundary is about five files, no guardrail/canonical files, and no new dependency. | Continue on the light path. If scope grows or a protected surface appears, escalate to `feature` or `epic` and re-enter the full path. |
 
 Profile comes from the active feature and task shape, not from an old
 `advisor`, `design-first`, or `speed` label. Those are not V3 profiles.
+
+Three terms in the table:
+
+- **Capability state** (the "V2 capability state") is a record, written at session
+  start by a check that calls no model, of whether an Advisor could run on this
+  host. `unknown` or `unavailable` is an honest answer, not an error.
+- **Triage** is the step where the Elephant records the task's rigor and risk and
+  decides whether a design phase is needed ([section 3](#3-deliver-in-independently-checkable-packages)).
+- **Consultation** is one Advisor answer to one concrete question. Session start,
+  resume and Compact never start one.
 
 ## 2. Decide the amount of design and review
 
@@ -165,12 +176,11 @@ flowchart TD
     CR -->|correction needed| RC
     CR -->|clear or disposition recorded| FV[Final full Verify bound to the reviewed candidate]
     FV -->|red| RC
-    FV -->|green| HA{Human acceptance required?}
-    HA -->|no| CL[Close feature lifecycle]
-    HA -->|yes| HD[Human decision on delivered candidate]
-    HD -->|accepted| CL
+    FV -->|green| HD[Your acceptance of the delivered candidate]
+    HD -->|accepted| CL[Close feature lifecycle]
     HD -->|rejected| RC
-    CL --> REL{Release phase declared?}
+    CL --> PU[Your push approval for the exact commit, then the agent pushes]
+    PU --> REL{Release phase declared?}
     REL -->|yes| RP[Release evidence and human promotion gate]
     REL -->|no| DONE[Closed change]
     RP --> DONE
@@ -185,12 +195,14 @@ in the [host-boundary reference](#optional-execution-and-host-boundary-reference
 | Step | Owner | Meaning | Evidence and boundary |
 |---|---|---|---|
 | Preflight | Elephant and deterministic checks. | Current PRD/Spec, profile/phase route, capacity, scope, and authority bindings still match. | A mismatch defers or opens a course decision; it never becomes an informal dispatch. |
-| Tests within the item | Item Goldfish. | Prepare test cases and add regression tests in the same context as the implementation. | Preserve existing acceptance examiners; expose and justify necessary changes for independent review. Map assertions to original criteria and show product-caused RED evidence. |
+| Tests within the item | Item Goldfish (the Goldfish that owns one work item). | Prepare test cases and add regression tests in the same context as the implementation. | Keep the existing tests that check the acceptance criteria; expose and justify necessary changes for independent review. Map assertions to original criteria and show that a test fails (RED) because of the product defect. |
 | Implement | Item Goldfish. | Own one complete, independently verifiable acceptance criterion or backlog outcome through targeted checks and fixes. | Fan-out itself is advisory: the Elephant schedules disjoint files and colliding items wait. The overlap refusal is enforced: the dispatch guard refuses overlapping write scopes by default ([details](docs/parallel-work.md)). Original owners end after tested delivery and integration. |
 | Candidate commit | Coordinator or authorized host, after validating the returned package. | Integrate the bounded result and create a clean committed candidate before candidate-bound Verify. | Record the actual commit and tree; a Child's proposed commit or a dirty checkout is not a substitute. |
-| Verify — mandatory | Coordinator invokes the configured evidence producer on the committed candidate. | In `candidate` and `release` modes the producer runs the one configured project command; documented boundary-aware modes run the fixed baseline plus registered changed-area commands. Running the project command alone does not create the Verify receipt. | Green means the producer wrote an exact machine-written evidence artifact for the candidate. Red is evidence of failure, not partial success. |
-| Critic — mandatory | Fresh read-only Critic; Elephant owns disposition. | Review code and tests against original criteria once per coherent batch declared before dispatch and frozen after integration. | Review budget, correction owner and singleton-batch rule: [Usage](docs/usage.md#deliver-work-after-readiness). |
+| Verify — mandatory | Coordinator invokes the configured evidence producer on the committed candidate. | Mode `work` after a delivered package, mode `critic` on the batch handed to the Critic, mode `push` before a push. These boundary-aware modes run the fixed baseline plus registered changed-area commands; `candidate` and `release` modes run the one configured project command. Running the project command alone does not create the Verify receipt. | Green means the producer wrote an exact machine-written evidence artifact for the candidate. Red is evidence of failure, not partial success. |
+| Critic — mandatory | Fresh read-only Critic; Elephant owns disposition. | Review code and tests against original criteria once per coherent batch declared before dispatch and frozen after integration. | Round one reads the whole batch; every later round reads only the correction diff, and there is no round cap. Review rules: [Usage](docs/usage.md#review-rounds). |
 | Final Verify — mandatory | Coordinator runs the configured full evidence producer once after the substantive Critic review; this is part of every delivery; `release` mode is used when a release is declared. | The `candidate`-mode (or `release`-mode) receipt binds the reviewed candidate and consumed Critic packet; corrections return through review. | The exact committed candidate needs a passing final receipt before close or promotion. |
+| Acceptance — always required | You, at the close. | You accept or decline the delivered candidate. No profile, rigor or setting skips it. | A decline returns the feature to a correction round. |
+| Push — approval required | The agent prepares; you sign; the agent pushes. | The agent runs `push-init`, you sign the one passphrase prompt for the exact commit, the agent records it with `approve-push` and runs `git push`. Strength is `gates.push_approval`: `signature` (default) or `chat`. | The push gate is blocking by default. A signed release covers the push of its release commit. Steps: [Usage](docs/usage.md#push-approval). |
 
 
 One item owner keeps analysis, test preparation, code and targeted fixes together
@@ -198,15 +210,16 @@ to reduce handoffs. The trust tradeoff is a shared blind spot in code and tests.
 Preserved examiners and independent Critic judgment against the original criteria
 remain essential; tests alone are not acceptance. The Coordinator preserves
 deliveries and does not routinely repeat targeted checks. A manual merge conflict
-requires the affected checks; drift or missing evidence requires Goldfish
-requalification. Full Verify then qualifies the integrated reviewed candidate
-once. This applies to every risk tier.
+requires the affected checks; drift or missing evidence means a fresh Goldfish
+must re-run and re-confirm the item's checks. Full Verify then qualifies the
+integrated reviewed candidate once. This applies to every risk tier.
 
 Verify modes and the reviewed base: [Verify a consumer project](docs/usage.md#verify-a-consumer-project).
 
-> **Maintainer reference only:** the release procedure for the distributed
-> plugin itself is [push and release flow](docs/push-release-flow.md). It is
-> not a delivery step for a repository that merely uses the installed plugin.
+> **For plugin maintainers:** the release procedure for the distributed plugin
+> itself is [push and release flow](docs/push-release-flow.md). A repository that
+> merely uses the installed plugin follows the Push row above and
+> [Usage](docs/usage.md#push-approval) instead.
 
 ## 4. Optional branches are explicit, not implied
 
@@ -219,7 +232,6 @@ Verify modes and the reviewed base: [Verify a consumer project](docs/usage.md#ve
 | UI design | The project has UI work (`has_ui`) or the task declares UI design. | Elephant and the appropriate design owner; human decides material experience trade-offs. | Design decision and UI acceptance criteria, not a visual assertion alone. | Rejoin Spec/readiness before implementation. No UI branch means no implied UI review. |
 | Governance | The project configures guidelines or policies under its governance paths. | Project/team owner supplies rules; Elephant applies them to the task. | Valid configured inputs, declared policy mode, and resulting review/gate evidence. | Advisory guidance informs design; enforcing requirements rejoin the relevant gate or block. This is not central IAM or a control plane. |
 | Release / promotion | The project declares a `release` section. | Release adapter and human promotion gate. | Per-environment evidence, rollback anchor, and deploy-log record. | Test promotion precedes production approval. Without a `release` section, this branch does not exist or add a release gate. |
-| Human acceptance | Calibration or stakes require final acceptance. | Human decision-maker. | Explicit acceptance of the delivered candidate. | Delivery and acceptance remain distinct; rejection starts a new candidate or course decision. |
 
 ## Integration and update boundaries
 
@@ -229,14 +241,16 @@ Verify modes and the reviewed base: [Verify a consumer project](docs/usage.md#ve
 Independent packages can run in parallel only when their files and state do
 not overlap. Integration advances the explicitly selected merge-ready Sprint;
 protected or overlapping baseline changes require bounded impact review before
-promotion. See [parallel work](docs/parallel-work.md).
+promotion. How packages that run side by side are kept apart is in
+[parallel work](docs/parallel-work.md).
 
 <!-- capability:pipeline-update-channels -->
 <a id="capability-pipeline-update-channels"></a>
 
-Update channels provide a declared alpha, beta, or stable selection and a
-sanctioned repository-local override. Availability is read-only information;
-choosing an update does not itself install, activate, or verify it.
+The update channels (`alpha`, `beta`, `stable`) decide which line of the
+Pipeline you follow. What each one means and how to choose is in
+[SETUP](SETUP.md#update-channels); choosing a channel does not itself install,
+activate or verify an update.
 
 ## 5. Close deliberately; recover with a bound
 
@@ -250,34 +264,42 @@ result/state, handover, documentation, telemetry, and a self-retro. Use
 real runtime transfer. If a project has a release branch, release/promotion
 follows the close boundary under its own evidence and approval rules.
 
+<!-- capability:session-and-delivery-skills -->
+<a id="capability-session-and-delivery-skills"></a>
+
+The plugin ships skills for starting a session, bounded advice and observation
+intake, technical and reader-facing review, and deliberate closeout. They make
+those steps discoverable, but a skill does not itself approve a plan, commit,
+or release.
+In a consuming repository, use the relevant skill at its named lifecycle step;
+its output still needs the repository's configured checks and any applicable
+human decision before the next protected action.
+
 | Situation | Owner | Allowed recovery | Rejoin / stop |
 |---|---|---|---|
 | Deterministic gate is red with a known product cause | Goldfish, then Elephant. | One automatic product retry at the same cause (two total attempts). | A passing retry returns to the deterministic gate/normal review. A second failure opens a human course decision. |
 | Trusted environment fault before product work | Elephant. | One narrow, fresh environment failover with frozen authority and no delegation. | On success resume bounded work; on another fault or an unproven cause, stop for a course decision. |
-| Critic finding needs semantic correction | One fresh Correction Goldfish owns the batch (or parallel module-scoped Correction Goldfish when every finding is local to one architecture-separated module, ADR-0114). | Coherent batch repair (or integrated module-disjoint corrections) and delta reviews within the [review budget](docs/usage.md#deliver-work-after-readiness). | Stop on PASS. Exhausted budgets use the existing stop/course path; no renamed batch or direct self-acceptance resets the limit. |
+| Critic finding needs semantic correction | One fresh Correction Goldfish (the Goldfish that fixes a review batch) owns the batch by default. Parallel module-scoped Correction Goldfish are allowed only when every finding is local to one architecture module and the modules' owned paths are disjoint (the decision record ADR-0114). | Coherent batch repair (or integrated module-disjoint corrections), then reviews of the correction diff only, as in the [review rounds](docs/usage.md#review-rounds). | Stop on PASS. There is no round cap; an unresolved loop goes to a course decision. Renaming or splitting a batch never buys a new full review. |
 | Spec, scope, evidence, or authority drift | Elephant and human as needed. | Re-plan or re-approve; never carry stale approval into a changed contract. | Return to triage, Spec, readiness, or approval — whichever became stale. |
 | Unknown cause, repeated signature, exhausted budget, or conflict | Human decision-maker. | Continue with a new direction, defer, or stop. | No unbounded retry loop and no success claim without required evidence. |
 
 <!-- capability:handover-hard-size-gate -->
 <a id="capability-handover-hard-size-gate"></a>
 
-For a proposed handover write on Claude or Antigravity (the guard is
-unavailable on Codex), the configured cap refuses when the computed
-post-write size—or the guard's non-exact `NotebookEdit` size estimate—reaches
-its hard limit and is not provably smaller than the current file. A proven
-net decrease remains allowed so an oversized handover can be repaired.
-Unreadable tool-input shapes are admitted by this guard; it is not a universal
-write boundary.
-For a refused write, shorten or split the handover and retry with a bounded
-replacement. Do not treat a permitted edit as evidence that every other
-handover or repository policy has passed.
+On Claude and Antigravity (not Codex), a hook refuses a handover write that
+would reach the configured hard size limit, unless the write makes the file
+smaller, so an oversized handover can still be repaired. The guard is not a
+universal write boundary. For a refused write, shorten or split the handover and
+retry. A permitted edit is not evidence that every other handover or repository
+policy has passed.
 
 ## Optional execution and host-boundary reference
 
 <!-- capability:afk-capability-workers -->
 <a id="capability-afk-capability-workers"></a>
 
-The Claude-only AFK worker can return one bounded analysis proposal from
+The Claude-only AFK (away from keyboard) worker, a background helper that runs
+while you are away, can return one bounded analysis proposal from
 allowlisted repository inputs after activation. It cannot run commands,
 change files, approve, commit or dispatch more workers.
 The orchestrating session remains responsible for checking the proposal

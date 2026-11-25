@@ -4,7 +4,9 @@
 
 Diese Datei ist der **eine gepflegte visuelle Leitfaden für den nutzerseitigen
 V3-Ablauf**. Sie hilft dir, einen Weg zu wählen und zu verstehen, wer was tut.
-Sie erlaubt nicht, ein Gate zu überspringen oder ein Projekt zu verändern. Das
+V3 ist die aktuelle Generation der Konfiguration und des Ablaufs der Pipeline:
+die `pipeline.user.yaml` des Projekts plus erzeugte Laufzeiteinstellungen, mit
+einer registrierten Route je Profil, Phase, Runner und Aufgabe. Sie erlaubt nicht, ein Gate zu überspringen oder ein Projekt zu verändern. Das
 aktive PRD und die Spec definieren die Arbeit; das
 [Operating Model](docs/operating-model.md), die `pipeline.user.yaml` des
 Projekts, das optionale Manifest und die Projektkalibrierung definieren den
@@ -20,7 +22,14 @@ schriftliche Aufgabe; frische **Goldfish**-Kontexte implementieren begrenzte
 Pakete; ein lesender **Critic** prüft das Ergebnis unabhängig. Du bleibst an den
 Freigabe- und Eskalationspunkten menschlicher Entscheider.
 
-Vier Begriffe verhindern die meisten Missverständnisse:
+Zwei weitere Reviewer-Arten tauchen in den Tabellen auf. Der
+**Readiness-Reviewer** ist ein frischer, lesender Reviewer, der Design und Spec
+prüft, bevor du sie freigibst. Der **Advisor** ist ein Berater auf Abruf, lesend,
+für genau eine konkrete Frage in einem `epic` oder `feature`. Er braucht deine
+Advisor-und-Critic-Export-Einwilligung, gibt nur Rat, ist nie ein Gate und
+ersetzt weder Critic noch Readiness-Reviewer.
+
+Diese Begriffe tauchen durchgehend auf:
 
 - Ein **Profil** (`epic`, `feature` oder `mini`) ist die V3-*Session-Hülle*. Es
   wählt die registrierte Route und die erlaubte Lifecycle-Zeremonie. Es ist kein
@@ -35,8 +44,10 @@ Vier Begriffe verhindern die meisten Missverständnisse:
 - Eine **Phase** ist eine Lebenszyklusstelle: `design_phase` formt und
   genehmigt Arbeit, `execution_phase` liefert sie. Eine Phase ist kein Profil.
 
-Bestätige zuerst das aktive Profil für diese Aufgabe und nutze dann vor der
-Lieferarbeit `/pipeline-core:pipeline-start`. Seine Bestätigungszeile ist
+Der Elephant schlägt das Profil aus der Form der Aufgabe vor, und du bestätigst
+es mit der Design-Freigabe (bei einem `mini` mit der Plan-Bestätigung, die
+dieselbe Entscheidung ist). Vor der Lieferarbeit startet der Elephant mit diesem
+Profil `/pipeline-core:pipeline-start`. Seine Bestätigungszeile ist
 der Bootstrap-Nachweis: Sie validiert V3-Quelle und Runtime-Projektion,
 Kalibrierung, anwendbaren Status und das verfügbare Verify-Gate. Sie nutzt Profil
 und Phase der aktiven Aufgabe.
@@ -65,24 +76,27 @@ Die Pfeile versprechen nicht, dass jede Änderung jede Box besucht. Die Tabellen
 sagen, wann ein Zweig existiert, wer ihn besitzt, welcher Nachweis ihn real macht
 und wo er wieder einmündet.
 
-Skills machen Bootstrap, Beratung, Observation Intake, Review und Close
-auffindbar; ein Skill genehmigt weder Plan noch Commit oder Release. Eine
-V3-Route benennt Runner, Pflichtnachweis und Verhalten bei Nichtverfügbarkeit.
-Prüfe ihre tatsächliche Verfügbarkeit auf dem aktuellen Host: eine deklarierte
-Route ist noch kein erfolgreicher Dispatch, und ein angefragtes Modell belegt
-nicht das effektiv gelaufene Modell. Die englische Fassung enthält die
-[ausführliche Routen- und Evidenzgrenze](PIPELINE_FLOW.md#1-confirm-the-v3-profile-before-bootstrap).
-
 ## 1. Zuerst das V3-Profil wählen
 
 | Profil | Einstieg, wenn | Owner | Nachweis / Schutz | Wiedereinstieg oder Stopp |
 |---|---|---|---|---|
-| `epic` | Die Arbeit Architektur, mehrere Blöcke oder ein breites koordiniertes Ergebnis umfasst. | Elephant; der Mensch entscheidet materiellen Scope. | Registrierte V3-`epic`-Route sowie modellfreier V2-Capability-Status und Assurance. Beratung erfolgt nur für eine konkrete Frage. | Direkt zur Triage. `unknown` oder `unavailable` dokumentiert den Capability-Status; es ist weder ein Bootstrap-Timeout noch ein Beratungsergebnis. |
-| `feature` | Eine begrenzte Produktänderung trotzdem normale Design- und Lieferdisziplin braucht. | Elephant. | Registrierte V3-`feature`-Route sowie modellfreier V2-Capability-Status und Assurance. Beratung erfolgt nur für eine konkrete Frage. | Direkt zur Triage. SessionStart, Resume und Compact starten keinen Advisor. |
-| `mini` | Es wirklich ein kleines, eng begrenztes Feature oder ein Hotfix ist. | Elephant. | V3-`mini`-Route; Beratung ist absichtlich deaktiviert. Die leichte Grenze umfasst etwa fünf Dateien, keine Guardrail-/Canon-Dateien und keine neue Abhängigkeit. | Leichten Pfad fortsetzen. Wächst der Scope oder erscheint eine geschützte Oberfläche, zu `feature` oder `epic` eskalieren und den vollen Pfad erneut betreten. |
+| `epic` | Die Arbeit Architektur, mehrere Blöcke oder ein breites koordiniertes Ergebnis umfasst. | Elephant schlägt vor und handelt; du entscheidest materiellen Scope und bestätigst das Profil. | Registrierte V3-`epic`-Route sowie modellfreier V2-Capability-Status und Assurance. Beratung erfolgt nur für eine konkrete Frage. | Direkt zur Triage. `unknown` oder `unavailable` dokumentiert den Capability-Status; es ist weder ein Bootstrap-Timeout noch ein Beratungsergebnis. |
+| `feature` | Eine begrenzte Produktänderung trotzdem normale Design- und Lieferdisziplin braucht. | Elephant schlägt vor und handelt; du bestätigst das Profil. | Registrierte V3-`feature`-Route sowie modellfreier V2-Capability-Status und Assurance. Beratung erfolgt nur für eine konkrete Frage. | Direkt zur Triage. SessionStart, Resume und Compact starten keinen Advisor. |
+| `mini` | Es wirklich ein kleines, eng begrenztes Feature oder ein Hotfix ist. | Elephant schlägt vor und handelt; du bestätigst das Profil. | V3-`mini`-Route; Beratung ist absichtlich deaktiviert. Die leichte Grenze umfasst etwa fünf Dateien, keine Guardrail-/Canon-Dateien und keine neue Abhängigkeit. | Leichten Pfad fortsetzen. Wächst der Scope oder erscheint eine geschützte Oberfläche, zu `feature` oder `epic` eskalieren und den vollen Pfad erneut betreten. |
 
 Das Profil kommt aus aktivem Feature und Aufgabenform, nicht aus einem alten
 `advisor`-, `design-first`- oder `speed`-Label. Das sind keine V3-Profile.
+
+Drei Begriffe der Tabelle:
+
+- **Capability-Status** („V2-Capability-Status“) ist ein Eintrag, der beim
+  Session-Start nach einer Prüfung ohne Modellaufruf festhält, ob auf diesem Host
+  ein Advisor laufen könnte. `unknown` oder `unavailable` ist eine ehrliche
+  Antwort, kein Fehler.
+- **Triage** ist der Schritt, in dem der Elephant Rigor und Risiko der Aufgabe
+  festhält und entscheidet, ob eine Design-Phase nötig ist.
+- **Beratung** ist eine Advisor-Antwort auf eine konkrete Frage. Session-Start,
+  Resume und Compact starten keine.
 
 ## 2. Umfang von Design und Review entscheiden
 
@@ -148,12 +162,11 @@ flowchart TD
     CR -->|Korrektur nötig| RC
     CR -->|klar oder Disposition festgehalten| FV[Finales Full Verify zum reviewten Kandidaten]
     FV -->|rot| RC
-    FV -->|grün| HA{Menschliche Abnahme erforderlich?}
-    HA -->|nein| CL[Feature-Lifecycle abschließen]
-    HA -->|ja| HD[Menschliche Entscheidung zum gelieferten Kandidaten]
-    HD -->|angenommen| CL
+    FV -->|grün| HD[Deine Abnahme des gelieferten Kandidaten]
+    HD -->|angenommen| CL[Feature-Lifecycle abschließen]
     HD -->|abgelehnt| RC
-    CL --> REL{Release-Phase deklariert?}
+    CL --> PU[Deine Push-Freigabe für den exakten Commit, dann pusht der Agent]
+    PU --> REL{Release-Phase deklariert?}
     REL -->|ja| RP[Release-Nachweis und menschliches Promotion-Gate]
     REL -->|nein| DONE[Änderung abgeschlossen]
     RP --> DONE
@@ -171,9 +184,11 @@ den [optionalen Ausführungs- und Host-Grenzen](#optionale-ausführungs--und-hos
 | Tests im Item | Item-Goldfish. | Testfälle und neue Regressionstests entstehen im selben Kontext wie der Code. | Bestehende Akzeptanzprüfer erhalten; notwendige Änderungen sichtbar begründen und unabhängig prüfen lassen. Assertions auf ursprüngliche Kriterien abbilden; RED durch den Produktfehler belegen. |
 | Implementieren | Item-Goldfish. | Ein vollständiges, unabhängig prüfbares Akzeptanzkriterium oder Backlog-Ergebnis bis zu gezielten Checks und Korrekturen verantworten. | Das Fan-out selbst ist beratend: Der Elephant plant getrennte Dateien, kollidierende Items warten. Die Überlappungsverweigerung ist erzwungen: Der Dispatch-Guard verweigert überlappende Schreibbereiche standardmäßig ([Details](docs/parallel-work.md)). Original-Owner enden nach getesteter Lieferung und Integration. |
 | Kandidaten-Commit | Koordinator oder autorisierter Host nach Prüfung der Rückgabe. | Begrenztes Ergebnis integrieren und vor kandidatengebundenem Verify einen sauberen Commit-Kandidaten schaffen. | Tatsächlichen Commit und Tree festhalten; ein vorgeschlagener Child-Commit oder schmutziger Checkout ersetzt sie nicht. |
-| Verify — Pflicht | Der Koordinator ruft den konfigurierten Evidence-Producer für den committeten Kandidaten auf. | In den Modi `candidate` und `release` fährt der Producer den einen konfigurierten Projektbefehl; dokumentierte grenzbewusste Modi fahren die feste Baseline plus registrierte Befehle für geänderte Bereiche. Der Projektbefehl allein erzeugt keinen Verify-Receipt. | Grün heißt: Der Producer hat ein exaktes maschinell geschriebenes Nachweis-Artefakt für den Kandidaten geschrieben. Rot ist Fehlernachweis, kein Teilerfolg. |
-| Critic — Pflicht | Frischer lesender Critic; Elephant besitzt die Disposition. | Code und Tests gegen ursprüngliche Kriterien prüfen: ein kohärenter Batch, vor Dispatch festgelegt und nach Integration eingefroren. | Review-Budget, Korrektur-Owner und Einzel-Item-Regel: [Usage](docs/usage.md#deliver-work-after-readiness) (englisch). |
+| Verify — Pflicht | Der Koordinator ruft den konfigurierten Evidence-Producer für den committeten Kandidaten auf. | Modus `work` nach einem gelieferten Paket, Modus `critic` für den Batch, der an den Critic geht, Modus `push` vor einem Push. Diese grenzbewussten Modi fahren die feste Baseline plus registrierte Befehle für geänderte Bereiche; die Modi `candidate` und `release` fahren den einen konfigurierten Projektbefehl. Der Projektbefehl allein erzeugt keinen Verify-Receipt. | Grün heißt: Der Producer hat ein exaktes maschinell geschriebenes Nachweis-Artefakt für den Kandidaten geschrieben. Rot ist Fehlernachweis, kein Teilerfolg. |
+| Critic — Pflicht | Frischer lesender Critic; Elephant besitzt die Disposition. | Code und Tests gegen ursprüngliche Kriterien prüfen: ein kohärenter Batch, vor Dispatch festgelegt und nach Integration eingefroren. | Runde eins liest den ganzen Batch; jede weitere Runde liest nur den Korrektur-Diff, und es gibt keine Rundenobergrenze. Review-Regeln: [Usage](docs/usage.md#review-rounds) (englisch). |
 | Finales Verify — Pflicht | Der Koordinator führt nach dem substanziellen Critic-Review einmal den vollständigen Evidence-Producer aus; das gehört zu jeder Lieferung, der Modus `release` gilt, wenn ein Release deklariert ist. | Der Receipt im Modus `candidate` (oder `release`) bindet den reviewten Kandidaten und das konsumierte Critic-Paket; Korrekturen gehen erneut durch das Review. | Vor Close oder Promotion braucht der exakte Commit einen grünen finalen Receipt. |
+| Abnahme — immer Pflicht | Du, beim Close. | Du nimmst den gelieferten Kandidaten an oder lehnst ihn ab. Kein Profil, kein Rigor und keine Einstellung überspringt das. | Eine Ablehnung führt das Feature in eine Korrekturrunde zurück. |
+| Push — Freigabe nötig | Der Agent bereitet vor; du signierst; der Agent pusht. | Der Agent führt `push-init` aus, du signierst mit einer Passphrase-Eingabe für den exakten Commit, der Agent hält es mit `approve-push` fest und führt `git push` aus. Die Stärke ist `gates.push_approval`: `signature` (Standard) oder `chat`. | Das Push-Gate blockiert standardmäßig. Ein signiertes Release deckt den Push seines Release-Commits ab. Schritte: [Usage](docs/usage.md#push-approval) (englisch). |
 
 
 Ein Item-Owner behält Analyse, Testvorbereitung, Code und gezielte Korrekturen,
@@ -188,8 +203,10 @@ den integrierten, reviewten Kandidaten. Das gilt für jede Risikostufe.
 Verify-Modi und geprüfte Basis: [Verify a consumer
 project](docs/usage.md#verify-a-consumer-project) (englisch).
 
-Maintainer finden den Release-Ablauf dieses Source-Checkouts im
-[Push- und Release-Ablauf](docs/push-release-flow.md).
+Plugin-Maintainer finden den Release-Ablauf dieses Source-Checkouts im
+[Push- und Release-Ablauf](docs/push-release-flow.md). Ein Repository, das das
+Plugin nur nutzt, folgt stattdessen der Push-Zeile oben und
+[Usage](docs/usage.md#push-approval).
 
 ## 4. Optionale Zweige sind explizit, nicht implizit
 
@@ -199,7 +216,6 @@ Maintainer finden den Release-Ablauf dieses Source-Checkouts im
 | UI-Design | Das Projekt UI-Arbeit (`has_ui`) hat oder die Aufgabe UI-Design deklariert. | Elephant und zuständiger Design-Owner; Mensch entscheidet materielle Experience-Abwägungen. | Design-Entscheidung und UI-Akzeptanzkriterien, nicht nur eine visuelle Behauptung. | Vor der Umsetzung wieder in Spec/Readiness einmünden. Kein UI-Zweig impliziert kein UI-Review. |
 | Governance | Das Projekt Guidelines oder Policies unter seinen Governance-Pfaden konfiguriert. | Projekt-/Team-Owner liefert Regeln; Elephant wendet sie auf die Aufgabe an. | Gültige konfigurierte Inputs, deklarierter Policy-Modus und daraus entstehender Review-/Gate-Nachweis. | Beratende Guidelines informieren Design; erzwingende Vorgaben münden im passenden Gate ein oder blocken. Das ist kein zentrales IAM und keine Control Plane. |
 | Release / Promotion | Das Projekt eine `release`-Sektion deklariert. | Release-Adapter und menschliches Promotion-Gate. | Nachweis je Umgebung, Rollback-Anker und Deploy-Log-Eintrag. | Test-Promotion geht Produktionsfreigabe voraus. Ohne `release`-Sektion existiert der Zweig nicht und kostet nichts. |
-| Menschliche Abnahme | Kalibrierung oder Stakes finale Abnahme verlangen. | Menschlicher Entscheider. | Ausdrückliche Abnahme des gelieferten Kandidaten. | Lieferung und Abnahme bleiben getrennt; Ablehnung startet einen neuen Kandidaten oder Kursentscheidung. |
 
 ## Integrations- und Update-Grenzen
 
@@ -208,9 +224,10 @@ Unabhängige Pakete dürfen nur parallel laufen, wenn Dateien und State nicht
 Sprint vor; geschützte oder überlappende Baseline-Änderungen brauchen zuvor eine
 begrenzte Auswirkungsprüfung. Siehe [parallele Arbeit](docs/parallel-work.md).
 
-Update-Kanäle wählen einen deklarierten Alpha-, Beta- oder Stable-Kanal und
-einen sanktionierten lokalen Override. Verfügbarkeit ist read-only Information;
-die Auswahl installiert, aktiviert oder verifiziert kein Update.
+Die Update-Kanäle (`alpha`, `beta`, `stable`) bestimmen, welcher Linie der
+Pipeline du folgst. Was jeder bedeutet und wie du wählst, steht in
+[SETUP](SETUP.md#update-channels); die Wahl eines Kanals installiert,
+aktiviert oder verifiziert kein Update.
 
 ## 5. Bewusst abschließen; begrenzt recovern
 
@@ -222,17 +239,26 @@ ist ausschließlich für ein gestopptes Thema oder einen echten Runtime-Transfer
 vorgesehen. Hat ein Projekt einen Release-Zweig, folgt Release/Promotion der
 Close-Grenze unter eigenen Nachweis- und Freigaberegeln.
 
+Skills machen Bootstrap, Beratung, Observation Intake, Review und Close
+auffindbar; ein Skill genehmigt weder Plan noch Commit oder Release. Eine
+V3-Route benennt Runner, Pflichtnachweis und Verhalten bei Nichtverfügbarkeit.
+Prüfe ihre tatsächliche Verfügbarkeit auf dem aktuellen Host: eine deklarierte
+Route ist noch kein erfolgreicher Dispatch, und ein angefragtes Modell belegt
+nicht das effektiv gelaufene Modell. Die englische Fassung enthält die
+[ausführliche Routen- und Evidenzgrenze](PIPELINE_FLOW.md#1-confirm-the-v3-profile-before-bootstrap).
+
 | Situation | Owner | Zulässige Recovery | Wiedereinstieg / Stopp |
 |---|---|---|---|
 | Deterministisches Gate ist rot mit bekannter Produktursache | Goldfish, dann Elephant. | Ein automatischer Produkt-Retry für dieselbe Ursache (insgesamt zwei Versuche). | Ein bestandener Retry kehrt zum deterministischen Gate/normalen Review zurück. Der zweite Fehlschlag öffnet eine menschliche Kursentscheidung. |
 | Vertrauenswürdiger Umgebungsfehler vor Produktarbeit | Elephant. | Ein enger frischer Umgebungs-Failover mit eingefrorener Authority und ohne Delegation. | Bei Erfolg begrenzte Arbeit fortsetzen; bei weiterem Fehler oder unbewiesener Ursache für Kursentscheidung stoppen. |
-| Critic-Befund braucht semantische Korrektur | Ein frischer Korrektur-Goldfish verantwortet den Batch. | Derselbe Owner für alle Befunde, Fixes und Delta-Reviews, innerhalb des [Review-Budgets](docs/usage.md#deliver-work-after-readiness). | Bei PASS stoppen. Nach Budgetende gilt der bestehende Stopp-/Kurspfad; Umbenennung oder Selbstabnahme setzt das Budget nicht zurück. |
+| Critic-Befund braucht semantische Korrektur | Standardmäßig verantwortet ein frischer Korrektur-Goldfish (der Goldfish, der einen Review-Batch behebt) den Batch. Parallele modulbezogene Korrektur-Goldfish sind nur erlaubt, wenn jeder Befund lokal in genau einem Architekturmodul liegt und die Pfade der Module disjunkt sind (Entscheidungsdokument ADR-0114). | Kohärente Batch-Korrektur (oder integrierte modul-disjunkte Korrekturen), dann nur Reviews des Korrektur-Diffs, wie in den [Review-Runden](docs/usage.md#review-rounds). | Bei PASS stoppen. Es gibt keine Rundenobergrenze; eine ungelöste Schleife geht in eine Kursentscheidung. Umbenennen oder Aufteilen eines Batches kauft nie ein neues volles Review. |
 | Spec-, Scope-, Nachweis- oder Authority-Drift | Elephant und nötigenfalls Mensch. | Neu planen oder freigeben; alte Freigabe nie in einen veränderten Vertrag tragen. | Zur Triage, Spec, Readiness oder Freigabe zurück — je nachdem, was veraltet ist. |
 | Unbekannte Ursache, wiederholte Signatur, erschöpftes Budget oder Konflikt | Menschlicher Entscheider. | Mit neuer Richtung fortsetzen, verschieben oder stoppen. | Keine endlose Retry-Schleife und kein Erfolg ohne erforderliche Nachweise. |
 
 ## Optionale Ausführungs- und Host-Grenzen
 
-Der Claude-spezifische AFK-Worker kann nach Aktivierung einen begrenzten
+Der Claude-spezifische AFK-Worker (AFK = away from keyboard, ein Hintergrundhelfer,
+der läuft, während du nicht da bist) kann nach Aktivierung einen begrenzten
 Analyse-Vorschlag aus freigegebenen Repository-Eingaben liefern. Er führt
 keine Befehle aus, ändert keine Dateien und erteilt keine Freigaben.
 Lokale Worker-Aufsicht ist ein optionaler Host-Vorgang; ein Provider-Worker
