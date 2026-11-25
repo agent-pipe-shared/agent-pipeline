@@ -1,8 +1,9 @@
 # Documentation map
 
-The reader path is the Newcomer box of the top-level [README](../README.md).
-Use the rest of this map as reference; [`overview.md`](overview.md) is a short
-companion, not a competing front door.
+The reader path is the Newcomer box of the top-level [README](../README.md):
+README, Setup, Usage, then the flow guide. Use the rest of this map as
+reference; [`overview.md`](overview.md) is a short status page for the `0.7.0`
+release line, not a competing front door.
 
 **Command convention:** In user-repository examples, `<plugin-root>` is the
 installed directory of the approved GitHub-distributed `pipeline-core` plugin;
@@ -13,12 +14,6 @@ Run commands from the governed repository unless the example says otherwise.
 `<plugin-root>` never means a maintainer checkout. Terms such as PO, Driver and
 Feature Package are defined in
 [Terms used across these documents](#terms-used-across-these-documents).
-
-**Audience rule:** This map, Setup, Usage, the flow, enforcement, evidence,
-security, cost, onboarding, and operation pages describe what an application
-repository does with the installed plugin. Source-maintainer procedures are
-explicitly labelled and isolated in the maintainer sections, local-development
-guides, release records, architecture decision records, and state archives.
 
 ## Adoption
 
@@ -33,8 +28,8 @@ guides, release records, architecture decision records, and state archives.
 - [`usage.md#assess-architecture-adoption-in-an-existing-project`](usage.md#assess-architecture-adoption-in-an-existing-project)
   — read-only status and proposal before an existing project adopts the
   architecture controls.
-- [`overview.md`](overview.md) — what the product is for, what you get, and the
-  `0.7.0` release status.
+- [`overview.md`](overview.md) — the `0.7.0` release status, what to install
+  today, and where to start.
 - [`v3-consumer-onboarding.md`](v3-consumer-onboarding.md) — detailed
   preview-first migration and the Codex lifecycle V4.
 - [`migration.md`](migration.md) — pointer to the current onboarding and V3
@@ -91,7 +86,8 @@ guides, release records, architecture decision records, and state archives.
 
 - [`operating-model.md`](operating-model.md) — normative roles, lifecycle,
   review, evidence, and human authority.
-- [`design-decisions.md`](design-decisions.md) — the "why" behind the method.
+- [`design-decisions.md`](design-decisions.md) — background on the "why" behind
+  the method; a reference page that is not updated with every release.
 - [`whats-new-0.7.0.md`](whats-new-0.7.0.md) — what the `0.7.0` release
   candidate adds, what its greenfield runs changed, and what stays open.
 - [`whats-new-0.6.0.md`](whats-new-0.6.0.md) — what was new in the `0.6.0`
@@ -108,8 +104,9 @@ guides, release records, architecture decision records, and state archives.
 
 ## Operations and reference
 
-- [`parallel-work.md`](parallel-work.md) — bounded parallel delivery and
-  integration boundaries.
+- [`parallel-work.md`](parallel-work.md) — how parallel delivery is kept
+  apart and integrated. Sprint promotion is covered in the
+  [flow guide](../PIPELINE_FLOW.md).
 - [`observation-intake.md`](observation-intake.md) — public observation intake,
   privacy routing, triage, and backlog-link governance.
 - [`github-issue-operations.md`](github-issue-operations.md) — project-scoped
@@ -136,7 +133,7 @@ Classified as maintainer material.
 
 ## Terms used across these documents
 
-- **Agent-Pipeline** — the product name; always spelled with the hyphen.
+- **Agent-Pipeline** — the product name.
 - **PO** — Product Owner, the human who decides.
 - **Coordinator / Elephant** — the same role: the long-lived main session that
   dispatches work. Prose uses Coordinator; the README and the flow also use its
@@ -157,3 +154,30 @@ Classified as maintainer material.
 - **Candidate** — two meanings: the *release candidate* is a version that is
   not yet released (`0.7.0` today); the *candidate commit* is the commit under
   verification, to which receipts and reviews are bound.
+- **V3** — the current Pipeline generation: the delivery flow, work profiles and
+  routed duties described in the [flow guide](../PIPELINE_FLOW.md). An older
+  project can still run on the V3 authority and be upgraded in
+  [Setup](../SETUP.md).
+- **V4** — the current Codex onboarding lifecycle, described in
+  [`v3-consumer-onboarding.md`](v3-consumer-onboarding.md); it applies to Codex
+  projects only.
+- **Verify** — the deterministic check run (tests, security scans, lint) that
+  produces a receipt bound to one commit. The final full Verify is part of every
+  delivery, not only of a release; the modes are explained in [Usage](usage.md).
+- **Calibration** — the project's recorded settings (rigor, work profile,
+  handover file, gate strengths) that tell the Pipeline how strict to be for
+  that project.
+- **Gate** — a point where work stops until a check or a human decision has
+  passed. Examples are the design approval, the push approval and the final
+  acceptance.
+- **F0 / F0A** — the two stop states `pipeline-start` reports when a directory
+  has no Pipeline setup yet. F0 (`onboarding-required`) is a fresh, empty
+  directory; F0A (`adoption-required`) is an existing project that is being
+  brought under the Pipeline. [Setup](../SETUP.md) step 1 describes both.
+- **Advisor** — an on-demand, read-only consultant for one concrete question,
+  used only after the Advisor and Critic export consent. It is never a gate and
+  does not replace the Critic.
+- **Critic** — the independent, read-only code reviewer with a fresh context.
+- **Readiness reviewer** — the fresh, read-only reviewer that reads the
+  requirements and the spec before the design approval. It is the third reviewer
+  kind, next to the Critic and the Advisor.

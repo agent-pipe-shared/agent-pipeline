@@ -14,19 +14,24 @@ same rules.
 
 > _A German version follows below · Eine deutsche Fassung folgt weiter unten._
 
-> **Newcomer path:** Read this page, then follow [SETUP](SETUP.md), continue
-> with [PIPELINE_FLOW](PIPELINE_FLOW.md) for the lifecycle, and then use
-> [Usage](docs/usage.md). The other links are optional reference.
+> **Newcomer path:** Read this page, then follow [SETUP](SETUP.md), then work
+> through [Usage](docs/usage.md), the plain-language journey. Use
+> [PIPELINE_FLOW](PIPELINE_FLOW.md) as the reference for the lifecycle tables.
+> The other links are optional reference.
 >
-> **Release line `0.7.0`:** it is not released. Until it is, keep the approved
-> version you already use; a pre-release build is not an installation source.
-> Status: [overview](docs/overview.md).
+> **What to install today:** no `0.7.0` release tag exists yet, so `main`
+> carries the unreleased `0.7.0` line, a pre-release. Claude Code and Codex
+> follow `main`, which is the `alpha` channel (the newest `main`); see
+> [update channels](SETUP.md#update-channels). Antigravity installs only from a
+> final release tag, so it has no approved Antigravity route until `v0.7.0` is
+> tagged. Features marked `0.7.0` below are not in older versions. Status:
+> [overview](docs/overview.md).
 
 ## What you get
 
 - **A written design before code.** The agent drafts a requirements document
-  and a spec with you. An independent read-only reviewer reads them. You approve
-  once.
+  and a spec with you. A readiness reviewer, a fresh read-only reviewer that is
+  not the Critic, reads them. You approve once.
 - **Acceptance criteria that can be checked.** Each criterion is linked to a
   test and to the review. The terms are explained in the
   [documentation map](docs/README.md#terms-used-across-these-documents).
@@ -38,37 +43,46 @@ same rules.
   reasoning. It reads only the result.
 - **Guard rails around git and file writes.** Where your runner supports it,
   unsafe commands, writes to protected paths, force-pushes, history rewrites and
-  skipped hooks are refused. What applies depends on the runner and the project;
-  [enforcement](docs/enforcement.md) says what is and is not established.
+  skipped hooks are refused. What applies depends on the runner and the project.
+  The [enforcement](docs/enforcement.md) page lists the hooks the plugin
+  declares for each runner; it does not describe each refusal.
 - **A record you can hand over.** Receipts, decisions and review reports stay in
   the repository. They can be exported as an offline bundle. Missing or
   unavailable checks stay visible; they never count as a pass. See
   [audit and evidence](docs/audit-and-evidence.md).
-- **An architecture map.** In the `0.7.0` line, a machine-readable map and
-  boundary checks keep the architecture stable across sessions, in new projects
-  and, step by step, in existing ones. See
-  [Usage](docs/usage.md#assess-architecture-adoption-in-an-existing-project).
+
+<!-- capability:architecture-adoption-and-fitness -->
+<a id="capability-architecture-adoption-and-fitness"></a>
+
+**An architecture map (`0.7.0` line).** A machine-readable map and boundary
+checks keep the architecture stable across sessions, in new projects and, step
+by step, in existing ones. See
+[Usage](docs/usage.md#assess-architecture-adoption-in-an-existing-project).
 
 <!-- capability:human-accountability-roles -->
 <a id="capability-human-accountability-roles"></a>
 
 People stay in charge. Four roles carry the method:
 
-- **Product Owner (PO, you)** decides at a few fixed points: the design, the
-  final acceptance and every push.
+- **Product Owner (PO, you)** decides at three fixed points: the design, the
+  final acceptance and every push. When you cut a release of an application
+  project, the release approval is a fourth decision; a signed release also
+  covers the push of that release commit.
 - **Elephant** is the long-lived coordinating session. It turns your intent into
   a spec, cuts the work into tasks and hands them out.
 - **Goldfish** is a fresh-context agent that builds one checkable piece and
   reports real evidence.
 - **Critic** is an independent, read-only reviewer with a fresh context.
 
-<!-- capability:architecture-adoption-and-fitness -->
-<a id="capability-architecture-adoption-and-fitness"></a>
+Two other read-only helpers exist: the readiness reviewer reads the design
+before you approve it, and the Advisor answers one concrete question when you
+ask. Neither replaces the Critic; see the
+[glossary](docs/README.md#terms-used-across-these-documents).
 
 "Done" means a machine-written log, the exact command and its exit code. It
-never means a model's statement that something should work. The review budget is
-described in [Usage](docs/usage.md#deliver-work-after-readiness). Cost is not
-estimated; see [measurement](docs/cost-and-measurement.md).
+never means a model's statement that something should work. How review rounds
+work is in [Usage](docs/usage.md#review-rounds). Cost is not estimated; see
+[measurement](docs/cost-and-measurement.md).
 
 It works with Claude Code, Codex and Antigravity. The method is the same on all
 three. What each host can enforce natively differs; see
@@ -84,7 +98,7 @@ flowchart LR
     Gates -.->|"fail"| Goldfish
     Gates -->|"pass"| Critic["Critic<br/>(independent reviewer)"]
     Critic -->|"findings"| Elephant
-    Critic -->|"reviewed result"| FullVerify["Full Verify<br/>(release qualification)"]
+    Critic -->|"reviewed result"| FullVerify["Full Verify<br/>(final check of every delivery)"]
     FullVerify -->|"evidence for the commit"| Elephant
     Elephant -->|"recommendation"| PO
 ```
@@ -100,9 +114,14 @@ You match the effort to the stakes with three settings:
 
 - **Rigor per task:** issue-only, delta-spec or spec-anchored (Rigor 0, 1, 2 in
   [Pipeline Flow](PIPELINE_FLOW.md#2-decide-the-amount-of-design-and-review)).
-- **Governance mode per rule set:** advisory, enforcing or off.
-- **Work profile per topic:** epic, feature or mini. Model and effort per phase
-  and runner are set in `pipeline.user.yaml`.
+- **Governance mode per rule set:** advisory or enforcing; see
+  [Bring your own rules](#bring-your-own-rules).
+- **Work profile per topic:** epic, feature or mini; see
+  [Pipeline Flow](PIPELINE_FLOW.md#start-here-one-change-one-honest-route).
+  Model and effort per phase and runner are set in `pipeline.user.yaml`. Every
+  project has its own copy, created when the project is onboarded; the
+  [approval settings](docs/usage.md#choose-the-human-approval-strength-deliberately)
+  live there too.
 
 Risk is judged separately. A security, architecture, irreversible, costly or
 externally visible change can need stronger review and human approval even if it
@@ -110,14 +129,13 @@ is short or a `mini`.
 
 ## Bring your own rules
 
-A project can bring its own house rules in two classes. **Guidelines** are
-recommended principles; you may deviate if you name the deviation. **Policies**
-are binding rules that are enforced where they are evaluated. Start from the
-templates in [`governance/examples/`](governance/examples/README.md), copy the
-rules you want into project-owned paths and list those paths in the
-`governance` block of the project's manifest. How to wire them in is in
-[Setup, step 4](SETUP.md#4-optional-manifest-governance-and-ritual-extensions).
-A complete example is the [worked example](governance/examples/worked-example.md).
+A project can add its own house rules. **Guidelines** are recommended; you may
+deviate if you name the deviation (governance mode `advisory`). **Policies** are
+binding where they are evaluated (governance mode `enforcing`). Start from the
+templates in [`governance/examples/`](governance/examples/README.md) and wire
+them in as described in
+[Optional advanced setup](SETUP.md#optional-advanced-setup). A complete example
+is the [worked example](governance/examples/worked-example.md).
 
 ## Where to read more
 
@@ -157,8 +175,9 @@ that shaped it:
 
 Where Agent-Pipeline departs from these sources — for example, recasting the
 Goldfish as an executor rather than a checker — it says so, and why, in
-[`docs/operating-model.md`](docs/operating-model.md) and
-[`docs/design-decisions.md`](docs/design-decisions.md).
+[`docs/operating-model.md`](docs/operating-model.md). The background reasoning is
+in [`docs/design-decisions.md`](docs/design-decisions.md), a reference page that
+is not updated with every release.
 
 ---
 
@@ -179,19 +198,25 @@ Prüfungen blieb. Agent-Pipeline gibt einem Team einen wiederholbaren Weg, diese
 Nachweis zu hinterlassen. Es ist keine Compliance-Zertifizierung und sagt nicht,
 dass jeder Host dieselben Regeln durchsetzt.
 
-> **Einstieg für Neue:** Lies diese Seite, folge dann [SETUP](SETUP.md), lies
-> danach [PIPELINE_FLOW](PIPELINE_FLOW.de.md) für den Ablauf und nutze dann
-> [Usage](docs/usage.md). Die übrigen Links sind Nachschlagewerk.
+> **Einstieg für Neue:** Lies diese Seite, folge dann [SETUP](SETUP.md) und geh
+> danach [Usage](docs/usage.md) durch, den Weg in einfacher Sprache. Nutze
+> [PIPELINE_FLOW](PIPELINE_FLOW.de.md) als Nachschlagewerk für die
+> Ablauftabellen. Die übrigen Links sind Nachschlagewerk.
 >
-> **Release-Linie `0.7.0`:** Sie ist nicht veröffentlicht. Bis dahin bleibt die
-> bereits freigegebene Version im Einsatz; ein Vorabstand ist keine
-> Installationsquelle. Status: [Überblick](docs/overview.md).
+> **Was du heute installierst:** Es gibt noch kein Release-Tag `0.7.0`; `main`
+> trägt daher die unveröffentlichte Linie `0.7.0`, einen Vorabstand. Claude Code
+> und Codex folgen `main`, das ist der Kanal `alpha` (der neueste Stand von
+> `main`); siehe [Update-Kanäle](SETUP.md#update-channels). Antigravity
+> installiert nur aus einem finalen Release-Tag und hat daher keinen
+> freigegebenen Antigravity-Weg, bis `v0.7.0` getaggt ist. Mit `0.7.0`
+> markierte Funktionen stecken nicht in älteren Versionen. Status:
+> [Überblick](docs/overview.md).
 
 ## Was du bekommst
 
 - **Ein schriftliches Design vor dem Code.** Der Agent entwirft mit dir ein
-  Anforderungsdokument und eine Spec. Ein unabhängiger, nur lesender Reviewer
-  liest sie. Du gibst einmal frei.
+  Anforderungsdokument und eine Spec. Ein Readiness-Reviewer, ein frischer,
+  nur lesender Reviewer und nicht der Critic, liest sie. Du gibst einmal frei.
 - **Prüfbare Akzeptanzkriterien.** Jedes Kriterium ist mit einem Test und dem
   Review verknüpft. Die Begriffe stehen in der
   [Dokumentationskarte](docs/README.md#terms-used-across-these-documents).
@@ -204,32 +229,40 @@ dass jeder Host dieselben Regeln durchsetzt.
 - **Leitplanken für Git und Dateischreibzugriffe.** Wo dein Runner es
   unterstützt, werden unsichere Befehle, Schreibzugriffe auf geschützte Pfade,
   Force-Pushes, History-Rewrites und übersprungene Hooks verweigert. Was gilt,
-  hängt von Runner und Projekt ab; [Enforcement](docs/enforcement.md) sagt, was
-  belegt ist und was nicht.
+  hängt von Runner und Projekt ab. Die Seite [Enforcement](docs/enforcement.md)
+  listet die Hooks, die das Plugin je Runner deklariert; sie beschreibt nicht
+  jede einzelne Verweigerung.
 - **Ein Nachweis zum Weitergeben.** Receipts, Entscheidungen und Review-Berichte
   bleiben im Repository. Sie lassen sich als Offline-Bundle exportieren. Fehlende
   oder nicht verfügbare Prüfungen bleiben sichtbar; sie zählen nie als bestanden.
   Siehe [Audit und Evidenz](docs/audit-and-evidence.md).
-- **Eine Architektur-Map.** In der Linie `0.7.0` halten eine maschinenlesbare Map
-  und Grenzprüfungen die Architektur über Sitzungen hinweg stabil, in neuen
-  Projekten und schrittweise auch in bestehenden. Siehe
-  [Usage](docs/usage.md#assess-architecture-adoption-in-an-existing-project).
+
+**Eine Architektur-Map (Linie `0.7.0`).** Eine maschinenlesbare Map und
+Grenzprüfungen halten die Architektur über Sitzungen hinweg stabil, in neuen
+Projekten und schrittweise auch in bestehenden. Siehe
+[Usage](docs/usage.md#assess-architecture-adoption-in-an-existing-project).
 
 Menschen behalten die Verantwortung. Vier Rollen tragen die Methode:
 
-- **Product Owner (PO, du)** entscheidet an wenigen festen Punkten: beim Design,
-  bei der Endabnahme und bei jedem Push.
+- **Product Owner (PO, du)** entscheidet an drei festen Punkten: beim Design,
+  bei der Endabnahme und bei jedem Push. Schneidest du ein Release eines
+  Anwendungsprojekts, ist die Release-Freigabe eine vierte Entscheidung; ein
+  signiertes Release deckt auch den Push dieses Release-Commits ab.
 - **Elephant** ist die langlebige koordinierende Sitzung. Sie macht aus deiner
   Absicht eine Spec, schneidet die Arbeit in Aufgaben und verteilt sie.
 - **Goldfish** ist ein Agent mit frischem Kontext. Er baut ein prüfbares Stück
   und meldet echte Nachweise.
 - **Critic** ist ein unabhängiger, nur lesender Reviewer mit frischem Kontext.
 
+Zwei weitere nur lesende Helfer gibt es: Der Readiness-Reviewer liest das Design,
+bevor du es freigibst, und der Advisor beantwortet auf Wunsch eine konkrete
+Frage. Keiner ersetzt den Critic; siehe das
+[Glossar](docs/README.md#terms-used-across-these-documents).
+
 „Fertig“ heißt: ein maschinell geschriebenes Log, der genaue Befehl und sein
 Exit-Code. Es heißt nie: eine Aussage des Modells, etwas sollte funktionieren.
-Das Review-Budget steht in
-[Usage](docs/usage.md#deliver-work-after-readiness). Kosten werden nicht
-geschätzt; siehe [Messhinweise](docs/cost-and-measurement.md).
+Wie Review-Runden laufen, steht in [Usage](docs/usage.md#review-rounds). Kosten
+werden nicht geschätzt; siehe [Messhinweise](docs/cost-and-measurement.md).
 
 Es funktioniert mit Claude Code, Codex und Antigravity. Die Methode ist auf
 allen dreien gleich. Was ein Host nativ durchsetzen kann, unterscheidet sich;
@@ -245,7 +278,7 @@ flowchart LR
     Gates -.->|"fehlgeschlagen"| Goldfish
     Gates -->|"bestanden"| Critic["Critic<br/>(unabhängiger Prüfer)"]
     Critic -->|"Befunde"| Elephant
-    Critic -->|"geprüftes Ergebnis"| FullVerify["Full Verify<br/>(Release-Qualifikation)"]
+    Critic -->|"geprüftes Ergebnis"| FullVerify["Full Verify<br/>(Abschluss-Check jeder Lieferung)"]
     FullVerify -->|"Nachweis zum Commit"| Elephant
     Elephant -->|"Empfehlung"| PO
 ```
@@ -262,9 +295,14 @@ Mit drei Einstellungen passt du den Aufwand an die Tragweite an:
 
 - **Rigor pro Aufgabe:** Issue-only, Delta-Spec oder Spec-verankert (Rigor 0, 1,
   2 im [Pipeline Flow](PIPELINE_FLOW.de.md#2-umfang-von-design-und-review-entscheiden)).
-- **Governance-Modus pro Regelwerk:** advisory, enforcing oder off.
-- **Arbeitsprofil pro Thema:** Epic, Feature oder Mini. Modell und Effort je
-  Phase und Runner stehen in `pipeline.user.yaml`.
+- **Governance-Modus pro Regelwerk:** advisory oder enforcing; siehe
+  [Eigene Regeln mitbringen](#bring-your-own-rules).
+- **Arbeitsprofil pro Thema:** Epic, Feature oder Mini; siehe
+  [Pipeline Flow](PIPELINE_FLOW.de.md). Modell und Effort je Phase und Runner
+  stehen in `pipeline.user.yaml`. Jedes Projekt hat seine eigene Kopie, die beim
+  Onboarding angelegt wird; auch die
+  [Freigabe-Einstellungen](docs/usage.md#choose-the-human-approval-strength-deliberately)
+  stehen dort.
 
 Das Risiko wird getrennt beurteilt. Eine Änderung mit Wirkung auf Sicherheit,
 Architektur, mit irreversiblen, teuren oder extern sichtbaren Folgen kann
@@ -273,15 +311,13 @@ ein `Mini` ist.
 
 ## Eigene Regeln mitbringen
 
-Ein Projekt kann eigene Hausregeln in zwei Klassen mitbringen. **Guidelines**
-sind empfohlene Prinzipien; du darfst abweichen, wenn du die Abweichung
-benennst. **Policies** sind verbindliche Regeln, die dort durchgesetzt werden,
-wo sie ausgewertet werden. Starte mit den Vorlagen in
-[`governance/examples/`](governance/examples/README.md), kopiere die gewünschten
-Regeln in projekteigene Pfade und trage diese Pfade im `governance`-Block des
-Projektmanifests ein. Wie man sie einbindet, steht in
-[Setup, Schritt 4](SETUP.md#4-optional-manifest-governance-and-ritual-extensions).
-Ein vollständiges Beispiel ist das
+Ein Projekt kann eigene Hausregeln mitbringen. **Guidelines** sind empfohlen; du
+darfst abweichen, wenn du die Abweichung benennst (Governance-Modus `advisory`).
+**Policies** sind dort verbindlich, wo sie ausgewertet werden (Governance-Modus
+`enforcing`). Starte mit den Vorlagen in
+[`governance/examples/`](governance/examples/README.md) und binde sie ein, wie
+es unter [Optional advanced setup](SETUP.md#optional-advanced-setup) steht. Ein
+vollständiges Beispiel ist das
 [Worked Example](governance/examples/worked-example.md).
 
 ## Mehr erfahren
@@ -323,8 +359,9 @@ ihren Autorinnen und Autoren für die Denkarbeit, die es geprägt hat:
 
 Wo Agent-Pipeline von diesen Quellen abweicht — etwa indem der Goldfish als
 Ausführender statt als Prüfer neu geschnitten wird —, sagt es das und warum, in
-[`docs/operating-model.md`](docs/operating-model.md) und
-[`docs/design-decisions.md`](docs/design-decisions.md).
+[`docs/operating-model.md`](docs/operating-model.md). Die Hintergründe stehen in
+[`docs/design-decisions.md`](docs/design-decisions.md), einer Referenzseite, die
+nicht mit jedem Release aktualisiert wird.
 
 ---
 

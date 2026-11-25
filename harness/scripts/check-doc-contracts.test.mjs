@@ -1327,3 +1327,76 @@ test("every shipped vendored link exclusion is justified by a byte-identical ori
     assert(entry.reason.includes(VENDORING_BACKLOG_ITEM), "the reason must cite the tracked follow-up backlog item by path");
   }
 });
+
+// AC-118 / RR070-P1-FRONT-DOOR: reader course t7-release-070, front-door documents.
+const frontDoor = (rel) => readFileSync(join(REPO, rel), "utf8");
+const englishHalf = (text) => text.split("DE-REFERENCE-BELOW")[0];
+const germanHalf = (text) => text.split("DE-REFERENCE-BELOW")[1] ?? "";
+
+test("README front door tells a newcomer what to install and in which order to read", () => {
+  const en = englishHalf(frontDoor("README.md"));
+  assert.doesNotMatch(en, /keep the approved\s+version you already use/u, "a newcomer has no approved version already in use");
+  assert.match(en, /`alpha`/u, "the release box names the alpha channel that main follows");
+  assert.match(en, /no approved Antigravity route/u, "the release box says Antigravity has no route before a final tag");
+  assert.ok(en.indexOf("SETUP.md") < en.indexOf("docs/usage.md") && en.indexOf("docs/usage.md") < en.indexOf("PIPELINE_FLOW.md"),
+    "newcomer order is README, SETUP, Usage, PIPELINE_FLOW");
+  assert.match(en, /docs\/usage\.md#review-rounds/u, "review budget pointer lands on the review-rounds section");
+  assert.doesNotMatch(en, /review budget is\s+described/u);
+  assert.doesNotMatch(en, /\(release qualification\)/u, "the final Verify is part of every delivery");
+  assert.doesNotMatch(en, /advisory, enforcing or off/u, "governance mode has no supported off");
+  assert.match(en, /readiness reviewer/u);
+  assert.match(en, /release approval/u, "release approval is named as the fourth, release-only decision");
+  assert.doesNotMatch(en, /SETUP\.md#4-optional-manifest/u, "step 4 moved to optional advanced setup");
+  assert.doesNotMatch(en, /docs\/enforcement\.md\) says what is and is not established/u);
+  assert.match(en, /pipeline\.user\.yaml/u);
+});
+
+test("README keeps one DE marker, its German half mirrors the changes, and the capability pair stays at its paragraph", () => {
+  const text = frontDoor("README.md");
+  assert.equal(text.split("DE-REFERENCE-BELOW").length - 1, 1);
+  const de = germanHalf(text);
+  assert.doesNotMatch(de, /advisory, enforcing oder off/u);
+  assert.doesNotMatch(de, /\(Release-Qualifikation\)/u);
+  assert.doesNotMatch(de, /SETUP\.md#4-optional-manifest/u);
+  assert.match(de, /docs\/usage\.md#review-rounds/u);
+  assert.match(de, /`alpha`/u);
+  assert.ok(de.indexOf("SETUP.md") < de.indexOf("docs/usage.md") && de.indexOf("docs/usage.md") < de.indexOf("PIPELINE_FLOW.de.md"));
+  for (const id of ["human-accountability-roles", "architecture-adoption-and-fitness"]) {
+    assert.match(text, new RegExp(`<!-- capability:${id} -->\\n<a id="capability-${id}"></a>\\n`, "u"));
+  }
+  assert.match(englishHalf(text), /<a id="capability-architecture-adoption-and-fitness"><\/a>\n\n\*\*An architecture map/u,
+    "the adoption marker pair sits directly before the architecture map paragraph");
+});
+
+test("GEMINI.md is a short Antigravity entry that links to Setup and keeps its pinned words", () => {
+  const text = frontDoor("GEMINI.md");
+  assert.match(text, /no approved Antigravity route/u);
+  assert.match(text, /SETUP\.md#choosing-where-to-bind-antigravity/u);
+  assert.match(text, /SETUP\.md#antigravity-agy-workspace-local-binding/u);
+  assert.doesNotMatch(text, /install-agy\.mjs"\n/u, "the install commands live in Setup only");
+  assert.match(text, /^## Prerequisites$/mu);
+  assert.doesNotMatch(text, /^### /mu, "headings do not jump from H1 to H3");
+  assert.match(text, /AGENTS\.md/u);
+  assert.ok(text.split("\n").length < 50, "GEMINI.md shrinks to a pointer plus the pinned refresh paragraph");
+});
+
+test("overview keeps only the 0.7.0 status and the start order of the README", () => {
+  const text = frontDoor("docs/overview.md");
+  assert.doesNotMatch(text, /^## What you get$/mu, "the README owns what you get");
+  assert.match(text, /^## The next release line: 0\.7\.0$/mu);
+  const start = text.slice(text.indexOf("## Where to start"));
+  assert.ok(start.indexOf("Setup") < start.indexOf("Usage") && start.indexOf("Usage") < start.indexOf("PIPELINE_FLOW"));
+});
+
+test("documentation map defines the first-hit terms and drops process meta text", () => {
+  const text = frontDoor("docs/README.md");
+  const glossary = text.slice(text.indexOf("## Terms used across these documents"));
+  for (const term of ["V3", "V4", "Advisor", "Verify", "Calibration", "Gate", "F0", "Readiness reviewer"]) {
+    assert.match(glossary, new RegExp(`\\*\\*${term}\\b`, "u"), `glossary defines ${term}`);
+  }
+  assert.doesNotMatch(text, /\*\*Audience rule:\*\*/u);
+  assert.doesNotMatch(text, /always spelled with the hyphen/u);
+  assert.match(text, /whats-new-0\.7\.0\.md/u);
+  assert.match(text, /whats-new-0\.5\.0\.md/u);
+  assert.doesNotMatch(text, /`overview\.md`\]\(overview\.md\) — what the product is for, what you get/u);
+});
