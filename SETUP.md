@@ -10,14 +10,19 @@ that will use it. Maintaining a shared pipeline source is a separate,
 occasional job later in this guide.
 
 Start with the top-level [README](README.md) for the value proposition and
-terminology, continue with this setup guide, then read the operator-facing
-[`PIPELINE_FLOW.md`](PIPELINE_FLOW.md) before the operator-facing
-[`docs/usage.md`](docs/usage.md).
+terminology, continue with this setup guide, then read the plain-language
+[usage guide](docs/usage.md) before the [`PIPELINE_FLOW.md`](PIPELINE_FLOW.md)
+reference tables.
 
 ## Before you start
 
 <!-- capability:plugin-distribution-and-publication -->
 <a id="capability-plugin-distribution-and-publication"></a>
+
+- **One installed runner is enough for a consuming repository.** Bootstrap and
+  confirm the model mapping for that runner only. The other integrations,
+  accounts, and model catalogues are optional; their absence must not block
+  onboarding or ordinary work with the installed runner.
 
 - **Required tools, with the install route for Linux/WSL, macOS and Windows:**
   [`docs/toolchain.md`](docs/toolchain.md) (generated from the Pipeline's one
@@ -34,12 +39,9 @@ terminology, continue with this setup guide, then read the operator-facing
   means the gate checked nothing for that category — it is not a substitute for
   a passing scan, and a green Verify result built on a skipped gate does not
   mean that category was actually scanned. Onboarding checks the required tools
-  and asks you to install a missing one together with your agent; you may defer
-  it, and the deferral is recorded on your machine without lifting any check.
-  After binding the plugin, the
+  with you; the
   [toolchain preflight](#missing-prerequisite-guidance-in-a-consumer-project)
-  shows every configured tool with its observed version, and for a missing one
-  the section of `docs/toolchain.md` with its install route.
+  below shows what is missing and how to install or defer it.
 - Keep each governed repository under version control. The pipeline itself is
   obtained from its approved GitHub distribution; do not copy a maintainer
   checkout or its generated files into the governed repository.
@@ -53,17 +55,31 @@ Repeat this routine path for every application or service repository. It uses
 the public onboarding
 [Driver](docs/README.md#terms-used-across-these-documents). Who does what: the
 agent explains the installation, asks for consent, invokes `pipeline-start` and
-follows the Driver's returned actions; the human gives the consent, fully
-restarts the host and supplies the named inputs. In a folder without Pipeline
-governance, the agent first
-explains the proposed installation and asks for explicit consent; it stops before
-installing, invoking `pipeline-start`, or writing project files until the user
-agrees. Then bind the supported runner integration, start a new session in the
-project root, invoke `/pipeline-core:pipeline-start`, and follow its returned
-structured action. An already-governed project may enter through bootstrap
-directly. Supply only named human inputs; do not copy this source repository's
-`setup.mjs`, generated projections, or machine-local configuration into the
-consumer project.
+follows the Driver's returned actions; the human gives the consent
+([step 0](#0-bind-the-supported-runner-integration-and-fully-restart-its-host)),
+fully restarts the host and supplies the named inputs. Then bind the supported
+runner integration, start a new session in the project root, invoke
+`/pipeline-core:pipeline-start`, and follow its returned structured action. An
+already-governed project may enter through bootstrap directly. Supply only named
+human inputs; do not copy this source repository's `setup.mjs`, generated
+projections, or machine-local configuration into the consumer project.
+
+Terms used in this guide, in plain words:
+
+- **V3**: the current generation of the Pipeline's project authority, the files
+  that say how the Pipeline governs a repository. V0 to V2 are older
+  generations that need a migration.
+- **F0**: the label for a fresh, empty project folder (`onboarding-required`).
+- **F0A**: the label for an existing project that has no Pipeline files yet
+  (`adoption-required`).
+- **fresh-host-managed**: a fresh Codex project folder where Codex itself already
+  owns `.git` and `.codex`. The Pipeline leaves those untouched.
+- **seed**: the first set of Pipeline files written into a project.
+- **projection**: a generated file derived from the project's authority files.
+  Never edit it by hand.
+- **digest-bound**: tied to the fingerprint (digest) of one exact reviewed plan.
+  If the plan changes, the action is refused.
+- **fail closed**: stop and change nothing when something is unclear or unsafe.
 
 The Driver classifies fresh, existing, legacy, partial, and host-managed roots
 before it offers a write. An explicit request to initialize is required for a
@@ -89,11 +105,9 @@ routes for Claude, Codex, and Antigravity duties, but a requested route is not
 proof that a host used that model, and one runner's evidence does not prove
 another's behavior.
 
-**One installed runner is enough for a consuming repository.** Bootstrap and
-confirm the model mapping for that runner only. The other integrations,
-accounts, and model catalogues are optional; their absence must not block
-onboarding or ordinary work with the installed runner. Cross-runner evidence
-is needed only for a claim that explicitly covers those other runners.
+Cross-runner evidence is needed only for a claim that explicitly covers
+runners other than the installed one (see "One installed runner is enough" in
+[Before you start](#before-you-start)).
 
 Supported runner integrations can enforce configured guards and lifecycle
 checks when their adapter is installed and project prerequisites are met. Use
@@ -111,6 +125,12 @@ for the Windows guarantee and the scoped POSIX comparison.
 
 ### 0. Bind the supported runner integration and fully restart its host
 
+**Consent comes first.** In a folder without Pipeline governance, the agent
+explains the proposed installation and asks for explicit consent. It stops before
+installing, invoking `pipeline-start`, or writing project files until you agree.
+The first onboarding question then also asks for the Advisor and Critic export
+consent (see [Advisor export consent](docs/v3-consumer-onboarding.md#advisor-export-consent)).
+
 Bind the integration for the runner that will govern the project. After the
 first binding, **fully end that host process and start a new session in the
 project root before invoking `pipeline-start` or classifying the root**. A
@@ -120,7 +140,9 @@ refresh inside the existing host is insufficient for the first binding. Until
 installation source (see the [release status](docs/overview.md)). This applies
 to every bind step below. "Approved" means, for Claude Code and Codex, the
 version the official marketplace source delivers from its `main` branch (the
-published release branch); for Antigravity it is a final release tag of the
+`alpha` channel, the newest line, not release-tagged yet; see
+[Update channels](#update-channels)), so installing Claude Code or Codex today
+follows `alpha`; for Antigravity it is a final release tag of the
 official repository, such as `v0.7.0`. Before such a tag exists there is no
 approved Antigravity route, because a developer checkout is only for an
 explicit pre-release test.
@@ -156,7 +178,7 @@ use a full restart before invoking `/pipeline-core:pipeline-start`.
 Codex uses its own marketplace and install commands. Add the approved Git
 source once, refresh its snapshot when the approved ref advances, and install
 the plugin from the marketplace name declared by that source. Pin the
-marketplace snapshot to `main`, the published release branch:
+marketplace snapshot to `main` (the `alpha` channel, as above):
 
 ```sh
 codex plugin marketplace add https://github.com/agent-pipe-shared/agent-pipeline.git --ref main
@@ -217,18 +239,15 @@ or V3 authority checks and has these outcomes:
 
 - A fresh empty root, including Codex's `fresh-host-managed` root, stops as
   `F0: onboarding-required`, with no bootstrap
-  confirmation. The agent runs the plugin-local read-only `inspect` and `plan`
-  operations and reports their public targets/digests.
-- Only an explicit user request to create or initialize the project authorizes
-  the exact digest-bound plugin-local `project-onboarding-v3.mjs
-  apply-portable-seed --plan-sha256 … --activate` action returned by the
-  reviewed plan. There is no unbound `apply` compatibility alias.
-  For a normal root that transaction initializes Git and the complete V3
-  source/runtime seed. For `fresh-host-managed`, it creates only the portable
-  authority and `.claude/**`, retaining Codex-owned `.git`/`.codex` controls
-  (and `.agents` when present) unchanged. Neither form creates a commit or remote, nor installs
-  dependencies or application scaffolding. Rerun `pipeline-start` afterwards;
-  its normal V3 readback remains required before a confirmation line.
+  confirmation. The agent runs the read-only `inspect` and `plan` operations and
+  reports their public targets and digests. Only your explicit request to
+  create or initialize the project authorizes the one digest-bound seed action
+  that the reviewed plan returns. The seed creates no commit or remote and
+  installs no dependencies. The exact commands and what the seed writes for a
+  normal and for a `fresh-host-managed` root are in the
+  [onboarding guide](docs/v3-consumer-onboarding.md#fresh-codex-lifecycle-v4).
+  Rerun `pipeline-start` afterwards; its normal V3 readback remains required
+  before a confirmation line.
 - An existing project with no Pipeline authority stops as `F0A:
   adoption-required`. Its reviewed plan adds only absent Pipeline-owned targets
   and preserves project files plus valid Git metadata; it is neither a legacy
@@ -242,6 +261,11 @@ or V3 authority checks and has these outcomes:
   host-owned, non-writable `.git`/`.codex` controls (and `.agents` when
   present) is the supported `fresh-host-managed` variant; never delete,
   overwrite, chmod, ignore, or silently bypass those paths.
+
+A fresh Claude Code project needs no manual permission edit: the Driver's
+runtime initialization writes the permission entries the Pipeline commands need
+into `.claude/settings.json`, and a later readback must report them `current`.
+Continue with the action the Driver returns.
 
 This step only classifies and, when you explicitly approve a seed, creates the
 portable starting state. It does **not** finish onboarding. After this
@@ -281,6 +305,11 @@ Make `verify` the one deterministic command every actor and CI job means by
 “green” (for example, format → lint → typecheck → tests → build). Keep
 `CLAUDE.md` short: it is the stable project map, not a session log. The handover
 file is the single source for current state.
+
+Your project also has its own `pipeline.user.yaml`, seeded at onboarding. It
+holds the project's choices, such as the approval settings `gates.human_approval`
+and `gates.push_approval` and the Advisor and Critic export consent. It is not
+the pipeline source's file of the same name.
 
 Put hard project denies and permission boundaries in committed
 `.claude/settings.json` and, where used, `.claude/guard-config.json` — not in
@@ -334,65 +363,9 @@ configure a project-specific verification command, and do not make a
 push/publication/release claim from this mode until the project has its own
 delivery-ready repository lifecycle.
 
-### 4. Optional manifest, governance, and ritual extensions
+<a id="human-approval-key-one-time-setup"></a>
 
-<!-- capability:starter-templates -->
-<a id="capability-starter-templates"></a>
-
-Starter templates are optional examples for a consuming project to copy and
-adapt deliberately. Copying a template does not install a plugin, activate a
-guard or create approval authority; choose one configuration owner before
-adopting it.
-Review every copied path and command against the consuming repository before
-running it. Keep project-specific identities, destinations and verification
-commands explicit rather than inheriting the examples as production defaults.
-
-<!-- capability:generated-agent-obligations -->
-<a id="capability-generated-agent-obligations"></a>
-
-Use [`templates/pipeline.yaml.example`](templates/pipeline.yaml.example) only
-when your project directly authors the optional declarative manifest. It can
-declare gates, profiles, governance paths, and an optional release tail. Do
-not maintain a directly authored manifest alongside a compiler-managed V3
-projection; choose the ownership model documented in the template.
-
-For team or company rules, copy the generic examples under
-[`governance/examples/`](governance/examples/README.md) into project-owned
-paths and point the manifest at them:
-
-- **Guidelines** are advisory design and style principles. A deviation may be
-  valid, but it must be named and justified.
-- **Policies** are binding controls. Machine-checkable policies can fail a
-  gate; human-checkable policies become an explicit review obligation.
-
-The calibration template also shows `ritualExtensions`. They add project-owned
-steps such as a changelog sync to named lifecycle points without forking the
-core plugin. Keep each extension deterministic, versioned, and safe to run in
-the stated lifecycle phase; a failed extension stops that ritual and must be
-fixed or deliberately removed.
-
-### 5. Enter routine working sessions
-
-After the Driver completes an authorized seed or adoption action, invoke
-`pipeline-start` again as directed. In each later working session, open the
-project root with the runner integration bound in step 0, then invoke:
-
-```text
-/pipeline-core:pipeline-start
-```
-
-The bootstrap is the auditable session entry. It checks the installed ruleset,
-the project calibration, current handover, and verify availability before work
-begins. For a material feature, it also follows the V3 profile and advisory
-rules before writable work. A reminder hook is not a substitute for the
-bootstrap itself.
-
-If the bootstrap reports `hook-refresh-required`, see
-[Troubleshooting](#troubleshooting). In the default `signature` approval mode,
-create the [human-approval key](#human-approval-key-one-time-setup) before the
-first human decision gate.
-
-### Human-approval key (one-time setup)
+### 4. Create the human-approval key (one time)
 
 **When the key is required.** The human-approval key is required in the
 default approval mode, `signature` (the
@@ -435,11 +408,32 @@ chat is visible to that agent and cannot replace final local proof for an
 irreversible action. Background for maintainers, not a required step:
 [PO approval](docs/po-human-approval.md).
 
-### Antigravity (Agy): workspace-local binding
+### 5. Enter routine working sessions
+
+After the Driver completes an authorized seed or adoption action, invoke
+`pipeline-start` again as directed. In each later working session, open the
+project root with the runner integration bound in step 0, then invoke:
+
+```text
+/pipeline-core:pipeline-start
+```
+
+The bootstrap is the auditable session entry. It checks the installed ruleset,
+the project calibration, current handover, and verify availability before work
+begins. For a material feature, it also follows the V3 profile and advisory
+rules before writable work. A reminder hook is not a substitute for the
+bootstrap itself.
+
+If the bootstrap reports `hook-refresh-required`, see
+[Troubleshooting](#troubleshooting).
+
+<a id="antigravity-agy-workspace-local-binding"></a>
+
+### Antigravity (Agy): install and bind (Global by default)
 
 Bind the plugin with the installer's **Global** topology refresh (the
 documented default route; Workspace-Local is the documented alternative, see
-*Choosing where to bind* below), then fully restart Agy before the
+[Choosing where to bind](#choosing-where-to-bind-antigravity) below), then fully restart Agy before the
 common [step 1](#1-after-consent-let-pipeline-start-classify-the-consumer-root).
 The pinned `v0.7.0` example applies only after that tag is published on the
 [official GitHub repository](https://github.com/agent-pipe-shared/agent-pipeline);
@@ -557,9 +551,10 @@ with `--refresh`; on its own it is refused with a repair. After the refresh,
 list` and `plugins.json` are not proof of what is loaded, and neither is the
 installer's readback, which is a physical diagnostic only.
 
+<a id="choosing-where-to-bind-antigravity"></a>
+
 **Choosing where to bind.** The interactive installer asks up to two
-questions. Everything below is read from `install-agy.mjs` and the topology
-code it calls; nothing here is a claim about what Agy itself does.
+questions.
 
 1. *Plugin source:* `1` Approved Plugin Directory (the default), `2` Local
    Marketplace (refused unless the development marketplace directory exists),
@@ -601,8 +596,7 @@ Both choices need the `agy` command on the installer's `PATH` at version
 unrecognised version). The workspace choice is also refused with
 `ATR-OTHER-SCOPE-CONFLICT` while the global registry holds a Pipeline entry for
 a different root, which is the case after a global install. The installer has
-no mode for going from global back to workspace, and the code does not show
-a repair for it (unverified). Choose Workspace-Local only deliberately, with
+no mode for going from global back to workspace. Choose Workspace-Local only deliberately, with
 the source inside the workspace, because the global default cannot be undone
 through the installer.
 
@@ -611,11 +605,6 @@ from the new approved directory with the same choice, or use `--refresh`
 (global, described above). To move a project from workspace to global, run
 the installer again and choose global. After any of these, fully restart Agy
 and read the session lock.
-
-*Not verified from the code:* which workspaces Agy loads a global registration
-for (the PO's Antigravity run checks this), how Agy treats `.agents/plugins.json` in a project that never ran the
-installer, and whether the installer's `--refresh` can be used by a consumer
-(its help calls it a developer entry).
 
 **Inert outside opted-in repositories.** A global install acts only in
 repositories that opted in. Outside them the hooks are inert: no blocking, no
@@ -650,9 +639,48 @@ unattended permission-bypass mode as an installation or recovery shortcut.
 
 ### Optional advanced setup
 
-The slim private overlay and update channels below are not part of routine
-onboarding; use them only when the project's declared operating model requires
-them.
+The extensions, the slim private overlay and the update channels below are not
+part of routine onboarding; use them only when the project's declared operating
+model requires them.
+
+<a id="4-optional-manifest-governance-and-ritual-extensions"></a>
+
+#### Optional manifest, governance, and ritual extensions
+
+<!-- capability:starter-templates -->
+<a id="capability-starter-templates"></a>
+
+Starter templates are optional examples for a consuming project to copy and
+adapt deliberately. Copying a template does not install a plugin, activate a
+guard or create approval authority; choose one configuration owner before
+adopting it.
+Review every copied path and command against the consuming repository before
+running it. Keep project-specific identities, destinations and verification
+commands explicit rather than inheriting the examples as production defaults.
+
+<!-- capability:generated-agent-obligations -->
+<a id="capability-generated-agent-obligations"></a>
+
+Use [`templates/pipeline.yaml.example`](templates/pipeline.yaml.example) only
+when your project directly authors the optional declarative manifest. It can
+declare gates, profiles, governance paths, and an optional release tail. Do
+not maintain a directly authored manifest alongside a compiler-managed V3
+projection; choose the ownership model documented in the template.
+
+For team or company rules, copy the generic examples under
+[`governance/examples/`](governance/examples/README.md) into project-owned
+paths and point the manifest at them:
+
+- **Guidelines** are advisory design and style principles. A deviation may be
+  valid, but it must be named and justified.
+- **Policies** are binding controls. Machine-checkable policies can fail a
+  gate; human-checkable policies become an explicit review obligation.
+
+The calibration template also shows `ritualExtensions`. They add project-owned
+steps such as a changelog sync to named lifecycle points without forking the
+core plugin. Keep each extension deterministic, versioned, and safe to run in
+the stated lifecycle phase; a failed extension stops that ritual and must be
+fixed or deliberately removed.
 
 #### Activate a slim private overlay
 
@@ -728,8 +756,8 @@ an attended local Codex session and retain the result in the handover.
 ### Where to go next
 
 - [README](README.md) — why the pipeline exists and its core capabilities.
-- [PIPELINE_FLOW.md](PIPELINE_FLOW.md) — the maintained V3 flow and boundaries.
 - [Usage guide](docs/usage.md) — operator-facing commands and routine work.
+- [PIPELINE_FLOW.md](PIPELINE_FLOW.md) — the maintained V3 flow and boundaries.
 - [Operating Model](docs/operating-model.md) — normative roles, gates, and
   lifecycle rules.
 - [Runtime boundary](docs/runtime-boundary.md) — exact controls, prerequisites,
