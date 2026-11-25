@@ -136,15 +136,32 @@ function signingSpawn(key) {
   };
 }
 
-/** Runs one `authorize-critical` argv exactly as the PO's terminal would: no --directory, the key directory resolved from the environment. */
+/**
+ * Runs one `authorize-critical` argv exactly as the PO's terminal would: no --directory, the key directory resolved from the environment.
+ * C66-SIGNONCE: the fixture key is passphrase-protected, so the verb prints its disclosure to stdout and reads no typed word (the
+ * passphrase is the human act). Each stdout chunk written during the call is handed to the case's `readConfirmation`, so a case still
+ * sees exactly what the PO's terminal shows, in order.
+ */
 function runPrintedArgv({ argv, keys, home, dependencies = {} }) {
   const previous = process.env[PO_APPROVAL_DIRECTORY_ENV];
   process.env[PO_APPROVAL_DIRECTORY_ENV] = keys.directory;
+  const observe = typeof dependencies.readConfirmation === "function" ? dependencies.readConfirmation : null;
+  const hadOwnWrite = Object.hasOwn(process.stdout, "write");
+  const priorWrite = process.stdout.write;
+  if (observe !== null) {
+    process.stdout.write = function disclosureCapture(chunk, ...rest) {
+      observe(String(chunk));
+      const done = rest.find((entry) => typeof entry === "function");
+      if (done) done();
+      return true;
+    };
+  }
   try {
     return runHumanApproval(argv, {
       isTTY: true, homedirFn: () => home, spawn: signingSpawn(keys.key), readConfirmation: () => "approve", ...dependencies,
     });
   } finally {
+    if (observe !== null) { if (hadOwnWrite) process.stdout.write = priorWrite; else delete process.stdout.write; }
     if (previous === undefined) delete process.env[PO_APPROVAL_DIRECTORY_ENV]; else process.env[PO_APPROVAL_DIRECTORY_ENV] = previous;
   }
 }
@@ -407,8 +424,9 @@ for (const kind of PRINTED_KINDS) {
     });
     assert.equal(result.code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
     assert.deepEqual(result.candidate, input.candidate, "the candidate the emitter bound, not the checkout's HEAD");
-    assert.equal(prompts.length, 1, "exactly one confirmation before the signature");
-    assert.ok(prompts[0].includes(prepared.subjectSha256), "the confirmation names the printed digest");
+    assert.equal(prompts.length, 1, "exactly one disclosure before the signature");
+    assert.ok(prompts[0].includes(prepared.subjectSha256), "the disclosure names the printed digest");
+    assert.doesNotMatch(prompts[0], /type exactly/iu, "C66-SIGNONCE: no typed word in addition to the passphrase");
     // The expectation is built from the PRINTED line alone, so a digest or expiry the verb altered fails here.
     const expectedAction = { kind, subjectSha256: prepared.subjectSha256, expiresAt };
     const { verified, proof } = verifyWritten({ result, expectedCandidate: input.candidate, expectedAction, trustPolicy: keys.authority });
