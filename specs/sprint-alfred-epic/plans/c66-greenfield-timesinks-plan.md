@@ -926,7 +926,12 @@ so that the next measurement does not count them against the candidate.
   - The `stalled` answer of S1 change B and the stop continuation of change C are notices with a
     repair, never a kill: a child that is silent because a long foreground run is legitimately in
     progress is inspected, not stopped. Change C holds a turn once per dispatch, as planned.
-  - Pending the PO's confirmation of this adjusted form.
+  - The PO confirmed this adjusted form on 2026-11-25.
+- Decision 5: no flaky label; a red check stays red.
+- Decision 6: serial Codex handshake (prepare, spawn, claim one at a time; the wave then runs in
+  parallel). No worker type per slot.
+- Decision 7: WP-11 (Windows launch timing, measurement only) is built in this candidate, last.
+- Decision 8 needs no answer: no package plans a protected path.
 
 ## Deliberately not planned
 
