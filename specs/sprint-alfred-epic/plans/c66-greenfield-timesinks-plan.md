@@ -943,7 +943,16 @@ Correction to WP-2: commit `9eefac5d0` (C55) already put a 180 s default into
 `lib/capture-evidence-core.mjs:14`, so `lib/critic-diagnostic-producer.mjs:127` cuts a long project
 suite at 180 s, against PO decision 2 (core unbounded). WP-2's write scope gains
 `lib/capture-evidence-core.mjs` and its test: the core default returns to unbounded, the 600 s
-default moves to the Goldfish-facing CLI, process-tree kill as planned.
+default moves to the Goldfish-facing CLI, process-tree kill as planned. The PO confirmed this after
+the correction of the earlier premise (tile 2026-11-25: core unbounded, CLI 600 s).
+
+Scoping notes before building: F9 applies only where the runner has no host witness for a child's
+writes (Antigravity today); on Claude and Codex an orchestrator-attested record comes from a
+recovery commit and keeps drawing a Critic warning. F23 is not a Wave-1 slice: recon against
+ADR-0101 (stage-0), the "scaffold never blocked" tile, ADR-0113's silent docs/handover/backlog paths
+and the pre-first-feature greenfield state comes first, then the successor ADR, then the guard
+change. GG-22 admits `git add -A -- <pathspec>` and `git add -u -- <pathspec>` (a named pathspec
+other than `.`), refuses the forms without one, and holds on Bash and PowerShell.
 
 Confirmed gaps added to this candidate (small, message or guard level):
 
