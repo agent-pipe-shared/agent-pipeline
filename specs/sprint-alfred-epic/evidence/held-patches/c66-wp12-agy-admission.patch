@@ -1,0 +1,394 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 6f5ce39da..945bcee86 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -3,7 +3,7 @@
+ 
+ import { createHash } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, realpathSync, rmSync } from "node:fs";
++import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
+ import { basename, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -18,7 +18,7 @@ import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFai
+ import { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR } from "../lib/guard/po-commands.mjs";
+ import { commandIsGitPush } from "../lib/git-cmd.mjs";
+ import { classifyGhCommand } from "../lib/gh-cmd.mjs";
+-import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
++import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+ import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+ import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+@@ -63,6 +63,44 @@ function boundedSpawn(executable, args, options, { capMs, reserveMs }) {
+   });
+ }
+ 
++/**
++ * C66 WP-12 (S4 change C, Antigravity half). Read-only, bounded and advisory: when a call is refused AGY-NATIVE-ARTIFACT-MISSING, find the ONE
++ * prepared, unexpired artifact of this repository whose entries equal the call's except for the Prompt and say which digest it expected, which
++ * it received and where the two first differ. Never consumes or renames an artifact, never prints prompt text, and any failure returns "" so
++ * the refusal keeps today's text.
++ */
++function nativePromptMismatchHint(root, nativeSubagents, callShape) {
++  try {
++    const physicalRoot = realpathSync(resolve(root));
++    const commonDir = resolveGitCommonDir(physicalRoot);
++    if (commonDir === null) return "";
++    const { artifactDirectory, sha256 } = antigravityNativeDispatchInternals;
++    const directory = artifactDirectory(commonDir);
++    const prefix = `${sha256(physicalRoot)}-`;
++    const withoutPrompt = ({ Prompt, ...rest }) => JSON.stringify(rest);
++    const matches = [];
++    for (const name of readdirSync(directory).filter((entry) => entry.startsWith(prefix) && entry.endsWith(".json")).slice(0, 64)) {
++      const path = join(directory, name);
++      if (statSync(path).size > 1024 * 1024) continue;
++      const { artifactSha256, ...body } = JSON.parse(readFileSync(path, "utf8"));
++      const prepared = body.nativeSubagents;
++      if (sha256(JSON.stringify(body)) !== artifactSha256 || body.callShape !== callShape || !(body.expiresAtEpochMs >= Date.now())
++        || !Array.isArray(prepared) || prepared.length !== nativeSubagents.length
++        || !prepared.every((entry, index) => withoutPrompt(entry) === withoutPrompt(nativeSubagents[index]))) continue;
++      const differing = prepared.map((entry, index) => ({ entry, index })).filter(({ entry, index }) => entry.Prompt !== nativeSubagents[index].Prompt);
++      if (differing.length > 0) matches.push(differing);
++    }
++    if (matches.length !== 1) return "";
++    return matches[0].slice(0, 5).map(({ entry, index }) => {
++      const expected = String(entry.Prompt);
++      const received = String(nativeSubagents[index].Prompt);
++      let offset = 0;
++      while (offset < expected.length && offset < received.length && expected[offset] === received[offset]) offset += 1;
++      return `Prompt check, entry ${index} (${entry.TypeName}): the prepared Prompt is ${expected.length} characters, sha256 ${sha256(expected)}; the Prompt received is ${received.length} characters, sha256 ${sha256(received)}; they first differ at character ${offset}. Pass the prepared Prompt byte for byte (the invocation of the prepared answer). To retype nothing, prepare with a request that names promptFile: the prepare step then reads the Prompt from that file.`;
++    }).join("\n");
++  } catch { return ""; }
++}
++
+ process.on("uncaughtException", (error) => {
+   deny("Antigravity PreToolUse guard failed internally; pipeline guards fail closed.", {
+     code: "adapter-uncaught",
+@@ -453,6 +491,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
+     // A bare `--by <name>` carries none of them and stays refused here.
+     const proofBearingRoute = isLifecycleTool
+       && /(?:^|\s)--(?:design-approval-request|design-workflow-approval-request|bootstrap-acknowledgement-receipt|mini-plan-approval-request)\s+\S/u.test(command);
++    // C66 WP-12 / F37b: a request, receipt or proof flag on an argv the closed check refused (an invented `--design-approval-proof`, a repeated
++    // flag, a foreign script, a `=` spelling) is the agent using the proof route wrongly, not a self-approval attempt: name the cause and the repair.
++    const proofShapedFlag = /(?:^|\s)--[A-Za-z0-9-]*(?:approval|proof|receipt)[A-Za-z0-9-]*(?:=|\s|$)/u.test(command);
++    if (!globalChatAttribution && !proofBearingRoute && proofShapedFlag) {
++      deny("BLOCKED (PO Gate): approve-plan refused: its argv is not the closed proof-bearing form the lifecycle admission accepts (extra or unknown flag; run exactly the nextAction argv that `pipeline-state.mjs inspect` prints, adding or changing nothing). 'approve-plan' is an explicit Human/PO decision; the PO signs the request out of band and inspect offers the exact command to run afterwards.");
++    }
+     if (!globalChatAttribution && !proofBearingRoute) {
+       deny("BLOCKED (PO Gate): Agent self-approval prohibited. 'approve-plan' is an explicit Human/PO decision. You must present the PRD and Technical Specification to the user in chat and request approval. The user must approve the plan by running: pipeline-state approve-plan --by <name> (or, once the PO has signed the design-approval request, run the exact `approve-plan --design-approval-request <request>` command that inspect offers)");
+     }
+@@ -572,7 +616,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+       callShape: normalized.nativeCallShape,
+     });
+     if (nativeVerdict.status !== "prepared") {
+-      deny(`BLOCKED (Antigravity dispatch preflight): ${nativeVerdict.code}: the complete invoke_subagent batch must be prepared and candidate-bound before launch.\n${nativeDispatchPreparationGuidance(projectRoot, nativeVerdict.code)}`);
++      deny(`BLOCKED (Antigravity dispatch preflight): ${nativeVerdict.code}: the complete invoke_subagent batch must be prepared and candidate-bound before launch.\n${nativeDispatchPreparationGuidance(projectRoot, nativeVerdict.code)}${nativeVerdict.code === "AGY-NATIVE-ARTIFACT-MISSING" ? `\n${nativePromptMismatchHint(projectRoot, normalized.nativeSubagents, normalized.nativeCallShape)}`.trimEnd() : ""}`);
+     }
+   }
+ 
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 207374451..342cab0e9 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -1204,6 +1204,53 @@ check("17 Antigravity admits the design-workflow request and the bootstrap ackno
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C66 WP-12 / greenfield F37b: an approve-plan whose argv names a request, receipt or proof flag but fails the closed argv check (an invented flag such
++// as --design-approval-proof, a repeated flag, a foreign script, an unrecognised request path, a `=` spelling) is the agent trying to use the proof
++// route, not a self-approval attempt. Its refusal names the real cause and the one repair, the nextAction argv that `pipeline-state.mjs inspect`
++// prints. A genuine self-approval (a bare approve-plan, an agent-supplied `--by` and nothing proof-shaped) keeps its refusal text.
++check("WP-12 F37b: a closed-argv failure on a proof-shaped approve-plan names the extra or unknown flag and the inspect nextAction, not self-approval", () => {
++  const { root, requestPath, prefix, digest } = designApprovalFixture();
++  try {
++    writeFileSync(join(root, "pipeline-state.mjs"), "// foreign script\n");
++    const miniRequest = `scratch/mini-plan-approval-request-${digest}.json`;
++    writeFileSync(join(root, miniRequest), "{}\n");
++    for (const command of [
++      `${prefix} approve-plan --by 'Agent' --mini-plan-approval-request ${miniRequest}`,
++      `${prefix} approve-plan --design-approval-request ${requestPath} --design-approval-proof scratch/design-approval-proof-${digest}.json`,
++      `${prefix} approve-plan --design-approval-proof scratch/design-approval-proof-${digest}.json --design-approval-request ${requestPath}`,
++      `${prefix} approve-plan --by 'Agent' --design-approval-proof scratch/design-approval-proof-${digest}.json`,
++      `${prefix} approve-plan --design-approval-proof scratch/design-approval-proof-${digest}.json`,
++      `${prefix} approve-plan --design-approval-request=${requestPath}`,
++      `${prefix} approve-plan --design-approval-request ${requestPath} --design-approval-request ${requestPath}`,
++      `${prefix} approve-plan --design-approval-request ${requestPath} --root /elsewhere`,
++      `node ${JSON.stringify(join(root, "pipeline-state.mjs"))} approve-plan --design-approval-request ${requestPath}`,
++    ]) {
++      const res = decision(run({ toolCall: { name: "run_command", args: { CommandLine: command } } }, root));
++      assert.equal(res.decision, "deny", `${command}: ${JSON.stringify(res)}`);
++      assert.match(res.reason, /extra or unknown flag/u, command);
++      assert.match(res.reason, /run exactly the nextAction argv that `pipeline-state\.mjs inspect` prints/u, command);
++      assert.doesNotMatch(res.reason, /Agent self-approval prohibited/u, command);
++      assert.match(res.reason, /'approve-plan' is an explicit Human\/PO decision/u, `${command}: the Human/PO sentence stays`);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++check("WP-12 F37b: a genuine self-approval attempt (an agent-supplied --by, a bare approve-plan, nothing proof-shaped) keeps the self-approval refusal", () => {
++  const { root, prefix } = designApprovalFixture();
++  try {
++    for (const command of [
++      `${prefix} approve-plan --by 'Agent'`,
++      `${prefix} approve-plan --by 'PO chat acknowledgement' --note x`,
++      `${prefix} approve-plan`,
++    ]) {
++      const res = decision(run({ toolCall: { name: "run_command", args: { CommandLine: command } } }, root));
++      assert.equal(res.decision, "deny", `${command}: ${JSON.stringify(res)}`);
++      assert.match(res.reason, /Agent self-approval prohibited/u, command);
++      assert.doesNotMatch(res.reason, /extra or unknown flag/u, command);
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ check("17 Antigravity gives the cold lifecycle readback room inside the manifest's own hook timeout", () => {
+   const source = readFileSync(join(pluginRoot, "hooks", "antigravity-pretool-guard.mjs"), "utf8");
+   const budget = Number(/const HOOK_BUDGET_MS = ([\d_]+);/u.exec(source)?.[1]?.replaceAll("_", ""));
+@@ -1471,6 +1518,60 @@ check("Antigravity pretool guard does not treat a paths-only critic dispatch as
+   rmSync(root, { recursive: true, force: true });
+ });
+ 
++// C66 WP-12 (S4 change C, Antigravity half; AC-175): a prompt that is not the prepared one stays refused exactly as before, and the refusal now says
++// which digest it expected, where the two prompts first differ and how to prepare again, so a retyped commit id costs seconds. The hook can only
++// allow or deny (this adapter emits no replacement input; whether the HOST would honour one is not established without a live host), so a pointer
++// prompt is not expanded for this carrier: it is a prompt that differs, and is refused.
++const HINT_PROMPT = [
++  "specs/feat-1/prd.md",
++  "docs/adr/0014-critic-contract.md",
++  "ruleset-sha: b6e2db657d078f023773853e8571a941bb29c2a5",
++  "model: sonnet",
++  "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
++].join("\n");
++const sha256Hex = (value) => createHash("sha256").update(value).digest("hex");
++const criticCall = (Prompt) => ({
++  tool_use_id: "agy-prompt-hint",
++  toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "critic", Role: "Critic", Prompt }] } },
++});
++
++check("WP-12: a retyped prompt is refused with the digest it expected, the first differing character and the prepare command; the prepared call is still admitted afterwards", () => {
++  const root = nativeFixture();
++  try {
++    prepareNative(root, [{ TypeName: "critic", Role: "Critic", Prompt: HINT_PROMPT }]);
++    const retyped = HINT_PROMPT.replace("b6e2db657d078f023773853e8571a941bb29c2a5", "b6e2db657d078f023773853e8571a941bb29c2a4");
++    const offset = [...HINT_PROMPT].findIndex((character, index) => character !== retyped[index]);
++    const res = decision(run(criticCall(retyped), root));
++    assert.equal(res.decision, "deny");
++    assert.match(res.reason, /AGY-NATIVE-ARTIFACT-MISSING/u, "the admission code is unchanged");
++    assert.ok(res.reason.includes(sha256Hex(HINT_PROMPT)), "names the digest of the prepared prompt");
++    assert.ok(res.reason.includes(sha256Hex(retyped)), "names the digest of the prompt it received");
++    assert.match(res.reason, new RegExp(`first differ at character ${offset}\\b`, "u"));
++    assert.match(res.reason, /antigravity-native-dispatch-prepare\.mjs/u, "names the prepare command");
++    assert.match(res.reason, /promptFile/u, "names the route that retypes nothing");
++    const exact = decision(run(criticCall(HINT_PROMPT), root));
++    assert.equal(exact.decision, "allow", `a refused prompt consumes nothing: ${JSON.stringify(exact)}`);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++check("WP-12: a pointer prompt, a prompt for an unprepared child and a prompt for another role never get the digest hint and stay refused", () => {
++  const root = nativeFixture();
++  try {
++    prepareNative(root, [{ TypeName: "critic", Role: "Critic", Prompt: HINT_PROMPT }]);
++    const pointer = decision(run(criticCall(`pipeline-briefing-file: scratch/briefing.md sha256:${sha256Hex(HINT_PROMPT)}`), root));
++    assert.equal(pointer.decision, "deny", "a pointer is not expanded on this carrier");
++    const other = decision(run({ ...criticCall(HINT_PROMPT), toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "critic", Role: "Another Critic", Prompt: HINT_PROMPT.replace("sonnet", "opus") }] } } }, root));
++    assert.equal(other.decision, "deny");
++    assert.doesNotMatch(other.reason, /first differ at character/u, "a different Role is a different child, not a retyped prompt");
++    const fresh = nativeFixture();
++    try {
++      const none = decision(run(criticCall(HINT_PROMPT), fresh));
++      assert.equal(none.decision, "deny", "nothing prepared");
++      assert.doesNotMatch(none.reason, /first differ at character/u, "no prepared artifact, no hint");
++    } finally { rmSync(fresh, { recursive: true, force: true }); }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ check("Antigravity pretool guard allows a Critic dispatch naming the canonical templates/prompts/critic-review.md path (D2)", () => {
+   const root = nativeFixture();
+   const nativeSubagents = [{ TypeName: "critic", Role: "Critic", Prompt: CRITIC_TEMPLATE_PATH_FIXTURE_PROMPT }];
+diff --git a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
+index 17a2f99af..ccf754715 100644
+--- a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.mjs
+@@ -2,6 +2,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ 
+ import { spawnSync } from "node:child_process";
++import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { isAbsolute, relative, resolve, sep } from "node:path";
+ 
+@@ -29,10 +30,67 @@ function untrackedBeforeBranch(root, nativeSubagents, exceptRelativePath) {
+   };
+ }
+ 
+-export function prepareFromRequest(value, root = value?.root, { requestPath = null } = {}) {
+-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
++const sha256 = (text) => createHash("sha256").update(text).digest("hex");
++const rejection = (code, extra = {}) => ({ status: "rejected", code, ...extra, modelCalls: 0, launcherCalls: 0 });
++
++/**
++ * C66 WP-12 (S4 change C, Antigravity half). A flat request may name `promptFile`, a repository-relative regular file: its bytes become the
++ * `Prompt` of the call and the `prompt` of its packet, so nobody retypes a briefing. A `Prompt` or packet `prompt` typed next to it that differs
++ * is refused with both digests, before any child starts. Contained exactly like the request file (inside the root, no symlink, at most 1 MiB).
++ */
++function applyPromptFile(value, root) {
++  const spelled = value.promptFile;
++  let text;
++  try {
++    const physicalRoot = realpathSync(resolve(root));
++    const lexical = resolve(physicalRoot, spelled);
++    const rel = relative(physicalRoot, lexical);
++    if (typeof spelled !== "string" || spelled === "" || isAbsolute(spelled) || rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error("outside");
++    const stat = lstatSync(lexical);
++    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024 || realpathSync(lexical) !== lexical) throw new Error("not a plain file");
++    const bytes = readFileSync(lexical);
++    text = bytes.toString("utf8");
++    // The digest is of the file's bytes (it equals `sha256sum`), so the bytes must survive the round trip through a string unchanged.
++    if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("not UTF-8");
++  } catch {
++    return rejection("AGY-NATIVE-PROMPT-FILE", { field: "promptFile", repair: "name a repository-relative regular file (no symlink, at most 1 MiB, inside the root) that holds the exact prompt, e.g. the briefing file the generator wrote under scratch/" });
++  }
++  const expectedSha256 = sha256(text);
++  const typed = [value.Prompt, ...(Array.isArray(value.packets) ? value.packets.map((packet) => packet?.prompt) : [])].filter((prompt) => prompt !== undefined);
++  const differing = typed.find((prompt) => prompt !== text);
++  if (differing !== undefined) {
++    return rejection("AGY-NATIVE-PROMPT-FILE-MISMATCH", {
++      field: value.Prompt !== undefined && value.Prompt !== text ? "Prompt" : "packets.prompt",
++      expectedSha256,
++      gotSha256: typeof differing === "string" ? sha256(differing) : null,
++      repair: "delete `Prompt` and every packet `prompt` from the request and keep only `promptFile`: the prepare step then takes the prompt from that file byte for byte, so nothing is retyped",
++    });
++  }
++  const { promptFile, ...rest } = value;
++  return {
++    value: { ...rest, Prompt: text, ...(Array.isArray(value.packets) ? { packets: value.packets.map((packet) => (packet !== null && typeof packet === "object" && !Array.isArray(packet) ? { ...packet, prompt: text } : packet)) } : {}) },
++    promptFile: spelled,
++    promptSha256: expectedSha256,
++  };
++}
++
++export function prepareFromRequest(requested, root = requested?.root, { requestPath = null } = {}) {
++  if (requested === null || typeof requested !== "object" || Array.isArray(requested)) {
+     return { status: "rejected", code: "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
+   }
++  let value = requested;
++  let promptEvidence = null;
++  if (Object.hasOwn(requested, "promptFile") && !Object.hasOwn(requested, "Subagents")) {
++    const applied = applyPromptFile(requested, root);
++    if (applied.status === "rejected") return applied;
++    ({ value } = applied);
++    promptEvidence = { promptFile: applied.promptFile, promptSha256: applied.promptSha256 };
++  }
++  const prepared = prepareFromShape(value, root, requestPath);
++  return promptEvidence !== null && prepared.status === "prepared" ? { ...prepared, ...promptEvidence } : prepared;
++}
++
++function prepareFromShape(value, root, requestPath) {
+   const flatFields = ["TypeName", "Role", "Prompt", "Model", "Workspace"];
+   const hasBatch = Object.hasOwn(value, "Subagents");
+   const hasFlat = flatFields.some((field) => Object.hasOwn(value, field));
+@@ -86,6 +144,10 @@ or the flat fields "TypeName", "Role", "Prompt" and optional "Model" and "Worksp
+ Each packet: "schema" (pipeline.role-dispatch-request.v1), "dispatchId", "transport" ("antigravity"), "role", "prompt",
+ "candidate" {"commit","tree"}, "requiredPaths", "requiredPathSha256", "resultDestination" ({"kind":"return"}).
+ 
++Optional "promptFile" (flat shape only): a repository-relative regular file whose bytes become "Prompt" and every packet "prompt", so nothing
++is retyped. Leave "Prompt" and the packet "prompt" out; one that differs from the file is refused with both digests (AGY-NATIVE-PROMPT-FILE-MISMATCH).
++The prepared answer then names "promptFile" and "promptSha256".
++
+ The whole route, with an example packet: skills/pipeline-start/references/antigravity-native-dispatch.md
+ `;
+ 
+diff --git a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs
+index 3784d1f9b..6f437b471 100644
+--- a/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/antigravity-native-dispatch-prepare.test.mjs
+@@ -9,11 +9,12 @@
+ import assert from "node:assert/strict";
+ import { execFileSync, spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+ 
++import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+ import { ROLE_DISPATCH_REQUEST_SCHEMA } from "../lib/role-dispatch-preflight.mjs";
+ import { prepareFromRequest } from "./antigravity-native-dispatch-prepare.mjs";
+ 
+@@ -101,3 +102,74 @@ test("A4: a long list is bounded and the CLI never counts its own request file",
+   assert.equal(output.untrackedBeforeBranch.files.length, 5);
+   assert.ok(!output.untrackedBeforeBranch.files.includes("agy-request.json"));
+ }));
++
++// C66 WP-12 (S4 change C, Antigravity half; criterion AC-175): the prompt of a prepared call comes from the prepared briefing file, not from the
++// coordinator's retyping. `promptFile` names that file; a prompt typed next to it that differs is refused here with both digests, so a typing
++// error costs seconds and not a child that bootstraps on the wrong commit id.
++const PROMPT_TEXT = "Inspect input-a.txt. Model: gemini-3.7; Ruleset-SHA: local.\n";
++
++function fileRequest(root, { promptFile = "scratch/briefing.md", text = PROMPT_TEXT, write = true } = {}) {
++  if (write) {
++    mkdirSync(join(root, "scratch"), { recursive: true });
++    writeFileSync(join(root, promptFile), text);
++  }
++  const request = flatRequest(root, { Prompt: text });
++  delete request.Prompt;
++  delete request.packets[0].prompt;
++  return { ...request, promptFile };
++}
++
++test("WP-12: promptFile supplies the Prompt and the packet prompt; the answer names the file digest and the admission check accepts the call", () => withRepository((root) => {
++  const result = prepareFromRequest(fileRequest(root), root);
++  assert.equal(result.status, "prepared", JSON.stringify(result));
++  assert.equal(result.promptFile, "scratch/briefing.md");
++  assert.equal(result.promptSha256, hash(PROMPT_TEXT));
++  assert.equal(result.invocation.Prompt, PROMPT_TEXT, "the invocation carries the file's bytes unchanged");
++  assert.equal(Object.hasOwn(result.invocation, "promptFile"), false, "promptFile is a request field, never a host argument");
++  const verdict = verifyAntigravityNativeDispatch({ root, nativeSubagents: [result.invocation], callShape: "flat" });
++  assert.equal(verdict.status, "prepared", JSON.stringify(verdict));
++  assert.equal(verdict.packets[0].prompt, PROMPT_TEXT, "the packet prompt came from the same file");
++}));
++
++test("WP-12: an inline prompt that differs from promptFile is refused with the digest it expected and the digest it got; an equal one is prepared", () => withRepository((root) => {
++  const retyped = PROMPT_TEXT.replace("local", "locql");
++  for (const where of ["Prompt", "packet"]) {
++    const request = fileRequest(root);
++    if (where === "Prompt") request.Prompt = retyped; else request.packets[0].prompt = retyped;
++    const result = prepareFromRequest(request, root);
++    assert.equal(result.status, "rejected", where);
++    assert.equal(result.code, "AGY-NATIVE-PROMPT-FILE-MISMATCH", where);
++    assert.equal(result.expectedSha256, hash(PROMPT_TEXT), where);
++    assert.equal(result.gotSha256, hash(retyped), where);
++    assert.match(result.repair, /promptFile/u, where);
++    assert.equal(verifyAntigravityNativeDispatch({ root, nativeSubagents: [{ TypeName: "consult-advisor", Role: "Advisor", Prompt: retyped, Model: "pro" }], callShape: "flat" }).code, "AGY-NATIVE-ARTIFACT-MISSING", `${where}: a refused preparation publishes nothing`);
++  }
++  const equal = { ...fileRequest(root), Prompt: PROMPT_TEXT };
++  equal.packets[0].prompt = PROMPT_TEXT;
++  assert.equal(prepareFromRequest(equal, root).status, "prepared", "an inline prompt equal to the file is the same prompt");
++}));
++
++test("WP-12: a promptFile that is absolute, outside the root, missing, a directory, a symlink or too large is refused; a batch with promptFile keeps its shape refusal", () => withRepository((root) => {
++  mkdirSync(join(root, "scratch", "a-dir"), { recursive: true });
++  symlinkSync(join(root, "input-a.txt"), join(root, "scratch", "link.md"));
++  writeFileSync(join(root, "scratch", "big.md"), "x".repeat(1024 * 1024 + 1));
++  for (const promptFile of [join(root, "scratch", "briefing.md"), "../outside.md", "scratch/missing.md", "scratch/a-dir", "scratch/link.md", "scratch/big.md", ""]) {
++    const result = prepareFromRequest(fileRequest(root, { promptFile, write: false }), root);
++    assert.equal(result.status, "rejected", promptFile);
++    assert.equal(result.code, "AGY-NATIVE-PROMPT-FILE", promptFile);
++  }
++  const flat = fileRequest(root);
++  const { TypeName, Role, Model, promptFile } = flat;
++  const batch = { packets: flat.packets, Subagents: [{ TypeName, Role, Prompt: PROMPT_TEXT, Model }], promptFile };
++  assert.equal(prepareFromRequest(batch, root).code, "AGY-NATIVE-REQUEST-SHAPE");
++}));
++
++test("WP-12: the CLI prepares a promptFile request and prints the file digest", () => withRepository((root) => {
++  writeFileSync(join(root, "agy-request.json"), `${JSON.stringify(fileRequest(root))}\n`);
++  const run = spawnSync(process.execPath, [prepareScript, "prepare", "--root", root, "--request", "agy-request.json"], { cwd: root, encoding: "utf8", shell: false });
++  assert.equal(run.status, 0, run.stderr);
++  const output = JSON.parse(run.stdout);
++  assert.equal(output.status, "prepared");
++  assert.equal(output.promptSha256, hash(PROMPT_TEXT));
++  assert.match(spawnSync(process.execPath, [prepareScript, "--help"], { encoding: "utf8" }).stdout, /promptFile/u, "the usage names the field");
++}));
