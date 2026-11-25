@@ -1,0 +1,369 @@
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index b578350ab..a38ae761c 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -15,6 +15,7 @@ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read
+ import { listReleasedPacketsForFeature } from "../lib/critic-packet-release.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
++import { readCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+ import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors } from "../lib/open-minors.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+@@ -32,6 +33,9 @@ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_R
+ 
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
++const RERUN_KEEPS_VERIFY = // C66 WP-9 (S7): what the rerun after the acceptance stop really does with the Verify
++ "The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate),";
++
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+   const root = (deps.realpathSyncFn ?? realpathSync)(resolve(rootDir));
+   if (typeof by !== "string" || by.trim() === "") fail("FINISH-BY", "Feature close requires a non-empty --by.");
+@@ -538,6 +542,9 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+             && recorded.signature.proof === verified.authority.proofSha256.slice(0, 16) && JSON.stringify(recorded.openChecks) === JSON.stringify(request.openChecks)) recordedSigned = { request: verified.request, proof, authority: verified.authority };
+         }
+       }
++      // C66 WP-9 (S7 change A; PO decision 1 of 2026-11-25): the candidate Verify evidence an earlier call of this close left uncommitted is read HERE, before the rollback below deletes it. It is kept (written back after the
++      // rollback) only when the decision further down proves it is still this candidate's: same commit and tree, passing, same Critic packet, and the private Critic/Verify receipt still vouches for these exact bytes.
++      const heldVerify = (() => { try { const bytes = readFileSync(resolve(root, verifyPath)); let evidence = null; try { evidence = JSON.parse(String(bytes)); } catch { evidence = null; } return { bytes, evidence }; } catch { return null; } })();
+       // CFC-2: a run that stopped after these stages leaves its own uncommitted outputs, the Verify below then reads "dirty", and a Claude run committed them in two commits, which ended the Critic carry-forward
+       // (VEP-CVL-CARRY-RANGE; a human had to reset). Only a tree whose every dirty path is such an output, with an evidence file proving an earlier attempt, is rolled back; the stages write the same again.
+       // C22: the acceptance record is such an output too (the answer is already held in `recorded` / `accepted`, and written again after the package moves below).
+@@ -635,8 +642,26 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       }
+       if (requalify) stages.push("requalify-candidate");
+       if (discardConsumedUntrackedResumeHint(root, { runGit: (args) => runner("git", args), ...(deps.anyConsumptionReceiptFn === undefined ? {} : { anyConsumptionReceiptFn: deps.anyConsumptionReceiptFn }) })) stages.push("discard-consumed-resume-hint");
+-      stages.push("verify-candidate");
+-      const verify = runner(process.execPath, [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath]);
++      // C66 WP-9 (S7 A/B, S6 B): ONE candidate Verify per candidate inside a close. The private Critic/Verify receipt of the packet is the anchor, never the file in the work tree; the earlier evidence is kept only when every check below holds,
++      // and any difference runs the producer as before and names the reason. A decline returned above; the push-side Verify (ADR-0090) is untouched. The producer call opts into the whole-project suite receipt (--reuse-product: same commit, tree, command).
++      const lifecycleFileOf = () => { try { const dir = join(common(), "agent-pipeline", "critic-verify-lifecycle"); return readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/u.test(name) && readFileSync(join(dir, name), "utf8").includes(packet)).map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs })).sort((a, b) => b.mtime - a.mtime)[0]?.name ?? null; } catch { return null; } };
++      const verifyReuse = (() => {
++        const no = (reason, detail = null) => ({ reused: false, reason, detail }); const earlier = heldVerify?.evidence; const tree = rawGit(["rev-parse", "HEAD^{tree}"]);
++        if (heldVerify === null) return no("no-earlier-verify-evidence"); if (!stages.includes("discard-own-leftovers")) return no("tree-not-rolled-back");
++        if (earlier === null || typeof earlier !== "object") return no("earlier-verify-unreadable"); if (earlier.schema !== "pipeline.verify-evidence.v0" || earlier.exitCode !== 0) return no("earlier-verify-not-passing");
++        if (tree === null || earlier.candidate?.commit !== candidateHead || earlier.candidate?.tree !== tree) return no("candidate-changed");
++        const lifecycleFile = lifecycleFileOf(); if (lifecycleFile === null) return no("private-receipt-missing");
++        try {
++          const read = (deps.readCriticVerifyLifecycleFn ?? readCriticVerifyLifecycle)({ repoRoot: root, gitCommonDir: common(), id: lifecycleFile.slice(0, -5), candidate: { commit: candidateHead, tree }, evidencePath: verifyPath, evidence: earlier });
++          if (read?.receipt?.critic?.packetId !== packet) return no("private-receipt-mismatch", "the receipt names another Critic packet");
++        } catch (error) { return no("private-receipt-mismatch", String(error?.code ?? error?.message ?? error).slice(0, 120)); }
++        return { reused: true, reason: null, detail: null, lifecycleFile };
++      })();
++      const verifyStatement = verifyReuse.reused ? "The candidate Verify of the earlier call was reused: same candidate commit and tree, same Critic packet, passing, and the private Critic/Verify receipt still matches these bytes; no suite ran again."
++        : `The candidate Verify ran${verifyReuse.reason === "no-earlier-verify-evidence" ? "" : " again"}: ${verifyReuse.reason}${verifyReuse.detail === null ? "" : ` (${verifyReuse.detail})`}.`;
++      const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail };
++      stages.push(verifyReuse.reused ? "verify-candidate-reused" : "verify-candidate"); if (verifyReuse.reused) writeFileSync(resolve(root, verifyPath), heldVerify.bytes);
++      const verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"]);
+       if (verify?.status !== 0) {
+         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
+         let reportedDirty = false;
+@@ -661,18 +686,13 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+           command(runner, process.execPath, [STATE_WRITER, "feature-package-apply", "--root", root, "--manifest", manifest, "--next-state", nextState, "--plan-sha256", plan.planSha256], "ONESHOT-PACKAGE-APPLY");
+         } catch (error) { return stopResult(`feature-package-${nextState}`, error.refusalCode ?? error.code, error.message, `nothing was committed; ${repairFor(error, again)}`); }
+       }
+-      let lifecycleFile = null;
+-      try {
+-        const dir = join(common(), "agent-pipeline", "critic-verify-lifecycle");
+-        const candidates = readdirSync(dir).filter((name) => /^[a-f0-9]{64}\.json$/u.test(name) && readFileSync(join(dir, name), "utf8").includes(packet)).map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs })).sort((a, b) => b.mtime - a.mtime);
+-        lifecycleFile = candidates[0]?.name ?? null;
+-      } catch { lifecycleFile = null; }
++      const lifecycleFile = verifyReuse.reused ? verifyReuse.lifecycleFile : lifecycleFileOf();
+       if (lifecycleFile === null) return stopResult("critic-verify-lifecycle", "ONESHOT-LIFECYCLE-MISSING", "The candidate Verify did not leave a Critic/Verify lifecycle receipt for this packet.", `rerun the Verify bound to the packet: node ${VERIFY_PRODUCER} --root ${root} --mode candidate --critic-packet-id ${packet} --critic-evidence-feature-id ${featureId} --out ${verifyPath}`);
+       criticVerifyLifecycle = lifecycleFile.slice(0, -5);
+       let coreVersion = "0.0.0";
+       try { coreVersion = String(JSON.parse(readFileSync(PLUGIN_MANIFEST, "utf8")).version).split(/[+-]/u)[0]; } catch { /* the request is refused by the coordinator with its typed code */ }
+       // C30G-E1 (PO decision 2026-11-17): the question is asked here, after the candidate Verify passed and its evidence and the package moves are written, so the human sees the Verify result before accepting and a red or dirty
+-      // Verify never reaches the human. This stop is AFTER writes and says so: the rerun with the answer discards those uncommitted outputs (discard-own-leftovers) and runs the Verify again on the same candidate.
++      // Verify never reaches the human. This stop is AFTER writes and says so: the rerun with the answer discards those uncommitted outputs (discard-own-leftovers) and keeps this Verify while the candidate, the Critic packet and the private receipt are unchanged (C66 WP-9).
+       if (accepted === null && signatureMode) {
+         // C33-ACC-S3: the signature stop, written like the question after the Verify (its repair says the same about the uncommitted outputs). Every refusal of a proof prints the same two commands again.
+         if (signaturePending === null) return stopResult("acceptance", "ONESHOT-HEAD-UNREADABLE", "The candidate tree (HEAD^{tree}) could not be read, so the signature request cannot be bound to it.", `diagnose the repository read-only with \`git rev-parse --verify HEAD^{tree}\` and \`git fsck --no-dangling\`, repair what they name, then rerun the identical command: ${rerun(again)}${named}`);
+@@ -684,12 +704,12 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+         const awaitSignature = closeSignatureWait(root, proofPath, poCommand);
+         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
+         return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. Checks still open: ${askedChecks.join("; ")}.`,
+-          `${refused === null ? "" : `${refused} `}the candidate Verify passed and its evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+-          { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature });
++          `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
++          { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport });
+       }
+       if (accepted === null) {
+         return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true }),
+-          `the candidate Verify passed and its evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
++          `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`, { verify: verifyReport });
+       }
+       // C22 (CGR-06): after the Verify and the package moves, so the Verify ran on the tree the candidate names; the record then travels in the one close commit (specs/<feature>).
+       stages.push("acceptance-record");
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 8d49abe92..480c8b68e 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -1420,7 +1420,8 @@ test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exac
+     const asked = oneShotClose(f.input, { runCommand: f.runner });
+     assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
+     assert.equal(asked.stop.reason, `Do you accept the feature package feature-abc at candidate ${head}? The candidate Verify has passed for this candidate. The performed close counts as the human acceptance of this feature package. Checks still open: any manual or real-device check of the product, which this close does not run. To accept, answer with one of these forms: ${CHAT_YES_TEXT}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`);
+-    assert.equal(asked.stop.repair, `the candidate Verify passed and its evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
++    // C66 WP-9 (QG-04, restated in place: the stop text is the briefed S7 correction, it no longer promises a second Verify run; the rest of the text is byte-identical): the first call says its Verify ran, and the rerun text says what it keeps.
++    assert.equal(asked.stop.repair, `The candidate Verify ran: no-earlier-verify-evidence. The evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
+     assert.deepEqual(f.calls, BEFORE_THE_QUESTION); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false); assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`);
+     const callsAfterQuestion = f.calls.length;
+     const notYes = oneShotClose({ ...f.input, humanAcceptance: "no, it crashes" }, { runCommand: f.runner });
+@@ -1988,6 +1989,104 @@ test("C30G-E1: an acceptance recorded for the same candidate is not asked again
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C66 WP-9 (S7 A to C; PO decision 1 of 2026-11-25): a close that already holds a passing candidate Verify of the SAME commit, tree and Critic packet, whose private Critic/Verify receipt still matches, keeps it
++// and says so in one line; any drift runs the Verify again and names the reason. The fixture's stand-in producer leaves a one-line receipt, so the reader below stands in for the real binding check
++// (identity, Critic packet, evidence digest), which critic-verify-lifecycle.test.mjs owns; a close without this injection reads the real one, which refuses the stand-in receipt (the cases above keep their counts).
++const receiptReader = (f, seen = []) => (input) => { seen.push(input); return { receipt: { critic: { packetId: f.packetId } } }; };
++const verifyRuns = (f) => countOf(f.calls, "verify-evidence-producer.mjs");
++
++test("C66 WP-9: the first stop, the started-note rerun and the proof rerun of one candidate run the candidate Verify once, and each later call says it reused it", () => {
++  const f = signatureFixture();
++  try {
++    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
++    const asked = oneShotClose(f.input, deps);
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300)); assert.equal(verifyRuns(f), 1);
++    assert.deepEqual({ reused: asked.verify.reused, reason: asked.verify.reason }, { reused: false, reason: "no-earlier-verify-evidence" });
++    const bytes = readFileSync(join(f.root, VERIFY_PATH), "utf8");
++    const noted = oneShotClose({ ...f.input, startedNote: "opened it in a browser" }, deps);
++    assert.equal(noted.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(noted).slice(0, 300));
++    assert.equal(verifyRuns(f), 1, "the note rerun rewrites the request and stops; it does not verify again");
++    assert.equal(noted.verify.reused, true); assert.match(noted.stop.repair, /The candidate Verify of the earlier call was reused/u);
++    assert.notEqual(requestPathOf(noted.stop), requestPathOf(asked.stop), "the note changes the request, so a new request is printed");
++    assert.equal(readFileSync(join(f.root, VERIFY_PATH), "utf8"), bytes, "the kept evidence is byte-identical");
++    const signed = signAcceptance(f, requestPathOf(noted.stop));
++    const passed = oneShotClose({ ...f.input, startedNote: "opened it in a browser", acceptanceProof: signed.proofPath }, deps);
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 400));
++    assert.equal(verifyRuns(f), 1, "the call that carries the signed proof keeps the Verify of the same candidate");
++    assert.ok(passed.stages.includes("verify-candidate-reused") && !passed.stages.includes("verify-candidate"), JSON.stringify(passed.stages));
++    assert.equal(seen.length, 2, "each reuse asked the private receipt reader");
++    assert.deepEqual({ commit: seen[0].candidate.commit, evidencePath: seen[0].evidencePath }, { commit: headOf(f), evidencePath: VERIFY_PATH });
++    assert.deepEqual(forbidden(f.calls), []);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C66 WP-9: chat mode keeps the asking call's Verify for the rerun with the answer, and a rerun after another commit verifies again and names why", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
++    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400)); assert.equal(verifyRuns(f), 1);
++    assert.ok(result.stages.includes("discard-own-leftovers") && result.stages.includes("verify-candidate-reused"), JSON.stringify(result.stages));
++    // a new commit between the calls is another candidate: the earlier evidence is not reused
++    const g = oneShotFixture({ acceptance: false });
++    try {
++      const deps2 = { runCommand: g.runner, readCriticVerifyLifecycleFn: receiptReader(g) };
++      assert.equal(oneShotClose(g.input, deps2).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++      writeFileSync(join(g.root, "other.txt"), "x\n"); g.git("add", "--", "other.txt"); g.git("commit", "-q", "-m", "another commit", "--", "other.txt");
++      const again = oneShotClose(g.input, deps2);
++      assert.equal(again.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(again).slice(0, 300)); assert.equal(verifyRuns(g), 2, "the new candidate is verified");
++      assert.deepEqual({ reused: again.verify.reused, reason: again.verify.reason }, { reused: false, reason: "candidate-changed" });
++      assert.match(again.stop.repair, /The candidate Verify ran again: candidate-changed/u);
++    } finally { rmSync(g.root, { recursive: true, force: true }); }
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C66 WP-9: evidence the private receipt does not vouch for, a failed earlier Verify and a tree with a foreign path are never kept", () => {
++  const stopped = (f, deps) => { const asked = oneShotClose(f.input, deps); assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED"); return asked; };
++  // the receipt reader refuses (a missing, unreadable or changed private receipt): the Verify runs as before and the reason is named
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: () => { const error = new Error("Verify evidence differs from the private lifecycle binding."); error.code = "CVL-VERIFY-DRIFT"; throw error; } };
++    stopped(f, deps);
++    const again = oneShotClose(f.input, deps);
++    assert.equal(verifyRuns(f), 2); assert.equal(again.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++    assert.deepEqual({ reused: again.verify.reused, reason: again.verify.reason }, { reused: false, reason: "private-receipt-mismatch" });
++    assert.match(again.stop.repair, /private-receipt-mismatch[\s\S]*CVL-VERIFY-DRIFT/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++  // an earlier Verify that did not pass is not a pass, whatever the receipt reader says
++  const g = oneShotFixture({ acceptance: false });
++  try {
++    const deps = { runCommand: g.runner, readCriticVerifyLifecycleFn: receiptReader(g) };
++    stopped(g, deps);
++    const evidence = JSON.parse(readFileSync(join(g.root, VERIFY_PATH), "utf8")); writeFileSync(join(g.root, VERIFY_PATH), `${JSON.stringify({ ...evidence, exitCode: 1 })}\n`);
++    const again = oneShotClose(g.input, deps);
++    assert.equal(verifyRuns(g), 2); assert.equal(again.verify.reason, "earlier-verify-not-passing");
++  } finally { rmSync(g.root, { recursive: true, force: true }); }
++  // a foreign dirty path: the rollback is skipped, the producer judges the tree dirty as it always did, and nothing is kept
++  const h = oneShotFixture({ acceptance: false });
++  try {
++    const deps = { runCommand: h.runner, readCriticVerifyLifecycleFn: receiptReader(h) };
++    stopped(h, deps);
++    writeFileSync(join(h.root, "foreign.txt"), "x\n");
++    const again = oneShotClose(h.input, deps);
++    assert.equal(verifyRuns(h), 2, "a tree with a foreign path is verified (and judged) again"); assert.deepEqual({ reused: again.verify.reused, reason: again.verify.reason }, { reused: false, reason: "tree-not-rolled-back" });
++  } finally { rmSync(h.root, { recursive: true, force: true }); }
++});
++
++test("C66 WP-9: a decline still discards the outputs and keeps nothing of the earlier Verify; the candidate Verify of the close carries --reuse-product", () => {
++  const f = oneShotFixture({ acceptance: false, continuity: true });
++  try {
++    const argvs = []; const runner = (executable, argv) => { if (argv[0]?.endsWith("verify-evidence-producer.mjs")) argvs.push(argv); return f.runner(executable, argv); };
++    const deps = { runCommand: runner, readCriticVerifyLifecycleFn: receiptReader(f) };
++    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
++    assert.ok(argvs[0].includes("--reuse-product"), "the close's own producer call opts into the receipt of the whole-project suite");
++    const declined = oneShotClose({ ...f.input, humanDecline: GERMAN_BUG_REPORT }, deps);
++    assert.equal(declined.status, "declined", JSON.stringify(declined).slice(0, 400)); assert.equal(verifyRuns(f), 1, "a decline runs no Verify");
++    assert.equal(existsSync(join(f.root, VERIFY_PATH)), false, "the decline discards the outputs and does not put the kept evidence back");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("C28: an answer that is not on the closed yes list is never recorded as an acceptance: it is a typed stop that names both ways on and writes nothing, whatever it says", () => {
+   for (const answer of [GERMAN_BUG_REPORT, "yes, but the wheels do not turn", "no", "yes, I accept, but fix level 2", "yes, I accept?", "yes yes", "not accepted", "ja", "not good", "maybe ok later"]) { // C29 (C8): a bare "yes" is on the closed list now; "ja" is not an English project's form. C30g (PO 2026-11-17): a bare "ok" is a plainly positive answer on the list now (QG-04 restatement: it left this refusal list); "not good" is no positive form.
+     const f = oneShotFixture({ acceptance: false });
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+index f3666cf75..296bd8bd2 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+@@ -35,7 +35,7 @@
+  * Usage:
+  *   node verify-evidence-producer.mjs [--out <repo-relative path>] [--event-out <repo-relative path>] [--root <repo>]
+  *   node verify-evidence-producer.mjs --prepare [--root <repo>]
+- *   node verify-evidence-producer.mjs --root <repo> --mode <boundary> [--base <ref>] [--no-reuse]
++ *   node verify-evidence-producer.mjs --root <repo> --mode <boundary> [--base <ref>] [--no-reuse] [--reuse-product]
+  *   node verify-evidence-producer.mjs --root <repo> --mode critic --base <ref> --commit <sha> --out <repo-relative path>
+  *
+  * `--commit <sha>` produces the evidence for that EARLIER local commit and its tree in a temporary
+@@ -104,11 +104,12 @@ import {
+ 
+ export const VERIFY_EVIDENCE_SCHEMA = "pipeline.verify-evidence.v0";
+ const CLI_HELP = [
+-  "Usage: verify-evidence-producer.mjs [--root <repo>] [--out <repo-relative path>] [--event-out <repo-relative path>] [--mode <work|critic|push|candidate|release>] [--base <ref>] [--commit <sha>] [--no-reuse] [--critic-packet-id <id> [--critic-evidence-feature-id <id>] | --critic-reverify-receipt-id <id>]",
++  "Usage: verify-evidence-producer.mjs [--root <repo>] [--out <repo-relative path>] [--event-out <repo-relative path>] [--mode <work|critic|push|candidate|release>] [--base <ref>] [--commit <sha>] [--no-reuse] [--reuse-product] [--critic-packet-id <id> [--critic-evidence-feature-id <id>] | --critic-reverify-receipt-id <id>]",
+   "       verify-evidence-producer.mjs --prepare [--root <repo>]",
+   "       verify-evidence-producer.mjs --help",
+   "",
+   "Runs the repository's configured Verify command and writes candidate-bound evidence.",
++  "--reuse-product (not in release mode, never with --no-reuse): the whole-project suite may be taken from a passing receipt of the same candidate commit and tree and the same verify command; without it that suite always runs.",
+ ].join("\n");
+ 
+ export class VerifyEvidenceError extends Error {
+@@ -434,10 +435,10 @@ function invalidatePriorOutputs(root, targets) {
+  * worktree and the shared checkout stays untouched (see
+  * `produceVerifyEvidenceForCommit`).
+  */
+-export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath = VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath = null, mode = "candidate", base = null, reuseReceipts = true, criticPacketId = null, criticReverifyReceiptId = null, criticEvidenceFeatureId = null, commit = null, assessPushHookBackstop = realAssessPushHookBackstop, prepareDependencies = prepareCommitWorktreeDependencies }) {
++export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath = VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath = null, mode = "candidate", base = null, reuseReceipts = true, reuseProduct = false, criticPacketId = null, criticReverifyReceiptId = null, criticEvidenceFeatureId = null, commit = null, assessPushHookBackstop = realAssessPushHookBackstop, prepareDependencies = prepareCommitWorktreeDependencies }) {
+   const root = resolve(rootDir);
+   if (commit !== null) {
+-    return await produceVerifyEvidenceForCommit({ root, commit, outPath, eventOutPath, mode, base, reuseReceipts, criticPacketId, criticReverifyReceiptId, criticEvidenceFeatureId, assessPushHookBackstop, prepareDependencies });
++    return await produceVerifyEvidenceForCommit({ root, commit, outPath, eventOutPath, mode, base, reuseReceipts, reuseProduct, criticPacketId, criticReverifyReceiptId, criticEvidenceFeatureId, assessPushHookBackstop, prepareDependencies });
+   }
+   if (criticEvidenceFeatureId !== null && (criticPacketId === null || !["candidate", "release"].includes(mode))) {
+     fail("VEP-CRITIC-CARRY-INPUT", "Evidence-only carry-forward requires a Critic-bound candidate or release Verify.");
+@@ -540,7 +541,13 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
+   const configuredSuite = (entry) => ({ name: `project-${entry.id}`, file, args: entry.id === BROWSER_SMOKE_ID ? [BROWSER_SMOKE_DISPATCHER, BROWSER_SMOKE_ID] : [CONSUMER_VERIFY_DISPATCHER, "configured-command", entry.id], dependsOn: standardSuites.map((suite) => suite.name) });
+   const configuredBaselineSuites = configuration.baseline.map(configuredSuite);
+   const configuredAreaSuites = configuration.areas.flatMap((area) => area.commands.map(configuredSuite));
+-  const fullSuite = command === null ? null : { name: "configured-verify", file, args: [CONSUMER_VERIFY_DISPATCHER, "product", attempt], dependsOn: standardSuites.map((suite) => suite.name) };
++  // C66 WP-9 (S6 change B, S7 change C; PO decision 1 of 2026-11-25). Step 0 (resume-plan.json of a second run on an unchanged candidate) named the drift: the whole-project suite carried the per-call `attempt`
++  // token in its arguments (`suite-arguments` is part of its receipt identity, so declared-input-drift every time), and it depends on the two suites that must always be rechecked (manifest, security), which
++  // invalidate it as dependency-invalidated even without the token. Only a caller that opts in (the close and the Critic-bound candidate Verify) and a mode that is not release gets a stable identity: the arguments
++  // bind the exact verify command, and the suite waits only for the baseline suites that can be reused. Everything else keeps the old behavior; --no-reuse (reuseReceipts false) still reruns everything.
++  const reuseProductSuite = reuseProduct === true && reuseReceipts === true && mode !== "release";
++  const alwaysRechecked = new Set(["baseline-manifest", "baseline-security"]);
++  const fullSuite = command === null ? null : { name: "configured-verify", file, args: [CONSUMER_VERIFY_DISPATCHER, "product", reuseProductSuite ? `command-${createHash("sha256").update(command).digest("hex")}` : attempt], dependsOn: standardSuites.filter((suite) => !reuseProductSuite || !alwaysRechecked.has(suite.name)).map((suite) => suite.name) };
+   const selectionInput = selectionInputs(root, mode, base, started.commit);
+   const baselineIds = [...standardSuites, ...configuredBaselineSuites].map((suite) => suite.name);
+   let registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites];
+@@ -710,6 +717,7 @@ function parseArgs(argv) {
+     const flag = argv[index];
+     if (flag === "--prepare") { value.prepare = true; continue; }
+     if (flag === "--no-reuse") { value.reuseReceipts = false; continue; }
++    if (flag === "--reuse-product") { value.reuseProduct = true; continue; }
+     if (!["--root", "--out", "--event-out", "--mode", "--base", "--commit", "--critic-packet-id", "--critic-reverify-receipt-id", "--critic-evidence-feature-id"].includes(flag)) fail("VEP-USAGE", `Unknown option: ${flag}`);
+     const next = argv[++index];
+     if (!flag?.startsWith("--") || next === undefined || next.startsWith("--")) {
+@@ -719,7 +727,7 @@ function parseArgs(argv) {
+   }
+   const mode = value["--mode"] ?? "candidate";
+   if (!["work", "critic", "push", "candidate", "release"].includes(mode)) fail("VEP-USAGE", `Unknown Verify mode: ${mode}`);
+-  return { prepare: value.prepare === true, rootDir: value["--root"] ?? process.cwd(), outPath: value["--out"] ?? VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath: value["--event-out"] ?? null, mode, base: value["--base"] ?? null, commit: value["--commit"] ?? null, reuseReceipts: value.reuseReceipts !== false, criticPacketId: value["--critic-packet-id"] ?? null, criticReverifyReceiptId: value["--critic-reverify-receipt-id"] ?? null, criticEvidenceFeatureId: value["--critic-evidence-feature-id"] ?? null };
++  return { prepare: value.prepare === true, rootDir: value["--root"] ?? process.cwd(), outPath: value["--out"] ?? VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath: value["--event-out"] ?? null, mode, base: value["--base"] ?? null, commit: value["--commit"] ?? null, reuseReceipts: value.reuseReceipts !== false, reuseProduct: value.reuseProduct === true, criticPacketId: value["--critic-packet-id"] ?? null, criticReverifyReceiptId: value["--critic-reverify-receipt-id"] ?? null, criticEvidenceFeatureId: value["--critic-evidence-feature-id"] ?? null };
+ }
+ 
+ if (isDirectInvocation(import.meta.url)) {
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
+index 287fd2488..5ae987595 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
+@@ -860,6 +860,75 @@ test("real product assertions stay fresh while eligible baselines resume with du
+   });
+ });
+ 
++// C66 WP-9 (S6 change B, S7 change C; PO decision 1 of 2026-11-25). Step 0 read the second run's resume-plan.json of an UNCHANGED fixture candidate: without the opt-in below, the whole-project suite
++// is invalidated by its own per-call argument (declared-input-drift on `suite-arguments`), and so are the two suites that must always be rechecked (manifest, security).
++const planReasonOf = (root, result, suite) => JSON.parse(readFileSync(join(root, ".git/agent-pipeline/verify/runs", result.evidence.verifyRun.runId, "resume-plan.json"), "utf8")).reasons.find((entry) => entry.suite === suite)?.code ?? null;
++const reusedStepNames = (result) => result.evidence.steps.filter((step) => step.reused).map((step) => step.name);
++
++test("C66 WP-9 step 0: by default the second run of an unchanged candidate reruns the whole-project suite on its own per-call argument, and the always-recheck suites drift the same way", async () => {
++  await withFixture('node -e "process.exit(0)"', async (root) => {
++    await produceVerifyEvidence({ rootDir: root });
++    const second = await produceVerifyEvidence({ rootDir: root });
++    assert.equal(planReasonOf(root, second, "configured-verify"), "declared-input-drift");
++    assert.equal(planReasonOf(root, second, "baseline-manifest"), "declared-input-drift");
++    assert.equal(planReasonOf(root, second, "baseline-security"), "declared-input-drift");
++    assert.equal(planReasonOf(root, second, "baseline-calibration"), null);
++  });
++});
++
++test("C66 WP-9: with reuseProduct the second Verify of an unchanged candidate takes the whole-project suite from its receipt; manifest and security are still rechecked", async () => {
++  await withFixture('node -e "process.exit(0)"', async (root) => {
++    const first = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
++    assert.equal(first.evidence.steps.find((step) => step.name === "configured-verify").reused, false, "the first run has no receipt to take");
++    const second = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
++    assert.ok(reusedStepNames(second).includes("configured-verify"), `the product suite was reused: ${reusedStepNames(second)}`);
++    assert.equal(planReasonOf(root, second, "configured-verify"), null, "no drift reason is recorded for the reused suite");
++    for (const name of ["baseline-manifest", "baseline-security"]) assert.ok(!reusedStepNames(second).includes(name), `${name} is always rechecked`);
++    assert.equal(second.evidence.exitCode, 0);
++  });
++});
++
++test("C66 WP-9: the opt-in reuse never crosses a changed tree, a changed verify command, a plain call or --no-reuse, and a red product suite is never taken as a pass", async () => {
++  const command = 'node -e "require(\'assert\').equal(require(\'fs\').existsSync(\'.git/fail-product\'), false)"';
++  await withFixture(command, async (root) => {
++    await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
++    // a plain call (no opt-in) still reruns the product assertions, as before
++    const plain = await produceVerifyEvidence({ rootDir: root });
++    assert.ok(!reusedStepNames(plain).includes("configured-verify"), "a call without the opt-in reruns the product suite");
++    // --no-reuse wins over the opt-in
++    const fresh = await produceVerifyEvidence({ rootDir: root, reuseProduct: true, reuseReceipts: false });
++    assert.ok(fresh.evidence.steps.every((step) => step.reused === false));
++    // a changed tree (one new commit) is a new candidate
++    writeFileSync(join(root, "README.md"), "changed tree\n");
++    git(root, ["add", "README.md"]);
++    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "tree change"]);
++    const changedTree = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
++    assert.ok(!reusedStepNames(changedTree).includes("configured-verify"), "a changed tree reruns the product suite");
++    assert.notEqual(planReasonOf(root, changedTree, "configured-verify"), null);
++    // a changed verify command (committed calibration) is another candidate and another command: it reruns
++    const calibrationPath = join(root, ".claude", "pipeline.json");
++    const calibration = JSON.parse(readFileSync(calibrationPath, "utf8"));
++    writeFileSync(calibrationPath, `${JSON.stringify({ ...calibration, verify: `${command} && node -e "process.exit(0)"` }, null, 2)}\n`);
++    git(root, ["add", ".claude/pipeline.json"]);
++    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "command change"]);
++    const changedCommand = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
++    assert.ok(!reusedStepNames(changedCommand).includes("configured-verify"), "a changed verify command reruns the product suite");
++    // a red product suite is never reused as a pass: it fails on its own candidate, and fails again on the very same candidate
++    writeFileSync(calibrationPath, `${JSON.stringify({ ...calibration, verify: 'node -e "process.exit(1)"' }, null, 2)}\n`);
++    git(root, ["add", ".claude/pipeline.json"]);
++    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "red command"]);
++    for (let attempt = 0; attempt < 2; attempt += 1) {
++      await assert.rejects(() => produceVerifyEvidence({ rootDir: root, reuseProduct: true }), /VEP-VERIFY-FAILED|Required consumer Verify/u, `attempt ${attempt}`);
++      assert.equal(existsSync(join(root, VERIFY_EVIDENCE_DEFAULT_PATH)), false);
++    }
++  });
++});
++
++test("C66 WP-9: the CLI takes --reuse-product, and the producer help names it", () => {
++  const help = spawnSync(process.execPath, [fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url)), "--help"], { encoding: "utf8" });
++  assert.match(`${help.stdout}${help.stderr}`, /--reuse-product/u);
++});
++
+ test("no-reuse re-executes eligible consumer receipts and marks public evidence", async () => {
+   await withFixture('node -e "process.exit(0)"', async (root) => {
+     await produceVerifyEvidence({ rootDir: root });
