@@ -933,6 +933,49 @@ so that the next measurement does not count them against the candidate.
 - Decision 7: WP-11 (Windows launch timing, measurement only) is built in this candidate, last.
 - Decision 8 needs no answer: no package plans a protected path.
 
+### Greenfield 070_10 reports (2026-11-25): verified additions and PO answers
+
+Three runner reports of the final happy-path runs (build `9fc580a12`, close and push reached on all
+three) were checked finding by finding against the code and earlier decisions by three read-only
+scouts; the working table stays outside the repository because it quotes consumer runs.
+
+Correction to WP-2: commit `9eefac5d0` (C55) already put a 180 s default into
+`lib/capture-evidence-core.mjs:14`, so `lib/critic-diagnostic-producer.mjs:127` cuts a long project
+suite at 180 s, against PO decision 2 (core unbounded). WP-2's write scope gains
+`lib/capture-evidence-core.mjs` and its test: the core default returns to unbounded, the 600 s
+default moves to the Goldfish-facing CLI, process-tree kill as planned.
+
+Confirmed gaps added to this candidate (small, message or guard level):
+
+| id | Change | Where |
+|---|---|---|
+| F13 | proof-wait visibility guard re-reads the transcript up to 3 times over about 600 ms before refusing and names the missing token | `lib/guard/po-commands.mjs:182-239` |
+| F15 | sign-intent prints the scratch proof path next to the key-dir path; the close names the expected path | `scripts/po-human-approval-part-1.mjs:474-486`, `scripts/finish-feature.mjs:182` |
+| F17 | a local-only close with no remote says `no-remote-yet` and the next steps (remote add, promote, scan with remote) | `scripts/finish-feature.mjs:941-943` |
+| F18 | the bundle README prints the real stamped bundle path | `lib/audit-bundle.mjs:58,68-70` |
+| F8 | critic-split-merge accepts an absolute path inside the repository | `scripts/critic-split-merge.mjs:77-83` |
+| F4b | the reservation repair says a returned Goldfish is released by integrating or cancelling its slice | `lib/native-goldfish-host-state-part-2.mjs:829` |
+| F26a | the readiness route names the CLI `codex-design-readiness-bootstrap.mjs`, not the library | `scripts/design-course-coordinator.mjs:51`, `agents/readiness-reviewer.md:15` |
+| F27 | PowerShell ready-state read verbs admit `dispatch-briefing.mjs probe` | `lib/guard/powershell-dialect.mjs:83` |
+| F31 | post-Compact re-ground adds one line when the handover duty is not current | `hooks/post-compact-reground.mjs:318-321` |
+| F37 | onboarding precondition names `intake-consent-apply`; the Antigravity approve-plan refusal prints the exact argv | `lib/onboarding-continuity-c34-7.mjs:829-869`, `hooks/antigravity-pretool-guard.mjs:456-457` |
+| F6 | the Antigravity branch-worktree briefing no longer prints two contradicting commit lines | `lib/dispatch-briefing-build.mjs:428-431,561` |
+
+PO answers (tiles, 2026-11-25):
+
+- F24 yes: new hard guard rule GG-22 refuses `git add -A`, `--all`, `-u`, `.` and bare globs, repair `git add -- <path>` (`hooks/git-dangerous-policy.mjs`, `guardrails/git.md`).
+- F23 yes: a product edit with no active feature is refused, repair names the mini start; successor ADR to ADR-0113.
+- F25 no change: scratch scripts stay documented as tool-level only.
+- F28 yes: the close also writes one `backlog/items/*.md` per open minor finding, beside the handover section.
+- F33 yes: one non-blocking status line after every Goldfish return and Critic round (not a checkpoint).
+- F9 and F10 yes: Critic template gains "plain reads use Read/Grep/Glob", and on any round valid Dispatch trailers plus an orchestrator-attested record grade `consistent` with the attestation disclosed (pinned preimage re-pinned in the held chain).
+- F14 keep (C32): four proof-wait windows, then one line and the PO reports back.
+- F34 keep: vertical slice first stays a warning (PO 2026-11-10).
+
+By decision or host, no change: F5 (ADR-0110, WSL child-stdio-error), F7, F16 (Codex tool approval),
+F19 (ADR-0090), F20 (recorded; reason text optional), F21 (ADR-0100 D5), F29, F30 (ADR-0047), F32
+(ADR-0105). Unsettled without the run text: F3, F11, F26b.
+
 ## Deliberately not planned
 
 - Budget grants and resumes of exhausted subagents, and the dirty-baseline launch refusal
