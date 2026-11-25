@@ -951,7 +951,7 @@ writes (Antigravity today); on Claude and Codex an orchestrator-attested record 
 recovery commit and keeps drawing a Critic warning. F23 is not a Wave-1 slice: recon against
 ADR-0101 (stage-0), the "scaffold never blocked" tile, ADR-0113's silent docs/handover/backlog paths
 and the pre-first-feature greenfield state comes first, then the successor ADR, then the guard
-change. GG-22 admits `git add -A -- <pathspec>` and `git add -u -- <pathspec>` (a named pathspec
+change. GG-23 admits `git add -A -- <pathspec>` and `git add -u -- <pathspec>` (a named pathspec
 other than `.`), refuses the forms without one, and holds on Bash and PowerShell.
 
 Confirmed gaps added to this candidate (small, message or guard level):
@@ -972,7 +972,7 @@ Confirmed gaps added to this candidate (small, message or guard level):
 
 PO answers (tiles, 2026-11-25):
 
-- F24 yes: new hard guard rule GG-22 refuses `git add -A`, `--all`, `-u`, `.` and bare globs, repair `git add -- <path>` (`hooks/git-dangerous-policy.mjs`, `guardrails/git.md`).
+- F24 yes: new hard guard rule GG-23 (GG-22 is the existing backlog status-flip rule; ids are append-only) refuses `git add -A`, `--all`, `-u`, `.` and bare globs, repair `git add -- <path>` (`hooks/git-dangerous-policy.mjs`, `guardrails/git.md`).
 - F23 yes: a product edit with no active feature is refused, repair names the mini start; successor ADR to ADR-0113.
 - F25 no change: scratch scripts stay documented as tool-level only.
 - F28 yes: the close also writes one `backlog/items/*.md` per open minor finding, beside the handover section.
@@ -985,16 +985,54 @@ By decision or host, no change: F5 (ADR-0110, WSL child-stdio-error), F7, F16 (C
 F19 (ADR-0090), F20 (recorded; reason text optional), F21 (ADR-0100 D5), F29, F30 (ADR-0047), F32
 (ADR-0105). Unsettled without the run text: F3, F11, F26b.
 
+## Critic delta rounds and the toil sweep (2026-11-25, late)
+
+The PO restated the operating model for all three runners: one full Critic on the content at the
+end, then delta rounds only over the areas actually corrected. Read-only recon found why the
+Claude run paid two full split rounds: split round 1 never finalized (unusable child returns),
+the packet was released and the course superseded with no registered lineage, so admission
+numbered the next round as round 1. PO tiles:
+
+- A split round with partly usable returns counts as round 1: usable findings become lineage, the
+  unreviewed entries are listed and get a reviewer in the delta round; a full restart needs
+  `--confirm-full-round`. Slice CD1, together with reviewer count following the diff (one Critic
+  when the delta lies inside the prior finding set) and the repairable classing of a child that
+  failed only on missing authorship projections.
+- Slice CD3: the Critic preflight refuses before any child starts when a Goldfish commit in range
+  has no authorship record, and checks that every named evidence path exists.
+- Design readiness ends after a pass unless the PRD, Spec or a bound companion changed since the
+  pass receipt; the round cap of 3 stays the ceiling. Slice DR, together with one receipt-commit
+  call per readiness round.
+
+A second sweep read all three reports beyond their official finding lists. The consolidated items
+T1-T30 live in the build ledger; the ones going into this candidate are: per-bucket token measure
+(admin, content, product) as the acceptance number for WP-10, one-call register-and-commit and
+evidence bundling, Codex allow rules for read-only Pipeline scripts, an early native Critic route
+probe, a register-candidate precheck and a host capability probe before Verify, Verify reuse for a
+tree-identical follow-up commit, `fork_turns: none` on the Codex Goldfish spawn, the Codex resume
+barrier report, a pending-decisions line in proof-wait, a slice-size default turn budget, declared
+generated paths, an admitted-grammar block for Goldfish briefings, two readiness-reviewer
+questions (original-request coverage, spec self-contradiction), superseded Critic reports in the
+audit bundle, security verdict wording, a placeholder lint before readiness, and several refusal
+texts that must name their repair. PO tiles on the sweep:
+
+- Early native Critic route probe; when the fallback is needed, its acknowledgement is folded into
+  the design signature and asked again only if the route changes.
+- A delivery briefed test-first without RED proof is listed at the close and named by the Critic
+  rubric; no new gate.
+- Generated output is declared per package: it does not count as a dirty baseline and one
+  build-last step regenerates it; the Elephant builds no product output.
+- A stage-0 commit without a committed test stays allowed and is listed at the close (warning).
+
 ## Deliberately not planned
 
-- Budget grants and resumes of exhausted subagents, and the dirty-baseline launch refusal
-  (`plugins/pipeline-core/lib/agy-host-commit-admission.mjs:92`): visible in the Claude report,
-  not among the briefed sinks.
-- The full bootstrap reading of a delta Critic (S4 item 4) and the design-phase receipt ceremony
-  (agy report section 3, sink 4): candidates for a later measurement.
 - An advisory on long module dependency chains at design time (S2 change D).
 - Any cache of Windows access-control observations across processes (S10).
-- Close and push cost: none of the three runs reached it, so nothing is measured.
+- Dependency-ready scheduling instead of wave barriers (about 2 minutes in one run).
+
+Close and push were measured in two runs (about 29 + 5 minutes of agent time in one, about
+5.5 + 4.5 in another, plus proof-wait); the per-bucket ledger measure above covers their
+breakdown.
 
 ## Not established — the open questions in one place
 
