@@ -1,0 +1,342 @@
+diff --git a/plugins/pipeline-core/lib/critic-lapsed-findings.mjs b/plugins/pipeline-core/lib/critic-lapsed-findings.mjs
+index 292dce772..8d039c000 100644
+--- a/plugins/pipeline-core/lib/critic-lapsed-findings.mjs
++++ b/plugins/pipeline-core/lib/critic-lapsed-findings.mjs
+@@ -16,12 +16,16 @@
+  * correction of a Spec defect, and it changes no code. An unresolved major is SETTLED by a PO residual acceptance of its origin round
+  * with the uncorrectable-past-authorship reason class, verified through the configured approval mode; a blocker never.
+  *
++ * C66 TF1B: an UNREVIEWED ENTRY of a round that finalized partly (a split round whose children partly returned) is open too, in the same list (`state: "unreviewed-entry"`), until a later round that
++ * passed carried every path of the entry in its delta scope. A PO residual acceptance never settles it: it is code nobody reviewed, not a finding.
++ *
+  * Read-only. The close stops on an unresolved finding that is not settled; the acceptance question names the settled ones.
+  */
+ import { spawnSync } from "node:child_process";
+ import { join } from "node:path";
+ import { isCorrectionPath } from "./close-commit-split.mjs";
+ import { canonicalJson, readConsumedCandidateResult, sha256 } from "./critic-packet-preflight-read.mjs";
++import { readPacketDeltaScope } from "./critic-delta-targets.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+ import { resolveRetainedCriticCourseRecords } from "./critic-course-admission.mjs";
+ import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "./critic-verify-readiness.mjs";
+@@ -32,6 +36,44 @@ export const CRITIC_LAPSED_FINDINGS_SCHEMA = "pipeline.critic-lapsed-findings.v1
+ const SEVERITY = Object.freeze({ critical: "blocker", high: "major" });
+ const REVIEWED = new Set(["no-findings", "findings"]);
+ const ORIGIN = /^CRF-([a-f0-9]{32})-\d+$/u;
++/** C66 TF1B: the `state` of an open entry that is an unreviewed split entry of a partly finalized round (not a finding). */
++export const UNREVIEWED_ENTRY_STATE = "unreviewed-entry";
++const PACKET_ID = /^[a-f0-9]{32}$/u;
++const NO_ROUND_STATE = Object.freeze({ unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false });
++
++/**
++ * C66 TF1B: what one consumed round says about unreviewed entries: the entries it recorded as unreviewed (a partly finalized split round, lib/critic-split.mjs), the unreviewed paths its OWN delta
++ * scope carried (lib/critic-delta-targets.mjs `unreviewedPaths`), and whether it passed. A round that cannot be read says nothing (the close keeps its own course-evidence checks).
++ */
++export function readRoundUnreviewedState({ gitCommonDir, packetId }) {
++  const controlRoot = join(gitCommonDir, "agent-pipeline", "critic-packets");
++  const result = readConsumedCandidateResult({ controlRoot, packetId }).result;
++  const scope = readPacketDeltaScope(join(controlRoot, packetId));
++  return Object.freeze({
++    unreviewedEntries: Array.isArray(result?.unreviewedEntries) ? result.unreviewedEntries : [],
++    deltaUnreviewedPaths: Array.isArray(scope?.unreviewedPaths) ? scope.unreviewedPaths : [],
++    passed: result?.verdict?.pass === true,
++  });
++}
++
++/**
++ * Pure (C66 TF1B): the unreviewed entries of an ordered (oldest first) list of round states that are still open. An entry of a round stays open until a LATER round carried every one of its paths in its
++ * delta scope (`deltaUnreviewedPaths`) and a round that passed ran at or after that round: the passing round itself, or one after a covering round that failed and was corrected. A PO residual acceptance
++ * (ADR-0111) accepts findings, so it appears nowhere in this rule: an unreviewed entry is code nobody reviewed.
++ */
++export function openUnreviewedEntries(rounds) {
++  const open = [];
++  rounds.forEach((round, index) => {
++    for (const unreviewed of round.unreviewedEntries) {
++      const later = rounds.slice(index + 1);
++      const coveredAt = later.findIndex((candidate) => unreviewed.paths.every((path) => candidate.deltaUnreviewedPaths.includes(path)));
++      if (coveredAt >= 0 && later.slice(coveredAt).some((candidate) => candidate.passed)) continue;
++      open.push(Object.freeze({ findingId: `unreviewed:${round.packetId}:${unreviewed.entryId}`, severity: "unreviewed", originPacketId: round.packetId, evidenceSha256: null,
++        state: UNREVIEWED_ENTRY_STATE, reviewId: round.reviewId, entryId: unreviewed.entryId, paths: Object.freeze([...unreviewed.paths]) }));
++    }
++  });
++  return open;
++}
+ 
+ const entry = (finding, prior, reviewId, state) => Object.freeze({
+   findingId: finding.id,
+@@ -150,7 +192,7 @@ export function addendumDispositionedFindingIds({ repoRoot, featureId, commit })
+  */
+ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit, gitCommonDir, projectDir = null, boundPacketId = null,
+   resolveFn = resolveRetainedCriticCourseRecords, loadFn = loadResidualAcceptanceDepsForPacket, dispositionedFn = addendumDispositionedFindingIds, readRawFindingsFn = readOriginRawFindings,
+-  latestAcceptedFn = null } = {}) {
++  latestAcceptedFn = null, readRoundFn = readRoundUnreviewedState } = {}) {
+   const unavailable = (reason) => Object.freeze({ schema: CRITIC_LAPSED_FINDINGS_SCHEMA, status: "unavailable", reason: String(reason).slice(0, 200), open: [], settled: [] });
+   let history;
+   try { history = resolveFn({ repoRoot, featureId, candidateCommit }).history; } catch (error) { return unavailable(error?.message ?? error); }
+@@ -176,6 +218,17 @@ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit,
+     try { ok = lapsedFindingSettled(finding, { gitCommonDir, projectDir, loadFn, readRawFindingsFn }); } catch { ok = false; }
+     (ok ? settled : open).push(finding);
+   }
++  // C66 TF1B: an entry a partly finalized round left unreviewed keeps the course open (the close refuses on `open`) until a later passing round carried its paths. Never settled by a residual acceptance.
++  const roundStates = history.flatMap((record) => {
++    const packetId = record?.request?.packetId;
++    if (typeof packetId !== "string" || !PACKET_ID.test(packetId)) return [];
++    let state = NO_ROUND_STATE;
++    try { state = readRoundFn({ gitCommonDir, packetId }) ?? NO_ROUND_STATE; } catch { state = NO_ROUND_STATE; }
++    return [{ packetId, reviewId: record.reviewId,
++      unreviewedEntries: (Array.isArray(state.unreviewedEntries) ? state.unreviewedEntries : []).filter((item) => typeof item?.entryId === "string" && Array.isArray(item.paths) && item.paths.length > 0),
++      deltaUnreviewedPaths: Array.isArray(state.deltaUnreviewedPaths) ? state.deltaUnreviewedPaths : [], passed: state.passed === true }];
++  });
++  open.push(...openUnreviewedEntries(roundStates));
+   const pendingSet = latestAccepted ? new Set() : new Set(pendingTerminalAcceptanceFindingIds({ history, featureId, dispositioned }));
+   const pendingTerminalAcceptance = open.filter((finding) => pendingSet.has(finding.findingId)).map((finding) => finding.findingId);
+   const latestPacketId = typeof latest?.request?.packetId === "string" ? latest.request.packetId : null;
+@@ -190,11 +243,21 @@ export function readLapsedCriticFindings({ repoRoot, featureId, candidateCommit,
+ 
+ /** One phrase per finding, for a stop text or the acceptance question. */
+ export function describeLapsedFinding(finding) {
++  if (finding?.state === UNREVIEWED_ENTRY_STATE) return `unreviewed entry ${finding.entryId} (${finding.paths.length} path${finding.paths.length === 1 ? "" : "s"}) of Critic round ${finding.originPacketId}, never reviewed: the round finalized partly and no later round that passed carried its paths`;
+   return `${finding.severity} ${finding.findingId}${finding.originPacketId === null ? "" : ` (raised in Critic round ${finding.originPacketId})`}${finding.state === "still-open" ? ", still open" : ", marked fixed by a round that changed only the Spec text, evidence or administration"}`;
+ }
+ 
+ /** The repair a close names for open unresolved findings. */
+-export function lapsedFindingsRepair({ open, stateWriter = "pipeline-state.mjs", pendingTerminalAcceptance = [], latestPacketId = null }) {
++export function lapsedFindingsRepair({ open: allOpen, stateWriter = "pipeline-state.mjs", pendingTerminalAcceptance = [], latestPacketId = null }) {
++  // C66 TF1B: an unreviewed entry is code nobody reviewed, not a finding: the repair is a delta round that carries its paths, and no residual acceptance is offered for it (ADR-0111 accepts findings).
++  const neverReviewed = allOpen.filter((finding) => finding.state === UNREVIEWED_ENTRY_STATE);
++  const open = allOpen.filter((finding) => finding.state !== UNREVIEWED_ENTRY_STATE);
++  if (neverReviewed.length > 0) {
++    const many = neverReviewed.length > 1;
++    const packets = [...new Set(neverReviewed.map((finding) => finding.originPacketId))].join(", ");
++    const unreviewedRepair = `the ${many ? "entries" : "entry"} ${neverReviewed.map((finding) => finding.entryId).join(", ")} of Critic round ${packets} ${many ? "were" : "was"} never reviewed (that round finalized partly): run a Critic delta round that carries ${many ? "their" : "its"} paths (register-feature-package.mjs --add-delta-request over the corrected range, then dispatch and finalize it) and let it pass. A PO residual acceptance covers findings, never an unreviewed entry, so none is offered for it.`;
++    return open.length === 0 ? unreviewedRepair : `${lapsedFindingsRepair({ open, stateWriter, pendingTerminalAcceptance, latestPacketId })} Also: ${unreviewedRepair}`;
++  }
+   const pendingSet = new Set(Array.isArray(pendingTerminalAcceptance) ? pendingTerminalAcceptance : []);
+   const unreviewed = open.filter((finding) => !pendingSet.has(finding.findingId));
+   const autoResolving = open.filter((finding) => pendingSet.has(finding.findingId));
+diff --git a/plugins/pipeline-core/lib/critic-review-lineage.test.mjs b/plugins/pipeline-core/lib/critic-review-lineage.test.mjs
+index 1d7306aa5..de275832d 100644
+--- a/plugins/pipeline-core/lib/critic-review-lineage.test.mjs
++++ b/plugins/pipeline-core/lib/critic-review-lineage.test.mjs
+@@ -1125,3 +1125,43 @@ console.log(`${n20Passed}/5 N20 checks passed.`);
+   assert.equal(clearedFour.pendingTerminalAcceptance, undefined);
+   console.log("PASS C29 L1 lapsed findings");
+ }
++
++// C66 TF1B (AC-175, existing accepted criterion; PO decision 2026-11-25): a split round that finalized partly records its unreviewed entries; the course keeps the close refused (the lapsed-findings
++// reader answers `open`, which close-coordinator critic-standing turns into earlier-findings-open) until a LATER round that passed carries every path of the entry in its delta scope.
++{
++  const { readLapsedCriticFindings, lapsedFindingsRepair, describeLapsedFinding } = await import("./critic-lapsed-findings.mjs");
++  const feature = "feature-abc";
++  const [p1, p2, p3] = ["1", "2", "3"].map((char) => char.repeat(32));
++  const record = (reviewId, packetId, status = "findings", changedPaths = ["src/a.js"]) => ({ reviewId, request: { packetId }, verdict: { status }, diff: { changedPaths }, findings: [], candidate: { commit: O("1") } });
++  const entryC = { entryId: "c", paths: ["src/c.mjs", "src/c2.mjs"] };
++  // The per-packet state the reader takes: what the round recorded as unreviewed, the unreviewed paths its own delta scope carried, and whether it passed.
++  const states = (table) => ({ readRoundFn: ({ packetId }) => table[packetId] ?? { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false } });
++  const lapsed = (history, table, extra = {}) => readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("2"), gitCommonDir: "/x", resolveFn: () => ({ history }), dispositionedFn: () => [], ...states(table), ...extra });
++  const partial = { [p1]: { unreviewedEntries: [entryC], deltaUnreviewedPaths: [], passed: false } };
++  // The partial round alone: the entry is open, in the shape the close names.
++  const alone = lapsed([record("r1", p1)], partial);
++  assert.equal(alone.status, "open");
++  assert.deepEqual(alone.open.map((item) => [item.state, item.entryId, item.originPacketId, item.paths]), [["unreviewed-entry", "c", p1, entryC.paths]]);
++  assert.match(describeLapsedFinding(alone.open[0]), /unreviewed/u);
++  // A later round that passed and whose delta scope carries every path of the entry closes it.
++  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: ["src/c.mjs", "src/c2.mjs", "src/z.mjs"], passed: true } }).status, "clear");
++  // A later passing round that did not look at the entry, or at only part of it, does not.
++  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: true } }).status, "open", "a passing round that never saw the entry");
++  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: ["src/c.mjs"], passed: true } }).status, "open", "part of the entry's paths");
++  // A round that carried the entry but did not pass covers nothing yet; the entry closes with the first passing round at or after the round that carried it.
++  assert.equal(lapsed([record("r1", p1), record("r2", p2)], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: entryC.paths, passed: false } }).status, "open", "the covering round failed");
++  assert.equal(lapsed([record("r1", p1), record("r2", p2), record("r3", p3, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: entryC.paths, passed: false }, [p3]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: true } }).status, "clear", "reviewed in round 2, corrected and passed in round 3");
++  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings"), record("r3", p3, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: true }, [p3]: { unreviewedEntries: [], deltaUnreviewedPaths: entryC.paths, passed: true } }).status, "clear", "a later round covered it");
++  // A PO residual acceptance of the partial round (ADR-0111) never covers an unreviewed entry.
++  assert.equal(lapsed([record("r1", p1)], partial, { latestAcceptedFn: () => true }).status, "open", "an accepted partial round still has its unreviewed entry");
++  assert.equal(lapsed([record("r1", p1), record("r2", p2)], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false } }, { latestAcceptedFn: () => true }).status, "open");
++  // A course without any unreviewed entry, an unreadable packet state and a record without a packet id read exactly as before.
++  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], {}).status, "clear");
++  assert.equal(lapsed([record("r1", p1)], {}, { readRoundFn: () => { throw new Error("unreadable"); } }).status, "clear");
++  assert.equal(lapsed([{ ...record("r1", p1), request: {} }], partial).status, "clear");
++  // The repair names the delta round and says what an acceptance does not cover; it offers no residual acceptance for the entry.
++  const repair = lapsedFindingsRepair({ open: alone.open });
++  assert.match(repair, /never reviewed/u); assert.match(repair, /delta round/u); assert.match(repair, /--add-delta-request/u); assert.match(repair, /entr(y|ies) c\b/u);
++  assert.doesNotMatch(repair, /approve-residual-acceptance --by <name> --critic-packet/u, "no acceptance command is offered for an unreviewed entry");
++  console.log("PASS C66 TF1B unreviewed entries keep the close refused");
++}
+diff --git a/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs b/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
+index c7a1da9c0..00dafa14e 100644
+--- a/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
++++ b/plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs
+@@ -1243,3 +1243,32 @@ test("(m) C35 P1-2: a post-review T1 dispatch touching docs/contracts/** is trea
+     assertRefusedForMissingCritic(refused, { named: ["FN-POST-CONTRACT"], notNamed: ["TASK-ONE"] });
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++// C66 TF1B (AC-175, existing accepted criterion; PO decision 2026-11-25): the reader behind `close-coordinator.mjs critic-standing` keeps the course open (status `open`, which critic-standing answers as
++// earlier-findings-open and the close refuses) while a round that finalized partly has an unreviewed entry no later passing round carried in its delta scope. Real course, real packets; the unreviewed
++// state of a round is injected because a real partly finalized split round needs the split fixture of the finalizer suite (see the held-patch notes).
++test("(n) C66 TF1B: an unreviewed entry of an earlier round keeps the course open for the close until a later passing round carries its paths; real packets read as before", async () => {
++  const { readLapsedCriticFindings } = await import("../critic-lapsed-findings.mjs");
++  const fx = w9Course({ label: "tf1b", rounds: W9_ROUNDS_LAST_PASSED(), slices: ["TASK-ONE"] });
++  try {
++    const { root } = fx;
++    const [p1, p2, p3] = [10, 11, 12].map(w9PacketIdOf);
++    assert.equal(fx.lastPacketId, p3);
++    const controlRoot = join(w9CommonDir(root), "agent-pipeline", "critic-packets");
++    assert.ok(existsSync(join(controlRoot, p2, "delta-scope.json")), "a delta round packet holds its delta-scope.json");
++    const read = (extra = {}) => readLapsedCriticFindings({ repoRoot: root, featureId: COURSE_FEATURE, candidateCommit: git(root, ["rev-parse", "HEAD"]), gitCommonDir: w9CommonDir(root), projectDir: root, boundPacketId: p3, ...extra });
++    const baseline = read();
++    assert.equal(baseline.status, "clear", JSON.stringify(baseline));
++    const entry = { entryId: "c", paths: ["src/c.mjs", "src/c2.mjs"] };
++    const none = { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false };
++    const table = (over) => ({ readRoundFn: ({ packetId }) => ({ ...none, ...(({ [p1]: { unreviewedEntries: [entry] }, [p3]: { passed: true }, ...over })[packetId] ?? {}) }) });
++    const open = read(table({}));
++    assert.equal(open.status, "open", JSON.stringify(open));
++    assert.deepEqual(open.open.map((item) => [item.state, item.entryId, item.originPacketId]), [["unreviewed-entry", "c", p1]]);
++    assert.equal(read(table({ [p3]: { passed: true, deltaUnreviewedPaths: entry.paths } })).status, "clear", "the passing round carried every path of the entry");
++    assert.equal(read(table({ [p3]: { passed: true, deltaUnreviewedPaths: ["src/c.mjs"] } })).status, "open", "only part of its paths");
++    assert.equal(read(table({ [p3]: { passed: false, deltaUnreviewedPaths: entry.paths }, [p2]: { passed: false } })).status, "open", "no later round passed");
++    // A PO residual acceptance of the last round (ADR-0111) does not cover an entry nobody reviewed.
++    assert.equal(read({ ...table({}), latestAcceptedFn: () => true }).status, "open");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 04c1320fa..8a6cef0eb 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -15,6 +15,7 @@ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read
+ import { listReleasedPacketsForFeature } from "../lib/critic-packet-release.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
++import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
+ import { readCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+ import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+@@ -384,7 +385,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       if (standing?.status === "failed" && !(deps.residualAcceptedFn ?? residualAcceptanceVerifiedForPacket)({ gitCommonDir: common(), projectDir: root, criticPacketId: packet })) {
+         const storedResidual = loadResidualAcceptanceDepsForPacket({ gitCommonDir: common(), projectDir: root, criticPacketId: packet }) !== null;
+         const signed = ` Under a signature gate that step also needs --proof-request, --proof-authority and --proof, which the PO's terminal prepares with node ${join(dirname(STATE_WRITER), "po-human-approval.mjs")} authorize-critical --kind accept-residual-critic-findings --critic-packet ${packet} and that command's usual flags.`;
+-        const acceptance = standing.blockers > 0 ? "A blocker can never be accepted."
++        const acceptance = standing.earlierOpen?.some((finding) => finding?.state === UNREVIEWED_ENTRY_STATE) ? `This round left entries unreviewed, and a PO acceptance never covers unreviewed code: ${String(standing.earlierRepair).replaceAll("pipeline-state.mjs", STATE_WRITER)}` // C66 TF1B: no acceptance is offered for unreviewed code (the earlier-open check below stops the close either way)
++          : standing.blockers > 0 ? "A blocker can never be accepted."
+           : standing.majors > 0 ? `A major can be accepted only when no commit can correct it (the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet} --reason-class uncorrectable-past-authorship); a major that a commit can correct has to be corrected.${signed}`
+             : `Only minor findings are open, so the PO may instead accept them in the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet}.${signed}`;
+         const statusClause = storedResidual
+@@ -397,7 +399,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // The same holds after a failed round the PO accepted for its own findings: an earlier finding it carried open is not part of that acceptance.
+       const earlierOpen = standing?.status === "earlier-findings-open" ? standing.open : standing?.status === "failed" ? standing.earlierOpen : null;
+       if (Array.isArray(earlierOpen) && earlierOpen.length > 0) {
+-        const named = earlierOpen.map((finding) => `${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (raised in Critic round ${finding.originPacketId})` : ""}${finding.state === "still-open" ? ", still open" : ", marked fixed by a round that changed only the Spec text, evidence or administration"}`).join("; ");
++        const named = earlierOpen.map((finding) => finding.state === UNREVIEWED_ENTRY_STATE ? describeLapsedFinding(finding) : `${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (raised in Critic round ${finding.originPacketId})` : ""}${finding.state === "still-open" ? ", still open" : ", marked fixed by a round that changed only the Spec text, evidence or administration"}`).join("; ");
+         return stopResult("critic-standing", "ONESHOT-CRITIC-EARLIER-FINDINGS-OPEN", `The bound Critic round ${packet} stands, but ${earlierOpen.length} blocker/major finding(s) of an earlier round were never corrected in a reviewed round: ${named}. A statement in chat is not an acceptance.`,
+           `nothing was written; ${String(standing.repair ?? standing.earlierRepair ?? "correct the named findings through a dispatch and run a Critic delta round over the change").replaceAll("pipeline-state.mjs", STATE_WRITER)}; then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <the new round's packet id, or ${packet} after a PO acceptance>.`);
+       }
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 309839b9d..4b20f21ed 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -40,7 +40,9 @@ function validateCliRequest(value) {
+   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
+   // C66 CD1 (2): the optional Coordinator yes to a new FULL round after a released round that kept usable returns (admit only; a boolean).
+   const hasConfirmFullRound = record(value) && Object.hasOwn(value, "confirmFullRound");
+-  if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
++  // C66 TF1B: the optional explicit opt-in to finalize a split round whose children partly returned (a boolean; the unreviewed entries are then recorded, never a pass).
++  const hasAcceptPartial = record(value) && Object.hasOwn(value, "acceptPartial");
++  if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : []), ...(hasAcceptPartial ? ["acceptPartial"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || (hasAcceptPartial && typeof value.acceptPartial !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
+     || !isSafeTaskId(value.taskId) || !SAFE_ID.test(value.projectId ?? "")
+     || !SAFE_ID.test(value.sessionId ?? "") || !PACKET_ID.test(value.packetId ?? "")
+     || !["T0", "T1", "T2", "T3"].includes(value.trigger)
+@@ -301,10 +303,12 @@ export function admitSessionCriticReview(options, deps = {}) {
+     admissionSha256: sha256(canonicalJson(admission.admission)) });
+ }
+ 
+-function buildResult({ packet, packetDigest, session, verdict, independence, splitSha256 = undefined, poException = undefined }) {
++function buildResult({ packet, packetDigest, session, verdict, independence, splitSha256 = undefined, unreviewedEntries = undefined, poException = undefined }) {
+   const fallback = independence === "caller-authored-fallback";
+   return Object.freeze({
+     ...(splitSha256 === undefined ? {} : { splitSha256 }),
++    // C66 TF1B: the entries of a partly finalized split round that no usable child reviewed (validateResult accepts exactly this optional key).
++    ...(Array.isArray(unreviewedEntries) && unreviewedEntries.length > 0 ? { unreviewedEntries } : {}),
+     schema: SESSION_CRITIC_RESULT_SCHEMA,
+     packetId: packet.packetId,
+     packetDigest,
+@@ -449,7 +453,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+     const rebuilt = buildCriticSplit({ root, result: preflight });
+     if (split === undefined || ((rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256)
+       && admittedSplitCoverageProblem({ root, result: preflight, split }) !== null)) fail("SCF-PRELAUNCH-BINDING");
+-    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
++    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, acceptPartial: options.acceptPartial === true, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
+   }
+   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
+   const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
+@@ -458,7 +462,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+       sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, deps, controlRoot, splitContext);
+   if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
+   const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: effectiveVerdict, independence: independence.independence,
+-    splitSha256: splitContext?.splitSha256, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
++    splitSha256: splitContext?.splitSha256, unreviewedEntries: independence.unreviewedEntries, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
+   validateResult(result, prepared.packet, prepared.packetDigest);
+   const expectedReceipt = validateSessionCriticReceipt(receiptFor(result));
+   const recorded = (deps.recordCandidateResultFn ?? recordCandidateResult)({ controlRoot: controlRootFor(root), packetId, result }, deps.packetDependencies);
+@@ -810,6 +814,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
+       route: request.route,
+       ...(request.signedQualityImportAnchor === undefined ? {} : { signedQualityImportAnchor: request.signedQualityImportAnchor }),
+       ...(request.confirmFullRound === undefined ? {} : { confirmFullRound: request.confirmFullRound }),
++      ...(request.acceptPartial === undefined ? {} : { acceptPartial: request.acceptPartial }),
+       ...(request.event === null ? {} : {
+         eventOutPath: request.event.eventOutPath,
+         featureId: request.event.featureId ?? { state: "not-applicable" },
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index a465c7ce3..a7eb81a46 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3718,3 +3718,50 @@ test("C66 TF1 (1) the result and receipt carry the optional unreviewedEntries; a
+   refusedReceipt({ unreviewedEntries: [{ entryId: "b", paths: ["src/b.mjs"] }, { entryId: "b", paths: ["src/c.mjs"] }] });
+   refusedReceipt({ unreviewedEntries: [{ entryId: "b" }] });
+ });
++
++// C66 TF1B (AC-175, existing accepted criterion; PO decision 2026-11-25): the finalize walk of a partly returned split round. Written before the finalizer edit.
++test("C66 TF1B (1) finalize takes a partly returned split round only when the request says acceptPartial: the receipt names the unreviewed entry, is no pass, and the next delta scope carries its paths", async () => {
++  const { runCriticSplitMergeCli } = await import("./critic-split-merge.mjs");
++  const { deriveCriticDeltaTargets, writePacketDeltaScope, readPacketDeltaScope } = await import("../lib/critic-delta-targets.mjs");
++  const fx = g2072Fixture();
++  try {
++    const admitted = g2072Admit(fx);
++    for (const id of ["api", "core"]) assert.match(g2072Hook(fx, criticReturn(g2072Child(id))).stderr, /Source return issued/u);
++    const shared = admitted.split.entries.find((entry) => entry.id === "shared");
++    const merged = runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId, "--partial", "--out", "evidence/critic-verdict.json"]);
++    assert.equal(merged.exitCode, 0, merged.stderr);
++    assert.deepEqual(JSON.parse(merged.stdout).unreviewedEntries, [{ entryId: "shared", paths: shared.paths }]);
++    // The explicit opt-in: without the request key the missing child refuses exactly as before (J20, G20-72).
++    const refused = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]);
++    assert.equal(refused.exitCode, 2); assert.equal(refused.output.code, "SCF-SPLIT-CHILD-MISSING");
++    const plain = JSON.parse(readFileSync(join(fx.root, admitted.requestPath), "utf8"));
++    const notBoolean = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", writeScratchRequest(fx, "tf1b-text.json", { ...plain, acceptPartial: "yes" })]);
++    assert.equal(notBoolean.exitCode, 2); assert.equal(notBoolean.output.code, "SCF-REQUEST", "the key is a boolean");
++    const falseKey = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", writeScratchRequest(fx, "tf1b-false.json", { ...plain, acceptPartial: false })]);
++    assert.equal(falseKey.output.code, "SCF-SPLIT-CHILD-MISSING", "acceptPartial false is no opt-in");
++    const finalized = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", writeScratchRequest(fx, "tf1b-partial.json", { ...plain, acceptPartial: true })]);
++    assert.equal(finalized.exitCode, 0, JSON.stringify(finalized.output));
++    assert.equal(finalized.output.independence, "source-issued-origin");
++    assert.equal(finalized.output.receipt.reviewPass, false, "a round with an unreviewed entry is never a pass");
++    assert.deepEqual(finalized.output.receipt.unreviewedEntries, [{ entryId: "shared", paths: shared.paths }]);
++    // The next round: a correction commit, then the delta scope of that round names the unreviewed paths (the same derivation admit runs).
++    writeFileSync(join(fx.root, "src", "core", "m0.mjs"), "export const m0 = 100;\n");
++    const correction = commit(fx.root, "correction after the partly finalized round");
++    const scope = deriveCriticDeltaTargets({ root: fx.root, base: fx.candidate, candidate: correction, round: 2, controlRoot: admitted.controlRoot });
++    const dir = join(fx.root, "scratch", "tf1b-delta-packet");
++    mkdirSync(dir, { recursive: true });
++    writePacketDeltaScope(dir, scope);
++    const onDisk = readPacketDeltaScope(dir);
++    assert.deepEqual(onDisk.unreviewedPaths, [...shared.paths].sort(), "delta-scope.json carries the unreviewed entry's paths");
++    assert.ok(shared.paths.every((path) => onDisk.changedPaths.includes(path)));
++    assert.equal(onDisk.parentPacketId, admitted.packetId);
++    // The two halves meet on the real packet: the course reader reads the partial round's consumed result, and a later passing round carrying that delta scope closes the entry.
++    const { readRoundUnreviewedState, openUnreviewedEntries } = await import("../lib/critic-lapsed-findings.mjs");
++    const round1 = { packetId: admitted.packetId, reviewId: "r1", ...readRoundUnreviewedState({ gitCommonDir: join(fx.root, ".git"), packetId: admitted.packetId }) };
++    assert.deepEqual([round1.unreviewedEntries, round1.deltaUnreviewedPaths, round1.passed], [[{ entryId: "shared", paths: shared.paths }], [], false]);
++    assert.deepEqual(openUnreviewedEntries([round1]).map((item) => item.entryId), ["shared"], "alone, the entry is open");
++    const later = (passed) => ({ packetId: "f".repeat(32), reviewId: "r2", unreviewedEntries: [], deltaUnreviewedPaths: onDisk.unreviewedPaths, passed });
++    assert.deepEqual(openUnreviewedEntries([round1, later(true)]), [], "a later passing round that carried the paths closes it");
++    assert.equal(openUnreviewedEntries([round1, later(false)]).length, 1, "a covering round that did not pass does not");
++  } finally { cleanup(fx); }
++});
