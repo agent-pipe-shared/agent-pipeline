@@ -1,0 +1,192 @@
+diff --git a/plugins/pipeline-core/lib/security-close-status.mjs b/plugins/pipeline-core/lib/security-close-status.mjs
+index 128a15bd6..d190027f6 100644
+--- a/plugins/pipeline-core/lib/security-close-status.mjs
++++ b/plugins/pipeline-core/lib/security-close-status.mjs
+@@ -313,7 +313,12 @@ export function closeSecurityScope(doc) {
+     return { schema: CLOSE_SECURITY_SCOPE_SCHEMA, status: "unavailable", reason: "the v2 security verdict could not be read" };
+   }
+   const checks = [
+-    ...Object.entries(doc.capabilityOutcomes).map(([check, outcome]) => ({ check, outcome: String(outcome), required: doc.plan.required.includes(check) })),
++    ...Object.entries(doc.capabilityOutcomes).map(([check, outcome]) => ({
++      check,
++      // C66 TH (T23): the scan names a capability whose tool should have run but did not; it reads skipped, never not-applicable.
++      outcome: String(outcome) === "not-applicable" && Object.hasOwn(doc.skippedCapabilities ?? {}, check) ? "skipped" : String(outcome),
++      required: doc.plan.required.includes(check),
++    })),
+     ...doc.controls.map((control) => ({ check: String(control.tool ?? control.control), outcome: String(control.runOutcome), required: control.required === true })),
+   ];
+   return {
+diff --git a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+index a834fd168..3dfef11d8 100644
+--- a/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/security-scan-cli-support.mjs
+@@ -624,6 +624,33 @@ export function runChildProcessPreflight({ rootDir, timeoutMs = DEFAULT_TIMEOUT_
+   return { status: "PASS", classification: "success" };
+ }
+ 
++/**
++ * C66 TH (T15): the written evidence carries no absolute working directory. Every string VALUE (keys are fixed names) has each
++ * given root replaced by its repository-relative form ("" before a separator, "." alone) and each home directory by "~".
++ * Roots are matched longest first and only at a path boundary, so "/a/bc" is not read as "/a/b" + "c". Pure; returns a copy.
++ */
++export function relativizeEvidencePaths(value, { roots = [], homes = [] } = {}) {
++  const usable = (list) => [...new Set(list.filter((p) => typeof p === "string" && p.length > 1 && p !== sep))].sort((a, b) => b.length - a.length);
++  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
++  const rule = (path, bare) => [
++    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}[\\\\/]+`, "gu"), `${bare === "~" ? "~/" : ""}`,
++    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}(?![\\w.\\-])`, "gu"), bare,
++  ];
++  const rules = [...usable(roots).map((p) => rule(p, ".")), ...usable(homes).map((p) => rule(p, "~"))];
++  const clean = (text) => {
++    let out = text;
++    for (const [withSep, sepTo, bare, bareTo] of rules) out = out.replace(withSep, sepTo).replace(bare, bareTo);
++    return out;
++  };
++  const walk = (node) => {
++    if (typeof node === "string") return clean(node);
++    if (Array.isArray(node)) return node.map(walk);
++    if (node !== null && typeof node === "object") return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
++    return node;
++  };
++  return walk(value);
++}
++
+ export function scannerEntry(adapter, result, executableSha256 = null) {
+   const entry = {
+     tool: adapter.name,
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index 2e41b77a5..e3cebc3b2 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -1,7 +1,8 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ 
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { homedir } from "node:os";
+ import { dirname, join, resolve, sep } from "node:path";
+ import { spawnSync } from "node:child_process";
+ import { fileURLToPath } from "node:url";
+@@ -19,7 +20,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
+ import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
+ import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
+ import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
+-import { DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
++import { DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+ 
+ export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
+ 
+@@ -284,6 +285,11 @@ function buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findin
+     v1ExitCode: exitCode,
+     plan: { required: plan.required, optional: plan.optional, planDigest: plan.planDigest, source: planSource, sourceNote: describePlanSource(planSource), resolvedPolicyDigest },
+     capabilityOutcomes,
++    // C66 TH (T23): the closed outcome vocabulary reads a skipped optional capability "not-applicable". A tool that should have run but
++    // did not (absent, untrusted) is named here with its reason, so a reader reports it as skipped; "not-applicable" stays for an absent ecosystem.
++    skippedCapabilities: Object.fromEntries(capabilityDefs
++      .filter(({ entry, contract }) => entry.reportStatus === "tool-unavailable" && capabilityOutcomes[contract.capabilityId] === "not-applicable")
++      .map(({ entry, contract }) => [contract.capabilityId, entry.reason ?? null])),
+     verdict,
+     controls,
+   };
+@@ -516,7 +522,14 @@ export async function runSecurityScan({
+   const policy = securityPolicyBinding(authorityRoot, authority, manifest, blockOn, mode);
+   const project = resolveProjectName(authorityRoot, authority);
+   const cleanup = cleanupCandidateSnapshot(rootDir, snapshot);
+-  const evidenceCore = {
++  // C66 TH (T15): no absolute working directory reaches the written evidence (privacy, portability).
++  const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
++  const pathRoots = [rootDir, scanRoot, snapshot.parent].filter(Boolean);
++  const pathScrub = {
++    roots: [...pathRoots, ...pathRoots.map(realOf)],
++    homes: [env?.HOME, env?.USERPROFILE, homedir()],
++  };
++  const evidenceCore = relativizeEvidencePaths({
+     schema: "pipeline.security-evidence.v1",
+     project,
+     command: "node plugins/pipeline-core/scripts/security-scan.mjs",
+@@ -538,7 +551,7 @@ export async function runSecurityScan({
+     scanners,
+     findings,
+     exitCode,
+-  };
++  }, pathScrub);
+   const evidence = { ...evidenceCore, payloadSha256: sha256(canonicalJson(evidenceCore)) };
+ 
+   const evidenceRoot = evidenceOutDir ?? resolveEvidenceRoot(rootDir);
+@@ -556,7 +569,7 @@ export async function runSecurityScan({
+   let evidenceV2 = null;
+   let verdictV2 = null;
+   try {
+-    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool });
++    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners: evidence.scanners, findings: evidence.findings, manifest, candidateUncertain, platform, rawByTool });
+     if (v2.emitted && v2.valid) {
+       evidenceV2 = v2.envelope;
+       verdictV2 = v2.verdict;
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 26fbebdbf..7d5dc5521 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -19,7 +19,7 @@
+  * Run:   node plugins/pipeline-core/scripts/security-scan.test.mjs
+  * Exit:  0 = all cases pass, 1 = at least one case failed (failure list on stdout).
+  */
+-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { createHash } from "node:crypto";
+ import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+@@ -33,7 +33,7 @@ import * as licenseCheckAdapter from "./security-adapters/license-check.mjs";
+ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+ import * as scanModule from "./security-scan.mjs";
+ import { deriveSummaryVerdict, formatScannerLine, resolveEvidenceRoot, runSecurityScan } from "./security-scan.mjs";
+-import { elementsOfCompletedScan, formatSecurityCloseStatus } from "../lib/security-close-status.mjs";
++import { closeSecurityScope, describeCloseSecurityScope, elementsOfCompletedScan, formatSecurityCloseStatus } from "../lib/security-close-status.mjs";
+ // NVA-SECGATE-1: security-scan.mjs's own gate-mode resolution now delegates to this exact
+ // shared function -- see the pinning test below.
+ // NVA-R18-SCANBOOT: also imports checkSecurityCompleteness -- the SAME function guard-push.mjs
+@@ -2309,6 +2309,44 @@ security:
+   }
+ }
+ 
++// ---- C66 TH (T15): the written evidence carries no absolute working directory ------------------------
++{
++  const rootDir = makeRootDir("no-abs-paths-root");
++  const fakeHome = makeRootDir("no-abs-paths-home");
++  writeManifest(rootDir, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: warn\n    type: automated\n");
++  commitFixture(rootDir);
++  const env = { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvClean, PIPELINE_SEMGREP_PATH: semgrepClean, HOME: fakeHome };
++  // Every scanner child fails with a message that names the repository root and the home directory, as a real tool's stderr does.
++  const leakySpawnFn = (cmd, args, opts) => (cmd === process.execPath
++    ? spawnSync(cmd, args, { ...opts, shell: false })
++    : { status: 3, stdout: "", stderr: `fatal: cannot open ${opts?.cwd ?? rootDir}/leak.txt and ${fakeHome}/.cache/x`, error: undefined });
++  const { evidence } = await runSecurityScan({ rootDir, env, spawnFn: leakySpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary });
++  const evidenceDir = join(rootDir, "evidence");
++  const written = readdirSync(evidenceDir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => join(d.parentPath ?? d.path, d.name));
++  assertTrue("T15: the scan wrote its evidence files", written.some((p) => p.endsWith("security-latest.json")), `files: ${written.join(", ")}`);
++  const roots = [rootDir, realpathSync(rootDir), fakeHome, realpathSync(fakeHome)];
++  const leaks = written.filter((p) => roots.some((r) => readFileSync(p, "utf8").includes(r)));
++  assertEqual("T15: no written evidence file holds the repository root or the home directory", leaks, []);
++  assertTrue("T15: the in-memory evidence is the written form (no absolute root either)", !roots.some((r) => JSON.stringify(evidence).includes(r)), "evidence holds an absolute root");
++  const reasons = evidence.scanners.map((s) => s.reason ?? "").join("\n");
++  assertTrue("T15: a path-bearing reason stays readable, now repository-relative and with ~ for home", reasons.includes("leak.txt") && reasons.includes("~/.cache/x"), reasons);
++}
++
++// ---- C66 TH (T23): a skipped tool reads SKIPPED, never "not applicable" -------------------------------
++{
++  const rootDir = makeRootDir("skipped-not-na-root");
++  writeManifest(rootDir, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n");
++  commitFixture(rootDir);
++  const { evidence, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
++  const skipped = evidence.scanners.filter((s) => s.reportStatus === "tool-unavailable").map((s) => s.tool);
++  assertTrue("T23: the fixture has skipped tools", skipped.length > 0, JSON.stringify(skipped));
++  const scope = closeSecurityScope(verdictV2);
++  const outcomeOf = (check) => scope.checksNotRun.find((c) => c.check === check)?.outcome;
++  assertEqual("T23: the close scope reads a tool that did not run as skipped", [outcomeOf("cap.secrets"), outcomeOf("cap.sca"), outcomeOf("cap.sast")], ["skipped", "skipped", "skipped"]);
++  assertEqual("T23: an ecosystem that is absent (no infrastructure files) stays not-applicable", outcomeOf("cap.iac"), "not-applicable");
++  assertTrue("T23: the sentence names the skip", describeCloseSecurityScope(scope).includes("cap.secrets (skipped)"), describeCloseSecurityScope(scope));
++}
++
+ // ---- Summary -------------------------------------------------------------------------------------
+ try {
+   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
