@@ -1160,3 +1160,120 @@ test("CGR-03d: the design signing description puts that statement before the com
   assert.ok(statement < source.indexOf("complete bounded design binding follows"));
   assert.match(source.slice(statement, statement + 80), /physicalRequest\.binding/u, "it describes the binding the request carries, which the signature covers");
 });
+
+// ---------------------------------------------------------------------------
+// TF2 (C66, ADR-0123, AC-175): the optional Critic fallback acknowledgement. Written from the criterion before the code: the ONE design
+// signature covers a Critic fallback acknowledgement when the route probe shows the fallback will be needed; the close accepts it in place of a
+// separate acknowledgement only when the route observed at Critic time is the acknowledged one; a binding without the field is byte-identical.
+// ---------------------------------------------------------------------------
+
+const TF2_ACK = Object.freeze({ route: "codex:caller-authored-fallback", probeSha256: digestOf("tf2-probe") });
+// Digest of the unedited code's binding over passScenario(): the key is added the way sealPlanSha256 was, so no existing signature changes.
+const TF2_PASS_BINDING_SHA256 = "599b8e05085553cad91820b141685174a81d7205e8ce044d634fcc940b4dee3c";
+const TF2_PACKET = "a".repeat(32);
+
+test("TF2-1: a binding without the acknowledgement is byte-identical to before (digest pinned), and an undefined value is refused like sealPlanSha256", () => {
+  const made = mustCreate(passScenario());
+  assert.equal(made.bindingSha256, TF2_PASS_BINDING_SHA256);
+  assert.equal(Object.hasOwn(made.binding, "criticFallbackAck"), false);
+  assertRefusal(create(passScenario(), { criticFallbackAck: undefined }), "DAB-SHAPE");
+});
+
+test("TF2-2: the acknowledgement sits inside the binding, so the binding digest, the intent and the one signature cover it, and verify recomputes it", () => {
+  const scenario = passScenario();
+  const plain = mustCreate(scenario);
+  const withAck = create(scenario, { criticFallbackAck: TF2_ACK });
+  assert.equal(withAck.ok, true, JSON.stringify(withAck));
+  assert.deepStrictEqual(withAck.binding.criticFallbackAck, TF2_ACK);
+  assert.notEqual(withAck.bindingSha256, plain.bindingSha256);
+  assert.equal(validateDesignApprovalBinding(withAck.binding).bindingSha256, withAck.bindingSha256);
+  const request = mustRequest(withAck);
+  assert.equal(request.request.approvalIntent.value.subjectSha256, withAck.bindingSha256, "the intent subject is the digest of the binding that carries it");
+  assert.notEqual(request.intentSha256, mustRequest(plain).intentSha256);
+  assert.equal(verify(request.request, scenario, { criticFallbackAck: TF2_ACK }).ok, true);
+  assertRefusal(verify(request.request, scenario), "DAB-BINDING-DRIFT", [], "a request that carries it is not verified as one that does not");
+  assertRefusal(verify(request.request, scenario, { criticFallbackAck: { ...TF2_ACK, probeSha256: digestOf("other-probe") } }), "DAB-BINDING-DRIFT", [], "another probe digest");
+  assert.equal(verify(mustRequest(plain).request, scenario).ok, true, "a plain request still verifies unchanged");
+  assertRefusal(verify(mustRequest(plain).request, scenario, { criticFallbackAck: TF2_ACK }), "DAB-BINDING-DRIFT", [], "an acknowledgement the signed binding does not carry");
+});
+
+test("TF2-3: the acknowledgement is a closed object { route, probeSha256 }; every other shape is DAB-SHAPE at create and at validate", () => {
+  const bad = [
+    null, "codex:caller-authored-fallback", [], {}, { route: TF2_ACK.route }, { probeSha256: TF2_ACK.probeSha256 },
+    { ...TF2_ACK, extra: 1 }, { ...TF2_ACK, probeSha256: "xyz" }, { ...TF2_ACK, probeSha256: TF2_ACK.probeSha256.toUpperCase() },
+    { ...TF2_ACK, route: "" }, { ...TF2_ACK, route: "Codex:caller-authored-fallback" }, { ...TF2_ACK, route: "codex" }, { ...TF2_ACK, route: 7 },
+  ];
+  for (const ack of bad) assertRefusal(create(passScenario(), { criticFallbackAck: ack }), "DAB-SHAPE", [], JSON.stringify(ack));
+  const goodMade = create(passScenario(), { criticFallbackAck: TF2_ACK });
+  assert.equal(goodMade.ok, true, "the closed object itself is accepted");
+  const good = goodMade.binding;
+  for (const ack of bad) assertRefusal(validateDesignApprovalBinding({ ...good, criticFallbackAck: ack }), "DAB-SHAPE", [], `validate ${JSON.stringify(ack)}`);
+});
+
+test("TF2-4: the signing description names the acknowledgement in one sentence, read from the binding; nothing is stated without it", () => {
+  const scenario = passScenario();
+  assert.equal(typeof bindingModule.describeCriticFallbackAck, "function");
+  assert.deepStrictEqual(bindingModule.describeCriticFallbackAck(mustCreate(scenario).binding), []);
+  assert.deepStrictEqual(bindingModule.describeCriticFallbackAck(null), []);
+  assert.deepStrictEqual(bindingModule.describeCriticFallbackAck({ criticFallbackAck: { route: 5 } }), [], "a malformed value states nothing");
+  const lines = bindingModule.describeCriticFallbackAck(create(scenario, { criticFallbackAck: TF2_ACK }).binding);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /codex:caller-authored-fallback/u);
+  assert.ok(lines[0].includes(TF2_ACK.probeSha256.slice(0, 12)), "the probe digest the signature binds is named");
+  assert.match(lines[0], /instruction/iu, "protected by instruction only, never upgraded");
+  assert.equal(/independent/iu.test(lines[0]), false, "wording is never upgraded");
+  assert.equal((lines[0].match(/\. /gu) ?? []).length, 0, "one sentence");
+});
+
+test("TF2-5: criticFallbackAckOfBinding returns the validated acknowledgement with the binding digest, or null", () => {
+  assert.equal(typeof bindingModule.criticFallbackAckOfBinding, "function");
+  const withAck = create(passScenario(), { criticFallbackAck: TF2_ACK });
+  assert.deepStrictEqual(bindingModule.criticFallbackAckOfBinding(withAck.binding), { route: TF2_ACK.route, probeSha256: TF2_ACK.probeSha256, bindingSha256: withAck.bindingSha256 });
+  assert.equal(bindingModule.criticFallbackAckOfBinding(mustCreate(passScenario()).binding), null);
+  assert.equal(bindingModule.criticFallbackAckOfBinding(null), null);
+  assert.equal(bindingModule.criticFallbackAckOfBinding({ ...withAck.binding, criticFallbackAck: { route: "x" } }), null, "an invalid binding yields no acknowledgement");
+  assert.equal(bindingModule.criticFallbackAckOfBinding({ ...withAck.binding, verdict: "open-findings" }), null);
+});
+
+function tf2Plan(mode = "signature", overrides = {}) {
+  const made = create(passScenario(), { criticFallbackAck: TF2_ACK });
+  const designApproval = { schema: "pipeline.design-approval.v1", mode, approvedBy: "the-po", approvedAt: "2026-11-26T10:00:00.000Z", bindingSha256: made.bindingSha256, intentSha256: digestOf("intent"), proofSha256: null, proof: null };
+  return { made, planApproval: { designApprovalBinding: made.binding, designApproval, ...overrides } };
+}
+
+test("TF2-6: the close accepts the design-signed acknowledgement only for the route observed at Critic time, with the approval mode never upgraded", () => {
+  assert.equal(typeof bindingModule.criticFallbackAckAtClose, "function");
+  const { made, planApproval } = tf2Plan();
+  const at = (overrides = {}, plan = planApproval) => bindingModule.criticFallbackAckAtClose({ planApproval: plan, packetId: TF2_PACKET, runner: "codex", independence: "caller-authored-fallback", ...overrides });
+  assert.deepStrictEqual({ ...at() }, { kind: "critic-fallback-design-signature-ack", packetId: TF2_PACKET, route: TF2_ACK.route, probeSha256: TF2_ACK.probeSha256, bindingSha256: made.bindingSha256, approvedBy: "the-po", approvedAt: "2026-11-26T10:00:00.000Z", mode: "design-signature" });
+  assert.equal(at({}, tf2Plan("chat").planApproval).mode, "design-chat-attributed-unattested", "a chat approval stays attributed, never a signature");
+  assert.equal(at({ runner: "claude" }), null, "another runner's fallback is another route: the separate acknowledgement is asked");
+  assert.equal(at({ runner: "antigravity" }), null);
+  assert.equal(at({ independence: "source-issued-origin" }), null);
+  assert.equal(at({ independence: undefined }), null);
+  assert.equal(at({ packetId: "nope" }), null);
+});
+
+test("TF2-7: the close never accepts what the signature does not cover: no field, a digest mismatch, a tampered binding or unreadable input", () => {
+  const { planApproval } = tf2Plan();
+  const at = (plan) => bindingModule.criticFallbackAckAtClose({ planApproval: plan, packetId: TF2_PACKET, runner: "codex", independence: "caller-authored-fallback" });
+  const plain = mustCreate(passScenario());
+  assert.equal(at({ designApprovalBinding: plain.binding, designApproval: { ...planApproval.designApproval, bindingSha256: plain.bindingSha256 } }), null, "a binding without the field (every earlier approval) behaves as before");
+  assert.equal(at({ ...planApproval, designApproval: { ...planApproval.designApproval, bindingSha256: digestOf("another-binding") } }), null);
+  assert.equal(at({ designApprovalBinding: { ...planApproval.designApprovalBinding, criticFallbackAck: { ...TF2_ACK, probeSha256: digestOf("forged") } }, designApproval: planApproval.designApproval }), null, "the approved digest no longer matches");
+  assert.equal(at({ ...planApproval, designApproval: null }), null);
+  assert.equal(at({ ...planApproval, designApproval: { ...planApproval.designApproval, mode: "unknown" } }), null);
+  for (const plan of [null, undefined, {}, [], "x", { designApprovalBinding: null, designApproval: null }]) assert.equal(at(plan), null);
+  assert.equal(bindingModule.criticFallbackAckAtClose(undefined), null);
+  assert.equal(bindingModule.criticFallbackAckAtClose(null), null);
+});
+
+test("TF2-8: the close takes the design-signed acknowledgement after the separate one and before refusing, and names a route mismatch", () => {
+  const source = readFileSync(new URL("../scripts/close-coordinator-support.mjs", import.meta.url), "utf8");
+  const separate = source.indexOf("findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt })");
+  const design = source.indexOf("criticFallbackAckAtClose(");
+  const refusal = source.indexOf('fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet');
+  assert.ok(separate > 0 && design > separate && refusal > design, "separate acknowledgement first, then the design signature, then the refusal");
+  assert.match(source, /criticFallbackAckAtClose\(\{[^}]*runner:[^}]*packet\?\.route\?\.runner/u, "the runner comes from the consumed packet's own route, never from the calling session");
+  assert.match(source, /design signature/u, "the refusal names the design signature when its route differs");
+});

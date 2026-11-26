@@ -62,13 +62,18 @@ const BINDING_REQUIRED_KEYS = ["schema", "featureId", "sources", "reviewReceipts
 // Late binding of the PRD and the Spec: `sealPlanSha256` is the digest of the prepared seal plan of a draft package. It sits
 // inside the binding, so the binding digest (the intent's subject) and therefore the one PO signature cover it. A package
 // without a seal plan carries no such key and its binding, digest and intent are byte-identical to before.
-const BINDING_OPTIONAL_KEYS = ["unreviewedSourceDelta", "pathRebind", "sealPlanSha256"];
+// TF2 (C66, ADR-0123, AC-175): `criticFallbackAck` ({ route, probeSha256 }) is the PO's acknowledgement, given with the one design signature, that the Critic route
+// probed before the approval will run as the caller-authored fallback. Added exactly like `sealPlanSha256`: absent for every earlier binding, whose digest, intent
+// and signature are therefore byte-identical to before.
+const BINDING_OPTIONAL_KEYS = ["unreviewedSourceDelta", "pathRebind", "sealPlanSha256", "criticFallbackAck"];
 const REQUEST_KEYS = ["schema", "binding", "bindingSha256", "approvalIntent"];
 const CREATE_BINDING_KEYS = ["featureId", "receipts", "currentSources"];
-const CREATE_BINDING_OPTIONAL_KEYS = ["sealPlanSha256"];
+const CREATE_BINDING_OPTIONAL_KEYS = ["sealPlanSha256", "criticFallbackAck"];
 const CREATE_REQUEST_KEYS = ["binding", "candidate"];
 const VERIFY_KEYS = ["request", "featureId", "receipts", "currentSources"];
-const VERIFY_OPTIONAL_KEYS = ["sealPlanSha256"];
+const VERIFY_OPTIONAL_KEYS = ["sealPlanSha256", "criticFallbackAck"];
+const ACK_ROUTE = /^[a-z][a-z0-9-]{0,31}:[a-z][a-z0-9-]{0,63}$/u;
+const PACKET_ID = /^[a-f0-9]{32}$/u;
 
 /** Exact required keys plus any subset of the optional keys (no other key, no undefined value). */
 function hasKeysWithOptional(value, required, optional) {
@@ -175,7 +180,13 @@ function isValidBinding(binding) {
   }
   if (Object.hasOwn(binding, "pathRebind") && !isPathRebind(binding.pathRebind, binding.sources)) return false;
   if (Object.hasOwn(binding, "sealPlanSha256") && !isSha(binding.sealPlanSha256)) return false;
+  if (Object.hasOwn(binding, "criticFallbackAck") && !isCriticFallbackAck(binding.criticFallbackAck)) return false;
   return true;
+}
+
+/** The closed acknowledgement: exactly { route: "<runner>:<receipt label>", probeSha256 }. */
+function isCriticFallbackAck(value) {
+  return hasExactKeys(value, ["route", "probeSha256"]) && typeof value.route === "string" && ACK_ROUTE.test(value.route) && isSha(value.probeSha256);
 }
 
 /** The closed rebind record: exactly two distinct safe directories, the second being where the bound sources now sit. */
@@ -243,7 +254,8 @@ const copySources = (sources) => ({
 export function createDesignApprovalBinding(input) {
   if (!hasKeysWithOptional(input, CREATE_BINDING_KEYS, CREATE_BINDING_OPTIONAL_KEYS) || !isFeatureId(input.featureId) || !Array.isArray(input.receipts)) return refuse("DAB-SHAPE");
   if (Object.hasOwn(input, "sealPlanSha256") && !isSha(input.sealPlanSha256)) return refuse("DAB-SHAPE");
-  const { featureId, receipts, currentSources, sealPlanSha256 } = input;
+  if (Object.hasOwn(input, "criticFallbackAck") && !isCriticFallbackAck(input.criticFallbackAck)) return refuse("DAB-SHAPE");
+  const { featureId, receipts, currentSources, sealPlanSha256, criticFallbackAck } = input;
 
   const summaries = [];
   const receiptCauses = [];
@@ -282,6 +294,7 @@ export function createDesignApprovalBinding(input) {
     if (delta.length > 0) binding.unreviewedSourceDelta = delta;
   }
   if (sealPlanSha256 !== undefined) binding.sealPlanSha256 = sealPlanSha256;
+  if (criticFallbackAck !== undefined) binding.criticFallbackAck = { route: criticFallbackAck.route, probeSha256: criticFallbackAck.probeSha256 };
   const validated = validateDesignApprovalBinding(binding);
   if (!validated.ok) return validated;
   return { ok: true, binding, bindingSha256: validated.bindingSha256 };
@@ -322,6 +335,48 @@ export function describeOpenReviewFindings(binding, policyRounds = 3) {
   const round = binding.reviewReceipts?.[binding.reviewReceipts.length - 1]?.round;
   const ids = binding.openFindingIds;
   return [`open review findings: the last allowed readiness round (round ${round} of ${policyRounds}) left ${ids.length} blocking finding${ids.length === 1 ? "" : "s"} open (${ids.join(", ")}); signing accepts ${ids.length === 1 ? "it" : "them"} knowingly, declining sends the design back`];
+}
+
+/**
+ * TF2: what the human sees before signing about the Critic fallback the signature also acknowledges: one sentence, read from the signed binding itself so it
+ * cannot drift from what is signed. Pure; `[]` when the binding carries none (or a malformed one).
+ */
+export function describeCriticFallbackAck(binding) {
+  const ack = field(binding, "criticFallbackAck");
+  if (!isCriticFallbackAck(ack)) return [];
+  return [`critic fallback: the Critic route probed for this design will run as ${ack.route} (protected by instruction only, history inherited); signing also acknowledges that route (probe ${ack.probeSha256.slice(0, 12)}), so the close asks for no separate acknowledgement unless the route observed at Critic time differs`];
+}
+
+/**
+ * TF2: the validated acknowledgement of a binding with the binding's digest, or null (no field, an invalid binding or no object). The close compares the digest
+ * with the one the stored design approval signed.
+ * @returns {{ route: string, probeSha256: string, bindingSha256: string } | null}
+ */
+export function criticFallbackAckOfBinding(binding) {
+  const validated = validateDesignApprovalBinding(binding);
+  if (!validated.ok || !Object.hasOwn(binding, "criticFallbackAck")) return null;
+  return { route: binding.criticFallbackAck.route, probeSha256: binding.criticFallbackAck.probeSha256, bindingSha256: validated.bindingSha256 };
+}
+
+/**
+ * TF2: the acknowledgement the one design signature carries, offered to the close in place of the separate approve-critic-acknowledgement record, only when the
+ * route observed at Critic time (`runner` of the consumed packet's route + the receipt's `independence`, joined as `<runner>:<independence>`) is exactly the
+ * acknowledged one. The binding must validate and its digest must be the one the stored design approval signed; the approval mode (signature or chat) is
+ * carried, never upgraded. Else null, and the close asks for the separate acknowledgement as before. Pure; never throws. It lives here, not in the
+ * assurance module, because the Critic preflight imports that module and its import closure must stay read-only.
+ */
+export function criticFallbackAckAtClose(input) {
+  try {
+    const { planApproval, packetId, runner, independence } = input;
+    if (typeof packetId !== "string" || !PACKET_ID.test(packetId) || typeof runner !== "string" || independence !== "caller-authored-fallback") return null;
+    const approval = planApproval?.designApproval;
+    const ack = criticFallbackAckOfBinding(planApproval?.designApprovalBinding);
+    if (ack === null || ack.route !== `${runner}:${independence}` || approval?.bindingSha256 !== ack.bindingSha256) return null;
+    const mode = approval.mode === "signature" ? "design-signature" : approval.mode === "chat" ? "design-chat-attributed-unattested" : null;
+    if (mode === null || typeof approval.approvedBy !== "string" || typeof approval.approvedAt !== "string") return null;
+    return Object.freeze({ kind: "critic-fallback-design-signature-ack", packetId, route: ack.route, probeSha256: ack.probeSha256, bindingSha256: ack.bindingSha256,
+      approvedBy: approval.approvedBy, approvedAt: approval.approvedAt, mode });
+  } catch { return null; }
 }
 
 // ----------------------------------------------------------------------------- request
@@ -375,7 +430,7 @@ export function createDesignApprovalRequest(input) {
  */
 export function verifyDesignApprovalRequest(input) {
   if (!hasKeysWithOptional(input, VERIFY_KEYS, VERIFY_OPTIONAL_KEYS)) return refuse("DAB-SHAPE");
-  const { request, featureId, receipts, currentSources, sealPlanSha256 } = input;
+  const { request, featureId, receipts, currentSources, sealPlanSha256, criticFallbackAck } = input;
 
   // (1) the request is closed and its binding is a valid binding
   if (!hasExactKeys(request, REQUEST_KEYS) || request.schema !== DESIGN_APPROVAL_REQUEST_SCHEMA || !isSha(request.bindingSha256)) return refuse("DAB-SHAPE");
@@ -393,7 +448,7 @@ export function verifyDesignApprovalRequest(input) {
   if (request.binding.featureId !== featureId) return refuse("DAB-REVIEW-CHAIN", [CHAIN_BINDING_CODE]);
 
   // (4) recompute the binding from the receipts and sources as they are now
-  const recomputed = createDesignApprovalBinding({ featureId, receipts, currentSources, ...(sealPlanSha256 === undefined ? {} : { sealPlanSha256 }) });
+  const recomputed = createDesignApprovalBinding({ featureId, receipts, currentSources, ...(sealPlanSha256 === undefined ? {} : { sealPlanSha256 }), ...(criticFallbackAck === undefined ? {} : { criticFallbackAck }) });
   if (!recomputed.ok) return recomputed;
 
   // (5) the request's binding and digest are exactly the recomputed ones

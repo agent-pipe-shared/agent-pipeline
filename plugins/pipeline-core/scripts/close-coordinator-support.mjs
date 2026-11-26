@@ -17,6 +17,7 @@ import { walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
 import { criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
 import { canonicalJson as criticPacketCanonicalJson, readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
 import { findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
+import { criticFallbackAckAtClose, criticFallbackAckOfBinding } from "../lib/design-approval-binding.mjs";
 import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionReportLines, requireCriticPoException } from "../lib/critic-po-exception.mjs";
 import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
 import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
@@ -323,7 +324,8 @@ export function assertCriticIndependenceForClose({ root, common, lifecycle }) {
   const packetId = lifecycle.receipt?.critic?.packetId;
   let independence;
   let receipt;
-  try { receipt = readConsumedCandidateReceipt({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId }).receipt; independence = receipt?.independence; }
+  let packet;
+  try { ({ receipt, packet } = readConsumedCandidateReceipt({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId })); independence = receipt?.independence; }
   catch (error) { fail("CLOSE-CRITIC-CALLER-AUTHORED", `the consumed Critic receipt of packet ${packetId} could not be read to classify its independence (${error?.code ?? "unreadable"}); repair: restore the consumed receipt or run the Critic review as a fresh native session and finalize without the fallback`); }
   // C33A: a Critic skipped by a PO exception is reported as such (never as a Critic pass); its bound approval must still verify at the close.
   if (receipt?.poException !== undefined) {
@@ -348,7 +350,15 @@ export function assertCriticIndependenceForClose({ root, common, lifecycle }) {
   // route) admits the identical close; the label stays caller-authored-fallback and travels with the acknowledgement reference.
   const acknowledgement = findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt });
   if (acknowledgement !== null) return Object.freeze({ independence, acknowledgement });
-  fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which satisfies the feature close only at rigor 0 and low risk; found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk;${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: record the PO acknowledgement of this caller-authored Critic for exactly this packet and its candidate with node ${STATE_WRITER} approve-critic-acknowledgement --by <name> --critic-packet ${packetId}, where <name> is the name the PO gives for this command (in signature mode that exact command prints the signing command for this packet, the wait for its proof and the follow-up command: hand the PO only the signing command, the PO reports nothing back, then run the wait and the follow-up yourself), then run the identical close command again; a runner whose Critic subagent stop issues the Source return record needs no acknowledgement`);
+  // TF2 (ADR-0123): the one design signature may already carry that acknowledgement for the route probed before the approval. It is accepted only when the route
+  // observed now (the consumed packet's runner and the receipt's label) is exactly the acknowledged one; otherwise the separate acknowledgement is asked as before.
+  let planApproval = null;
+  try { planApproval = stateSnapshot(root).state.planApproval ?? null; } catch { /* no readable approval: the separate acknowledgement is asked */ }
+  const designAcknowledgement = criticFallbackAckAtClose({ planApproval, packetId, runner: packet?.route?.runner, independence });
+  if (designAcknowledgement !== null) return Object.freeze({ independence, acknowledgement: designAcknowledgement });
+  const designRoute = criticFallbackAckOfBinding(planApproval?.designApprovalBinding)?.route;
+  const routeNote = designRoute === undefined ? "" : ` the design signature acknowledged the route ${designRoute}, which is not the route observed at Critic time (${packet?.route?.runner}:${independence}), so it does not apply;`;
+  fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which satisfies the feature close only at rigor 0 and low risk; found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk;${routeNote}${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: record the PO acknowledgement of this caller-authored Critic for exactly this packet and its candidate with node ${STATE_WRITER} approve-critic-acknowledgement --by <name> --critic-packet ${packetId}, where <name> is the name the PO gives for this command (in signature mode that exact command prints the signing command for this packet, the wait for its proof and the follow-up command: hand the PO only the signing command, the PO reports nothing back, then run the wait and the follow-up yourself), then run the identical close command again; a runner whose Critic subagent stop issues the Source return record needs no acknowledgement`);
 }
 
 export function startPlan(values) {

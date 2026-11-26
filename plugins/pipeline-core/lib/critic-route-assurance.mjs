@@ -3,18 +3,28 @@
  * C22 (CGF-03, CGF-20, AC-108): the assurance a Critic route will really deliver, stated BEFORE the dispatch. The Codex greenfield run learned that its
  * Critic was caller-authored (receipt: freshContext false, historyInherited true, `caller-authored-fallback`) only at the close, which then asked for a
  * PO acknowledgement nobody had planned for. This module reads the planned route and states, in the receipt's own vocabulary and never a stronger word,
- * what the finalized receipt will say and whether the close will need its own acknowledgement. Pure: no I/O, no state, never throws.
+ * what the finalized receipt will say and whether the close will need its own acknowledgement. Pure: no state, never throws; the one I/O is the route probe's read of
+ * the host's sandbox preflight receipt (TF2, ADR-0123), through the existing launch decision and an injectable reader.
  *
  * It is a notice, not a gate. A route below the critical profile is not refused here: the one exception route that already exists for it is the PO
  * acknowledgement of exactly this packet at the close (`pipeline-state.mjs approve-critic-acknowledgement`, critic-acknowledgement.mjs), so the rule
  * never deadlocks, and the close gate (close-coordinator.mjs `assertCriticIndependenceForClose`) stays the one enforcing check.
  */
+import { createHash } from "node:crypto";
+
+import { decideCodexCriticLaunchRoute } from "./codex-critic-launch-route.mjs";
+
 const RECEIPT_SOURCE = Object.freeze({ independence: "source-issued-origin", freshContext: true, historyInherited: false });
 const RECEIPT_FALLBACK = Object.freeze({ independence: "caller-authored-fallback", freshContext: false, historyInherited: true });
 const CRITICAL_TRIGGERS = Object.freeze(["T1", "T2"]);
 const PACKET_ID = /^[a-f0-9]{32}$/u;
 
 export const CRITIC_ROUTE_ASSURANCE_SCHEMA = "pipeline.critic-route-assurance.v1";
+export const CRITIC_ROUTE_PROBE_SCHEMA = "pipeline.critic-route-probe.v1";
+// Receipt reasons that show the host's sandbox will not run a Critic; a missing, unreadable or invalid-role input decides nothing.
+const EVIDENCED_FALLBACK_REASONS = Object.freeze(["eligibility-insufficient", "terminal-code-not-ok", "receipt-schema-mismatch"]);
+const isCriticalTrigger = (trigger) => CRITICAL_TRIGGERS.includes(trigger) || !["T1", "T2", "T3"].includes(trigger);
+const routeLabel = (runner) => `${runner}:${RECEIPT_FALLBACK.independence}`;
 
 /** The runner of the calling session from its own markers; `unknown` when none is present (the assurance then promises nothing). */
 export function criticRunnerFromEnv(env) {
@@ -45,18 +55,21 @@ function expectedReceipt(runner, launchRoute) {
  *   decideCodexCriticLaunchRoute (Codex only); `rigor` is the feature package's rigor when readable, else null; `wsl` marks a Linux WSL2 host.
  */
 export function describeCriticRouteAssurance(input) {
-  const { runner = "unknown", trigger = "T1", rigor = null, packetId = null, launchRoute = null, wsl = false } = input !== null && typeof input === "object" ? input : {};
+  const { runner = "unknown", trigger = "T1", rigor = null, packetId = null, launchRoute = null, wsl = false, designFallbackAck = null } = input !== null && typeof input === "object" ? input : {};
   const wslDetected = wsl === true;
   const expected = expectedReceipt(runner, launchRoute);
-  const critical = CRITICAL_TRIGGERS.includes(trigger) || !["T1", "T2", "T3"].includes(trigger);
+  const critical = isCriticalTrigger(trigger);
   // The close rule (close-coordinator.mjs): a caller-authored round satisfies the close only at rigor 0 and low risk; the critical profile is the high-risk duty.
   const whenFallback = critical || (Number.isInteger(rigor) && rigor >= 1) ? true : rigor === 0 ? false : "unknown";
-  const required = expected === null ? (whenFallback === false ? false : "conditional") : expected === RECEIPT_FALLBACK ? whenFallback : false;
+  // TF2 (ADR-0123): the one design signature may already carry the acknowledgement of exactly this planned fallback route; the close then accepts it.
+  const covered = expected === RECEIPT_FALLBACK && designFallbackAck !== null && typeof designFallbackAck === "object" && designFallbackAck.route === routeLabel(runner);
+  const required = covered ? false : expected === null ? (whenFallback === false ? false : "conditional") : expected === RECEIPT_FALLBACK ? whenFallback : false;
   const packet = typeof packetId === "string" && PACKET_ID.test(packetId) ? packetId : "<packet-id>";
   const command = `node \${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${packet}`;
   const status = !critical ? "not-critical" : expected === null ? "conditional" : expected === RECEIPT_SOURCE ? "meets" : "below-required";
-  const exception = status === "below-required" || status === "conditional"
-    ? Object.freeze({ route: "po-acknowledgement", command, note: "a deliberate, recorded exception for exactly this packet and its candidate; never inferred, never generic" }) : null;
+  const exception = covered ? Object.freeze({ route: "design-signature", command: null, note: "the acknowledgement the one design signature already carries for exactly this route; if the route observed at Critic time differs, the separate acknowledgement is asked again" })
+    : status === "below-required" || status === "conditional"
+      ? Object.freeze({ route: "po-acknowledgement", command, note: "a deliberate, recorded exception for exactly this packet and its candidate; never inferred, never generic" }) : null;
   const unknownRoute = expected === null
     ? (runner === "codex"
       ? (wslDetected
@@ -68,10 +81,11 @@ export function describeCriticRouteAssurance(input) {
   const notice = [
     expected === null ? `No Critic assurance is promised yet: ${unknownRoute}; the floor is ${words(RECEIPT_FALLBACK)}.`
       : `The planned Critic route will be recorded as ${words(expected)}${expected === RECEIPT_FALLBACK ? ", protected by instruction only" : ""}.`,
-    required === true ? `The close will need the PO acknowledgement of this round (${critical ? "critical profile" : "rigor 1 or more"}): ${command}.`
-      : required === "conditional" || required === "unknown" ? `If the round is recorded as the fallback, the close will need the PO acknowledgement of this round: ${command}.`
-        : "The close needs no separate acknowledgement unless the round is finalized as the fallback.",
-    status === "below-required" ? "This is below the critical profile; the acknowledgement above is the deliberate exception." : "",
+    covered ? "The close needs no separate acknowledgement: the design signature already carries the PO acknowledgement of this fallback route."
+      : required === true ? `The close will need the PO acknowledgement of this round (${critical ? "critical profile" : "rigor 1 or more"}): ${command}.`
+        : required === "conditional" || required === "unknown" ? `If the round is recorded as the fallback, the close will need the PO acknowledgement of this round: ${command}.`
+          : "The close needs no separate acknowledgement unless the round is finalized as the fallback.",
+    status === "below-required" ? `This is below the critical profile; the acknowledgement ${covered ? "carried by the design signature" : "above"} is the deliberate exception.` : "",
   ].filter(Boolean).join(" ");
   return Object.freeze({
     schema: CRITIC_ROUTE_ASSURANCE_SCHEMA,
@@ -80,9 +94,39 @@ export function describeCriticRouteAssurance(input) {
     expected,
     floor: RECEIPT_FALLBACK,
     profile: Object.freeze({ name: critical ? "critical" : "standard", status }),
-    closeAcknowledgement: Object.freeze({ required, whenFallback, command }),
+    closeAcknowledgement: Object.freeze({ required, whenFallback, command, ...(covered ? { coveredByDesignSignature: true } : {}) }),
     exception,
     ...(wslDetected ? { wslDetected: true } : {}),
     notice,
   });
+}
+
+function routeProbeResult(runner, role, launchRoute, fallbackNeeded) {
+  const body = { schema: CRITIC_ROUTE_PROBE_SCHEMA, runner, role, launchRoute, fallbackNeeded };
+  // The digest binds the decision, never the receipt's machine-specific path.
+  const probeSha256 = createHash("sha256").update(JSON.stringify(body)).digest("hex");
+  return Object.freeze({ ...body, expectedIndependence: fallbackNeeded === true ? RECEIPT_FALLBACK.independence : fallbackNeeded === false ? RECEIPT_SOURCE.independence : null,
+    probeSha256, criticFallbackAck: fallbackNeeded === true ? Object.freeze({ route: routeLabel(runner), probeSha256 }) : null });
+}
+
+/**
+ * TF2 (C66, ADR-0123, AC-175): the Critic route probed BEFORE the design approval, so the human learns once, at the design signature, whether the fallback will be
+ * needed. Read-only: no child process is launched; the only input is the sandbox preflight receipt the host already holds (Codex), read through the existing launch
+ * decision. `fallbackNeeded` is true only on evidence (a readable receipt that shows no usable sandbox), false for a sandboxed Codex route or a native Claude or
+ * Antigravity route, and "unknown" when nothing decides (no or unreadable receipt, unknown runner): nothing undecided is ever acknowledged. A result that needs the
+ * fallback carries `criticFallbackAck` ({ route, probeSha256 }), the optional field of the design approval binding. Never throws.
+ * @param {{ runner?: string, trigger?: string, receiptPath?: string, readText?: (path: string) => string }} input
+ */
+export function probeCriticRoute(input) {
+  try {
+    const { runner, trigger = "T1", receiptPath, readText } = input !== null && typeof input === "object" ? input : {};
+    if (runner === "claude" || runner === "antigravity") return routeProbeResult(runner, null, null, false);
+    if (runner !== "codex") return routeProbeResult(typeof runner === "string" ? runner : "unknown", null, null, "unknown");
+    const role = isCriticalTrigger(trigger) ? "critic-high-risk" : "critic";
+    const decided = decideCodexCriticLaunchRoute({ role, receiptPath, ...(typeof readText === "function" ? { readText } : {}) });
+    if (decided.sandboxed === true) return routeProbeResult(runner, role, { agentType: decided.agentType, sandboxed: true }, false);
+    return routeProbeResult(runner, role, { agentType: decided.agentType, sandboxed: false, reason: decided.reason }, EVIDENCED_FALLBACK_REASONS.includes(decided.reason) ? true : "unknown");
+  } catch {
+    return routeProbeResult("unknown", null, null, "unknown");
+  }
 }

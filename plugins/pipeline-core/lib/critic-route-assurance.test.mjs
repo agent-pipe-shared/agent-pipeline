@@ -4,7 +4,9 @@
 // historyInherited:true, caller-authored-fallback"; critical profile blocks or takes a deliberate exception up front) and CGF-20 ("a caller-authored Critic
 // needs its own acknowledgement only late in close": avoidable late discovery).
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import * as assuranceModule from "./critic-route-assurance.mjs";
 import { CRITIC_ROUTE_ASSURANCE_SCHEMA, criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "./critic-route-assurance.mjs";
 
 const PACKET = "a".repeat(32);
@@ -102,4 +104,96 @@ test("C41-WSL-CODEX-CRITIC: isWslEnv detects WSL2 on linux only, and describeCri
   assert.match(wslCodex.notice, /WSL2/u);
   assert.match(wslCodex.notice, /--allow-caller-authored-fallback/u);
   assert.equal(/independent/iu.test(JSON.stringify(wslCodex)), false, "WSL notice must never upgrade wording to independent");
+});
+
+// TF2 (C66, ADR-0123, AC-175): the route probe, callable BEFORE the design approval. Written from the criterion before the code. Read-only: the only
+// input is the sandbox preflight receipt the host already has (an injected reader here); it never launches a child, and only a readable receipt decides.
+const RECEIPT = "/probe/receipt.json";
+const receiptText = (fields) => JSON.stringify({ schema: "pipeline.codex-sandbox-preflight.v1", eligibility: "intermediate", terminalCode: "ok", ...fields });
+const probe = (input) => assuranceModule.probeCriticRoute({ trigger: "T1", receiptPath: RECEIPT, ...input });
+const SHA = /^[a-f0-9]{64}$/u;
+
+test("TF2-P1: a Codex host whose sandbox receipt is insufficient is probed as needing the fallback, with the acknowledgement the design signature can carry", () => {
+  assert.equal(typeof assuranceModule.probeCriticRoute, "function");
+  for (const fields of [{ eligibility: "none", terminalCode: "child-stdio-error" }, { terminalCode: "child-stdio-error" }, { eligibility: "weak" }]) {
+    const result = probe({ runner: "codex", readText: () => receiptText(fields) });
+    assert.equal(result.schema, "pipeline.critic-route-probe.v1");
+    assert.equal(result.fallbackNeeded, true, JSON.stringify(fields));
+    assert.equal(result.expectedIndependence, "caller-authored-fallback");
+    assert.equal(result.launchRoute.agentType, "default");
+    assert.match(result.probeSha256, SHA);
+    assert.deepStrictEqual({ ...result.criticFallbackAck }, { route: "codex:caller-authored-fallback", probeSha256: result.probeSha256 });
+    assert.ok(Object.isFrozen(result));
+  }
+  assert.equal(probe({ runner: "codex", readText: () => "not json" }).fallbackNeeded, true, "a receipt that is no preflight receipt resolves to default, as the launch route does");
+});
+
+test("TF2-P2: a usable sandbox, a native runner or no decision never yields an acknowledgement; only a readable receipt decides", () => {
+  const sandboxed = probe({ runner: "codex", readText: () => receiptText({}) });
+  assert.equal(sandboxed.fallbackNeeded, false);
+  assert.equal(sandboxed.expectedIndependence, "source-issued-origin");
+  assert.deepStrictEqual({ ...sandboxed.launchRoute }, { agentType: "critic-high-risk", sandboxed: true });
+  assert.equal(sandboxed.criticFallbackAck, null);
+  assert.equal(probe({ runner: "codex", trigger: "T3", readText: () => receiptText({}) }).launchRoute.agentType, "critic", "the high-risk role only for the critical triggers");
+  for (const runner of ["claude", "antigravity"]) {
+    const native = probe({ runner });
+    assert.equal(native.fallbackNeeded, false, runner);
+    assert.equal(native.criticFallbackAck, null);
+  }
+  const undecided = [
+    probe({ runner: "codex", receiptPath: undefined }),
+    probe({ runner: "codex", receiptPath: "relative/receipt.json" }),
+    probe({ runner: "codex", readText: () => { throw new Error("EACCES"); } }),
+    probe({ runner: "unknown" }),
+    probe({ runner: 7 }),
+  ];
+  for (const result of undecided) {
+    assert.equal(result.fallbackNeeded, "unknown", JSON.stringify(result));
+    assert.equal(result.expectedIndependence, null);
+    assert.equal(result.criticFallbackAck, null, "nothing undecided is ever acknowledged");
+  }
+  assert.equal(probe({ runner: "codex", receiptPath: undefined }).launchRoute.reason, "no-receipt");
+});
+
+test("TF2-P3: the probe digest binds the decision (runner, role, route, reason), not the machine path, and is stable", () => {
+  const insufficient = (path, fields = { eligibility: "none" }) => probe({ runner: "codex", receiptPath: path, readText: () => receiptText(fields) });
+  const a = insufficient("/one/receipt.json");
+  assert.equal(a.probeSha256, insufficient("/another/place/receipt.json").probeSha256, "the receipt path is machine-specific and not part of the digest");
+  assert.equal(a.probeSha256, insufficient("/one/receipt.json").probeSha256);
+  assert.notEqual(a.probeSha256, insufficient("/one/receipt.json", { terminalCode: "child-stdio-error" }).probeSha256, "another reason is another probe");
+  assert.notEqual(a.probeSha256, probe({ runner: "codex", trigger: "T3", readText: () => receiptText({ eligibility: "none" }) }).probeSha256, "another role is another probe");
+  assert.equal(JSON.stringify(a).includes("/one/"), false, "no machine path in the probe");
+});
+
+test("TF2-P4: the probe never throws on any input", () => {
+  for (const input of [undefined, null, 7, "x", [], { runner: {} }, { runner: "codex", trigger: {}, receiptPath: 5 }, { runner: "codex", readText: 5, receiptPath: RECEIPT }]) {
+    const result = assuranceModule.probeCriticRoute(input);
+    assert.equal(result.schema, "pipeline.critic-route-probe.v1");
+    assert.ok(["unknown", true, false].includes(result.fallbackNeeded));
+    if (result.fallbackNeeded !== true) assert.equal(result.criticFallbackAck, null);
+  }
+});
+
+test("TF2-P5: a design-signed acknowledgement for the planned route removes the separate close acknowledgement from the notice; another route changes nothing", () => {
+  const covered = { route: "codex:caller-authored-fallback", probeSha256: "b".repeat(64) };
+  const base = describe({ runner: "codex", launchRoute: DEFAULT_ROUTE });
+  assert.equal(base.closeAcknowledgement.required, true);
+  const result = describe({ runner: "codex", launchRoute: DEFAULT_ROUTE, designFallbackAck: covered });
+  assert.equal(result.closeAcknowledgement.required, false);
+  assert.equal(result.closeAcknowledgement.coveredByDesignSignature, true);
+  assert.match(result.notice, /design signature/u);
+  assert.equal(result.notice.includes("approve-critic-acknowledgement"), false, "no separate command is asked for");
+  assert.equal(result.expected.independence, "caller-authored-fallback", "the label itself is never upgraded");
+  assert.equal(/independent/iu.test(JSON.stringify(result)), false);
+  for (const designFallbackAck of [{ route: "claude:caller-authored-fallback", probeSha256: "b".repeat(64) }, { route: 5 }, null, "x"]) {
+    assert.deepStrictEqual(describe({ runner: "codex", launchRoute: DEFAULT_ROUTE, designFallbackAck }), base, JSON.stringify(designFallbackAck));
+  }
+  assert.deepStrictEqual(describe({ runner: "claude", designFallbackAck: covered }), describe({ runner: "claude" }), "a native route needs none and states none");
+  assert.deepStrictEqual(describe({ runner: "codex", designFallbackAck: covered }), describe({ runner: "codex" }), "an undecided route is not covered by an acknowledgement of another decision");
+});
+
+test("TF2-P6: the Critic preflight imports this module, so its imports stay read-only: no design approval, state or private-store module", () => {
+  const source = readFileSync(new URL("./critic-route-assurance.mjs", import.meta.url), "utf8");
+  const imports = [...source.matchAll(/^import\s[^;]*from\s+"([^"]+)";/gmu)].map((match) => match[1]).sort();
+  assert.deepStrictEqual(imports, ["./codex-critic-launch-route.mjs", "node:crypto"]);
 });
