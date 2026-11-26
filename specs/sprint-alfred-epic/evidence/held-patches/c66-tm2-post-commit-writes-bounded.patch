@@ -1,0 +1,359 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index 93a784c91..d539612d6 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -3,7 +3,7 @@ import { withSourceOwnedNativeConcurrentCommit, NATIVE_GOLDFISH_SUBAGENT_STOP_CO
+ import { validateNativeGoldfishFinal, NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
+ import { nativeManagedDigest, nativeManagedFault, nativeManagedRepository, nativeManagedCurrentOwner, nativeManagedSourceRef, readNativeManagedSource, readNativeManagedInventory, nativeManagedRegistryPresent, nativeManagedAssociation } from './native-managed-authority-support.mjs';
+ import { inspectSignedDescriptorCustodyRepository } from './worktree-lifecycle.mjs';
+-import { completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal, retryWhileSessionAuthorityLockHeld, nativeStopWaitBudgetMs, sessionAuthorityLockFacts, withNativeStopReadMemo } from './native-goldfish-host-state.mjs';
++import { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs, completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal, retryWhileSessionAuthorityLockHeld, nativeStopWaitBudgetMs, sessionAuthorityLockFacts, withNativeStopReadMemo } from './native-goldfish-host-state.mjs';
+ import { admissionProgress } from './admission-progress.mjs';
+ import { readNativeGoldfishHostObservation } from './native-goldfish-host-observation.mjs';
+ import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync, writeSync, fsyncSync, readdirSync } from 'node:fs';
+@@ -42,23 +42,12 @@ function physicalRoot(value) {
+ // (hooks.json / codex-hooks.json), never copied into a second number. HOST_STOP_RESERVE_MS is kept back at the end for the stop's own failure record and message
+ // (the same margin as the 240 s stop-wait ceiling of native-goldfish-host-state-part-1.mjs inside the 300 s timeout, and the 30 s the hook keeps after the
+ // integration step). A host commit runs under HOST_COMMIT_BUDGET_SHARE of what is left when it starts; the rest is for the writes after it, which take the lock again.
+-export const HOST_STOP_RESERVE_MS = 60_000;
++// C66 TM2: HOST_STOP_RESERVE_MS and declaredStopTimeoutMs are defined once in native-goldfish-host-state-part-1.mjs (which the stop-wait bounds derive from, and which has no
++// dependency on this module) and re-exported here under the names TM introduced.
++export { HOST_STOP_RESERVE_MS, declaredStopTimeoutMs };
+ export const HOST_COMMIT_BUDGET_SHARE = 0.5;
+ const HOST_COMMIT_FLOOR_MS = 1_000;
+ const HOST_COMMIT_GRACE_MS = 5_000; // the few quick git reads that follow a timed-out call (HEAD, the index) still need to run to say what the timeout left
+-const HOOK_FILE_OF_RUNNER = Object.freeze({ claude: "hooks.json", codex: "codex-hooks.json" });
+-
+-/** The timeout in ms the native host hook is registered with for `event` under `runner`, or null when it declares none or cannot be read. */
+-export function declaredStopTimeoutMs(runner, event, { hooksDirectory = new URL("../hooks/", import.meta.url) } = {}) {
+-  const file = HOOK_FILE_OF_RUNNER[runner];
+-  if (!file || typeof event !== "string") return null;
+-  try {
+-    const config = JSON.parse(readFileSync(new URL(file, hooksDirectory), "utf8"));
+-    const seconds = (Array.isArray(config?.hooks?.[event]) ? config.hooks[event] : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []))
+-      .filter((hook) => String(hook?.command).includes("native-goldfish-host.mjs")).map((hook) => hook.timeout).filter((value) => Number.isSafeInteger(value) && value > 0);
+-    return seconds.length > 0 ? Math.min(...seconds) * 1000 : null;
+-  } catch { return null; }
+-}
+ 
+ /** The longest one host commit can hold the registry lock: its share of a whole stop, or null when the hook declares no timeout. The briefing build waits this long. */
+ export function hostCommitHoldBoundMs({ runner = "claude", event = "SubagentStop", timeoutMs = declaredStopTimeoutMs(runner, event) } = {}) {
+@@ -448,13 +437,19 @@ function markedStopContract(input) {
+   return null;
+ }
+ 
++/** The timeout this stop is limited by: the one injected through `dependencies.hookTimeoutMs` (null = none declared), otherwise the hook's registration. */
++function stopDeclaredTimeoutMs(runner, input, dependencies) {
++  return dependencies.hookTimeoutMs === undefined ? declaredStopTimeoutMs(runner, input?.hook_event_name)
++    : Number.isSafeInteger(dependencies.hookTimeoutMs) && dependencies.hookTimeoutMs > 0 ? dependencies.hookTimeoutMs : null;
++}
++
+ export function finalizeNativeGoldfishHostReturn(args = {}, dependencies = {}) {
+   const diagnostic = {};
+   let result;
+   try {
+     // w237: one SubagentStop authenticates the same pending bytes against the registry once per catalogue generation, not once per step.
+     const stopRoute = args?.runner === "claude" && args?.input?.hook_event_name === "SubagentStop";
+-    result = stopRoute ? withNativeStopReadMemo(() => finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic)) : finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic);
++    result = stopRoute ? withNativeStopReadMemo(() => finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic), { timeoutMs: stopDeclaredTimeoutMs(args.runner, args.input, dependencies) }) : finalizeNativeGoldfishHostReturnInner(args, dependencies, diagnostic);
+   }
+   catch (error) {
+     recordSubagentStopOutcome(diagnostic, { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION", commit: null, detail: exceptionDetail(error) });
+@@ -549,10 +544,13 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+   if (typeof commonDir !== "string") return fail("NGHF-COMMON-DIR");
+   // C66 TM: what this stop has left of the timeout its hook declares (null: none declared, every wait and the commit keep their own bounds as before).
+   const stopClock = typeof dependencies.lockWait?.now === "function" ? dependencies.lockWait.now : Date.now, stopStartedMs = stopClock();
+-  const declaredMs = dependencies.hookTimeoutMs === undefined ? declaredStopTimeoutMs(runner, input.hook_event_name)
+-    : Number.isSafeInteger(dependencies.hookTimeoutMs) && dependencies.hookTimeoutMs > 0 ? dependencies.hookTimeoutMs : null;
++  const declaredMs = stopDeclaredTimeoutMs(runner, input, dependencies);
+   const hookLeftMs = () => (declaredMs === null ? null : Math.max(0, declaredMs - HOST_STOP_RESERVE_MS - (stopClock() - stopStartedMs)));
+-  const waitForHolder = (attempt, options) => waitForLockHolder(attempt, options, { explicitBudget: Number.isSafeInteger(dependencies.lockWait?.budgetMs), hookLeftMs });
++  const explicitBudget = Number.isSafeInteger(dependencies.lockWait?.budgetMs);
++  const waitForHolder = (attempt, options) => waitForLockHolder(attempt, options, { explicitBudget, hookLeftMs });
++  // C66 TM2: the writes after the commit take the registry lock again; they are limited by what the hook has left, evaluated at every acquisition (see completeNativeGoldfishAuthority).
++  // An explicit wait budget (a test or tool that bounds the stop itself) and a hook with no declared timeout keep the plain bound.
++  const postCommitLockWait = () => (declaredMs === null || explicitBudget ? dependencies.lockWait ?? null : { ...(dependencies.lockWait ?? {}), leftMs: hookLeftMs });
+ 
+   if (runner === "codex" && input.hook_event_name === "SubagentStart") {
+     const bound = bindNativeCodexStart({ commonDir, input });
+@@ -714,7 +712,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     postCommitStage = "attempt-terminal-association";
+     const terminalAssociation = writeNativeGoldfishAttemptTerminalAssociation({ repoRoot: physical, record: drafted.record, attempt });
+     postCommitStage = "authority-terminal-release";
+-    const delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:dependencies.lockWait??null});
++    const delivery=publishNativeAuthorityTerminal({physical,commonDir,pending,state,stored,published,terminalAssociation,record:drafted.record,lockWait:postCommitLockWait()});
+     // C29 K-38: the briefed slice id rides along, so the stop outcome states which slice the commit evidence releases instead of assuming it.
+     const deliveryResult = state.delivery?{...delivery,pendingSha256:pending.sha256,...(typeof state.delivery.sliceId==='string'?{sliceId:state.delivery.sliceId}:{})}:null;
+     let checks = null;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 4b5a8f1f2..c9202c028 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -1123,7 +1123,9 @@ const cases = [
+     }
+   }, "claude", 1, "goldfish-implementor", { background: true }) },
+   { id: "NGHF55", name: "C66 TM: at the commit stage a live holder is waited for within the time the hook has left, and refused typed beyond it (real lock file, derived bound)", run: () => {
+-    for (const [label, holdMs, released] of [["released within the bound", 2500, true], ["held beyond the bound", 25_000, false]]) {
++    // C66 TM2: the writes after the commit are limited by the same hook budget, so the variant that must COMPLETE gets a budget that covers the fixture's whole post-commit phase
++    // (the item checks take several seconds on a loaded host; 8 s was only enough for the wait and the commit). The variant that must refuse at the commit stage keeps its 8 s.
++    for (const [label, holdMs, released, hookLeftMs] of [["released within the bound", 2500, true, 40_000], ["held beyond the bound", 25_000, false, 8000]]) {
+       let startedMs = 0, lockPath, headBefore;
+       itemFixture(({ root, finalized, git }) => {
+         const elapsed = Date.now() - startedMs;
+@@ -1140,7 +1142,7 @@ const cases = [
+           rmSync(lockPath, { force: true });
+         }
+       }, { dependencies: ({ root, git }) => ({
+-        hookTimeoutMs: HOST_STOP_RESERVE_MS + 8000,
++        hookTimeoutMs: HOST_STOP_RESERVE_MS + hookLeftMs,
+         prepareTerminal: (request) => {
+           const prepared = prepareNativeGoldfishAuthorityTerminal(request);
+           headBefore = git("rev-parse", "HEAD"); lockPath = tmLockPath(root); startedMs = Date.now(); tmWriteLiveLock(root); tmReleaseLater(lockPath, holdMs);
+@@ -1201,6 +1203,53 @@ const cases = [
+     assert.equal(declaredStopTimeoutMs("claude", "SubagentStop", { hooksDirectory: new URL("file:///nonexistent-hooks-directory/") }), null);
+     assert.equal(hostCommitHoldBoundMs({ runner: "claude", timeoutMs: HOST_STOP_RESERVE_MS + 40_000 }), Math.floor(40_000 * HOST_COMMIT_BUDGET_SHARE));
+   } },
++  // NGHF60-NGHF62 -- C66 TM2 (toil T34c, AC-175). TM bounded the lock waits and the commit; the writes AFTER the commit (record, receipt, terminal release, item-check
++  // write) kept the plain per-wait bound, so a live holder met there was waited for past what the hook has left, and a lock acquired with nothing left was used
++  // all the same. Every post-commit acquisition now uses what the hook has left (declared timeout - reserve - elapsed), and with nothing left the callback refuses
++  // typed before it writes, so the boundary releases the lock in its normal path. The commit already exists then: the stop failure names the recovery that writes only the record.
++  { id: "NGHF60", name: "C66 TM2: a live holder met by the writes after the commit is waited for only as long as the hook has left, then the stop fails typed with the commit named and the holder's lock untouched", run: () => {
++    // The attempt-terminal association that follows the record write does not wait for a held lock (it fails at once, attempt-terminal-proof), so the holder must appear after it:
++    // the finalizer copies `dependencies.lockWait` exactly when it starts the terminal release (the first registry write that waits), which the getter below uses as its trigger.
++    let startedMs = 0, lockPath, recorded = false, planted = false;
++    itemFixture(({ root, finalized, git }) => {
++      const elapsed = Date.now() - startedMs;
++      assert.equal(planted, true, "the holder appeared at the terminal release");
++      assert.equal(finalized.code, "NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION", JSON.stringify(finalized));
++      assert.equal(finalized.stage, "authority-terminal-release");
++      assert.equal(finalized.causeCode, "SDC-LOCK-HELD");
++      assert.equal(finalized.commit, git("rev-parse", "HEAD"), "the host commit exists and is named");
++      assert.ok(elapsed < 25_000, `gave up at what the hook had left (12 s at most, less what the fixture used before), not at the plain per-wait bound or the holder's release at 40 s: ${elapsed} ms`);
++      assert.equal(existsSync(lockPath), true, "the live holder's lock is never touched");
++      rmSync(lockPath, { force: true });
++      const message = nativeGoldfishHookMessage(finalized, { root });
++      assert.match(message, /goldfish-host-commit-recover\.mjs' plan --root/u, "the repair names the recovery plan command");
++      assert.match(message, /host commit already exists[^.]*writes only the record/iu, "the recovery names that the commit exists");
++    }, { dependencies: ({ root }) => ({
++      hookTimeoutMs: HOST_STOP_RESERVE_MS + 12_000,
++      lockWait: { get plantHolderAtTerminalRelease() { if (recorded && !planted) { planted = true; lockPath = tmLockPath(root); startedMs = Date.now(); tmWriteLiveLock(root); tmReleaseLater(lockPath, 40_000); } return undefined; } },
++      writeRecord: (request) => { const written = writeHostObservedNativeGoldfishDispatchRecord(request); recorded = true; return written; } }) });
++  } },
++  { id: "NGHF61", name: "C66 TM2: a registry lock acquired when the hook has nothing left is released unused: the stop fails typed before any terminal write is made under it", run: () => {
++    itemFixture(({ root, finalized, git }) => {
++      assert.equal(finalized.code, "NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION", JSON.stringify(finalized));
++      assert.equal(finalized.causeCode, "NGHS-STOP-TIME-BUDGET", JSON.stringify(finalized));
++      assert.equal(finalized.commit, git("rev-parse", "HEAD"), "the host commit exists and is named");
++      assert.equal(existsSync(tmLockPath(root)), false, "the registry lock was released through the normal path");
++      const dir = join(root, ".git/agent-pipeline/run/native-goldfish-host-commit");
++      assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith("authority-terminal-")), [], "nothing was written under the lock");
++      assert.match(nativeGoldfishHookMessage(finalized, { root }), /goldfish-host-commit-recover\.mjs' plan --root/u);
++    }, { dependencies: () => ({
++      hookTimeoutMs: HOST_STOP_RESERVE_MS + 10_000,
++      writeRecord: (request) => { const written = writeHostObservedNativeGoldfishDispatchRecord(request); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12_000); return written; } }) });
++  } },
++  { id: "NGHF62", name: "C66 TM2: with the time the hook declares still left, and with no declared timeout at all, the writes after the commit complete as before", run: () => {
++    for (const [label, hookTimeoutMs] of [["declared timeout, time left", undefined], ["no declared timeout", null]]) {
++      itemFixture(({ finalized, git }) => {
++        assert.equal(finalized.status, "authored-commit-recorded", `${label}: ${JSON.stringify(finalized)}`);
++        assert.equal(finalized.commit, git("rev-parse", "HEAD"));
++      }, { dependencies: () => (hookTimeoutMs === undefined ? {} : { hookTimeoutMs }) });
++    }
++  } },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+index 20fc2ed4e..b23a84c78 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-1.mjs
+@@ -380,8 +380,38 @@ export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now()
+ // A stop reads its pending state through the registry, whose lock a sibling hook of the same dispatch (the launching hook, a guard, another stop)
+ // may still hold: one lock cycle takes 60 to 100 s on Windows. Answering "the pending state is missing" at the first held lock (live on Windows
+ // with 19f: NGHF-PENDING-UNAVAILABLE, reason registry-lock-held) lost a Goldfish's delivery although the pending state existed. The read waits for
+-// the lock, bounded well inside the 300 s stop hook budget; only a lock still held after that is reported, with the same reason as before.
+-export const NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS = 90_000;
++// the lock, bounded well inside the stop hook budget; only a lock still held after that is reported, with the same reason as before.
++//
++// C66 TM2 (toil T34c): the time a stop has is the timeout its hook declares, read from the hook registration itself (hooks.json / codex-hooks.json), never copied
++// into a second number. Defined here (this module has no dependency on the finalizer) and re-exported by it. HOST_STOP_RESERVE_MS is kept back at the end for the
++// stop's own failure record and message. The per-wait bound is a share of the declared timeout (30 %: 90 s of 300 s, the bound the stop has always used per wait);
++// the ceiling all the waits of one stop share is what is left of the timeout after the reserve. A stop without a usable declaration has no ceiling and keeps the
++// per-wait bound of the registered SubagentStop hook; only when that registration cannot be read either, one wait is as short as retryWhileSessionAuthorityLockHeld's default.
++export const HOST_STOP_RESERVE_MS = 60_000;
++const STOP_LOCK_WAIT_PERCENT = 30;
++const UNDECLARED_STOP_LOCK_WAIT_MS = 10_000;
++const HOOK_FILE_OF_RUNNER = Object.freeze({ claude: "hooks.json", codex: "codex-hooks.json" });
++
++/** The timeout in ms the native host hook is registered with for `event` under `runner`, or null when it declares none or cannot be read. */
++export function declaredStopTimeoutMs(runner, event, { hooksDirectory = new URL("../hooks/", import.meta.url) } = {}) {
++  const file = HOOK_FILE_OF_RUNNER[runner];
++  if (!file || typeof event !== "string") return null;
++  try {
++    const config = JSON.parse(readFileSync(new URL(file, hooksDirectory), "utf8"));
++    const seconds = (Array.isArray(config?.hooks?.[event]) ? config.hooks[event] : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []))
++      .filter((hook) => String(hook?.command).includes("native-goldfish-host.mjs")).map((hook) => hook.timeout).filter((value) => Number.isSafeInteger(value) && value > 0);
++    return seconds.length > 0 ? Math.min(...seconds) * 1000 : null;
++  } catch { return null; }
++}
++
++const usableStopTimeout = (timeoutMs) => Number.isSafeInteger(timeoutMs) && timeoutMs > HOST_STOP_RESERVE_MS;
++/** The ceiling the waits of one stop share (declared timeout minus the reserve), or null without a usable declaration. */
++export const nativeStopCeilingMs = (timeoutMs) => (usableStopTimeout(timeoutMs) ? timeoutMs - HOST_STOP_RESERVE_MS : null);
++const shareOfStopTimeout = (timeoutMs) => (usableStopTimeout(timeoutMs) ? Math.floor(timeoutMs * STOP_LOCK_WAIT_PERCENT / 100) : null);
++const REGISTERED_STOP_TIMEOUT_MS = declaredStopTimeoutMs("claude", "SubagentStop");
++export const NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS = shareOfStopTimeout(REGISTERED_STOP_TIMEOUT_MS) ?? UNDECLARED_STOP_LOCK_WAIT_MS;
++/** The bound of one lock wait of a stop with this declared timeout; a stop without a usable one keeps the bound of the registered SubagentStop hook. */
++export const nativeStopLockWaitMs = (timeoutMs) => shareOfStopTimeout(timeoutMs) ?? NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS;
+ 
+ /**
+  * E5 (19g Windows measurement): the registry lock a stop met, as bounded facts that carry no path. `error.lock` (set by the registry's own
+@@ -595,21 +625,28 @@ export function withStopReadScope({repository,generationOf=null,lockWait=null},c
+ let stopReadMemo=null;
+ 
+ // w237: the waits of one stop (the read, the terminal prepare, the commit, both completion writes) each used to get their own 90 s; with the reads no
+-// longer waiting there are more of them after the read phase. They now share one ceiling inside the 300 s SubagentStop hook budget, counted from the
++// longer waiting there are more of them after the read phase. They now share one ceiling inside the SubagentStop hook budget, counted from the
+ // start of the stop, so a stop that cannot complete still has time to report the holder and write its stop-failure record before the host ends it.
+-export const NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS = 240_000;
++// C66 TM2: the ceiling and the per-wait bound derive from the declared timeout (above); a stop may be handed its own (`timeoutMs`, null = none declared).
++export const NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS = nativeStopCeilingMs(REGISTERED_STOP_TIMEOUT_MS);
+ 
+-let stopWaitDeadlineMs=null;
++let stopWaitDeadlineMs=null,stopLockWaitMs=null;
+ 
+ /** The budget one wait of the stop may use: the per-wait `requested` budget, cut to what is left of the stop's ceiling. Outside a stop it is `requested`. */
+-export function nativeStopWaitBudgetMs(requested=NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS) {
++export function nativeStopWaitBudgetMs(requested=stopLockWaitMs??NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS) {
+   return stopWaitDeadlineMs===null?requested:Math.max(0,Math.min(requested,stopWaitDeadlineMs-Date.now()));
+ }
+ 
+-export function withNativeStopReadMemo(callback) {
++export function withNativeStopReadMemo(callback,{timeoutMs=REGISTERED_STOP_TIMEOUT_MS}={}) {
+   if(stopReadMemo!==null)return callback();
+-  stopReadMemo=new Map();stopWaitDeadlineMs=Date.now()+NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS;
+-  try{return callback();}finally{stopReadMemo=null;stopWaitDeadlineMs=null;}
++  const ceiling=nativeStopCeilingMs(timeoutMs);
++  stopReadMemo=new Map();stopWaitDeadlineMs=ceiling===null?null:Date.now()+ceiling;stopLockWaitMs=nativeStopLockWaitMs(timeoutMs);
++  try{return callback();}finally{stopReadMemo=null;stopWaitDeadlineMs=null;stopLockWaitMs=null;}
++}
++
++/** C66 TM2: the typed refusal of a write that finds the hook's time spent. It is raised inside the registry boundary before anything is written, so the boundary releases the lock in its normal path. */
++export function nativeStopTimeBudgetFault() {
++  return Object.assign(new Error('NGHS-STOP-TIME-BUDGET: the stop hook has no time left for this write; the host commit exists, the recovery plan writes only the lost record'),{code:'NGHS-STOP-TIME-BUDGET',reason:'stop-time-budget-exhausted'});
+ }
+ 
+ /** The registry half under the read scope, or null when the read scope could not answer (the caller then takes the exclusive boundary). */
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+index 688d23e60..9cc234973 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.mjs
+@@ -25,11 +25,11 @@ import { readConsumerVerifyConfiguration } from "./consumer-verify.mjs";
+ import { sliceQueueLocation, readSliceQueueSource, restoreWorkingQueue } from "./slice-queue-location.mjs";
+ import { ITEM_QUEUE_SCHEMA, SLICE_QUEUE_MAX_BYTES, validateSliceQueue, normalizeScope, scopesOverlap } from "./slice-queue.mjs";
+ import { fileURLToPath } from "node:url";
+-import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
++import { ID, MAINTENANCE_RED_CHECK_SCRIPT, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, QUEUE_ROW_RETAINED_NOTICE, SHA, SLICE_QUEUE_SCRIPT, admissionDeadlineWindows, admissionMemos, cancelClassArg, cancelClassTeaching, changedItemDependencies, codexBindWindowMs, configuredNativeCodexRoute, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, deliveryBinding, digest, effectiveNativePendingState, exact, fail, findUnclaimedCodexPending, git, heldDependencyReason, itemNotReadyReason, key, nativeAuthorityOperations, nativeAuthorityOwner, nativeAuthorityScan, nativeConcurrentAuthorities, nativeItemTerminals, nativeStopTimeBudgetFault, nativeStopWaitBudgetMs, recoverNativeAuthorityOperation, resolveGovernedItemQueue, restoreWrittenQueueRows, retainedIntegratedAside, retryWhileSessionAuthorityLockHeld, safeCorrelation, safeRunner, toolFields, validItemCheckpoint, writeExclusive } from "./native-goldfish-host-state-part-1.mjs";
+ import { NATIVE_BOUNDARY_REBIND_LIMIT, NATIVE_INTEGRATION_RETRY_BUDGET_MS, REPAIR_SCRIPT, candidateAdvancedDisjointly, createAdmissionCheckpoint, governedCheckHandles, itemCheckSnapshot, lockHeldStartRepair, memoPerAdmission, mintNativeConcurrentAuthority, nativeAuthorityScanCurrent, nativeBoundaryRounds, nativeItemQualifications, orderAndCoverAdmittedSlice, ownerFault, queueMovedBySiblingOnly, readNativeIntegratedSlices, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, reservationFault, rollbackOwnQueueRow, scanOrchestratorCommitIntegration, sessionAuthorityRegistryAbsent, staleApprovalRepair, withCurrentRepositoryBoundary, writeGovernedQueue } from "./native-goldfish-host-state-part-2.mjs";
+ import { inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass, retireIntegratedNativePending } from "./native-goldfish-host-state-part-3.mjs";
+ 
+-export { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
++export { HOST_STOP_RESERVE_MS, NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CODEX_START_BINDING_TTL_MS, NATIVE_GOLDFISH_CONFIGURED_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_ITEM_HOST_STATE_SCHEMA, NATIVE_GOLDFISH_PREPARE_FAILURE_SCHEMA, NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, NATIVE_GOLDFISH_SUBAGENT_STOP_COMPLETION_ROUTE, NATIVE_TERMINAL_SIBLING_RACES, admissionDeadlineWindows, bindNativeCodexStart, continuationPredecessorRefusal, declaredStopTimeoutMs, createNativeGoldfishAuthorityProducerPort, findUnclaimedCodexPending, heldDependencyReason, nativeGoldfishHostStateInternals, nativePendingBindingSha256, nativeStopWaitBudgetMs, readNativeGoldfishPrepareFailure, recordNativeGoldfishPrepareFailure, resolveGovernedItemQueue, restoreWrittenQueueRows, retryWhileSessionAuthorityLockHeld, sessionAuthorityLockFacts, withNativeStopReadMemo } from "./native-goldfish-host-state-part-1.mjs";
+ export { NATIVE_INTEGRATION_RETRY_BUDGET_MS, candidateAdvancedDisjointly, createAdmissionCheckpoint, importGovernedHandoverQueue, inspectNativeGoldfishItemDelivery, inspectNativeMemberRecords, inspectSourceOwnedNativeConcurrentAuthority, inspectSourceOwnedNativeConfiguredObservation, inspectSourceOwnedNativeConfiguredRoute, isOwnedNativeGoldfishAuthorityProducerPort, itemDeliveryUnobservedLine, itemReservationRepair, memoPerAdmission, nativeBoundaryRounds, orderAndCoverAdmittedSlice, prepareNativeGoldfishAuthorityTerminal, readNativeCodexPending, readNativeGoldfishPending, readNativeIntegratedSlices, readNativeReleasedItemReservations, readNativeReservedItemScopes, readOrchestratorCommitIntegratedSlices, readSettledItemSliceIds, sessionAuthorityRegistryAbsent, settledItemSlices, staleApprovalRepair, withSourceOwnedNativeConcurrentCommit } from "./native-goldfish-host-state-part-2.mjs";
+ export { NATIVE_INTEGRATION_RACE_REFUSALS, amendNativeGoldfishItemWriteScope, cancelUnstartedGovernedItemSlice, inspectGovernedItemDeliveryChecks, integrationRefusalRetryClass } from "./native-goldfish-host-state-part-3.mjs";
+ 
+@@ -314,8 +314,13 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
+   const repository=inspectSignedDescriptorCustodyRepository(given.primaryRoot);
+   // w237: the two write boundaries below wait for a lock a sibling holds (bounded, only a refusal before the callback ran), because the stop's
+   // reads no longer do: the first lock the stop meets after its read phase is the one of its first write.
+-  const writeBoundary=callback=>retryWhileSessionAuthorityLockHeld(entered=>withCurrentRepositoryBoundary(repository.primaryRoot,(boundary,current)=>{entered.value=true;return callback(boundary,current);}),
+-    {budgetMs:nativeStopWaitBudgetMs(),...(lockWait??{})});
++  // C66 TM2 (toil T34c): these are the writes AFTER the host commit, so they are limited by what the hook has left (`lockWait.leftMs`, handed by the finalizer when the hook
++  // declares a timeout and no explicit wait budget was given), evaluated at EVERY acquisition: the second boundary opens after the item checks, which may have used most of the time.
++  // A lock acquired when nothing is left is released unused: the refusal is raised inside the boundary before anything is written, so the boundary's normal path releases it.
++  const stopLeftMs=()=>typeof lockWait?.leftMs==='function'?lockWait.leftMs():null;
++  const waitBudgetMs=()=>{const left=stopLeftMs();return left===null?nativeStopWaitBudgetMs():Math.min(nativeStopWaitBudgetMs(),left);};
++  const writeBoundary=callback=>retryWhileSessionAuthorityLockHeld(entered=>withCurrentRepositoryBoundary(repository.primaryRoot,(boundary,current)=>{entered.value=true;if(stopLeftMs()===0)throw nativeStopTimeBudgetFault();return callback(boundary,current);}),
++    {budgetMs:waitBudgetMs(),...(lockWait??{})});
+   const terminal=inspectNativeGoldfishAuthorityTerminal({repository,terminalHandle}),owner=nativeAuthorityOwner(repository);
+   nativeAuthorityScan(owner);const operation=[...owner.operations.values()].find(o=>o.pendingSha256===terminal.pendingSha256);
+   if(!nativeManagedRegistryPresent(repository))return {status:'legacy-unregistered'};
+@@ -338,7 +343,7 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
+     if(inventory.entries.find(row=>row.sourceFact.sha256===terminal.pendingSha256)?.value.delivery)
+       return {status:'integration-pending',code:'NGHS-ITEM-RESERVATION-HELD',memberRef:operation.memberRef};
+     return reread(()=>releaseSessionAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,terminalHandle}));
+-  }),()=>nativeAuthorityScan(owner),{budgetMs:nativeStopWaitBudgetMs()});
++  }),()=>nativeAuthorityScan(owner),{budgetMs:waitBudgetMs()});
+   if(completed.status!=='integration-pending')return completed;
+   const inventory=nativeAuthorityScanCurrent(repository.primaryRoot).read,pending=inventory.entries.find(row=>row.sourceFact.sha256===terminal.pendingSha256)?.value;
+   if(!pending?.binding.itemDelivery)return completed;
+@@ -354,7 +359,7 @@ export function completeNativeGoldfishAuthority({repository:given,terminalHandle
+     const refreshed=reread(()=>refreshSourceOwnedDispatchAuthorityMember({boundary,producerPort:port,memberHandle:operation.memberHandle,expectedMemberRef:operation.memberRef,operationHandle:operation.handle}));
+     operation.memberRef=refreshed.memberRef;
+     return {...completed,memberRef:operation.memberRef,checkStatus:{status:'observed',code:checks.code,verdict:evidence.verdict}};
+-  }),()=>nativeAuthorityScan(owner),{budgetMs:nativeStopWaitBudgetMs()});
++  }),()=>nativeAuthorityScan(owner),{budgetMs:waitBudgetMs()});
+ }
+ 
+ /** Automatic approved-course continuation. Selection metadata cannot approve a
+@@ -651,6 +656,9 @@ export function requalifyNativeGoldfishItemDelivery(input={}) {
+ export function integrateNativeGoldfishItemDelivery(args={},{once=integrateNativeGoldfishItemDeliveryOnce,budgetMs=NATIVE_INTEGRATION_RETRY_BUDGET_MS,deadlineMs=null,now=Date.now,pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms)}={}) {
+   const start=now();
+   for(let attempt=1;;attempt+=1){
++    // C66 TM2: the integration takes the registry lock, so with the hook's deadline already passed it is not started: the typed refusal says so (the item stays delivered and
++    // unintegrated; the integration is repeated by the Coordinator, as after any other refusal). Later rounds keep returning the refusal the previous one met.
++    if(attempt===1&&Number.isFinite(deadlineMs)&&now()>=deadlineMs)return {status:'refused',code:'NGHS-STOP-TIME-BUDGET',reason:'stop-time-budget-exhausted',attempts:0};
+     const result=once(args),retry=integrationRefusalRetryClass(result);
+     if(retry===null)return result;
+     const wait=Math.min(100*attempt,1000);
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index dd5cd09ff..c3f7afedf 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -2226,6 +2226,46 @@ const cases = [
+     assert.match(section, /admission[^.]*baseline-dirty[^.]*sibling-commit exception[^.]*host[- ]commit route[^.]*not (?:of|part of) the clone-slice route/iu, "the premise correction sits in the Clone-slice route section");
+   } },
+ 
++  // C66 TM2 (toil T34c, AC-175 closest accepted criterion): the stop's wait bounds are derived from the timeout the native host hook declares, in one definition,
++  // never copied as a second number; a stop that is handed a different timeout (an injected one, or none) derives its ceiling and per-wait bound from that.
++  { id: "NGHSM01", name: "C66 TM2: the stop-wait ceiling and the per-wait lock bound derive from the declared hook timeout (one definition, no copied 240 s / 90 s literal); a stop given its own timeout uses it, and without one only the per-wait bound applies", run: async () => {
++    const mod = await import("./native-goldfish-host-state.mjs");
++    const declared = mod.declaredStopTimeoutMs?.("claude", "SubagentStop");
++    assert.equal(typeof declared, "number", "the declared timeout reader is the one definition and is exported from the state module");
++    assert.equal(mod.NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, declared - mod.HOST_STOP_RESERVE_MS, "the ceiling is the declared timeout minus the reserve");
++    const source = readFileSync(new URL("./native-goldfish-host-state-part-1.mjs", import.meta.url), "utf8");
++    assert.doesNotMatch(source, /\b(?:90_000|240_000|90000|240000)\b/u, "no literal copy of the numbers the declared timeout implies");
++    const realNow = Date.now, started = realNow(), own = mod.HOST_STOP_RESERVE_MS + 10_000;
++    try {
++      mod.withNativeStopReadMemo(() => {
++        const early = mod.nativeStopWaitBudgetMs();
++        assert.ok(early > 0 && early <= 10_000, `a stop given a timeout of reserve + 10 s has at most 10 s for its waits (${early} ms)`);
++        Date.now = () => started + 11_000;
++        assert.equal(mod.nativeStopWaitBudgetMs(), 0, "past that ceiling a wait gets nothing");
++      }, { timeoutMs: own });
++      Date.now = realNow;
++      const wide = mod.HOST_STOP_RESERVE_MS + 400_000;
++      mod.withNativeStopReadMemo(() => {
++        assert.equal(mod.nativeStopWaitBudgetMs(), Math.floor(wide * mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS / declared), "the per-wait bound scales with the declared timeout in the same proportion as for the registered one");
++      }, { timeoutMs: wide });
++      mod.withNativeStopReadMemo(() => {
++        assert.equal(mod.nativeStopWaitBudgetMs(), mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, "a stop with no declared timeout keeps the per-wait bound and has no ceiling");
++        Date.now = () => started + 900_000;
++        assert.equal(mod.nativeStopWaitBudgetMs(), mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS);
++      }, { timeoutMs: null });
++    } finally { Date.now = realNow; }
++  } },
++  { id: "NGHSM02", name: "C66 TM2: the stop's integration step takes no registry lock once the hook's deadline has passed: it returns the typed time-budget refusal without calling the integration, and before the deadline it runs as before", run: () => {
++    const calls = [], once = (args) => { calls.push(args); return { status: "integrated", code: "NGHS-ITEM-INTEGRATED" }; };
++    const late = integrateNativeGoldfishItemDelivery({ root: "r", pendingSha256: "p" }, { once, deadlineMs: 500, now: () => 1000 });
++    assert.equal(late.status, "refused");
++    assert.equal(late.code, "NGHS-STOP-TIME-BUDGET", JSON.stringify(late));
++    assert.deepEqual(calls, [], "no lock was taken");
++    const early = integrateNativeGoldfishItemDelivery({ root: "r", pendingSha256: "p" }, { once, deadlineMs: 5000, now: () => 1000 });
++    assert.equal(early.status, "integrated");
++    assert.equal(calls.length, 1);
++  } },
++
+ ];
+ 
+ /** G20-65 fixture: real commits of documents; the check is `{id, path, document, dependencies}` over them. */
