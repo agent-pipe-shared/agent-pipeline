@@ -330,6 +330,7 @@
           "NGHS03",
           "NGHS04",
           "NGHS05",
+          "NGHS05B",
           "NGHS06",
           "NGHS07",
           "NGHS08",
@@ -403,7 +404,9 @@
           "NGHS75",
           "NGHS76",
           "NGHS77",
-          "NGHSK14"
+          "NGHSK14",
+          "NGHSM01",
+          "NGHSM02"
         ],
         "maxBytes": 65536
       }
@@ -660,7 +663,17 @@
           "CDPF124",
           "CDPF125",
           "CDPF126",
-          "CDPF127"
+          "CDPF127",
+          "CDPF128",
+          "CDPF129",
+          "CDPF130",
+          "CDPF131",
+          "CDPF132",
+          "CDPF133",
+          "CDPF134",
+          "CDPF135",
+          "CDPF136",
+          "CDPF137"
         ],
         "maxBytes": 65536
       }
@@ -743,7 +756,20 @@
           "NGHF46",
           "NGHF47",
           "NGHF48",
-          "NGHF49"
+          "NGHF49",
+          "NGHF50",
+          "NGHF51",
+          "NGHF52",
+          "NGHF53",
+          "NGHF54",
+          "NGHF55",
+          "NGHF56",
+          "NGHF57",
+          "NGHF58",
+          "NGHF59",
+          "NGHF60",
+          "NGHF61",
+          "NGHF62"
         ],
         "maxBytes": 65536
       }
@@ -1381,7 +1407,9 @@
           "NGFO05",
           "NGFO06",
           "NGFO07",
-          "NGFO08"
+          "NGFO08",
+          "NGFO09",
+          "NGFO10"
         ],
         "maxBytes": 65536
       }
@@ -1461,6 +1489,7 @@
           "SAR23",
           "SAR24",
           "SAS01",
+          "SAS01B",
           "SAS02",
           "SAS03",
           "SAS04",
@@ -1951,7 +1980,8 @@
           "OBC330",
           "OBC331",
           "OBC332",
-          "OBC333"
+          "OBC333",
+          "OBC334"
         ],
         "maxBytes": 65536
       }
@@ -2004,7 +2034,13 @@
           "AHC14",
           "AHC15",
           "AHC16",
-          "AHC17"
+          "AHC17",
+          "AHC18",
+          "AHC19",
+          "AHC20",
+          "AHC21",
+          "AHC22",
+          "AHC23"
         ],
         "maxBytes": 65536
       },
@@ -2725,7 +2761,8 @@
           "NGHR11",
           "NGHR12",
           "NGHR13",
-          "NGHR14"
+          "NGHR14",
+          "NGHR15"
         ],
         "maxBytes": 65536
       },
@@ -3029,7 +3066,9 @@
           "AHE13",
           "AHE14",
           "AHE15",
-          "AHE16"
+          "AHE16",
+          "AHE17",
+          "AHE18"
         ],
         "maxBytes": 65536
       },
@@ -3235,7 +3274,11 @@
           "GDW06",
           "GDW07",
           "GDW08",
-          "GDW09"
+          "GDW09",
+          "GDW10",
+          "GDW11",
+          "GDW12",
+          "GDW13"
         ],
         "maxBytes": 65536
       }
@@ -3370,7 +3413,8 @@
           "PCR036",
           "PCR037",
           "PCR038",
-          "PCR039"
+          "PCR039",
+          "PCR040"
         ],
         "maxBytes": 65536
       }
@@ -3477,6 +3521,62 @@
         "maxBytes": 65536
       },
       "previousPolicySha256": "27b7b3e54c6a459d103a20cf75ef3b8b588c0e698edaaa0dec634a8a478d2229"
+    },
+    {
+      "name": "pipeline-start-v3-tests",
+      "file": "plugins/pipeline-core/skills/pipeline-start/pipeline-start-v3.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "PSV01",
+          "PSV02",
+          "PSV03",
+          "PSV04",
+          "PSV05",
+          "PSV06",
+          "PSV07",
+          "PSV08",
+          "PSV09"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "dc752afbb901f689ae655e63afad0b44d352e3a393069e71f05f81354abb8b70"
+    },
+    {
+      "name": "dispatch-budget-core-tests",
+      "file": "plugins/pipeline-core/lib/dispatch-budget-core.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "DBC01",
+          "DBC02",
+          "DBC03",
+          "DBC04",
+          "DBC05",
+          "DBC06",
+          "DBC07",
+          "DBC08",
+          "DBC09",
+          "DBC10",
+          "DBC11",
+          "DBC12"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "ce68bd9ad40329845478257d5ed9353d944d8b3a51149427fd122c23be46693e"
+    },
+    {
+      "name": "design-course-coordinator-tests",
+      "file": "plugins/pipeline-core/scripts/design-course-coordinator.test.mjs",
+      "caseCompletion": {
+        "schema": "pipeline.verify-case-completion-policy.v1",
+        "caseIds": [
+          "K19001",
+          "K19002"
+        ],
+        "maxBytes": 65536
+      },
+      "previousPolicySha256": "4a771abb13f324c301d1cfee630b2515e804271f8d33ec55463bc0a84773bd3b"
     }
   ]
 }

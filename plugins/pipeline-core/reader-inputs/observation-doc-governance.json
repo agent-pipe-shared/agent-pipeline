@@ -323,6 +323,14 @@
           "docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md",
           "docs/adr/0116-re-critic-delta-scope-and-stripped-authorship-evidence.md",
           "docs/adr/0117-po-trust-anchor-rotation.md",
+          "docs/adr/0118-three-update-channels-on-the-published-main-line.md",
+          "docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md",
+          "docs/adr/0120-a-partly-usable-split-critic-round-counts-as-round-one.md",
+          "docs/adr/0121-the-design-readiness-course-ends-after-a-pass.md",
+          "docs/adr/0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md",
+          "docs/adr/0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md",
+          "docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md",
+          "docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md",
           "docs/adr/README.md"
         ]
       },
