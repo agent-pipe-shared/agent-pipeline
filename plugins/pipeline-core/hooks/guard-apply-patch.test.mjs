@@ -312,9 +312,11 @@ check("valid Add/Update/Delete/Move paths are extracted and checked", () => {
     "*** Delete File: docs/obsolete.md",
     "*** End Patch",
   ].join("\n");
+  // QG-04 restatement (ADR-0119): the product paths of the patch are refused with no active feature; the docs paths stay silent.
   const result = run(patch, { root: readyIdleGuardFixture() });
-  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.status, 2, result.stderr);
   assert.match(result.stderr, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
+  assert.match(result.stderr, /submit-plan --by <name> --profile mini/u);
   assert.doesNotMatch(result.stderr, /docs\/new\.md|docs\/obsolete\.md/u);
 });
 

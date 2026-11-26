@@ -479,7 +479,9 @@ if (closedDenial !== null) emit(2, [closedDenial]);
 
 const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
 if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
-  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate);
+  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
+  // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
+  if (noFeatureWarn !== null && noFeatureWarn.blocking) emit(2, [noFeatureWarn.text]);
   if (noFeatureWarn !== null) {
     process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
     emit(0, [noFeatureWarn.text]);

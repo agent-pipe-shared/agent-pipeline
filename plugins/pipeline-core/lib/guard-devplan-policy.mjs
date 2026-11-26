@@ -7,6 +7,7 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -409,18 +410,57 @@ export function closedFeatureArtifactDenial(relPath, state) {
   return null;
 }
 
-/** ADR-0113 (C34-F2): between features (no activeFeature), routine docs/backlog/specs/handover stay silent; product-code edits allow with a warning. */
-export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate) {
+// Reads the onboarding intake profile lazily: a guard hook runs on every edit and the intake reader pulls in the onboarding modules, which only this refusal needs.
+function defaultReadIntakeProfile(projectDir) {
+  const { readOnboardingIntakeCheckpoint } = createRequire(import.meta.url)("./onboarding-continuity-c34-7.mjs");
+  const checkpoint = readOnboardingIntakeCheckpoint({ rootDir: projectDir });
+  return checkpoint.status === "present" ? (checkpoint.value?.values?.profile ?? null) : null;
+}
+
+/**
+ * ADR-0119 Decision 5: with no feature closed yet the plan profile is the onboarding intake profile (scripts/pipeline-state-c34-5.mjs inspectSelectedPlanProfile),
+ * and a `mini` submission under another profile is refused -- the refusal then names the PO profile change instead of a mini that would not run.
+ * Fails to "not locked" (names the mini route) when the intake cannot be read, so the refusal never becomes unrunnable on a read fault.
+ */
+function planProfileLockedToIntake(state, projectDir, readIntakeProfile) {
+  if (Array.isArray(state?.closedFeatures) && state.closedFeatures.length > 0) return false;
+  if (typeof state?.selectedProfile === "string" && state.selectedProfile !== "") return state.selectedProfile !== "mini";
+  try {
+    const intakeProfile = readIntakeProfile(projectDir);
+    return typeof intakeProfile === "string" && intakeProfile !== "" && intakeProfile !== "mini";
+  } catch { return false; }
+}
+
+/**
+ * ADR-0113 (C34-F2) silent paths stay silent between features: docs/backlog/specs/handover and the rest of the list below return null.
+ * ADR-0119 (F23, supersedes ADR-0113 Decision 2 second bullet): a product-code edit with no active feature is REFUSED (`blocking: true`) while `gates.dev-plan` is
+ * blocking, and keeps the warning (`blocking: false`) in warn mode. `context` carries `{state, projectDir, readIntakeProfile}` for the profile-lock wording.
+ */
+export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state = null, projectDir = null, readIntakeProfile = defaultReadIntakeProfile } = {}) {
   const customExempt = Array.isArray(gate?.exemptPaths) ? gate.exemptPaths.filter((p) => typeof p === "string" && p !== "") : [];
   const betweenFeaturePrefixes = [...DEFAULT_EXEMPT_PREFIXES, ".agent-pipeline/", "telemetry/", ...customExempt];
   if (normalizedPath === "history.md"
     || betweenFeaturePrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
     || isOnboardingScaffoldPath(normalizedPath)) return null;
-  const text = [
-    `[guard-devplan] WARNING (${NO_ACTIVE_FEATURE_ADVISORY_CODE}, ADR-0113): editing product path "${relPath}" with no activeFeature in Pipeline State is admitted, but untracked by an active feature.`,
-    "Start a feature (`set-feature --id <id> --plan-path specs/<id>/prd.md` and `submit-plan`) or submit a `mini` change (`submit-plan --profile mini`) before continuing product implementation.",
-  ].join("\n");
-  return { code: NO_ACTIVE_FEATURE_ADVISORY_CODE, text };
+  const blocking = gate?.mode !== "warn";
+  const startFeature = `Start a feature or a \`mini\` first: \`${pipelineStateScriptRef()} set-feature --id <id> --plan-path specs/<id>/prd.md\`, then \`submit-plan --by <name> --profile mini\`.`;
+  const locked = blocking && projectDir !== null && planProfileLockedToIntake(state, projectDir, readIntakeProfile);
+  const route = locked
+    ? [
+      startFeature.replace(", then `submit-plan --by <name> --profile mini`.", "."),
+      "The plan profile is still the onboarding intake profile, so a `mini` submission would be refused: the PO changes the profile first (`po-authority-acknowledge-plan --by <name> --runner <runner> --profile mini --reason \"<why>\"`, then `po-authority-acknowledge-apply`, signed by the PO), then `submit-plan --by <name> --profile mini`.",
+    ]
+    : [startFeature, "In signature mode the approval of the `mini` needs the PO's signature."];
+  const text = blocking
+    ? [
+      `BLOCKED (guard-devplan, plugin pipeline-core): ${NO_ACTIVE_FEATURE_ADVISORY_CODE} (ADR-0119): "${relPath}" is a product path and no feature is active in Pipeline State, so this edit is refused.`,
+      ...route,
+    ].join("\n")
+    : [
+      `[guard-devplan] WARNING (${NO_ACTIVE_FEATURE_ADVISORY_CODE}, ADR-0119): editing product path "${relPath}" with no activeFeature in Pipeline State is admitted (gates.dev-plan is warn), but untracked by an active feature.`,
+      startFeature,
+    ].join("\n");
+  return { code: NO_ACTIVE_FEATURE_ADVISORY_CODE, text, blocking };
 }
 
 /**
@@ -536,8 +576,10 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = 
   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
     if (!stagedCommit && !forceLifecycleGate) {
-      const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate);
-      if (noFeatureWarn !== null) return { verdict: "allow", advisory: noFeatureWarn.text, advisoryCode: noFeatureWarn.code };
+      const noFeature = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
+      if (noFeature !== null && noFeature.blocking) return { verdict: "block", reason: noFeature.text };
+      // gates.dev-plan = warn keeps the admission with the warning; the shell lane reads `advisory`.
+      if (noFeature !== null) return { verdict: "allow", advisory: noFeature.text, advisoryCode: noFeature.code };
     }
     return { verdict: "allow" }; // no active feature -- exempt between-feature work stays silent
   }

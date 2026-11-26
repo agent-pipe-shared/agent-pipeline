@@ -8,7 +8,7 @@ import { loadDeclarativeVerifySuites } from "../verify-suite-registration.mjs";
 import { observeReaderPlanScope } from '../doc-reader-plan-scope.mjs';
 import { physicalBytes, jsonBytes, hash, requireFact } from '../doc-reader-documentation-snapshot.mjs';
 import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
-import { DEVPLAN_SHELL_DENIAL_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
+import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
 import { extractShellWriteTargets } from "../protected-test-paths.mjs";
 import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
 import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
@@ -361,6 +361,16 @@ function powerShellDevPlanWriteTargets(command, root, extracted) {
 export function devPlanShellBlocked(hit, overrideGuidance) {
   if (typeof hit.helpHint === "string") {
     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
+  }
+  // ADR-0119 (F23): with no active feature the reason already names the route (a feature or a mini); the implementation-phase explanation below does not fit.
+  if (typeof hit.reason === "string" && hit.reason.includes(NO_ACTIVE_FEATURE_ADVISORY_CODE)) {
+    return verdict(
+      2,
+      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
+        + `${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.reason}\n`
+        + `Detected as a shell write to a product path (lane: ${hit.lane}).\n`
+        + (overrideGuidance ?? ""),
+    );
   }
   return verdict(
     2,

@@ -4,7 +4,7 @@ import test from "node:test";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { completedFeaturePackageEditDenial, devPlanGateVerdict, evaluateStagedDevPlanPaths, isCriticScratchNotesPath } from "./guard-devplan-policy.mjs";
+import { completedFeaturePackageEditDenial, devPlanGateVerdict, evaluateStagedDevPlanPaths, isCriticScratchNotesPath, noActiveFeatureProductEditAdvisory } from "./guard-devplan-policy.mjs";
 
 function lifecycleFixture({ phase = "design", planApproved = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "staged-devplan-policy-"));
@@ -230,10 +230,14 @@ test("C34-F2 (ADR-0113): devPlanGateVerdict permanently blocks closed-feature PR
     });
     assert.equal(closeCommit.ok, true, "staged close commit of acceptance.md and handover stays unblocked");
 
+    // QG-04 restatement (ADR-0119 supersedes ADR-0113 Decision 2, second bullet): the no-active-feature product edit is refused.
     const productEdit = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: root });
-    assert.equal(productEdit.verdict, "allow");
-    assert.equal(productEdit.advisoryCode, "GUARD-DEVPLAN-NO-ACTIVE-FEATURE");
-    assert.match(productEdit.advisory, /set-feature.*mini/su);
+    assert.equal(productEdit.verdict, "block");
+    assert.match(productEdit.reason, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
+    assert.match(productEdit.reason, /set-feature --id <id> --plan-path specs\/<id>\/prd\.md/u);
+    assert.match(productEdit.reason, /submit-plan --by <name> --profile mini/u);
+    assert.match(productEdit.reason, /signature/u);
+    assert.doesNotMatch(productEdit.reason, /po-authority-acknowledge-plan/u, "a closed feature frees the profile: the mini route is runnable");
 
     for (const between of ["docs/state.md", "backlog/items/x.md", "specs/next-feat/spec.md", "README.md", "HISTORY.md"]) {
       const res = devPlanGateVerdict({ filePath: between, projectDir: root });
@@ -243,4 +247,63 @@ test("C34-F2 (ADR-0113): devPlanGateVerdict permanently blocks closed-feature PR
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+function noFeatureFixture(mode, state = { schema: "pipeline.state.v0" }) {
+  const root = mkdtempSync(join(tmpdir(), "no-feature-policy-"));
+  mkdirSync(join(root, ".claude"), { recursive: true });
+  writeFileSync(join(root, ".claude", "pipeline.yaml"), `schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: ${mode}\n    type: human\n`);
+  writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify(state));
+  return root;
+}
+
+test("F23 (ADR-0119): a no-feature product edit is refused in blocking mode, warned in warn mode, and the lanes that stay unchanged stay unchanged", () => {
+  const blocking = noFeatureFixture("blocking");
+  const warn = noFeatureFixture("warn");
+  try {
+    const refused = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking });
+    assert.equal(refused.verdict, "block");
+    assert.match(refused.reason, /^BLOCKED \(guard-devplan, plugin pipeline-core\): GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
+    const absolute = devPlanGateVerdict({ filePath: join(blocking, "src", "app.mjs"), projectDir: blocking });
+    assert.equal(absolute.verdict, "block");
+    // Warn mode keeps the admission with the warning, as the active-feature branch does; the shell lane reads `advisory`.
+    const warned = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: warn });
+    assert.equal(warned.verdict, "allow");
+    assert.equal(warned.advisoryCode, "GUARD-DEVPLAN-NO-ACTIVE-FEATURE");
+    assert.match(warned.advisory, /WARNING/u);
+    // Opaque scripts and package managers (forceLifecycleGate) and the commit lane (stagedCommit) are not part of the refusal (ADR-0119 Decision 4).
+    assert.equal(devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking, forceLifecycleGate: true }).verdict, "allow");
+    assert.equal(devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking, stagedCommit: true }).verdict, "allow");
+    assert.equal(evaluateStagedDevPlanPaths({ projectDir: blocking, stagedPaths: ["src/app.mjs"] }).ok, true);
+    // The silent paths of ADR-0113 stay silent.
+    for (const silent of ["docs/state.md", "backlog/items/x.md", "specs/next/spec.md", ".claude/notes.md", ".agent-pipeline/x.json", "scratch/x.mjs", "telemetry/t.jsonl", "HISTORY.md"]) {
+      const res = devPlanGateVerdict({ filePath: silent, projectDir: blocking });
+      assert.equal(res.verdict, "allow", silent);
+      assert.equal(res.advisory, undefined, silent);
+    }
+  } finally {
+    rmSync(blocking, { recursive: true, force: true });
+    rmSync(warn, { recursive: true, force: true });
+  }
+});
+
+test("F23 (ADR-0119 Decision 5): the refusal names the PO profile change while the profile is still the onboarding intake profile, and the mini route otherwise", () => {
+  const root = noFeatureFixture("blocking");
+  try {
+    const gate = { mode: "blocking" };
+    const locked = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "standard" });
+    assert.equal(locked.blocking, true);
+    assert.match(locked.text, /po-authority-acknowledge-plan/u);
+    assert.match(locked.text, /--profile mini/u);
+    assert.match(locked.text, /set-feature --id <id> --plan-path specs\/<id>\/prd\.md/u);
+    const intakeMini = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "mini" });
+    assert.doesNotMatch(intakeMini.text, /po-authority-acknowledge-plan/u);
+    assert.match(intakeMini.text, /submit-plan --by <name> --profile mini/u);
+    const unreadable = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => { throw new Error("unreadable"); } });
+    assert.match(unreadable.text, /submit-plan --by <name> --profile mini/u, "an unreadable intake never makes the refusal unrunnable");
+    const afterClose = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0", selectedProfile: "standard", closedFeatures: [{ id: "x" }] }, projectDir: root, readIntakeProfile: () => "standard" });
+    assert.doesNotMatch(afterClose.text, /po-authority-acknowledge-plan/u);
+    const warnText = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", { mode: "warn" }, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "mini" });
+    assert.equal(warnText.blocking, false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

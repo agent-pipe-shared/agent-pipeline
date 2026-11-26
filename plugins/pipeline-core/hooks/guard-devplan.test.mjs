@@ -26,6 +26,7 @@ import { writeDesignAdvisoryTransaction, DESIGN_ADVISORY_RECEIPT_DIRECTORY, DESI
 import { designAdvisoryAdmission } from "../lib/guard-devplan-policy.mjs";
 import { evaluateLifecycleReadyGuard, isReadOnlyDiagnosticCommand, isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
 import { isBoundedSingleRg } from "./guard-command-grammar.mjs";
+import { devPlanShellRefusalHit } from "../lib/guard/devplan-shell-lane.mjs";
 
 function writeAdvisorTransaction(dir, { unavailable = false } = {}) {
   const commonDir = gitCommonDir(dir);
@@ -263,7 +264,8 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
   const dir = freshDir("no-feature");
   writeManifest(dir, MANIFEST_BLOCKING);
   writeState(dir, NO_FEATURE_STATE);
-  check("DP05 allow  no activeFeature in state warns on product edit (ADR-0113)", "Edit", "src/foo.ts", ALLOW, {
+  // QG-04 restatement (ADR-0119, supersedes ADR-0113 Decision 2 second bullet): the product edit is refused, no longer admitted with a warning.
+  check("DP05 block no activeFeature in state refuses a product edit (ADR-0119)", "Edit", "src/foo.ts", BLOCK, {
     projectDir: dir,
     stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "set-feature", "mini"],
   });
@@ -274,6 +276,83 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
   check("DP05c allow no activeFeature in state stays silent on backlog item", "Edit", "backlog/items/item.md", ALLOW, {
     projectDir: dir,
     stderrEmpty: true,
+  });
+}
+
+// ---- F23 (ADR-0119): a product edit with no active feature is refused on every entry path; the silent paths, the warn mode and the commit lane stay as they were ----
+{
+  const dir = freshDir("f23-no-feature");
+  writeManifest(dir, MANIFEST_BLOCKING);
+  writeState(dir, NO_FEATURE_STATE);
+  const refusalNeedles = ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "set-feature --id <id> --plan-path specs/<id>/prd.md", "submit-plan --by <name> --profile mini", "signature"];
+  check("F23-a block Write of a product path", "Write", "src/new-module.ts", BLOCK, { projectDir: dir, stderrIncludes: refusalNeedles });
+  check("F23-b block an absolute product path inside the root", "Edit", join(dir, "src", "abs.ts"), BLOCK, { projectDir: dir, stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE"] });
+  check("F23-c block a backslash/traversal spelling that resolves to a product path", "Edit", "docs\\..\\src\\foo.ts", BLOCK, { projectDir: dir, stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE"] });
+  const notebook = spawnSync(process.execPath, [GUARD], {
+    input: JSON.stringify({ tool_name: "NotebookEdit", tool_input: { notebook_path: "analysis/model.ipynb", new_source: "x", cell_id: "c1" } }),
+    encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: dir }, timeout: 8_000,
+  });
+  if (notebook.status === BLOCK && (notebook.stderr ?? "").includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log("PASS  F23-d block NotebookEdit of a product notebook"); }
+  else { failures.push(`F23-d: NotebookEdit exit ${notebook.status}: ${(notebook.stderr ?? "").slice(0, 160)}`); console.log("FAIL  F23-d NotebookEdit"); }
+  for (const silent of ["scratch/probe.mjs", ".agent-pipeline/x.json", "telemetry/t.jsonl", "HISTORY.md", "specs/next/spec.md", ".claude/notes.md"]) {
+    check(`F23-e silent between features (${silent})`, "Edit", silent, ALLOW, { projectDir: dir, stderrEmpty: true });
+  }
+  // The shell lane: direct writes to a product path refuse, silent paths and opaque scripts do not (ADR-0119 Decision 4).
+  const readyDeps = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  // Through the full lifecycle-ready guard (the Bash grammar of the guard refuses redirects and pipes before the dev-plan lane, so cp/mv are the reachable spellings there)...
+  for (const command of ["cp scratch/change.ts src/foo.ts", "mv scratch/change.ts src/foo.ts"]) {
+    const shell = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, readyDeps);
+    if (shell.exitCode === BLOCK && shell.stderr.includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE") && shell.stderr.includes("submit-plan --by <name> --profile mini")) { pass++; console.log(`PASS  F23-f shell lane refuses (${command})`); }
+    else { failures.push(`F23-f ${command}: exit ${shell.exitCode}: ${String(shell.stderr).slice(0, 200)}`); console.log(`FAIL  F23-f ${command}`); }
+  }
+  // ...and through the dev-plan shell lane itself, which runners with other grammars reach with redirect and tee targets.
+  for (const command of ["echo x > src/foo.ts", "echo x | tee src/foo.ts", "npm init -y"]) {
+    const hit = devPlanShellRefusalHit(command, dir);
+    if (hit?.verdict === "block" && hit.reason.includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log(`PASS  F23-f2 shell lane hit refuses (${command})`); }
+    else { failures.push(`F23-f2 ${command}: ${JSON.stringify(hit)?.slice(0, 200)}`); console.log(`FAIL  F23-f2 ${command}`); }
+  }
+  for (const command of ["echo x > docs/note.md", "echo x > backlog/items/a.md", "echo x > scratch/a.txt", "node some-script.mjs"]) {
+    const hit = devPlanShellRefusalHit(command, dir);
+    if (hit === null || hit.advisory === true ? (hit === null || !String(hit.notice).includes("NO-ACTIVE-FEATURE")) : false) { pass++; console.log(`PASS  F23-g shell lane stays silent (${command})`); }
+    else { failures.push(`F23-g ${command}: ${JSON.stringify(hit)?.slice(0, 200)}`); console.log(`FAIL  F23-g ${command}`); }
+  }
+  for (const command of ["cp scratch/a.md docs/note.md", "cp src/foo.ts scratch/copy.ts"]) {
+    const shell = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, readyDeps);
+    if (shell.exitCode === ALLOW && !String(shell.stderr).includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log(`PASS  F23-g2 lifecycle guard silent path stays (${command})`); }
+    else { failures.push(`F23-g2 ${command}: exit ${shell.exitCode}: ${String(shell.stderr).slice(0, 200)}`); console.log(`FAIL  F23-g2 ${command}`); }
+  }
+}
+{
+  // gates.dev-plan = warn keeps the warning (ADR-0119 Decision 1); gate off, no manifest and no State admit as before (Decision 2).
+  const warnDir = freshDir("f23-warn");
+  writeManifest(warnDir, MANIFEST_WARN);
+  writeState(warnDir, NO_FEATURE_STATE);
+  check("F23-h warn mode still admits a no-feature product edit with the warning", "Edit", "src/foo.ts", ALLOW, { projectDir: warnDir, stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "WARNING"] });
+  const offDir = freshDir("f23-off");
+  writeManifest(offDir, MANIFEST_OFF);
+  writeState(offDir, NO_FEATURE_STATE);
+  check("F23-i gate off admits silently", "Edit", "src/foo.ts", ALLOW, { projectDir: offDir, stderrEmpty: true });
+  const noStateDir = freshDir("f23-nostate");
+  writeManifest(noStateDir, MANIFEST_BLOCKING);
+  check("F23-j no State (before kickoff) admits silently", "Edit", "src/foo.ts", ALLOW, { projectDir: noStateDir, stderrEmpty: true });
+  const customDir = freshDir("f23-custom-exempt");
+  writeManifest(customDir, MANIFEST_CUSTOM_EXEMPT);
+  writeState(customDir, NO_FEATURE_STATE);
+  check("F23-k configured exemptPaths stay silent", "Edit", "custom/x.ts", ALLOW, { projectDir: customDir, stderrEmpty: true });
+  // The text names the PO profile change instead of a mini that would be refused when the profile is still the onboarding intake profile.
+  const lockedDir = freshDir("f23-locked");
+  writeManifest(lockedDir, MANIFEST_BLOCKING);
+  writeState(lockedDir, { schema: "pipeline.state.v0", selectedProfile: "standard" });
+  check("F23-l locked onboarding profile: the refusal names the PO profile change", "Edit", "src/foo.ts", BLOCK, {
+    projectDir: lockedDir,
+    stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "po-authority-acknowledge-plan", "--profile mini", "set-feature --id <id> --plan-path specs/<id>/prd.md"],
+  });
+  const closedDir = freshDir("f23-closed-profile");
+  writeManifest(closedDir, MANIFEST_BLOCKING);
+  writeState(closedDir, { schema: "pipeline.state.v0", selectedProfile: "standard", closedFeatures: [{ id: "feat-a", planPath: "specs/feat-a/prd.md", closedAt: "2026-11-21T12:00:00.000Z" }] });
+  check("F23-m after a closed feature the mini route is named, not the profile change", "Edit", "src/foo.ts", BLOCK, {
+    projectDir: closedDir,
+    stderrIncludes: ["submit-plan --by <name> --profile mini"],
   });
 }
 
