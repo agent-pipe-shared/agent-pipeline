@@ -65,6 +65,9 @@ import { fsyncDirectoryDurable } from "./fs-durability.mjs";
 export const CONSENT_MARKER_SCHEMA = "pipeline.onboarding-consent-marker.v1";
 export const CONSENT_MARKER_STATUS = "consent-given-onboarding-incomplete";
 export const CONSENT_AUDIT_SCHEMA = "pipeline.onboarding-consent-audit.v1";
+/** The transient lock beside the marker, held only around a real write (record, clear, retire). Git-style path for the host-commit admission's closed list. */
+export const CONSENT_LOCK_SCHEMA = "pipeline.enrollment-retirement-consent-lock.v1";
+export const CONSENT_LOCK_GIT_PATH = ".agent-pipeline/onboarding-consent.json.lock";
 const MARKER_RELATIVE_PATH = join(".agent-pipeline", "onboarding-consent.json");
 const AUDIT_RELATIVE_PATH = join(".agent-pipeline", "onboarding-consent-audit.jsonl");
 const CLEAR_REASONS = new Set(["onboarding-complete", "po-explicit-override"]);
@@ -159,6 +162,10 @@ function recordConsentGivenLocked({ rootDir, now = new Date(), deps = {} } = {})
  * audit log -- nothing was cleared).
  */
 export function clearConsentMarker(options = {}) {
+  // C66 TK: an absent marker writes nothing, so it takes no lock either (the lock and its directory would only show up in a parallel host commit's
+  // change set). The reason is still validated first; a marker that appears meanwhile is cleared by the next call, as before.
+  if (!CLEAR_REASONS.has(options.reason)) return clearConsentMarkerLocked(options); // throws the unrecognized-reason error, no lock for a refusal
+  if (readConsentMarker({ rootDir: options.rootDir, deps: options.deps }).status === "absent") return { status: "absent" };
   return withEnrollmentConsentLock(options.rootDir, () => clearConsentMarkerLocked(options));
 }
 function clearConsentMarkerLocked({ rootDir, reason, deps = {} } = {}) {
@@ -208,7 +215,7 @@ function withEnrollmentConsentLock(rootDir,operation){
  if(realpathSync(resolve(rootDir))!==resolve(rootDir)||!lstatSync(resolve(rootDir)).isDirectory())throw Error("ER-CONSENT-ROOT");
  if(!existsSync(directory))mkdirSync(directory,{mode:0o700});
  if(lstatSync(directory).isSymbolicLink()||realpathSync(directory)!==directory)throw Error("ER-CONSENT-ALIAS");
- const lock=target+'.lock',rootStat=lstatSync(resolve(rootDir)),descriptor={schema:'pipeline.enrollment-retirement-consent-lock.v1',root:resolve(rootDir),dev:String(rootStat.dev),ino:String(rootStat.ino),pid:process.pid};
+ const lock=target+'.lock',rootStat=lstatSync(resolve(rootDir)),descriptor={schema:CONSENT_LOCK_SCHEMA,root:resolve(rootDir),dev:String(rootStat.dev),ino:String(rootStat.ino),pid:process.pid};
  let fd;
  try{fd=openSync(lock,'wx',0o600);}catch(error){
   if(error.code!=='EEXIST')throw error;const stat=lstatSync(lock);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>4096)throw Error('ER-CONSENT-LOCK');

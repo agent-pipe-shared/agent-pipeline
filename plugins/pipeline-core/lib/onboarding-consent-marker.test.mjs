@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
+  CONSENT_LOCK_GIT_PATH,
+  CONSENT_LOCK_SCHEMA,
   CONSENT_MARKER_STATUS,
   clearConsentMarker,
   consentAuditPath,
@@ -162,6 +164,40 @@ check("OCM9 a present marker with an unrecognized shape still reads as blocking"
     mkdirSync(join(root, ".agent-pipeline"), { recursive: true });
     writeFileSync(consentMarkerPath(root), JSON.stringify({ schema: "something-else", status: "x" }), "utf8");
     assert.equal(isConsentLockBlocking({ rootDir: root }), true);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// OCM10 -- C66 TK (toil T33): the transient lock appears only around a real write, never for an operation that writes nothing.
+check("OCM10 clearing an absent marker takes no lock and creates no directory", () => {
+  const root = freshRoot();
+  try {
+    assert.deepEqual(clearConsentMarker({ rootDir: root, reason: "onboarding-complete" }), { status: "absent" });
+    assert.equal(existsSync(join(root, ".agent-pipeline")), false, "nothing was written, not even the directory the lock lives in");
+    assert.throws(() => clearConsentMarker({ rootDir: root, reason: "session-just-moved-on" }), /unrecognized reason/u, "an invalid reason still throws before the shortcut");
+    assert.equal(existsSync(join(root, ".agent-pipeline")), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// OCM11 -- the lock exists exactly while a real write runs, holds the one documented descriptor and is gone afterwards.
+check("OCM11 record and clear hold the lock only around their write, with the documented descriptor", () => {
+  const root = freshRoot();
+  const lock = `${consentMarkerPath(root)}.lock`;
+  try {
+    let during = null;
+    recordConsentGiven({ rootDir: root, deps: { atomicWriteFileSyncFn: (path, bytes) => { during = readFileSync(lock, "utf8"); writeFileSync(path, bytes); } } });
+    assert.equal(existsSync(lock), false);
+    const descriptor = JSON.parse(during);
+    assert.deepEqual(Object.keys(descriptor).sort(), ["dev", "ino", "pid", "root", "schema"]);
+    assert.equal(descriptor.schema, CONSENT_LOCK_SCHEMA);
+    let seen = false;
+    clearConsentMarker({ rootDir: root, reason: "onboarding-complete", deps: { unlinkSyncFn: (path) => { seen = existsSync(lock); rmSync(path); } } });
+    assert.equal(seen, true, "a real clear holds the lock");
+    assert.equal(existsSync(lock), false);
+    assert.equal(CONSENT_LOCK_GIT_PATH, ".agent-pipeline/onboarding-consent.json.lock");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

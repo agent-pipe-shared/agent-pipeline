@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { consentMarkerPath, recordConsentGiven } from "./onboarding-consent-marker.mjs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import * as admission from "./agy-host-commit-admission.mjs";
@@ -304,7 +305,93 @@ test("AHC20 C66 F1: the evidence file its stopped predecessor left may be rewrit
   assert.deepEqual(declared(null), []);
 }));
 
-assert.equal(cases.length, 20,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C66 TK (toil T33): the enrollment-consent lock is a Pipeline-owned transient file next to the consent marker. While another process holds it, a parallel
+// host commit used to see it as a foreign changed path (NATIVE-HOST-COMMIT-PATH-MISMATCH) and the whole stop failed. The writer's own bytes are used below.
+const lockPath = ".agent-pipeline/onboarding-consent.json.lock";
+function realLockBytes() {
+  const holder = mkdtempSync(join(tmpdir(), "agy-host-lock-source-"));
+  try {
+    let seen = null;
+    recordConsentGiven({ rootDir: holder, deps: { atomicWriteFileSyncFn: () => { seen = readFileSync(`${consentMarkerPath(holder)}.lock`, "utf8"); } } });
+    assert.notEqual(seen, null, "the writer holds the lock while it writes");
+    return seen;
+  } finally { rmSync(holder, { recursive: true, force: true }); }
+}
+function putLock(root, bytes) { mkdirSync(join(root, ".agent-pipeline"), { recursive: true }); writeFileSync(join(root, lockPath), bytes); }
+const claimOne = (baseline) => ({ baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
+
+test("AHC21 C66 TK: the consent lock, untracked and holding the writer's own descriptor, is no extra path (present at the stop, appearing after, or in the baseline and gone)", () => fixture((context) => {
+  const bytes = realLockBytes();
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  putLock(context.root, bytes);
+  const admitted = assessAgyHostCommit(claimOne(baseline));
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED");
+  assert.deepEqual(admitted.paths, ["src/one.mjs"], "the lock is never part of the admitted (and committed) set");
+  // Held while the baseline is captured, released before the stop: the baseline must not preserve it, or its disappearance reads as a mutated input.
+  context.git("checkout", "-q", "--", "src/one.mjs");
+  const heldBaseline = capture(context);
+  assert.deepEqual(heldBaseline.untracked, [], "the baseline records no transient lock");
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  rmSync(join(context.root, lockPath));
+  assert.equal(assessAgyHostCommit(claimOne(heldBaseline)).code, "AGY-HOST-COMMIT-ADMITTED");
+  // A baseline written before this change may still list the lock; once the lock is gone it is no mutated input either.
+  const legacy = { ...baseline, untracked: [{ path: lockPath, sha256: "0".repeat(64) }] };
+  assert.equal(assessAgyHostCommit(claimOne(legacy)).code, "AGY-HOST-COMMIT-ADMITTED");
+}));
+
+test("AHC22 C66 TK: the exclusion is one exact path of one valid descriptor: every other file stays a foreign path", () => fixture((context) => {
+  const bytes = realLockBytes();
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const descriptor = JSON.parse(bytes);
+  const refused = (path, why) => {
+    const result = assessAgyHostCommit(claimOne(baseline));
+    assert.equal(result.code, "AGY-HOST-COMMIT-PATH-MISMATCH", why);
+    assert.deepEqual(result.detail.extraPaths, [path], why);
+  };
+  for (const [why, content] of [["not JSON", "garbage\n"], ["empty", ""], ["another schema", JSON.stringify({ ...descriptor, schema: "pipeline.other.v1" })],
+    ["an extra key", JSON.stringify({ ...descriptor, extra: 1 })], ["a missing key", JSON.stringify({ schema: descriptor.schema })], ["an array", "[]"]]) {
+    putLock(context.root, content);
+    refused(lockPath, why);
+    rmSync(join(context.root, lockPath));
+  }
+  // Only the exact path: a lookalike, the recovery guard file, a product file ending in .lock and the same name elsewhere are all extra.
+  for (const stray of [".agent-pipeline/onboarding-consent.json.lock.recover", ".agent-pipeline/other.lock", "src/x.lock", "src/.agent-pipeline/onboarding-consent.json.lock", "onboarding-consent.json.lock"]) {
+    mkdirSync(join(context.root, stray, ".."), { recursive: true });
+    writeFileSync(join(context.root, stray), bytes);
+    refused(stray, stray);
+    rmSync(join(context.root, stray));
+  }
+  // A symlink at the lock path is not the writer's regular file.
+  mkdirSync(join(context.root, ".agent-pipeline"), { recursive: true });
+  const outside = mkdtempSync(join(tmpdir(), "agy-host-lock-target-"));
+  try {
+    writeFileSync(join(outside, "target"), bytes);
+    symlinkSync(join(outside, "target"), join(context.root, lockPath));
+    refused(lockPath, "a symlink");
+  } finally { rmSync(outside, { recursive: true, force: true }); }
+}));
+
+test("AHC23 C66 TK: a tracked lock path that changed, and a lock the child claims, are ordinary paths", () => fixture((context) => {
+  const bytes = realLockBytes();
+  putLock(context.root, "tracked on purpose\n");
+  context.git("add", lockPath); context.git("commit", "-qm", "tracked lock");
+  const moved = capture({ ...context, candidateCommit: context.git("rev-parse", "HEAD") });
+  putLock(context.root, bytes);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const refused = assessAgyHostCommit(claimOne(moved));
+  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "a tracked path is never excluded");
+  assert.deepEqual(refused.detail.extraPaths, [lockPath]);
+  context.git("checkout", "-q", "--", "src/one.mjs");
+  context.git("rm", "-q", "--cached", lockPath); context.git("commit", "-qm", "untrack");
+  const baseline = capture({ ...context, candidateCommit: context.git("rev-parse", "HEAD") });
+  const claimed = assessAgyHostCommit({ baseline, final: { changedPaths: [lockPath] }, allowedPaths: [lockPath] });
+  assert.equal(claimed.code, "AGY-HOST-COMMIT-ADMITTED", "a claim inside the consent is an ordinary claim");
+  assert.deepEqual(claimed.paths, [lockPath]);
+}));
+
+assert.equal(cases.length, 23,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

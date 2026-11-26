@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
+import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
 
 export const NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA="pipeline.native-goldfish-host-commit-baseline.v2";
 export const AGY_HOST_COMMIT_BASELINE_SCHEMA = "pipeline.agy-host-commit-baseline.v1";
@@ -41,6 +42,26 @@ export function declaredRedEvidencePaths(binding) {
   if (typeof id !== "string" || !/^[A-Za-z0-9._-]+$/u.test(id) || id === "." || id === "..") return [];
   const feature = /^specs\/([A-Za-z0-9._-]+)\//u.exec(binding.itemDelivery?.criterionLocator?.sourcePath ?? "")?.[1];
   return [`evidence/${id}-red-evidence.txt`, ...(feature === undefined || feature === "." || feature === ".." ? [] : [`specs/${feature}/evidence/${id}-red-evidence.txt`])];
+}
+/**
+ * C66 TK (toil T33): the closed list of Pipeline-owned TRANSIENT runtime files, matched by exact path. The enrollment-consent lock is created and removed
+ * around a real write by whichever process (another session, another Goldfish) writes the consent marker; at one dispatch's stop it is another process's
+ * file, not a foreign change. It is excluded only while it is the writer's own regular file holding exactly its descriptor, or already gone, and only
+ * as an untracked file the child did not claim. Never a pattern: any other path, even one ending in .lock, stays a foreign path.
+ */
+function consentLockIsTransient(root) {
+  let raw;
+  try {
+    const file = resolve(root, CONSENT_LOCK_GIT_PATH);
+    const stat = lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0 || stat.size > 4096) return false;
+    raw = readFileSync(file, "utf8");
+  } catch (error) { return error?.code === "ENOENT"; }
+  try {
+    const value = JSON.parse(raw);
+    return value !== null && typeof value === "object" && !Array.isArray(value) && value.schema === CONSENT_LOCK_SCHEMA
+      && Object.keys(value).sort().join("|") === "dev|ino|pid|root|schema";
+  } catch { return false; }
 }
 function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
 function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
@@ -104,7 +125,8 @@ function captureHostCommitBaseline({ root, candidateCommit, resultPath } = {}, c
     return { ...fail("AGY-HOST-BASELINE-DIRTY"), headMatches: head.trim() === candidateCommit, dirtyPaths };
   }
   if (resultExists(physical, resultPath)) return fail("AGY-HOST-BASELINE-RESULT-COLLISION");
-  const files = untrackedDigests(physical, untracked.filter(path=>!concurrent?.foreignPaths.includes(path)));
+  const transientLock = untracked.includes(CONSENT_LOCK_GIT_PATH) && consentLockIsTransient(physical);
+  const files = untrackedDigests(physical, untracked.filter(path=>!concurrent?.foreignPaths.includes(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
   if (files === null) return fail("AGY-HOST-BASELINE-UNSAFE");
   return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files } };
 }
@@ -174,7 +196,9 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } 
   const reclaimed = baseline.untracked.map((entry) => entry.path).filter((path) => final.changedPaths.includes(path) && allowedPaths.includes(path));
   // C66 WP-5: the dispatch's declared RED evidence file, when the child leaves it unclaimed, is outside the comparison (a re-dispatch may rewrite its
   // predecessor's copy). It is never staged or committed: only the literal declared path, only as an untracked file, never when claimed.
-  const unclaimedEvidence = (path) => evidencePaths.includes(path) && !final.changedPaths.includes(path);
+  // C66 TK: the same for the transient consent lock (gone, or the writer's own descriptor), judged once for this assessment.
+  const lockTransient = consentLockIsTransient(baseline.root);
+  const unclaimedEvidence = (path) => (evidencePaths.includes(path) || (path === CONSENT_LOCK_GIT_PATH && lockTransient)) && !final.changedPaths.includes(path);
   const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path));
   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
