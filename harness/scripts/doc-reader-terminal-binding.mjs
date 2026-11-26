@@ -5,9 +5,10 @@ export const TERMINAL_READER_SCHEMA='pipeline.doc-reader-terminal-record.v1';
 export const TERMINAL_READER_SCHEMA_V2='pipeline.doc-reader-terminal-record.v2';
 export const parseTerminalReaderRecord=bytes=>JSON.parse(JSON.stringify(parseStrictJson(bytes)));
 // Closed, digest-bound list of the HISTORICAL Reader course of one feature (PO decision 2026-10-23, batch 13, "Older-course
-// reports"). Its four rounds were reviewed and published before the current course began; their phase-one/phase-two reports
-// sit in the same evidence directories, bytes unchanged. A v2 course for that feature recognises exactly these eight
-// reports (blob digest at the candidate, one committed publication, never rewritten) and skips them in the round-set rule.
+// reports"), extended by the PO decision of 2026-11-25 with the two rounds of the 2026-10-23 course. These six rounds were
+// reviewed and published before the current course began; their phase-one/phase-two reports sit in the same evidence
+// directories, bytes unchanged. A v2 course for that feature recognises exactly these twelve reports (blob digest at the
+// candidate, one committed publication, never rewritten) and skips them in the round-set rule.
 // It is a list of reports, not a round budget: any other round (a fourth of the current course, a renamed or deleted
 // current-course report, any historical report with other bytes) is still refused by the unchanged rule below.
 export const HISTORICAL_READER_COURSE=Object.freeze({featureId:'sprint-alfred-epic',rounds:Object.freeze([
@@ -15,6 +16,10 @@ export const HISTORICAL_READER_COURSE=Object.freeze({featureId:'sprint-alfred-ep
   Object.freeze({id:'round-20260924a',phaseOne:'3a2020fae76533aa4377387a2637f72bdba4118a927fc175e142e5089d373066',phaseTwo:'56f94c47e68d92bb350e3da71c55074068da91ddc494d3fe6b81e5205d73ff69'}),
   Object.freeze({id:'round-20260927a',phaseOne:'c41b8254758c0b656d64a43881412da3a50bddc86429b892a94b455d8c8a4bec',phaseTwo:'329f37a656732a160bf38fc570810ef4c4420bb37371b905865e296d1bfcc39d'}),
   Object.freeze({id:'round-20260927b',phaseOne:'e3a04c1c123f17bec1ba2bdf28b7992f2015e3a82f06feffa24578932090998e',phaseTwo:'683251e9c6fcbe55955bc029f2014bf4274e2d64167b304ad289365aa5f45b10'}),
+  // PO decision 2026-11-25 (specs/sprint-alfred-epic/evidence/reader-review/course-decision-2026-11-25.md): the 2026-10-23 course
+  // closed without a binding after its two regular rounds; its four reports join this list unchanged, the open findings carry forward.
+  Object.freeze({id:'round-20261023a',phaseOne:'3faae5c10aecf23f3aa28dac7127e9a643eb9a1fbd1176c3e938a3e93b4ebbb1',phaseTwo:'55abfcea03ca72b2724dc05792b584dd2b8b0191c3fc641370df6a06e725f371'}),
+  Object.freeze({id:'round-20261023b',phaseOne:'963955a72110a29b468fcffc8d96b5bb1a7f575f1b8cb497e37d356662893d81',phaseTwo:'2f3115efd66ee9127b76744b9d8d5505d8f79211ab0932d33bbb597135afb1df'}),
 ])});
 const sha=/^[a-f0-9]{64}$/,oid=/^[a-f0-9]{40}$/,id=/^[a-z0-9][a-z0-9-]{0,62}$/;
 const findingId=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;

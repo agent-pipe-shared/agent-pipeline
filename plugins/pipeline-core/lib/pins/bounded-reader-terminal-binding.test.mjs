@@ -402,7 +402,8 @@ test("unresolved, partial and unknown dispositions stay non-passing beside a val
 // feature-bound list the checker recognises and skips. The oracle here is the committed evidence itself: the fixtures copy
 // the real report bytes, so a list that drifts from them cannot pass.
 const HISTORICAL_FEATURE = "sprint-alfred-epic";
-const HISTORICAL_IDS = ["round-20260923a", "round-20260924a", "round-20260927a", "round-20260927b"];
+// PO decision 2026-11-25: the two rounds of the closed 2026-10-23 course joined the list.
+const HISTORICAL_IDS = ["round-20260923a", "round-20260924a", "round-20260927a", "round-20260927b", "round-20261023a", "round-20261023b"];
 const HISTORICAL_EVIDENCE = join(REPO, "specs", HISTORICAL_FEATURE, "evidence", "reader-review");
 function fixtureV2({ count = 2, historical = true, featureId = HISTORICAL_FEATURE, escalation = true } = {}) {
   const root = mkdtempSync(join(BASE, "v2-")); fixtureRoots.push(root);
@@ -437,7 +438,7 @@ function fixtureV2({ count = 2, historical = true, featureId = HISTORICAL_FEATUR
       escalationRef = { afterRound: 2, reason: "A surrounding regression needs one complete paired escalation.", source: { path: escalationPath, sha256: hash(read(escalationPath)) } };
       commit("Synthetic prelaunch escalation justification");
     }
-    const round = { id: `round-2026102${3}${"abc"[i]}`, mode: i === 1 ? "corrections-only" : "complete", reviewed: snap(true) };
+    const round = { id: `round-2026112${5}${"abc"[i]}`, mode: i === 1 ? "corrections-only" : "complete", reviewed: snap(true) };
     for (const [field, phase] of [["phaseOne", "phase-one"], ["phaseTwo", "phase-two"]]) {
       const path = `${prefix}${phase}/${round.id}.md`, bytes = Buffer.from(`# Synthetic ${phase}\nF1: correct the public fixture paragraph.\n`);
       write(path, bytes); round[field] = { path, sha256: hash(bytes), publication: { kind: "raw", rawSha256: hash(bytes) } };
@@ -464,10 +465,10 @@ function fixtureV2({ count = 2, historical = true, featureId = HISTORICAL_FEATUR
 const passedV2 = (fx) => { const r = fx.check(); assert.equal(r.status, "passed", joined(r)); assert.equal(r.reviewedCommit, fx.record.rounds.at(-1).reviewed.commit); return r; };
 const failedV2 = (fx, pattern) => { const r = fx.check(); assert.equal(r.status, "failed", joined(r)); assert.match(joined(r), pattern); return r; };
 
-test("v2: the four historical-course reports plus the current course's two rounds pass the round-set rule", () => {
-  const fx = fixtureV2(); assert.equal(fx.historicalPaths.length, 8);
+test("v2: the six historical-course rounds plus the current course's two rounds pass the round-set rule", () => {
+  const fx = fixtureV2(); assert.equal(fx.historicalPaths.length, 12);
   const reports = fx.git(["ls-tree", "-r", "--name-only", "HEAD", "--", `${fx.prefix}phase-one/`, `${fx.prefix}phase-two/`]).split("\n");
-  assert.equal(reports.length, 12); // 8 historical + 2 x 2 current
+  assert.equal(reports.length, 16); // 12 historical + 2 x 2 current
   passedV2(fx);
 });
 
@@ -481,9 +482,9 @@ test("v2: a justified third round of the current course passes beside the histor
 test("v2: a fifth unlisted round id still fails with the existing text, and deleting it cannot erase it", () => {
   {
     const fx = fixtureV2({ count: 3 }); passedV2(fx);
-    fx.write(`${fx.prefix}phase-one/round-20261023d.md`, "# Synthetic unwanted extra review\n"); fx.commit("Synthetic extra report");
+    fx.write(`${fx.prefix}phase-one/round-20261125d.md`, "# Synthetic unwanted extra review\n"); fx.commit("Synthetic extra report");
     failedV2(fx, /unlisted fourth or renamed committed round/);
-    rmSync(join(fx.root, `${fx.prefix}phase-one/round-20261023d.md`)); fx.commit("Delete synthetic extra report");
+    rmSync(join(fx.root, `${fx.prefix}phase-one/round-20261125d.md`)); fx.commit("Delete synthetic extra report");
     failedV2(fx, /unlisted fourth or renamed committed round/);
   }
   // a historical-looking id that is not on the list is not recognised
@@ -494,11 +495,11 @@ test("v2: a fifth unlisted round id still fails with the existing text, and dele
 
 test("v2: a fourth round of the current course is refused as before, by record bound and by committed evidence", () => {
   const four = fixtureV2({ count: 3 }); passedV2(four);
-  for (const path of ["phase-one/round-20261023d.md", "phase-two/round-20261023d.md", "disposition/round-20261023d.json"]) four.write(four.prefix + path, "Synthetic forbidden fourth evidence\n");
+  for (const path of ["phase-one/round-20261125d.md", "phase-two/round-20261125d.md", "disposition/round-20261125d.json"]) four.write(four.prefix + path, "Synthetic forbidden fourth evidence\n");
   four.commit("Synthetic fourth evidence"); failedV2(four, /unlisted fourth or renamed committed round/);
   const bound = fixtureV2({ count: 3 }); bound.record.rounds.push(structuredClone(bound.record.rounds[2])); bound.record.correctionBatches.push({ afterRound: 4, commits: bound.record.correctionBatches[2].commits });
   bound.refresh(); failedV2(bound, /bounded 2\+1 course/);
-  for (const path of ["phase-one/round-20261023d.md", "phase-two/round-20261023d.md", "disposition/round-20261023d.json"]) rmSync(join(four.root, four.prefix + path));
+  for (const path of ["phase-one/round-20261125d.md", "phase-two/round-20261125d.md", "disposition/round-20261125d.json"]) rmSync(join(four.root, four.prefix + path));
   four.commit("Synthetic deleted fourth evidence"); failedV2(four, /unlisted fourth or renamed committed round/); // deleting it cannot erase it
 });
 
