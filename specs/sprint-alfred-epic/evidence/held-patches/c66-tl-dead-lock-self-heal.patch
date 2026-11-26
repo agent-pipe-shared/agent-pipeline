@@ -1,0 +1,193 @@
+diff --git a/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs b/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs
+index 8ff3d7dc0..0a17d460a 100644
+--- a/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs
++++ b/plugins/pipeline-core/lib/session-authority-lock-wait.test.mjs
+@@ -14,6 +14,7 @@ import { createSessionAuthorityParticipantPorts } from "./session-authority-obse
+ import * as registry from "./session-authority-registry.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { createGovernanceScopeController } from "./governance-scope.mjs";
++import { defaultRetireRegistryLock } from "../scripts/dispatch-briefing-support-1.mjs";
+ import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
+ 
+ const { initializeSessionAuthorityRegistry, withSessionAuthorityBoundary } = registry;
+@@ -128,3 +129,38 @@ test("K12-5 a live holder's lock and the retired directories are untouched when
+   assert.throws(() => withSessionAuthorityBoundary({ repository }, () => "entered"), (error) => error.code === "SDC-LOCK-HELD");
+   assert.deepEqual(retiredNames(repository), seeded.slice().sort(), "no sweep runs while a live holder keeps the lock");
+ }));
++
++// C66 TL (toil T34, AC-175): a READER (the briefing build) retires a lock whose owner is provably gone, with the same dead-owner test and the
++// same retirement the boundary uses; a live, foreign-host, owner-less or old-but-live lock is never touched.
++const writeLock = (repository, owner) => writeFileSync(lockPathOf(repository), JSON.stringify({ schema: "pipeline.session-authority-lock.v2", repositorySha256: "a".repeat(64), nonce: "c".repeat(64), ...(owner === undefined ? {} : { owner }) }), { mode: 0o600, flag: "wx" });
++
++test("C66-TL-1 a lock whose owner is provably gone is moved aside by the reader, retained with its retire.json, never deleted", linuxOnly, () => fixture(({ root, repository }) => {
++  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
++  writeLock(repository, { pid: gone, hostSha256: sha(hostname()), process: { start: "1", bootSha256: own().bootSha256 }, acquiredAt: new Date(Date.now() - 3600000).toISOString() });
++  const result = defaultRetireRegistryLock(root);
++  assert.equal(result.status, "retired"); assert.equal(result.pid, gone);
++  assert.equal(existsSync(lockPathOf(repository)), false, "the lock is gone from its place");
++  const aside = join(repository.commonDir, result.aside);
++  assert.equal(existsSync(join(aside, "registry.lock")), true, "retained, never deleted");
++  assert.equal(existsSync(join(aside, "retire.json")), true);
++  assert.deepEqual(defaultRetireRegistryLock(root), { status: "absent" }, "a second reader finds nothing to retire");
++}));
++
++test("C66-TL-2 a live owner, an old but live owner, a foreign-host owner and an owner-less lock are kept untouched", linuxOnly, () => fixture(({ root, repository }) => {
++  const live = { pid: process.pid, hostSha256: sha(hostname()), process: { start: own().start, bootSha256: own().bootSha256 } };
++  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
++  const cases = [
++    ["live", { ...live, acquiredAt: new Date().toISOString() }],
++    ["old but live", { ...live, acquiredAt: new Date(Date.now() - 30 * 86400000).toISOString() }],
++    ["foreign host", { pid: gone, hostSha256: sha("another-host"), process: { start: "1", bootSha256: own().bootSha256 }, acquiredAt: new Date(Date.now() - 3600000).toISOString() }],
++    ["owner-less", undefined],
++    ["process fact missing", { pid: gone, hostSha256: sha(hostname()), acquiredAt: new Date(Date.now() - 3600000).toISOString() }],
++  ];
++  for (const [name, owner] of cases) {
++    writeLock(repository, owner);
++    assert.deepEqual(defaultRetireRegistryLock(root), { status: "kept" }, name);
++    assert.equal(existsSync(lockPathOf(repository)), true, `${name}: the lock stays`);
++    rmSync(lockPathOf(repository));
++  }
++  assert.deepEqual(existsSync(abandonedOf(repository)) ? retiredNames(repository) : [], [], "nothing was retired");
++}));
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index eeace9b0b..2d21566c8 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -29,7 +29,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
+ probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
+   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
+ 
+-binding prints a native dispatch binding and briefing skeleton as JSON; it writes no file.
++binding prints a native dispatch binding and briefing skeleton as JSON; it writes no file of the project (one write: a session-authority registry lock whose owner process is provably gone is retired, retained aside, and named in the warnings).
+   Required: --dispatch-id, --item, --agent-type, --model-id, --check.
+   Types: goldfish-implementor, goldfish-mechanic, goldfish-deep.
+   Optional: --root, repeated --path, --spec, --criterion, --recon-note.
+@@ -531,6 +531,23 @@ export function defaultRegistryLock(root) {
+   try { return sessionAuthorityRegistry.inspectSessionAuthorityLock({ repository: inspectSignedDescriptorCustodyRepository(root) }); } catch { return null; }
+ }
+ 
++/**
++ * C66 TL (toil T34): retires the registry lock of an owner that is provably gone, for a reader that must not wait on it. The dead-owner
++ * test is the registry's own (judgeSessionAuthorityLockOwner, the one heal and every boundary entry use), applied to a fresh observation
++ * inside the retirement, and the retirement is the registry's own (the lock moves aside with its retire.json, never deleted; a lock that
++ * changed meanwhile is put back). Every other owner (live, unverifiable, another host, none recorded) is answered `kept` and not touched.
++ * `retired` | `absent` | `kept`; null when the lock could not be read at all.
++ */
++export function defaultRetireRegistryLock(root) {
++  try {
++    const released = sessionAuthorityRegistry.releaseSessionAuthorityLock({ repository: inspectSignedDescriptorCustodyRepository(root),
++      reason: "the dispatch briefing build found the owner process of this lock gone",
++      judge: (value) => (sessionAuthorityRegistry.judgeSessionAuthorityLockOwner(value) === "dead" ? "dead" : "live") });
++    if (released.status === "released") return { status: "retired", aside: released.aside, pid: released.pid };
++    return { status: released.status === "absent" ? "absent" : "kept" };
++  } catch (error) { return error?.code === "SDC-LOCK-HELD" ? { status: "kept" } : null; }
++}
++
+ // The registry's own bound when it exports one (K12); a short fixed default otherwise, so this script never needs the
+ // registry module and the bound to be changed in the same commit.
+ export const REGISTRY_LOCK_WAIT_MS = Number.isSafeInteger(sessionAuthorityRegistry.SESSION_AUTHORITY_LOCK_WAIT_MS) ? sessionAuthorityRegistry.SESSION_AUTHORITY_LOCK_WAIT_MS : 1500;
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index 33e90067b..fe63f9cba 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
+ import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
+ import { readSpecAddenda } from "../lib/spec-addendum.mjs";
+ import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
+-import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope } from "./dispatch-briefing-support-1.mjs";
++import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope } from "./dispatch-briefing-support-1.mjs";
+ 
+ /** Invariants the host relies on that no flag combination should be able to break. */
+ export function assertBindingInvariants(binding) {
+@@ -522,11 +522,18 @@ export function generateDispatchBinding(options, deps = {}) {
+     const deadline = now() + REGISTRY_LOCK_WAIT_MS;
+     let lock = lockOf(root);
+     let waited = false;
++    // C66 TL (toil T34): a lock whose owner is provably gone is retired here, not left for a manual heal: it can never clear by waiting. The
++    // read-only probe (softRefusals) writes nothing and keeps its finding; any other owner keeps the refusal below.
++    if (lock?.status === "held" && lock.owner === "dead" && deps.softRefusals === undefined) {
++      const retired = (deps.retireRegistryLock ?? defaultRetireRegistryLock)(root);
++      if (retired?.status === "retired") warnings.push({ code: "DBG-REGISTRY-LOCK-RETIRED", message: `the session-authority registry lock held by ${lock.pid === null || lock.pid === undefined ? "an owner it does not record" : `pid ${lock.pid}`} (owner process gone, for ${lock.ageSeconds}s) was retired by this build, as heal does; it is retained aside${typeof retired.aside === "string" ? ` at ${retired.aside}` : ""}` });
++      if (retired?.status === "retired" || retired?.status === "absent") { lock = lockOf(root); waited = true; }
++    }
+     while ((lock?.status === "held" && lock.owner !== "dead") && now() < deadline) { pause(50); waited = true; lock = lockOf(root); }
+     if (lock?.status === "held") {
+       const holder = lock.pid === null || lock.pid === undefined ? "an owner it does not record" : `pid ${lock.pid}`;
+       refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}, for ${lock.ageSeconds}s) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
+-        ? "the owner is gone, so no wait will clear this: run `node <plugin-root>/scripts/session-authority-repair.mjs heal --root <repo>` (it retires a lock whose owner is provably gone), then retry this command"
++        ? `the owner is gone, so no wait will clear this and this build could not retire the lock itself: run \`node ${fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url))} heal --root ${root}\` (it retires a lock whose owner is provably gone), then retry this command`
+         : "this start was not consumed: dispatch starts go one after another, so retry this command (send the same prompt again) after the running start has settled; to wait longer run `node <plugin-root>/scripts/session-authority-repair.mjs wait --root <repo> --timeout 120`; if the owner cannot be judged run `... release-lock --root <repo> --no-pipeline-running --reason \"<why>\"`"}`);
+     }
+     if (waited || observationFault === "SDC-LOCK-HELD") {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index a101fa632..fc0be757b 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -11,7 +11,7 @@
+ import test, { after } from "node:test";
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { spawnSync } from "node:child_process";
+ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+@@ -585,9 +585,56 @@ test("K12 a lock that stays held refuses DBG-RULESET-LOCK-HELD naming the holder
+   // A lock whose owner is provably gone is not waited for and not answered with "wait": the refusal names the heal that retires it (live on
+   // Windows: a hook killed at the host limit left a lock "dead for 37230s" and the briefing named wait and release-lock only).
+   const dead = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+-    registryLock: () => heldLock({ owner: "dead", ageSeconds: 37230 }), now: () => 0, pause: () => { throw new Error("a dead owner is never waited for"); } }));
++    registryLock: () => heldLock({ owner: "dead", ageSeconds: 37230 }), retireRegistryLock: () => ({ status: "kept" }), now: () => 0, pause: () => { throw new Error("a dead owner is never waited for"); } }));
+   assert.equal(dead.code, "DBG-RULESET-LOCK-HELD", dead.message);
+-  assert.match(dead.message, /the owner is gone/u); assert.match(dead.message, /session-authority-repair\.mjs heal --root <repo>/u); assert.doesNotMatch(dead.message, /session-authority-repair\.mjs wait/u);
++  // C66 TL: where the refusal stays (the reader could not retire the lock) it names the exact heal argv, the repository root filled in.
++  assert.match(dead.message, /the owner is gone/u); assert.ok(dead.message.includes(`node ${join(HERE, "session-authority-repair.mjs")} heal --root ${realpathSync(fx.root)}`), dead.message); assert.doesNotMatch(dead.message, /<repo>|<plugin-root>/u); assert.doesNotMatch(dead.message, /session-authority-repair\.mjs wait/u);
++});
++
++// C66 TL (toil T34, AC-175): a reader that sees a registry lock whose owner is provably gone retires it itself, by the same dead-owner test
++// heal uses, and goes on; a live, unverifiable or foreign-host owner keeps the refusal, and the read-only probe never writes.
++const unavailableThenAvailable = () => { let calls = 0; return () => { calls += 1; return calls === 1 ? unavailableObserver() : availableObserver(); }; };
++
++test("C66 TL a lock whose owner is gone is retired by the briefing build, which warns and goes on with the loaded identity", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture();
++  let state = "held"; const retired = [];
++  const result = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableThenAvailable(), snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++    registryLock: () => (state === "held" ? heldLock({ owner: "dead", pid: 777, ageSeconds: 37230 }) : { status: "absent" }),
++    retireRegistryLock: (root) => { retired.push(root); state = "gone"; return { status: "retired", aside: "agent-pipeline/session-authority-abandoned/20261126000000000-abcd1234-registry-lock" }; },
++    now: () => 0, pause: () => { throw new Error("a dead owner is never waited for"); } }));
++  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 400));
++  assert.deepEqual(retired, [realpathSync(fx.root)]);
++  assert.equal(result.binding.rulesetSha, RULESET, "the loaded identity is read again after the retirement");
++  assert.equal(result.warnings.some((warning) => warning.code === "DBG-RULESET-FALLBACK"), false);
++  const warning = result.warnings.find((entry) => entry.code === "DBG-REGISTRY-LOCK-RETIRED");
++  assert.ok(warning, "the retirement is recorded in the output warnings");
++  assert.match(warning.message, /pid 777/u); assert.match(warning.message, /20261126000000000-abcd1234-registry-lock/u);
++});
++
++test("C66 TL a lock whose owner is live or cannot be judged is never retired by a reader and keeps its refusal", async () => {
++  const { runDispatchBriefing } = await lib();
++  for (const owner of ["live", "unknown"]) {
++    const fx = makeFixture();
++    let clock = 0;
++    const result = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++      registryLock: () => heldLock({ owner }), retireRegistryLock: () => { throw new Error(`a ${owner} owner must never be retired`); }, now: () => clock, pause: (ms) => { clock += ms; } }));
++    assert.equal(result.code, "DBG-RULESET-LOCK-HELD", `${owner}: ${result.message}`);
++  }
++});
++
++test("C66 TL the read-only probe (soft refusals) never retires a lock, and a retirement that fails keeps the refusal", async () => {
++  const { runDispatchBriefing } = await lib();
++  const fx = makeFixture();
++  const probe = runDispatchBriefing(argvOf(fx), depsOf(fx, { softRefusals: [], observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++    registryLock: () => heldLock({ owner: "dead" }), retireRegistryLock: () => { throw new Error("the probe writes nothing"); }, now: () => 0, pause: () => {} }));
++  assert.equal(probe.code, "DBG-RULESET-LOCK-HELD", probe.message);
++  for (const answer of [null, { status: "kept" }]) {
++    const failed = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
++      registryLock: () => heldLock({ owner: "dead" }), retireRegistryLock: () => answer, now: () => 0, pause: () => {} }));
++    assert.equal(failed.code, "DBG-RULESET-LOCK-HELD", failed.message);
++    assert.match(failed.message, /the owner is gone/u);
++  }
+ });
+ 
+ test("K12 a lock that clears within the wait changes nothing: the identity is read again and the loaded one is used", async () => {
