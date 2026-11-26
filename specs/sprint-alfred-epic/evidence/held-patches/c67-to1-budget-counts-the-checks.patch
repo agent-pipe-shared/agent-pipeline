@@ -1,0 +1,174 @@
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index a755eeef5..49cf46e89 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -258,9 +258,15 @@ export function buildBriefingPackageSkeleton(source) {
+ // PF-65: a package naming more delivery files than this, with no coordinator facts, makes a bounded implementor spend its tool budget on orientation.
+ export const ORIENTATION_PATH_BOUND = 6;
+ 
++/** The estimate floor 8 + 3 x delivery paths + 5 x targeted checks (C67 TO1, T38): the 5 calls per check are the RED run, the GREEN run, the final rerun, reading the result and one wait. */
++export function estimateFloor(pkg) {
++  return 8 + 3 * new Set(pkg.paths).size + 5 * (Array.isArray(pkg.targeted) ? pkg.targeted.length : 0);
++}
++
+ /**
+  * Advisory (never blocking) findings about a valid package, as {code, message} warnings: an orientation-heavy delivery
+- * without facts, then an estimate below the floor. The floor 8 + 3 x paths is an uncalibrated heuristic until recorded runs calibrate it.
++ * without facts, then an estimate below the floor. The floor 8 + 3 x paths + 5 x targeted checks (RED run, GREEN run, final rerun, reading the
++ * result, one wait per check) is an uncalibrated heuristic until recorded runs calibrate it.
+  */
+ export function packageAdvisories(pkg) {
+   const warnings = [];
+@@ -268,9 +274,9 @@ export function packageAdvisories(pkg) {
+   if (pathCount > ORIENTATION_PATH_BOUND && (pkg.facts === undefined || pkg.facts.length === 0)) {
+     warnings.push({ code: "DBG-PACKAGE-ORIENTATION-HEAVY", message: `the package names ${pathCount} delivery paths, above the bound ${ORIENTATION_PATH_BOUND}, and carries no coordinator facts, so the implementor will likely spend its tool budget on orientation; repair: add "facts" (what the coordinator already established) or split the outcome` });
+   }
+-  const floor = 8 + 3 * pathCount;
++  const floor = estimateFloor(pkg);
+   if (pkg.estimatedToolCalls === undefined || pkg.estimatedToolCalls < floor) {
+-    warnings.push({ code: "DBG-PACKAGE-ESTIMATE-LOW", message: `estimatedToolCalls ${pkg.estimatedToolCalls === undefined ? "is absent" : `${pkg.estimatedToolCalls} is below the floor`}; the floor for ${pathCount} delivery path(s) is ${floor} (8 + 3 x paths); repair: set "estimatedToolCalls" to at least ${floor}` });
++    warnings.push({ code: "DBG-PACKAGE-ESTIMATE-LOW", message: `estimatedToolCalls ${pkg.estimatedToolCalls === undefined ? "is absent" : `${pkg.estimatedToolCalls} is below the floor`}; the floor for ${pathCount} delivery path(s) is ${floor} (8 + 3 x paths + 5 x targeted checks); repair: set "estimatedToolCalls" to at least ${floor}` });
+   }
+   return warnings;
+ }
+@@ -739,6 +745,7 @@ ${meta.replace("Worktree: {{WORKTREE}}.", worktreeLine(pkg.runner))}- Model just
+ ${estimateLines}- Profile: standard. Closing allowance +5 for closing only.
+ - Admitted read idioms (budget hygiene): prefer native Read/Grep/Glob or plain \`rg -n\` (no \`-A\`/\`-B\`/\`--glob\`, no \`head -c\`, no \`;\`/\`&&\` chains) so grammar refusals do not spend tool budget.
+ - Never end a turn voluntarily while budget remains and work is unfinished; never background a job and end the turn before holding its result.
++- Suites stay in the foreground (C67 TO1): every targeted suite runs in the foreground with the bounded capture form's timeout; a suite already started is never moved to the background; the Goldfish does not hand back while a suite it started is still running; at a budget checkpoint it first finishes or stops the running suite and records its result.
+ - Critic is a batch gate, not an item-completion gate: report \`targeted delivery: green|blocked\`; batch review and acceptance stay pending.${pkg.parallelCorrection === true ? "\n- Parallel module correction (ADR-0114): this slice owns findings local to one architecture-separated module; trigger a stop condition rather than crossing into another module." : ""}
+ `;
+   if ((body.match(GENERATOR_MARKER_ANY) ?? []).length !== 0) {
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index 2d21566c8..a42b1590b 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -796,11 +796,14 @@ export function budgetEnforcementFor(runner) {
+ 
+ // C66 TC1 (T16, PO tile 2026-11-26): the start budget follows the briefed estimate: clamp(ceil(1.2 x estimate), the tier default, maxTurns - 15).
+ // The tier default is the floor and maxTurns - 15 the host ceiling (a ceiling below the tier default still wins, as before); no estimate keeps min(tier default, ceiling).
+-export function toolBudgetFor(agentType, maxTurns, estimatedToolCalls = undefined) {
++// C67 TO1 (T38): the input is the larger of the briefed estimate and the package's estimate floor (8 + 3 x paths + 5 x targeted checks), so a package
++// with many checks and a low estimate still starts with enough budget; the bounds above are unchanged.
++export function toolBudgetFor(agentType, maxTurns, estimatedToolCalls = undefined, floor = undefined) {
+   const cap = /≤(\d+) tool uses/u.exec(dispatchBudgetLineForRole(agentType) ?? "");
+   if (!cap) refuse("DBG-BUDGET-TIER", `no tool-budget tier cap is defined for ${agentType}`);
+   const tierCap = Number(cap[1]);
+-  const wanted = Number.isSafeInteger(estimatedToolCalls) && estimatedToolCalls > 0 ? Math.max(tierCap, Math.ceil(estimatedToolCalls * 1.2)) : tierCap;
++  const inputs = [estimatedToolCalls, floor].filter((value) => Number.isSafeInteger(value) && value > 0);
++  const wanted = inputs.length > 0 ? Math.max(tierCap, Math.ceil(Math.max(...inputs) * 1.2)) : tierCap;
+   const budget = Math.min(wanted, maxTurns - 15);
+   if (!Number.isSafeInteger(budget) || budget < 1) refuse("DBG-BUDGET-TIER", `${agentType} maxTurns ${maxTurns} leaves no tool budget after the 15-call reserve`);
+   return { tierCap, budget, checkpoint: Math.floor(budget * 0.8) };
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index cc3f30a2c..9c772a2b6 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -2085,28 +2085,66 @@ test("PF-65 more than 6 delivery paths without facts warn DBG-PACKAGE-ORIENTATIO
+   assert.equal(pf65Codes(runDispatchBriefing(atBound.argv, depsOf(atBound.fx))).includes("DBG-PACKAGE-ORIENTATION-HEAVY"), false);
+ });
+ 
+-test("PF-65 an estimate absent or below 8 + 3 x paths warns DBG-PACKAGE-ESTIMATE-LOW naming the floor; at or above it no warning", async () => {
++test("PF-65 / C67 TO1 an estimate absent or below 8 + 3 x paths + 5 x targeted checks warns DBG-PACKAGE-ESTIMATE-LOW naming the floor; at or above it no warning", async () => {
+   const { runDispatchBriefing } = await lib();
++  // the fixture names one delivery path and one targeted check: floor 8 + 3 + 5 = 16
+   const absent = packageFixture();
+   const absentResult = runDispatchBriefing(absent.argv, depsOf(absent.fx));
+   assert.equal(absentResult.ok, true, JSON.stringify(absentResult));
+   const warning = absentResult.warnings.find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW");
+   assert.ok(warning, JSON.stringify(absentResult.warnings));
+-  assert.match(warning.message, /11/u);
+-  const low = packageFixture({ estimatedToolCalls: 10 });
++  assert.match(warning.message, /16/u);
++  assert.match(warning.message, /5 x targeted checks/u);
++  const low = packageFixture({ estimatedToolCalls: 15 });
+   const lowResult = runDispatchBriefing(low.argv, depsOf(low.fx));
+   assert.equal(lowResult.ok, true, JSON.stringify(lowResult));
+   assert.ok(pf65Codes(lowResult).includes("DBG-PACKAGE-ESTIMATE-LOW"));
+-  const atFloor = packageFixture({ estimatedToolCalls: 11 });
++  const atFloor = packageFixture({ estimatedToolCalls: 16 });
+   assert.equal(pf65Codes(runDispatchBriefing(atFloor.argv, depsOf(atFloor.fx))).includes("DBG-PACKAGE-ESTIMATE-LOW"), false);
+-  const wide = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 19 });
++  const wide = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 24 });
+   const wideResult = runDispatchBriefing(wide.argv, depsOf(wide.fx));
+   assert.ok(pf65Codes(wideResult).includes("DBG-PACKAGE-ESTIMATE-LOW"));
+-  assert.match(wideResult.warnings.find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW").message, /20/u);
+-  const wideOk = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 20 });
++  assert.match(wideResult.warnings.find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW").message, /25/u);
++  const wideOk = packageFixture({ ...pf65Paths(4), estimatedToolCalls: 25 });
+   assert.equal(pf65Codes(runDispatchBriefing(wideOk.argv, depsOf(wideOk.fx))).includes("DBG-PACKAGE-ESTIMATE-LOW"), false);
+ });
+ 
++test("C67 TO1 T38 (a): the estimate floor is 8 + 3 x paths + 5 x targeted checks, for 0, 1 and 4 targeted checks", async () => {
++  const { packageAdvisories } = await buildLib();
++  const floorOf = (targeted) => {
++    const warning = packageAdvisories({ paths: ["a.mjs"], targeted, estimatedToolCalls: 1 }).find((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW");
++    assert.ok(warning);
++    return Number(/floor for \d+ delivery path\(s\) is (\d+)/u.exec(warning.message)[1]);
++  };
++  assert.equal(floorOf([]), 11, "no targeted check: 8 + 3");
++  assert.equal(floorOf(["c1"]), 16);
++  assert.equal(floorOf(["c1", "c2", "c3", "c4"]), 31, "8 + 3 + 20");
++  assert.equal(packageAdvisories({ paths: ["a.mjs"], targeted: ["c1", "c2", "c3", "c4"], estimatedToolCalls: 31 }).some((entry) => entry.code === "DBG-PACKAGE-ESTIMATE-LOW"), false);
++});
++
++test("C67 TO1 T38 (b): toolBudgetFor takes the larger of the estimate and the floor, inside the T16 bounds", async () => {
++  const { toolBudgetFor } = await import("./dispatch-briefing-support-1.mjs");
++  assert.equal(toolBudgetFor("goldfish-deep", 400, 100, 200).budget, 240, "floor 200 above estimate 100: ceil(1.2 x 200)");
++  assert.equal(toolBudgetFor("goldfish-deep", 400, 300, 200).budget, 360, "an estimate above the floor stays the input");
++  assert.equal(toolBudgetFor("goldfish-implementor", 400, 10, 100).budget, 120, "a low estimate with many checks starts at the floor-derived budget");
++  assert.equal(toolBudgetFor("goldfish-implementor", 400, undefined, 100).budget, 120, "no estimate: the floor alone");
++  assert.equal(toolBudgetFor("goldfish-implementor", 400, 10, 20).budget, toolBudgetFor("goldfish-implementor", 400).budget, "a small floor never lowers the tier default");
++  assert.equal(toolBudgetFor("goldfish-deep", 400, 10, 1000).budget, 385, "the host ceiling maxTurns - 15 stays the limit");
++  assert.equal(toolBudgetFor("goldfish-deep", 100, 10, 50).budget, 85, "a ceiling below the tier default wins");
++});
++
++test("C67 TO1 T38 (c): the rendered briefing keeps started suites in the foreground and forbids a hand-back while one runs", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx, argv } = packageFixture();
++  const result = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(result.ok, true, JSON.stringify(result));
++  const text = JSON.stringify(result);
++  assert.match(text, /every targeted suite runs in the foreground with the bounded capture form's timeout/u);
++  assert.match(text, /a suite already started is never moved to the background/u);
++  assert.match(text, /does not hand back while a suite it started is still running/u);
++  assert.match(text, /at a budget checkpoint it first finishes or stops the running suite and records its result/u);
++});
++
+ // --- PF-61 reader: a persisted background-Goldfish stop-failure diagnostic is surfaced as a non-blocking warning ---
+ 
+ const STOP_SCHEMA = "pipeline.native-goldfish-host-stop-failure.v1";
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index 339ae8eb1..8ff86b031 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -417,7 +417,11 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
+   line starting `CAPTURE-TIMEOUT` is printed.
+ - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
+   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
+-  sized for the closing ceremony, not for polling (T86).
++  sized for the closing ceremony, not for polling (T86). Every targeted suite runs in
++  the foreground with the bounded capture form's timeout; a suite already started is
++  never moved to the background; you do not hand back while a suite you started is
++  still running; at a budget checkpoint you first finish or stop the running suite
++  and record its result.
+ - Test fixtures MUST mirror the real harness contract: hook-input fixtures
+   include ABSOLUTE paths alongside relative ones — testing only the convenient
+   relative form is the fixture-blindness failure class.
+diff --git a/templates/prompts/goldfish-task.md b/templates/prompts/goldfish-task.md
+index 339ae8eb1..8ff86b031 100644
+--- a/templates/prompts/goldfish-task.md
++++ b/templates/prompts/goldfish-task.md
+@@ -417,7 +417,11 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
+   line starting `CAPTURE-TIMEOUT` is printed.
+ - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
+   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
+-  sized for the closing ceremony, not for polling (T86).
++  sized for the closing ceremony, not for polling (T86). Every targeted suite runs in
++  the foreground with the bounded capture form's timeout; a suite already started is
++  never moved to the background; you do not hand back while a suite you started is
++  still running; at a budget checkpoint you first finish or stop the running suite
++  and record its result.
+ - Test fixtures MUST mirror the real harness contract: hook-input fixtures
+   include ABSOLUTE paths alongside relative ones — testing only the convenient
+   relative form is the fixture-blindness failure class.
