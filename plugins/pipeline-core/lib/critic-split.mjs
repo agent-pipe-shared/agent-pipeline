@@ -302,6 +302,8 @@ function priorFindingPaths(root, base) {
       const parsed = JSON.parse(readFileSync(join(store, name, "result.json"), "utf8"));
       const body = parsed?.body ?? parsed;
       if (body?.candidate?.commit !== base || !Array.isArray(body?.verdict?.findings)) continue;
+      // C66 TF1 (3): a round with unreviewed entries is not a finding-set round: its unreviewed entries are exempt from the single-Critic collapse (an empty set collapses nothing).
+      if (Array.isArray(body.unreviewedEntries) && body.unreviewedEntries.length > 0) return cited;
       for (const finding of body.verdict.findings) for (const { path } of extractFindingCitations(finding)) cited.add(path);
       return cited;
     }
@@ -546,8 +548,11 @@ export function splitChildUnusable(split, entryId, verdict) {
  * findings cite only paths of another entry, and a finding id that appears twice. Never throws.
  * @returns `{ ok: true, verdict, findingIds }` or `{ ok: false, code, message }`
  */
-export function mergeSplitVerdicts(split, children, exception = null) {
+export function mergeSplitVerdicts(split, children, exception = null, options = null) {
   try {
+    // C66 TF1 (1): `options.partial === true` merges the USABLE children only. Every entry without a usable return (no child, or an unusable one: `splitChildUnusable`) is returned in
+    // `unreviewed` as `{ entryId, paths }` and the merged verdict is never a pass; at least one usable child is required. Every other refusal below stands.
+    const partial = options?.partial === true;
     const problem = criticSplitProblem(split);
     if (problem !== null) return fail("CSM-SPLIT-INVALID", problem, "pass the split object exactly as the Critic preflight printed it");
     // C33A (PO exception, scope entries): `exception` is `{ entries }` of a VERIFIED exception (the caller checked its approval). The named entries take no child verdict: an entry whose
@@ -568,7 +573,10 @@ export function mergeSplitVerdicts(split, children, exception = null) {
       if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
       byEntry.set(entryId, verdict);
     }
-    const reviewed = split.entries.filter((entry) => !excepted.includes(entry.id));
+    const covered = split.entries.filter((entry) => !excepted.includes(entry.id));
+    const unreviewedEntries = partial ? covered.filter((entry) => !byEntry.has(entry.id) || splitChildUnusable(split, entry.id, byEntry.get(entry.id)) !== null) : [];
+    const reviewed = covered.filter((entry) => !unreviewedEntries.includes(entry));
+    if (partial && reviewed.length === 0) return fail("CSM-CHILD-MISSING", "no usable child verdict was given for any entry", "a partial round needs at least one entry reviewed by a usable return; dispatch the Critics, or start a fresh Critic for the entries whose return is unusable");
     const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
     if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
     const seen = new Map();
@@ -588,13 +596,17 @@ export function mergeSplitVerdicts(split, children, exception = null) {
     const ordered = reviewed.map((entry) => byEntry.get(entry.id));
     const findings = ordered.flatMap((verdict) => verdict.findings).map((finding, index) => ({ finding, index }))
       .sort((left, right) => SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity] || left.index - right.index).map(({ finding }) => finding);
-    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), verdict: {
+    const open = unreviewedEntries.length > 0;
+    // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.
+    const worst = ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0];
+    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }),
+      ...(open ? { unreviewed: unreviewedEntries.map((entry) => ({ entryId: entry.id, paths: [...entry.paths] })) } : {}), verdict: {
       findings,
       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
-      trajectory_verdict: ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0],
-      trajectory_evidence: ordered.map((verdict) => verdict.trajectory_evidence).join("\n"),
+      trajectory_verdict: open && TRAJECTORY_RANK[worst] < TRAJECTORY_RANK["not verifiable"] ? "not verifiable" : worst,
+      trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : [])].join("\n"),
       briefing_violations: unique(ordered.flatMap((verdict) => verdict.briefing_violations)),
-      pass: ordered.every((verdict) => verdict.pass),
+      pass: !open && ordered.every((verdict) => verdict.pass),
     } };
   } catch { return fail("CSM-SPLIT-INVALID", "the split or a child verdict could not be read", "pass the split and the verdicts exactly as printed and returned"); }
 }

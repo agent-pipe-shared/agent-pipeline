@@ -428,3 +428,112 @@ test("C66 CD1 (4) the one-entry delta keeps the one-Critic file bound: more chan
     assert.ok(split.entries.every((entry) => entry.paths.length <= SPLIT_MAX_CHANGED_FILES));
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+// C66 TF1 (AC-175, existing accepted criterion; PO decision 2026-11-25: a split round with partly usable returns counts as round 1, its unreviewed entries enter the delta scope).
+// Criterion-bound cases written before the code. Coverage never shrinks: every entry is reviewed by a usable child or listed as unreviewed; ADR-0110 stays the only way to skip an entry.
+const tf1Split = () => ({ ...cd1Split(), changedFileCount: 3, entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs", "src/b2.mjs"]), cd1Entry("c", ["src/c.mjs"])] });
+const PARTIAL = { partial: true };
+const tf1Major = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
+
+test("C66 TF1 (1) a partial merge takes the usable children, lists every entry without a usable return as unreviewed with its paths, and is never a pass", () => {
+  const split = tf1Split();
+  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }], null, PARTIAL);
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.deepEqual(merged.unreviewed, [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }, { entryId: "c", paths: ["src/c.mjs"] }]);
+  assert.equal(merged.verdict.pass, false, "an unreviewed entry is never treated as passed");
+  assert.notEqual(merged.verdict.trajectory_verdict, "consistent");
+  assert.match(merged.verdict.trajectory_evidence, /unreviewed[\s\S]*b[\s\S]*c/u, "the merged evidence names the unreviewed entries");
+  // Without the partial option the merge refuses a missing child exactly as before.
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }]).code, "CSM-CHILD-MISSING");
+  // A partial merge with nothing unreviewed is the plain merge, byte for byte (no unreviewed key, pass kept).
+  const all = [["a"], ["b"], ["c"]].map(([id]) => ({ entryId: id, verdict: cd1Verdict(id) }));
+  const plain = splitLib.mergeSplitVerdicts(split, all);
+  assert.deepEqual(splitLib.mergeSplitVerdicts(split, all, null, PARTIAL), plain);
+  assert.equal(plain.verdict.pass, true);
+});
+
+test("C66 TF1 (1) a FAIL child stays FAIL in a partial merge; an unusable child counts as unreviewed; no usable child, an unattributed child or a duplicate still refuses", () => {
+  const split = tf1Split();
+  const fail = cd1Verdict("a", { pass: false, findings: [tf1Major] });
+  const failed = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: fail }, { entryId: "b", verdict: cd1Verdict("b") }], null, PARTIAL);
+  assert.equal(failed.ok, true);
+  assert.equal(failed.verdict.pass, false);
+  assert.deepEqual(failed.verdict.findings, [tf1Major], "the FAIL child's finding is kept");
+  assert.deepEqual(failed.unreviewed.map((item) => item.entryId), ["c"]);
+  // The pass-true-against-a-major return of b is unusable (CSM-CHILD-INVALID): in a partial merge b is unreviewed, its findings are dropped with it.
+  const contradiction = cd1Verdict("b", { findings: [{ ...tf1Major, evidence: "src/b.mjs:2" }] });
+  assert.equal(splitLib.splitChildUnusable(split, "b", contradiction), "CSM-CHILD-INVALID");
+  const dropped = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "b", verdict: contradiction }, { entryId: "c", verdict: cd1Verdict("c") }], null, PARTIAL);
+  assert.equal(dropped.ok, true, JSON.stringify(dropped));
+  assert.deepEqual(dropped.unreviewed.map((item) => item.entryId), ["b"]);
+  assert.deepEqual(dropped.verdict.findings, []);
+  assert.equal(dropped.verdict.pass, false);
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "b", verdict: contradiction }, { entryId: "c", verdict: cd1Verdict("c") }]).code, "CSM-CHILD-INVALID", "the plain merge still refuses it");
+  // At least one usable child is needed: nothing reviewed is not a partial round.
+  assert.equal(splitLib.mergeSplitVerdicts(split, [], null, PARTIAL).code, "CSM-CHILD-MISSING");
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "b", verdict: contradiction }], null, PARTIAL).code, "CSM-CHILD-MISSING");
+  // The other refusals stay: a duplicate child, an unknown entry, a usable child that does not start with its own scope marker.
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "a", verdict: cd1Verdict("a") }], null, PARTIAL).code, "CSM-CHILD-DUPLICATE");
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "zz", verdict: cd1Verdict("a") }], null, PARTIAL).code, "CSM-CHILD-UNKNOWN");
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a", { trajectory_evidence: "no marker" }) }], null, PARTIAL).code, "CSM-CHILD-UNATTRIBUTED");
+});
+
+test("C66 TF1 (1) an entry a PO exception names is not unreviewed; the entries beyond it without a usable return still are", () => {
+  const split = tf1Split();
+  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }], { entries: ["b"] }, PARTIAL);
+  assert.equal(merged.ok, true, JSON.stringify(merged));
+  assert.deepEqual(merged.unreviewed.map((item) => item.entryId), ["c"]);
+  assert.deepEqual(merged.excepted, ["b"]);
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "c", verdict: cd1Verdict("c") }], { entries: ["b"] }, PARTIAL).unreviewed, undefined);
+});
+
+// The same packet id is rewritten, so a later call replaces the earlier prior round.
+function tf1PriorResult(root, base, round1Base, unreviewed, evidences = []) {
+  const common = git(root, ["rev-parse", "--git-common-dir"]);
+  const dir = join(root, common, "agent-pipeline", "critic-packets", "e".repeat(32));
+  mkdirSync(dir, { recursive: true });
+  const findings = evidences.map((evidence) => ({ severity: "major", gap: "g", risk: "r", evidence, spec_ref: "AC-1" }));
+  writeFileSync(join(dir, "result.json"), JSON.stringify({ candidate: { commit: base }, reviewRange: { base: round1Base, commit: base }, verdict: { findings }, ...(unreviewed === undefined ? {} : { unreviewedEntries: unreviewed }) }));
+  return join(root, common, "agent-pipeline", "critic-packets");
+}
+
+test("C66 TF1 (3) the unreviewed entries of the consumed round are exempt from the single-Critic collapse of a delta round", () => {
+  const fx = rangeFixture(many(15, 300));
+  try {
+    const delta = { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } };
+    const paths = Object.keys(fx.files);
+    const cited = paths.map((path) => `${path}:3`);
+    tf1PriorResult(fx.root, fx.result.base.commit, "f".repeat(40), undefined, cited);
+    assert.equal(buildCriticSplit({ root: fx.root, result: delta }), null, "SETUP: the CD1 collapse applies to a prior round without unreviewed entries");
+    tf1PriorResult(fx.root, fx.result.base.commit, "f".repeat(40), [{ entryId: "b", paths: [paths[0]] }], cited);
+    assert.ok(buildCriticSplit({ root: fx.root, result: delta }) !== null, "the same prior round with unreviewed entries is not collapsed into one Critic");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C66 TF1 (3) deriveCriticDeltaTargets adds the unreviewed paths and reviews them against the FULL round-1 range, not only the correction diff", async () => {
+  const { deriveCriticDeltaTargets } = await import("./critic-delta-targets.mjs");
+  const root = mkdtempSync(join(tmpdir(), "critic-delta-tf1-"));
+  try {
+    git(root, ["init", "-q"]);
+    mkdirSync(join(root, "src"), { recursive: true });
+    writeFileSync(join(root, "README.md"), "x\n");
+    const round1Base = commit(root, "round1-base");
+    writeFileSync(join(root, "src", "x.mjs"), lines(20));
+    writeFileSync(join(root, "src", "y.mjs"), lines(30));
+    const round1 = commit(root, "round1-candidate");
+    writeFileSync(join(root, "src", "x.mjs"), `${lines(20)}export const fixed = 1;\n`);
+    const corrected = commit(root, "correction");
+    const controlRoot = tf1PriorResult(root, round1, round1Base, [{ entryId: "b", paths: ["src/y.mjs"] }]);
+    const manifest = deriveCriticDeltaTargets({ root, base: round1, candidate: corrected, round: 2, controlRoot });
+    assert.deepEqual(manifest.unreviewedPaths, ["src/y.mjs"]);
+    assert.deepEqual(manifest.changedPaths, ["src/x.mjs", "src/y.mjs"], "the unreviewed path joins the delta scope although the correction did not touch it");
+    assert.ok(manifest.diffHunks.some((hunk) => hunk.path === "src/y.mjs" && hunk.newStart === 1 && hunk.newLines === 30), "its hunks are those of the full round-1 range");
+    assert.ok(manifest.diffHunks.some((hunk) => hunk.path === "src/x.mjs" && hunk.newStart === 21), "the correction diff keeps its own hunks");
+    assert.equal(JSON.stringify(manifest).includes("round1-candidate"), false, "still prose-free");
+    // A parent without unreviewed entries yields the manifest of today: no new key.
+    const plain = tf1PriorResult(root, round1, round1Base, undefined);
+    const unchanged = deriveCriticDeltaTargets({ root, base: round1, candidate: corrected, round: 2, controlRoot: plain });
+    assert.equal(Object.hasOwn(unchanged, "unreviewedPaths"), false);
+    assert.deepEqual(unchanged.changedPaths, ["src/x.mjs"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

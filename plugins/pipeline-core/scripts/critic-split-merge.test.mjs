@@ -201,3 +201,28 @@ test("C66-WP7 F8: an absolute path inside the repository is accepted for --split
     assert.match(outside.message, /inside the repository/u);
   });
 });
+
+// C66 TF1 (2) (AC-175, existing accepted criterion): --partial merges the usable children of a split round and lists every entry without a usable return; it is never a pass.
+test("C66-TF1 --partial merges the usable children, lists the unreviewed entries with their paths and writes a verdict that is not a pass; without it the missing child still refuses", () => {
+  withRoot((root, write) => {
+    const core = write("core.json", t29Usable("core"));
+    const plain = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`]));
+    assert.equal(plain.code, "CSM-CHILD-MISSING");
+    assert.match(plain.message, /--partial/u, "the refusal names the partial merge as an alternative to a fresh Critic for the missing entry");
+    const partial = runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`, "--partial", "--out", "scratch/merged.json"]);
+    assert.equal(partial.exitCode, 0, partial.stderr);
+    const out = JSON.parse(partial.stdout);
+    assert.equal(out.status, "merged");
+    assert.deepEqual(out.unreviewedEntries, [{ entryId: "api", paths: ["src/api/m.mjs"] }]);
+    assert.equal(out.verdict.pass, false);
+    assert.equal(out.verdictPath, "scratch/merged.json");
+    // Nothing usable is not a partial round; --partial takes no value and is not repeated.
+    assert.equal(refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--partial"])).code, "CSM-CHILD-MISSING");
+    assert.equal(refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`, "--partial", "--partial"])).code, "CSM-USAGE");
+    // Every usable return: the plain merge, no unreviewedEntries key, pass kept.
+    const api = write("api.json", t29Usable("api"));
+    const full = JSON.parse(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${api}`, "--child", `core=${core}`, "--partial"]).stdout);
+    assert.equal(Object.hasOwn(full, "unreviewedEntries"), false);
+    assert.equal(full.verdict.pass, true);
+  });
+});

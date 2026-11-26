@@ -3624,3 +3624,97 @@ test("C34-RSW mid-flight runner switch: open Claude split packet with 2 settled 
     assert.equal(finalized.output.receipt.session.id, "agy-session-rsw-1");
   } finally { cleanup(fx); }
 });
+
+// C66 TF1 (AC-175, existing accepted criterion; PO decision 2026-11-25): a split round with partly usable child returns finalizes as round 1 and records every entry without a usable
+// return as unreviewed; the round is never a pass. Criterion-bound cases written before the code. The origin gate is exercised directly: a finalize walk needs the finalizer script to
+// pass the typed input (see the notes of the held patch).
+async function tf1Gate() {
+  const { originGate } = await import("./session-critic-finalizer-cli-support.mjs");
+  const { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA } = await import("../lib/critic-source-return.mjs");
+  const { CRITIC_SPLIT_SCHEMA, criticSplitDigest, mergeSplitVerdicts } = await import("../lib/critic-split.mjs");
+  const entry = (id, paths) => ({ id, moduleId: null, paths, scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `Batch scope: ${id}` });
+  const split = { schema: CRITIC_SPLIT_SCHEMA, base: "1".repeat(40), candidate: "2".repeat(40), maxChangedFiles: 18, changedFileCount: 3, plan: { status: "none", path: null },
+    entries: [entry("a", ["src/a.mjs"]), entry("b", ["src/b.mjs", "src/b2.mjs"]), entry("c", ["src/c.mjs"])] };
+  const splitSha256 = criticSplitDigest(split);
+  const query = { packetId: "a".repeat(32), packetDigest: "b".repeat(64), claimant: { runner: "claude", adapter: "native" }, sessionId: "sess-tf1", verdictSha256: "0".repeat(64) };
+  const verdict = (id, over = {}) => ({ findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "consistent", trajectory_evidence: `scope:${id} checked`, briefing_violations: [], pass: true, ...over });
+  const record = (entryId, value) => ({ schema: CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, issuer: "source", packetId: query.packetId, packetDigest: query.packetDigest, claimant: query.claimant, sessionId: query.sessionId,
+    verdictSha256: createHash("sha256").update(canonicalJson(value)).digest("hex"), issuedAtMs: 1000, expiresAtMs: 5000, splitSha256, entryId, verdict: value });
+  const gate = (records, children, context = {}) => {
+    const merged = mergeSplitVerdicts(split, children, null, { partial: true });
+    return originGate(query, {}, { readSplitSourceReturnsFn: () => records, originNowMsFn: () => 2000 }, "unused-control-root", { split, splitSha256, verdict: context.verdict ?? merged.verdict, ...context.extra });
+  };
+  return { split, verdict, record, gate, mergeSplitVerdicts };
+}
+const tf1Code = (code) => (error) => error instanceof SessionCriticFinalizerError && error.code === code;
+
+test("C66 TF1 (1) the split origin gate finalizes a partly usable round only when the context accepts it, and then hands back every unreviewed entry with its paths", async () => {
+  const { split, verdict, record, gate } = await tf1Gate();
+  const one = [record("a", verdict("a"))];
+  const children = [{ entryId: "a", verdict: verdict("a") }];
+  // Today's behavior without the typed input: a missing child refuses.
+  assert.throws(() => gate(one, children), tf1Code("SCF-SPLIT-CHILD-MISSING"));
+  const accepted = gate(one, children, { extra: { acceptPartial: true } });
+  assert.equal(accepted.independence, "source-issued-origin");
+  assert.deepEqual(accepted.unreviewedEntries, [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }, { entryId: "c", paths: ["src/c.mjs"] }]);
+  // The finalized verdict must be the partial merge of exactly the returned children: a pass of the same children is refused.
+  const claimsPass = { ...verdict("a"), trajectory_evidence: "scope:a checked" };
+  assert.throws(() => gate(one, children, { extra: { acceptPartial: true }, verdict: claimsPass }), tf1Code("SCF-SPLIT-MERGE-MISMATCH"));
+  // Every usable return keeps the plain path: nothing is unreviewed, no field.
+  const all = ["a", "b", "c"];
+  const full = gate(all.map((id) => record(id, verdict(id))), all.map((id) => ({ entryId: id, verdict: verdict(id) })), { extra: { acceptPartial: true } });
+  assert.equal(Object.hasOwn(full, "unreviewedEntries"), false);
+  assert.equal(full.independence, "source-issued-origin");
+  assert.equal(split.entries.length, 3);
+});
+
+test("C66 TF1 (1) the split origin gate counts an unusable return as unreviewed, keeps refusing a round without one usable child, and keeps the shopping ban", async () => {
+  const { verdict, record, gate } = await tf1Gate();
+  const bad = verdict("b", { findings: [{ gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:1", spec_ref: "AC-1" }] }); // pass true against a major: unusable
+  const records = [record("a", verdict("a")), record("b", bad), record("c", verdict("c"))];
+  const children = [{ entryId: "a", verdict: verdict("a") }, { entryId: "b", verdict: bad }, { entryId: "c", verdict: verdict("c") }];
+  assert.throws(() => gate(records, children), tf1Code("SCF-SPLIT-MERGE"), "without the typed input an unusable child refuses as before");
+  const accepted = gate(records, children, { extra: { acceptPartial: true } });
+  assert.deepEqual(accepted.unreviewedEntries, [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }]);
+  // No usable child at all: nothing was reviewed, so no partial round.
+  assert.throws(() => gate([record("b", bad)], [{ entryId: "b", verdict: bad }], { extra: { acceptPartial: true }, verdict: verdict("a") }), tf1Code("SCF-SPLIT-MERGE"));
+  // Two records for one entry stay a duplicate, partial or not.
+  assert.throws(() => gate([record("a", verdict("a")), record("a", verdict("a", { deliberately_not_flagged: ["second run"] }))], children, { extra: { acceptPartial: true } }), tf1Code("SCF-SPLIT-DUPLICATE-ENTRY"));
+});
+
+test("C66 TF1 (1) the result and receipt carry the optional unreviewedEntries; a receipt with it is never a pass and the field is validated", async () => {
+  const { receiptFor, validateResult } = await import("../lib/critic-session-result.mjs");
+  const read = await import("../lib/session-critic-finalizer-read.mjs");
+  const { SESSION_PACKET_BINDING_SCHEMA } = await import("../lib/critic-packet-preflight-read.mjs");
+  const { SESSION_CRITIC_ASSURANCE, validateSessionCriticReceipt } = read;
+  const oid = (char) => char.repeat(40), digest = (char) => char.repeat(64);
+  const verdict = { findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "not verifiable", trajectory_evidence: "scope:a checked\nunreviewed entries: b", briefing_violations: [], pass: false };
+  const unreviewed = [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }];
+  const packet = { packetId: "a".repeat(32), request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "sess-tf1", preflightSha256: digest("e"), assurance: SESSION_CRITIC_ASSURANCE, freshContext: true, historyInherited: false, mayDelegate: false } },
+    route: { projectionDigest: digest("e"), assurance: SESSION_CRITIC_ASSURANCE }, candidate: { base: oid("1"), commit: oid("2"), tree: oid("3") }, diff: { base: oid("1"), commit: oid("2"), sha256: digest("c") }, ruleset: { oid: oid("4") } };
+  const result = { schema: "pipeline.session-critic-result.v1", packetId: packet.packetId, packetDigest: digest("b"), session: { id: "sess-tf1", freshContext: true, historyInherited: false, mayDelegate: false }, independence: "source-issued-origin",
+    candidate: packet.candidate, reviewRange: { base: oid("1"), commit: oid("2"), diffSha256: digest("c") }, rulesetSha: oid("4"), assurance: SESSION_CRITIC_ASSURANCE, splitSha256: digest("d"), verdict, unreviewedEntries: unreviewed };
+  assert.equal(validateResult(result, packet, digest("b")), result, "a partial result with the field validates");
+  const receipt = receiptFor(result);
+  assert.deepEqual(receipt.unreviewedEntries, unreviewed);
+  assert.equal(receipt.reviewPass, false);
+  assert.equal(validateSessionCriticReceipt(receipt), receipt);
+  // The field without a split round, with a pass, empty, repeated, or with another shape refuses; a result without the field is the result of today.
+  const refusedResult = (over) => assert.throws(() => validateResult({ ...result, ...over }, packet, digest("b")), tf1Code("SCF-RESULT-BINDING"));
+  refusedResult({ splitSha256: undefined });
+  refusedResult({ unreviewedEntries: [] });
+  refusedResult({ unreviewedEntries: [...unreviewed, ...unreviewed] });
+  refusedResult({ unreviewedEntries: [{ entryId: "b", paths: [] }] });
+  refusedResult({ unreviewedEntries: [{ entryId: "B", paths: ["src/b.mjs"] }] });
+  refusedResult({ unreviewedEntries: [{ entryId: "b", paths: ["src/b.mjs"], note: "x" }] });
+  assert.throws(() => validateResult({ ...result, verdict: { ...verdict, pass: true, trajectory_verdict: "consistent" } }, packet, digest("b")), tf1Code("SCF-RESULT-BINDING"), "an unreviewed entry is never a pass");
+  const { unreviewedEntries: _unreviewed, ...plain } = result;
+  assert.equal(validateResult(plain, packet, digest("b")), plain);
+  assert.equal(Object.hasOwn(receiptFor(plain), "unreviewedEntries"), false);
+  const refusedReceipt = (over) => assert.throws(() => validateSessionCriticReceipt({ ...receipt, ...over }), tf1Code("SCF-RECEIPT"));
+  refusedReceipt({ reviewPass: true });
+  refusedReceipt({ splitSha256: undefined });
+  refusedReceipt({ unreviewedEntries: [] });
+  refusedReceipt({ unreviewedEntries: [{ entryId: "b", paths: ["src/b.mjs"] }, { entryId: "b", paths: ["src/c.mjs"] }] });
+  refusedReceipt({ unreviewedEntries: [{ entryId: "b" }] });
+});

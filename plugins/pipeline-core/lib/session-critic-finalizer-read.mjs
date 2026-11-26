@@ -77,12 +77,25 @@ export function validPoExceptionFragment(fragment) {
     && SHA256.test(fragment.approvalSha256) && SHA256.test(fragment.requestSha256) && PO_EXCEPTION_MODES.includes(fragment.mode)
     && validPoExceptionReason(fragment.reason) && validPoExceptionScope(fragment.scope) && validPoExceptionFindings(fragment.openFindings);
 }
+/**
+ * C66 TF1 (1): the optional `unreviewedEntries` of a result and receipt: the split entries of a partly finalized round that had no usable child return, each as `{ entryId, paths }`.
+ * One to 256 entries with unique ids, each with one to 4096 unique non-empty one-line paths. The binding rules (split round, never a pass) are checked by the two callers.
+ */
+export function validUnreviewedEntries(entries) {
+  return Array.isArray(entries) && entries.length >= 1 && entries.length <= 256
+    && entries.every((entry) => exact(entry, ["entryId", "paths"]) && typeof entry.entryId === "string" && PO_EXCEPTION_ENTRY_ID.test(entry.entryId)
+      && Array.isArray(entry.paths) && entry.paths.length >= 1 && entry.paths.length <= 4096 && new Set(entry.paths).size === entry.paths.length
+      && entry.paths.every((path) => typeof path === "string" && path.length >= 1 && path.length <= 500 && !/[\u0000-\u001f\u007f]/u.test(path)))
+    && new Set(entries.map((entry) => entry.entryId)).size === entries.length;
+}
 export function validateSessionCriticReceipt(receipt) {
   // G20-72: a split round's receipt also carries the digest of the split its admission bound; a receipt without it verifies exactly as before.
-  const optionalKeys = ["independence", "splitSha256", "poException"].filter((key) => Object.hasOwn(receipt ?? {}, key));
+  const optionalKeys = ["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(receipt ?? {}, key));
   const exception = receipt?.poException;
   if (!exact(receipt, [...RECEIPT_KEYS, ...optionalKeys]) || receipt.schema !== SESSION_CRITIC_RECEIPT_SCHEMA
     || !(receipt.splitSha256 === undefined || SHA256.test(receipt.splitSha256))
+    // C66 TF1: recorded unreviewed entries belong to a split round, are well formed and make the round a non-pass.
+    || (Object.hasOwn(receipt, "unreviewedEntries") && (!validUnreviewedEntries(receipt.unreviewedEntries) || receipt.splitSha256 === undefined || receipt.reviewPass !== false || exception?.scope?.kind === "round"))
     // C33A: the fragment, the independence value and the session id come together; a round-scope exception is graded PASS and counts its open findings, no more.
     || (exception !== undefined && (!validPoExceptionFragment(exception) || !PO_EXCEPTION_SESSION_ID.test(receipt.session?.id ?? "")
       || receipt.verdictSha256 !== exception.requestSha256 || !Number.isSafeInteger(receipt.findingCount) || receipt.findingCount < exception.openFindings.length

@@ -6,6 +6,9 @@
  * Usage: node critic-split-merge.mjs --root <repo> --packet <packetId> [--out <merged verdict file>]
  *    or: node critic-split-merge.mjs --root <repo> --split <split file> --child <entryId>=<verdict file> [--child ...] [--out <merged verdict file>]
  *
+ * `--partial` (either form, no value; C66 TF1): merge only the USABLE children; every entry without a usable return is listed in `unreviewedEntries` (entry id and paths) and the merged verdict is
+ * never a pass. At least one usable child is required. Without it a missing or unusable child refuses as before.
+ *
  * `--packet` reads the admitted split and every child's verdict from the packet's Source return records, so no verdict is copied by hand (candidate 21b). The second form is for a
  * child that has no Source return.
  *
@@ -62,7 +65,9 @@ function problemText(problems) {
  * (SCF-SPLIT-CHILD-MISSING), so no acknowledgement closes a partial round. The packet route only: the hand-fed route may hold no record at all.
  */
 const MISSING_CHILD_ROUTE_TAIL = " Where the repair does not apply (or on a runner without the budget guard), the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
-const FREE_TEXT_REFUSED = ". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
+// C66 TF1 (2): the alternative to another Critic run for an entry that has no usable return: merge the usable children (the finalizer takes that round as round 1; every entry without a usable return is recorded as unreviewed and enters the next delta round).
+const PARTIAL_ROUTE = " Or merge only the usable children with --partial: each entry without a usable return is recorded as unreviewed and is reviewed in the next delta round; that round is never a pass.";
+const FREE_TEXT_REFUSED =". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
 
 /**
  * C33-CRR1 (PO 2026-11-20): the generated repair resume of ONE Critic whose final message failed the verdict schema. The grant carries the code as its reason (closed set in
@@ -95,7 +100,7 @@ function readJsonFile(root, path, label) {
 /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
 function mergeRepairSuffix(code, input, root, cause) {
   if (cause === "briefing-violation") return ""; // C66 WP-7: the library message already names the repair (briefing, then rerun of that entry); a resume cannot fix a defective briefing
-  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
+  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}${PARTIAL_ROUTE}` : `${repairRoute(code, root)}${PARTIAL_ROUTE}`;
   if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
   return "";
 }
@@ -108,6 +113,13 @@ export function runCriticSplitMergeCli(argv) {
     const flags = { child: [] };
     for (let index = 0; index < argv.length; index += 2) {
       const flag = argv[index], value = argv[index + 1];
+      // C66 TF1 (2): `--partial` is the one flag without a value.
+      if (flag === "--partial") {
+        if (flags.partial === true) throw new MergeUsageError(`--partial was given twice; repair: ${USAGE}`);
+        flags.partial = true;
+        index -= 1;
+        continue;
+      }
       if (!["--root", "--packet", "--split", "--child", "--out", "--po-exception"].includes(flag) || typeof value !== "string") throw new MergeUsageError(`unknown or valueless argument ${JSON.stringify(String(flag).slice(0, 40))}; repair: ${USAGE}`);
       if (flag === "--child") flags.child.push(value);
       else if (Object.hasOwn(flags, flag.slice(2))) throw new MergeUsageError(`${flag} was given twice; repair: ${USAGE}`);
@@ -136,7 +148,7 @@ export function runCriticSplitMergeCli(argv) {
       if (cleared.request.scope.kind !== "entries" || cleared.request.scope.splitSha256 !== criticSplitDigest(input.split)) throw new MergeUsageError("the PO exception does not name entries of this packet's admitted split; repair: write the exception request for scope entries of this packet", "CPE-SCOPE");
       exception = { entries: cleared.request.scope.entries };
     }
-    const merged = mergeSplitVerdicts(input.split, input.children, exception);
+    const merged = mergeSplitVerdicts(input.split, input.children, exception, flags.partial === true ? { partial: true } : null);
     if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root, merged.cause)}` })}\n` };
     if (flags.out !== undefined) {
       const out = repoFile(root, flags.out, "--out");
@@ -144,7 +156,7 @@ export function runCriticSplitMergeCli(argv) {
       try { fd = openSync(out, "wx", 0o644); } catch { throw new MergeUsageError(`--out must name a new file in an existing directory of the repository; repair: ${USAGE}`); }
       try { writeSync(fd, `${JSON.stringify(merged.verdict)}\n`); } finally { closeSync(fd); }
     }
-    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict,
+    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict, ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: merged.unreviewed }),
       verdictSha256: createHash("sha256").update(`${JSON.stringify(merged.verdict, null, 2)}\n`).digest("hex"), verdictPath: flags.out ?? null })}\n` };
   } catch (error) {
     const code = error instanceof MergeUsageError ? error.code : "CSM-INTERNAL";

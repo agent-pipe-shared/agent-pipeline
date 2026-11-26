@@ -202,13 +202,18 @@ function splitOriginGate(query, context, deps, controlRoot) {
   }
   // C33A: the entries a verified PO exception names need no return (mergeSplitVerdicts refuses a named entry that has a usable one); every other entry still does.
   const excepted = context.poExceptionEntries ?? [];
+  // C66 TF1 (1): a split round with at least one usable child return finalizes as a partly finalized round only when the caller states it in the context (`acceptPartial: true`, set by the
+  // finalizer): every entry without a usable return is then handed back in `unreviewedEntries` (entry id and paths) for the finalizer to record, and the verdict must be the partial merge,
+  // which is never a pass. Without the input a missing entry refuses exactly as before, so no round with an unreviewed entry can finalize without that record.
+  const partial = context.acceptPartial === true;
   const missing = context.split.entries.filter((entry) => !byEntry.has(entry.id) && !excepted.includes(entry.id)).map((entry) => entry.id);
-  if (missing.length > 0) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
-  const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })), excepted.length === 0 ? null : { entries: excepted });
+  if (missing.length > 0 && !partial) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
+  const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })), excepted.length === 0 ? null : { entries: excepted }, partial ? { partial: true } : null);
   // C33-T29: an unusable child names the fresh-Critic route first (the CLI keeps only the first 200 characters of the first line); the library message follows in full.
   if (!merged.ok) fail("SCF-SPLIT-MERGE", typeof merged.entryId === "string" ? `${merged.code}; repair: ${splitFreshCriticRoute(merged.entryId)}; ${merged.message}` : `${merged.code}: ${merged.message}`);
   if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", "the verdict is not the merge of exactly the returned child verdicts; repair: finalize the output of critic-split-merge.mjs unchanged");
-  return Object.freeze({ independence: excepted.length === 0 ? "source-issued-origin" : "po-exception", origin: excepted.length === 0 ? "source" : "po-exception", nativeAttestation: false });
+  return Object.freeze({ independence: excepted.length === 0 ? "source-issued-origin" : "po-exception", origin: excepted.length === 0 ? "source" : "po-exception", nativeAttestation: false,
+    ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: Object.freeze(merged.unreviewed) }) });
 }
 
 export function originGate(query, options, deps, controlRoot, splitContext = null) {
