@@ -1,0 +1,15 @@
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 36b99979b..9498c2dfa 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -594,7 +594,9 @@ test("D60 c8 pin: the feature-request path refuses another candidate on its exac
+     writeFileSync(join(fx.root, "specs", "other-candidate.md"), "other\n");
+     const other = commit(fx.root, "other candidate");
+     assert.notEqual(other, fx.candidate);
+-    assert.throws(() => admitSessionCriticReview({ ...fx.request, packetId: "9b".repeat(16), preflightInput: { ...fx.request.preflightInput, candidate: other } }),
++    // C66 WP-8: the registration commit must be the candidate or after it, so the other request names its own (QG-04 restatement).
++    const otherContext = { ...fx.request.preflightInput.courseContext, registrationCommit: other };
++    assert.throws(() => admitSessionCriticReview({ ...fx.request, packetId: "9b".repeat(16), preflightInput: { ...fx.request.preflightInput, candidate: other, courseContext: otherContext } }),
+       (error) => error.code === "CDP-EVIDENCE-BINDING", "D60 c8: another candidate is refused by the exact-candidate evidence binding, not resumed");
+     assert.deepEqual(readdirSync(heldDir).sort(), heldNames, "D60 c8: the held packet is untouched");
+     assert.equal(existsSync(join(controlRootOf(fx), "9b".repeat(16))), false, "D60 c8: the refused request claims no packet of its own");
