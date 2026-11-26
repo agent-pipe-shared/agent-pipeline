@@ -12,7 +12,7 @@ prior review reaches you only in a delta round, as the open blocking findings
 the briefing restates (see Rounds).
 
 The explicit readiness call site is runner-specific. Codex uses the committed
-model-family selector and `codex-design-readiness-host.mjs`; Claude and
+model-family selector and the CLI `codex-design-readiness-bootstrap.mjs`; Claude and
 Antigravity use `runner-design-readiness-bootstrap.mjs`. The coordinator binds
 the selected route and its host receipt to the same committed candidate and
 source references. A typed unavailable result ends the duty without a child

@@ -2,7 +2,8 @@
 import assert from "node:assert/strict";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { openSync as openCompletionDescriptor } from "node:fs";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir, devNull } from "node:os";
 import { join, resolve } from "node:path";
 import { DESIGN_COURSE_RETIRED } from "../lib/retired-design-codes.mjs";
@@ -38,7 +39,19 @@ test("retired course inspection returns DESIGN-COURSE-RETIRED for every runner, 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
-if (completionCases.length !== 1) throw new Error("case completion count drift: expected 1, got " + completionCases.length);
+// C66 F26a: the Codex readiness route a reader is pointed at is the real CLI (it parses argv),
+// never the library host that has no entry point.
+test("the Codex readiness route names the CLI codex-design-readiness-bootstrap.mjs, in the coordinator and in the reviewer definition", () => {
+  const here = fileURLToPath(new URL(".", import.meta.url));
+  const coordinator = readFileSync(join(here, "design-course-coordinator.mjs"), "utf8");
+  const reviewer = readFileSync(join(here, "..", "agents", "readiness-reviewer.md"), "utf8");
+  assert.match(coordinator, /script: "scripts\/codex-design-readiness-bootstrap\.mjs"/u);
+  assert.doesNotMatch(coordinator, /codex-design-readiness-host\.mjs/u);
+  assert.match(reviewer, /codex-design-readiness-bootstrap\.mjs/u);
+  assert.doesNotMatch(reviewer, /codex-design-readiness-host\.mjs/u);
+});
+
+if (completionCases.length !== 2) throw new Error("case completion count drift: expected 2, got " + completionCases.length);
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openCompletionDescriptor(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

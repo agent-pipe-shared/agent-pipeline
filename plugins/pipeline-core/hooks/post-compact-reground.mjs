@@ -42,6 +42,7 @@ import { resolveFanoutConfig } from "../lib/fanout-governor.mjs";
 import { loadSliceQueue, readyAndLive } from "../lib/slice-queue.mjs";
 import { resolveGovernedItemQueue, inspectNativeGoldfishItemDelivery, itemDeliveryUnobservedLine } from "../lib/native-goldfish-host-state.mjs";
 import { PARALLEL_REMINDER, readParallelReminderEvery } from "../lib/parallel-reminder.mjs";
+import { inspectPublicHandoverDuty } from "../lib/onboarding-continuity-c34-5.mjs";
 
 const FANOUT_MAX_RECORD_BYTES = 1024 * 1024;
 const FANOUT_SLICE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
@@ -310,7 +311,7 @@ const STATE_MD_READ_INSTRUCTION_DE =
  * language. `stateNarrative` is the `loadStateNarrativeExcerptSafe`/
  * `boundedNarrativeExcerpt` result shape, or null (no excerpt available).
  */
-function buildStateNarrativeLines(stateNarrative, language) {
+function buildStateNarrativeLines(stateNarrative, language, handoverStale = false) {
   const instruction = language === "de" ? STATE_MD_READ_INSTRUCTION_DE : STATE_MD_READ_INSTRUCTION_EN;
   if (!stateNarrative || typeof stateNarrative.value !== "string" || stateNarrative.value.length === 0) {
     return [instruction];
@@ -318,11 +319,23 @@ function buildStateNarrativeLines(stateNarrative, language) {
   const label = language === "de"
     ? "docs/state.md (aktueller offener Stand, wörtlich):"
     : "docs/state.md (current live open state, verbatim):";
-  return [label, stateNarrative.value, instruction];
+  const stale = language === "de" ? HANDOVER_STALE_LINE_DE : HANDOVER_STALE_LINE_EN;
+  return handoverStale ? [label, stateNarrative.value, stale, instruction] : [label, stateNarrative.value, instruction];
+}
+
+const HANDOVER_STALE_LINE_EN =
+  "The public handover above may be stale: its duty is not current. Run `pipeline-state.mjs update-public-handover` to refresh it (this hook never writes it).";
+const HANDOVER_STALE_LINE_DE =
+  "Das öffentliche Handover oben kann veraltet sein: seine Pflicht ist nicht aktuell. Führe `pipeline-state.mjs update-public-handover` aus, um es zu erneuern (dieser Hook schreibt es nie).";
+
+/** True when the public handover duty (the one `pipeline-state.mjs inspect` reports) is anything but `current`; read-only, never throws. */
+function publicHandoverIsStale(state, rootDir) {
+  if (!rootDir || !state) return false;
+  try { return inspectPublicHandoverDuty(rootDir, state).status !== "current"; } catch { return false; }
 }
 
 /** Render only validated runtime language; invalid projections use a code-only stop. */
-export function buildRegroundMessage(stateOrProjection, { stateNarrative = null } = {}) {
+export function buildRegroundMessage(stateOrProjection, { stateNarrative = null, handoverStale = false } = {}) {
   const projection = REGROUND_CODES.includes(stateOrProjection?.code)
     ? stateOrProjection
     : resolveRegroundProjection(stateOrProjection);
@@ -346,7 +359,7 @@ export function buildRegroundMessage(stateOrProjection, { stateNarrative = null 
   }
   const language = projection.runtime?.humanFacingLanguage ?? "en";
   const activeDuty = projection.runtime?.activeDuty ?? null;
-  const narrativeLines = buildStateNarrativeLines(stateNarrative, language);
+  const narrativeLines = buildStateNarrativeLines(stateNarrative, language, handoverStale);
   if (language === "de") {
     return [
       "Re-Grounding nach /compact.",
@@ -394,7 +407,9 @@ export function decideOutput(input, state, { rootDir = null, env = process.env }
   const stateNarrative = rootDir
     ? loadStateNarrativeExcerptSafe(join(rootDir, "docs", "state.md"))
     : null;
-  const baseMessage = buildRegroundMessage(bounded.value, { stateNarrative });
+  const baseMessage = buildRegroundMessage(bounded.value, {
+    stateNarrative, handoverStale: stateNarrative ? publicHandoverIsStale(state, rootDir) : false,
+  });
   const fanoutLine = projection.runtime === null ? null : buildFanoutSummaryLine(input, rootDir, env);
   let message = fanoutLine === null ? baseMessage : `${baseMessage}\n${fanoutLine}`;
   if(rootDir){

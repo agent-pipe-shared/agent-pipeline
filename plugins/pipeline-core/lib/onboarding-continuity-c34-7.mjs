@@ -829,7 +829,7 @@ export function resolveBootstrapBindInputs({ rootDir, repositoryCapability = "lo
     fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires transactionState generated (run intake-generate-apply first)");
   }
   if (!PROMOTION_PROFILES.has(checkpoint.values.profile)) {
-    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires a profile already recorded on the checkpoint");
+    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires a profile already recorded on the checkpoint; run: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-consent-apply --root <project-dir> --granted --profile <epic|feature|mini> --activate");
   }
   const featureId = deriveIntakeFeatureId(checkpoint);
   const designDirectory = intakeDesignDirname(featureId);
@@ -862,11 +862,11 @@ export function observeBootstrapBindAcknowledgement({
   const resolved = resolveBootstrapBindInputs({ rootDir, repositoryCapability, spawn });
   const prd = observeOptionalProjectFile(resolved.root, resolved.prdPath, "promotion PRD");
   if (prd.status !== "present") {
-    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging PRD");
+    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging PRD; run: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-generate-apply --root <project-dir> --plan-sha256 <sha256> --activate");
   }
   const spec = observeOptionalProjectFile(resolved.root, resolved.specPath, "promotion specification");
   if (spec.status !== "present") {
-    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging specification");
+    fail("BOOTSTRAP-BIND-PRECONDITION", "coordinator-sourced binding requires an existing staging specification; run: node plugins/pipeline-core/scripts/project-onboarding-v3.mjs intake-generate-apply --root <project-dir> --plan-sha256 <sha256> --activate");
   }
   const acknowledged = [...prd.raw.toString("utf8").matchAll(PRD_ACKNOWLEDGEMENT_MARKER)].length === 1;
   return {

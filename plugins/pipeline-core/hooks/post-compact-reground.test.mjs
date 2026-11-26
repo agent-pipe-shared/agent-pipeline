@@ -242,6 +242,20 @@ check("decideOutput with rootDir embeds the docs/state.md live excerpt bilingual
   assert.match(deMessage, /Falls hier etwas unklar ist oder unvollständig wirkt, lies docs\/state\.md direkt, bevor du doppelte Arbeit riskierst\./);
 });
 
+check("C66 F31: a quoted docs/state.md whose public handover duty is not current names pipeline-state.mjs update-public-handover and writes nothing", () => {
+  const root = freshRoot("narrative-stale-handover");
+  mkdirSync(join(root, "docs"), { recursive: true });
+  const text = "# Project state\n\n**Last updated:** long ago -- an old next step.\n\nA stale live paragraph.\n";
+  writeFileSync(join(root, "docs", "state.md"), text);
+  const en = decideOutput({ source: "compact" }, outer(), { rootDir: root }).payload.systemMessage;
+  assert.ok(en.includes("A stale live paragraph."));
+  assert.match(en, /pipeline-state\.mjs update-public-handover/);
+  const de = decideOutput({ source: "compact" }, outer({ runtime: { humanFacingLanguage: "de", activeDuty: "Koordinator", sessionCleanup: null } }), { rootDir: root }).payload.systemMessage;
+  assert.match(de, /pipeline-state\.mjs update-public-handover/);
+  assert.equal(readFileSync(join(root, "docs", "state.md"), "utf8"), text, "the hook never writes the handover");
+  assert.equal(decideOutput({ source: "compact" }, outer()).payload.systemMessage.includes("update-public-handover"), false, "no rootDir, no excerpt, no line");
+});
+
 check("C29e T10: the compact re-grounding ends with the parallel reminder unless pipeline.user.yaml sets it to 0", () => {
   const root = freshRoot("parallel-reminder");
   const withDefault = decideOutput({ source: "compact" }, outer(), { rootDir: root }).payload.systemMessage;

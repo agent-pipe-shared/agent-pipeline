@@ -19,6 +19,7 @@ const cases = [
   { id: "PSV06", name: "kickoff reference pointer carries every trigger state", run: checkKickoffPointer },
   { id: "PSV07", name: "session bootstrap obligations remain embedded or typed", run: checkSessionBootstrap },
   { id: "PSV08", name: "mandatory skill stays under 24 KiB and loads only the active runner's model detail", run: checkRunnerBudget },
+  { id: "PSV09", name: "gate authority section asks for one non-blocking status line and keeps the no-checkpoint rule", run: checkStatusLine },
 ];
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
@@ -56,6 +57,17 @@ assert.ok(namedReferences.length > 0, "the core must name at least one reference
 for (const name of new Set(namedReferences)) {
   assert.ok(readFileSync(join(here, "references", name), "utf8").length > 0, `SKILL.md names references/${name}, which is missing or empty`);
 }
+}
+
+// C66 F33 (PO 2026-11-25): a status line after each Goldfish return and Critic round is not a checkpoint.
+function checkStatusLine() {
+  const { core } = loadInputs();
+  const start = core.indexOf("## Gate authority and autonomous continuation");
+  assert.ok(start >= 0, "the gate authority section exists");
+  const next = core.indexOf("\n## ", start + 1);
+  const section = core.slice(start, next === -1 ? undefined : next).replace(/\s+/gu, " ");
+  assert.match(section, /Never add a chat or human checkpoint for a routine implementation step\./u);
+  assert.match(section, /After each Goldfish return and each Critic round, print one non-blocking status line \(feature, phase, next step\) in the chat; it is not a checkpoint and waits for nothing\./u);
 }
 
 function checkRunnerBudget() {

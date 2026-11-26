@@ -48,7 +48,7 @@ export function inspectDesignCourse({ rootDir, runner = null, read = readFileSyn
       ? { status: "runner-required", script: null, childStarted: false, inputSubmitted: false }
       : { status: "native-initial-answer-provenance-unavailable", script: "scripts/design-advisory-coordinator.mjs", runner, childStarted: false, inputSubmitted: false, implementationAuthority: false };
   const readiness = runner === "codex"
-    ? { status: "route-available", script: "scripts/codex-design-readiness-host.mjs", runner }
+    ? { status: "route-available", script: "scripts/codex-design-readiness-bootstrap.mjs", runner }
     : runner === null
       ? { status: "runner-required", script: null }
       : { status: "route-available", script: "scripts/runner-design-readiness-bootstrap.mjs", runner };

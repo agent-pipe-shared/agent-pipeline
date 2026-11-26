@@ -259,7 +259,9 @@ calibration, handover, Verify and continuation checks.
 
 The applicable Operating Model, compiled runtime manifest and recorded active
 plan are the only gate authority. Never add a chat or human checkpoint for a
-routine implementation step.
+routine implementation step. After each Goldfish return and each Critic round,
+print one non-blocking status line (feature, phase, next step) in the chat; it
+is not a checkpoint and waits for nothing.
 
 Once bootstrap is ready and the required plan gate is recorded, continue the
 approved implementation autonomously: scoped edits, focused tests, state

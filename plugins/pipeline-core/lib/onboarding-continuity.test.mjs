@@ -5817,7 +5817,19 @@ check("continuity live operation refusal reason: more than one candidate matches
     "more-than-one-match; candidates=3 matches=2");
 });
 
-assert.equal(cases.length, 333,"the complete onboarding continuity corpus must be registered before execution begins");
+check("C66 F37a: the bootstrap-bind profile precondition names the exact intake-consent-apply repair with its flags", () => {
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "onboarding-continuity-c34-7.mjs"), "utf8");
+  const match = source.match(/fail\("BOOTSTRAP-BIND-PRECONDITION", "(coordinator-sourced binding requires a profile already recorded on the checkpoint[^"]*)"\)/u);
+  assert.ok(match, "the profile precondition message exists");
+  assert.match(match[1], /project-onboarding-v3\.mjs intake-consent-apply --root <project-dir> --granted --profile <epic\|feature\|mini> --activate/u);
+  for (const part of ["staging PRD", "staging specification"]) {
+    const m = source.match(new RegExp(`fail\\("BOOTSTRAP-BIND-PRECONDITION", "(coordinator-sourced binding requires an existing ${part}[^"]*)"\\)`, "u"));
+    assert.ok(m, `the ${part} precondition message exists`);
+    assert.match(m[1], /project-onboarding-v3\.mjs intake-generate-apply/u);
+  }
+});
+
+assert.equal(cases.length, 334,"the complete onboarding continuity corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
