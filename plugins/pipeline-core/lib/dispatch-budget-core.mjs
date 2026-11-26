@@ -106,7 +106,7 @@ export function decideDispatchBudgetCall(input = {}) {
 // ---------------------------------------------------------------------------
 
 export const CHECKPOINT_REPEAT_CALLS = 3;
-export const MAX_GRANT_EXTRA_PER_CALL = 40;
+export const MAX_GRANT_EXTRA_PER_CALL = 80;
 export const MAX_GRANT_ENTRIES = 20;
 export const MAX_GRANT_REASON_LENGTH = 500;
 export const GRANT_SCHEMA = "pipeline.dispatch-budget-grant.v1";

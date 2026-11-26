@@ -28,6 +28,7 @@ USAGE (Elephant)
    learned them by being refused, and each refusal cost a retry out of the
    budget that is also the stop condition. Do not retype the rules here — the
    copy drifts, which is the defect the generated file exists to remove.
+   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing.
 1. **One briefing, one independently verifiable outcome — or one coherent
    correction assignment for a frozen batch.** The item owner receives analysis,
    test cases, implementation and targeted checks together. Do not split those

@@ -7,7 +7,9 @@ import {
   CLOSING_ALLOWANCE,
   DENIAL_CODE,
   INVALID_INPUT_CODE,
+  MAX_GRANT_EXTRA_PER_CALL,
   SAFETY_MARGIN,
+  appendGrant,
   classifyDispatchBudgetCaller,
   decideDispatchBudgetCall,
   dispatchWorkingCap,
@@ -187,7 +189,18 @@ check("decideDispatchBudgetCall denies invalid numeric and closing inputs with a
   assert.equal(decideDispatchBudgetCall({ maxTurns: 20, baseCalls: 0, currentCount: 0, isClosingAct: false }).reason, "base-calls-must-be-a-positive-safe-integer");
 });
 
-assert.equal(cases.length, 11, "the complete dispatch-budget corpus must be registered before execution begins");
+// C66 TC1 (T16, AC-175): a grant may add up to 80 calls (it was 40). The usage text of the grant script is not asserted here: that script is
+// closed to a dispatched agent by the budget guard, so its two `1..40` strings are a dispatcher-side edit (see the held patch notes).
+check("a single grant may add up to 80 calls; 81 and 0 stay out of range", () => {
+  assert.equal(MAX_GRANT_EXTRA_PER_CALL, 80);
+  const base = { agentId: "agent-1", reason: "finish the remaining scope", grantedAt: "2026-11-26T10:00:00.000Z" };
+  assert.equal(appendGrant({ ...base, extra: 80 }).ok, true, "80 is admitted");
+  assert.deepEqual(appendGrant({ ...base, extra: 81 }), { ok: false, code: "grant-extra-out-of-range" });
+  assert.deepEqual(appendGrant({ ...base, extra: 0 }), { ok: false, code: "grant-extra-out-of-range" });
+});
+
+// QG-04 restated: the registered count is 12 with the grant-range case above (it was 11); no existing case changed.
+assert.equal(cases.length, 12, "the complete dispatch-budget corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

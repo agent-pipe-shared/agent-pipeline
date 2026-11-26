@@ -77,6 +77,19 @@ test("C21 the printed grammar names rg --files, the grep and rg context flags an
   for (const command of ["rg --files docs", "rg -n -C 2 needle probe.txt"]) assert.equal(ps(command).exitCode, 0, `PowerShell admits the read-only rg ${command}`);
 }));
 
+// C66 TC1 (T19, AC-175): a repeat grammar refusal said only "already printed" and was retried blind. It now also prints two or three admitted shapes
+// (a short list, never the table), each one admitted by the guard itself, and keeps the pointer sentence the refusal pins read.
+test("T19 a repeat grammar refusal prints two or three admitted shapes next to the already-printed pointer, never the full table", () => withRoot(({ root }) => {
+  const short = denials.GRAMMAR_DENIAL_REMEDY_SHORT.join("\n");
+  assert.match(short, /already printed on an earlier grammar refusal in this context window/u);
+  const candidates = [...new Set(ADMITTED_GRAMMAR_SHAPES.map((shape) => shape.example))];
+  // a quoted match: an example that is only the prefix of another printed example is not a second shape
+  const shown = candidates.filter((example) => short.includes(`"${example}"`));
+  assert.ok(shown.length >= 2 && shown.length <= 3, `two or three quoted admitted shapes, saw ${JSON.stringify(shown)}`);
+  for (const example of shown) assert.equal(isReadOnlyDiagnosticCommand(example, root), true, `a printed repeat shape is admitted: ${example}`);
+  assert.ok(short.length < denials.GRAMMAR_DENIAL_REMEDY.join("\n").length / 2, "the repeat form stays a short list, not the full table");
+}));
+
 test("read-only git observations get the Bash verdict in the PowerShell dialect, mutating git stays refused", () => withRoot(({ root, ps }) => {
   const mustBeAdmitted = ["git status", "git status --short", "git log", "git log -n 5 --oneline", "git diff --stat", "git diff", "git show HEAD",
     "git rev-parse HEAD", "git ls-files", "git describe", "git for-each-ref", "git branch --show-current", "git tag --list", "git remote -v", "git stash list"];

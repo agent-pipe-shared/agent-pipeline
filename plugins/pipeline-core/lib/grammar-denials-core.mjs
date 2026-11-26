@@ -236,4 +236,7 @@ export const READ_SCOPE_DENIAL_REMEDY = [
 export const GRAMMAR_DENIAL_REMEDY_SHORT = [
   "Use one simple shell command per tool call; no ;, pipelines, redirects, or line continuation outside the admitted grammar.",
   "The complete admitted grammar with exact spellings was already printed on an earlier grammar refusal in this context window; reuse one of the shapes shown there, for example \"rg -n needle probe.txt\".",
+  // C66 TC1 (T19): the bare pointer was retried blind; the three shapes a refused command most often needs ride along (a short list, never the table).
+  // The two table examples are executed by powershell-bash-guard-parity.test.mjs; the test run is the C18-8 alternative pinned by g23-read-help.test.mjs.
+  `Admitted shapes most often needed: \"${ADMITTED_GRAMMAR_SHAPES[0].example}\"; \"${ADMITTED_GRAMMAR_SHAPES[1].example}\"; a test run as its own tool call, \"${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE}\".`,
 ];

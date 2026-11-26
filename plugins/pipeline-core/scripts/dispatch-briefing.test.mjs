@@ -747,7 +747,7 @@ function packageFixture(over = {}, { calibration = true } = {}) {
 
 test("build renders the complete briefing: the binding parses back, the fields match the package, the marker verifies", async () => {
   const { runDispatchBriefing } = await lib();
-  const { verifyGeneratedBriefing } = await buildLib();
+  const { verifyGeneratedBriefing, withTestTimeout } = await buildLib();
   const { fx, pkg, argv } = packageFixture();
   const result = runDispatchBriefing(argv, depsOf(fx));
   assert.equal(result.ok, true, JSON.stringify(result));
@@ -763,7 +763,8 @@ test("build renders the complete briefing: the binding parses back, the fields m
   for (const heading of ["### 1. Goal", "### 2. Context files", "### 3. DoD checks", "### 4. Forbidden", "### 5. Stop conditions", "### 6. Dispatch metadata"]) {
     assert.equal(result.text.split(heading).length, 2, heading);
   }
-  for (const text of [pkg.title, pkg.goal, ...pkg.context, ...pkg.targeted, ...pkg.forbidden, ...pkg.stops, pkg.modelWhy]) {
+  // QG-04 restated (C66 TC1, T25, AC-175): a targeted node --test command is rendered with the --test-timeout flag appended by the generator.
+  for (const text of [pkg.title, pkg.goal, ...pkg.context, ...pkg.targeted.map(withTestTimeout), ...pkg.forbidden, ...pkg.stops, pkg.modelWhy]) {
     assert.ok(result.text.includes(text), text);
   }
   assert.ok(result.text.includes("Calibration file: `project/pipeline.json` (project `fixture-project`, handover `docs/state.md`)"));
@@ -1054,7 +1055,9 @@ test("the generated briefing carries the targeted, quick and final Verify routes
   const { text } = built;
   assert.deepEqual(checkRouteProblems(text, { verifyCommand: "node verify.mjs" }), []);
   const block = text.slice(text.indexOf("- Targeted checks — Goldfish owner:"), text.indexOf("- Quick check: "));
-  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${command}`), `every targeted command is listed under the targeted route: ${command}`);
+  // QG-04 restated (C66 TC1, T25, AC-175): each node --test command is listed with the generator's appended --test-timeout flag.
+  const { withTestTimeout } = await buildLib();
+  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${withTestTimeout(command)}`), `every targeted command is listed under the targeted route: ${command}`);
   assert.match(block, /Record each printed GREEN line with its counts\./u);
   // RED proof: the checker fails on a briefing whose routes are swapped, whose quick route is invented, and whose Verify is the worker's.
   const swapped = text.replace("- Quick check: missing — unknown, no quick PASS.\n", "").replace("- Targeted checks — Goldfish owner:", "- Quick check: missing — unknown, no quick PASS.\n- Targeted checks — Goldfish owner:");
@@ -2240,7 +2243,8 @@ test("D196 R1: a started, unfinished slice of the same item warns DBG-CHECKPOINT
   assert.ok(warning, JSON.stringify(result.warnings));
   assert.match(warning.message, /ALF-T0/u);
   // QG-04: restated in place. The per-grant limit is 40 since c34f9a2ef; this pin had kept the old 30.
-  assert.match(warning.message, /dispatch-budget-grant\.mjs --agent-id <the agent id of that run> --extra <1\.\.40> --reason/u);
+  // QG-04 restated (C66 TC1, T16, AC-175): the grant step is 80 now (MAX_GRANT_EXTRA_PER_CALL), the warning text names <1..80>.
+  assert.match(warning.message, /dispatch-budget-grant\.mjs --agent-id <the agent id of that run> --extra <1\.\.80> --reason/u);
   assert.match(warning.message, /SendMessage/u);
   assert.match(warning.message, /elephant-restart, owner-lost, context-poisoned or new-vertical-outcome/u);
   assert.match(warning.message, /slice-queue\.mjs cancel ALF-T0 --started --reason "<why>" --class budget/u);
@@ -3267,7 +3271,8 @@ test("C33-FR2 T17 (3): a not-yet-existing test file named in targeted is accepte
   const declared = packageFixture({ newFiles: [NEW_TEST], targeted });
   const built = runDispatchBriefing(declared.argv, depsOf(declared.fx));
   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
-  assert.ok(built.text.includes(`node --test ${NEW_TEST}`));
+  // QG-04 restated (C66 TC1, T25, AC-175): the command is listed with the generator's appended --test-timeout flag.
+  assert.ok(built.text.includes(`node --test --test-timeout=600000 ${NEW_TEST}`));
   assert.ok(parseNativeGoldfishBriefing(built.text).binding.allowedPaths.includes(NEW_TEST), "the new test file is also in the write scope");
   const undeclared = packageFixture({ targeted });
   const refused = runDispatchBriefing(undeclared.argv, depsOf(undeclared.fx));
@@ -3540,7 +3545,9 @@ test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the 
   const built = runDispatchBriefing(argv, depsOf(fx));
   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
   const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
-  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${command}\n`), "each targeted line stays verbatim");
+  // QG-04 restated (C66 TC1, T25, AC-175): a targeted line is verbatim apart from the --test-timeout flag the generator appends to a node --test command.
+  const { withTestTimeout } = await buildLib();
+  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${withTestTimeout(command)}\n`), "each targeted line stays verbatim apart from the appended timeout flag");
   assert.match(block, /Record each printed GREEN line with its counts\./u);
   const line = boundedFormLine(built.text);
   assert.match(line, /capture-evidence\.mjs --out <evidence file> --label <label> -- <command> \[args\.\.\.\]/u);
@@ -3686,4 +3693,61 @@ test("C66 WP-3 (e): the Antigravity branch-mode briefing states ONE commit rule:
   assert.equal(builtClaude.text.split("NATIVE HOST-COMMIT RULE:").length, 2);
   assert.equal(builtClaude.text.split(`\n${HOST_COMMIT_LINE}\n`).length, 2);
   assert.equal(builtClaude.text.includes('"nothing committed — host commits"'), true);
+});
+
+// --- C66 TC1 (AC-175; toil sweep T16, T25): the start budget follows the briefed estimate; a briefed node test carries a timeout ---
+
+test("C66 TC1 T16 (a): toolBudgetFor is clamp(ceil(1.2 x estimate), the tier default, maxTurns - 15); no estimate keeps today's result", async () => {
+  const { toolBudgetFor } = await import("./dispatch-briefing-support-1.mjs");
+  const plain = toolBudgetFor("goldfish-deep", 400);
+  assert.deepEqual(plain, { tierCap: 160, budget: 160, checkpoint: 128 }, "absent estimate: min(tier default, maxTurns - 15) as before");
+  assert.deepEqual(toolBudgetFor("goldfish-deep", 400, 140), { tierCap: 160, budget: 168, checkpoint: 134 }, "140 x 1.2 = 168 is above the tier default");
+  assert.equal(toolBudgetFor("goldfish-deep", 400, 100).budget, 160, "a small estimate never lowers the tier default");
+  assert.equal(toolBudgetFor("goldfish-deep", 400, 1000).budget, 385, "the host ceiling maxTurns - 15 stays the limit");
+  assert.equal(toolBudgetFor("goldfish-deep", 400, 321).budget, 385, "ceil(1.2 x 321) = 386 is cut to the ceiling");
+  assert.equal(toolBudgetFor("goldfish-implementor", 400, 100).budget, 120, "the implement tier follows its estimate too");
+  assert.equal(toolBudgetFor("goldfish-deep", 100, 50).budget, 85, "a ceiling below the tier default wins (min(tier default, maxTurns - 15))");
+});
+
+test("C66 TC1 T16 (a): the generated binding's cap follows options.estimatedToolCalls and its text names the rule, the guard parser reads it back", async () => {
+  const { generateDispatchBinding, parseBindingArgv } = await lib();
+  const { bindDispatchBudget } = await import("../lib/dispatch-budget-binding.mjs");
+  const fx = makeFixture();
+  // the fixture's implementor definition has maxTurns 50 (ceiling 35, below the tier default); the shipped one has 400
+  writeFileSync(join(fx.agentsDir, "goldfish-implementor.md"), agentFile("goldfish-implementor", "sonnet", "medium", 400));
+  const options = parseBindingArgv(argvOf(fx));
+  const base = generateDispatchBinding(options, depsOf(fx));
+  assert.equal(budgetOf(base.skeleton), capOf("goldfish-implementor"), "no estimate: the tier default");
+  const estimated = generateDispatchBinding({ ...options, estimatedToolCalls: 100 }, depsOf(fx));
+  assert.equal(budgetOf(estimated.skeleton), 120, "100 x 1.2");
+  assert.match(estimated.skeleton, /tool uses \(tier default \d+, 1\.2 x the briefed estimate when higher, at most maxTurns \d+ - 15\)/u);
+  assert.equal(estimated.skeleton.includes("min(tier cap"), false, "the old rule text is gone");
+  assert.equal(bindDispatchBudget({ prompt: estimated.skeleton, maxTurns: 400, applicable: true }).baseCalls, 120, "the budget guard reads the raised cap from the line");
+  const small = generateDispatchBinding({ ...options, estimatedToolCalls: 30 }, depsOf(fx));
+  assert.equal(budgetOf(small.skeleton), capOf("goldfish-implementor"), "an estimate under the tier default leaves it");
+});
+
+test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is rendered with --test-timeout=600000; one that sets it, and any other command, stays verbatim", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { withTestTimeout } = await buildLib();
+  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=600000 plugins/x/y.test.mjs");
+  assert.equal(withTestTimeout("`node --test plugins/x/y.test.mjs` (green)"), "`node --test --test-timeout=600000 plugins/x/y.test.mjs` (green)");
+  assert.equal(withTestTimeout("node --test --test-timeout=5000 plugins/x/y.test.mjs"), "node --test --test-timeout=5000 plugins/x/y.test.mjs");
+  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=600000 plugins/x/y.test.mjs", "test-in.mjs passes the flag through, placed before the test file");
+  for (const same of ["node harness/scripts/verify.mjs", "rg -n needle plugins/x/y.mjs", "node scripts/x.mjs --test"]) assert.equal(withTestTimeout(same), same);
+  const { fx, pkg, argv } = packageFixture();
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
+  assert.match(block, /`node --test --test-timeout=600000 plugins\/x\/y\.test\.mjs` \(green\)/u);
+  assert.equal(pkg.targeted[0].includes("--test-timeout"), false, "the package itself is not rewritten");
+  const own = packageFixture({ targeted: [`\`node --test --test-timeout=5000 ${CHECK}\` (green)`] });
+  const ownBuilt = runDispatchBriefing(own.argv, depsOf(own.fx));
+  assert.equal(ownBuilt.text.split("--test-timeout").length, 2, "a command that already sets the timeout gets no second one");
+});
+
+test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_command notification timeout so a hung test cannot hold the session", async () => {
+  const { antigravityPathRuleParagraph } = await buildLib();
+  assert.match(antigravityPathRuleParagraph("antigravity"), /run_command` notification timeout so a hung test cannot hold the session/u);
+  assert.equal(antigravityPathRuleParagraph("claude"), "");
 });

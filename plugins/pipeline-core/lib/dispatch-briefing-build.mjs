@@ -636,7 +636,18 @@ function addedTestCasesSentence(pkg, allowedPaths) {
 
 export function antigravityPathRuleParagraph(runner) {
   if (runner !== "antigravity") return "";
-  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths.\n\n";
+  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths. Set a `run_command` notification timeout so a hung test cannot hold the session.\n\n";
+}
+
+// C66 TC1 (T25): a briefed node test command that sets no timeout is rendered with one, so a hung case fails instead of holding the run.
+// `node --test` takes the flag right after --test; the clone-slice tool test-in.mjs passes extra flags through to node --test, so it takes the
+// flag after its clone argument (before the test files). A command that already names --test-timeout and any other command stay verbatim.
+const DEFAULT_TEST_TIMEOUT_FLAG = "--test-timeout=600000";
+export function withTestTimeout(command) {
+  if (typeof command !== "string" || command.includes("--test-timeout")) return command;
+  const nodeTest = /(^|`)(node(?:\.exe)?[ \t]+--test)(?=[ \t`]|$)/u;
+  if (nodeTest.test(command)) return command.replace(nodeTest, `$1$2 ${DEFAULT_TEST_TIMEOUT_FLAG}`);
+  return command.replace(/(^|`)(node(?:\.exe)?[ \t]+\S*test-in\.mjs[ \t]+\S+)(?=[ \t`]|$)/u, `$1$2 ${DEFAULT_TEST_TIMEOUT_FLAG}`);
 }
 
 export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null, lineBound = null) {
@@ -686,7 +697,7 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
 - Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}.${addedTestCasesSentence(pkg, b.allowedPaths)} Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
 - Project resource headroom: unknown — no project resource limit applies to this change.
 - Targeted checks — Goldfish owner:
-${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
+${pkg.targeted.map((command) => `  - ${withTestTimeout(command)}`).join("\n")}
   Record each printed GREEN line with its counts.
 ${boundedCaptureLine(pkg)}
 - Quick check: missing — unknown, no quick PASS.
