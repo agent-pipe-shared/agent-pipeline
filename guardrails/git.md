@@ -116,7 +116,7 @@ Existing explicitly approved fixed registration exceptions remain unchanged.
 
   A guardrail diff that implements the override mechanism is itself Critic-mandatory (trigger T1).
 - **The signed-push admission that needs no phrase at all is a separate, broader mechanism — not `GG-03` ([ADR-0061](../docs/adr/0061-uniform-human-approval-ceremony.md)).** `GG-03` itself (`plugins/pipeline-core/hooks/guard-git.mjs:332-338`) matches only a push that deletes or directly overwrites `main`/`master` — via `--delete`/`-d ... main|master` or a `:refs/heads/main`-style colon refspec — so an ordinary push to a feature branch is never "matched by `GG-03`" in the first place; that route is unreachable for it. The mechanism that actually governs an ordinary branch push is the separate `guard-push.mjs` hook: its own `isPush` test (`plugins/pipeline-core/hooks/guard-push.mjs:335`) matches any `git push` (plus direct and shell-wrapper forms) regardless of destination branch, and its approval-enforcement branch (`plugins/pipeline-core/hooks/guard-push.mjs:1681-1759`) runs whenever the project's `gates.push_approval` resolves to `"required"` (or is absent — the safer default) rather than `"standing-approved"`. That branch verifies, via `authorizeRecordedPush`, a recorded approval for exactly this candidate commit, remote and destination ref against the committed trust anchor, and admits with no arming, no token, and no typed `OVERRIDE GG-03` — writing an audit entry naming the authorization it relied on; a denial names the returned `PUSH-PROOF-*` code. The reason this is not a weakening is ADR-0061's disposal test: the typed phrase prevents no agent behaviour the signature does not already prevent, and the signature is strictly stronger — per-commit, per-destination, verified against a committed anchor, and impossible for the agent to produce. `GG-03` itself keeps blocking a destructive push to `main`/`master` exactly as before, unattended-agent case included; a `--force` or `+refspec` push also matches `GG-01`/`GG-02` and therefore still blocks, approval or not. **The push must write out its destination ref** (`HEAD:refs/heads/<branch>` or `<sha>:refs/heads/<branch>`) — a command that does not name a ref cannot be matched against an attestation without guessing.
-- **Mechanism status: shipped.** Every deny rule (union `GG-01`…`GG-16`, file order, append-only; per-project extras `PX-<n>` or an explicit `"id"`) prints its stable rule ID in every BLOCK message — the referent `OVERRIDE <rule-id>` needs. **MUST NOT** (agents): self-arm the override — arming is for the PO's confirmed decision only, never an agent's own initiative.
+- **Mechanism status: shipped.** Every deny rule (union `GG-01`…`GG-23`, file order, append-only; per-project extras `PX-<n>` or an explicit `"id"`) prints its stable rule ID in every BLOCK message — the referent `OVERRIDE <rule-id>` needs. **MUST NOT** (agents): self-arm the override — arming is for the PO's confirmed decision only, never an agent's own initiative.
   - **Arming (visible inline prefix, parsed from the raw command before quote-stripping):**
     - Bash: `PIPELINE_GUARD_OVERRIDE="<RULE-ID>|<token>|<reason>" <blocked command>`
     - PowerShell: `$env:PIPELINE_GUARD_OVERRIDE='<RULE-ID>|<token>|<reason>'; <blocked command>`
@@ -243,6 +243,28 @@ Existing explicitly approved fixed registration exceptions remain unchanged.
   fact (`backlog/README.md`, Ledger section).
 - **Verification:** `plugins/pipeline-core/hooks/guard-git.mjs` (search
   `GG-22`); `node plugins/pipeline-core/hooks/guard-git.test.mjs`.
+
+## GIT-09a — GG-23: no wildcard `git add` without a named path
+
+- **MUST NOT** run `git add` with `-A`, `--all`, `-u`, `--update` (or an
+  unambiguous abbreviation), a `.` pathspec or a bare glob (`*`, `*.mjs`)
+  when no named pathspec other than `.` follows. In a shared working tree a
+  wildcard add lets another agent's files ride along on the commit.
+- **MUST** name the paths: `git add -- <path> [<path>...]`. `git add <path>`,
+  `git add -- <path>`, `git add -A -- <path>` and `git add -u -- <path>`
+  stay admitted, as does a glob below a named directory (`git add src/*.mjs`).
+  A glob in the first path segment (`*`, `*.mjs`, `*/x`, `**/*.mjs`, `./*`),
+  `.`, `./`, `.\` and `:/` count as wildcards.
+- Enforced by the git-guard union as `GG-23`, a hard deny that prints the repair
+  `git add -- <path>`; like `GG-11` it is overridable in an enrolled project
+  only through the `OVERRIDE` route of GIT-04 (it is not one of the
+  non-overridable hook-bypass rules). It sits in the union, so it also applies,
+  without any override handling, in a project that is not enrolled. The rule
+  only sees commands that pass the Bash/PowerShell hook; the Pipeline's own
+  commits run through `execFile` and are not touched.
+- **Verification:** `plugins/pipeline-core/hooks/git-dangerous-policy.mjs`
+  (search `GG-23`); `node plugins/pipeline-core/hooks/guard-git.test.mjs` (the
+  `R23` cases).
 
 ## GIT-10 — Run the backlog-state checker before committing any ledger change
 

@@ -80,7 +80,7 @@ const ENV_ASSIGNMENT = /^\s*\$env:([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"([^"$`;|&<>
 // Read-only verbs of the sanctioned scripts (they print or plan, they do not apply); the apply/approve/configure verbs of the same scripts are not here.
 const READY_READ_ONLY_VERBS = new Map([
   [PIPELINE_STATE_SCRIPT, ["continuity-authority-revision-plan", "continuity-result-bootstrap-plan"]],
-  [DISPATCH_BRIEFING_SCRIPT, ["binding"]],
+  [DISPATCH_BRIEFING_SCRIPT, ["binding", "probe"]],
 ]);
 
 const samePhysicalPath = (left, right) => {

@@ -40,6 +40,39 @@ function stagingMatcher(gate) {
   };
 }
 
+// GG-23 matcher (PO decision 2026-11-25, F24): `git add` with a wildcard (-A/--all, -u/--update or any unambiguous abbreviation, a `.` pathspec or a bare
+// glob such as `*` / `*.mjs`) and no named pathspec other than `.`. Per `git add` segment (one line, up to the next | & ; or redirection): a flag stops
+// being a flag after `--`; `-A -- <path>`, `-u -- <path>`, `-- <path>` and `<path>` name a path and stay admitted. After leading `./` or `.\` segments
+// are dropped, a path is a wildcard when it is empty or `.` (the whole tree), `:/` (the repository top) or its FIRST segment holds a glob character
+// (`*`, `*.mjs`, `*/x`, `**/*.mjs`, `./*`); a glob below a named directory (`src/*.mjs`) names that directory. A quoted path was blanked by the quote
+// stripping to `""`, which counts as named.
+const isAddWildcardFlag = (token) => /^-[a-z]*[au][a-z]*$/.test(token)
+  || (token.length >= 3 && token.startsWith("--") && ("--all".startsWith(token) || "--update".startsWith(token)));
+function isAddWildcardPath(token) {
+  const path = token.replace(/^(?:\.[\\/])+/, "");
+  return path === "" || path === "." || path === ":/" || /[*?[]/.test(path.split(/[\\/]/)[0]);
+}
+function wildcardAddMatcher() {
+  return {
+    test(str) {
+      for (const m of str.matchAll(/\bgit\s+add\b([^|&;\r\n<>]*)/g)) {
+        const tokens = m[1].split(/\s+/).map((raw) => raw.replace(/[)}]+$/, "")).filter(Boolean);
+        if (/[<>]/.test(str[m.index + m[0].length] ?? "") && /^\d+$/.test(tokens[tokens.length - 1] ?? "")) tokens.pop(); // `2>/dev/null` fd number
+        let broad = false;
+        let named = false;
+        let pathsOnly = false;
+        for (const token of tokens) {
+          if (!pathsOnly && token === "--") { pathsOnly = true; continue; }
+          if (!pathsOnly && token.startsWith("-")) { if (isAddWildcardFlag(token)) broad = true; continue; }
+          if (isAddWildcardPath(token)) broad = true; else named = true;
+        }
+        if (broad && !named) return true;
+      }
+      return false;
+    },
+  };
+}
+
 export const UNION_BLOCKERS = [
   {
     id: "GG-01",
@@ -130,6 +163,12 @@ export const UNION_BLOCKERS = [
     re: stagingMatcher(/\bgit\s+add\b[^|&;]*(\.env|(?<![a-zA-Z0-9_])secrets\.yaml\b|id_ed25519\b|id_rsa\b|\.pem\b|\.key\b)/),
     why: "Staging secrets/state (.env*, secrets.yaml, SSH keys, .pem/.key) — these never belong in a repo. D17 admission: env templates (.env.example, .env.sample, .env.template, .env.<x>.example) and any path under a tests/fixtures/ directory may be staged; every other .env* file stays blocked, and secrets.yaml, SSH keys, .pem and .key stay blocked even under tests/fixtures/. secrets.yaml uses a negative-lookbehind boundary so fakesecrets.yaml (a real, intentional CI fixture) does not match by substring coincidence (GG-11, backlog item two-guards-block-an-unrelated-file-via-substring-name-matching).",
     origin: ".env: all three · secrets.yaml: <PROJECT_B> · SSH keys/.pem/.key: <PROJECT_C>",
+  },
+  {
+    id: "GG-23",
+    re: wildcardAddMatcher(),
+    why: "git add with -A/--all, -u/--update, `.` or a bare glob and no named path stages every matching change in the working tree, including files other agents share it with. Repair: name the paths, `git add -- <path> [<path>...]` (`git add -A -- <path>` and `git add -u -- <path>` name a path too).",
+    origin: "PO decision 2026-11-25 (greenfield 070_10 F24; the text rule of templates/prompts/agent-obligations.md, now enforced)",
   },
   {
     id: "GG-12",

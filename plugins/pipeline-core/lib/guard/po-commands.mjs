@@ -167,10 +167,26 @@ function assistantTextShowsSigningCommand(text, proofPath) {
     return criticalKind === null || haystack.includes(criticalKind);
   }
   if (!/\bsign-intent\b/u.test(haystack)) return false;
-  const siblingRequest = name.includes("proof-")
+  const siblingRequest = siblingRequestName(name);
+  return (siblingRequest !== null && haystack.includes(siblingRequest)) || haystack.includes(name);
+}
+
+function siblingRequestName(name) {
+  return name.includes("proof-")
     ? name.replace("proof-", "request-")
     : (name.endsWith("-proof.json") ? name.replace(/-proof\.json$/u, "-request.json") : null);
-  return (siblingRequest !== null && haystack.includes(siblingRequest)) || haystack.includes(name);
+}
+
+// The token assistantTextShowsSigningCommand looked for, said in words so a refusal names what was missing (C66 F13).
+function signingTokenLookedFor(proofPath) {
+  const name = basename(proofPath);
+  if (proofReferenceKind(proofPath) === "key-directory") {
+    return `a sign-intent command naming the intent digest ${KEY_DIRECTORY_PROOF_NAME.exec(name)?.[1] ?? name}`;
+  }
+  if (name.startsWith("critical-")) {
+    return `an authorize-critical or approve-critical command naming the kind "${CRITICAL_PROOF_KIND.exec(name)?.[1] ?? name}"`;
+  }
+  return `a sign-intent command naming the request ${siblingRequestName(name) ?? name} (or ${name})`;
 }
 
 function toolResultText(content) {
@@ -213,6 +229,20 @@ function transcriptShowsPendingSigningCommand(transcriptPath, proofPath) {
   return shown;
 }
 
+// C66 F13: the host may not have flushed the assistant text block that holds the signing command when the wait is attempted. Only the REFUSING
+// branch waits: three more reads, 200 ms apart (about 600 ms in all; this runs synchronously inside a PreToolUse hook). A command already shown
+// returns on the first read.
+const PROOF_WAIT_REREAD_DELAYS_MS = [200, 200, 200];
+
+function transcriptShowsSigningCommandAfterReread(transcriptPath, proofPath) {
+  if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
+  for (const delayMs of PROOF_WAIT_REREAD_DELAYS_MS) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delayMs);
+    if (transcriptShowsPendingSigningCommand(transcriptPath, proofPath)) return true;
+  }
+  return false;
+}
+
 /**
  * C47 (Claude live run): prose instructions alone repeatedly failed to keep Claude from entering `proof-wait.mjs`
  * without first printing the PO's copy-safe signing command in visible chat text, or from launching the wait in the
@@ -229,11 +259,12 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
   if (typeof transcriptPath !== "string" || transcriptPath === "" || transcriptPath.includes("\0") || !existsSync(transcriptPath)) {
     return null;
   }
-  if (!transcriptShowsPendingSigningCommand(transcriptPath, target.proofPath)) {
+  if (!transcriptShowsSigningCommandAfterReread(transcriptPath, target.proofPath)) {
     return verdict(
       2,
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN: "
         + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
+        + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}.\n`
         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
         + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true and end your turn without further text.\n",
     );

@@ -216,6 +216,27 @@ check("R21 block  checkout --force branch", "git checkout --force origin/feat/re
 check("R21 block  switch -f branch", "git switch -f origin/feat/remote-adoption", BLOCK, { stderrIncludes: ["GG-21"] });
 check("R21 allow  ordinary fetch", "git fetch origin refs/heads/main:refs/remotes/origin/main", ALLOW);
 
+// ---- Rule 23: a wildcard `git add` without a named pathspec (PO decision 2026-11-25, F24) -------------
+// A wildcard add lets another agent's files ride along on a commit in a shared working tree; every wildcard form is refused unless a named path
+// other than `.` follows, and the refusal names the repair.
+for (const [label, command] of [
+  ["add -A", "git add -A"], ["add --all", "git add --all"], ["add -u", "git add -u"], ["add --update", "git add --update"],
+  ["add .", "git add ."], ["add ./", "git add ./"], ["add -- .", "git add -- ."], ["add bare *", "git add *"], ["add bare glob *.mjs", "git add *.mjs"],
+  ["add -A .", "git add -A ."], ["add -u .", "git add -u ."], ["add -Av cluster", "git add -Av"], ["add -n .", "git add -n ."],
+  ["add -A then commit", "git add -A && git commit -m x"], ["global option -C add -A", "git -C sub add -A"],
+  ["add . then a second line", "git add .\necho hi"], ["add . then a redirect", "git add . 2>/dev/null"], ["add ./*", "git add ./*"],
+  ["add **/*.mjs", "git add **/*.mjs"], ["add */x", "git add */x"], ["add .\\", "git add .\\"], ["add :/", "git add :/"], ["add --al abbreviation", "git add --al"],
+  ["add -- ./", "git add -- ./"],
+]) check(`R23 block  ${label}`, command, BLOCK, { stderrIncludes: ["GG-23", "git add -- <path>"] });
+for (const [label, command] of [
+  ["add -A -- path", "git add -A -- src/a.mjs"], ["add -u -- path", "git add -u -- src"], ["add -- path", "git add -- src/a.mjs"],
+  ["add path", "git add src/a.mjs"], ["add two paths", "git add README.md src/a.mjs"], ["add dir glob src/*.mjs", "git add src/*.mjs"],
+  ["add -A -- quoted path with a space", "git add -A -- \"my file.txt\""], ["add -p interactive", "git add -p"],
+  ["add -A named path without --", "git add -A src/a.mjs"], ["quoted prose mentioning git add .", "echo \"never git add . or git add -A\""],
+  ["add dotfile path", "git add .gitignore"], ["add ./relative path", "git add ./src/a.mjs"], ["add file named -A after --", "git add -- -A"],
+  ["add ./src/*.mjs", "git add ./src/*.mjs"],
+]) check(`R23 allow  ${label}`, command, ALLOW);
+
 // ---- Rule 11: secret/state staging block (.env all three; secrets.yaml <PROJECT_B>; <PROJECT_C> SSH keys) ----------
 check("R11 block  add .env", "git add .env", BLOCK);
 check("R11 block  add .env.production", "git add .env.production", BLOCK);

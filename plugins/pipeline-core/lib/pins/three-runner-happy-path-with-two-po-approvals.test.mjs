@@ -25,7 +25,7 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createHash, generateKeyPairSync } from "node:crypto";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { devNull, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -1117,6 +1117,76 @@ test("C47: Claude guard refuses proof-wait.mjs until the ceremony signing comman
   );
   assert.equal(wired.exitCode, 2);
   assert.match(wired.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+});
+
+// C66 F13 (verified greenfield finding): the host may not have flushed the assistant text block that holds the signing command when the wait
+// is attempted, so the refusing branch re-reads the transcript a few times (about 600 ms in all) before it refuses, and the refusal names the
+// token it looked for. A transcript that already shows the command returns at once.
+test("C66 F13: proof-wait visibility re-reads the transcript before refusing and the refusal names the token it looked for", async () => {
+  const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c66-f13-")));
+  acceptanceRoots.push(root);
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  const transcriptPath = join(root, "claude-session.jsonl");
+  const line = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
+  const check = (proof) => {
+    const command = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
+    return claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command, run_in_background: true }, transcript_path: transcriptPath }, command, root, toolName: "Bash", runner: "claude" });
+  };
+  const designProof = "scratch/design-approval-proof-0123456789ab.json";
+  const signing = line("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json");
+
+  // 1. A transcript that already shows the command: admitted at once (no re-read wait).
+  writeFileSync(transcriptPath, signing);
+  let started = Date.now();
+  assert.equal(check(designProof), null);
+
+  // 2. The command is flushed to the transcript while the guard waits (about 250 ms after the call): the re-read finds it and admits.
+  writeFileSync(transcriptPath, line("Now from you: run the signing command below."));
+  // The child prints "ready" once its own 250 ms timer is armed, so its start-up time never counts against the window the guard re-reads for.
+  const flusher = spawn(process.execPath, ["-e", "const [p, l] = process.argv.slice(1); setTimeout(() => require('node:fs').appendFileSync(p, l), 250); process.stdout.write('ready');", transcriptPath, signing], { stdio: ["ignore", "pipe", "ignore"] });
+  const flushed = new Promise((done) => flusher.once("close", done));
+  await new Promise((ready) => flusher.stdout.once("data", ready));
+  assert.equal(check(designProof), null, "a command flushed during the re-read window is found, not refused");
+  await flushed;
+
+  // 3. Never shown: refused after the bounded re-read (several hundred ms, never a long hold) and the refusal names the token for each proof kind.
+  writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
+  started = Date.now();
+  const refusal = check(designProof);
+  const refusedAfter = Date.now() - started;
+  assert.equal(refusal?.exitCode, 2);
+  assert.match(refusal.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  assert.ok(refusal.stderr.includes("design-approval-request-0123456789ab.json"), "the refusal names the sign-intent request it looked for");
+  writeFileSync(transcriptPath, signing);
+  started = Date.now();
+  assert.equal(check(designProof), null);
+  const foundAfter = Date.now() - started;
+  assert.ok(refusedAfter - foundAfter >= 450 && refusedAfter < 5000, `the refusing branch alone re-reads for about 600 ms (refused ${refusedAfter} ms, found ${foundAfter} ms)`);
+  writeFileSync(transcriptPath, line("Now from you: run the signing command shown above."));
+  const intent = "d".repeat(64);
+  assert.ok(check(`/keys/proof-${intent}.json`)?.stderr.includes(intent), "a key-directory proof names the intent digest");
+  assert.match(check("scratch/critical-push-proof-0123456789ab.json")?.stderr ?? "", /authorize-critical[^\n]*push/u, "a critical proof names the critical kind");
+});
+
+// C66 F27 (verified greenfield finding): the PowerShell tool refused the dispatch-briefing readiness probe, a dry-run that prints and writes nothing,
+// although the Bash lane reaches it. The PowerShell ready lane admits it beside `binding` (ready session only) and still refuses every other verb.
+test("C66 F27: the PowerShell ready lane admits the read-only dispatch-briefing probe verb and no other verb", async () => {
+  const { evaluateLifecycleReadyGuard } = await import("../guard/evaluate.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c66-f27-")));
+  acceptanceRoots.push(root);
+  const briefing = fileURLToPath(new URL("../../scripts/dispatch-briefing.mjs", import.meta.url));
+  const ready = { requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
+  const notReady = { requireProjectOnboardingReadyFn() { throw new Error("not ready"); } };
+  const run = (verb, dependencies) => evaluateLifecycleReadyGuard(
+    { tool_name: "PowerShell", tool_input: { command: `node "${briefing}" ${verb} --package scratch/p.json` } },
+    { projectDir: root, runner: "claude", observeGovernanceScopeFn: () => ({ requiresEnforcement: true }), ...dependencies },
+  );
+  for (const verb of ["probe", "binding"]) {
+    assert.equal(run(verb, ready).exitCode, 0, `${verb} is admitted in a ready session`);
+    assert.equal(run(verb, notReady).exitCode, 2, `${verb} is not admitted when the session is not ready`);
+  }
+  for (const verb of ["build", "apply"]) assert.equal(run(verb, ready).exitCode, 2, `${verb} stays refused`);
 });
 
 test("E: per-runner end-to-end greenfield scenario (Claude Windows, Codex, Antigravity) reaches a pushed branch with exactly two PO proofs and zero guard overrides",
