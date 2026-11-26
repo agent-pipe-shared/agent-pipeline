@@ -394,7 +394,111 @@ export function skipInheritedCodexRecords(records) {
   return { records: [meta, ...records.slice(ownIndex)], skipped: ownIndex - 1 };
 }
 
-export function buildTimeline(format, records, actor, malformed, partial = null) {
+// C66 TG2 (T1/T18): role buckets and phases. A subagent is classified ONLY by an agent type its own record names (a Claude meta file, a Codex
+// session_meta role field); anything else is `unclassified`, counted and named, never guessed from a file name or a prompt.
+// product = the goldfish-* agent types; review = the names below; admin = the main session's own turns. The `pipeline-core:` prefix is optional.
+export const REVIEW_AGENT_TYPES = ["critic", "readiness-reviewer", "plan-verifier", "consult-advisor"];
+
+export function bucketOfAgentType(value) {
+  if (typeof value !== "string") return null;
+  const name = value.replace(/^pipeline-core:/u, "");
+  if (/^goldfish-[a-z0-9-]+$/u.test(name)) return "product";
+  return REVIEW_AGENT_TYPES.includes(name) ? "review" : null;
+}
+
+// The phase markers: Bash commands of the pipeline's own phase scripts in the MAIN transcript. First matching entry wins; one list, printed in the output.
+export const PHASE_MARKERS = [
+  { phase: "plan-approval", re: /\b(?:submit-plan|approve-design|design-approval)\b/u },
+  { phase: "dispatch-briefing", re: /\b(?:goldfish-task-briefing|briefing-generator|build-briefing|dispatch-briefing)\b/u },
+  { phase: "critic-dispatch", re: /\bcritic-dispatch-(?:preflight|prepare)\b/u },
+  { phase: "verify", re: /[\\/]verify\.mjs\b/u },
+  { phase: "close", re: /\b(?:finish-feature|close-feature)\b/u },
+  { phase: "push-gate", re: /\b(?:approve-push|push-gate)\b/u },
+];
+
+// [{ms, phase}] from the Bash tool calls of a Claude main transcript (a call without a timestamp cannot be placed and is dropped).
+export function claudePhaseMarkers(records) {
+  const markers = [];
+  for (const record of records) {
+    if (!isTimelineObject(record) || record.type !== "assistant" || !isTimelineObject(record.message) || !Array.isArray(record.message.content)) continue;
+    const ms = timelineMs(record.timestamp);
+    if (ms === null) continue;
+    for (const block of record.message.content) {
+      const command = isTimelineObject(block) && block.type === "tool_use" && block.name === "Bash" && isTimelineObject(block.input) ? block.input.command : null;
+      const found = typeof command === "string" ? PHASE_MARKERS.find((marker) => marker.re.test(command)) : undefined;
+      if (found) markers.push({ ms, phase: found.phase });
+    }
+  }
+  return markers.sort((a, b) => a.ms - b.ms);
+}
+
+// The role a Codex child rollout records about itself (session_meta); `child` is false for a top-level rollout.
+export function codexRolloutRole(records) {
+  const meta = records.find((record) => isTimelineObject(record) && record.type === "session_meta" && isTimelineObject(record.payload));
+  if (!meta) return { child: false, role: null };
+  const payload = meta.payload;
+  const sub = isTimelineObject(payload.source) ? payload.source.subagent : undefined;
+  const child = typeof payload.forked_from_id === "string" || sub !== undefined;
+  const found = [payload.agent_role, isTimelineObject(sub) ? sub.agent_role : undefined, isTimelineObject(sub) && isTimelineObject(sub.thread_spawn) ? sub.thread_spawn.agent_role : undefined]
+    .find((value) => typeof value === "string" && TOOL_NAME_RE.test(value));
+  return { child, role: found ?? null };
+}
+
+const BUCKET_ORDER = ["admin", "product", "review", "unclassified"];
+
+// sources: [{name, bucket (null = unclassified), source, agentType, responses}] (responses as in a timeline); markers: from claudePhaseMarkers or null.
+// A response belongs to the phase of the LAST marker strictly before it (a turn that issues the marker is before it).
+export function buildRoleSummary(sources, markers) {
+  const sum = (list) => ({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, responses: 0, ...list });
+  const addTo = (entry, usage) => {
+    entry.inputTokens += usage.inputTokens ?? 0; entry.cacheReadTokens += usage.cacheReadTokens ?? 0;
+    entry.cacheWriteTokens += usage.cacheWriteTokens ?? 0; entry.outputTokens += usage.outputTokens ?? 0; entry.responses++;
+  };
+  const buckets = new Map();
+  const phaseRows = new Map();
+  for (const entry of sources) {
+    const bucket = entry.bucket ?? "unclassified";
+    const source = entry.bucket === null ? "unclassified" : entry.source;
+    const row = buckets.get(`${bucket}|${source}`) ?? sum({ bucket, source, sources: 0 });
+    row.sources++;
+    buckets.set(`${bucket}|${source}`, row);
+    for (const response of entry.responses) {
+      if (!response.usage) continue;
+      addTo(row, response.usage);
+      if (markers === null) continue;
+      const ms = timelineMs(response.at);
+      const before = ms === null ? undefined : markers.filter((marker) => marker.ms < ms).at(-1);
+      const phase = ms === null ? "no-timestamp" : before ? before.phase : "before-first-marker";
+      const prow = phaseRows.get(phase) ?? sum({ phase });
+      phaseRows.set(phase, prow);
+      addTo(prow, response.usage);
+    }
+  }
+  return {
+    roleBuckets: {
+      buckets: [...buckets.values()].sort((a, b) => BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket)),
+      unclassified: sources.filter((entry) => entry.bucket === null).map((entry) => ({ name: entry.name, agentType: typeof entry.agentType === "string" && TOOL_NAME_RE.test(entry.agentType) ? entry.agentType : null })),
+    },
+    phases: markers === null ? null : { markers: PHASE_MARKERS.map((marker) => marker.phase), rows: [...phaseRows.values()] },
+  };
+}
+
+function renderRoleSummary(timeline) {
+  const lines = [];
+  const counts = (row) => `input ${row.inputTokens} | cache-read ${row.cacheReadTokens} | cache-write ${row.cacheWriteTokens} | output ${row.outputTokens}`;
+  if (timeline.roleBuckets) {
+    lines.push("", "Role buckets (each number states its classification source: meta-file, rollout-field, main-session, unclassified):");
+    for (const row of timeline.roleBuckets.buckets) lines.push(`- ${row.bucket} | source ${row.source} | ${counts(row)} | responses ${row.responses}`);
+    if (timeline.roleBuckets.unclassified.length > 0) lines.push(`Unclassified: ${timeline.roleBuckets.unclassified.map((entry) => `${entry.name} (${entry.agentType === null ? "no agent type recorded" : `agent type ${entry.agentType}`})`).sort().join(", ")}`);
+  }
+  if (timeline.phases) {
+    lines.push("", `Phases (markers: ${timeline.phases.markers.join(", ")}; a turn belongs to the last marker before it):`);
+    for (const row of timeline.phases.rows) lines.push(`- ${row.phase} | ${counts(row)} | responses ${row.responses}`);
+  }
+  return lines;
+}
+
+export function buildTimeline(format, records, actor, malformed, partial = null, roles = null) {
   const runner = format === "antigravity-steps" ? "antigravity" : format;
   const events = format === "claude" ? claudeTimelineEvents(records) : format === "codex" ? codexTimelineEvents(records)
     : format === "antigravity-steps" ? antigravityStepTimelineEvents(records) : antigravityTimelineEvents(records);
@@ -474,6 +578,8 @@ export function buildTimeline(format, records, actor, malformed, partial = null)
     schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
     // C66 TG (T12): null = the file was read whole; else the typed partial note (inherited child records dropped, lines beyond the cap unread).
     partial,
+    // C66 TG2: null = no role source for this format (never a guess).
+    roleBuckets: roles?.roleBuckets ?? null, phases: roles?.phases ?? null,
     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
     toolResults: observed ? summarizeToolResults(events) : null,
     turnTiming,
@@ -540,6 +646,7 @@ export function renderTimeline(timeline) {
     if (tool.refusalCodes.length > 0) lines.push("By refusal code (a refused result is also counted above):", ...tool.refusalCodes.map(row));
     if (timeline.runner === "antigravity") lines.push("Note: this transcript layout does not record which tool produced a result, so results are not grouped by script.");
   }
+  lines.push(...renderRoleSummary(timeline));
   return lines.join("\n");
 }
 

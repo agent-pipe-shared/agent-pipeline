@@ -1224,3 +1224,88 @@ test("C66-TG (codex, very large rollout) reads up to the line cap and reports th
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- C66 TG2 (T1/T18, AC-175): subagents are classified by their recorded agent type (meta file), tokens are summed per bucket and per phase marker. ---
+const bashCall = (id, command) => [{ type: "tool_use", id, name: "Bash", input: { command } }];
+const u = (input, output, cacheWrite = 0, cacheRead = 0) => ({ input_tokens: input, output_tokens: output, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead });
+
+function roleFixture() {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "start"),
+    claudeAssistant("2026-08-19T10:00:05.000Z", "msg_a", u(10, 1)),
+    claudeAssistant("2026-08-19T10:00:10.000Z", "msg_b", u(20, 2), bashCall("toolu_v", "node harness/scripts/verify.mjs")),
+    claudeAssistant("2026-08-19T10:00:30.000Z", "msg_c", u(30, 3)),
+    claudeAssistant("2026-08-19T10:00:40.000Z", "msg_d", u(40, 4), bashCall("toolu_c", "node plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs --x")),
+    claudeAssistant("2026-08-19T10:01:00.000Z", "msg_e", u(50, 5)),
+  ]);
+  const sub = (name, at, usage, agentType) => {
+    const base = join(dir, "session", "subagents", name);
+    mkdirSync(dirname(base), { recursive: true });
+    writeFileSync(`${base}.jsonl`, jsonl([claudeAssistant(at, `msg_${name}`, usage)]));
+    if (agentType !== undefined) writeFileSync(`${base}.meta.json`, JSON.stringify(agentType === null ? { description: "no type" } : { agentType, description: "synthetic" }));
+  };
+  sub("agent-g1", "2026-08-19T10:00:35.000Z", u(100, 10, 3, 7), "pipeline-core:goldfish-implementor");
+  sub("agent-c1", "2026-08-19T10:01:10.000Z", u(200, 20), "critic");
+  sub("agent-x1", "2026-08-19T10:01:15.000Z", u(300, 30), "general-purpose");
+  sub("agent-n1", "2026-08-19T10:01:20.000Z", u(400, 40));
+  return { dir, file };
+}
+
+test("C66-TG2 (claude) subagent tokens are bucketed by the agentType of their meta file; other or missing types are unclassified and named", () => {
+  const { dir, file } = roleFixture();
+  try {
+    const data = timelineJson(file);
+    const bucket = (name) => data.roleBuckets.buckets.find((entry) => entry.bucket === name);
+    assert.deepEqual([bucket("admin").inputTokens, bucket("admin").outputTokens, bucket("admin").source], [150, 15, "main-session"]);
+    assert.deepEqual([bucket("product").inputTokens, bucket("product").outputTokens, bucket("product").cacheWriteTokens, bucket("product").cacheReadTokens, bucket("product").source], [100, 10, 3, 7, "meta-file"]);
+    assert.deepEqual([bucket("review").inputTokens, bucket("review").source], [200, "meta-file"]);
+    assert.deepEqual([bucket("unclassified").inputTokens, bucket("unclassified").source], [700, "unclassified"]);
+    assert.deepEqual(data.roleBuckets.unclassified.map((entry) => entry.name).sort(), ["agent-n1", "agent-x1"]);
+    assert.equal(data.roleBuckets.unclassified.find((entry) => entry.name === "agent-x1").agentType, "general-purpose");
+    assert.equal(data.roleBuckets.unclassified.find((entry) => entry.name === "agent-n1").agentType, null);
+    const text = run(["--timeline", file]).stdout;
+    assert.match(text, /Role buckets/u);
+    assert.match(text, /- product \| source meta-file \| input 100 \| cache-read 7 \| cache-write 3 \| output 10/u);
+    assert.match(text, /- unclassified \| source unclassified \| input 700/u);
+    assert.match(text, /Unclassified: agent-n1 \(no agent type recorded\), agent-x1 \(agent type general-purpose\)/u);
+    // a subagent file named directly is classified by the meta file beside it
+    const direct = timelineJson(join(dir, "session", "subagents", "agent-c1.jsonl"));
+    assert.deepEqual(direct.roleBuckets.buckets.map((entry) => [entry.bucket, entry.source, entry.inputTokens]), [["review", "meta-file", 200]]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C66-TG2 (claude) tokens are split per phase by the last pipeline phase-script marker before each turn, and the marker list is named", () => {
+  const { dir, file } = roleFixture();
+  try {
+    const data = timelineJson(file);
+    const phase = (name) => data.phases.rows.find((entry) => entry.phase === name);
+    assert.equal(phase("before-first-marker").inputTokens, 30, "the marker's own turn (msg_b) is before the marker it issues");
+    assert.equal(phase("verify").inputTokens, 170, "msg_c, msg_d and the goldfish response at 10:00:35");
+    assert.equal(phase("critic-dispatch").inputTokens, 950);
+    assert.ok(data.phases.markers.includes("verify") && data.phases.markers.includes("critic-dispatch"));
+    assert.match(run(["--timeline", file]).stdout, /Phases \(markers: [^)]*verify[^)]*\)/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C66-TG2 (codex) a child rollout uses the role its session_meta records, else unclassified; a top-level rollout is the main session", () => {
+  const child = (payload) => timelineFile([
+    codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "c", timestamp: "2026-08-19T10:00:00.000Z", source: { subagent: payload } }),
+    codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }),
+    codexUsageRec("2026-08-19T10:00:05.000Z", 60, 61),
+  ]);
+  const withRole = child({ thread_spawn: { agent_role: "goldfish-deep" } });
+  const noRole = child({ other: true });
+  const top = timelineFile([codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "t" }), codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }), codexUsageRec("2026-08-19T10:00:05.000Z", 5, 6)]);
+  try {
+    assert.deepEqual(timelineJson(withRole.file).roleBuckets.buckets.map((entry) => [entry.bucket, entry.source, entry.inputTokens]), [["product", "rollout-field", 60]]);
+    assert.deepEqual(timelineJson(noRole.file).roleBuckets.buckets.map((entry) => [entry.bucket, entry.source]), [["unclassified", "unclassified"]]);
+    assert.deepEqual(timelineJson(top.file).roleBuckets.buckets.map((entry) => [entry.bucket, entry.source]), [["admin", "main-session"]]);
+    assert.equal(timelineJson(top.file).phases, null, "the phase split reads a Claude main transcript only");
+  } finally {
+    for (const entry of [withRole, noRole, top]) rmSync(entry.dir, { recursive: true, force: true });
+  }
+});

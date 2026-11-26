@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
 import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, buildTimeline, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
+import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, bucketOfAgentType, buildRoleSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
 
 // Default price file lives next to this script (repo-relative by construction,
 // independent of the invoking cwd).
@@ -225,6 +225,48 @@ function runTranscriptRow(args, flag) {
   process.exit(0);
 }
 
+// C66 TG2: the agent type a Claude subagent's meta file records (`<name>.meta.json` beside `<name>.jsonl`, the file the host writes); null when absent or unreadable.
+function metaAgentType(transcriptFile) {
+  try {
+    const meta = JSON.parse(readFileSync(`${transcriptFile.replace(/\.jsonl$/u, "")}.meta.json`, "utf8"));
+    return isTimelineObject(meta) && typeof meta.agentType === "string" ? meta.agentType : null;
+  } catch {
+    return null;
+  }
+}
+
+// The role summary of ONE timeline: Claude main = admin plus its direct `<session>/subagents/agent-*.jsonl` children (each by its meta file);
+// a Claude subagent file = that one file by its meta file; Codex = main-session, or the role the child rollout records; other formats = none.
+function roleSources(runner, file, actor, records) {
+  const responsesOf = (recs, name) => buildTimeline("claude", recs, name, 0).responses;
+  if (runner === "claude") {
+    if (actor !== "main") {
+      const agentType = metaAgentType(file);
+      return buildRoleSummary([{ name: actor.slice("subagent:".length), bucket: bucketOfAgentType(agentType), source: "meta-file", agentType, responses: responsesOf(records, actor) }], null);
+    }
+    const sources = [{ name: "main", bucket: "admin", source: "main-session", agentType: null, responses: responsesOf(records, "main") }];
+    let children = [];
+    try {
+      children = readdirSync(path.join(file.replace(/\.jsonl$/u, ""), "subagents"), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => entry.name).sort();
+    } catch {
+      // no subagents directory: a session without children
+    }
+    for (const name of children) {
+      const childFile = path.join(file.replace(/\.jsonl$/u, ""), "subagents", name);
+      const agentType = metaAgentType(childFile);
+      const childRecords = readTranscriptRecords(childFile, "usage-ledger --timeline: timeline-input-unreadable", TIMELINE_MAX_LINES).records;
+      sources.push({ name: name.replace(/\.jsonl$/u, ""), bucket: bucketOfAgentType(agentType), source: "meta-file", agentType, responses: responsesOf(childRecords, name) });
+    }
+    return buildRoleSummary(sources, claudePhaseMarkers(records));
+  }
+  if (runner === "codex") {
+    const { child, role } = codexRolloutRole(records);
+    const responses = buildTimeline("codex", records, "main", 0).responses;
+    return buildRoleSummary([child ? { name: "rollout", bucket: bucketOfAgentType(role), source: "rollout-field", agentType: role, responses } : { name: "main", bucket: "admin", source: "main-session", agentType: null, responses }], null);
+  }
+  return null;
+}
+
 function runTimeline(args) {
   if (args.includes("--row") || args.includes("--metering")) usage("--timeline is exclusive with --row and --metering.");
   let file;
@@ -246,7 +288,8 @@ function runTimeline(args) {
   // C66 TG (T12): a Codex child rollout starts with the parent's lines; they are dropped and counted.
   const inherited = runner === "codex" ? skipInheritedCodexRecords(read.records) : { records: read.records, skipped: 0 };
   const partial = read.unreadLines > 0 || inherited.skipped > 0 ? { unreadLines: read.unreadLines, lineCap: TIMELINE_MAX_LINES, inheritedRecordsSkipped: inherited.skipped } : null;
-  const timeline = buildTimeline(runner, inherited.records, actorFromSegments(file.split(/[\\/]/u)), read.malformed, partial);
+  const actor = actorFromSegments(file.split(/[\\/]/u));
+  const timeline = buildTimeline(runner, inherited.records, actor, read.malformed, partial, roleSources(runner, file, actor, inherited.records));
   console.log(json ? JSON.stringify(timeline) : renderTimeline(timeline));
   process.exit(0);
 }
