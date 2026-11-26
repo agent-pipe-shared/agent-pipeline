@@ -1,0 +1,367 @@
+diff --git a/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.mjs b/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.mjs
+index 39d01e470..195936512 100644
+--- a/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.mjs
++++ b/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.mjs
+@@ -5,6 +5,9 @@
+  * Bash or PowerShell PostToolUse event. This is a non-blocking observer: it
+  * never interprets stdout, XML, transcript prose, or tool-input text as a task
+  * id and emits no output-derived authority.
++ *
++ * C67 TS2 adds one display-only output: a pending signature's `poNow` sentence is shown to the PO as a systemMessage
++ * (signatureSystemMessage below). It is text for the human, never an authority, never a block, and never read as a task id.
+  */
+ import { readFileSync } from "node:fs";
+ 
+@@ -39,6 +42,49 @@ export function processClaudeTaskOutputPostToolUse(input, { projectDir } = {}) {
+   });
+ }
+ 
++const SIGNATURE_LEAD = "Signature needed - run this command in your own terminal:";
++const SIGNATURE_MESSAGE_MAX = 4000;
++const SIGNATURE_STDOUT_MAX = 1_000_000;
++
++/** The stdout text of a Bash/PowerShell tool result: its `stdout` string, or the result itself when it is a string. */
++function toolStdout(response) {
++  if (typeof response === "string") return response;
++  return object(response) && typeof response.stdout === "string" ? response.stdout : "";
++}
++
++/** The whole text as a JSON object, or the JSON object the text ends in (it starts at the last line that begins with `{`); null otherwise. */
++function trailingJsonObject(stdout) {
++  const text = stdout.trim();
++  if (text === "" || text.length > SIGNATURE_STDOUT_MAX) return null;
++  const starts = text.startsWith("{") ? [0] : [];
++  const last = text.lastIndexOf("\n{");
++  if (last >= 0) starts.push(last + 1);
++  for (const start of starts) {
++    try {
++      const parsed = JSON.parse(text.slice(start));
++      if (object(parsed)) return parsed;
++    } catch { /* not JSON from here */ }
++  }
++  return null;
++}
++
++const carriesSignature = (value) => object(value) && typeof value.poNow === "string" && value.poNow.trim() !== "" && object(value.waitAction);
++
++/**
++ * C67 TS2 (AC-175; Claude Code swallowed the signing output): when a shell result is the awaitSignatureFields shape (a non-empty `poNow` beside `waitAction`),
++ * at the top level or one object level down (awaitSignature, humanGate), returns the one text the PO is shown by the hook itself, independent of what the
++ * agent relays: a fixed lead plus the poNow sentence verbatim, at most 4000 characters. Returns null for anything else; never throws.
++ */
++export function signatureSystemMessage(input) {
++  try {
++    if (!object(input) || input.hook_event_name !== "PostToolUse" || !["Bash", "PowerShell"].includes(input.tool_name)) return null;
++    const parsed = trailingJsonObject(toolStdout(input.tool_response));
++    if (parsed === null) return null;
++    const found = [parsed, ...Object.values(parsed)].find(carriesSignature);
++    return found === undefined ? null : `${SIGNATURE_LEAD}\n${found.poNow}`.slice(0, SIGNATURE_MESSAGE_MAX);
++  } catch { return null; }
++}
++
+ if (isDirectInvocation(import.meta.url)) {
+   let input;
+   try { input = JSON.parse(readFileSync(0, "utf8")); }
+@@ -48,4 +94,9 @@ if (isDirectInvocation(import.meta.url)) {
+   if (!observeGovernanceScope({ rootDir: projectDir }).requiresEnforcement) process.exit(0);
+   try { processClaudeTaskOutputPostToolUse(input, { projectDir }); }
+   catch { /* PostToolUse remains non-blocking; no private receipt means no read scope. */ }
++  // The pending signature's sentence reaches the PO through the hook's own systemMessage; a failure here stays silent (exit 0).
++  try {
++    const systemMessage = signatureSystemMessage(input);
++    if (systemMessage !== null) process.stdout.write(`${JSON.stringify({ systemMessage })}\n`);
++  } catch { /* fail open */ }
+ }
+diff --git a/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs b/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs
+index 335a92324..b96d221b6 100644
+--- a/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs
++++ b/plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs
+@@ -10,6 +10,7 @@ import { openSync as openCompletionDescriptor } from "node:fs";
+ import { readClaudeTaskOutputReadScope } from "../lib/claude-task-output-read-scope.mjs";
+ import { recordConsentGiven } from "../lib/onboarding-consent-marker.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
++import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
+ const completionCases = [];
+ function test(name, optionsOrRun, possibleRun) {
+   const options = typeof optionsOrRun === "function" ? {} : optionsOrRun ?? {};
+@@ -118,7 +119,137 @@ test("non-background, wrong-tool, and stdout-only identifiers create no scope",
+   }
+ });
+ 
+-if (completionCases.length !== 2) throw new Error("case completion count drift: expected 2, got " + completionCases.length);
++// C67 TS2 (AC-175; PO 2026-11-27: in Claude Code the signing output is still swallowed): the PO sees a pending signature's poNow sentence through the
++// hook's own systemMessage, whatever the agent relays. Exactly one hook-output object, never a block, and every parse failure stays silent.
++const SIGN_LEAD = "Signature needed - run this command in your own terminal:";
++const PO_NOW = "Now from you: run this one command in your own terminal; nothing else is needed. I wait for scratch/critical-push-proof-0123456789ab.json myself, so you do not need to report back.\nnode /plugin/scripts/po-human-approval.mjs authorize-critical --kind push";
++const WAIT_ACTION = { kind: "command", executable: "node", argv: ["proof-wait.mjs"], mutation: false };
++
++function bashInput(projectDir, stdout, extra = {}) {
++  return {
++    hook_event_name: "PostToolUse",
++    tool_name: "Bash",
++    cwd: projectDir,
++    session_id: "posttool-session-ts2",
++    transcript_path: join(projectDir, "session.jsonl"),
++    tool_use_id: "toolu_posttool_ts2",
++    tool_response: { stdout, stderr: "", interrupted: false, ...extra },
++  };
++}
++
++function hookMessage(result) {
++  assert.equal(result.status, 0, result.stderr);
++  assert.equal(result.stderr, "");
++  const parsed = JSON.parse(result.stdout);
++  assert.deepEqual(Object.keys(parsed), ["systemMessage"], "one systemMessage object and nothing else (never a block or a decision)");
++  return parsed.systemMessage;
++}
++
++test("C67 TS2: a push-init-like stdout with poNow and waitAction prints one systemMessage with the fixed lead and the poNow sentence verbatim, top level or nested one level", () => {
++  const projectDir = fixture();
++  try {
++    const shapes = [
++      { status: "waiting", poNow: PO_NOW, waitAction: WAIT_ACTION, proofPath: "scratch/critical-push-proof-0123456789ab.json" },
++      { status: "approval-needed", awaitSignature: { poNow: PO_NOW, waitAction: WAIT_ACTION }, humanGate: "Hand the signature command to the human once." },
++      { status: "approval-needed", humanGate: { poNow: PO_NOW, waitAction: WAIT_ACTION } },
++    ];
++    for (const shape of shapes) {
++      assert.equal(hookMessage(invokeHook(projectDir, bashInput(projectDir, JSON.stringify(shape, null, 2)))), `${SIGN_LEAD}\n${PO_NOW}`);
++    }
++    // The tool result may end in a JSON object after plain output lines, and PowerShell results carry the same field.
++    assert.equal(hookMessage(invokeHook(projectDir, bashInput(projectDir, `preparing...\n${JSON.stringify(shapes[0])}\n`))), `${SIGN_LEAD}\n${PO_NOW}`);
++    assert.equal(hookMessage(invokeHook(projectDir, { ...bashInput(projectDir, JSON.stringify(shapes[1])), tool_name: "PowerShell" })), `${SIGN_LEAD}\n${PO_NOW}`);
++  } finally {
++    cleanup(projectDir, "posttool-session-ts2");
++  }
++});
++
++test("C67 TS2: stdout without a usable poNow and waitAction prints nothing; non-JSON, huge and hostile stdout never throws and stays silent", () => {
++  const projectDir = fixture();
++  try {
++    const quiet = [
++      JSON.stringify({ status: "ready", detail: "no signature" }),
++      JSON.stringify({ poNow: PO_NOW }),
++      JSON.stringify({ waitAction: WAIT_ACTION }),
++      JSON.stringify({ poNow: "", waitAction: WAIT_ACTION }),
++      JSON.stringify({ poNow: 7, waitAction: WAIT_ACTION }),
++      JSON.stringify({ poNow: PO_NOW, waitAction: null }),
++      JSON.stringify({ outer: { inner: { poNow: PO_NOW, waitAction: WAIT_ACTION } } }),
++      JSON.stringify([{ poNow: PO_NOW, waitAction: WAIT_ACTION }]),
++      "plain text with poNow and waitAction words, not JSON",
++      "{ not json",
++      "",
++      "x".repeat(2_000_000),
++      `{"poNow":"${"y".repeat(2_000_000)}"`,
++    ];
++    for (const stdout of quiet) {
++      const result = invokeHook(projectDir, bashInput(projectDir, stdout));
++      assert.equal(result.status, 0, result.stderr);
++      assert.equal(result.stdout, "", `no output for stdout starting ${JSON.stringify(stdout.slice(0, 40))}`);
++      assert.equal(result.stderr, "");
++    }
++    for (const response of [undefined, null, "a string result", 42, { stdout: 5 }]) {
++      const result = invokeHook(projectDir, { ...bashInput(projectDir, ""), tool_response: response });
++      assert.equal(result.status, 0, result.stderr);
++      assert.equal(result.stdout, "");
++    }
++    // Other tools and other events never show a signature message.
++    for (const input of [{ ...bashInput(projectDir, JSON.stringify({ poNow: PO_NOW, waitAction: WAIT_ACTION })), tool_name: "Read" }, { ...bashInput(projectDir, JSON.stringify({ poNow: PO_NOW, waitAction: WAIT_ACTION })), hook_event_name: "PreToolUse" }]) {
++      const result = invokeHook(projectDir, input);
++      assert.equal(result.status, 0, result.stderr);
++      assert.equal(result.stdout, "");
++    }
++  } finally {
++    cleanup(projectDir, "posttool-session-ts2");
++  }
++});
++
++test("C67 TS2: the systemMessage is bounded to 4000 characters and keeps the lead", () => {
++  const projectDir = fixture();
++  try {
++    const huge = `${PO_NOW}\n${"z".repeat(100_000)}`;
++    const message = hookMessage(invokeHook(projectDir, bashInput(projectDir, JSON.stringify({ poNow: huge, waitAction: WAIT_ACTION }))));
++    assert.ok(message.startsWith(`${SIGN_LEAD}\n${PO_NOW}`));
++    assert.equal(message.length, 4000);
++  } finally {
++    cleanup(projectDir, "posttool-session-ts2");
++  }
++});
++
++test("C67 TS2: a background result that also carries poNow still writes its task-output scope record next to the systemMessage", () => {
++  const projectDir = fixture();
++  const sessionId = "posttool-session-ts2-scope";
++  const taskId = "background-task-ts2";
++  const path = outputPath(projectDir, sessionId, taskId);
++  mkdirSync(join(path, ".."), { recursive: true });
++  writeFileSync(path, "native task output\n");
++  try {
++    const input = { ...bashInput(projectDir, JSON.stringify({ poNow: PO_NOW, waitAction: WAIT_ACTION }), { backgroundTaskId: taskId }), session_id: sessionId };
++    assert.equal(hookMessage(invokeHook(projectDir, input)), `${SIGN_LEAD}\n${PO_NOW}`);
++    const scope = readClaudeTaskOutputReadScope({ projectDir, sessionId, transcriptPath: input.transcript_path, requestedPath: path });
++    assert.equal(scope.status, "available");
++    assert.equal(scope.taskId, taskId);
++  } finally {
++    cleanup(projectDir, sessionId);
++  }
++});
++
++test("C67 TS2: the real awaitSignatureFields output, printed the way the push driver and the inspect readback print it, is found", () => {
++  const projectDir = fixture();
++  try {
++    const fields = awaitSignatureFields({ root: projectDir, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { copyCommand: { posix: "CMD='node \"/plugin/scripts/po-h'\nCMD=${CMD}'uman-approval.mjs\" authorize-critical'\neval \"$CMD\"" } } });
++    assert.match(fields.poNow, /authorize-critical/u);
++    const pushInit = { status: "waiting", awaitSignature: fields, humanGate: "Hand the signature command to the human once." };
++    const inspect = { schema: "pipeline.state-inspect.v1", status: "waiting", nextAction: { kind: "command", executable: "node", argv: ["po-human-approval.mjs"], ...fields } };
++    for (const printed of [pushInit, inspect]) {
++      assert.equal(hookMessage(invokeHook(projectDir, bashInput(projectDir, `${JSON.stringify(printed, null, 2)}\n`))), `${SIGN_LEAD}\n${fields.poNow}`);
++    }
++  } finally {
++    cleanup(projectDir, "posttool-session-ts2");
++  }
++});
++
++if (completionCases.length !== 7) throw new Error("case completion count drift: expected 7, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/guard/po-commands.mjs b/plugins/pipeline-core/lib/guard/po-commands.mjs
+index f9361ba28..4dd3b9262 100644
+--- a/plugins/pipeline-core/lib/guard/po-commands.mjs
++++ b/plugins/pipeline-core/lib/guard/po-commands.mjs
+@@ -266,7 +266,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+         + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
+         + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}.\n`
+         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
+-        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true and end your turn without further text.\n",
++        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true, then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn (that second copy is the only permitted repeat).\n",
+     );
+   }
+   if (toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
+@@ -275,7 +275,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
+       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: "
+         + `proof-wait.mjs for ${target.proofPath} must run with run_in_background: true on Claude Code, not as a foreground Bash call.\n`
+         + "A foreground wait blocks the UI behind a tool spinner for up to 570 seconds and hides or delays the signing prompt.\n"
+-        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true (no repeated signing command) and end your turn without further text so the PO sees the command immediately and the background exit wakes your next turn.\n",
++        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true (no repeated signing command between waits), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn, so the PO sees the command as the final text and the background exit wakes your next turn.\n",
+     );
+   }
+   return null;
+diff --git a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+index 428f73600..dc6da16bb 100644
+--- a/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
++++ b/plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs
+@@ -908,9 +908,10 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
+   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
+   assert.match(fields.afterSigning, /silently: no status message and no repeated signing command between waits/u);
+   assert.match(fields.afterSigning, /is PO wait, never active agent time/u);
+-  // C33: the command must reach the PO before the wait starts: the sentence is the last text of the message and the wait runs as a background
++  // C33: the command must reach the PO before the wait starts: the sentence is the last text before the wait and the wait runs as a background
+   // call whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
+-  assert.match(fields.afterSigning, /make the sentence the last text of this message, start waitAction right after it as a background shell call[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
++  // C67 TS2 restated in place: the sentence is no longer the last text of the message, it is repeated once as the final text after the background start.
++  assert.match(fields.afterSigning, /make the sentence the last text before the wait and start waitAction right after it as a background shell call[\s\S]*once more as the final text of the message[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
+   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
+   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
+   assert.ok(PROOF_WAIT_MAX_WINDOWS >= 2 && PROOF_WAIT_MAX_WINDOWS <= 6);
+@@ -942,6 +943,63 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
+   assert.equal(passed.reportBackRequired, false);
+ });
+ 
++// C67 TS2 (AC-175; PO 2026-11-27 on the installed 66x: in Claude Code the signing output is still swallowed). The remote and desktop views fold the
++// text that precedes a tool call together with it, and only the final text of a turn is reliably shown. The order stays text first (the guard refuses a
++// wait before the command is in an earlier assistant text), then the background wait, and then the SAME sentence once more as the final text of the
++// message, with no tool call after it. That second copy is the only permitted repeat.
++test("C67 TS2: the signing instruction keeps text first, names the background start, then asks for the one final repeat with no tool call after it", () => {
++  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { command: "node x.mjs authorize-critical" } });
++  const text = fields.afterSigning;
++  const at = (needle) => { const found = text.indexOf(needle); assert.notEqual(found, -1, `the instruction names: ${needle}`); return found; };
++  assert.match(text, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u, "the opening stays");
++  const order = at("Order: first that text, then the wait; never start waitAction before the command is in your message.");
++  const background = at("start waitAction right after it as a background shell call");
++  const repeat = at("once more as the final text of the message");
++  const fragment = at("then read the next step from the same inspect readback");
++  assert.ok(order < background && background < repeat && repeat < fragment, "text first, then the background start, then the final repeat, then the next-turn readback");
++  assert.match(text, /once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn/iu);
++  assert.match(text, /only permitted repeat/u, "the second copy is the one permitted repeat");
++  assert.match(text, /no repeated signing command between waits/u, "the silent-wait rule still holds for every later window");
++  assert.doesNotMatch(text, /end the turn without further text/u, "the old ending contradicts the final repeat");
++  assert.ok(text.includes(PROOF_WAIT_GIVE_UP), "the bounded wait stays");
++  // The two callers rewrite exactly that fragment, byte for byte.
++  assert.equal(text.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and commit the printed calibration files").includes("then run recordCommand unchanged"), true);
++});
++
++test("C67 TS2: both proof-wait refusals and the push-approval reference name the final repeat; the refusal codes are unchanged", async () => {
++  const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "c67-ts2-")));
++  acceptanceRoots.push(root);
++  mkdirSync(join(root, "scratch"), { recursive: true });
++  const transcriptPath = join(root, "claude-session.jsonl");
++  const proof = "scratch/design-approval-proof-0123456789ab.json";
++  const wait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
++  const refusal = (background) => claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: background }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" });
++  const assistant = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
++  writeFileSync(transcriptPath, assistant("Now from you: run the signing command shown above."));
++  const notShown = refusal(true);
++  assert.match(notShown.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
++  writeFileSync(transcriptPath, assistant("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json"));
++  const foreground = refusal(false);
++  assert.match(foreground.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
++  for (const stderr of [notShown.stderr, foreground.stderr]) {
++    assert.match(stderr, /once more as the final text/u, "the repair names the final repeat");
++    assert.doesNotMatch(stderr, /end your turn without further text/u, "the old ending contradicts the final repeat");
++  }
++  // The new turn shape stays admitted: text, background start, the same text again as the final text, a timeout, then the silent retried wait. After a
++  // proof-present the final repeat of that ceremony does not satisfy the next ceremony's wait.
++  const signing = "node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json";
++  const toolResult = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content }] } })}\n`;
++  const turn = assistant(signing) + toolResult("Command running in background with ID: b1") + assistant(signing);
++  writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })));
++  assert.equal(refusal(true), null, "the retried wait after the final repeat and a timeout is admitted");
++  writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "proof-present", proofPath: proof })));
++  assert.match(refusal(true)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed ceremony's final repeat does not admit the next wait");
++  const reference = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "push-approval.md"), "utf8");
++  assert.match(reference, /once more as the final text/u, "push-approval.md names the final repeat");
++  assert.doesNotMatch(reference, /The sentence is the last text of your message and\s+the\s+wait is started right after it/u, "the old order is gone");
++});
++
+ test("G20-76: the shell grammar admits the proof wait with --subject only as a 64 hex value after --timeout", async () => {
+   const { isSanctionedLifecycleCommand } = await import("../guard/command-catalogue.mjs");
+   const root = join(DESIGN_REPO_ROOT, "scratch", ".proof-wait-fixture");
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 9849c752e..19aea90b7 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -171,7 +171,11 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+       // never sees a tool result, so the command never reached them.
+       + "The PO sees only the text of your own message, never a tool result, a JSON field or a background task: copy poNow INCLUDING its command lines into your message text, and never refer to a command shown above or elsewhere. "
+       + "Order: first that text, then the wait; never start waitAction before the command is in your message. "
+-      + `Do not ask the PO to report back. After handing over the one signing command once, make the sentence the last text of this message, start waitAction right after it as a background shell call (run_in_background, a shell-tool timeout above ${seconds} seconds; it returns as soon as ${proofPath} exists, or after ${seconds}s with one recovery) and end the turn without further text: the PO sees the sentence before the wait, and the exit of that call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically.`
++      + `Do not ask the PO to report back. After handing over the one signing command once, make the sentence the last text before the wait and start waitAction right after it as a background shell call (run_in_background, a shell-tool timeout above ${seconds} seconds; it returns as soon as ${proofPath} exists, or after ${seconds}s with one recovery). `
++      // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
++      // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
++      + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
++      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically.`
+       + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`),
+   };
+ }
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index dfa9bad33..98acece85 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -4,10 +4,13 @@ Load this when a session reaches, explains, or is about to discuss the push
+ gate. Everything here is about the moment a **human** has to act; the session's
+ own job is to state it clearly once and then wait. Stating it means relaying the
+ step's `poNow` sentence verbatim, once: it names the one command and says the
+-PO reports nothing back. The sentence is the last text of your message and the
+-wait is started right after it as a background call (`run_in_background`) whose
+-exit wakes you, so the PO sees the command before any waiting; a runner without
+-such a wake waits in the same turn. Waiting means the step's own
++PO reports nothing back. The sentence comes first, then the wait is started
++right after it as a background call (`run_in_background`) whose exit wakes you;
++once that call has started, write the same sentence, command lines included,
++once more as the final text of the message, with no tool call after it, and end
++the turn: the remote and desktop views fold the text that precedes a tool call,
++so only the final text of a turn is reliably shown. That second copy is the only
++permitted repeat. A runner without such a wake waits in the same turn. Waiting means the step's own
+ bounded `waitAction` (`proof-wait.mjs`), run silently: no status message and no
+ repeated request between waits, never a re-run of the driver; after a
+ `PROOF-WAIT-TIMEOUT` run the same wait again, for at most four windows in all
