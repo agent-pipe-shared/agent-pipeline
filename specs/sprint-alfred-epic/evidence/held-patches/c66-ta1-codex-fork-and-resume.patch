@@ -1,0 +1,148 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+index 4b58ccccc..e2cb806b6 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-native-worker.test.mjs
+@@ -273,6 +273,8 @@ manualCheck("GDW05 G20-63 the Codex prepare command admits a generated item brie
+   assert.equal(prepared.json.status, "prepared");
+   assert.equal(prepared.json.spawn_agent.agent_type, "worker");
+   assert.equal(prepared.json.spawn_agent.message, text, "the message is the verified briefing bytes");
++  // C66 TA1 (T8): a Goldfish child starts from its briefing alone, like the Critic path; it must not inherit the parent's history.
++  assert.equal(prepared.json.spawn_agent.fork_turns, "none", "the Goldfish spawn carries fork_turns none");
+   assert.match(prepared.json.preparedToken, PREPARED_TOKEN);
+   assert.equal(prepared.json.dispatchId, "GD15N-CODEX-WORKER");
+   assert.equal(pendingCodexFiles(root).length, 1, "one native pending state");
+diff --git a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+index d5c0bfcc4..b06cbf0b8 100644
+--- a/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
++++ b/plugins/pipeline-core/scripts/codex-native-dispatch-prepare.mjs
+@@ -101,7 +101,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   if (!observeGovernanceScope({ rootDir: physicalRoot }).requiresEnforcement) {
+     return { schema: CODEX_PREPARE_SCHEMA, status: "not-applicable", code: "CODEX-PREPARE-NOT-GOVERNED",
+       reason: "this repository is not enrolled in Pipeline governance, so no admission applies and no state was written",
+-      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text }, modelCalls: 0 };
++      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text, fork_turns: "none" }, modelCalls: 0 };
+   }
+   const identity = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
+   if (!identity.ok) {
+@@ -169,7 +169,8 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env,
+   if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
+   const briefingDelivery = pointer ? "pointer" : "full-text";
+   return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, briefingSha256,
+-    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text },
++    // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
++    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
+     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
+     ...(warnings.length > 0 ? { warnings } : {}),
+     next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"}) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 0df88cf62..5481ba77d 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -54,10 +54,10 @@ test("Goldfish ready on Claude names the Agent call and the default briefing pat
+ 
+ test("Goldfish on Codex runs the native preparation and returns its spawn_agent fields", () => {
+   const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
+-    "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", bindWindowSeconds: 90, spawn_agent: { agent_type: "worker", message: "text" }, next: "call it" }) });
++    "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", bindWindowSeconds: 90, spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, next: "call it" }) });
+   const result = prepareGoldfishDispatch(input, { ...withRunner("codex"), runCommand: steps.runCommand });
+   assert.equal(result.status, "ready");
+-  assert.deepEqual(result.next, { tool: "spawn_agent", agent_type: "worker", message: "text", bindWindowSeconds: 90, note: "call it" });
++  assert.deepEqual(result.next, { tool: "spawn_agent", agent_type: "worker", message: "text", fork_turns: "none", bindWindowSeconds: 90, note: "call it" });
+   assert.ok(steps.calls[2].argv.includes("scratch/w1.briefing.md"));
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/resume-hint.mjs b/plugins/pipeline-core/scripts/resume-hint.mjs
+index 70a7ee0a7..64589ccee 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.mjs
+@@ -12,6 +12,8 @@ import {
+ } from "../lib/onboarding-continuity.mjs";
+ 
+ import { readAnsweredIntakeValues } from "../lib/answered-intake-values.mjs";
++import { readRestartBarrier } from "../lib/codex-onboarding-runtime.mjs";
++import { restartAction } from "../lib/project-onboarding-v3-c34-4.mjs";
+ 
+ function value(args, flag) { const index = args.indexOf(flag); return index < 0 ? null : args[index + 1] ?? null; }
+ function basis(args) {
+@@ -115,7 +117,18 @@ function main() {
+     const digestRecord = readResumeHintCardDigest({ rootDir });
+     // C20 G20-30: the one typed readback of every already-answered key (gitAuthor, language, profile, designAnswers, verifyCommand)
+     // and where each answer lives; a question whose key is answered here is never asked again (lib/answered-intake-values.mjs).
+-    return { ...hint, intakeCheckpoint, answeredValues: readAnsweredIntakeValues({ rootDir }), cardDigest: digestRecord ? digestRecord.cardDigest : null };
++    // C66 TA1 (T9): an ordinary Codex resume restores the context but leaves an open restart barrier; report it with the one exact launcher
++    // command so the agent prints that instead of treating the context as complete. Read-only and fail-open: no barrier, an unreadable one or a
++    // cleared one adds no field and no error.
++    let runtime = {};
++    try {
++      const barrier = readRestartBarrier({ rootDir });
++      if (barrier.status === "present" && barrier.barrier.state === "restart-required") {
++        runtime = { runtime: { status: "restart-required", barrierSha256: barrier.rawSha256,
++          copyCommand: restartAction(rootDir, barrier.rawSha256, "codex").launch.copyCommand } };
++      }
++    } catch {}
++    return { ...hint, intakeCheckpoint, answeredValues: readAnsweredIntakeValues({ rootDir }), cardDigest: digestRecord ? digestRecord.cardDigest : null, ...runtime };
+   }
+   if (command === "discard") return discardResumeHint({ rootDir });
+   const cardFile = value(args, "--card-file");
+diff --git a/plugins/pipeline-core/scripts/resume-hint.test.mjs b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+index 338e87dff..3c2616145 100644
+--- a/plugins/pipeline-core/scripts/resume-hint.test.mjs
++++ b/plugins/pipeline-core/scripts/resume-hint.test.mjs
+@@ -19,6 +19,9 @@ import { dirname, join } from "node:path";
+ import { after, test } from "node:test";
+ import { fileURLToPath } from "node:url";
+ import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
++import { persistRestartBarrier, prepareRuntimeRestartBinding } from "../lib/codex-onboarding-runtime.mjs";
++import { loadRuntimeProjectionV3OwnedKeys } from "../lib/runtime-projection-v3.mjs";
++import { restartAction } from "../lib/project-onboarding-v3-c34-4.mjs";
+ 
+ const HERE = dirname(fileURLToPath(import.meta.url));
+ const SCRIPT = join(HERE, "resume-hint.mjs");
+@@ -350,6 +353,47 @@ test("C33b S1: usage leads consume and query with the required --session-id <id>
+   assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
+ });
+ 
++// C66 TA1 (T9, Codex greenfield): after an ordinary resume the context was restored but the restart barrier stayed open. inspect is admitted
++// in every lifecycle state, so it reports the open barrier and the one exact launcher command, read-only, and fails open.
++function openRestartBarrier(root) {
++  const runtimeTargets = loadRuntimeProjectionV3OwnedKeys().targets.filter((target) => target.path.startsWith(".codex/")).map((target) => target.path).sort()
++    .map((path) => ({ path, beforeSha256: null, afterSha256: "a".repeat(64) }));
++  const binding = prepareRuntimeRestartBinding({ rootDir: root, sourceSha256: "b".repeat(64), runtimeTargets, codexExecutable: process.execPath });
++  return persistRestartBarrier({ rootDir: root, binding });
++}
++const captureCard = (root) => {
++  const cardFile = join(root, "card.json");
++  writeFileSync(cardFile, JSON.stringify(VALID_CARD), "utf8");
++  assert.equal(run(["capture", "--root", root, "--card-file", cardFile]).status, 0);
++};
++
++test("C66 TA1 T9: inspect reports an open restart barrier with its digest and the exact launcher command", () => {
++  const root = freshRoot("barrier-open");
++  captureCard(root);
++  const persisted = openRestartBarrier(root);
++  const inspected = run(["inspect", "--root", root]);
++  assert.equal(inspected.status, 0, inspected.stderr);
++  const out = JSON.parse(inspected.stdout);
++  assert.equal(out.status, "available", "the resume card is still reported");
++  assert.equal(out.runtime.status, "restart-required");
++  assert.equal(out.runtime.barrierSha256, persisted.rawSha256);
++  assert.deepEqual(out.runtime.copyCommand, restartAction(root, persisted.rawSha256, "codex").launch.copyCommand);
++});
++
++test("C66 TA1 T9: inspect adds no runtime field without a barrier, with a corrupt barrier, and keeps its exit code", () => {
++  const none = freshRoot("barrier-none");
++  captureCard(none);
++  const clean = run(["inspect", "--root", none]);
++  assert.equal(clean.status, 0, clean.stderr);
++  assert.equal(Object.hasOwn(JSON.parse(clean.stdout), "runtime"), false);
++  const bad = freshRoot("barrier-corrupt");
++  captureCard(bad);
++  writeFileSync(openRestartBarrier(bad).paths.barrier, "{ not json", "utf8");
++  const broken = run(["inspect", "--root", bad]);
++  assert.equal(broken.status, 0, "an unreadable barrier never fails inspect");
++  assert.equal(Object.hasOwn(JSON.parse(broken.stdout), "runtime"), false);
++});
++
+ test("C35 P1-4: pre-git capture stages cardDigest under scratch and Codex SessionStart falls back to CODEX_THREAD_ID after git init", () => {
+   const root = mkdtempSync(join(tmpdir(), "resume-hint-pre-git-"));
+   const checkScript = join(HERE, "check-resume-consumption.mjs");
