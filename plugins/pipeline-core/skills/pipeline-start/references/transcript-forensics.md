@@ -118,6 +118,25 @@ output tokens (`PLANNER_RESPONSE`) and each tool result (`GENERIC`), so all figu
 are `n/a`. Run it per file: a subagent file is its own run, and a restarted Codex session
 needs each rollout file read in turn. It is exclusive with `--row` and `--metering`.
 
+**Time classes (candidate 66, WP-1; reports made with an earlier ledger undercount signature wait and overcount agent time, so
+re-read their totals with this version).** The text prints a `Wait classes:` line and `--json` adds a `waitClasses` object next
+to the unchanged `totals` (`unattendedMs`, `outsideTurnsMs`, `netRunMs`):
+
+- *Signature wait (in turn).* A wait on a human signature is the interval of the `proof-wait.mjs` call, not its payload. The
+  window opens at the call and closes at its paired result; for a background start (the Pipeline's own wait instruction) at the
+  completion notice that names the call, or at the next proof-wait call. Windows closer than 120 s merge (a polled wait counts
+  from the first call to the last result), overlaps merge, and the window is clipped to the agent turns. The payload's
+  `waitedSeconds` counts only when the call is not in the file. It is added to human wait and shown as `signatureWaitMs`.
+- *Human wait between turns.* The gap from the last response of a turn to the next human message, as before.
+- *Unattended (agent-side stall).* A between-turn gap where a dispatch (`Task`/`Agent`) or background command started in that
+  turn has no recorded return is not human wait: it is `unattendedMs`, with the open-children count per turn
+  (`openChildren`, `unattendedAfterMs`), and is excluded from human wait and from `netMs`. Only the Claude format records child
+  starts and returns; Codex and Antigravity report `n/a`, never a guess.
+- *Outside turns.* Time before the first human message and after the last turn is `outsideTurnsMs`; it is neither human wait nor
+  `netRunMs`. `netRunMs` is the sum of the turn durations minus in-turn signature wait. The older `netMs` keeps its meaning
+  (gross minus human wait, now also minus unattended), so it still contains the outside-turns time; read `netRunMs` for the
+  corrected figure.
+
 ## Report shape — one section per claim, independently traceable
 
 Structure the forensic-analysis report as one section per claim under

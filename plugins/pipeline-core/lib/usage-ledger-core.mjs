@@ -179,20 +179,60 @@ function timelineProofWaitMs(text) {
 // Normalised events: {kind:"human", ms, chars} | {kind:"response", ms, listed, model, usage} | {kind:"refusal", code, bytes} | {kind:"po-wait", ms} (ms = the duration waited)
 // | {kind:"tool-result", group, bytes} (every tool result, with the group of the call that made it; a refusal is one of them).
 // `listed` = the response is printed in the per-response usage list; a time-only response just ends a turn.
+// C66 WP-1 (S9): a wait on a human signature is the interval of the proof-wait call, not its payload (a background start never returns
+// the payload as its paired result). Events: {kind:"sig-window", from, to}; {kind:"child-start"|"child-return", id} for a dispatch or
+// background task of a turn (Claude only: the other formats record no child start and return, so they never produce these events).
+const PROOF_WAIT_RE = /\bproof-wait\.mjs\b/u;
+const SIGNATURE_POLL_GAP_MS = 120000; // two proof-wait windows closer than this are one wait (a polled wait is first call to last result)
+const timelineNoticeText = (content) => (typeof content === "string" ? content : Array.isArray(content) ? content.map((block) => (isTimelineObject(block) && typeof block.text === "string" ? block.text : "")).join("\n") : "");
+
 function claudeTimelineEvents(records) {
   const events = [];
   const byId = new Map();
   const calls = new Map(); // tool_use id -> group; every raw assistant record is scanned (a streamed message repeats its blocks)
+  const info = new Map(); // tool_use id -> {ms, waitCall, background, child}; the first record that names the id wins
+  const openBackground = new Map(); // background proof-wait id -> start ms, until its completion notice or the next proof-wait call
   for (const record of records) {
     if (!isTimelineObject(record) || !isTimelineObject(record.message)) continue;
     const ms = timelineMs(record.timestamp);
     const message = record.message;
     if (record.type === "assistant" && Array.isArray(message.content)) {
-      for (const block of message.content) if (isTimelineObject(block) && block.type === "tool_use" && typeof block.id === "string") calls.set(block.id, timelineToolGroup(block.name, isTimelineObject(block.input) ? block.input.command : null));
+      for (const block of message.content) {
+        if (!isTimelineObject(block) || block.type !== "tool_use" || typeof block.id !== "string") continue;
+        const command = isTimelineObject(block.input) ? block.input.command : null;
+        calls.set(block.id, timelineToolGroup(block.name, command));
+        if (info.has(block.id)) continue;
+        const waitCall = typeof command === "string" && PROOF_WAIT_RE.test(command);
+        const background = isTimelineObject(block.input) && block.input.run_in_background === true;
+        const child = !waitCall && ((block.name === "Task" || block.name === "Agent") || (block.name === "Bash" && background));
+        info.set(block.id, { ms, waitCall, background, child });
+        if (waitCall && ms !== null) {
+          for (const [id, from] of openBackground) { events.push({ kind: "sig-window", from, to: ms }); openBackground.delete(id); }
+          if (background) openBackground.set(block.id, ms);
+        }
+        if (child && ms !== null) events.push({ kind: "child-start", id: block.id });
+      }
+    }
+    // A background task's completion notice is a system user row, not a human turn: it closes the window or the child of the id it names.
+    if (record.type === "user" && message.role === "user") {
+      const notice = timelineNoticeText(message.content);
+      if (notice.includes("<task-notification")) {
+        for (const [id, entry] of info) {
+          if (!notice.includes(id)) continue;
+          if (openBackground.has(id) && ms !== null) { events.push({ kind: "sig-window", from: openBackground.get(id), to: ms }); openBackground.delete(id); }
+          else if (entry.child) events.push({ kind: "child-return", id });
+        }
+      }
     }
     // A tool result counts wherever it sits (a subagent file marks its records as sidechain); the human-turn rules below do not apply to it.
     if (record.type === "user" && message.role === "user" && Array.isArray(message.content)) {
-      for (const block of message.content) if (isTimelineObject(block) && block.type === "tool_result") events.push({ kind: "tool-result", group: calls.get(block.tool_use_id) ?? "tool:unknown", bytes: timelineResultBytes(block.content) });
+      for (const block of message.content) {
+        if (!isTimelineObject(block) || block.type !== "tool_result") continue;
+        events.push({ kind: "tool-result", group: calls.get(block.tool_use_id) ?? "tool:unknown", bytes: timelineResultBytes(block.content) });
+        const entry = info.get(block.tool_use_id);
+        if (entry?.child && !entry.background) events.push({ kind: "child-return", id: block.tool_use_id });
+        if (entry?.waitCall && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "sig-window", from: entry.ms, to: ms, call: block.tool_use_id });
+      }
     }
     if (record.type === "assistant") {
       if (message.model === "<synthetic>") continue;
@@ -222,7 +262,9 @@ function claudeTimelineEvents(records) {
         }
         for (const block of results) {
           const waitedMs = timelineProofWaitMs(timelineResultText(block.content));
-          if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
+          const entry = info.get(block.tool_use_id);
+          const windowed = entry?.waitCall === true && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms;
+          if (waitedMs !== null && !windowed) events.push({ kind: "po-wait", ms: waitedMs }); // the interval wins; the payload is only the fallback
           if (block.is_error !== true) continue;
           const code = timelineRefusal(timelineResultText(block.content), false);
           if (code) events.push({ kind: "refusal", code, bytes: timelineResultBytes(block.content) });
@@ -246,6 +288,7 @@ function codexHumanChars(payload) {
 function codexTimelineEvents(records) {
   const events = [];
   const calls = new Map(); // call_id -> group of the call that the output answers
+  const waitCalls = new Map(); // call_id of a proof-wait call -> its start ms
   let previousCumulativeTotal = null;
   const provenanceForm = records.some((record) => isTimelineObject(record) && record.type === "response_item" && isTimelineObject(record.payload) && codexHumanChars(record.payload) !== null);
   for (const record of records) {
@@ -271,10 +314,17 @@ function codexTimelineEvents(records) {
     } else if (record.type === "response_item") {
       if (payload.type === "message" && payload.role === "assistant") events.push({ kind: "response", ms, listed: false, model: null, usage: null });
       else if (CODEX_CALL_TYPES.includes(payload.type)) {
-        if (typeof payload.call_id === "string") calls.set(payload.call_id, timelineToolGroup(payload.name ?? (payload.type === "local_shell_call" ? "shell" : undefined), codexCallCommand(payload)));
+        if (typeof payload.call_id === "string") {
+          const command = codexCallCommand(payload);
+          calls.set(payload.call_id, timelineToolGroup(payload.name ?? (payload.type === "local_shell_call" ? "shell" : undefined), command));
+          if (typeof command === "string" && PROOF_WAIT_RE.test(command) && ms !== null && !waitCalls.has(payload.call_id)) waitCalls.set(payload.call_id, ms);
+        }
       } else if (payload.type === "function_call_output" || payload.type === "custom_tool_call_output") {
         const waitedMs = timelineProofWaitMs(timelineResultText(payload.output));
-        if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
+        const from = waitCalls.get(payload.call_id);
+        const windowed = from !== undefined && ms !== null && ms >= from;
+        if (windowed) events.push({ kind: "sig-window", from, to: ms });
+        else if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
         const bytes = timelineResultBytes(payload.output);
         events.push({ kind: "tool-result", group: calls.get(payload.call_id) ?? "tool:unknown", bytes });
         const code = timelineRefusal(timelineResultText(payload.output), true);
@@ -335,25 +385,49 @@ export function buildTimeline(format, records, actor, malformed) {
   const humanIndexes = events.flatMap((event, index) => (event.kind === "human" ? [index] : []));
   let waitKnown = true;
   let waitTotal = 0;
+  let unattendedTotal = 0;
+  const childrenRecorded = format === "claude"; // only this format records a child's start and its return
+  const turnSpans = [];
   const humanTurns = humanIndexes.map((from, ordinal) => {
     const human = events[from];
     const next = events[humanIndexes[ordinal + 1]];
-    const answers = events.slice(from + 1, humanIndexes[ordinal + 1] ?? events.length).filter((event) => event.kind === "response" && event.ms !== null);
+    const inTurn = events.slice(from + 1, humanIndexes[ordinal + 1] ?? events.length);
+    const answers = inTurn.filter((event) => event.kind === "response" && event.ms !== null);
     const answerMs = answers.length > 0 ? Math.max(...answers.map((event) => event.ms)) : null;
     const durationMs = human.ms !== null && answerMs !== null && answerMs >= human.ms ? answerMs - human.ms : null;
+    if (durationMs !== null) turnSpans.push([human.ms, answerMs]);
+    const returned = new Set(inTurn.filter((event) => event.kind === "child-return").map((event) => event.id));
+    const openChildren = inTurn.filter((event) => event.kind === "child-start" && !returned.has(event.id)).length;
     let waitAfterMs = null;
+    let unattendedAfterMs = childrenRecorded ? 0 : null;
     if (next) {
-      if (answerMs !== null && next.ms !== null && next.ms >= answerMs) {
+      if (answerMs !== null && next.ms !== null && next.ms >= answerMs && openChildren > 0) {
+        // C66 WP-1 (S9): a child of this turn has no recorded return, so nobody is known to have waited on the human: an agent-side stall.
+        unattendedAfterMs = next.ms - answerMs;
+        unattendedTotal += unattendedAfterMs;
+        waitAfterMs = 0;
+      } else if (answerMs !== null && next.ms !== null && next.ms >= answerMs) {
         waitAfterMs = next.ms - answerMs;
         waitTotal += waitAfterMs;
       } else if (answerMs === null && next.ms !== null && human.ms !== null && next.ms >= human.ms) {
         waitAfterMs = 0; // the human wrote again before any answer (a queued or interrupting message): nobody waited on the human
       } else waitKnown = false;
     }
-    return { ordinal: ordinal + 1, at: human.ms === null ? null : new Date(human.ms).toISOString(), chars: human.chars, durationMs, humanWaitAfterMs: waitAfterMs, last: !next };
+    return { ordinal: ordinal + 1, at: human.ms === null ? null : new Date(human.ms).toISOString(), chars: human.chars, durationMs, humanWaitAfterMs: waitAfterMs, last: !next, unattendedAfterMs, openChildren: childrenRecorded ? openChildren : null };
   });
   // C29 (C9): a wait on a human signature inside an agent turn is PO wait too; it is added to the human wait and shown on its own.
-  const signatureWaitMs = events.filter((event) => event.kind === "po-wait").reduce((sum, event) => sum + event.ms, 0);
+  // C66 WP-1: a proof-wait is its call interval (merged, and clipped to the agent turns so a gap already counted as human wait is not
+  // counted twice); a payload's waitedSeconds is only the fallback for a result whose call is not in the file.
+  const windows = events.filter((event) => event.kind === "sig-window").map((event) => [event.from, event.to]).sort((a, b) => a[0] - b[0]);
+  const merged = [];
+  for (const window of windows) {
+    const last = merged.at(-1);
+    if (last && window[0] <= last[1] + SIGNATURE_POLL_GAP_MS) last[1] = Math.max(last[1], window[1]);
+    else merged.push([...window]);
+  }
+  const windowMs = merged.reduce((sum, [from, to]) => sum + (humanTurns.length === 0 ? to - from
+    : turnSpans.reduce((inside, [start, end]) => inside + Math.max(0, Math.min(to, end) - Math.max(from, start)), 0)), 0);
+  const signatureWaitMs = windowMs + events.filter((event) => event.kind === "po-wait").reduce((sum, event) => sum + event.ms, 0);
   const humanWaitMs = observed && waitKnown ? waitTotal + signatureWaitMs : null;
   const refusals = {};
   for (const event of events) if (event.kind === "refusal") refusals[event.code] = (refusals[event.code] ?? 0) + 1;
@@ -384,8 +458,16 @@ export function buildTimeline(format, records, actor, malformed) {
     turnTiming,
     totals: {
       grossMs, humanWaitMs, signatureWaitMs: observed ? signatureWaitMs : null,
-      netMs: grossMs !== null && humanWaitMs !== null ? grossMs - humanWaitMs : null,
+      // netMs keeps its meaning (gross minus human wait) so earlier forensic scripts read the same figure, now also without an agent-side
+      // stall; the idle time outside the turns is still inside it. netRunMs is the corrected figure: the turn durations minus signature wait.
+      netMs: grossMs !== null && humanWaitMs !== null ? grossMs - humanWaitMs - (childrenRecorded ? unattendedTotal : 0) : null,
       refusals: observed ? refusalCount : null, humanTurns: observed ? humanTurns.length : null,
+    },
+    // Added fields only (C66 WP-1): `totals` keeps its closed shape. null = n/a, never a guess.
+    waitClasses: {
+      unattendedMs: observed && childrenRecorded ? unattendedTotal : null,
+      outsideTurnsMs: turnTiming !== null && turnTiming.preFirstTurnMs !== null && turnTiming.postLastTurnMs !== null ? turnTiming.preFirstTurnMs + turnTiming.postLastTurnMs : null,
+      netRunMs: turnTiming !== null ? turnTiming.activeTurnMs : null,
     },
   };
 }
@@ -417,6 +499,12 @@ export function renderTimeline(timeline) {
   if (timeline.turnTiming !== null && timeline.turnTiming !== undefined) {
     const tt = timeline.turnTiming;
     lines.push(`Turn timing: pre-first-turn ${secs(tt.preFirstTurnMs)} | active turns ${secs(tt.activeTurnMs)} | post-last-turn ${secs(tt.postLastTurnMs)}`);
+  }
+  // C66 WP-1 (S9): the wait classes; unattended is `n/a` where the format records no child start and return.
+  const classes = timeline.waitClasses;
+  if (classes) {
+    const open = (timeline.humanTurns ?? []).reduce((sum, turn) => sum + (turn.openChildren ?? 0), 0);
+    lines.push(`Wait classes: signature wait ${secs(totals.signatureWaitMs ?? null)} | unattended ${secs(classes.unattendedMs)}${classes.unattendedMs ? ` (open children ${open})` : ""} | outside turns ${secs(classes.outsideTurnsMs)} | net run (turns minus signature wait) ${secs(classes.netRunMs)}`);
   }
   // C31-B9 (M0): after the existing lines, so those stay as they were.
   const tool = timeline.toolResults;

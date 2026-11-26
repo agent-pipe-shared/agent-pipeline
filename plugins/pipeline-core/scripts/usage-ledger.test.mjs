@@ -1055,3 +1055,111 @@ test("C31-B9 usage-ledger --timeline prints the unavailable line, not zeros, for
     rmSync(none.dir, { recursive: true, force: true });
   }
 });
+
+// --- C66 WP-1 (S9, AC-175): signature waits by interval, an agent-side stall class, idle time outside net. Synthetic fixtures only. ---
+const PW_CMD = "node plugins/pipeline-core/scripts/proof-wait.mjs --proof scratch/p.json";
+const claudeCall = (timestamp, id, block) => ({ type: "assistant", sessionId: SESSION_ID, timestamp, message: { id, model: "claude-sonnet-5", usage: { input_tokens: 1, output_tokens: 1 }, content: [block] } });
+const timelineJson = (file) => {
+  const result = run(["--timeline", file, "--json"]);
+  assert.equal(result.status, 0, result.stderr);
+  const data = JSON.parse(result.stdout);
+  assert.deepEqual(Object.keys(data.totals), ["grossMs", "humanWaitMs", "signatureWaitMs", "netMs", "refusals", "humanTurns"], "totals keeps its closed shape; the new classes are added fields");
+  assert.deepEqual(Object.keys(data.waitClasses), ["unattendedMs", "outsideTurnsMs", "netRunMs"]);
+  return { ...data, totals: { ...data.totals, ...data.waitClasses } }; // one flat view of the figures asserted below
+};
+
+test("C66-WP1 (claude) a background proof-wait counts its full interval to the completion notice as signature wait", () => {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "push please"),
+    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_pw", "Bash", { command: PW_CMD, run_in_background: true })),
+    claudeUser("2026-08-19T10:00:11.000Z", [toolResult("toolu_pw", "Command running in background with ID: bg1")]),
+    claudeAssistant("2026-08-19T10:00:12.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+    claudeUser("2026-08-19T10:10:12.000Z", "<task-notification><tool-use-id>toolu_pw</tool-use-id>completed</task-notification>", { origin: { kind: "task-notification" }, promptSource: "system" }),
+    claudeAssistant("2026-08-19T10:10:20.000Z", "msg_3", { input_tokens: 1, output_tokens: 1 }),
+    claudeUser("2026-08-19T10:11:20.000Z", "thanks"),
+    claudeAssistant("2026-08-19T10:11:30.000Z", "msg_4", { input_tokens: 1, output_tokens: 1 }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.equal(data.totals.signatureWaitMs, 602000);
+    assert.equal(data.totals.humanWaitMs, 662000);
+    assert.equal(data.totals.netRunMs, 28000);
+    assert.equal(data.totals.netMs, 28000);
+    assert.equal(data.totals.unattendedMs, 0, "a proof-wait is signature wait, never an agent-side stall");
+    assert.match(run(["--timeline", file]).stdout, /signature wait 602\.0 s/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C66-WP1 (codex) a polled proof-wait with only the last payload counts from the first call to the last result", () => {
+  const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
+  const call = (at, id) => rec(at, "response_item", { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ cmd: PW_CMD }) });
+  const out = (at, id, output) => rec(at, "response_item", { type: "function_call_output", call_id: id, output });
+  const payload = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "proof-present", proofPath: "scratch/p.json", waitedSeconds: 180, waitClass: "po-wait" });
+  const { dir, file } = timelineFile([
+    rec("2026-08-19T10:00:00.000Z", "event_msg", { type: "user_message", message: "go" }),
+    call("2026-08-19T10:00:10.000Z", "c1"),
+    out("2026-08-19T10:02:10.000Z", "c1", "still waiting"),
+    call("2026-08-19T10:02:20.000Z", "c2"),
+    out("2026-08-19T10:05:20.000Z", "c2", payload),
+    rec("2026-08-19T10:06:00.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
+    rec("2026-08-19T10:07:00.000Z", "event_msg", { type: "user_message", message: "next" }),
+    rec("2026-08-19T10:07:10.000Z", "response_item", { type: "message", role: "assistant", content: [] }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.equal(data.totals.signatureWaitMs, 310000, "first call to last result, not only the 180 s of the last payload");
+    assert.equal(data.totals.humanWaitMs, 370000);
+    assert.equal(data.totals.netRunMs, 60000);
+    assert.equal(data.totals.unattendedMs, null, "this format records no child start and return: n/a, never a guess");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C66-WP1 (claude) a turn that ends with a launched child and no return is an agent-side stall, not human wait", () => {
+  const stalled = (returned) => [
+    claudeUser("2026-08-19T10:00:00.000Z", "review it"),
+    claudeCall("2026-08-19T10:00:05.000Z", "msg_1", toolUse("toolu_ag", "Task", { description: "review", prompt: "x" })),
+    ...(returned ? [claudeUser("2026-08-19T10:00:30.000Z", [toolResult("toolu_ag", "done")]), claudeAssistant("2026-08-19T10:00:40.000Z", "msg_1b", { input_tokens: 1, output_tokens: 1 })] : []),
+    claudeUser("2026-08-19T10:30:06.000Z", "well?"),
+    claudeAssistant("2026-08-19T10:30:16.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
+  ];
+  const open = timelineFile(stalled(false));
+  const closed = timelineFile(stalled(true));
+  try {
+    const data = timelineJson(open.file);
+    assert.equal(data.totals.unattendedMs, 1801000);
+    assert.equal(data.totals.humanWaitMs, 0);
+    assert.equal(data.humanTurns[0].openChildren, 1);
+    assert.equal(data.humanTurns[0].unattendedAfterMs, 1801000);
+    assert.equal(data.totals.netMs, 15000, "the stall is in neither human wait nor net");
+    assert.equal(data.totals.netRunMs, 15000);
+    assert.match(run(["--timeline", open.file]).stdout, /unattended 1801\.0 s \(open children 1\)/u);
+    const back = timelineJson(closed.file);
+    assert.equal(back.totals.unattendedMs, 0);
+    assert.equal(back.totals.humanWaitMs, 1766000, "a child that returned leaves an ordinary human wait");
+  } finally {
+    rmSync(open.dir, { recursive: true, force: true });
+    rmSync(closed.dir, { recursive: true, force: true });
+  }
+});
+
+test("C66-WP1 (claude) idle time before the first prompt and after the last turn is reported outside net", () => {
+  const { dir, file } = timelineFile([
+    claudeUser("2026-08-19T10:00:00.000Z", "meta only", { isMeta: true }),
+    claudeUser("2026-08-19T10:05:00.000Z", "the prompt"),
+    claudeAssistant("2026-08-19T10:05:10.000Z", "msg_1", { input_tokens: 1, output_tokens: 1 }),
+    claudeUser("2026-08-19T10:20:10.000Z", "meta again", { isMeta: true }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.equal(data.totals.outsideTurnsMs, 1200000, "300 s before the first prompt plus 900 s after the last turn");
+    assert.equal(data.totals.netRunMs, 10000);
+    assert.equal(data.totals.humanWaitMs, 0);
+    assert.match(run(["--timeline", file]).stdout, /outside turns 1200\.0 s/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
