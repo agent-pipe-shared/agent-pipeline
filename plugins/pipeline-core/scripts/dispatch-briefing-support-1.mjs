@@ -29,7 +29,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
 probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
 
-binding prints a native dispatch binding and briefing skeleton as JSON; it writes no file.
+binding prints a native dispatch binding and briefing skeleton as JSON; it writes no file of the project (one write: a session-authority registry lock whose owner process is provably gone is retired, retained aside, and named in the warnings).
   Required: --dispatch-id, --item, --agent-type, --model-id, --check.
   Types: goldfish-implementor, goldfish-mechanic, goldfish-deep.
   Optional: --root, repeated --path, --spec, --criterion, --recon-note.
@@ -529,6 +529,23 @@ export function hasDeliveredSliceOfItem(rows, itemId, wrongPremiseIds, readInteg
 /** K12: the session-authority registry lock as a reader sees it (never taken), or null when it cannot be observed. */
 export function defaultRegistryLock(root) {
   try { return sessionAuthorityRegistry.inspectSessionAuthorityLock({ repository: inspectSignedDescriptorCustodyRepository(root) }); } catch { return null; }
+}
+
+/**
+ * C66 TL (toil T34): retires the registry lock of an owner that is provably gone, for a reader that must not wait on it. The dead-owner
+ * test is the registry's own (judgeSessionAuthorityLockOwner, the one heal and every boundary entry use), applied to a fresh observation
+ * inside the retirement, and the retirement is the registry's own (the lock moves aside with its retire.json, never deleted; a lock that
+ * changed meanwhile is put back). Every other owner (live, unverifiable, another host, none recorded) is answered `kept` and not touched.
+ * `retired` | `absent` | `kept`; null when the lock could not be read at all.
+ */
+export function defaultRetireRegistryLock(root) {
+  try {
+    const released = sessionAuthorityRegistry.releaseSessionAuthorityLock({ repository: inspectSignedDescriptorCustodyRepository(root),
+      reason: "the dispatch briefing build found the owner process of this lock gone",
+      judge: (value) => (sessionAuthorityRegistry.judgeSessionAuthorityLockOwner(value) === "dead" ? "dead" : "live") });
+    if (released.status === "released") return { status: "retired", aside: released.aside, pid: released.pid };
+    return { status: released.status === "absent" ? "absent" : "kept" };
+  } catch (error) { return error?.code === "SDC-LOCK-HELD" ? { status: "kept" } : null; }
 }
 
 // The registry's own bound when it exports one (K12); a short fixed default otherwise, so this script never needs the

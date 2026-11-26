@@ -14,6 +14,7 @@ import { createSessionAuthorityParticipantPorts } from "./session-authority-obse
 import * as registry from "./session-authority-registry.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
+import { defaultRetireRegistryLock } from "../scripts/dispatch-briefing-support-1.mjs";
 import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "./test-item-approved-course-fixture.mjs";
 
 const { initializeSessionAuthorityRegistry, withSessionAuthorityBoundary } = registry;
@@ -127,4 +128,39 @@ test("K12-5 a live holder's lock and the retired directories are untouched when 
   writeLiveLock(repository);
   assert.throws(() => withSessionAuthorityBoundary({ repository }, () => "entered"), (error) => error.code === "SDC-LOCK-HELD");
   assert.deepEqual(retiredNames(repository), seeded.slice().sort(), "no sweep runs while a live holder keeps the lock");
+}));
+
+// C66 TL (toil T34, AC-175): a READER (the briefing build) retires a lock whose owner is provably gone, with the same dead-owner test and the
+// same retirement the boundary uses; a live, foreign-host, owner-less or old-but-live lock is never touched.
+const writeLock = (repository, owner) => writeFileSync(lockPathOf(repository), JSON.stringify({ schema: "pipeline.session-authority-lock.v2", repositorySha256: "a".repeat(64), nonce: "c".repeat(64), ...(owner === undefined ? {} : { owner }) }), { mode: 0o600, flag: "wx" });
+
+test("C66-TL-1 a lock whose owner is provably gone is moved aside by the reader, retained with its retire.json, never deleted", linuxOnly, () => fixture(({ root, repository }) => {
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  writeLock(repository, { pid: gone, hostSha256: sha(hostname()), process: { start: "1", bootSha256: own().bootSha256 }, acquiredAt: new Date(Date.now() - 3600000).toISOString() });
+  const result = defaultRetireRegistryLock(root);
+  assert.equal(result.status, "retired"); assert.equal(result.pid, gone);
+  assert.equal(existsSync(lockPathOf(repository)), false, "the lock is gone from its place");
+  const aside = join(repository.commonDir, result.aside);
+  assert.equal(existsSync(join(aside, "registry.lock")), true, "retained, never deleted");
+  assert.equal(existsSync(join(aside, "retire.json")), true);
+  assert.deepEqual(defaultRetireRegistryLock(root), { status: "absent" }, "a second reader finds nothing to retire");
+}));
+
+test("C66-TL-2 a live owner, an old but live owner, a foreign-host owner and an owner-less lock are kept untouched", linuxOnly, () => fixture(({ root, repository }) => {
+  const live = { pid: process.pid, hostSha256: sha(hostname()), process: { start: own().start, bootSha256: own().bootSha256 } };
+  const gone = spawnSync(process.execPath, ["-e", ""]).pid;
+  const cases = [
+    ["live", { ...live, acquiredAt: new Date().toISOString() }],
+    ["old but live", { ...live, acquiredAt: new Date(Date.now() - 30 * 86400000).toISOString() }],
+    ["foreign host", { pid: gone, hostSha256: sha("another-host"), process: { start: "1", bootSha256: own().bootSha256 }, acquiredAt: new Date(Date.now() - 3600000).toISOString() }],
+    ["owner-less", undefined],
+    ["process fact missing", { pid: gone, hostSha256: sha(hostname()), acquiredAt: new Date(Date.now() - 3600000).toISOString() }],
+  ];
+  for (const [name, owner] of cases) {
+    writeLock(repository, owner);
+    assert.deepEqual(defaultRetireRegistryLock(root), { status: "kept" }, name);
+    assert.equal(existsSync(lockPathOf(repository)), true, `${name}: the lock stays`);
+    rmSync(lockPathOf(repository));
+  }
+  assert.deepEqual(existsSync(abandonedOf(repository)) ? retiredNames(repository) : [], [], "nothing was retired");
 }));

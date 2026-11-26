@@ -11,7 +11,7 @@
 import test, { after } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -585,9 +585,56 @@ test("K12 a lock that stays held refuses DBG-RULESET-LOCK-HELD naming the holder
   // A lock whose owner is provably gone is not waited for and not answered with "wait": the refusal names the heal that retires it (live on
   // Windows: a hook killed at the host limit left a lock "dead for 37230s" and the briefing named wait and release-lock only).
   const dead = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
-    registryLock: () => heldLock({ owner: "dead", ageSeconds: 37230 }), now: () => 0, pause: () => { throw new Error("a dead owner is never waited for"); } }));
+    registryLock: () => heldLock({ owner: "dead", ageSeconds: 37230 }), retireRegistryLock: () => ({ status: "kept" }), now: () => 0, pause: () => { throw new Error("a dead owner is never waited for"); } }));
   assert.equal(dead.code, "DBG-RULESET-LOCK-HELD", dead.message);
-  assert.match(dead.message, /the owner is gone/u); assert.match(dead.message, /session-authority-repair\.mjs heal --root <repo>/u); assert.doesNotMatch(dead.message, /session-authority-repair\.mjs wait/u);
+  // C66 TL: where the refusal stays (the reader could not retire the lock) it names the exact heal argv, the repository root filled in.
+  assert.match(dead.message, /the owner is gone/u); assert.ok(dead.message.includes(`node ${join(HERE, "session-authority-repair.mjs")} heal --root ${realpathSync(fx.root)}`), dead.message); assert.doesNotMatch(dead.message, /<repo>|<plugin-root>/u); assert.doesNotMatch(dead.message, /session-authority-repair\.mjs wait/u);
+});
+
+// C66 TL (toil T34, AC-175): a reader that sees a registry lock whose owner is provably gone retires it itself, by the same dead-owner test
+// heal uses, and goes on; a live, unverifiable or foreign-host owner keeps the refusal, and the read-only probe never writes.
+const unavailableThenAvailable = () => { let calls = 0; return () => { calls += 1; return calls === 1 ? unavailableObserver() : availableObserver(); }; };
+
+test("C66 TL a lock whose owner is gone is retired by the briefing build, which warns and goes on with the loaded identity", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  let state = "held"; const retired = [];
+  const result = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableThenAvailable(), snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+    registryLock: () => (state === "held" ? heldLock({ owner: "dead", pid: 777, ageSeconds: 37230 }) : { status: "absent" }),
+    retireRegistryLock: (root) => { retired.push(root); state = "gone"; return { status: "retired", aside: "agent-pipeline/session-authority-abandoned/20261126000000000-abcd1234-registry-lock" }; },
+    now: () => 0, pause: () => { throw new Error("a dead owner is never waited for"); } }));
+  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 400));
+  assert.deepEqual(retired, [realpathSync(fx.root)]);
+  assert.equal(result.binding.rulesetSha, RULESET, "the loaded identity is read again after the retirement");
+  assert.equal(result.warnings.some((warning) => warning.code === "DBG-RULESET-FALLBACK"), false);
+  const warning = result.warnings.find((entry) => entry.code === "DBG-REGISTRY-LOCK-RETIRED");
+  assert.ok(warning, "the retirement is recorded in the output warnings");
+  assert.match(warning.message, /pid 777/u); assert.match(warning.message, /20261126000000000-abcd1234-registry-lock/u);
+});
+
+test("C66 TL a lock whose owner is live or cannot be judged is never retired by a reader and keeps its refusal", async () => {
+  const { runDispatchBriefing } = await lib();
+  for (const owner of ["live", "unknown"]) {
+    const fx = makeFixture();
+    let clock = 0;
+    const result = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+      registryLock: () => heldLock({ owner }), retireRegistryLock: () => { throw new Error(`a ${owner} owner must never be retired`); }, now: () => clock, pause: (ms) => { clock += ms; } }));
+    assert.equal(result.code, "DBG-RULESET-LOCK-HELD", `${owner}: ${result.message}`);
+  }
+});
+
+test("C66 TL the read-only probe (soft refusals) never retires a lock, and a retirement that fails keeps the refusal", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture();
+  const probe = runDispatchBriefing(argvOf(fx), depsOf(fx, { softRefusals: [], observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+    registryLock: () => heldLock({ owner: "dead" }), retireRegistryLock: () => { throw new Error("the probe writes nothing"); }, now: () => 0, pause: () => {} }));
+  assert.equal(probe.code, "DBG-RULESET-LOCK-HELD", probe.message);
+  for (const answer of [null, { status: "kept" }]) {
+    const failed = runDispatchBriefing(argvOf(fx), depsOf(fx, { observePreflight: unavailableObserver, snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }),
+      registryLock: () => heldLock({ owner: "dead" }), retireRegistryLock: () => answer, now: () => 0, pause: () => {} }));
+    assert.equal(failed.code, "DBG-RULESET-LOCK-HELD", failed.message);
+    assert.match(failed.message, /the owner is gone/u);
+  }
 });
 
 test("K12 a lock that clears within the wait changes nothing: the identity is read again and the loaded one is used", async () => {
