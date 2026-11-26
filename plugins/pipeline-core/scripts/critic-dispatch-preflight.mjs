@@ -5,7 +5,7 @@ import { readDispatchBudgetLaunchObservation } from "../lib/dispatch-budget-laun
 import { CriticCorrectionInputBindingsError, PROJECT_STATE_CONVENTION_DIRECTORIES, PROJECT_STATE_CONVENTION_FILES, deriveCriticCorrectionInputBindings, historyPathsInBindings } from "../lib/critic-correction-input-bindings.mjs";
 import { randomBytes } from "node:crypto";
 import { CRITIC_DIAGNOSTIC_SCHEMA, inspectCriticVerifyDiagnostic, validateCriticDiagnostic } from "../lib/critic-diagnostic-evidence.mjs";
-import { readFileSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, readdirSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { describeArchitectureCurrencyRefusal, inspectArchitecturePushCurrency } from "../lib/architecture-push-currency.mjs";
 import { isSafeTaskId } from "../lib/dispatch-record.mjs";
@@ -166,6 +166,35 @@ function commitReferenceRefusal(root, { base, candidate, registrationCommit }) {
   return error;
 }
 
+/**
+ * C66 CD3 (S4 B, second half): what a Critic child grades "not verifiable" or cannot open, knowable before dispatch. Every Goldfish commit
+ * (`Dispatch: <id> (goldfish)` trailer, read by git's own trailer reader) of the reviewed range must have a dispatch record (taskId = the
+ * trailer id) or the stripped authorship projection prepare-dispatch builds (ADR-0116); every --evidence path must exist on disk. Existence
+ * only, never content. All misses come back as one CDP-INPUTS-MISSING refusal with the repair filled in; null when nothing is missing.
+ */
+function missingRequestInputs(root, { baseCommit, candidateCommit, scope, evidence }) {
+  const missingEvidencePaths = evidence.filter((path) => { try { lstatSync(resolve(root, path)); return false; } catch (error) { return error?.code === "ENOENT"; } });
+  const goldfish = [];
+  const listed = scope !== null ? null : gitOrNull(root, ["log", "--reverse", "--format=%x1e%H%x1f%(trailers:key=Dispatch,valueonly)", baseCommit === null ? candidateCommit : `${baseCommit}..${candidateCommit}`]);
+  for (const entry of (listed ?? "").split("\x1e")) {
+    const [commit, trailers = ""] = entry.split("\x1f");
+    for (const line of trailers.split(/\r?\n/u)) { const id = /^(\S+) \(goldfish\)$/u.exec(line.trim())?.[1]; if (id !== undefined) goldfish.push({ commit: commit.trim(), dispatchId: id }); }
+  }
+  let recorded = null;
+  const covered = ({ dispatchId }) => {
+    if (!isSafeTaskId(dispatchId)) return false;
+    recorded ??= new Set(walkDispatchRecordsForReview(root, []).records.map(({ record }) => record?.taskId));
+    return recorded.has(dispatchId) || existsSync(resolve(root, `scratch/critic-briefing/${String(baseCommit).slice(0, 12)}-${candidateCommit.slice(0, 12)}/stripped-dispatch/dispatch-record-${dispatchId}.stripped.json`));
+  };
+  const missingAuthorship = goldfish.filter((entry) => !covered(entry)).map((entry) => ({ ...entry, repair:
+    `record that dispatch: node \${PIPELINE_PLUGIN_ROOT}/scripts/dispatch-record-write.mjs --repo-root <root> --attested-request <request.json> (a closed request {"schema":"pipeline.dispatch-attested-request.v1","briefingPath":"<briefing file>","handbackPath":"<hand-back file>","commits":${JSON.stringify(goldfish.filter(({ dispatchId }) => dispatchId === entry.dispatchId).map(({ commit }) => commit))}}), or node \${PIPELINE_PLUGIN_ROOT}/scripts/goldfish-host-commit-recover.mjs plan --root <root> --dispatch-id ${entry.dispatchId} --briefing <briefing file> --handback <hand-back file>` }));
+  if (missingAuthorship.length === 0 && missingEvidencePaths.length === 0) return null;
+  const reason = `Request inputs missing, every one at once. ${missingAuthorship.length === 0 ? "" : `Goldfish commits without a dispatch record or stripped authorship projection (a Critic child grades these "not verifiable" and the round is lost): ${missingAuthorship.map((entry) => `${entry.commit} (Dispatch: ${entry.dispatchId}); ${entry.repair}`).join(" | ")}. `}${missingEvidencePaths.length === 0 ? "" : `Evidence paths that do not exist: ${missingEvidencePaths.join(", ")}; produce them for the exact candidate ${candidateCommit} or correct the --evidence path. `}Nothing was dispatched.`;
+  const error = new CriticDispatchPreflightError("CDP-INPUTS-MISSING", `Request inputs missing: ${missingAuthorship.length} Goldfish commit(s) without authorship record, ${missingEvidencePaths.length} missing evidence path(s).`, { reason, missingAuthorship, missingEvidencePaths });
+  sourceFailureCodes.set(error, "CDP-INPUTS-MISSING");
+  return error;
+}
+
 function requiredCandidateReadback(root, candidate, byPath, paths, label) {
   return paths.map((path) => {
     const file = byPath.get(path);
@@ -309,6 +338,8 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
       { reason: refusal.lines.join("\n"), staleContracts: refusal.staleContracts, repair: refusal.remedy });
   }
   stage = "evidence";
+  const missingInputs = missingRequestInputs(realRoot, { baseCommit, candidateCommit, scope, evidence });
+  if (missingInputs !== null) throw missingInputs;
   const evidenceReadback =evidence.map((path) => matchingCandidateEvidence(localEvidence(realRoot, path), candidateCommit, candidateTree, path, realRoot, specReadback, guardrailReadback, baseCommit));
   stage = "prior-evidence";
   const priorReadback = prior === null ? null : { path: prior, sha256: sha256(localEvidence(realRoot, prior)) };
