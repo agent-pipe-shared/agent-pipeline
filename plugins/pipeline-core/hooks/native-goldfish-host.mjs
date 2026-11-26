@@ -6,7 +6,9 @@ import { join } from "node:path";
 import { describeGrantRecord, isValidGrantAgentId } from "../lib/dispatch-budget-core.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { integrateNativeGoldfishItemDelivery, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
+import { createHash } from "node:crypto";
+import { CODEX_POINTER_RECORD_SUBDIRS } from "../lib/briefing-file-reference.mjs";
+import { integrateNativeGoldfishItemDelivery, nativeGoldfishHostStateInternals, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
 import { checkSubagentHandbackBeforeStop, finalizeNativeGoldfishHostReturn, readNativeGoldfishStopFailure, readSubagentHandbackMessage, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "../lib/native-goldfish-host-finalizer.mjs";
 export { readNativeGoldfishStopFailure };
 import { issueCriticSourceReturn } from "../lib/critic-source-return.mjs";
@@ -41,6 +43,31 @@ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir:
 // E5: the same opt-in authority trace the guard hooks write (progress marks while running, the tally line at exit); a no-op unless PIPELINE_AUTHORITY_TRACE is "1".
 if (process.env.PIPELINE_AUTHORITY_TRACE === "1" && isGovernanceHookEntry(import.meta.url)) await (await import("../lib/authority-trace-hook.mjs")).installHookAuthorityTrace();
 
+
+/**
+ * C66 WP-6 (S3): a Codex child launched from a pointer message read its briefing from the prepared file. The prepare command keeps a private record
+ * (path and sha256, keyed by the prepared token); at the child's stop the file must still match it, else no host commit is made. `null` when the stop is
+ * not a Codex stop, the child was not launched by pointer (no record) or its pending state cannot be read (the finalizer then decides, as before).
+ */
+export function codexPointerBriefingCheck({ root, commonDir, input } = {}) {
+  try {
+    if (input?.hook_event_name !== "SubagentStop") return null;
+    // Plain private reads, not readNativeCodexPending: that one authenticates a delivery state under the registry lock, which the finalizer does itself.
+    const { key, readPrivate } = nativeGoldfishHostStateInternals;
+    let association, pending, record;
+    try {
+      association = readPrivate(commonDir, key("agent", "codex", `${input.session_id}\0${input.agent_id}`)).value;
+      if (!/^pending-codex-[A-Za-z0-9._-]+\.json$/u.test(association?.pendingFile ?? "")) return null;
+      pending = { state: readPrivate(commonDir, association.pendingFile).value };
+      record = readPrivate(commonDir, key("briefing", "codex", pending.state.toolUseId), [...CODEX_POINTER_RECORD_SUBDIRS]).value;
+    } catch { return null; }
+    const parts = typeof record?.path === "string" ? record.path.split("/") : [];
+    if (parts[0] !== "scratch" || parts.length < 2 || parts.includes("..") || parts.includes("") || !/^[a-f0-9]{64}$/u.test(record.sha256 ?? "")) return null;
+    let actual = null;
+    try { actual = createHash("sha256").update(readFileSync(join(root, ...parts)).toString("utf8"), "utf8").digest("hex"); } catch { actual = null; }
+    return actual === record.sha256 ? null : { code: "NGHF-BRIEFING-FILE-CHANGED", dispatchId: pending.state.binding?.dispatchId ?? record.dispatchId ?? null, path: record.path };
+  } catch { return null; }
+}
 
 /** Called by the original Elephant host return adapter after actual checks.
  * This readback never runs ordinary checks again or trusts terminal prose. */
@@ -230,6 +257,9 @@ function nativeGoldfishHookBaseMessage(result, waitCommand = null, root = null) 
     const prepared = typeof result.preparationCode === "string" ? ` The pre-launch preparation failed with ${result.preparationCode}.` : "";
     return `Goldfish host commit was not completed (${result.code}): ${why}.${prepared} No commit or authorship record is claimed. Recovery: ${recoverySentence(result.dispatchId, { root })} scripts/dispatch-record-write.mjs still refuses a v4 authored-commit Claude record without host observation.`;
   }
+  if (result.code === "NGHF-BRIEFING-FILE-CHANGED") {
+    return `Goldfish host commit was not completed (${result.code}): the briefing file ${String(result.briefingPath).slice(0, 200)} no longer matches the digest recorded when this by-reference Codex dispatch was prepared, so the child may have worked from different bytes. No commit or authorship record is claimed. Repair: restore the file to the prepared bytes (build it again from the same package with dispatch-briefing.mjs), verify the child's diff, then ${recoverySentence(result.dispatchId, { root })}`;
+  }
   if (result.code === "NGHF-COMMIT-EXCEPTION") {
     return `Goldfish host commit was not completed (${result.code}). No commit or authorship record is claimed; inspect the worktree (Git may have changed).${healSentence(failureReason(result), result)} Recovery: ${recoverySentence(result.dispatchId ?? result.stopDispatchId, { root })}${describeFailureDetail(result.detail)}`;
   }
@@ -325,7 +355,10 @@ if (isDirectInvocation(import.meta.url)) {
     } catch { /* fall through to the Goldfish route, which treats a non-Goldfish stop as not applicable */ }
   }
   let result;
-  try {
+  const changedBriefing = runner === "codex" ? codexPointerBriefingCheck({ root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(),
+    commonDir: resolveGitCommonDir(process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd()), input }) : null;
+  if (changedBriefing) result = { status: "recovery-required", code: changedBriefing.code, dispatchId: changedBriefing.dispatchId, stopDispatchId: changedBriefing.dispatchId, briefingPath: changedBriefing.path };
+  else try {
     result = finalizeNativeGoldfishHostReturn({ runner,
       root: process.env.CLAUDE_PROJECT_DIR ?? input.cwd ?? process.cwd(), input });
   } catch { result = { status: "recovery-required", code: "NGHF-HOOK-EXCEPTION" }; }

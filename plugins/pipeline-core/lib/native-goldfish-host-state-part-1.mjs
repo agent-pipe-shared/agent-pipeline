@@ -310,10 +310,15 @@ function claimedCodexPendingFiles(commonDir, dir, sessionId) {
  * G20-63: the pending Codex state of this session and dispatch that no started agent has claimed yet, or null-like `{ok:false}`.
  * `binding` (optional) must equal the stored binding byte for byte, so a changed briefing of the same dispatch id is not "the same".
  * Used by the Codex prepare command's readback and by the idempotent preparation below; it only reads private files.
+ * C66 WP-6 (the serial launch handshake): with `exceptDispatchId` instead of `dispatchId` it answers the other question, "does ANOTHER dispatch of this
+ * session still wait for its child?": the newest unclaimed state of a different dispatch whose bind window (`nowEpochMs`, default now) has not passed.
+ * The bind rule itself is untouched: it still refuses two unclaimed states of one session and type as ambiguous.
  */
-export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, binding } = {}) {
+export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, binding, exceptDispatchId, nowEpochMs } = {}) {
   try {
-    if (!ID.test(sessionId ?? "") || !ID.test(dispatchId ?? "")) return fail("NGHS-CODEX-PENDING-INPUT");
+    const others = exceptDispatchId !== undefined;
+    if (!ID.test(sessionId ?? "") || (others ? dispatchId !== undefined || !ID.test(exceptDispatchId ?? "") : !ID.test(dispatchId ?? ""))) return fail("NGHS-CODEX-PENDING-INPUT");
+    const now = Number.isSafeInteger(nowEpochMs) ? nowEpochMs : Date.now();
     const dir = privateDirectory(commonDir, false);
     const claimed = claimedCodexPendingFiles(commonDir, dir, sessionId);
     const found = [];
@@ -322,9 +327,10 @@ export function findUnclaimedCodexPending({ commonDir, sessionId, dispatchId, bi
       try {
         const { value, sha256 } = readPrivate(commonDir, filename);
         if (nativeStateSchema(value.schema) && value.runner === "codex" && value.sessionId === sessionId && value.agentId === null
-          && value.binding?.dispatchId === dispatchId && Number.isSafeInteger(value.createdAtMs)
+          && (others ? ID.test(value.binding?.dispatchId ?? "") && value.binding.dispatchId !== exceptDispatchId : value.binding?.dispatchId === dispatchId)
+          && Number.isSafeInteger(value.createdAtMs) && (!others || now - value.createdAtMs <= codexBindWindowMs(value.toolUseId))
           && (binding === undefined || JSON.stringify(value.binding) === JSON.stringify(binding))) {
-          found.push({ ok: true, code: "NGHS-CODEX-PENDING-FOUND", filename, sha256, createdAtMs: value.createdAtMs, toolUseId: value.toolUseId });
+          found.push({ ok: true, code: "NGHS-CODEX-PENDING-FOUND", filename, sha256, createdAtMs: value.createdAtMs, toolUseId: value.toolUseId, dispatchId: value.binding.dispatchId });
         }
       } catch { /* corrupt private evidence is never a match */ }
     }

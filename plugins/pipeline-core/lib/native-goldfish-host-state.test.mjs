@@ -10,7 +10,7 @@ import { tmpdir, devNull } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { bindNativeCodexStart, prepareNativeGoldfishHostState,
+import { bindNativeCodexStart, findUnclaimedCodexPending, prepareNativeGoldfishHostState,
   readNativeCodexPending, readNativeGoldfishPending } from "./native-goldfish-host-state.mjs";
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { resolveGovernedItemQueue, executeGovernedItemDeliveryChecks, inspectGovernedItemDeliveryChecks, prepareGovernedItemQueue, checkpointNativeGoldfishItemDelivery, inspectNativeGoldfishItemDelivery, cancelNativeGoldfishItemDelivery, integrateNativeGoldfishItemDelivery, requalifyNativeGoldfishItemDelivery, amendNativeGoldfishItemWriteScope, observeGovernedItemIntegrationReadiness, readOrchestratorCommitIntegratedSlices, sessionAuthorityRegistryAbsent, createNativeGoldfishAuthorityProducerPort, heldDependencyReason, cancelUnstartedGovernedItemSlice, rollbackGovernedItemQueue } from "./native-goldfish-host-state.mjs";
@@ -472,6 +472,31 @@ const cases = [
     assert.equal(freshPending.ok, true, freshPending.code);
     assert.equal(bindNativeCodexStart({ commonDir: join(root, ".git"), input: start,
       nowEpochMs: 121_002 }).ok, true);
+  }) },
+  // C66 WP-6 (S2 change A, AC-175): the question the Codex prepare handshake asks. The bind rule itself (two unclaimed states of one session and type
+  // stay ambiguous, NGHS03) is unchanged; this only reads the same private states to say whether ANOTHER dispatch of this session still waits for its child.
+  { id: "NGHS05B", name: "the Codex handshake question names another unclaimed dispatch of the session inside its bind window and nothing else", run: () => fixture(({ root, commit, tree, dependencies }) => {
+    const commonDir = join(root, ".git");
+    const a = makeBinding({ dispatchId: "TASK-CODEX-HS-A", commit, tree, runner: "codex" });
+    assert.equal(prepareNativeGoldfishHostState({ root, runner: "codex",
+      input: toolInput("codex", { root, session: "session-hs", toolUseId: "tool-hs-a", binding: a }) }, { ...dependencies, nowEpochMs: () => 1_000 }).ok, true);
+    const ask = (extra) => findUnclaimedCodexPending({ commonDir, sessionId: "session-hs", nowEpochMs: 2_000, ...extra });
+    const other = ask({ exceptDispatchId: "TASK-CODEX-HS-B" });
+    assert.equal(other.ok, true, "another dispatch is waiting");
+    assert.equal(other.dispatchId, "TASK-CODEX-HS-A");
+    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-A" }).code, "NGHS-CODEX-PENDING-ABSENT", "the same dispatch is not another dispatch (an idempotent prepare is never blocked)");
+    assert.equal(findUnclaimedCodexPending({ commonDir, sessionId: "session-hs-other", exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 2_000 }).code, "NGHS-CODEX-PENDING-ABSENT", "another session's state never blocks");
+    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 1_000 + 120_001 }).code, "NGHS-CODEX-PENDING-ABSENT", "a state whose bind window passed no longer blocks");
+    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 1_000 + 120_000 }).ok, true, "the window is inclusive, as in the bind rule");
+    assert.equal(findUnclaimedCodexPending({ commonDir, sessionId: "session-hs", dispatchId: "TASK-CODEX-HS-A" }).ok, true, "the lookup by dispatch id keeps its shape");
+    assert.equal(bindNativeCodexStart({ commonDir, input: { hook_event_name: "SubagentStart", session_id: "session-hs", agent_id: "child-hs-1", agent_type: a.agentType, model: a.model }, nowEpochMs: 2_000 }).ok, true);
+    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B" }).code, "NGHS-CODEX-PENDING-ABSENT", "once its child started the state is claimed and no longer blocks");
+    const p = makeBinding({ dispatchId: "TASK-CODEX-HS-P", commit, tree, runner: "codex" });
+    const prepared = prepareNativeGoldfishHostState({ root, runner: "codex",
+      input: toolInput("codex", { root, session: "session-hs", toolUseId: `prepared-codex-${"a".repeat(64)}`, binding: p }) }, { ...dependencies, nowEpochMs: () => 10_000 });
+    assert.equal(prepared.ok, true, prepared.code);
+    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 10_000 + 300_000 }).dispatchId, "TASK-CODEX-HS-P", "a prepared-token state keeps its longer 300 s window");
+    assert.equal(ask({ exceptDispatchId: "TASK-CODEX-HS-B", nowEpochMs: 10_000 + 300_001 }).code, "NGHS-CODEX-PENDING-ABSENT");
   }) },
 
   {id:"NGHS06",name:"governed approved course refuses missing and legacy queue independently of fanout environment",run:()=>fixture(({root,commit,tree,dependencies})=>{

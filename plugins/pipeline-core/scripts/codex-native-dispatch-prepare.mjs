@@ -36,7 +36,8 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { observeGovernanceScope } from "../lib/governance-scope.mjs";
 import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
 import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, parseNativeGoldfishBriefing } from "../lib/native-goldfish-host-return.mjs";
-import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending } from "../lib/native-goldfish-host-state.mjs";
+import { CODEX_POINTER_RECORD_SUBDIRS, loadReferencedBriefing, renderCodexPointerMessage, renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
+import { NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS, findUnclaimedCodexPending, nativeGoldfishHostStateInternals } from "../lib/native-goldfish-host-state.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
 
@@ -50,6 +51,20 @@ const clean = (text, max) => String(text).replace(/[\u0000-\u001f\u007f]+/gu, " 
 // The one digest definition of the briefing text (guard-dispatch briefingSha256): CRLF normalised to LF, nothing else.
 const briefingDigest = (text) => createHash("sha256").update(text.replace(/\r\n/gu, "\n"), "utf8").digest("hex");
 const rejected = (code, reason, repair) => ({ schema: CODEX_PREPARE_SCHEMA, status: "rejected", code, reason, ...(repair ? { repair } : {}), modelCalls: 0 });
+// C66 WP-6 (S3): the spawn message may be a verified pointer to the prepared briefing file instead of the retyped briefing. No host probe of Codex start
+// context has run (not probed), so the route is OFF unless this exact value is set; any other value keeps the full text. The stop hook re-checks the digest.
+export const CODEX_BRIEFING_BY_REFERENCE_ENV = "PIPELINE_CODEX_BRIEFING_BY_REFERENCE";
+export const CODEX_BRIEFING_BY_REFERENCE_SUPPORTED = "supported";
+export const CODEX_POINTER_RECORD_SCHEMA = "pipeline.codex-briefing-by-reference.v1";
+const rawSha256 = (text) => createHash("sha256").update(text, "utf8").digest("hex");
+/** The private record of a pointer delivery, keyed by the prepared token; the SubagentStop hook compares the file with it. `false` when it cannot be kept. */
+function recordPointerBriefing({ commonDir, pendingToken, sessionId, dispatchId, path, sha256 }) {
+  const { key, writeExclusive, readPrivate } = nativeGoldfishHostStateInternals;
+  const name = key("briefing", "codex", pendingToken);
+  const subdirs = [...CODEX_POINTER_RECORD_SUBDIRS];
+  try { writeExclusive(commonDir, name, { schema: CODEX_POINTER_RECORD_SCHEMA, sessionId, dispatchId, path, sha256 }, subdirs); return true; }
+  catch { try { return readPrivate(commonDir, name, subdirs).value.sha256 === sha256; } catch { return false; } }
+}
 
 function readBriefing(root, relativePath) {
   const fail = (reason) => rejected("CODEX-PREPARE-BRIEFING-FILE", reason,
@@ -86,12 +101,34 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   if (!observeGovernanceScope({ rootDir: physicalRoot }).requiresEnforcement) {
     return { schema: CODEX_PREPARE_SCHEMA, status: "not-applicable", code: "CODEX-PREPARE-NOT-GOVERNED",
       reason: "this repository is not enrolled in Pipeline governance, so no admission applies and no state was written",
-      spawn_agent: { agent_type: agentType, message: text }, modelCalls: 0 };
+      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text }, modelCalls: 0 };
   }
   const identity = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
   if (!identity.ok) {
     return rejected("CODEX-PREPARE-SESSION-UNAVAILABLE", `the Codex session id is unavailable (${identity.code})`,
       "run this command from the Codex session's own shell (it exposes CODEX_THREAD_ID); the pending state is bound to that session, and a shell outside it cannot prepare a dispatch for it");
+  }
+  const commonDir = resolveGitCommonDir(physicalRoot);
+  const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
+  // C66 WP-6 (S2 change A, greenfield F4): the launch handshake is serial. A started child is matched to its prepared state by session, agent type, model and
+  // age only (the start event carries no dispatch id), so a second unclaimed state of this session would leave a child unbound. Refuse BEFORE the admission
+  // runs (a refusal leaves no state); the same dispatch prepared again is idempotent and never "another dispatch"; a state whose window passed does not block.
+  const waiting = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, exceptDispatchId: dispatchId }) : null;
+  if (waiting?.ok) {
+    return rejected("CODEX-PREPARE-UNCLAIMED-PENDING",
+      `this session still holds the prepared dispatch ${waiting.dispatchId}, whose child has not started yet; a child is bound to its prepared state by session, agent type and model only, so a second prepared dispatch would leave one child unbound`,
+      `spawn the prepared dispatch ${waiting.dispatchId} first (spawn_agent with the agent_type and message of its prepare answer, within its ${Math.round(NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS / 1000)} second bind window), then run this prepare again; workers still run in parallel, only the launch handshake is one at a time. If that spawn will not happen, this refusal ends when its bind window passes`);
+  }
+  // C66 WP-6 (S3): the route that hands the child a pointer instead of the retyped briefing is verified BEFORE the admission too, so a pointer that does not
+  // verify leaves no state. Off unless the switch above says it is supported.
+  const byReference = env[CODEX_BRIEFING_BY_REFERENCE_ENV] === CODEX_BRIEFING_BY_REFERENCE_SUPPORTED;
+  const pointerMessage = byReference ? renderCodexPointerMessage({ text, path: briefing }) : null;
+  if (byReference) {
+    const loaded = pointerMessage === null ? null : loadReferencedBriefing({ root: physicalRoot, prompt: renderPointerPrompt({ text, path: briefing }), subagentType: "worker" });
+    if (!loaded?.ok || loaded.text !== text) {
+      return rejected("CODEX-PREPARE-POINTER-UNVERIFIED", `the briefing file does not verify as a pointer target (${loaded?.code ?? "no generator marker line"}${loaded?.message ? `: ${clean(loaded.message, 300)}` : ""})`,
+        `regenerate the briefing with node <plugin-root>/scripts/dispatch-briefing.mjs build --package <package.json> --out ${briefing} and run prepare again; without the by-reference switch the full briefing text is returned`);
+    }
   }
   // Each prepare names its pending state with a fresh token (the briefing digest and the time), so a state whose bind window passed never
   // collides with the next prepare; a reused state keeps the token it was written with, and that one is reported below.
@@ -106,13 +143,18 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
       "run the same command again; if it repeats, inspect the session authority with node <plugin-root>/scripts/session-authority-repair.mjs inspect --root <repository-root>");
   }
   if (ran.status === 2) {
+    // C66 WP-6 (S2 change B): the admission already compares the briefing's model and effort with the configured route and refuses a difference here, at
+    // preparation and before any spawn, but under a generic code (SDC-AUTHORITY-UNAVAILABLE). Name it, and name the repair that fixes it.
+    if (/native-configured-route-mismatch/u.test(stderr)) {
+      return rejected("CODEX-PREPARE-ROUTE-MISMATCH",
+        `the briefing's model or effort (${parsed.ok ? `${clean(parsed.binding.model, 60)} / ${clean(parsed.binding.effort, 20)}` : "unreadable"}) differs from the route configured for this role, or the route is not in its default state, or the checkout is not on a branch; a Codex child launched like this would be refused its host commit at the stop (${clean(stderr, 600)})`,
+        "regenerate the briefing with node <plugin-root>/scripts/dispatch-briefing.mjs build (it reads the configured route), make sure the checkout is on a branch, and run prepare again; a refusal leaves no state. A route that should change is changed by the PO in pipeline.user.yaml, never in the briefing");
+    }
     const code = /BLOCKED \(guard-dispatch[^)]*\): ([A-Za-z0-9][A-Za-z0-9._-]{0,63}):/u.exec(stderr)?.[1] ?? "CODEX-PREPARE-GUARD-REFUSED";
     return rejected(code, clean(stderr, 1500), "the refusal text carries its own repair; fix the briefing or the state it names, then run prepare again (a refusal leaves no state)");
   }
   // Exit 0 does not prove a pending state exists: the guard also admits a dispatch whose native preparation failed with a WARNING.
-  const commonDir = resolveGitCommonDir(physicalRoot);
   try { recordSplitWaveLaunches({ commonDir, prompts: [text] }); } catch { /* diagnostic wave tracking */ }
-  const dispatchId = parsed.ok ? parsed.binding.dispatchId : null;
   const pending = typeof commonDir === "string" && dispatchId !== null ? findUnclaimedCodexPending({ commonDir, sessionId: identity.sessionId, dispatchId }) : null;
   if (!pending?.ok) {
     return rejected("CODEX-PREPARE-NOT-PREPARED", `the admission ran but left no pending state for this session${stderr.trim() === "" ? "" : `: ${clean(stderr, 800)}`}`,
@@ -121,11 +163,16 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   const bindWindowSeconds = Math.round(NATIVE_GOLDFISH_CODEX_PREPARED_START_BINDING_TTL_MS / 1000);
   const warnings = stderr.trim() === "" ? [] : [clean(stderr, 1500)];
   const preparedToken = pending.toolUseId;
-  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds,
-    spawn_agent: { agent_type: agentType, message: text },
+  // C66 WP-6 (S3): the pointer is delivered only when its private digest record is kept (the stop hook compares the file with it); otherwise the full text.
+  const briefingSha256 = rawSha256(text);
+  const pointer = pointerMessage !== null && recordPointerBriefing({ commonDir, pendingToken: preparedToken, sessionId: identity.sessionId, dispatchId, path: briefing, sha256: briefingSha256 });
+  if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
+  const briefingDelivery = pointer ? "pointer" : "full-text";
+  return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, briefingSha256,
+    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text },
     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
     ...(warnings.length > 0 ? { warnings } : {}),
-    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (the verified briefing bytes) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
+    next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"}) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,
     modelCalls: 0 };
 }
 

@@ -123,7 +123,7 @@ function nativeCodexWorkerPrompt(extra = {}) {
 // typed NGHS-CANDIDATE-MISMATCH and publishes nothing.
 const generatedRoots = [];
 process.once("exit", () => { for (const root of generatedRoots) rmSync(root, { recursive: true, force: true }); });
-function generatedCodexFixture(label) {
+function generatedCodexFixture(label, { effort = "high" } = {}) {
   const root = realpathSync(mkdtempSync(join(nativeContractFixtureParent(), `guard-dispatch-native-${label}-`)));
   generatedRoots.push(root);
   const pipelineUserSource = readFileSync(join(nativeContractFixtureRepositoryRoot(), "pipeline.user.yaml"), "utf8").replace("gates:\n", "gates:\n  human_approval: chat\n");
@@ -140,10 +140,25 @@ function generatedCodexFixture(label) {
   const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg.json"], {
     observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
     resolveBaseline: () => ({ status: "ready", entries: [] }),
-    codexRoute: (taskRoute) => ({ taskRoute, runner: "codex", role: "worker", effort: "high", state: "default", selector: { kind: "model-id", value: "gpt-6-luna" } }),
+    codexRoute: (taskRoute) => ({ taskRoute, runner: "codex", role: "worker", effort, state: "default", selector: { kind: "model-id", value: "gpt-6-luna" } }),
   });
   assert.equal(built.ok, true, `the generator must build the fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
   return { root, text: built.text };
+}
+// C66 WP-6: a SECOND generated Codex briefing (another dispatch id and write scope) of the same fixture repository, for the launch handshake.
+function secondCodexBriefing(root) {
+  writeFileSync(join(root, "scratch", "pkg2.json"), JSON.stringify({
+    id: "GD15N-CODEX-SECOND", item: "unit-item", criterion: "AC-1", agentType: "goldfish-implementor", runner: "codex", modelId: "gpt-6-luna", modelWhy: "role default",
+    check: "src/change.test.mjs", paths: ["src/second.mjs"], newFiles: ["src/second.mjs"], spec: "specs/unit/spec.md", title: "Second fixture title", ac: "AC-1", goal: "Second fixture goal text.",
+    context: ["`src/second.mjs` -- the second module."], targeted: ["`node --test src/change.test.mjs` (green)"], forbidden: ["Fixture forbidden rule."], stops: ["Fixture stop rule."],
+  }));
+  const built = runDispatchBriefing(["build", "--root", root, "--package", "scratch/pkg2.json"], {
+    observePreflight: () => ({ rulesetSource: { selectedPlugin: { id: "pipeline-core", version: "9.9.9+test" }, loadedIdentity: { status: "available", algorithm: "content-sha256", value: "c".repeat(64) } } }),
+    resolveBaseline: () => ({ status: "ready", entries: [] }),
+    codexRoute: (taskRoute) => ({ taskRoute, runner: "codex", role: "worker", effort: "high", state: "default", selector: { kind: "model-id", value: "gpt-6-luna" } }),
+  });
+  assert.equal(built.ok, true, `the generator must build the second fixture briefing -- ${JSON.stringify(built).slice(0, 300)}`);
+  return built.text;
 }
 const pendingCodexFiles = (root) => {
   const privateDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
@@ -230,8 +245,8 @@ function codexEnv(root, session = CODEX_SESSION) {
   delete env.CODEX_SESSION_ID;
   return env;
 }
-function runPrepare(root, briefingRelative, session = CODEX_SESSION) {
-  const res = spawnSync(process.execPath, [PREPARE, "prepare", "--root", root, "--briefing", briefingRelative], { encoding: "utf8", env: codexEnv(root, session) });
+function runPrepare(root, briefingRelative, session = CODEX_SESSION, extraEnv = {}) {
+  const res = spawnSync(process.execPath, [PREPARE, "prepare", "--root", root, "--briefing", briefingRelative], { encoding: "utf8", env: { ...codexEnv(root, session), ...extraEnv } });
   let json = null;
   try { json = JSON.parse(res.stdout.trim().split("\n").filter(Boolean).at(-1) ?? ""); } catch { /* the assertion below names it */ }
   return { code: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "", json };
@@ -340,7 +355,101 @@ manualCheck("GDW09 G20-63 the SubagentStop finalizer host-commits the Codex chil
   assert.notEqual(execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim(), candidate, "HEAD moved by the host commit");
 });
 
-assert.equal(cases.length, 9, "the native-worker dispatch regression corpus must register nine cases (G20-63 adds five)");
+// C66 WP-6 (AC-175; greenfield F4: Codex children ran unbound when several prepared dispatches were open at once). These cases are written from the
+// plan's S2/S3 changes, not from the implementation: the launch handshake is serial (one unclaimed prepared dispatch per session), a route mismatch is
+// refused at preparation before any state exists, and the by-reference spawn message is off unless the route switch says it is supported.
+const privateStateNames = (root) => readdirSync(join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit")).sort();
+manualCheck("GDW10 C66-WP6 the Codex launch handshake refuses a second prepare while the first prepared dispatch is unclaimed and admits it once that child started", () => {
+  const { root } = preparedFixture("handshake");
+  writeFileSync(join(root, "scratch", "briefing-second.md"), secondCodexBriefing(root));
+  const first = runPrepare(root, "scratch/briefing-prep.md");
+  assert.equal(first.code, 0, `${first.stdout} ${first.stderr}`);
+  const stateBefore = privateStateNames(root), queueBefore = queueRows(root).join(",");
+  const refused = runPrepare(root, "scratch/briefing-second.md");
+  assert.equal(refused.code, 2, `a second dispatch is refused while the first is unclaimed: ${refused.stdout}`);
+  assert.equal(refused.json.status, "rejected");
+  assert.equal(refused.json.code, "CODEX-PREPARE-UNCLAIMED-PENDING");
+  assert.match(refused.json.reason, /GD15N-CODEX-WORKER/u, "the refusal names the dispatch that is still unclaimed");
+  assert.match(refused.json.repair, /spawn_agent/u, "the repair says to spawn the prepared dispatch first");
+  assert.match(refused.json.repair, /parallel/u, "the repair says workers still run in parallel");
+  assert.deepEqual(privateStateNames(root), stateBefore, "a refusal leaves no state: no pending state, no association");
+  assert.equal(queueRows(root).join(","), queueBefore, "a refusal writes no queue row");
+  assert.equal(existsSync(join(root, "evidence", "dispatch-route-GD15N-CODEX-SECOND.json")), false, "a refusal writes no route record");
+  assert.equal(runPrepare(root, "scratch/briefing-prep.md").code, 0, "preparing the SAME dispatch again stays idempotent and is not a second dispatch");
+  const start = { hook_event_name: "SubagentStart", agent_id: "c66wp6-agent-1", agent_type: "worker", model: "gpt-6-luna" };
+  assert.equal(runHost(root, start).code, 0);
+  const next = runPrepare(root, "scratch/briefing-second.md");
+  assert.notEqual(next.json?.code, "CODEX-PREPARE-UNCLAIMED-PENDING", `once the first child is bound the handshake no longer blocks: ${next.stdout}`);
+  // The fixture's second slice is a dependent of the first one (same item), so the guard's own admission still holds it until the first is integrated:
+  // that is the guard judging it, i.e. the handshake no longer stands in the way. The prepared-after-claim path of an independent dispatch is the unit case NGHS05B.
+  assert.equal(next.json?.code, "NGHS-ITEM-INTEGRATION-DEPENDENCY-HELD", `the guard, not the handshake, now judges the second dispatch: ${next.stdout}`);
+});
+manualCheck("GDW11 C66-WP6 a model or effort that differs from the configured route is refused at preparation with its own typed code and leaves no state", () => {
+  const { root, text } = generatedCodexFixture("route-mismatch", { effort: "medium" });
+  writeFileSync(join(root, "scratch", "briefing-prep.md"), text);
+  const refused = runPrepare(root, "scratch/briefing-prep.md");
+  assert.equal(refused.code, 2, `a briefing whose route differs from the configured one is refused before any spawn: ${refused.stdout}`);
+  assert.equal(refused.json.status, "rejected");
+  assert.equal(refused.json.code, "CODEX-PREPARE-ROUTE-MISMATCH");
+  assert.match(refused.json.repair, /dispatch-briefing\.mjs/u, "the repair says to regenerate the briefing from the configured route");
+  assert.equal(pendingCodexFiles(root).length, 0, "no pending state");
+  assert.equal(queueRows(root).includes("GD15N-CODEX-WORKER"), false, "no queue row");
+  assert.equal(existsSync(routeRecordPath(root)), false, "no route record");
+});
+manualCheck("GDW12 C66-WP6 the spawn message is the full briefing by default and a short verified pointer only when the route switch says it is supported", () => {
+  const { root, text } = preparedFixture("pointer");
+  const digest = createHash("sha256").update(text, "utf8").digest("hex");
+  const off = runPrepare(root, "scratch/briefing-prep.md");
+  assert.equal(off.code, 0, `${off.stdout} ${off.stderr}`);
+  assert.equal(off.json.spawn_agent.message, text, "route off: the full briefing bytes, as before");
+  assert.equal(off.json.briefingDelivery, "full-text", "the answer says which form it carries");
+  const on = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "supported" });
+  assert.equal(on.code, 0, `${on.stdout} ${on.stderr}`);
+  assert.equal(on.json.briefingDelivery, "pointer");
+  assert.equal(on.json.briefingSha256, digest, "the prepared answer records the briefing digest");
+  const message = on.json.spawn_agent.message;
+  assert.ok(message.length < 400, `the pointer message is short (${message.length} characters)`);
+  assert.ok(message.includes(`pipeline-briefing-file: scratch/briefing-prep.md sha256=${digest}`), "the message names the file and its digest");
+  assert.ok(message.includes("<!-- pipeline-briefing-generator:v1 sha256="), "the message keeps the generator marker line");
+  assert.ok(!message.includes("NATIVE HOST-COMMIT RULE"), "the briefing body does not travel through the model");
+  assert.equal(on.json.spawn_agent.agent_type, "worker");
+  assert.equal(pendingCodexFiles(root).length, 1, "the pointer route prepares the same single pending state");
+  const wrong = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "yes" });
+  assert.equal(wrong.json.briefingDelivery, "full-text", "only the exact value `supported` opens the route; anything else keeps the full text");
+});
+
+manualCheck("GDW13 C66-WP6 the stop of a child launched by pointer commits an unchanged briefing file and refuses the host commit, with a typed code and no commit, when the file changed after preparation", () => {
+  for (const changed of [false, true]) {
+    const { root } = preparedFixture(changed ? "pointer-changed" : "pointer-intact");
+    for (const [name, value] of [["user.name", "Fixture"], ["user.email", "fixture@example.invalid"], ["commit.gpgsign", "false"]]) execFileSync("git", ["config", name, value], { cwd: root });
+    const candidate = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    const prepared = runPrepare(root, "scratch/briefing-prep.md", CODEX_SESSION, { PIPELINE_CODEX_BRIEFING_BY_REFERENCE: "supported" });
+    assert.equal(prepared.code, 0, `${prepared.stdout} ${prepared.stderr}`);
+    assert.equal(prepared.json.briefingDelivery, "pointer");
+    const start = { hook_event_name: "SubagentStart", agent_id: "c66wp6-agent-ptr", agent_type: "worker", model: "gpt-6-luna" };
+    const bound = runHost(root, start);
+    assert.equal(bound.code, 0);
+    assert.equal(bound.stdout, "", `a bound child gets no notice; the start must bind it with the extra digest record in place: ${bound.stdout} ${bound.stderr}`);
+    assert.ok(readdirSync(join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit")).some((name) => name.startsWith("agent-codex-")), `the start wrote its agent binding: ${bound.stderr}`);
+    writeFileSync(join(root, "src", "change.mjs"), "// C66 WP-6 pointer child change\nexport const value = 'expected';\n");
+    if (changed) writeFileSync(join(root, "scratch", "briefing-prep.md"), `${readFileSync(join(root, "scratch", "briefing-prep.md"), "utf8")}\nEdited after the briefing was prepared.\n`);
+    const last = JSON.stringify({ schema: "pipeline.native-goldfish-host-return.v1", dispatchId: "GD15N-CODEX-WORKER", candidateCommit: candidate, outcome: "succeeded",
+      report: "Implemented the fixture change.", changedPaths: ["src/change.mjs"] });
+    const stop = runHost(root, { hook_event_name: "SubagentStop", agent_id: "c66wp6-agent-ptr", agent_type: "worker", model: "gpt-6-luna", last_assistant_message: last });
+    assert.equal(stop.code, 0, "a stop hook never blocks the stop itself");
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+    if (changed) {
+      assert.match(stop.stderr, /NGHF-BRIEFING-FILE-CHANGED/u, `a briefing file changed after preparation is refused at the stop: ${stop.stderr}`);
+      assert.match(stop.stderr, /scratch\/briefing-prep\.md/u, "the refusal names the file");
+      assert.equal(head, candidate, "no host commit is made");
+    } else {
+      assert.match(stop.stderr, /Goldfish host commit verified/u, `an unchanged briefing file commits as before: ${stop.stderr}`);
+      assert.notEqual(head, candidate, "HEAD moved by the host commit");
+    }
+  }
+});
+
+assert.equal(cases.length, 13, "the native-worker dispatch regression corpus must register thirteen cases (G20-63 adds five, C66 WP-6 adds four)");
 
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")

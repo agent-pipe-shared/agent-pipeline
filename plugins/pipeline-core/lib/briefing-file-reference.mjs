@@ -108,6 +108,24 @@ export function loadReferencedBriefing({ root, prompt, subagentType, readFile = 
   return { ok: true, text, path: ref.path };
 }
 
+/**
+ * C66 WP-6: where the prepare command keeps its digest record of a by-reference Codex dispatch (under the Git common directory, like the pending states).
+ * Deliberately NOT inside native-goldfish-host-commit/: that directory is inventoried against a closed list of entry names and an extra file refuses every start.
+ */
+export const CODEX_POINTER_RECORD_SUBDIRS = Object.freeze(["agent-pipeline", "run", "codex-briefing-by-reference"]);
+
+/** C66 WP-6: the one fixed sentence that follows the two pointer lines in a Codex spawn message. */
+export const CODEX_POINTER_SENTENCE = "Read that file now and follow it as your whole briefing.";
+
+/**
+ * C66 WP-6: the Codex spawn message by reference (marker line, pointer line, the fixed sentence), or null when the text carries no generator marker
+ * line. The Claude pointer prompt above stays exactly two lines; only a Codex message, which no PreToolUse hook expands, carries the sentence.
+ */
+export function renderCodexPointerMessage({ text, path }) {
+  if (!text.split("\n").some(anyMarkerLine)) return null;
+  return `${renderPointerPrompt({ text, path })}${CODEX_POINTER_SENTENCE}\n`;
+}
+
 /** The exact pointer prompt for a generated briefing file (marker line + pointer line). */
 export function renderPointerPrompt({ text, path }) {
   const marker = text.split("\n").find(anyMarkerLine);
