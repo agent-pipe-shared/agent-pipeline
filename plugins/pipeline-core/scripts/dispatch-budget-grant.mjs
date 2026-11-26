@@ -5,7 +5,7 @@
  * working calls to ONE dispatched agent that handed back at its budget
  * checkpoint (PO decision 2026-10-05, ALFRED-BUDGET-20261005).
  *
- *   node dispatch-budget-grant.mjs --agent-id <id> --extra <1..40> --reason <text> [--root <repo>]
+ *   node dispatch-budget-grant.mjs --agent-id <id> --extra <1..80> --reason <text> [--root <repo>]
  *
  * The grant is a closed-shape, digest-chained, append-only record under the
  * git common dir of the repository it runs in:
@@ -191,7 +191,7 @@ export function grantDispatchBudget(argv, dependencies = {}) {
 }
 
 // G20-73: a dispatcher's first reflex is --help; answer it instead of refusing it as an unknown argument.
-export const GRANT_USAGE = "usage: node dispatch-budget-grant.mjs --agent-id <id> --extra <1..40> --reason <text> [--root <repo>]\n"
+export const GRANT_USAGE = "usage: node dispatch-budget-grant.mjs --agent-id <id> --extra <1..80> --reason <text> [--root <repo>]\n"
   + "Grants extra working calls to one dispatched Claude agent that handed back at its budget checkpoint; resume the same agent with SendMessage afterwards.\n"
   + "The checkpoint notice gives the child the exact GRANT-COMMAND line (agent id and the remaining headroom); run that line verbatim. "
   + "--extra above the remaining headroom (working cap plus closing allowance stay below the agent's maxTurns) is refused.\n";

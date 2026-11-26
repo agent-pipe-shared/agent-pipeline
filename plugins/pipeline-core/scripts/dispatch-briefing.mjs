@@ -137,6 +137,8 @@ function packageBindingOptions(root, pkg, agentType) {
     ...(pkg.documentationModule === undefined ? {} : { documentationModule: pkg.documentationModule }),
     ...(pkg.modulePlan === undefined ? {} : { modulePlan: pkg.modulePlan }),
     ...(pkg.parallelCorrection === true ? { parallelCorrection: true } : {}),
+    // C66 TC1 (PO tile T16): the start budget follows the briefed estimate.
+    ...(Number.isInteger(pkg.estimatedToolCalls) ? { estimatedToolCalls: pkg.estimatedToolCalls } : {}),
   };
 }
 
