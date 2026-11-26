@@ -1,0 +1,393 @@
+diff --git a/plugins/pipeline-core/lib/audit-bundle.mjs b/plugins/pipeline-core/lib/audit-bundle.mjs
+index 0fd4bccf9..f56c1f202 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.mjs
+@@ -22,7 +22,7 @@ function evidenceSection(manifest) {
+   if (!Object.hasOwn(manifest, "evidence")) return "";
+   const line = (entry) => `- ${entry.item}: ${entry.status}${entry.code ? ` (${entry.code})` : ""}${entry.bundlePath ? ` at \`${entry.bundlePath}\`` : ""}`;
+   // C22 (CGR-12): the Critic round reports are their own section; a round without a report names what is missing instead of being left out.
+-  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:"));
++  const approval = manifest.evidence.items.filter((entry) => !entry.item.startsWith("critic-report:") && entry.item !== "critic-released-rounds" && entry.item !== "dispatch-projection" && !entry.item.startsWith("sbom") && entry.item !== "gate-changes"); const reports = manifest.evidence.items.filter((entry) => entry.item.startsWith("critic-report:") || entry.item === "critic-released-rounds");
+   // C28: the dispatch projection is its own section, printed after the reports.
+   const projections = manifest.evidence.items.filter((entry) => entry.item === "dispatch-projection");
+   const projectionText = projections.length === 0 ? "" : `\n## Dispatch projection\n\nThe tracked, redacted projection of the feature's dispatches: each briefing's digest and each completed dispatch record. \`redacted\` means an absolute host path was masked (the digest of the original bytes is kept next to the digest of the text carried); a \`gap\` names why a text is not carried (a typed gap with the original digest, never an omission). In the local checkout, the git-ignored \`local-raw/\` subdirectory carries the raw \`evidence/dispatch-record-*.json\` and \`evidence/*-red-evidence.txt\` files so \`audit-bundle.mjs verify\` checks the redacted projection against them; only the redacted projection is pushed, so no host path or private key reaches the remote.\n\n${projections.map(line).join("\n")}\n`;
+@@ -207,8 +207,8 @@ function followUpFindings(root, manifest) {
+   return findings;
+ }
+ function optionalKeys(value) { return value !== null && typeof value === "object" && !Array.isArray(value) ? OPTIONAL_KEYS.filter((key) => Object.hasOwn(value, key)) : []; }
+-const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes"]);
+-const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes" });
++const EVIDENCE_ITEMS = new Set(["approval-trace", "approval-proofs", "verify-record", "security-scan", "critic-report", "dispatch-projection", "sbom", "sbom-document", "sbom-override", "gate-changes", "critic-released-rounds"]);
++const EVIDENCE_CLASSES = Object.freeze({ trace: "approval-trace", proof: "approval-proof", verify: "verify-record", security: "security-scan", critic: "critic-report", dispatch: "dispatch-projection", sbom: "sbom-record", sbomDocument: "sbom-document", sbomOverride: "sbom-override", gateChanges: "gate-changes", releasedRounds: "critic-released-rounds" });
+ // ADR-0096: the close's list of every gate-definition change of the feature range with the proof that admitted it (lib/gate-definition-changes.mjs).
+ const GATE_CHANGES_SCHEMA = "pipeline.gate-definition-changes.v1";
+ const GATE_PROOF_KINDS = new Set(["first-appearance", "trust-anchor-bootstrap", "materialization", "configure-verify", "verify-replacement", "human-guard-override", "po-acknowledgement"]);
+@@ -362,7 +362,7 @@ const sameCandidate = (value, candidate) => value !== null && typeof value === "
+  */
+ function collectEvidence(root, candidate, evidence, firstIndex) {
+   if (evidence === null || typeof evidence !== "object" || Array.isArray(evidence)) fail("AB-EVIDENCE-INPUT");
+-  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "approvalGaps"]);
++  const known = new Set(["traceReportPath", "proofPaths", "verifyRecordPath", "securityScanPath", "criticReports", "dispatchProjectionPath", "sbomRecordPath", "gateChangesRecordPath", "releasedRoundsPath", "approvalGaps"]);
+   if (Object.keys(evidence).some((key) => !known.has(key)) || (evidence.proofPaths !== undefined && (!Array.isArray(evidence.proofPaths) || evidence.proofPaths.length > 16))) fail("AB-EVIDENCE-INPUT");
+   // C30K-K15: the approval gaps a close already computed (lib/audit-proof-collection.mjs `auditApprovalGaps`): at most 16 `{ kind, code }`, each an absence NAMED under an admitted item name, never a record.
+   const approvalGaps = evidence.approvalGaps;
+@@ -381,7 +381,9 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
+   // C28c: the same for the SBOM record the close names.
+   if (evidence.sbomRecordPath !== undefined && typeof evidence.sbomRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
+   if (evidence.gateChangesRecordPath !== undefined && typeof evidence.gateChangesRecordPath !== "string") fail("AB-EVIDENCE-INPUT");
+-  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && approvalGaps === undefined)) {
++  // C67-TD T22: the released Critic rounds the close writes; a request naming only this invents no approval item either.
++  if (evidence.releasedRoundsPath !== undefined && typeof evidence.releasedRoundsPath !== "string") fail("AB-EVIDENCE-INPUT");
++  if (approvalNamed || (reports === undefined && evidence.dispatchProjectionPath === undefined && evidence.sbomRecordPath === undefined && evidence.gateChangesRecordPath === undefined && evidence.releasedRoundsPath === undefined && approvalGaps === undefined)) {
+   if (evidence.traceReportPath === undefined) gap("approval-trace", "NOT-REFERENCED");
+   else {
+     const file = readEvidenceFile(root, evidence.traceReportPath); const report = file && jsonOrNull(file.bytes);
+@@ -427,6 +429,11 @@ function collectEvidence(root, candidate, evidence, firstIndex) {
+     if (file === null || file.bytes.length === 0) gap(item, "UNREADABLE");
+     else items.push({ item, status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.critic, entry.path, file.sha256) });
+   }
++  if (evidence.releasedRoundsPath !== undefined) {
++    const file = readEvidenceFile(root, evidence.releasedRoundsPath);
++    if (file === null || file.bytes.length === 0) gap("critic-released-rounds", "UNREADABLE");
++    else items.push({ item: "critic-released-rounds", status: "carried", code: null, bundlePath: carry(EVIDENCE_CLASSES.releasedRounds, evidence.releasedRoundsPath, file.sha256) });
++  }
+   if (evidence.dispatchProjectionPath !== undefined) {
+     const file = readEvidenceFile(root, evidence.dispatchProjectionPath);
+     if (file === null || file.bytes.length === 0) gap("dispatch-projection", "UNREADABLE");
+diff --git a/plugins/pipeline-core/lib/audit-bundle.test.mjs b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+index 509baf015..2f15eff5c 100644
+--- a/plugins/pipeline-core/lib/audit-bundle.test.mjs
++++ b/plugins/pipeline-core/lib/audit-bundle.test.mjs
+@@ -336,6 +336,21 @@ test("C28 the bundle carries the dispatch projection as one evidence item, verif
+   const unreadable = planWith(fixture(), { candidate: CANDIDATE, evidence: { dispatchProjectionPath: "evidence/absent.json" } });
+   assert.deepEqual(unreadable.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["dispatch-projection:gap:UNREADABLE"]);
+ });
++// C67-TD T22: the released Critic rounds the close writes (evidence/critic/released-rounds.json) are carried by the bundle under their own item.
++test("C67-TD T22: the bundle carries released-rounds.json as critic-released-rounds, names it in the README, verifies, and codes an unreadable file as a gap", async () => {
++  const input = fixture();
++  mkdirSync(join(input.root, "evidence/critic"), { recursive: true });
++  writeFileSync(join(input.root, "evidence/critic/released-rounds.json"), `${JSON.stringify({ schema: "pipeline.critic-released-rounds.v1", featureId: "x", rounds: [] })}\n`);
++  const plan = planWith(input, { candidate: CANDIDATE, evidence: { releasedRoundsPath: "evidence/critic/released-rounds.json" } });
++  assert.deepEqual(plan.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["critic-released-rounds:carried:null"], "only the named item: no approval item is invented");
++  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
++  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
++  assert.match(readme, /critic-released-rounds: carried/u);
++  assert.doesNotMatch(readme, /## Human approval evidence/u, "a released-rounds item is no approval evidence");
++  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
++  const absent = planWith(fixture(), { candidate: CANDIDATE, evidence: { releasedRoundsPath: "evidence/critic/absent.json" } });
++  assert.deepEqual(absent.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["critic-released-rounds:gap:UNREADABLE"]);
++});
+ // ADR-0096 (D248): the close's list of gate-definition changes is its own bundle section, carried only when every change is proven and the list ends at the candidate.
+ function gateChangesBundle(input, record) {
+   mkdirSync(join(input.root, "evidence"), { recursive: true }); writeFileSync(join(input.root, "evidence/gate-changes.json"), `${JSON.stringify(record)}\n`);
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 13a5c1554..4c603b5e2 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
+ import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
+ import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
+ import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
++import { featureRangeBase, isEvidencePath } from "./close-commit-split.mjs";
+ 
+ // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
+ // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
+@@ -78,14 +79,41 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
+ }
+ 
+ // C42 (Bank-Audit trail): export a sanitized index of released/superseded Critic packets for this feature so auditors see discarded rounds in the bundle's evidenceIndex.
++// C67-TD T22: returns the written path (the audit request names it so the bundle carries it) or null.
+ export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeRepoJson }) {
+   try {
+     const commonDir = resolveGitCommonDir(root);
+     const releasedRounds = commonDir === null ? [] : listReleasedPacketsForFeature({ controlRoot: join(commonDir, "agent-pipeline", "critic-packets"), featureId });
+     if (releasedRounds.length > 0) {
+-      writeRepoJson(root, `${evidenceDir}/critic/released-rounds.json`, { schema: "pipeline.critic-released-rounds.v1", featureId, rounds: releasedRounds });
++      return writeRepoJson(root, `${evidenceDir}/critic/released-rounds.json`, { schema: "pipeline.critic-released-rounds.v1", featureId, rounds: releasedRounds });
+     }
+   } catch { /* non-fatal: never block close */ }
++  return null;
++}
++
++// C67-TD T11 (PO tile: a warning, no new gate): a stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) that touches product paths but adds or changes no test file.
++// The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
++const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
++export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
++  try {
++    const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
++    const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
++    if (range.status !== "found") return null;
++    const listing = git(["log", "--first-parent", "--format=%H%x09%s", "--grep=^Dispatch: stage-0 (elephant)$", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
++    if (listing?.status !== 0) return null;
++    const commits = [];
++    for (const line of String(listing.stdout ?? "").split("\n")) {
++      const [commit, ...subject] = line.split("\t");
++      if (!/^[a-f0-9]{40,64}$/u.test(commit ?? "") || subject.join("\t").startsWith("chore(close):")) continue;
++      const shown = git(["show", "--no-renames", "--name-only", "--format=", commit]);
++      if (shown?.status !== 0) continue;
++      const paths = String(shown.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
++      if (paths.every((path) => isEvidencePath(path, featureId)) || paths.some((path) => TEST_PATH.test(path))) continue;
++      commits.push({ commit: commit.slice(0, 12), subject: subject.join("\t").slice(0, 120) });
++    }
++    if (commits.length === 0) return null;
++    return { status: "listed", commits, notice: `Warning: ${commits.length} stage-0 commit(s) of this feature change product files but add or change no test file: ${commits.slice(0, 8).map((entry) => `${entry.commit} ${entry.subject}`).join("; ")}${commits.length > 8 ? "; ..." : ""}. Nothing is refused; a stage-0 fix is meant to carry its test.` };
++  } catch { return null; }
+ }
+ 
+ // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
+diff --git a/plugins/pipeline-core/lib/open-minors.mjs b/plugins/pipeline-core/lib/open-minors.mjs
+index 8e06b5146..8c97c2847 100644
+--- a/plugins/pipeline-core/lib/open-minors.mjs
++++ b/plugins/pipeline-core/lib/open-minors.mjs
+@@ -15,6 +15,7 @@
+  * verdict; the close summary prints `openMinorsCloseLine(...)` (its value comes from `summarizeOpenMinors`).
+  */
+ import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
++import { createHash } from "node:crypto";
+ import { dirname, isAbsolute, join } from "node:path";
+ 
+ export const OPEN_MINORS_HEADING = "## Open minor findings";
+@@ -34,6 +35,22 @@ export function minorsFromVerdictFindings({ featureId, packetId, findings }) {
+     : []);
+ }
+ 
++/**
++ * C67-TD T29: the pending manual checks a close was given (`--open-checks`) as open entries, so they survive the close as tracked items and not only as a line.
++ * The id is `OCHK-<feature>-<first 8 hex of the sha256 of the whitespace-normalised text>`: stable across reruns, one entry per distinct text.
++ */
++export function minorsFromOpenChecks({ featureId, checks }) {
++  const slug = String(featureId ?? "unknown").toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 60) || "unknown";
++  const seen = new Map();
++  for (const check of Array.isArray(checks) ? checks : []) {
++    const text = String(check ?? "").replace(/\s+/gu, " ").trim();
++    if (text === "") continue;
++    const id = `OCHK-${slug}-${createHash("sha256").update(text).digest("hex").slice(0, 8)}`;
++    if (!seen.has(id)) seen.set(id, { id, status: "open", scope: oneLine(`feature ${featureId ?? "unknown"} open check`), summary: oneLine(text) });
++  }
++  return [...seen.values()];
++}
++
+ function parseBlock(text) {
+   const begin = text.indexOf(OPEN_MINORS_BEGIN);
+   const end = begin < 0 ? -1 : text.indexOf(OPEN_MINORS_END, begin);
+@@ -117,10 +134,11 @@ export function writeMinorBacklogItems({ root, entries, reportPath, created = ne
+     const name = `${created}-open-minor-${slug}.md`;
+     const title = oneLine(entry.summary) || "(no text)";
+     const report = typeof reportPath === "string" && reportPath !== "" ? reportPath : "the Critic report of the closed round";
++    const isCheck = entry.id.startsWith("OCHK-"); // C67-TD T29: a pending manual check named at the close, not a Critic finding
+     const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-minor-${slug}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\n`
+-      + `source: "minor Critic finding ${entry.id} left open by the close; report ${report}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
+-      + `## Description\n\n${title}\n\n## Triggering situation\n\nMinor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}. The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
+-      + `## Affected artifact\n\nSee the finding in ${report}.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
++      + `source: "${isCheck ? `manual check ${entry.id} still pending at the close` : `minor Critic finding ${entry.id} left open by the close; report ${report}`}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
++      + `## Description\n\n${title}\n\n## Triggering situation\n\n${isCheck ? `Manual check ${entry.id} (${entry.scope}) was named as still pending when the close ran.` : `Minor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}.`} The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
++      + `## Affected artifact\n\n${isCheck ? "The delivered result of the closed feature." : `See the finding in ${report}.`}\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
+     writeFileSync(join(dir, name), text, { encoding: "utf8", flag: "wx" });
+     written.push(`backlog/items/${name}`);
+   }
+diff --git a/plugins/pipeline-core/lib/open-minors.test.mjs b/plugins/pipeline-core/lib/open-minors.test.mjs
+index 90108e3fe..817768c71 100644
+--- a/plugins/pipeline-core/lib/open-minors.test.mjs
++++ b/plugins/pipeline-core/lib/open-minors.test.mjs
+@@ -83,6 +83,26 @@ test("record and summarize work on the real handover file and refuse a path that
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++test("C67-TD T29: a pending manual check becomes a stable open entry and one backlog item that says it is a check, not a Critic finding; a rerun adds nothing", async () => {
++  const { minorsFromOpenChecks } = await import("./open-minors.mjs");
++  const root = mkdtempSync(join(tmpdir(), "open-checks-backlog-"));
++  try {
++    const entries = minorsFromOpenChecks({ featureId: "feat-a", checks: ["real-device check of the tile grid", "  real-device   check of the tile grid ", "second check"] });
++    assert.equal(entries.length, 2, "the same text twice is one entry");
++    assert.ok(entries.every((entry) => entry.status === "open" && /^OCHK-feat-a-[a-f0-9]{8}$/u.test(entry.id)), JSON.stringify(entries));
++    assert.deepEqual(minorsFromOpenChecks({ featureId: "feat-a", checks: ["second check", "real-device check of the tile grid"] }).map((entry) => entry.id).sort(), entries.map((entry) => entry.id).sort(), "ids depend on the text only");
++    assert.deepEqual(minorsFromOpenChecks({ featureId: "feat-a", checks: [] }), []);
++    const written = writeMinorBacklogItems({ root, entries, reportPath: null, created: "2026-11-27" });
++    assert.equal(written.length, 2);
++    const text = readFileSync(join(root, written[0]), "utf8");
++    assert.match(written[0], /-open-minor-ochk-feat-a-/u);
++    assert.match(text, /manual check/u);
++    assert.doesNotMatch(text, /Critic finding/u);
++    assert.deepEqual(writeMinorBacklogItems({ root, entries, reportPath: null, created: "2026-11-28" }), []);
++    assert.equal(upsertOpenMinors("# S\n", entries).includes(entries[0].id), true, "the handover block lists it");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("C66-CM F28: every minor becomes one backlog item in the item shape; a project without backlog/ gets the directory; a second call writes nothing again", () => {
+   const root = mkdtempSync(join(tmpdir(), "open-minors-backlog-"));
+   try {
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 714042710..d7830581e 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -10,12 +10,12 @@ import { humanCommandLine } from "../lib/human-command-render.mjs";
+ import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
+ import { armWriterCommitCapability, armWrittenSince, captureWorktree, formatWriterCommitNextStep, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
+-import { FEATURE_ACCEPTANCE_CODES, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
++import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+ import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+-import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
++import { minorsFromOpenChecks, minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
+ import { declaredRepositoryMode } from "./repository-freshness.mjs";
+ import { exportCriticRoundFromJournal } from "./session-critic-finalizer.mjs";
+@@ -29,7 +29,7 @@ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+-import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
++import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+@@ -677,7 +677,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // C33-ACC-S3: a signed acceptance travels with its request and its proof in the feature's evidence folder (the close commit sweeps specs/<feature>); a rerun reads them again where the record is read.
+       if (signed !== undefined) { writeRepoJson(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`, signed.request); writeRepoJson(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`, signed.proof); }
+       const criticReports = collectCriticReports({ root, evidenceDir, packet, exportCriticRoundFn: deps.exportCriticRoundFn ?? exportCriticRoundFromJournal });
+-      writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeRepoJson });
++      const releasedRoundsPath = writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeRepoJson });
+       const dispatchProjectionPath = writeDispatchProjection({ root, evidenceDir, featureId, readInputs: deps.closeDispatchInputsFn });
+       if (dispatchProjectionPath !== null) stages.push("dispatch-projection");
+       stages.push("sbom");
+@@ -686,7 +686,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       const gateChangesRecordPath = writeGateChangesRecord({ root, evidenceDir, listGateChanges: () => command(runner, process.execPath, [COORDINATOR, "gate-changes", "--root", root], "ONESHOT-GATE-CHANGES") });
+       if (gateChangesRecordPath !== null) stages.push("gate-changes");
+       stages.push("audit-request");
+-      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }) } });
++      writeRepoJson(root, auditRequestPath, { schema: "pipeline.feature-close-audit-request.v1", manifestPath: manifest, coreVersion, packs: ["pipeline-core-baseline"], criticVerifyLifecycleId: criticVerifyLifecycle, evidence: { criticReports, ...(releasedRoundsPath === null ? {} : { releasedRoundsPath }), ...(dispatchProjectionPath === null ? {} : { dispatchProjectionPath }), sbomRecordPath, ...(gateChangesRecordPath === null ? {} : { gateChangesRecordPath }) } });
+       if (state.continuity !== null && typeof state.continuity === "object") {
+         let current = state;
+         if (state.continuity.queueHead?.nextAction !== "close") {
+@@ -784,6 +784,11 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+           writeMinorBacklogItems({ root, entries, reportPath: `specs/${closedFeatureId}/evidence/critic/${bound}/report.md` });
+         }
+       } catch { /* the close line below reports only what the handover really lists */ }
++      // C67-TD T29: the pending manual checks of the recorded acceptance (the standing check every close names is left out) are tracked the same way, so they survive the close as items.
++      try {
++        const checkEntries = minorsFromOpenChecks({ featureId: closedFeatureId, checks: (readAcceptanceRecord(root, closedFeatureId)?.openChecks ?? []).filter((check) => check !== STANDING_OPEN_CHECK) });
++        if (checkEntries.length > 0) { recordOpenMinors({ root, handoverPath, entries: checkEntries }); writeMinorBacklogItems({ root, entries: checkEntries, reportPath: null }); }
++      } catch { /* the close line below reports only what the handover really lists */ }
+       openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath);
+     }
+     // C22 (CGR-05): hash what exists. Measured, the project-defined files are the calibrated handover and the telemetry ledger the close-feature skill names (telemetry/costs.md); a project has no defined
+@@ -851,11 +856,12 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+     try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
+     let adrCoverage = null;
+     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
++    const stageZeroWithoutTest = stageZeroCommitsWithoutTest({ root, featureId: closedFeatureId, runner }); // C67-TD T11: a warning, never a refusal
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 7decad112..cab79768f 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3017,6 +3017,71 @@ test("C66-CM F17: a local-only close with no remote says no-remote-yet and what
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// ---- C67-TD (T11, T22, T29) ----------------------------------------------------------------------------------------------------------------------
++function c67Repo() {
++  const root = mkdtempSync(join(tmpdir(), "c67-td-"));
++  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
++  git("init", "-q");
++  const commit = (files, subject, trailer = null) => {
++    for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
++    git("add", "--", ...Object.keys(files));
++    git("commit", "-q", "-m", subject, ...(trailer === null ? [] : ["--trailer", "AI-Assisted: true", "--trailer", `Dispatch: ${trailer}`]));
++  };
++  const runner = (executable, args) => spawnSync(executable, args, { cwd: root, encoding: "utf8" });
++  return { root, git, commit, runner };
++}
++
++test("C67-TD T11: a stage-0 commit of the feature that adds or changes no test file is listed as a warning; a test, another trailer or an evidence-only commit is not", async () => {
++  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
++  const r = c67Repo();
++  try {
++    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
++    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner }), null, "no stage-0 commit: nothing to say");
++    r.commit({ "src/a.mjs": "export const a = 1;\n" }, "fix: a without a test", "stage-0 (elephant)");
++    r.commit({ "src/b.mjs": "export const b = 1;\n", "src/b.test.mjs": "// t\n" }, "fix: b with a test", "stage-0 (elephant)");
++    r.commit({ "src/c.mjs": "export const c = 1;\n" }, "feat: c by a dispatch", "T-1 (goldfish)");
++    r.commit({ "specs/shop-demo/evidence/x.json": "{}\n" }, "chore(close): evidence", "stage-0 (elephant)");
++    r.commit({ "src/d.mjs": "export const d = 1;\n", "tests/d-case.mjs": "// t\n" }, "fix: d with a test directory file", "stage-0 (elephant)");
++    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner });
++    assert.equal(listed?.status, "listed", JSON.stringify(listed));
++    assert.deepEqual(listed.commits.map((entry) => entry.subject), ["fix: a without a test"]);
++    assert.match(listed.notice, /stage-0/u); assert.match(listed.notice, /no test/u); assert.match(listed.notice, /fix: a without a test/u);
++    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "unknown-feature", runner: r.runner }), null, "a feature the history does not know: nothing is claimed");
++  } finally { rmSync(r.root, { recursive: true, force: true }); }
++});
++
++test("C67-TD T22: writeReleasedRoundsRecord returns the path it wrote, and null when no round was released", async () => {
++  const { writeReleasedRoundsRecord } = await import("../lib/finish-feature-close-messages.mjs");
++  const r = c67Repo();
++  const writeRepoJson = (root, path, value) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), `${JSON.stringify(value)}\n`); return path; };
++  try {
++    r.commit({ "a.txt": "a\n" }, "init");
++    assert.equal(writeReleasedRoundsRecord({ root: r.root, evidenceDir: "specs/shop-demo/evidence", featureId: "shop-demo", writeRepoJson }), null);
++    const packetId = "0123456789abcdef0123456789abcdef";
++    const released = join(r.root, ".git", "agent-pipeline", "critic-packets", "released");
++    mkdirSync(join(released, packetId), { recursive: true });
++    writeFileSync(join(released, "audit.jsonl"), `${JSON.stringify({ packetId, phaseBefore: "x", reason: "superseded", releasedAt: "2026-11-27T00:00:00Z" })}\n`);
++    writeFileSync(join(released, packetId, "packet.json"), JSON.stringify({ request: { specPath: "specs/shop-demo/spec.md" }, candidate: { commit: "a".repeat(40), base: null } }));
++    const path = writeReleasedRoundsRecord({ root: r.root, evidenceDir: "specs/shop-demo/evidence", featureId: "shop-demo", writeRepoJson });
++    assert.equal(path, "specs/shop-demo/evidence/critic/released-rounds.json");
++    assert.equal(JSON.parse(readFileSync(join(r.root, path), "utf8")).rounds[0].packetId, packetId);
++  } finally { rmSync(r.root, { recursive: true, force: true }); }
++});
++
++test("C67-TD T29: --open-checks survive the close as tracked backlog items in the one close commit and as open entries in the handover", () => {
++  const f = oneShotFixture(); mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/state.md"), "# State\n");
++  try {
++    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: f.runner });
++    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
++    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
++    assert.equal(items.length, 1, `one item for the named check (the standing check is not listed): ${result.commit.paths}`);
++    assert.match(items[0], /-open-minor-ochk-feature-abc-/u);
++    assert.ok(readFileSync(join(f.root, items[0]), "utf8").includes("real-device check of the tile grid"));
++    assert.match(readFileSync(join(f.root, "docs/state.md"), "utf8"), /OCHK-feature-abc-[a-f0-9]{8} \(feature feature-abc open check\): real-device check of the tile grid/u);
++    assert.match(result.openMinors, /1 open/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("C66-CM F28: the close writes one backlog item per open minor into the one close commit (directory created), and keeps the handover section", () => {
+   const verdict = { verdict: { findings: [{ severity: "minor", gap: "a small gap" }, { severity: "major", gap: "not a minor" }, { severity: "minor", gap: "another small gap" }] } };
+   const f = oneShotFixture(); mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/state.md"), "# State\n");
+diff --git a/plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md b/plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md
+index ad15d37fe..a8c5e717c 100644
+--- a/plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md
++++ b/plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md
+@@ -5,7 +5,7 @@ Loaded on demand from `SKILL.md` at the condition each pointer there states. Eve
+ ## A. The acceptance question, the SBOM, the four status facts, what the close touches
+ 
+ <!-- moved verbatim from the SKILL.md body of the parent commit, lines 28-34 -->
+-**The human acceptance question (one stop; in chat mode no signature, in signature mode a signed proof, see the next paragraph).** The close runs the candidate Verify first: a red or dirty Verify stops with `ONESHOT-VERIFY-RED` and the human is never asked. Only when the Verify has passed does the first call stop once with `ONESHOT-ACCEPTANCE-REQUIRED`, so the human sees the Verify result before accepting. That stop is after writes: the passing Verify evidence and the package move are written and uncommitted, do not commit them; the rerun with the answer discards those uncommitted outputs (stage `discard-own-leftovers`) and runs the Verify again on the same candidate (cost: every close runs the Verify twice, once before the question and once after the answer; the producer may reuse suite receipts of the same candidate, how much that saves is not measured, and the Verify is never skipped). The stop's reason is ONE generated sentence that says the candidate Verify has passed. In the same message say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why (never a gate; a result you could not run also goes into `--open-checks`). Ask the human exactly that sentence in the chat: whether they accept this feature package at the candidate, that the performed close counts as the human acceptance of this feature package, and the checks still open. If you know a project-specific open check (for example a real device check) that the sentence lacks, rerun first with `--open-checks "<check; check>"` so the sentence names it, then ask. The sentence is in the project's human-facing language (German for a German project, English for any other language) and ends with a closed list of clear yes forms of that language (`yes, I accept`, `yes`, `yes, accepted`, `accepted`, `I accept`; `ja, ich akzeptiere`, `ja`, `ja, akzeptiert`, `akzeptiert`, `ich akzeptiere`), plus a closed list of plainly positive answers the question only exemplifies (`good`, `ok`, `approved`, `great`, `looks good`, `perfect` and others; `gut`, `passt`, `ok`, `super`, `einverstanden`, `sieht gut aus` and others; PO decision 2026-11-17, the signature before a push stays the final gate; a doubt, a negation or a "but" is never on it). If the human answers with one of those forms (case, commas, spaces and a closing `.` or `!` do not matter), rerun the identical command with `--human-acceptance "<the human's literal answer>"`. `--human-acceptance` records an acceptance for those forms only: any other answer (a bug report, a change request, a doubt, a "yes, but ...") stops with `ONESHOT-ACCEPTANCE-NOT-YES`, records nothing and names both ways on; never search the answer for a keyword and never turn it into a yes yourself. **A decline is not the end of the feature:** rerun the identical command with `--human-decline "<the human's literal answer>"` (exclusive with `--human-acceptance`). The close records the human's words with the candidate and the time in `specs/<feature>/evidence/human-decline-<candidate>-<answer>.md` (never read as an acceptance), retires the bound Result (the State transition `continuity-result-retire-plan` / `-apply`: `continuity.authority.result` becomes null, the retired binding stays in `continuity.resultRetirements`, `result.md` is restored to the text before the bootstrap block, and the package is reconciled result-only, without a signature; in a project with a session-authority catalogue this runs on the owner route like the Result bootstrap, on the Close lifecycle the one-shot already opened) and returns status `declined` with `next` in order: the commit of exactly those outputs, a correction dispatch (`prepare-dispatch.mjs goldfish`, the human's words are the correction request), a Critic delta round on the new candidate (`prepare-dispatch.mjs critic --delta-request`), then the identical close command with `--critic-packet-id <new-packet-id>`. The decline runs no Verify of its own: it first discards the uncommitted outputs of the asking call's Verify, so its commit carries only the decline outputs. That second close runs the Result bootstrap again, runs the Verify for the new candidate and asks the acceptance question again after it. Do not run `reopen-design` for a declined acceptance: with a bound Result it refuses (`PLAN-REOPEN-RESULT-BOUND`) and names this route, because `submit-plan` would refuse `PLAN-SUBMIT-CONTINUITY-BUSY` while a Result is bound. The answer is recorded in the feature's tracked `acceptance.md` (a managed section: the literal answer, the candidate commit, the open checks), labelled as an attribution record and not a signature, and travels in the one close commit. A rerun for the same candidate does not ask again, a changed candidate asks again, and a resumed close (`--resume-lifecycle-id`) never asks. The Pipeline-generated pointer in `acceptance.md` is registered immutable: the close keeps its registered digest honest with the package's own amendment record (no signature). An `acceptance.md` that the plan approval binds is never edited; its record goes to `specs/<feature>/evidence/human-acceptance.md`.
++**The human acceptance question (one stop; in chat mode no signature, in signature mode a signed proof, see the next paragraph).** The close runs the candidate Verify first: a red or dirty Verify stops with `ONESHOT-VERIFY-RED` and the human is never asked. Only when the Verify has passed does the first call stop once with `ONESHOT-ACCEPTANCE-REQUIRED`, so the human sees the Verify result before accepting. That stop is after writes: the passing Verify evidence and the package move are written and uncommitted, do not commit them; the rerun with the answer discards those uncommitted outputs (stage `discard-own-leftovers`) and runs the Verify again on the same candidate (cost: one candidate Verify per close, not two: the rerun reuses the passing Verify evidence of the earlier call only when the commit, the tree and the Verify command are the same and the private Critic/Verify receipt accepts exactly those bytes, and otherwise runs it again and names the reason in `verify.reason`; the producer's own suite receipts are reused only for the same candidate, the manifest and security suites are always rechecked, and a failed Verify is never reused or skipped). The stop's reason is ONE generated sentence that says the candidate Verify has passed. In the same message say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why (never a gate; a result you could not run also goes into `--open-checks`). Ask the human exactly that sentence in the chat: whether they accept this feature package at the candidate, that the performed close counts as the human acceptance of this feature package, and the checks still open. If you know a project-specific open check (for example a real device check) that the sentence lacks, rerun first with `--open-checks "<check; check>"` so the sentence names it, then ask. The sentence is in the project's human-facing language (German for a German project, English for any other language) and ends with a closed list of clear yes forms of that language (`yes, I accept`, `yes`, `yes, accepted`, `accepted`, `I accept`; `ja, ich akzeptiere`, `ja`, `ja, akzeptiert`, `akzeptiert`, `ich akzeptiere`), plus a closed list of plainly positive answers the question only exemplifies (`good`, `ok`, `approved`, `great`, `looks good`, `perfect` and others; `gut`, `passt`, `ok`, `super`, `einverstanden`, `sieht gut aus` and others; PO decision 2026-11-17, the signature before a push stays the final gate; a doubt, a negation or a "but" is never on it). If the human answers with one of those forms (case, commas, spaces and a closing `.` or `!` do not matter), rerun the identical command with `--human-acceptance "<the human's literal answer>"`. `--human-acceptance` records an acceptance for those forms only: any other answer (a bug report, a change request, a doubt, a "yes, but ...") stops with `ONESHOT-ACCEPTANCE-NOT-YES`, records nothing and names both ways on; never search the answer for a keyword and never turn it into a yes yourself. **A decline is not the end of the feature:** rerun the identical command with `--human-decline "<the human's literal answer>"` (exclusive with `--human-acceptance`). The close records the human's words with the candidate and the time in `specs/<feature>/evidence/human-decline-<candidate>-<answer>.md` (never read as an acceptance), retires the bound Result (the State transition `continuity-result-retire-plan` / `-apply`: `continuity.authority.result` becomes null, the retired binding stays in `continuity.resultRetirements`, `result.md` is restored to the text before the bootstrap block, and the package is reconciled result-only, without a signature; in a project with a session-authority catalogue this runs on the owner route like the Result bootstrap, on the Close lifecycle the one-shot already opened) and returns status `declined` with `next` in order: the commit of exactly those outputs, a correction dispatch (`prepare-dispatch.mjs goldfish`, the human's words are the correction request), a Critic delta round on the new candidate (`prepare-dispatch.mjs critic --delta-request`), then the identical close command with `--critic-packet-id <new-packet-id>`. The decline runs no Verify of its own: it first discards the uncommitted outputs of the asking call's Verify, so its commit carries only the decline outputs. That second close runs the Result bootstrap again, runs the Verify for the new candidate and asks the acceptance question again after it. Do not run `reopen-design` for a declined acceptance: with a bound Result it refuses (`PLAN-REOPEN-RESULT-BOUND`) and names this route, because `submit-plan` would refuse `PLAN-SUBMIT-CONTINUITY-BUSY` while a Result is bound. The answer is recorded in the feature's tracked `acceptance.md` (a managed section: the literal answer, the candidate commit, the open checks), labelled as an attribution record and not a signature, and travels in the one close commit. A rerun for the same candidate does not ask again, a changed candidate asks again, and a resumed close (`--resume-lifecycle-id`) never asks. The Pipeline-generated pointer in `acceptance.md` is registered immutable: the close keeps its registered digest honest with the package's own amendment record (no signature). An `acceptance.md` that the plan approval binds is never edited; its record goes to `specs/<feature>/evidence/human-acceptance.md`.
+ 
+ <!-- added for ADR-0106 stage 1, not moved from the skill body: the signature-mode paragraph and the stop table below -->
+ **Signature mode: the acceptance is a signed proof (ADR-0106, stage 1).** The previous paragraph is the chat mode. The close reads the mode from the committed `pipeline.user.yaml` (`gates.human_approval` first, then `gates.push_approval`); an unset, invalid, unreadable or uncommitted mode is `signature`, and only a committed, valid `chat` keeps the chat question unchanged. A signature-mode project never falls back to chat, and an attribution record (a chat acceptance, or one written by an older plugin) never counts there. In signature mode:
+diff --git a/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md b/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md
+index 902bc82d2..84aa38883 100644
+--- a/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md
++++ b/plugins/pipeline-core/skills/critic-review/references/critic-protocol.md
+@@ -140,7 +140,7 @@ Hunt systematically, in this order; collect every suspicion as a CANDIDATE (`fil
+    boundary. Do not turn unrelated repository defects into findings.
+ 3. **Reachability and effect** — for anything the diff adds or changes that an agent, a human, or another program is meant to use: is there a path to it from where that user actually starts, and does taking that path produce the intended effect? Measure from the user's position, not the repository's — a capability verified only inside this checkout is not verified for its consumer. Three shapes, each a candidate: **named but not admitted** (something points at it, a guard refuses it); **admitted but not named** (it would run, nothing tells its user it exists); **published but not consumed** (emitted correctly, read by no caller). Passing its own tests is not delivery.
+ 4. **Trajectory (mandatory)** — were the claimed checks actually run? Match evidence against claims: machine-written output? command = the project's verify gate? exit code matches? timestamps/paths plausible? A fluent report with skipped verification is more dangerous than a visible failure.
+-5. **Test integrity** — tests/checks of the implementation weakened, deleted, skipped, newly tolerant? (Tests are the contract.)
++5. **Test integrity** — tests/checks of the implementation weakened, deleted, skipped, newly tolerant? (Tests are the contract.) A delivery whose briefing asked for test-first (QG-04/QG-07) but whose dispatch record or notes carry no RED proof (no `testFirst` block, no `*-red-evidence.txt`, no RED output quoted) is a finding to report (minor unless the missing proof hides a test that was written after the code): the close does not gate on it, so the review is where it is named.
+ 6. **Edge cases & failure paths** — boundaries, empty/huge inputs, concurrency, error handling, rollback/idempotency where relevant.
+ 7. **Guardrail/constraint violations** — against the guardrail paths from the dispatch, project denies, risk zones.
+ 8. **Security surface** — secrets in code/logs, injection, authz gaps, unsafe defaults, exposure of live systems.
