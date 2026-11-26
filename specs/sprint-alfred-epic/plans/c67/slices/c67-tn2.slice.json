@@ -1,0 +1,54 @@
+{
+  "id": "C67-TN2-SETTLED-MEMBERS-AND-RECORDS-RETIRE",
+  "wave": "c67",
+  "slug": "tn2-settled-members-and-records-retire",
+  "title": "C67 TN2: a settled armed registry member and an owner-less settled dispatch record each have a retire route, the read-only inspect tolerates a dead-owner lock, and SAR-BINDING-HELD names how to get its digest",
+  "goal": "Package TN of specs/sprint-alfred-epic/plans/c66-toil-sweep.md, build steps 2, 3 and 4 plus T31. (2) `pruneSettledMembers` (lib/session-authority-registry-part-1.mjs about line 783) drops only `released` members, and routine-repair never un-arms a member, so the only exit for an armed member whose pending state is already settled (integrated or cancelled) is the whole-registry move-aside. Add a member-level retire next to `releaseLostSessionAuthorityMember` (lib/session-authority-registry-part-2.mjs, export via lib/session-authority-registry.mjs) that, under the registry lock, retires exactly the armed members whose dispatch is provably settled (its reservation integrated or cancelled, read from the same sources routine-repair already uses) and leaves every other member untouched; wire it into routine-repair (lib/routine-repair.mjs `classifyInspectFindings`/`retireSettledPending`/`execute`, CLI scripts/routine-repair.mjs) as a finding with its own preview line and execution step. (3) `inspectSessionAuthorityRegistryRead` (part-2 about lines 28-35, used by scripts/session-authority-repair.mjs `inspect` and lib/session-authority-orphan-member-step.mjs) refuses on any lock file, including a dead owner's: make the read-only inspect tolerate a provably dead-owner lock the way `withSessionAuthorityReadScope` judges it (report it as a dead-owner lock with the heal route, read the registry anyway, take no lock, write nothing); a live owner's lock still refuses. (4) lib/dispatch-record-liveness.mjs reports a dispatch record without an owner claim as unjudgeable forever and `proveNothingInFlight` (lib/routine-repair.mjs about line 352) counts it as running; add a retire route (a routine-repair finding plus execution) for an owner-less record whose reservation is settled: it is moved aside into the existing retained-aside location, never deleted, and is no longer counted as running. (T31) `bindingHeldRefusal` in scripts/session-authority-repair.mjs (about lines 423-428, SAR-BINDING-HELD) does not say how to obtain the digest its repair needs; name the exact read-only command that prints it. Cases: settled armed member retired, unsettled kept, live lock still refuses inspect, dead-owner lock inspected read-only with no write (directory listing before and after equal), owner-less settled record retired aside and no longer running, unsettled owner-less record kept, SAR-BINDING-HELD text names the digest command.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tn2",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: session-authority registry and repair routes",
+  "write": [
+    "plugins/pipeline-core/lib/session-authority-registry-part-1.mjs",
+    "plugins/pipeline-core/lib/session-authority-registry-part-2.mjs",
+    "plugins/pipeline-core/lib/session-authority-registry.mjs",
+    "plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs",
+    "plugins/pipeline-core/lib/routine-repair.mjs",
+    "plugins/pipeline-core/lib/routine-repair.test.mjs",
+    "plugins/pipeline-core/scripts/routine-repair.mjs",
+    "plugins/pipeline-core/lib/dispatch-record-liveness.mjs",
+    "plugins/pipeline-core/lib/dispatch-record-liveness.test.mjs",
+    "plugins/pipeline-core/scripts/session-authority-repair.mjs",
+    "plugins/pipeline-core/scripts/session-authority-repair.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (section Package TN, rows T31, T37)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tl-dead-lock-self-heal.notes.md",
+    "plugins/pipeline-core/lib/session-authority-orphan-member-step.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "A parallel slice (TN1) makes the terminal routes (recover apply, cancel --started, terminal stop failure, AGY cancel/recover) release their member in the host-commit files; do not edit those files.",
+    "Retained-aside, never delete: every retire keeps the retired bytes in the existing retained-aside location the heal route already uses.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn2 plugins/pipeline-core/lib/routine-repair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn2 plugins/pipeline-core/lib/dispatch-record-liveness.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn2 plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn2 plugins/pipeline-core/scripts/session-authority-repair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn2 plugins/pipeline-core/lib/session-authority-registry-fewer-checks.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No deletion of any registry, lock or record file; retire means retained aside.",
+    "No change to the registry file format."
+  ],
+  "stops": [
+    "Settledness of a member's dispatch cannot be read from durable state without a live session: stop and name the missing source."
+  ],
+  "budgetRationale": "three registry routes plus a refusal text, each with read-back cases",
+  "estimatedToolCalls": 140
+}

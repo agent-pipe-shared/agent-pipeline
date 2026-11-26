@@ -1,0 +1,52 @@
+{
+  "id": "C67-TS-SIGNING-COMMAND-STAYS-VISIBLE",
+  "wave": "c67",
+  "slug": "ts-signing-command-stays-visible",
+  "title": "C67 TS: the signing command is the final text of the turn, and in Claude Code a PostToolUse hook shows a pending signature's poNow sentence to the PO directly",
+  "goal": "T39 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md (read that row and backlog/items/2026-11-20-the-signature-command-reaches-the-po-only-after-the-blocking-wait.md). PO 2026-11-27 on the installed 66x: in Claude Code the signing output is still swallowed. Today `awaitSignatureFields` in plugins/pipeline-core/lib/signed-proof-wait.mjs (afterSigning, about lines 169-174) tells the agent to write the poNow sentence and THEN start waitAction as a background call, so the turn ends on a tool call; the remote and desktop views fold text that precedes tool calls together with them, and only the final text of a turn is reliably shown. Build two independent layers. (1) Instruction order: afterSigning says to start waitAction FIRST as a background shell call (run_in_background, same timeout rule as today) and THEN write the poNow sentence including its command lines as the final text of the message, with no tool call after it, and end the turn; the background call's exit wakes the next turn as today. A runner without such a wake, or a refused background call, keeps the in-turn wait (command text first, then the wait) as today. Keep the fragment `then read the next step from the same inspect readback` byte-identical, because scripts/pipeline-state-c34-12.mjs (four places) and lib/verify-replacement.mjs rewrite exactly that fragment; do not edit those two files. Keep the bounded wait (four windows), PROOF_WAIT_GIVE_UP, the po-wait accounting, the 'silently' rule and the 'Hand the PO the poNow sentence once' opening. Apply the same order to the refusal text in plugins/pipeline-core/lib/guard/po-commands.mjs (about line 269, 'run_in_background: true and end your turn without further text') and to plugins/pipeline-core/skills/pipeline-start/references/push-approval.md lines 5-18. (2) Relay-independent display, Claude only: extend the EXISTING PostToolUse hook plugins/pipeline-core/hooks/claude-task-output-scope-posttool.mjs (already wired for Bash|PowerShell in hooks/hooks.json; do NOT edit hooks.json) so that, when a Bash or PowerShell tool result's stdout is JSON (or ends in a JSON object) carrying a non-empty string `poNow` together with `waitAction` (the awaitSignatureFields shape; find nested occurrences one level deep too, e.g. under awaitSignature or humanGate), the hook prints one hook-output JSON object `{\"systemMessage\": \"<text>\"}` on stdout whose text is a fixed German-neutral English lead ('Signature needed - run this command in your own terminal:') followed by the poNow sentence verbatim, bounded to 4000 characters; the existing task-output scope behaviour stays exactly as it is and is never blocked; any parse failure is a silent no-op (fail-open, exit 0). Read the Claude Code hook output contract from the existing hooks that already emit systemMessage (stop-suggest.mjs, native-goldfish-host.mjs) and reuse their shape. Cases: afterSigning names the background start before the final sentence and says no tool call follows the sentence, the rewritten fragment is still present byte-identical; po-commands refusal text in the new order; the hook prints the systemMessage for a push-init-like stdout with poNow+waitAction, prints nothing extra for a stdout without poNow, never throws on non-JSON or huge stdout, and still writes its task-output scope record when backgroundTaskId is present.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-ts",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: signing-ceremony instruction shared by every signature gate and a Claude hook on every shell call",
+  "write": [
+    "plugins/pipeline-core/lib/signed-proof-wait.mjs",
+    "plugins/pipeline-core/lib/guard/po-commands.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md",
+    "plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs",
+    "plugins/pipeline-core/hooks/claude-task-output-scope-posttool.mjs",
+    "plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs",
+    "plugins/pipeline-core/scripts/push-init.test.mjs",
+    "plugins/pipeline-core/scripts/push-prepare.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (row T39)",
+    "backlog/items/2026-11-20-the-signature-command-reaches-the-po-only-after-the-blocking-wait.md",
+    "plugins/pipeline-core/hooks/stop-suggest.mjs (read only: systemMessage output shape)",
+    "plugins/pipeline-core/scripts/push-init.mjs (read only: where poNow and waitAction appear in its stdout)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. On this machine po-human-approval.test.mjs (253/253) and codex-pretool-guard.test.mjs are green at that base, so a red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "Pins in push-init.test.mjs (about line 685), push-prepare.test.mjs (about line 938), pipeline-state.test.mjs (about line 3705) and the three-runner pin (about lines 885-941) assert the afterSigning wording; restate only the assertions the new order changes, in place, and keep every other assertion.",
+    "The cause is not confirmed on a transcript (this runner has no trusted transcript source); layer 2 exists so visibility no longer depends on the agent's relay or turn order. Say so in the notes and name the PO readback: the next local test shows the command in the chat view.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ts plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ts plugins/pipeline-core/lib/pins/three-runner-happy-path-with-two-po-approvals.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ts plugins/pipeline-core/scripts/push-init.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ts plugins/pipeline-core/scripts/push-prepare.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ts plugins/pipeline-core/scripts/pipeline-state.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No edit of hooks/hooks.json, scripts/pipeline-state-c34-12.mjs or lib/verify-replacement.mjs.",
+    "The hook never blocks, never exits non-zero and never changes its existing scope-record behaviour."
+  ],
+  "stops": [
+    "The existing PostToolUse hook cannot print a systemMessage without breaking its current output contract (it already prints JSON the runtime consumes for another purpose): stop and describe the conflict."
+  ],
+  "estimatedToolCalls": 110
+}

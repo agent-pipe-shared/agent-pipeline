@@ -1,0 +1,51 @@
+{
+  "id": "C67-TN1-TERMINAL-ROUTES-RELEASE-THE-MEMBER",
+  "wave": "c67",
+  "slug": "tn1-terminal-routes-release-the-member",
+  "title": "C67 TN1: every terminal route of a native Goldfish dispatch releases its session-authority registry member, on all three runners",
+  "goal": "Package TN of specs/sprint-alfred-epic/plans/c66-toil-sweep.md, build steps 1, 5 and 6 (rows T37). Today only a successful normal host commit releases the registry member (`completeNativeGoldfishAuthority`, lib/native-goldfish-host-state.mjs about line 310, called from lib/native-goldfish-host-finalizer.mjs about line 765). These routes leave the member `armed` forever, so admission slows with every failed landing (GUARD-DISPATCH-SLOW): (a) scripts/goldfish-host-commit-recover.mjs `apply` (about line 413, `landRecord` about 453) has no registry code; (b) `slice-queue.mjs cancel --started` (backend `cancelUnstartedGovernedItemSlice`, lib/native-goldfish-host-state-part-3.mjs about line 28, incl. the AGY branch about lines 75-135) changes only the queue row; (c) a recorded stop failure in the finalizer (about lines 301-330) is diagnostic only; (d) the Antigravity cancel and recover release functions in lib/agy-session-dispatch.mjs (`recoverSourceOwnedAgyItemDelivery` about line 389, `cancelSourceOwnedAgyItemDispatch` about line 418) have no non-test caller. Build: (a) recover `apply`, after it landed the record, releases that dispatch's member under the registry lock through the existing release primitive (or marks it lost-binding-recovered through `releaseLostSessionAuthorityMember`, lib/session-authority-registry-part-2.mjs about line 122, when the commit is not the dispatch's own); `plan` names that it will; (b) cancel --started releases the member of the cancelled dispatch on the Claude/Codex route and calls the AGY cancel release on the Antigravity route; (c) a recorded terminal stop failure (one that leaves no reservation that a later stop can still finish) releases the member as lost-binding-recovered; a budget checkpoint or any stop that can still be continued keeps it armed; (d) wire the AGY recover release into scripts/agy-native-integrate.mjs's recover/take-over route where the delivery is settled. Every release is idempotent (a second call on a released member is a no-op, never a refusal). Cases, one per route and runner (claude, codex via --runner codex, antigravity): after the route the member is released (or lost-binding-recovered) in the registry read back from disk; a continuable checkpoint keeps it armed; a repeat call is a no-op.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tn1",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: session-authority registry and host-commit authority code with real design latitude",
+  "write": [
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "plugins/pipeline-core/scripts/agy-native-integrate.mjs",
+    "plugins/pipeline-core/lib/agy-item-delivery.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (section Package TN)",
+    "plugins/pipeline-core/lib/session-authority-registry-part-2.mjs (read only: release primitives)",
+    "plugins/pipeline-core/lib/agy-session-dispatch.mjs (read only: the AGY release functions)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tl-dead-lock-self-heal.notes.md"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "A parallel slice (TN2) builds a member-level retire for settled armed members, the inspect lock tolerance and the owner-less record retire in the registry, routine-repair, dispatch-record-liveness and session-authority-repair files; do not edit those files, use the release primitives that exist today.",
+    "Another slice (TO2) will later change the finalizer's handling of a second report after a granted continuation; do not change that handling.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1 plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1 plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1 plugins/pipeline-core/lib/agy-item-delivery.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1 plugins/pipeline-core/scripts/slice-queue.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the registry file format or to the successful host-commit route."
+  ],
+  "stops": [
+    "A route cannot know its dispatch id or member key at the point where it ends: stop and name where the binding is lost."
+  ],
+  "budgetRationale": "four routes on three runners, each with a registry read-back case",
+  "estimatedToolCalls": 140
+}

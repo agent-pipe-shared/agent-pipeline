@@ -1,0 +1,35 @@
+{
+  "id": "C67-TO1-BUDGET-COUNTS-THE-CHECKS",
+  "wave": "c67",
+  "slug": "to1-budget-counts-the-checks",
+  "title": "C67 TO1: the estimate floor and the Goldfish start budget count the targeted checks, and the briefing keeps started suites in the foreground until their result is held",
+  "goal": "Row T38 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md (PO 2026-11-26: 'auch das genug budget fuer tests eingeplant wird'). Goldfish handed back before the work was finished: a budget checkpoint mid-work, a suite moved to the background after 180 s, a report ended while a started suite still ran. (1) `packageAdvisories` in plugins/pipeline-core/lib/dispatch-briefing-build.mjs (about lines 265-275) uses the floor 8 + 3 x delivery paths and ignores the targeted checks. New floor: 8 + 3 x paths + 5 x targeted checks (RED run, GREEN run, final rerun, reading the result, one wait), named as such in the warning text and in the comment above the function. (2) `toolBudgetFor` in plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs (about lines 799-807; T16 rule: ceil(1.2 x estimate), at least the tier default, at most the host turn limit minus the reserve) takes the larger of the briefed estimate and that floor as its input, so a package with many checks and a low estimate still starts with enough budget; the T16 bounds are unchanged. (3) The briefing text the build renders (dispatch-briefing-build.mjs about line 741, 'never background a job and end the turn before holding its result', and the T25 test-command timeout rendering about line 642) states: every targeted suite runs in the foreground with the bounded capture form's timeout; a suite already started is never moved to the background; the Goldfish does not hand back while a suite it started is still running; at a budget checkpoint it first finishes or stops the running suite and records its result. Mirror the same three rules in the 'Long-running suites' bullet of plugins/pipeline-core/templates/prompts/goldfish-task.md (about line 418) and in its byte-identical root copy templates/prompts/goldfish-task.md (keep both files byte-identical). Cases in scripts/dispatch-briefing.test.mjs: floor with 0, 1 and 4 targeted checks (restate the existing floor pins about lines 2088-2107 in place to the new formula); toolBudgetFor with an estimate below the new floor starts at the floor-derived budget and stays inside the T16 bounds (pins about lines 3819-3845); the rendered briefing contains the foreground and no-hand-back sentences.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-to1",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "write": [
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/templates/prompts/goldfish-task.md",
+    "templates/prompts/goldfish-task.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (rows T16, T38)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tc1-budget-grammar-timeout.notes.md"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "The two goldfish-task.md copies are byte-identical today; a check elsewhere may compare them, so edit both identically.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-to1 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the T16 bounds (tier default, host turn limit, reserve, grant size)."
+  ],
+  "stops": [],
+  "estimatedToolCalls": 70
+}

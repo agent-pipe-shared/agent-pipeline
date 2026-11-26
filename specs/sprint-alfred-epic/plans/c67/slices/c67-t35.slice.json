@@ -1,0 +1,46 @@
+{
+  "id": "C67-T35-READ-ONLY-FETCH-CARRIER",
+  "wave": "c67",
+  "slug": "t35-read-only-fetch-carrier",
+  "title": "C67 T35: the dispatch guard admits a read-only web-fetch carrier with a named model, so an Elephant in a governed repository can read an official documentation page",
+  "goal": "Row T35 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md: guard-dispatch refuses the Claude `web-fetch` agent type first with DISPATCH-MODEL-MISSING and then with DISPATCH-WRITE-CARRIER-REQUIRED. The refusal sites: plugins/pipeline-core/lib/dispatch-model-enforcement.mjs (Claude route about lines 232-245; `AGENT_TYPE_DUTIES`, `ownRoutes`) and plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs `writeCapableCarrierAdmission` (about lines 177-191, admits only shipped read-only roles, `Explore` direct, `explorer` codex, and the Goldfish names; called from hooks/guard-dispatch.mjs about lines 567-578). Build: `web-fetch` is an admitted read-only carrier exactly like `Explore`: it needs a named model (the tool-layer `model` parameter) routed through the read-only duty, and it is never a write carrier; any write-capable or unknown agent type keeps the current refusals. Name the duty, the admitted model tiers and the reason in the code comment. Update the refusal texts that list the admitted read-only carriers (and the quotes of them in plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md and design-course.md only if they list the carrier names). Cases: web-fetch with a model is admitted; web-fetch without a model refuses DISPATCH-MODEL-MISSING with a repair that names the model parameter; a capitalised or near-miss type (e.g. `Web-Fetch`, `webfetch`) keeps the existing refusal (see lib/pins/dispatch-guard-rejects-built-in-capitalized-agent-types.test.mjs); general-purpose and fork stay refused.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-t35",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: dispatch guard admission policy",
+  "write": [
+    "plugins/pipeline-core/lib/dispatch-model-enforcement.mjs",
+    "plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/design-course.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (row T35)",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs (read only)",
+    "plugins/pipeline-core/lib/pins/dispatch-guard-rejects-built-in-capitalized-agent-types.test.mjs (read only; must stay green)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "The Claude `web-fetch` agent type has only the WebFetch tool; it cannot write files or run shell commands.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-t35 plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-t35 plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-t35 plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-t35 plugins/pipeline-core/lib/pins/dispatch-guard-rejects-built-in-capitalized-agent-types.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No widening for any write-capable agent type, fork or general-purpose."
+  ],
+  "stops": [
+    "The guard cannot tell the web-fetch type's tool set from the dispatch payload and admitting it by name alone would admit a same-named project agent with write tools: stop and describe the distinguishing signal that is missing."
+  ],
+  "estimatedToolCalls": 80
+}

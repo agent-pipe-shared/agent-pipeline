@@ -1,0 +1,34 @@
+{
+  "id": "C67-T27-DEPENDENCY-READY-HAND-OUT",
+  "wave": "c67",
+  "slug": "t27-dependency-ready-hand-out",
+  "title": "C67 T27: the slice queue hands out each slice as soon as its own dependencies landed, instead of a wave barrier",
+  "goal": "Row T27 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md (PO 2026-11-26: 'der ganze Toil muss raus'; about 2 minutes lost per wave). The scheduler is already dependency-ready per call: lib/slice-queue.mjs `readyAndLive` (about lines 715-859) marks a slice ready as soon as its own dependsOn are done. The barrier lives in the guidance: scripts/slice-queue.mjs `verbWave` instruction (about line 448, 'Dispatch every slice of `wave` now ... all in the same turn') and plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md (about lines 29-57) make the orchestrator dispatch a wave and wait for all of it. Build: (1) the `finish` verb's result carries `nowReady`: the slices that became ready through this finish (their last unmet dependency was the finished slice), each with the dispatch hint the wave already gives; (2) the `wave` instruction says: dispatch every listed slice now; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; (3) workflow-dispatch.md states the same rule in place of the wave-barrier wording, keeping its limits (one write dispatch per message, never two heavy suites at once). Cases in scripts/slice-queue.test.mjs: a chain A->B with an independent C: finishing A returns nowReady [B] while C still runs; finishing C returns nowReady []; a slice with two dependencies appears in nowReady only on the finish of the second; restate the pinned instruction assertion (about line 386) in place.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-t27",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "write": [
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "plugins/pipeline-core/lib/slice-queue.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (row T27)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "A parallel slice (TN1) changes the backend of `slice-queue.mjs cancel --started` in lib/native-goldfish-host-state-part-3.mjs; do not touch the cancel verb.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-t27 plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-t27 plugins/pipeline-core/lib/slice-queue.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the queue file format or to the cancel verb."
+  ],
+  "stops": [],
+  "estimatedToolCalls": 60
+}

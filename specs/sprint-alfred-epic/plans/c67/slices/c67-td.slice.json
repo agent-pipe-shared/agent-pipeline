@@ -1,0 +1,48 @@
+{
+  "id": "C67-TD-CLOSE-LISTS-WHAT-IS-STILL-UNPROVEN",
+  "wave": "c67",
+  "slug": "td-close-lists-what-is-still-unproven",
+  "title": "C67 TD: the close lists test-first deliveries without RED proof, stage-0 commits without a test and pending manual checks, the audit bundle carries the released Critic rounds, and the close detail no longer says Verify twice",
+  "goal": "Package TD (T24d, T20, T11, T29, T22) of specs/sprint-alfred-epic/plans/c66-toil-sweep.md; PO tiles there for T20 and T11: warnings only, no new gate. All close code is in plugins/pipeline-core/scripts/finish-feature.mjs (`oneShotClose`, about line 168) and plugins/pipeline-core/lib/finish-feature-close-messages.mjs. (T20) A delivery briefed test-first whose dispatch record or notes carry no RED proof is listed in the close result as a warning line (find where test-first is recorded in the dispatch evidence the close already reads; if no durable marker exists, stop per the stop below). (T11) A stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) whose commit adds or changes no test file is listed as a warning line. (T29) Pending manual checks passed as `--open-checks` (finish-feature.mjs about lines 185, 503, 591-593; finish-feature-support.mjs about lines 310-316) are written with the open minors (`recordOpenMinors`/`writeMinorBacklogItems`/`openMinorsCloseLine`, about lines 774-788, lib/open-minors.mjs) so they survive the close as tracked items, not only as a line. (T22) `writeReleasedRoundsRecord` already writes evidence/critic/released-rounds.json (close-messages about lines 81-89, called about line 680), but the audit request (about line 689) does not name it and lib/audit-bundle.mjs `collectEvidence` (about lines 363-460) has no key for it: add the evidence key and its EVIDENCE_CLASSES entry so the bundle carries it. (T24d/T20 rubric) The Critic rubric in plugins/pipeline-core/skills/critic-review/references/critic-protocol.md (about line 167) names a test-first delivery without RED proof as a finding to report. (Doc) plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md line 8 still says every close runs the Verify twice; state the current WP-9 behaviour (one Verify, reuse of a receipt for the same commit, tree and command) as the code does it today. Cases: each warning line appears for a fixture that triggers it and is absent otherwise; open checks become tracked minors; the bundle lists released-rounds.json; existing close pins stay green (restate only messages this slice changes, in place).",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-td",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "write": [
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/scripts/finish-feature-support.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/lib/finish-feature-close-messages.mjs",
+    "plugins/pipeline-core/lib/open-minors.mjs",
+    "plugins/pipeline-core/lib/open-minors.test.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "plugins/pipeline-core/skills/critic-review/references/critic-protocol.md",
+    "plugins/pipeline-core/skills/close-feature/references/close-feature-detail.md"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (PO tiles T20, T11; rows T11, T20, T22, T24, T29)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-cm-close-messages.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-wp9-one-verify.notes.md"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "finish-feature.mjs and finish-feature-support.mjs are long; lib/pins/shipped-modules-stay-under-the-authority-source-bound.test.mjs bounds shipped module size. If your additions push a file over its bound, put the new helpers into lib/finish-feature-close-messages.mjs instead.",
+    "finish-feature.test.mjs is heavy: run it once for RED/GREEN of your cases with --name where possible, and once in full at the end.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-td plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-td plugins/pipeline-core/lib/open-minors.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-td plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-td plugins/pipeline-core/lib/pins/shipped-modules-stay-under-the-authority-source-bound.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No new close gate: every addition is a warning or a tracked item, never a refusal."
+  ],
+  "stops": [
+    "No durable record says a delivery was briefed test-first: build T11, T22, T29, the rubric and the doc line, leave T20's close warning out and name in the notes what record would be needed."
+  ],
+  "budgetRationale": "five small close additions in a heavy suite plus two doc lines",
+  "estimatedToolCalls": 130
+}
