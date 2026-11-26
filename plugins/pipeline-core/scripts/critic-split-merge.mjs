@@ -74,8 +74,11 @@ function repairRoute(code, root) {
   return ` Repair route, once per Critic: run ${repairGrantCommandLine({ scriptPath: grantScript, rootDir: root, code })}, then send the generated text printed by the grant result with SendMessage to that same Critic, and merge again after it has answered. It does not apply to a Critic that stopped with no final message at all or that already had its repair: start a fresh Critic for that entry with its unchanged briefing.`;
 }
 
-function repoFile(root, path, label) {
-  if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
+function repoFile(root, given, label) {
+  if (typeof given !== "string" || given === "") throw new MergeUsageError(`${label} must be a repository-relative path; repair: ${USAGE}`);
+  // C66 WP-7 (greenfield F8): an absolute path that lies inside the repository is converted, then the containment check below applies as before; one outside it is still refused.
+  const path = isAbsolute(given) ? relative(root, given) : given;
+  if (isAbsolute(path)) throw new MergeUsageError(`${label} must stay inside the repository; repair: ${USAGE}`);
   const target = resolve(root, path);
   const inside = relative(root, target);
   if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new MergeUsageError(`${label} must stay inside the repository; repair: ${USAGE}`);
@@ -90,7 +93,8 @@ function readJsonFile(root, path, label) {
 }
 
 /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
-function mergeRepairSuffix(code, input, root) {
+function mergeRepairSuffix(code, input, root, cause) {
+  if (cause === "briefing-violation") return ""; // C66 WP-7: the library message already names the repair (briefing, then rerun of that entry); a resume cannot fix a defective briefing
   if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
   if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
   return "";
@@ -133,7 +137,7 @@ export function runCriticSplitMergeCli(argv) {
       exception = { entries: cleared.request.scope.entries };
     }
     const merged = mergeSplitVerdicts(input.split, input.children, exception);
-    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root)}` })}\n` };
+    if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root, merged.cause)}` })}\n` };
     if (flags.out !== undefined) {
       const out = repoFile(root, flags.out, "--out");
       let fd;

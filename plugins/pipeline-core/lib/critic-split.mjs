@@ -456,6 +456,8 @@ const cites = (text, path) => {
 // C33-T29: the route that runs first for an UNUSABLE child return of one entry (a fresh Critic of that entry replaces it, see `splitChildUnusable` and `settleSplitReturns`);
 // the release of the packet and a new round of the batch is the last resort.
 export const splitFreshCriticRoute = (entryId) => `start a fresh Critic for exactly entry ${entryId} with its unchanged briefing and merge again`;
+// C66 WP-7: where the briefing is the defect (a wrong commit reference, a violation the child named), the same entry is run again in the same packet once the briefing is regenerated.
+export const splitRerunRoute = (entryId) => `repair the briefing (fill it again from the generated Critic briefing so every reference is the one the preflight printed), then run exactly entry ${entryId} again in this same packet with the repaired generated briefing and merge again`;
 // An unusable-child refusal also carries the entry id (a plain return property, nothing stored), so the finalizer can name the route first in its short detail line.
 const unusableFail = (entry, code, what, repair) => ({ ...fail(code, what, repair), entryId: entry.id });
 
@@ -464,6 +466,11 @@ function childFormProblem(entry, verdict) {
   if (!validateAgainstSchema(verdict, VERDICT_SCHEMA).valid) return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not a Critic verdict`, `${splitFreshCriticRoute(entry.id)} (its return replaces this one), or pass the Critic's returned JSON verbatim`);
   const contradiction = verdictPassContradiction(verdict);
   if (contradiction !== null) {
+    // C66 WP-7 (S4 change A): a briefing violation means the briefing is the defect, so neither a resume nor a fresh Critic with the unchanged briefing helps: repair it and rerun this one entry.
+    if (verdict.briefing_violations.length > 0) {
+      const named = verdict.briefing_violations.slice(0, 3).map((text) => JSON.stringify(String(text).slice(0, 200))).join("; ");
+      return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `the child named the briefing violation ${named}; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
+    }
     return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
   }
   return null;
@@ -521,7 +528,7 @@ export function mergeSplitVerdicts(split, children, exception = null) {
     }
     const reviewed = split.entries.filter((entry) => !excepted.includes(entry.id));
     const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
-    if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing)`);
+    if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
     const seen = new Map();
     for (const entry of reviewed) {
       const verdict = byEntry.get(entry.id);

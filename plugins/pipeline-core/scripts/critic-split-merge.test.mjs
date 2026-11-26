@@ -164,3 +164,40 @@ test("C33-T29 the merge script names the fresh-Critic route before the repair-re
     assert.ok(result.message.indexOf("dispatch-budget-grant.mjs") > fresh, "the new route is named first");
   });
 });
+
+// C66 WP-7 (AC-175, S4 change A): an unusable child by a briefing violation is routed by its cause (repair the briefing, rerun exactly that entry in the same packet).
+const WP7_VIOLATION = "the commit reference 0000000 given in the briefing does not resolve";
+const WP7_RERUN = /run exactly entry api again in this same packet with the repaired generated briefing/u;
+test("C66-WP7 a child that says pass true against its own briefing violation names the violation and the same-packet rerun of that entry, not the unchanged briefing", () => {
+  const verdict = t29Verdict("api", { briefing_violations: [WP7_VIOLATION] });
+  const result = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "api", verdict }, { entryId: "core", verdict: t29Usable("core") }]);
+  assert.equal(result.code, "CSM-CHILD-INVALID");
+  assert.ok(result.message.includes(WP7_VIOLATION), "the child's own violation text is named");
+  assert.match(result.message, /repair the briefing[\s\S]*run exactly entry api again in this same packet with the repaired generated briefing/u, result.message);
+  assert.doesNotMatch(result.message, /unchanged briefing/u, "the unchanged-briefing route is not offered when the briefing is the defect");
+  assert.equal(result.entryId, "api");
+  assert.equal(splitLib.splitChildUnusable(SPLIT, "api", verdict), "CSM-CHILD-INVALID");
+});
+
+test("C66-WP7 the merge script keeps the cause route for a briefing violation and a missing child tells how to rerun one entry after a briefing repair", () => {
+  withRoot((root, write) => {
+    const violation = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${write("api.json", t29Verdict("api", { briefing_violations: [WP7_VIOLATION] }))}`, "--child", `core=${write("core.json", t29Usable("core"))}`]));
+    assert.equal(violation.code, "CSM-CHILD-INVALID");
+    assert.match(violation.message, WP7_RERUN);
+    const missing = splitLib.mergeSplitVerdicts(SPLIT, [{ entryId: "core", verdict: t29Usable("core") }]);
+    assert.equal(missing.code, "CSM-CHILD-MISSING");
+    assert.match(missing.message, WP7_RERUN, "a missing entry can be rerun alone");
+  });
+});
+
+test("C66-WP7 F8: an absolute path inside the repository is accepted for --split, --child and --out; one outside it is still refused", () => {
+  withRoot((root, write) => {
+    const core = write("core.json", t29Usable("core")), api = write("api.json", t29Usable("api"));
+    const ok = runCriticSplitMergeCli(["--root", root, "--split", join(root, "scratch", "split.json"), "--child", `api=${join(root, api)}`, "--child", `core=${join(root, core)}`, "--out", join(root, "scratch", "merged.json")]);
+    assert.equal(ok.exitCode, 0, ok.stderr);
+    assert.equal(JSON.parse(ok.stdout).status, "merged");
+    const outside = refusal(runCriticSplitMergeCli(["--root", root, "--split", join(tmpdir(), "elsewhere.json"), "--child", `api=${api}`]));
+    assert.equal(outside.code, "CSM-USAGE");
+    assert.match(outside.message, /inside the repository/u);
+  });
+});
