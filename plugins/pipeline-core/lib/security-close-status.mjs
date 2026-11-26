@@ -313,7 +313,12 @@ export function closeSecurityScope(doc) {
     return { schema: CLOSE_SECURITY_SCOPE_SCHEMA, status: "unavailable", reason: "the v2 security verdict could not be read" };
   }
   const checks = [
-    ...Object.entries(doc.capabilityOutcomes).map(([check, outcome]) => ({ check, outcome: String(outcome), required: doc.plan.required.includes(check) })),
+    ...Object.entries(doc.capabilityOutcomes).map(([check, outcome]) => ({
+      check,
+      // C66 TH (T23): the scan names a capability whose tool should have run but did not; it reads skipped, never not-applicable.
+      outcome: String(outcome) === "not-applicable" && Object.hasOwn(doc.skippedCapabilities ?? {}, check) ? "skipped" : String(outcome),
+      required: doc.plan.required.includes(check),
+    })),
     ...doc.controls.map((control) => ({ check: String(control.tool ?? control.control), outcome: String(control.runOutcome), required: control.required === true })),
   ];
   return {

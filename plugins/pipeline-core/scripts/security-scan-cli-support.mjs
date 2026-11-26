@@ -624,6 +624,33 @@ export function runChildProcessPreflight({ rootDir, timeoutMs = DEFAULT_TIMEOUT_
   return { status: "PASS", classification: "success" };
 }
 
+/**
+ * C66 TH (T15): the written evidence carries no absolute working directory. Every string VALUE (keys are fixed names) has each
+ * given root replaced by its repository-relative form ("" before a separator, "." alone) and each home directory by "~".
+ * Roots are matched longest first and only at a path boundary, so "/a/bc" is not read as "/a/b" + "c". Pure; returns a copy.
+ */
+export function relativizeEvidencePaths(value, { roots = [], homes = [] } = {}) {
+  const usable = (list) => [...new Set(list.filter((p) => typeof p === "string" && p.length > 1 && p !== sep))].sort((a, b) => b.length - a.length);
+  const escape = (text) => text.replace(/[.*+?^${}()|[\]\\]/gu, "\\$&");
+  const rule = (path, bare) => [
+    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}[\\\\/]+`, "gu"), `${bare === "~" ? "~/" : ""}`,
+    new RegExp(`(?<![\\w.\\-/\\\\])${escape(path.replace(/[\\/]+$/u, ""))}(?![\\w.\\-])`, "gu"), bare,
+  ];
+  const rules = [...usable(roots).map((p) => rule(p, ".")), ...usable(homes).map((p) => rule(p, "~"))];
+  const clean = (text) => {
+    let out = text;
+    for (const [withSep, sepTo, bare, bareTo] of rules) out = out.replace(withSep, sepTo).replace(bare, bareTo);
+    return out;
+  };
+  const walk = (node) => {
+    if (typeof node === "string") return clean(node);
+    if (Array.isArray(node)) return node.map(walk);
+    if (node !== null && typeof node === "object") return Object.fromEntries(Object.entries(node).map(([k, v]) => [k, walk(v)]));
+    return node;
+  };
+  return walk(value);
+}
+
 export function scannerEntry(adapter, result, executableSha256 = null) {
   const entry = {
     tool: adapter.name,

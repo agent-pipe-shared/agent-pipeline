@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -19,7 +20,7 @@ import { blockingTrivyFindingFilter, formatTrivyBaselineLines, TRIVY_BASELINE_SC
 import { evaluateAllCapabilities, aggregateVerdict, projectRunOutcomeToControlResult, validateSecurityEvidenceV2, SECURITY_EVIDENCE_V2_SCHEMA, FINDING_SEVERITIES } from "../lib/security-evidence-evaluator.mjs";
 import { buildCapabilityPlan } from "../lib/security-capability-plan-builder.mjs";
 import { resolveApplicableControls } from "../lib/security-policy-resolver.mjs";
-import { DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
+import { DEFAULT_TIMEOUT_MS, SCANNER_DEFS, buildAdapterConfig, canonicalJson, cleanupCandidateSnapshot, describePlanSource, describeRuleSet, fileSha256, formatRuleSetLines, isNonEmptyStr, isScannerEnabled, materializeCandidate, observeCandidate, relativizeEvidencePaths, resolveBlockOn, resolveCommit, resolveEvidenceRoot, resolveGovernancePoliciesPath, resolveProjectName, runChildProcessPreflight, sameCandidate, scannerEntry, securityPolicyBinding, semgrepBaselineStep, sha256, trivyBaselineStep } from "./security-scan-cli-support.mjs";
 
 export { describePlanSource, formatRuleSetLines, resolveEvidenceRoot, runChildProcessPreflight, sameCandidate } from "./security-scan-cli-support.mjs";
 
@@ -284,6 +285,11 @@ function buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findin
     v1ExitCode: exitCode,
     plan: { required: plan.required, optional: plan.optional, planDigest: plan.planDigest, source: planSource, sourceNote: describePlanSource(planSource), resolvedPolicyDigest },
     capabilityOutcomes,
+    // C66 TH (T23): the closed outcome vocabulary reads a skipped optional capability "not-applicable". A tool that should have run but
+    // did not (absent, untrusted) is named here with its reason, so a reader reports it as skipped; "not-applicable" stays for an absent ecosystem.
+    skippedCapabilities: Object.fromEntries(capabilityDefs
+      .filter(({ entry, contract }) => entry.reportStatus === "tool-unavailable" && capabilityOutcomes[contract.capabilityId] === "not-applicable")
+      .map(({ entry, contract }) => [contract.capabilityId, entry.reason ?? null])),
     verdict,
     controls,
   };
@@ -516,7 +522,14 @@ export async function runSecurityScan({
   const policy = securityPolicyBinding(authorityRoot, authority, manifest, blockOn, mode);
   const project = resolveProjectName(authorityRoot, authority);
   const cleanup = cleanupCandidateSnapshot(rootDir, snapshot);
-  const evidenceCore = {
+  // C66 TH (T15): no absolute working directory reaches the written evidence (privacy, portability).
+  const realOf = (p) => { try { return realpathSync(p); } catch { return null; } };
+  const pathRoots = [rootDir, scanRoot, snapshot.parent].filter(Boolean);
+  const pathScrub = {
+    roots: [...pathRoots, ...pathRoots.map(realOf)],
+    homes: [env?.HOME, env?.USERPROFILE, homedir()],
+  };
+  const evidenceCore = relativizeEvidencePaths({
     schema: "pipeline.security-evidence.v1",
     project,
     command: "node plugins/pipeline-core/scripts/security-scan.mjs",
@@ -538,7 +551,7 @@ export async function runSecurityScan({
     scanners,
     findings,
     exitCode,
-  };
+  }, pathScrub);
   const evidence = { ...evidenceCore, payloadSha256: sha256(canonicalJson(evidenceCore)) };
 
   const evidenceRoot = evidenceOutDir ?? resolveEvidenceRoot(rootDir);
@@ -556,7 +569,7 @@ export async function runSecurityScan({
   let evidenceV2 = null;
   let verdictV2 = null;
   try {
-    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners, findings, manifest, candidateUncertain, platform, rawByTool });
+    const v2 = buildSecurityEvidenceV2({ rootDir, evidence, exitCode, scanners: evidence.scanners, findings: evidence.findings, manifest, candidateUncertain, platform, rawByTool });
     if (v2.emitted && v2.valid) {
       evidenceV2 = v2.envelope;
       verdictV2 = v2.verdict;

@@ -19,7 +19,7 @@
  * Run:   node plugins/pipeline-core/scripts/security-scan.test.mjs
  * Exit:  0 = all cases pass, 1 = at least one case failed (failure list on stdout).
  */
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -33,7 +33,7 @@ import * as licenseCheckAdapter from "./security-adapters/license-check.mjs";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
 import * as scanModule from "./security-scan.mjs";
 import { deriveSummaryVerdict, formatScannerLine, resolveEvidenceRoot, runSecurityScan } from "./security-scan.mjs";
-import { elementsOfCompletedScan, formatSecurityCloseStatus } from "../lib/security-close-status.mjs";
+import { closeSecurityScope, describeCloseSecurityScope, elementsOfCompletedScan, formatSecurityCloseStatus } from "../lib/security-close-status.mjs";
 // NVA-SECGATE-1: security-scan.mjs's own gate-mode resolution now delegates to this exact
 // shared function -- see the pinning test below.
 // NVA-R18-SCANBOOT: also imports checkSecurityCompleteness -- the SAME function guard-push.mjs
@@ -2307,6 +2307,44 @@ security:
     const again = cli(["--close-postimages", "feat-cli"]);
     assertEqual("close postimage CLI: after the source is redacted the identical command passes", [again.status, JSON.parse(again.stdout.trim()).status], [0, "pass"]);
   }
+}
+
+// ---- C66 TH (T15): the written evidence carries no absolute working directory ------------------------
+{
+  const rootDir = makeRootDir("no-abs-paths-root");
+  const fakeHome = makeRootDir("no-abs-paths-home");
+  writeManifest(rootDir, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: warn\n    type: automated\n");
+  commitFixture(rootDir);
+  const env = { PIPELINE_GITLEAKS_PATH: gitleaksClean, PIPELINE_OSV_SCANNER_PATH: osvClean, PIPELINE_SEMGREP_PATH: semgrepClean, HOME: fakeHome };
+  // Every scanner child fails with a message that names the repository root and the home directory, as a real tool's stderr does.
+  const leakySpawnFn = (cmd, args, opts) => (cmd === process.execPath
+    ? spawnSync(cmd, args, { ...opts, shell: false })
+    : { status: 3, stdout: "", stderr: `fatal: cannot open ${opts?.cwd ?? rootDir}/leak.txt and ${fakeHome}/.cache/x`, error: undefined });
+  const { evidence } = await runSecurityScan({ rootDir, env, spawnFn: leakySpawnFn, timeoutMs: 5000, assessTrustedExecutablePath: mockAssessFixtureBinary });
+  const evidenceDir = join(rootDir, "evidence");
+  const written = readdirSync(evidenceDir, { recursive: true, withFileTypes: true }).filter((d) => d.isFile()).map((d) => join(d.parentPath ?? d.path, d.name));
+  assertTrue("T15: the scan wrote its evidence files", written.some((p) => p.endsWith("security-latest.json")), `files: ${written.join(", ")}`);
+  const roots = [rootDir, realpathSync(rootDir), fakeHome, realpathSync(fakeHome)];
+  const leaks = written.filter((p) => roots.some((r) => readFileSync(p, "utf8").includes(r)));
+  assertEqual("T15: no written evidence file holds the repository root or the home directory", leaks, []);
+  assertTrue("T15: the in-memory evidence is the written form (no absolute root either)", !roots.some((r) => JSON.stringify(evidence).includes(r)), "evidence holds an absolute root");
+  const reasons = evidence.scanners.map((s) => s.reason ?? "").join("\n");
+  assertTrue("T15: a path-bearing reason stays readable, now repository-relative and with ~ for home", reasons.includes("leak.txt") && reasons.includes("~/.cache/x"), reasons);
+}
+
+// ---- C66 TH (T23): a skipped tool reads SKIPPED, never "not applicable" -------------------------------
+{
+  const rootDir = makeRootDir("skipped-not-na-root");
+  writeManifest(rootDir, "schema: pipeline.manifest.v0\n\ngates:\n  security:\n    mode: blocking\n    type: automated\n");
+  commitFixture(rootDir);
+  const { evidence, verdictV2 } = await runSecurityScan({ rootDir, env: {}, spawnFn: fixtureSpawnFn, timeoutMs: 5000 });
+  const skipped = evidence.scanners.filter((s) => s.reportStatus === "tool-unavailable").map((s) => s.tool);
+  assertTrue("T23: the fixture has skipped tools", skipped.length > 0, JSON.stringify(skipped));
+  const scope = closeSecurityScope(verdictV2);
+  const outcomeOf = (check) => scope.checksNotRun.find((c) => c.check === check)?.outcome;
+  assertEqual("T23: the close scope reads a tool that did not run as skipped", [outcomeOf("cap.secrets"), outcomeOf("cap.sca"), outcomeOf("cap.sast")], ["skipped", "skipped", "skipped"]);
+  assertEqual("T23: an ecosystem that is absent (no infrastructure files) stays not-applicable", outcomeOf("cap.iac"), "not-applicable");
+  assertTrue("T23: the sentence names the skip", describeCloseSecurityScope(scope).includes("cap.secrets (skipped)"), describeCloseSecurityScope(scope));
 }
 
 // ---- Summary -------------------------------------------------------------------------------------
