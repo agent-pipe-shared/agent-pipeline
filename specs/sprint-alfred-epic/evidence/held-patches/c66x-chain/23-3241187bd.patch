@@ -1,0 +1,181 @@
+diff --git a/docs/adr/0118-three-update-channels-on-the-published-main-line.md b/docs/adr/0118-three-update-channels-on-the-published-main-line.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..6b9b72dd52f904d12457f1126f9de4f1476a0806
+--- /dev/null
++++ b/docs/adr/0118-three-update-channels-on-the-published-main-line.md
+@@ -0,0 +1,54 @@
++# Three update channels on the published main line
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-25
++
++> **Accepted as ADR-0118 on 2026-11-25.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2: this file, its index
++> row in `docs/adr/README.md` and its observation-governance classification are one commit.
++> Accepted by the PO (reader-course tile 2026-11-25: `main` is the alpha channel) from the draft
++> `draft-three-main-update-channels.md` (proposed 2026-09-29), which stays unchanged as history.
++
++**Status:** accepted (2026-11-25)
++
++**Supersedes:** [ADR-0078](0078-distribution-channels-on-main.md), distribution channels on main.
++
++**Affected contracts:** `ruleset-freshness.mjs`, `pipeline-update-channel.mjs`,
++`release-version-plan.mjs`, release promotion, and `SETUP.md`.
++
++## Context
++
++ADR-0078 made stable select final tags, left beta inactive with a planned
++prerelease-tag mechanism, and selected alpha from a configured branch. The PO
++wants three simple channels on the published `main` line. The currently
++persisted alpha-ref field must not silently continue selecting another branch.
++The 0.7.0 reader review found the user documentation describing `main` as the
++alpha channel already; this record makes that the decided state.
++
++## Decision
++
++1. **Alpha** selects `refs/heads/main`. It is the current branch tip, including
++   commits that have not yet received a beta or final tag. A legacy configured
++   alpha ref has no effect on channel resolution.
++2. **Beta** selects the highest valid `vX.Y.Z-beta.N` tag, then verifies that
++   its commit is reachable from the observed `main` tip. An absent tag,
++   unavailable main, ambiguous tag observation, or unprovable or false
++   ancestry yields a typed unknown result. A final tag does not substitute
++   for a beta tag.
++3. **Stable** selects the highest final `vX.Y.Z` release tag, then verifies
++   that its commit is reachable from `main`. A candidate can become stable
++   only through the ordinary release ceremony.
++4. All three channels observe exact remote object IDs. Reading a channel never
++   changes the project, Git refs, or plugin installation. A channel comparison
++   that cannot establish the source or object relation reports unknown.
++5. Historical prerelease and final tags remain immutable. A published beta
++   uses the prerelease-tag release plan; no separate pinned channel is added.
++
++## Consequences
++
++An untagged commit on `main` is visible to Alpha. Beta advances only when a
++prerelease tag is published. Stable advances only when a final release tag is
++published. The release process must leave room for Alpha commits on `main`
++before tagging when an Alpha test window is desired. Legacy alpha-ref settings
++can be retired after consumers have observed the new resolver. Until the first
++final tag exists, Claude Code and Codex bind `main`; Antigravity binds only a
++final tag (`SETUP.md`, section on choosing where to bind Antigravity).
+diff --git a/docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md b/docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..0d0d2f4b0d186125f0efd0c2b254aed015e3b13d
+--- /dev/null
++++ b/docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md
+@@ -0,0 +1,65 @@
++# A product edit with no active feature is refused
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-25
++
++> **Accepted as ADR-0119 on 2026-11-25.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2: this file, its index
++> row in `docs/adr/README.md` and its observation-governance classification are one commit.
++> Decided by the PO in tiles on 2026-11-25 on the verified greenfield 070_10 finding F23
++> (`specs/sprint-alfred-epic/plans/c66-greenfield-timesinks-plan.md`, section "Greenfield 070_10
++> reports").
++
++**Status:** accepted (2026-11-25)
++
++**Supersedes:** [ADR-0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md)
++Decision 2, second bullet (product edits with no active feature are admitted with a warning).
++ADR-0113 Decision 1 (closed-feature artifacts are permanently write-protected), the first bullet
++of Decision 2 (silent paths between features) and Decision 3 (close-commit compatibility) stay
++in force unchanged.
++
++**Narrows:** [ADR-0101](0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md),
++the stage-0 fast path: it applies only while a feature is active.
++
++## Context
++
++Two of the three final greenfield runs reported that after `close-feature` the orchestrating
++session could edit product code freely: ADR-0113 made such an edit a warning
++(`GUARD-DEVPLAN-NO-ACTIVE-FEATURE`), and the warning did not stop the agent. That leaves EL-01
++(the orchestrator writes no production code) without enforcement between features. A read-only
++recon of the guard found one shared predicate (`lib/guard-devplan-policy.mjs`), three consumers
++(the Edit/Write hook, the shell verdict lane and apply-patch) on all three runners, and showed
++that the edit-time guard cannot recognise a stage-0 change, because the `Dispatch: stage-0
++(elephant)` trailer exists only at commit time.
++
++## Decision
++
++1. **Refuse, do not warn.** When Pipeline State exists, `gates.dev-plan` is `blocking` and no
++   feature is active, an edit to a product path is refused (`exit 2` in the Edit/Write hook,
++   `verdict: "block"` in the shell and apply-patch lanes) under the existing code
++   `GUARD-DEVPLAN-NO-ACTIVE-FEATURE`. With `gates.dev-plan` set to `warn` the edit stays admitted
++   with the warning, as the active-feature branch already does.
++2. **What stays silent.** Everything ADR-0113 keeps silent between features stays silent:
++   `docs/`, `backlog/`, `specs/`, `.claude/`, `.agent-pipeline/`, `scratch/`, `HISTORY.md`,
++   `telemetry/`, the onboarding scaffold paths and configured `exemptPaths`. With no Pipeline
++   State (before kickoff), no manifest or `gates.dev-plan` off, the guard admits as before.
++3. **Stage-0 only inside a feature.** The stage-0 fast path of ADR-0101 applies while a feature
++   is active. With no active feature a small change, stage-0 included, starts a `mini`.
++4. **Scope is the tool level.** The refusal covers Edit, Write, NotebookEdit, apply_patch and
++   direct shell writes to a product path (redirect, `tee`, a known write target). Opaque scripts
++   and package managers stay outside it, as documented for the read-scope boundary, and the
++   commit lane gets no gate of its own.
++5. **The refusal names a route that runs.** It names starting a feature or a `mini`:
++   `pipeline-state.mjs set-feature --id <id> --plan-path specs/<id>/prd.md`, then
++   `submit-plan --by <name> --profile mini`, and says that the mini approval needs the PO's
++   signature in signature mode. When the profile is still locked to the onboarding intake
++   profile (no feature closed yet and the intake did not choose `mini`), it names the PO profile
++   change instead of a mini that would be refused.
++6. **Same rule in this repository.** Per [ADR-0015](0015-self-application.md) the source
++   repository gets no exemption: between epics a feature or a `mini` starts first.
++
++## Consequences
++
++EL-01 holds after a close as well. A small fix after a close costs one mini and one PO signature.
++The tests that pinned the warning (the no-active-feature cases of the devplan hook, apply-patch
++and policy suites) are restated to the refusal; the silent-path pins stay. Opaque scripts remain
++a documented tool-level gap, not a guarded path.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index 708798ef9e727af0bf959770df5987c291084f71..f476ddfe2c89ed2e8c25192a3af8905b1b9a9532 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -84,7 +84,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0075](0075-publication-approval-time-signature-accepted-tradeoff.md) | Publication's approval-time-only Ed25519 signature check is an accepted, bounded tradeoff (no execution-time re-verification; previously numbered ADR-0066 until 2026-08-27) | accepted | 2026-08-19 |
+ | [0076](0076-global-chat-attributed-unattested-approval-mode.md) | Global human approval mode — `chat` is deliberately attributed but unattested; `signature` remains the only strong option | accepted | 2026-08-30 |
+ | [0077](0077-push-approvals-per-destination.md) | Push approvals are stored per `{remote, destination}`, not in a single overwritable slot; the reader resolves the keyed entry first and falls back to `lastApproved` | accepted | 2026-09-01 |
+-| [0078](0078-distribution-channels-on-main.md) | `main` is the only published channel and the `stable` branch is retired; `alpha` names its own ref instead of resolving to `main`, `beta` is reserved and inactive, and a release tag must be reachable from `main` | accepted | 2026-09-01 |
++| [0078](0078-distribution-channels-on-main.md) | `main` is the only published channel and the `stable` branch is retired; `alpha` names its own ref instead of resolving to `main`, `beta` is reserved and inactive, and a release tag must be reachable from `main` | superseded by 0118 | 2026-09-01 |
+ | [0079](0079-hook-bypass-is-never-agent-overridable.md) | Hook-bypass (`--no-verify` and its `GG-17`…`GG-20` variants) has no agent-side override route, following the `GIT-03` non-overridable precedent; a PO's own manual `--no-verify` push in their own terminal is a documented human exception outside the Pipeline's authority | accepted | 2026-09-01 |
+ | [0080](0080-parallel-dispatch-slicing-enforcement.md) | Machine-delivered default task-slicing into parallel dispatch — a stateful `PreToolUse` hook nudges toward parallel slicing through `additionalContext` when the Parallel-Safety Predicate holds (three or more packages with disjoint write scopes); increment 1 delivers a default and a ledger entry, never a block | accepted | 2026-09-06 |
+ | [0081](0081-boundary-aware-impacted-verify.md) | Boundary-aware impacted Verify selects affected checks for work, Critic, push, and candidate boundaries; release remains full | accepted | 2026-09-10 |
+@@ -119,11 +119,13 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0110](0110-a-critic-round-or-split-entry-may-be-skipped-by-a-po-exception.md) | A Critic round or a split entry may be skipped by a PO exception, graded PASS with open findings and the evidence of the approval mode (signature proof or chat record; a blocker still blocks; never labelled a Critic pass) | accepted | 2026-11-21 |
+ | [0111](0111-a-residual-accepted-critic-round-resolves-carried-findings-after-a-reviewed-code-correction.md) | A residual-accepted Critic round resolves carried earlier findings once a reviewed product correction followed their origin round; `finish-feature` reads the verified private residual acceptance store | accepted | 2026-11-21 |
+ | [0112](0112-a-post-review-administration-or-documentation-dispatch-is-covered-by-critic-carry-forward.md) | A post-review administration or documentation dispatch is covered by Critic carry-forward from the final passed or residual-accepted Critic round, named explicitly in coverage readback | accepted | 2026-11-21 |
+-| [0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md) | Closed-feature artifacts (`spec.md`, PRD, acceptance file) are permanently write-protected; product-code edits with no active feature are admitted with a warning naming feature start or `mini`, while handover/backlog/docs stay silent | accepted | 2026-11-21 |
++| [0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md) | Closed-feature artifacts (`spec.md`, PRD, acceptance file) are permanently write-protected; product-code edits with no active feature are admitted with a warning naming feature start or `mini`, while handover/backlog/docs stay silent | accepted; the no-feature product-edit warning superseded by 0119 | 2026-11-21 |
+ | [0114](0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md) | Parallel Correction Goldfish are admitted when every finding is local to one module and architecture ownership separates the modules; `dispatch-briefing.mjs` enforces module-local non-overlapping ownership, otherwise one Correction Goldfish takes the batch | accepted | 2026-11-21 |
+ | [0115](0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md) | Mid-flight runner handover classifies state across Claude, Codex and Antigravity and rebinds open claimed Critic packets (preserving settled split returns) only with PO approval (`runner-switch.mjs`) | accepted | 2026-11-21 |
+ | [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic delta scope boundary and auto-stripped authorship evidence | accepted | 2026-11-22 |
+ | [0117](0117-po-trust-anchor-rotation.md) | Attended PO trust-anchor rotation command (`po-human-approval.mjs rotate-trust-anchor`) with current-key signature and lost-key recovery | accepted | 2026-11-23 |
++| [0118](0118-three-update-channels-on-the-published-main-line.md) | Three update channels on `main`: alpha is the `main` tip, beta the highest reachable `vX.Y.Z-beta.N` tag, stable the highest reachable final tag; supersedes 0078 | accepted | 2026-11-25 |
++| [0119](0119-a-product-edit-with-no-active-feature-is-refused.md) | A product edit with no active feature is refused (`gates.dev-plan` blocking), naming feature or `mini` start; stage-0 applies only inside a feature; supersedes the warning of 0113 Decision 2 | accepted | 2026-11-25 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
+@@ -229,6 +231,8 @@ Architecture Decision Records der Agent-Pipeline. Die ADRs formalisieren das kan
+ 
+ | [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic-Delta-Scopegrenze und automatisch gestrippte Authorship-Nachweise | akzeptiert | 2026-11-22 |
+ | [0117](0117-po-trust-anchor-rotation.md) | Begleitetes Kommando zur PO-Trust-Anchor-Rotation (`po-human-approval.mjs rotate-trust-anchor`) mit Altschlüssel-Signatur und Lost-Key-Recovery | akzeptiert | 2026-11-23 |
++| [0118](0118-three-update-channels-on-the-published-main-line.md) | Drei Update-Kanäle auf `main`: Alpha ist die `main`-Spitze, Beta der höchste erreichbare `vX.Y.Z-beta.N`-Tag, Stable der höchste erreichbare finale Tag; ersetzt 0078 | akzeptiert | 2026-11-25 |
++| [0119](0119-a-product-edit-with-no-active-feature-is-refused.md) | Ein Produkt-Edit ohne aktives Feature wird abgewiesen (`gates.dev-plan` blocking) und nennt den Feature- oder `mini`-Start; Stage-0 gilt nur innerhalb eines Features; ersetzt die Warnung aus 0113 Entscheidung 2 | akzeptiert | 2026-11-25 |
+ 
+ ## Wiedervorlagen
+ 
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index d396beed16254235ba94509e0331f2edb1077161..0c28f45717f9b9e34b41e496513f2dd9e909c1c7 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -323,6 +323,8 @@
+           "docs/adr/0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md",
+           "docs/adr/0116-re-critic-delta-scope-and-stripped-authorship-evidence.md",
+           "docs/adr/0117-po-trust-anchor-rotation.md",
++          "docs/adr/0118-three-update-channels-on-the-published-main-line.md",
++          "docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md",
+           "docs/adr/README.md"
+         ]
+       },

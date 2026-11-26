@@ -1,0 +1,108 @@
+diff --git a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+index 574bea6f4a28f4c1261456d5ed9befa1341db2b8..9c7e629daed39a9249b7193634ed6902c213f07d 100644
+--- a/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
++++ b/plugins/pipeline-core/lib/plan-handoff-readiness.mjs
+@@ -36,7 +36,7 @@ import { inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs
+ 
+ export const PLAN_HANDOFF_CODES = Object.freeze([
+   'PLR-NO-GOVERNANCE', 'PLR-HANDOFF-READY', 'PLR-HANDOFF-NO-CRITERION', 'PLR-HANDOFF-NO-JOURNEY', 'PLR-HANDOFF-SPEC-UNREADABLE',
+-  'PLR-HANDOFF-CRITERION-UNSUPPORTED', 'PLR-HANDOFF-CHECK-UNADMITTED', 'PLR-HANDOFF-CHECK-NOT-TRACKABLE', 'PLR-HANDOFF-CHECK-UNREGISTERED', 'PLR-HANDOFF-UNAVAILABLE',
++  'PLR-HANDOFF-CRITERION-UNSUPPORTED', 'PLR-HANDOFF-CHECK-UNADMITTED', 'PLR-HANDOFF-CHECK-NOT-TRACKABLE', 'PLR-HANDOFF-CHECK-UNREGISTERED', 'PLR-HANDOFF-PLACEHOLDER', 'PLR-HANDOFF-UNAVAILABLE',
+ ]);
+ 
+ const SHA = /^[a-f0-9]{64}$/u;
+@@ -75,6 +75,26 @@ function readSpec(root, specPath, expectedSha256) {
+   } catch { return null; }
+ }
+ 
++// The shipped spec template's own marker form: two opening braces, upper-case identifier, two closing braces.
++const TEMPLATE_MARKER = /\{\{[A-Z0-9_]+\}\}/gu;
++
++/** Markers in prose, outside fenced blocks and single-line inline code spans, as {text, line} in source order. */
++function unfilledTemplateMarkers(source) {
++  const found = [];
++  let fence = null;
++  source.split(/\r?\n/u).forEach((line, index) => {
++    const opening = /^ {0,3}(`{3,}|~{3,})/u.exec(line);
++    if (fence !== null) {
++      if (opening && opening[1][0] === fence[0] && opening[1].length >= fence.length && /^ {0,3}[`~]+\s*$/u.test(line)) fence = null;
++      return;
++    }
++    if (opening) { fence = opening[1]; return; }
++    const prose = line.replace(/(`+)[^`]*?\1/gu, '');
++    for (const match of prose.matchAll(TEMPLATE_MARKER)) found.push({ text: match[0], line: index + 1 });
++  });
++  return found;
++}
++
+ /** 'present' | 'absent' for a deliverable path; null when the path can never be a delivered test file. */
+ function checkState(root, path) {
+   const parts = path.split('/');
+@@ -102,6 +122,7 @@ const HANDOFF_REPAIRS = Object.freeze({
+   'PLR-HANDOFF-CHECK-UNADMITTED': 'correct the named test path in the Spec to a normalized repository-relative .test.mjs/.test.cjs/.test.js path, or remove the mention if it is not a deliverable test of this project, commit it',
+   'PLR-HANDOFF-CHECK-NOT-TRACKABLE': 'move the named test path to a location git does not ignore (`git check-ignore -v <path>` names the rule), or edit the Spec to name a trackable path, commit it',
+   'PLR-HANDOFF-CHECK-UNREGISTERED': 'register the named command id in the project calibration under verifyImpact.baseline (or an area) as {"id": "<id>", "command": "<the real verify command>"} and commit it, or edit the Spec to name a registered command id or a .test file, commit it',
++  'PLR-HANDOFF-PLACEHOLDER': 'fill or delete each marker named above in the Spec (a marker meant as documentation goes inside a code span or fenced block), commit it',
+   'PLR-HANDOFF-UNAVAILABLE': 'confirm `git --version` and `git status` succeed in the project root and the governance observation is readable, then retry; this check fails closed on any fault',
+ });
+ 
+@@ -147,6 +168,13 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
+     if (spec === null) return refuse('PLR-HANDOFF-SPEC-UNREADABLE', 'the Spec is not a readable, unchanged, regular UTF-8 file at its recorded path and digest');
+     const { bytes, source } = spec;
+ 
++    // C66 TE2 (T26): an unfilled template marker in prose reaches the PO as a plan. Fenced blocks and inline code spans are documentation.
++    const markers = unfilledTemplateMarkers(source);
++    if (markers.length > 0) {
++      const named = markers.slice(0, 20).map((marker) => `${marker.text} (line ${marker.line})`).join(', ');
++      return refuse('PLR-HANDOFF-PLACEHOLDER', `the Spec still carries ${markers.length} unfilled template marker${markers.length === 1 ? '' : 's'}: ${named}${markers.length > 20 ? `, and ${markers.length - 20} more` : ''}`);
++    }
++
+     // Criterion rows: the host parser's own scan, each confirmed through the parser the delivery briefing will use.
+     const featureId = specPath.split('/')[1];
+     const sourceBindings = [{ path: specPath, sha256: input.expectedSpecSha256, role: 'spec' }];
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index 162180dfd660a6e041dd8108f0e6f3d08de5742b..340d629346b6cdad7b99a64b0a5ec55f679fe763 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -3522,6 +3522,41 @@ handoffCase("R7 D195: a command:<id> token must be registered in the calibration
+   });
+ });
+ 
++handoffCase("R8 C66 TE2 (AC-175): an unfilled {{MARKER}} in Spec prose is refused with its line (PLR-HANDOFF-PLACEHOLDER); code spans and fences are documentation", () => {
++  withHandoffFixture({ specText: handoffSpec("Owner: {{OWNER_NAME}} and {{DUE_DATE_2}}.") }, (fixture) => {
++    const result = fixture.inspect();
++    assert.equal(result.ok, false, JSON.stringify(result));
++    assert.equal(result.code, "PLR-HANDOFF-PLACEHOLDER");
++    assert.ok(handoff.PLAN_HANDOFF_CODES.includes("PLR-HANDOFF-PLACEHOLDER"));
++    assert.match(result.message, /\{\{OWNER_NAME\}\} \(line 10\)/u);
++    assert.match(result.message, /\{\{DUE_DATE_2\}\} \(line 10\)/u);
++    assert.match(handoff.planHandoffRefusal("submit-plan", result), /fill or delete each marker.*run submit-plan again/su);
++  });
++  withHandoffFixture({ specText: handoffSpec("Write `{{OWNER_NAME}}` in the template.", "", "```", "{{FENCED_MARKER}}", "```", "", "~~~md", "{{TILDE_MARKER}}", "~~~", "", "Lowercase {{slug}} and {{ SPACED }} are not template identifiers.") }, (fixture) => {
++    const result = fixture.inspect();
++    assert.equal(result.ok, true, JSON.stringify(result));
++    assert.equal(result.code, "PLR-HANDOFF-READY");
++  });
++  const many = Array.from({ length: 25 }, (_, index) => `{{M_${index}}}`).join("\n");
++  withHandoffFixture({ specText: handoffSpec(many) }, (fixture) => {
++    const result = fixture.inspect();
++    assert.equal(result.code, "PLR-HANDOFF-PLACEHOLDER");
++    assert.match(result.message, /25 unfilled/u);
++    assert.match(result.message, /\{\{M_19\}\} \(line 29\)/u);
++    assert.doesNotMatch(result.message, /M_20\}\}/u);
++  });
++});
++
++handoffCase("R9 C66 TE2: the shipped templates/spec.md itself is refused (proves the marker form matches)", () => {
++  const template = readFileSync(fileURLToPath(new URL("../../../templates/spec.md", import.meta.url)), "utf8");
++  withHandoffFixture({ specText: template }, (fixture) => {
++    const result = fixture.inspect();
++    assert.equal(result.ok, false, JSON.stringify(result));
++    assert.equal(result.code, "PLR-HANDOFF-PLACEHOLDER");
++    assert.match(result.message, /\{\{PLACEHOLDER\}\} \(line 23\)/u);
++  });
++});
++
+ assert.deepEqual(handoffFailures, [], `AC-264 plan-readiness hand-off cases failed: ${handoffFailures.join(" | ")}`);
+ console.log("AC-264 plan-readiness hand-off R1-R6 complete.");
+ 

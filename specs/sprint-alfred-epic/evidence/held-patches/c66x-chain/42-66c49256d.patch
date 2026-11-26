@@ -1,0 +1,372 @@
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index fb187832f33f6c2191c0bcf16e750de6504db464..9849c752ec5d86ba0153dec376ca0e7d0d90cc9e 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -176,6 +176,24 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+   };
+ }
+ 
++/**
++ * C66-TI T10 (PO decision 2026-11-24: expiry in local time first): the one line saying what is open for the PO. The State records no list of pending signing
++ * cards a read-only wait could use, so the line names this wait's own deadline only (local wall-clock time and zone first, then the stored UTC value) and says
++ * that no other pending decision is read here. A UTC or unknown zone shows UTC alone, never a guessed local time.
++ */
++export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
++  const deadlineIso = new Date(deadlineMs).toISOString();
++  const utc = `${deadlineIso.slice(0, 10)} ${deadlineIso.slice(11, 16)} UTC`;
++  let when = `${utc} (stored as ${deadlineIso})`;
++  if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
++    try {
++      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(deadlineMs)).map((part) => [part.type, part.value]));
++      when = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${deadlineIso})`;
++    } catch { /* an unknown zone keeps the UTC rendering */ }
++  }
++  return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${when}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
++}
++
+ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+ 
+ /** The mirror files of one signing kind (request, proof, authority, signer share one fixed name per repository), derived from the proof's own name. */
+@@ -199,7 +217,8 @@ export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DE
+   const deadline = started + timeoutSeconds * 1000;
+   // C29 (Codex run 3, C9; PO tile 2026-11-13 "bounded wait, silent"): every result labels the time it waited as PO wait, so a timeline or
+   // report nets it out of agent time instead of counting it as active work.
+-  const waited = () => ({ waitedSeconds: Math.max(0, Math.round((now() - started) / 1000)), waitClass: PROOF_WAIT_CLASS });
++  const openForPo = describeOpenForPo({ deadlineMs: deadline });
++  const waited = () => ({ waitedSeconds: Math.max(0, Math.round((now() - started) / 1000)), waitClass: PROOF_WAIT_CLASS, openForPo });
+   let last;
+   for (;;) {
+     last = observe(root, proof, subjectSha256);
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index 57bf7188d3cfaf7c8e916794063bdfc5803e365f..b602382d5f78730f0471652c6da633f73d001847 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -41,6 +41,14 @@ export function commitPipelineOwnedMessage({ agent, carried = false, acknowledge
+   return (agent ? body + AGENT_TRAILERS : body) + (agent ? "" : trailers ? "\n" : "") + trailers;
+ }
+ 
++/** C66-TI: the message of `register-feature-package.mjs --commit`: the same agent trailers as above, a registration subject; the last body paragraph is prose, so Git keeps the blank line before the trailers. */
++export function registrationCommitMessage() {
++  return "chore(pipeline): register the feature package\n\n"
++    + "Committed by register-feature-package.mjs --commit: exactly the paths that registration named in\n"
++    + "commitPaths (the feature manifest, the accepted delivery contract envelope and any generated pointer or record).\n"
++    + AGENT_TRAILERS;
++}
++
+ function parse(argv) {
+   const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
+   const flags = { dryRun: false, agent: undefined, acknowledge: [] };
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 2a11100b3607556cf2ef68130502415fbdd3f867..b034fcb5cad72ce6567416c97a20873c8ac57c07 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -1149,7 +1149,8 @@ test("NVA-SWEEP-F2: sign-intent --request reads the digest from a repo-root scra
+   }
+ });
+ 
+-import { signCommandForProof as c21fSignCommand, waitForSignedProof as c21fWaitForProof } from "../lib/signed-proof-wait.mjs";
++import { describeOpenForPo as c66tiDescribe, signCommandForProof as c21fSignCommand, waitForSignedProof as c21fWaitForProof } from "../lib/signed-proof-wait.mjs";
++import { runProofWait as c66tiRunProofWait } from "./proof-wait.mjs";
+ import { PO_APPROVAL_DIRECTORY_ENV as C21F_DIRECTORY_ENV } from "../lib/po-human-approval-read.mjs";
+ 
+ // The printed line carries no --directory: the PO's terminal resolves the key directory itself, so the run does the same.
+@@ -1186,6 +1187,47 @@ test("C21F: the printed signing command runs unchanged and ends the agent's wait
+   }
+ });
+ 
++// C66-TI T10 (AC-175 is the closest accepted criterion; PO decision 2026-11-24: expiry in local time first). No State reader of pending signing cards exists,
++// so the summary names this wait's own deadline only and says that no other pending decision is read here.
++test("C66TI-PW1: the open-for-PO line shows the deadline in local time first, then the stored UTC value, and says no other pending decision is read; a UTC zone shows UTC alone", () => {
++  const deadlineMs = Date.parse("2026-11-26T13:03:00.000Z");
++  const berlin = c66tiDescribe({ deadlineMs, timeZone: "Europe/Berlin" });
++  assert.equal(berlin.deadlineIso, "2026-11-26T13:03:00.000Z");
++  assert.match(berlin.summary, /14:03 local time \(Europe\/Berlin/u);
++  assert.ok(berlin.summary.indexOf("local time") < berlin.summary.indexOf("2026-11-26T13:03:00.000Z"), "local time comes first");
++  assert.match(berlin.summary, /no other pending decision is read here/u);
++  assert.equal(berlin.otherPendingRead, false);
++  const utc = c66tiDescribe({ deadlineMs, timeZone: "UTC" });
++  assert.doesNotMatch(utc.summary, /local time/u);
++  assert.match(utc.summary, /13:03 UTC/u);
++});
++
++test("C66TI-PW2: every wait result (present, timeout, stale) carries the open-for-PO summary bound to the wait's own deadline", () => {
++  let tick = 1_700_000_000_000;
++  const now = () => { tick += 1000; return tick - 1000; };
++  const base = { root: tmpdir(), proof: "scratch/x-proof-1.json", timeoutSeconds: 3, now, pause: () => {} };
++  const timeout = c21fWaitForProof({ ...base, observe: () => ({ state: "absent" }) });
++  assert.equal(timeout.code, "PROOF-WAIT-TIMEOUT");
++  assert.equal(timeout.openForPo.deadlineIso, new Date(1_700_000_000_000 + 3000).toISOString());
++  assert.match(timeout.openForPo.summary, /^Open for the PO: /u);
++  tick = 1_700_000_000_000;
++  const stale = c21fWaitForProof({ ...base, subjectSha256: "a".repeat(64), observe: () => ({ state: "stale", reason: "r" }) });
++  assert.equal(stale.code, "PROOF-WAIT-STALE"); assert.equal(typeof stale.openForPo.summary, "string");
++  tick = 1_700_000_000_000;
++  const present = c21fWaitForProof({ ...base, observe: () => ({ state: "present" }) });
++  assert.equal(present.status, "proof-present"); assert.equal(typeof present.openForPo.deadlineIso, "string");
++});
++
++test("C66TI-PW3: proof-wait prints the same summary in its one JSON line, read-only", () => {
++  let tick = 1_700_000_000_000;
++  let text = "";
++  const code = c66tiRunProofWait(["--root", tmpdir(), "--proof", "scratch/x-proof-1.json", "--timeout", "1"], (line) => { text += line; }, { now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }) });
++  assert.equal(code, 2);
++  const printed = JSON.parse(text);
++  assert.equal(printed.code, "PROOF-WAIT-TIMEOUT");
++  assert.match(printed.openForPo.summary, /no other pending decision is read here/u);
++});
++
+ test("C21F: a critical mirror has no sign-intent line, because sign-intent refuses its request; the wait names authorize-critical instead", { skip: REQUIRES_OPENSSL }, () => {
+   const dirs = fixtureDirs();
+   try {
+diff --git a/plugins/pipeline-core/scripts/proof-wait.mjs b/plugins/pipeline-core/scripts/proof-wait.mjs
+index d99d8293b2027c03fbd862380087af8c7e74874f..a901795a0f08d678fbf4357175a3e7de347e89fa 100644
+--- a/plugins/pipeline-core/scripts/proof-wait.mjs
++++ b/plugins/pipeline-core/scripts/proof-wait.mjs
+@@ -9,7 +9,7 @@
+ // C20 G20-30 (AC-108): the agent's own bounded wait for the PO's signature. A signing step names the exact proof path; after the PO
+ // runs the one signing command the agent runs this, and it returns as soon as that file exists as a well-formed signed proof, so the
+ // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
+-// does that), never prints the file. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present. Exit 2: refused, with a
++// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present. Exit 2: refused, with a
+ // typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-TIMEOUT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
+ import { realpathSync, statSync } from "node:fs";
+ import { resolve } from "node:path";
+diff --git a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+index 0c0952f19d2274c9f72ad04156d70cdff914f10c..1763f6d8f96346fe4ddd919873776d5f530c1d7d 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { createHash } from "node:crypto";
+-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import test from "node:test";
+@@ -19,7 +19,7 @@ import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session
+ import { addCriticDeltaRequest, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
+ import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+ import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+-import { REGISTER_FEATURE_PACKAGE_HELP, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
++import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
+ 
+ const SHIPPED_TEMPLATE = join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "default-push-threat-model.md");
+ 
+@@ -380,6 +380,66 @@ test("SUP10: the CLI accepts exactly --root <root> --supersedes <id> as the new
+   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /discard-feature/u);
+ });
+ 
++// C66-TI (AC-175 is the closest accepted criterion): --commit commits exactly the staged registration paths with the commit-pipeline-owned trailers.
++function gitRepo() {
++  const root = tempRoot();
++  const g = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
++  g("init", "-q"); g("config", "user.email", "t@example.invalid"); g("config", "user.name", "T"); g("config", "commit.gpgsign", "false");
++  put(root, "seed.txt", "seed\n"); g("add", "--", "seed.txt"); g("commit", "-q", "-m", "seed");
++  return { root, g };
++}
++const runCli = (argv) => { let text = ""; const code = runRegisterFeaturePackage(argv, (chunk) => { text += chunk; }); return { code, out: JSON.parse(text) }; };
++
++test("C66TI-1: --commit commits exactly the registration paths with both agent trailers and returns the commit id; an untracked foreign file stays out", () => {
++  const { root, g } = gitRepo();
++  put(root, "specs/f/lifecycle.json", "{}\n"); put(root, "specs/f/evidence/env.json", "{}\n"); put(root, "foreign.txt", "x\n");
++  const paths = ["specs/f/lifecycle.json", "specs/f/evidence/env.json"];
++  for (const path of paths) g("add", "--", path);
++  const result = commitStagedPaths(root, { status: "registered", commitPaths: paths, staged: paths });
++  assert.equal(result.status, "registered", JSON.stringify(result));
++  assert.equal(result.commit, g("rev-parse", "HEAD").stdout.trim());
++  assert.deepEqual(g("show", "--name-only", "--format=", "HEAD").stdout.trim().split("\n").sort(), ["specs/f/evidence/env.json", "specs/f/lifecycle.json"]);
++  assert.match(g("log", "-1", "--format=%B").stdout, /\n\nAI-Assisted: true\nDispatch: stage-0 \(elephant\)\n/u);
++  assert.match(g("status", "--porcelain").stdout, /^\?\? foreign\.txt$/mu);
++});
++
++test("C66TI-2: --commit refuses before any write when other paths are already staged, naming them; a clean index is accepted by the argument check", () => {
++  const { root, g } = gitRepo();
++  put(root, "other.txt", "o\n"); g("add", "--", "other.txt");
++  assert.deepEqual(otherStagedPaths(root), ["other.txt"]);
++  const refused = runCli(["--root", root, "--commit"]);
++  assert.equal(refused.code, 2); assert.equal(refused.out.code, "FPR-COMMIT-STAGED-OTHER"); assert.match(refused.out.reason, /other\.txt/u);
++  assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
++  g("reset", "-q", "--", "other.txt");
++  assert.equal(runCli(["--root", root, "--commit"]).out.code, "FPR-NO-APPROVED-PLAN", "accepted shape; the State is the next refusal");
++});
++
++test("C66TI-3: --commit is a last-argument flag like --stage: any other position is FPR-ARGS, and the help names it", () => {
++  const root = tempRoot();
++  for (const argv of [["--commit", "--root", root], ["--root", "--commit"], ["--root", root, "--commit", "--stage"], ["--root", root, "--commit", "extra"]]) {
++    const refusal = runCli(argv);
++    assert.equal(refusal.code, 2); assert.equal(refusal.out.code, "FPR-ARGS", JSON.stringify(argv));
++  }
++  assert.match(REGISTER_FEATURE_PACKAGE_HELP, /--commit/u);
++});
++
++test("C66TI-5: a commit that Git refuses (a failing pre-commit hook) is FPR-COMMIT-FAILED with status refused, the registration paths stay staged and HEAD does not move", () => {
++  const { root, g } = gitRepo();
++  put(root, ".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n"); chmodSync(join(root, ".git/hooks/pre-commit"), 0o755);
++  put(root, "specs/f/lifecycle.json", "{}\n"); g("add", "--", "specs/f/lifecycle.json");
++  const result = commitStagedPaths(root, { status: "registered", commitPaths: ["specs/f/lifecycle.json"], staged: ["specs/f/lifecycle.json"] });
++  assert.equal(result.status, "refused"); assert.equal(result.code, "FPR-COMMIT-FAILED"); assert.match(result.repair, /stay staged/u);
++  assert.deepEqual(otherStagedPaths(root), ["specs/f/lifecycle.json"]);
++  assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
++});
++
++test("C66TI-4: with nothing newly staged (an already-registered package) --commit makes no empty commit and says so", () => {
++  const { root, g } = gitRepo();
++  const result = commitStagedPaths(root, { status: "already-registered", commitPaths: ["seed.txt"], staged: ["seed.txt"] });
++  assert.equal(result.commit, null); assert.equal(result.status, "already-registered");
++  assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
++});
++
+ // C30J-J13 (AC-112 is the closest accepted criterion; consumer blocker 2026-11-17): an active feature has a DISCARDED predecessor whose registration is retained, both with
+ // a manifest and a Critic review unit. The review ran and was consumed, yet --add-review-lineage stopped FPR-LINEAGE-FEATURE-AMBIGUOUS (and the delta verb FPR-DELTA-FEATURE)
+ // because every feature with a review unit counted. The consumed packet's course claim names exactly one feature's course; the lineage verb now derives the feature from it.
+diff --git a/plugins/pipeline-core/scripts/register-feature-package.mjs b/plugins/pipeline-core/scripts/register-feature-package.mjs
+index f2cfbc43d0907cb64615533d62599338eccf247b..725bef5ee3d29fedd30f7f1aa32528c35e272431 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package.mjs
+@@ -3,7 +3,8 @@
+ //
+ // register-feature-package.mjs --root <root> [--add-review-unit | --add-diagnostic-evidence <path>] [--stage]
+ //
+-// `--stage` (last argument) stages exactly the `commitPaths` of the result; it never commits.
++// `--stage` (last argument) stages exactly the `commitPaths` of the result; it never commits. `--commit` (last argument, implies --stage) also commits
++// exactly those paths with the commit-pipeline-owned trailers (C66-TI).
+ //
+ // `--add-diagnostic-evidence <path>` (D165-CDR) registers a Critic diagnostic (a file under
+ // `specs/<feature>/evidence/`, produced by critic-diagnostic-evidence.mjs) and the log it names as
+@@ -35,10 +36,11 @@ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
+ import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage, writeCriticDeltaSkeleton } from "../lib/feature-package-registration.mjs";
++import { registrationCommitMessage } from "./commit-pipeline-owned.mjs";
+ import { readAcceptedDeliveryContract, readState } from "./pipeline-state.mjs";
+ 
+-function git(root, args) {
+-  return spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 10000 });
++function git(root, args, timeout = 10000) {
++  return spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout });
+ }
+ 
+ /** Commit order the operator must follow; the binding carries the candidate, so it comes last. */
+@@ -88,6 +90,9 @@ export const REGISTER_FEATURE_PACKAGE_HELP = [
+   "Add --stage as the LAST argument to stage exactly the paths the result names in commitPaths (the result then carries staged: [...]). It never commits and stages nothing else:",
+   "  your commit stays one `git commit -F scratch/<message>.txt` of what is staged, ending with both GIT-03 trailers (`AI-Assisted: true` and `Dispatch: stage-0 (elephant)`). Note: `commit-pipeline-owned.mjs` takes no file path arguments (passing a path under `specs/<feature>/evidence/` refuses CPO-ARGS).",
+   "",
++  "Add --commit as the LAST argument instead of --stage (it implies --stage) to also commit exactly those paths in the same call: one commit of commitPaths only, with the message and both GIT-03 trailers of commit-pipeline-owned.mjs (`AI-Assisted: true`, `Dispatch: stage-0 (elephant)`); the result carries commit: <id>.",
++  "  It refuses FPR-COMMIT-STAGED-OTHER before any write when other paths are already staged (naming them), never uses a wildcard add, and makes no empty commit when nothing new was staged.",
++  "",
+   "Feature-close audit route, package side (run in this order, nothing committed in between: the package candidate must equal HEAD):",
+   "  1. Produce passing Verify evidence for HEAD: verify-evidence-producer.mjs --root <root> --mode candidate --critic-packet-id <id> --out specs/<feature>/evidence/<name>.json",
+   "  2. Register it: register-feature-package.mjs --root <root> --add-verify-evidence specs/<feature>/evidence/<name>.json",
+@@ -161,15 +166,43 @@ export function stageCommitPaths(root, result) {
+   return { ...result, staged };
+ }
+ 
++/** C66-TI: the paths already staged in the index, or null when Git cannot say (the caller then refuses: nothing is guessed). */
++export function otherStagedPaths(root) {
++  const staged = git(root, ["diff", "--cached", "--name-only", "-z"]);
++  return staged.status === 0 && typeof staged.stdout === "string" ? staged.stdout.split("\0").filter(Boolean) : null;
++}
++
++/**
++ * `--commit` (C66-TI T1): commit exactly the paths this run staged, with the commit-pipeline-owned message and trailers. The pathspec names every
++ * path, so nothing else rides along; nothing staged (an already-registered package) makes no commit; a failure keeps the staged paths and says so.
++ */
++export function commitStagedPaths(root, result) {
++  if (result === null || typeof result !== "object" || result.status === "refused" || !Array.isArray(result.staged) || result.stageRefused !== undefined) return result;
++  if (git(root, ["diff", "--cached", "--quiet", "--", ...result.staged]).status === 0) return { ...result, commit: null, commitNote: "nothing newly staged: no commit made" };
++  const commit = git(root, ["commit", "-m", registrationCommitMessage(), "--", ...result.staged], 60000);
++  if (commit.status !== 0) return { ...result, status: "refused", code: "FPR-COMMIT-FAILED", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, repair: "the registration paths stay staged; fix the cause Git names and commit exactly commitPaths with git commit -F scratch/<message>.txt" };
++  const head = git(root, ["rev-parse", "HEAD"]);
++  return { ...result, commit: head.status === 0 ? head.stdout.trim() : null };
++}
++
+ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.write(text)) {
+   if (argv.length === 1 && argv[0] === "--help") { out(REGISTER_FEATURE_PACKAGE_HELP); return 0; }
+-  const stage = argv.length > 2 && argv.at(-1) === "--stage";
++  // C66-TI: `--commit` (last argument, implies --stage) stages and then commits exactly the registration paths.
++  const commit = argv.length > 2 && argv.at(-1) === "--commit";
++  const stage = commit || (argv.length > 2 && argv.at(-1) === "--stage");
+   if (stage) argv = argv.slice(0, -1);
+   // C30J-J13: an optional trailing `--feature <feature id>` names the feature course for the lineage and delta verbs only (it combines with nothing else).
+   let featureSelector = null;
+   if (argv.length > 4 && argv.at(-2) === "--feature") { featureSelector = argv.at(-1); argv = argv.slice(0, -2); }
+   let stagingRoot = null;
+-  const emit = (value) => `${JSON.stringify(stage && stagingRoot !== null ? stageCommitPaths(stagingRoot, value) : value)}\n`;
++  // `--commit` that could not stage or commit exits 2 although the registration itself succeeded: the caller must not read a missing commit as done.
++  let commitFailed = false;
++  const emit = (value) => {
++    const staged = stage && stagingRoot !== null ? stageCommitPaths(stagingRoot, value) : value;
++    const finished = commit && stagingRoot !== null ? commitStagedPaths(stagingRoot, staged) : staged;
++    if (commit && (finished?.code === "FPR-COMMIT-FAILED" || finished?.stageRefused !== undefined)) commitFailed = true;
++    return `${JSON.stringify(finished)}\n`;
++  };
+   const rootIndex = argv.indexOf("--root");
+   const rootValue = rootIndex >= 0 ? argv[rootIndex + 1] : undefined;
+   // PF-34: `--add-review-unit` adds the Critic review unit to a feature registered before it existed.
+@@ -200,6 +233,14 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
+     return 2;
+   }
+   stagingRoot = root;
++  if (commit) {
++    // Before any write: a commit of exactly the registration paths is only honest when the index holds nothing else.
++    const others = otherStagedPaths(root);
++    if (others === null || others.length > 0) {
++      out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-COMMIT-STAGED-OTHER", reason: others === null ? "git could not list the staged paths" : `--commit needs an index with nothing else staged; already staged: ${others.slice(0, 8).join(", ")}${others.length > 8 ? ", ..." : ""}`, repair: "commit or unstage those paths first (git restore --staged -- <path>), or register with --stage and commit by hand; nothing was written" })}\n`);
++      return 2;
++    }
++  }
+   const read = readState(root);
+   if (read?.status !== "ok") {
+     out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-NO-APPROVED-PLAN", reason: "the project authority State is unavailable; run set-feature, submit-plan, present-plan and approve-plan first", stateStatus: read?.status ?? null })}\n`);
+@@ -208,42 +249,42 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
+   if (writeSkeleton) {
+     const written = writeCriticDeltaSkeleton({ root, inputPath: argv[3], state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
+     out(emit(written));
+-    return written.status === "refused" ? 2 : 0;
++    return written.status === "refused" || commitFailed ? 2 : 0;
+   }
+   if (addDelta) {
+     const added = addCriticDeltaRequest({ root, inputPath: argv[3], readAcceptedDeliveryContract, confirmFullRound: argv[4] === "--confirm-full-round", state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
+     out(emit(added));
+-    return added.status === "refused" ? 2 : 0;
++    return added.status === "refused" || commitFailed ? 2 : 0;
+   }
+   if (addAddendum) {
+     const added = addSpecAddendum({ root, state: read.state, approvalPath: argv[3], readAcceptedDeliveryContract });
+     out(emit(added));
+-    return added.status === "refused" ? 2 : 0;
++    return added.status === "refused" || commitFailed ? 2 : 0;
+   }
+   if (addLineage) {
+     const added = addCriticReviewLineage({ root, packetId: argv[4], readAcceptedDeliveryContract, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
+     out(emit(added));
+-    return added.status === "refused" ? 2 : 0;
++    return added.status === "refused" || commitFailed ? 2 : 0;
+   }
+   if (addDiagnostic) {
+     const added = addCriticDiagnosticEvidence({ root, state: read.state, path: argv[3], readAcceptedDeliveryContract });
+     out(emit(added));
+-    return added.status === "refused" ? 2 : 0;
++    return added.status === "refused" || commitFailed ? 2 : 0;
+   }
+   if (addVerify) {
+     const added = addVerifyEvidence({ root, state: read.state, path: argv[3], readAcceptedDeliveryContract });
+     out(emit(added));
+-    return added.status === "refused" ? 2 : 0;
++    return added.status === "refused" || commitFailed ? 2 : 0;
+   }
+   if (addReviewUnit) {
+     const added = addCriticReviewUnit({ root, state: read.state, readAcceptedDeliveryContract });
+     out(emit(added));
+-    return added.status === "refused" ? 2 : 0;
++    return added.status === "refused" || commitFailed ? 2 : 0;
+   }
+   const result = registerFeaturePackage({ root, state: read.state, readAcceptedDeliveryContract, ...(withSupersedes ? { supersedes: argv[3] } : {}) });
+   const printed = result.status === "registered" || result.status === "already-registered" ? { ...result, ...commitPlan(root, result) } : result;
+   out(emit(printed));
+-  return result.status === "refused" ? 2 : 0;
++  return result.status === "refused" || commitFailed ? 2 : 0;
+ }
+ 
+ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

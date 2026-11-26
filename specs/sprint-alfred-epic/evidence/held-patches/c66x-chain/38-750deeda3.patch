@@ -1,0 +1,542 @@
+diff --git a/plugins/pipeline-core/lib/critic-delta-targets.mjs b/plugins/pipeline-core/lib/critic-delta-targets.mjs
+index ac841f92d6eab19a147d39d256e73d5d601473d4..083be279f26cc46a0f75759c0255540e4890ce74 100644
+--- a/plugins/pipeline-core/lib/critic-delta-targets.mjs
++++ b/plugins/pipeline-core/lib/critic-delta-targets.mjs
+@@ -91,6 +91,14 @@ export function sanitizePriorFindingsToTargets(parentPacketId, rawFindings = [])
+   return targets;
+ }
+ 
++/** The sorted, unique paths of a recorded `unreviewedEntries` list; empty for anything that is not a well-formed list (a malformed record narrows nothing and adds nothing). */
++function unreviewedPathsOf(entries) {
++  if (!Array.isArray(entries)) return [];
++  const paths = new Set();
++  for (const entry of entries) for (const path of Array.isArray(entry?.paths) ? entry.paths : []) if (typeof path === "string" && path !== "") paths.add(path);
++  return [...paths].sort();
++}
++
+ /** Locate the consumed parent packet whose `candidate.commit === base` to extract structural prior targets. */
+ export function findConsumedParentFindings(controlRoot, baseCommit) {
+   if (typeof controlRoot !== "string" || !existsSync(controlRoot) || typeof baseCommit !== "string") {
+@@ -104,7 +112,9 @@ export function findConsumedParentFindings(controlRoot, baseCommit) {
+       const parsed = JSON.parse(readFileSync(resultPath, "utf8"));
+       const body = parsed?.body ?? parsed;
+       if (body?.candidate?.commit === baseCommit && Array.isArray(body?.verdict?.findings)) {
+-        return { parentPacketId: name, findings: body.verdict.findings };
++        // C66 TF1 (3): the entries the round recorded as unreviewed, with the base of the range the round reviewed (the full round-1 range starts there).
++        const unreviewed = unreviewedPathsOf(body.unreviewedEntries);
++        return { parentPacketId: name, findings: body.verdict.findings, ...(unreviewed.length === 0 || typeof body.reviewRange?.base !== "string" ? {} : { unreviewedPaths: unreviewed, round1Base: body.reviewRange.base }) };
+       }
+     }
+   } catch {
+@@ -123,9 +133,18 @@ export function deriveCriticDeltaTargets({
+   excludedPaths = new Set(),
+   directConsequencePaths = [],
+ } = {}) {
+-  const { changedPaths, diffHunks } = extractGitDiffHunks(root, base, candidate, excludedPaths);
++  let { changedPaths, diffHunks } = extractGitDiffHunks(root, base, candidate, excludedPaths);
+   const parent = findConsumedParentFindings(controlRoot, base);
+   const targets = sanitizePriorFindingsToTargets(parent.parentPacketId, parent.findings);
++  // C66 TF1 (3): the entries a split round left unreviewed enter this delta scope, reviewed against the FULL round-1 range (the base of that round to this candidate), not only the correction
++  // diff: their paths join `changedPaths` and their hunks are those of the full range. A path the bound exclusions leave out stays out.
++  const unreviewedPaths = (parent.unreviewedPaths ?? []).filter((path) => !excludedPaths.has(path));
++  if (unreviewedPaths.length > 0) {
++    const full = extractGitDiffHunks(root, parent.round1Base, candidate, excludedPaths);
++    const wanted = new Set(unreviewedPaths.filter((path) => full.changedPaths.includes(path)));
++    changedPaths = [...new Set([...changedPaths, ...wanted])].sort();
++    diffHunks = [...diffHunks.filter((hunk) => !wanted.has(hunk.path)), ...full.diffHunks.filter((hunk) => wanted.has(hunk.path))];
++  }
+   const core = {
+     schema: CRITIC_DELTA_TARGETS_SCHEMA,
+     round,
+@@ -136,6 +155,7 @@ export function deriveCriticDeltaTargets({
+     directConsequencePaths: [...new Set(directConsequencePaths)].sort(),
+     targets,
+     diffHunks,
++    ...(unreviewedPaths.length === 0 ? {} : { unreviewedPaths }),
+   };
+   const digestSha256 = createHash("sha256").update(JSON.stringify(core), "utf8").digest("hex");
+   return { ...core, digestSha256 };
+diff --git a/plugins/pipeline-core/lib/critic-session-result.mjs b/plugins/pipeline-core/lib/critic-session-result.mjs
+index f18207bab97e6fd7d66234bd36523167f3a3f1c8..e49063111872a87a0d4af33ad429626e81029a00 100644
+--- a/plugins/pipeline-core/lib/critic-session-result.mjs
++++ b/plugins/pipeline-core/lib/critic-session-result.mjs
+@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
+ import { criticRoundPassed } from "./critic-round-pass.mjs";
+ import { SESSION_PACKET_BINDING_SCHEMA, canonicalJson, packetDigestMatches, sha256 } from "./critic-packet-preflight-read.mjs";
+-import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SHA256, PO_EXCEPTION_SESSION_ID, exact, fail, independenceFlagsConsistent, validPoExceptionFragment } from "./session-critic-finalizer-read.mjs";
++import { SESSION_CRITIC_RECEIPT_SCHEMA, SESSION_CRITIC_ASSURANCE, SHA256, PO_EXCEPTION_SESSION_ID, exact, fail, independenceFlagsConsistent, validPoExceptionFragment, validUnreviewedEntries } from "./session-critic-finalizer-read.mjs";
+ 
+ export const SESSION_CRITIC_RESULT_SCHEMA = "pipeline.session-critic-result.v1";
+ const VERDICT_SCHEMA = JSON.parse(readFileSync(new URL("../scripts/critic-verdict.schema.json", import.meta.url), "utf8"));
+@@ -28,7 +28,9 @@ export function validateResult(result, packet, packetDigest = sha256(canonicalJs
+   // C33A: a PO exception result carries the optional fragment; a round-scope one has no verdict at all (no Critic ran), an entries-scope one keeps the merged verdict of the returned entries.
+   const exception = result?.poException;
+   const verdictless = exception?.scope?.kind === "round";
+-  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
++  if (!exact(result, [...(verdictless ? RESULT_KEYS.filter((key) => key !== "verdict") : RESULT_KEYS), ...["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(result ?? {}, key))]) || !(result.splitSha256 === undefined || SHA256.test(result.splitSha256)) || result.schema !== SESSION_CRITIC_RESULT_SCHEMA
++    // C66 TF1: recorded unreviewed entries belong to a split round with a verdict, are well formed and make the round a non-pass (an unreviewed entry is never treated as passed).
++    || (Object.hasOwn(result, "unreviewedEntries") && (!validUnreviewedEntries(result.unreviewedEntries) || result.splitSha256 === undefined || verdictless || result.verdict?.pass !== false))
+     || result.packetId !== packet.packetId || result.packetDigest !== packetDigest
+     || !exact(sessionBinding, Object.hasOwn(sessionBinding ?? {}, "modelRole")
+       ? ["schema", "sessionId", "preflightSha256", "assurance", "freshContext", "historyInherited", "mayDelegate", "modelRole"]
+@@ -60,9 +62,10 @@ export function receiptFor(result) {
+     // C33A: a PO exception receipt binds the digest of the exception request as its verdict digest; the exception never overrules the real verdict of the entries that did return.
+     verdictSha256: exception === undefined ? sha256(canonicalJson(result.verdict)) : exception.requestSha256,
+     findingCount: (result.verdict?.findings.length ?? 0) + (exception?.openFindings.length ?? 0),
+-    reviewPass: exception?.scope.kind === "round" ? true : criticRoundPassed(result.verdict),
++    reviewPass: exception?.scope.kind === "round" ? true : Object.hasOwn(result, "unreviewedEntries") ? false : criticRoundPassed(result.verdict),
+     ...(Object.hasOwn(result, "independence") ? { independence: result.independence } : {}),
+     ...(Object.hasOwn(result, "splitSha256") ? { splitSha256: result.splitSha256 } : {}),
++    ...(Object.hasOwn(result, "unreviewedEntries") ? { unreviewedEntries: result.unreviewedEntries } : {}),
+     ...(exception === undefined ? {} : { poException: exception }),
+   });
+ }
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 3a49ee281d5ed8f8292d93f7144022f50f8e1832..c5cb1842a2a2316147725df4f0ea52282da685a0 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -302,6 +302,8 @@ function priorFindingPaths(root, base) {
+       const parsed = JSON.parse(readFileSync(join(store, name, "result.json"), "utf8"));
+       const body = parsed?.body ?? parsed;
+       if (body?.candidate?.commit !== base || !Array.isArray(body?.verdict?.findings)) continue;
++      // C66 TF1 (3): a round with unreviewed entries is not a finding-set round: its unreviewed entries are exempt from the single-Critic collapse (an empty set collapses nothing).
++      if (Array.isArray(body.unreviewedEntries) && body.unreviewedEntries.length > 0) return cited;
+       for (const finding of body.verdict.findings) for (const { path } of extractFindingCitations(finding)) cited.add(path);
+       return cited;
+     }
+@@ -546,8 +548,11 @@ export function splitChildUnusable(split, entryId, verdict) {
+  * findings cite only paths of another entry, and a finding id that appears twice. Never throws.
+  * @returns `{ ok: true, verdict, findingIds }` or `{ ok: false, code, message }`
+  */
+-export function mergeSplitVerdicts(split, children, exception = null) {
++export function mergeSplitVerdicts(split, children, exception = null, options = null) {
+   try {
++    // C66 TF1 (1): `options.partial === true` merges the USABLE children only. Every entry without a usable return (no child, or an unusable one: `splitChildUnusable`) is returned in
++    // `unreviewed` as `{ entryId, paths }` and the merged verdict is never a pass; at least one usable child is required. Every other refusal below stands.
++    const partial = options?.partial === true;
+     const problem = criticSplitProblem(split);
+     if (problem !== null) return fail("CSM-SPLIT-INVALID", problem, "pass the split object exactly as the Critic preflight printed it");
+     // C33A (PO exception, scope entries): `exception` is `{ entries }` of a VERIFIED exception (the caller checked its approval). The named entries take no child verdict: an entry whose
+@@ -568,7 +573,10 @@ export function mergeSplitVerdicts(split, children, exception = null) {
+       if (byEntry.has(entryId)) return fail("CSM-CHILD-DUPLICATE", `two child verdicts were given for entry ${entryId}`, `one Critic per entry decides (a fresh Critic's return replaces an earlier one only when that earlier return is unusable); ${NEXT_ROUND}`);
+       byEntry.set(entryId, verdict);
+     }
+-    const reviewed = split.entries.filter((entry) => !excepted.includes(entry.id));
++    const covered = split.entries.filter((entry) => !excepted.includes(entry.id));
++    const unreviewedEntries = partial ? covered.filter((entry) => !byEntry.has(entry.id) || splitChildUnusable(split, entry.id, byEntry.get(entry.id)) !== null) : [];
++    const reviewed = covered.filter((entry) => !unreviewedEntries.includes(entry));
++    if (partial && reviewed.length === 0) return fail("CSM-CHILD-MISSING", "no usable child verdict was given for any entry", "a partial round needs at least one entry reviewed by a usable return; dispatch the Critics, or start a fresh Critic for the entries whose return is unusable");
+     const missing = reviewed.filter((entry) => !byEntry.has(entry.id)).map((entry) => entry.id);
+     if (missing.length > 0) return fail("CSM-CHILD-MISSING", `no child verdict for entry ${missing.join(", ")}`, `dispatch one Critic per split entry and pass every verdict (${missing.join(", ")} still missing); where a return of an entry was lost to a briefing defect (a reference that does not resolve), ${splitRerunRoute(missing[0])} instead of redoing the round`);
+     const seen = new Map();
+@@ -588,13 +596,17 @@ export function mergeSplitVerdicts(split, children, exception = null) {
+     const ordered = reviewed.map((entry) => byEntry.get(entry.id));
+     const findings = ordered.flatMap((verdict) => verdict.findings).map((finding, index) => ({ finding, index }))
+       .sort((left, right) => SEVERITY_RANK[left.finding.severity] - SEVERITY_RANK[right.finding.severity] || left.index - right.index).map(({ finding }) => finding);
+-    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }), verdict: {
++    const open = unreviewedEntries.length > 0;
++    // C66 TF1 (1): a round with an unreviewed entry is never a pass and never "consistent": the worst trajectory of the usable children, at least "not verifiable", and the entries named in the evidence.
++    const worst = ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0];
++    return { ok: true, findingIds: [...seen.keys()], ...(excepted.length === 0 ? {} : { excepted: [...excepted] }),
++      ...(open ? { unreviewed: unreviewedEntries.map((entry) => ({ entryId: entry.id, paths: [...entry.paths] })) } : {}), verdict: {
+       findings,
+       deliberately_not_flagged: unique(ordered.flatMap((verdict) => verdict.deliberately_not_flagged)),
+-      trajectory_verdict: ordered.map((verdict) => verdict.trajectory_verdict).sort((left, right) => TRAJECTORY_RANK[right] - TRAJECTORY_RANK[left])[0],
+-      trajectory_evidence: ordered.map((verdict) => verdict.trajectory_evidence).join("\n"),
++      trajectory_verdict: open && TRAJECTORY_RANK[worst] < TRAJECTORY_RANK["not verifiable"] ? "not verifiable" : worst,
++      trajectory_evidence: [...ordered.map((verdict) => verdict.trajectory_evidence), ...(open ? [`unreviewed entries (no usable return): ${unreviewedEntries.map((entry) => entry.id).join(", ")}`] : [])].join("\n"),
+       briefing_violations: unique(ordered.flatMap((verdict) => verdict.briefing_violations)),
+-      pass: ordered.every((verdict) => verdict.pass),
++      pass: !open && ordered.every((verdict) => verdict.pass),
+     } };
+   } catch { return fail("CSM-SPLIT-INVALID", "the split or a child verdict could not be read", "pass the split and the verdicts exactly as printed and returned"); }
+ }
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index 3b8b18942abac316addb246967fdf0e3d74978f2..c380a98560c4a6a3accd38eb27248832df7127d1 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -428,3 +428,112 @@ test("C66 CD1 (4) the one-entry delta keeps the one-Critic file bound: more chan
+     assert.ok(split.entries.every((entry) => entry.paths.length <= SPLIT_MAX_CHANGED_FILES));
+   } finally { rmSync(fx.root, { recursive: true, force: true }); }
+ });
++
++// C66 TF1 (AC-175, existing accepted criterion; PO decision 2026-11-25: a split round with partly usable returns counts as round 1, its unreviewed entries enter the delta scope).
++// Criterion-bound cases written before the code. Coverage never shrinks: every entry is reviewed by a usable child or listed as unreviewed; ADR-0110 stays the only way to skip an entry.
++const tf1Split = () => ({ ...cd1Split(), changedFileCount: 3, entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs", "src/b2.mjs"]), cd1Entry("c", ["src/c.mjs"])] });
++const PARTIAL = { partial: true };
++const tf1Major = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
++
++test("C66 TF1 (1) a partial merge takes the usable children, lists every entry without a usable return as unreviewed with its paths, and is never a pass", () => {
++  const split = tf1Split();
++  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }], null, PARTIAL);
++  assert.equal(merged.ok, true, JSON.stringify(merged));
++  assert.deepEqual(merged.unreviewed, [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }, { entryId: "c", paths: ["src/c.mjs"] }]);
++  assert.equal(merged.verdict.pass, false, "an unreviewed entry is never treated as passed");
++  assert.notEqual(merged.verdict.trajectory_verdict, "consistent");
++  assert.match(merged.verdict.trajectory_evidence, /unreviewed[\s\S]*b[\s\S]*c/u, "the merged evidence names the unreviewed entries");
++  // Without the partial option the merge refuses a missing child exactly as before.
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }]).code, "CSM-CHILD-MISSING");
++  // A partial merge with nothing unreviewed is the plain merge, byte for byte (no unreviewed key, pass kept).
++  const all = [["a"], ["b"], ["c"]].map(([id]) => ({ entryId: id, verdict: cd1Verdict(id) }));
++  const plain = splitLib.mergeSplitVerdicts(split, all);
++  assert.deepEqual(splitLib.mergeSplitVerdicts(split, all, null, PARTIAL), plain);
++  assert.equal(plain.verdict.pass, true);
++});
++
++test("C66 TF1 (1) a FAIL child stays FAIL in a partial merge; an unusable child counts as unreviewed; no usable child, an unattributed child or a duplicate still refuses", () => {
++  const split = tf1Split();
++  const fail = cd1Verdict("a", { pass: false, findings: [tf1Major] });
++  const failed = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: fail }, { entryId: "b", verdict: cd1Verdict("b") }], null, PARTIAL);
++  assert.equal(failed.ok, true);
++  assert.equal(failed.verdict.pass, false);
++  assert.deepEqual(failed.verdict.findings, [tf1Major], "the FAIL child's finding is kept");
++  assert.deepEqual(failed.unreviewed.map((item) => item.entryId), ["c"]);
++  // The pass-true-against-a-major return of b is unusable (CSM-CHILD-INVALID): in a partial merge b is unreviewed, its findings are dropped with it.
++  const contradiction = cd1Verdict("b", { findings: [{ ...tf1Major, evidence: "src/b.mjs:2" }] });
++  assert.equal(splitLib.splitChildUnusable(split, "b", contradiction), "CSM-CHILD-INVALID");
++  const dropped = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "b", verdict: contradiction }, { entryId: "c", verdict: cd1Verdict("c") }], null, PARTIAL);
++  assert.equal(dropped.ok, true, JSON.stringify(dropped));
++  assert.deepEqual(dropped.unreviewed.map((item) => item.entryId), ["b"]);
++  assert.deepEqual(dropped.verdict.findings, []);
++  assert.equal(dropped.verdict.pass, false);
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "b", verdict: contradiction }, { entryId: "c", verdict: cd1Verdict("c") }]).code, "CSM-CHILD-INVALID", "the plain merge still refuses it");
++  // At least one usable child is needed: nothing reviewed is not a partial round.
++  assert.equal(splitLib.mergeSplitVerdicts(split, [], null, PARTIAL).code, "CSM-CHILD-MISSING");
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "b", verdict: contradiction }], null, PARTIAL).code, "CSM-CHILD-MISSING");
++  // The other refusals stay: a duplicate child, an unknown entry, a usable child that does not start with its own scope marker.
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "a", verdict: cd1Verdict("a") }], null, PARTIAL).code, "CSM-CHILD-DUPLICATE");
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "zz", verdict: cd1Verdict("a") }], null, PARTIAL).code, "CSM-CHILD-UNKNOWN");
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a", { trajectory_evidence: "no marker" }) }], null, PARTIAL).code, "CSM-CHILD-UNATTRIBUTED");
++});
++
++test("C66 TF1 (1) an entry a PO exception names is not unreviewed; the entries beyond it without a usable return still are", () => {
++  const split = tf1Split();
++  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }], { entries: ["b"] }, PARTIAL);
++  assert.equal(merged.ok, true, JSON.stringify(merged));
++  assert.deepEqual(merged.unreviewed.map((item) => item.entryId), ["c"]);
++  assert.deepEqual(merged.excepted, ["b"]);
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a") }, { entryId: "c", verdict: cd1Verdict("c") }], { entries: ["b"] }, PARTIAL).unreviewed, undefined);
++});
++
++// The same packet id is rewritten, so a later call replaces the earlier prior round.
++function tf1PriorResult(root, base, round1Base, unreviewed, evidences = []) {
++  const common = git(root, ["rev-parse", "--git-common-dir"]);
++  const dir = join(root, common, "agent-pipeline", "critic-packets", "e".repeat(32));
++  mkdirSync(dir, { recursive: true });
++  const findings = evidences.map((evidence) => ({ severity: "major", gap: "g", risk: "r", evidence, spec_ref: "AC-1" }));
++  writeFileSync(join(dir, "result.json"), JSON.stringify({ candidate: { commit: base }, reviewRange: { base: round1Base, commit: base }, verdict: { findings }, ...(unreviewed === undefined ? {} : { unreviewedEntries: unreviewed }) }));
++  return join(root, common, "agent-pipeline", "critic-packets");
++}
++
++test("C66 TF1 (3) the unreviewed entries of the consumed round are exempt from the single-Critic collapse of a delta round", () => {
++  const fx = rangeFixture(many(15, 300));
++  try {
++    const delta = { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } };
++    const paths = Object.keys(fx.files);
++    const cited = paths.map((path) => `${path}:3`);
++    tf1PriorResult(fx.root, fx.result.base.commit, "f".repeat(40), undefined, cited);
++    assert.equal(buildCriticSplit({ root: fx.root, result: delta }), null, "SETUP: the CD1 collapse applies to a prior round without unreviewed entries");
++    tf1PriorResult(fx.root, fx.result.base.commit, "f".repeat(40), [{ entryId: "b", paths: [paths[0]] }], cited);
++    assert.ok(buildCriticSplit({ root: fx.root, result: delta }) !== null, "the same prior round with unreviewed entries is not collapsed into one Critic");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 TF1 (3) deriveCriticDeltaTargets adds the unreviewed paths and reviews them against the FULL round-1 range, not only the correction diff", async () => {
++  const { deriveCriticDeltaTargets } = await import("./critic-delta-targets.mjs");
++  const root = mkdtempSync(join(tmpdir(), "critic-delta-tf1-"));
++  try {
++    git(root, ["init", "-q"]);
++    mkdirSync(join(root, "src"), { recursive: true });
++    writeFileSync(join(root, "README.md"), "x\n");
++    const round1Base = commit(root, "round1-base");
++    writeFileSync(join(root, "src", "x.mjs"), lines(20));
++    writeFileSync(join(root, "src", "y.mjs"), lines(30));
++    const round1 = commit(root, "round1-candidate");
++    writeFileSync(join(root, "src", "x.mjs"), `${lines(20)}export const fixed = 1;\n`);
++    const corrected = commit(root, "correction");
++    const controlRoot = tf1PriorResult(root, round1, round1Base, [{ entryId: "b", paths: ["src/y.mjs"] }]);
++    const manifest = deriveCriticDeltaTargets({ root, base: round1, candidate: corrected, round: 2, controlRoot });
++    assert.deepEqual(manifest.unreviewedPaths, ["src/y.mjs"]);
++    assert.deepEqual(manifest.changedPaths, ["src/x.mjs", "src/y.mjs"], "the unreviewed path joins the delta scope although the correction did not touch it");
++    assert.ok(manifest.diffHunks.some((hunk) => hunk.path === "src/y.mjs" && hunk.newStart === 1 && hunk.newLines === 30), "its hunks are those of the full round-1 range");
++    assert.ok(manifest.diffHunks.some((hunk) => hunk.path === "src/x.mjs" && hunk.newStart === 21), "the correction diff keeps its own hunks");
++    assert.equal(JSON.stringify(manifest).includes("round1-candidate"), false, "still prose-free");
++    // A parent without unreviewed entries yields the manifest of today: no new key.
++    const plain = tf1PriorResult(root, round1, round1Base, undefined);
++    const unchanged = deriveCriticDeltaTargets({ root, base: round1, candidate: corrected, round: 2, controlRoot: plain });
++    assert.equal(Object.hasOwn(unchanged, "unreviewedPaths"), false);
++    assert.deepEqual(unchanged.changedPaths, ["src/x.mjs"]);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs b/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+index 4bd3b657d85c8136dc2b38b167a6c9522c099153..d25c334e40de240a0fd5a93d475047fd15dbcf46 100644
+--- a/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
++++ b/plugins/pipeline-core/lib/session-critic-finalizer-read.mjs
+@@ -77,12 +77,25 @@ export function validPoExceptionFragment(fragment) {
+     && SHA256.test(fragment.approvalSha256) && SHA256.test(fragment.requestSha256) && PO_EXCEPTION_MODES.includes(fragment.mode)
+     && validPoExceptionReason(fragment.reason) && validPoExceptionScope(fragment.scope) && validPoExceptionFindings(fragment.openFindings);
+ }
++/**
++ * C66 TF1 (1): the optional `unreviewedEntries` of a result and receipt: the split entries of a partly finalized round that had no usable child return, each as `{ entryId, paths }`.
++ * One to 256 entries with unique ids, each with one to 4096 unique non-empty one-line paths. The binding rules (split round, never a pass) are checked by the two callers.
++ */
++export function validUnreviewedEntries(entries) {
++  return Array.isArray(entries) && entries.length >= 1 && entries.length <= 256
++    && entries.every((entry) => exact(entry, ["entryId", "paths"]) && typeof entry.entryId === "string" && PO_EXCEPTION_ENTRY_ID.test(entry.entryId)
++      && Array.isArray(entry.paths) && entry.paths.length >= 1 && entry.paths.length <= 4096 && new Set(entry.paths).size === entry.paths.length
++      && entry.paths.every((path) => typeof path === "string" && path.length >= 1 && path.length <= 500 && !/[\u0000-\u001f\u007f]/u.test(path)))
++    && new Set(entries.map((entry) => entry.entryId)).size === entries.length;
++}
+ export function validateSessionCriticReceipt(receipt) {
+   // G20-72: a split round's receipt also carries the digest of the split its admission bound; a receipt without it verifies exactly as before.
+-  const optionalKeys = ["independence", "splitSha256", "poException"].filter((key) => Object.hasOwn(receipt ?? {}, key));
++  const optionalKeys = ["independence", "splitSha256", "poException", "unreviewedEntries"].filter((key) => Object.hasOwn(receipt ?? {}, key));
+   const exception = receipt?.poException;
+   if (!exact(receipt, [...RECEIPT_KEYS, ...optionalKeys]) || receipt.schema !== SESSION_CRITIC_RECEIPT_SCHEMA
+     || !(receipt.splitSha256 === undefined || SHA256.test(receipt.splitSha256))
++    // C66 TF1: recorded unreviewed entries belong to a split round, are well formed and make the round a non-pass.
++    || (Object.hasOwn(receipt, "unreviewedEntries") && (!validUnreviewedEntries(receipt.unreviewedEntries) || receipt.splitSha256 === undefined || receipt.reviewPass !== false || exception?.scope?.kind === "round"))
+     // C33A: the fragment, the independence value and the session id come together; a round-scope exception is graded PASS and counts its open findings, no more.
+     || (exception !== undefined && (!validPoExceptionFragment(exception) || !PO_EXCEPTION_SESSION_ID.test(receipt.session?.id ?? "")
+       || receipt.verdictSha256 !== exception.requestSha256 || !Number.isSafeInteger(receipt.findingCount) || receipt.findingCount < exception.openFindings.length
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index 00a888b5b886b33ffc810a098032ee31c72fde82..d21faa7a442dcdf0f58f5854558cae317562804c 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -6,6 +6,9 @@
+  * Usage: node critic-split-merge.mjs --root <repo> --packet <packetId> [--out <merged verdict file>]
+  *    or: node critic-split-merge.mjs --root <repo> --split <split file> --child <entryId>=<verdict file> [--child ...] [--out <merged verdict file>]
+  *
++ * `--partial` (either form, no value; C66 TF1): merge only the USABLE children; every entry without a usable return is listed in `unreviewedEntries` (entry id and paths) and the merged verdict is
++ * never a pass. At least one usable child is required. Without it a missing or unusable child refuses as before.
++ *
+  * `--packet` reads the admitted split and every child's verdict from the packet's Source return records, so no verdict is copied by hand (candidate 21b). The second form is for a
+  * child that has no Source return.
+  *
+@@ -62,7 +65,9 @@ function problemText(problems) {
+  * (SCF-SPLIT-CHILD-MISSING), so no acknowledgement closes a partial round. The packet route only: the hand-fed route may hold no record at all.
+  */
+ const MISSING_CHILD_ROUTE_TAIL = " Where the repair does not apply (or on a runner without the budget guard), the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
+-const FREE_TEXT_REFUSED = ". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
++// C66 TF1 (2): the alternative to another Critic run for an entry that has no usable return: merge the usable children (the finalizer takes that round as round 1; every entry without a usable return is recorded as unreviewed and enters the next delta round).
++const PARTIAL_ROUTE = " Or merge only the usable children with --partial: each entry without a usable return is recorded as unreviewed and is reviewed in the next delta round; that round is never a pass.";
++const FREE_TEXT_REFUSED =". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
+ 
+ /**
+  * C33-CRR1 (PO 2026-11-20): the generated repair resume of ONE Critic whose final message failed the verdict schema. The grant carries the code as its reason (closed set in
+@@ -95,7 +100,7 @@ function readJsonFile(root, path, label) {
+ /** What follows the library message of a refusal: the repair route of the two schema codes; the packet route also names the problems and the fresh-Critic and acknowledgement facts. */
+ function mergeRepairSuffix(code, input, root, cause) {
+   if (cause === "briefing-violation") return ""; // C66 WP-7: the library message already names the repair (briefing, then rerun of that entry); a resume cannot fix a defective briefing
+-  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}` : repairRoute(code, root);
++  if (code === "CSM-CHILD-MISSING") return input.problems !== undefined ? `${input.problems}${FREE_TEXT_REFUSED}${repairRoute(code, root)}${MISSING_CHILD_ROUTE_TAIL}${PARTIAL_ROUTE}` : `${repairRoute(code, root)}${PARTIAL_ROUTE}`;
+   if (code === "CSM-CHILD-INVALID" || code === "CSM-CHILD-OUT-OF-SCOPE") return repairRoute(code, root);
+   return "";
+ }
+@@ -108,6 +113,13 @@ export function runCriticSplitMergeCli(argv) {
+     const flags = { child: [] };
+     for (let index = 0; index < argv.length; index += 2) {
+       const flag = argv[index], value = argv[index + 1];
++      // C66 TF1 (2): `--partial` is the one flag without a value.
++      if (flag === "--partial") {
++        if (flags.partial === true) throw new MergeUsageError(`--partial was given twice; repair: ${USAGE}`);
++        flags.partial = true;
++        index -= 1;
++        continue;
++      }
+       if (!["--root", "--packet", "--split", "--child", "--out", "--po-exception"].includes(flag) || typeof value !== "string") throw new MergeUsageError(`unknown or valueless argument ${JSON.stringify(String(flag).slice(0, 40))}; repair: ${USAGE}`);
+       if (flag === "--child") flags.child.push(value);
+       else if (Object.hasOwn(flags, flag.slice(2))) throw new MergeUsageError(`${flag} was given twice; repair: ${USAGE}`);
+@@ -136,7 +148,7 @@ export function runCriticSplitMergeCli(argv) {
+       if (cleared.request.scope.kind !== "entries" || cleared.request.scope.splitSha256 !== criticSplitDigest(input.split)) throw new MergeUsageError("the PO exception does not name entries of this packet's admitted split; repair: write the exception request for scope entries of this packet", "CPE-SCOPE");
+       exception = { entries: cleared.request.scope.entries };
+     }
+-    const merged = mergeSplitVerdicts(input.split, input.children, exception);
++    const merged = mergeSplitVerdicts(input.split, input.children, exception, flags.partial === true ? { partial: true } : null);
+     if (!merged.ok) return { exitCode: 1, stdout: "", stderr: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "rejected", code: merged.code, message: `${merged.message}${mergeRepairSuffix(merged.code, input, root, merged.cause)}` })}\n` };
+     if (flags.out !== undefined) {
+       const out = repoFile(root, flags.out, "--out");
+@@ -144,7 +156,7 @@ export function runCriticSplitMergeCli(argv) {
+       try { fd = openSync(out, "wx", 0o644); } catch { throw new MergeUsageError(`--out must name a new file in an existing directory of the repository; repair: ${USAGE}`); }
+       try { writeSync(fd, `${JSON.stringify(merged.verdict)}\n`); } finally { closeSync(fd); }
+     }
+-    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict,
++    return { exitCode: 0, stderr: "", stdout: `${JSON.stringify({ schema: CRITIC_SPLIT_MERGE_RESULT_SCHEMA, status: "merged", verdict: merged.verdict, ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: merged.unreviewed }),
+       verdictSha256: createHash("sha256").update(`${JSON.stringify(merged.verdict, null, 2)}\n`).digest("hex"), verdictPath: flags.out ?? null })}\n` };
+   } catch (error) {
+     const code = error instanceof MergeUsageError ? error.code : "CSM-INTERNAL";
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+index 49ed7cb2440b336b594796fd634b443172afd129..10b06d6affe7ae33de75e29df6a9cd85c0851392 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -201,3 +201,28 @@ test("C66-WP7 F8: an absolute path inside the repository is accepted for --split
+     assert.match(outside.message, /inside the repository/u);
+   });
+ });
++
++// C66 TF1 (2) (AC-175, existing accepted criterion): --partial merges the usable children of a split round and lists every entry without a usable return; it is never a pass.
++test("C66-TF1 --partial merges the usable children, lists the unreviewed entries with their paths and writes a verdict that is not a pass; without it the missing child still refuses", () => {
++  withRoot((root, write) => {
++    const core = write("core.json", t29Usable("core"));
++    const plain = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`]));
++    assert.equal(plain.code, "CSM-CHILD-MISSING");
++    assert.match(plain.message, /--partial/u, "the refusal names the partial merge as an alternative to a fresh Critic for the missing entry");
++    const partial = runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`, "--partial", "--out", "scratch/merged.json"]);
++    assert.equal(partial.exitCode, 0, partial.stderr);
++    const out = JSON.parse(partial.stdout);
++    assert.equal(out.status, "merged");
++    assert.deepEqual(out.unreviewedEntries, [{ entryId: "api", paths: ["src/api/m.mjs"] }]);
++    assert.equal(out.verdict.pass, false);
++    assert.equal(out.verdictPath, "scratch/merged.json");
++    // Nothing usable is not a partial round; --partial takes no value and is not repeated.
++    assert.equal(refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--partial"])).code, "CSM-CHILD-MISSING");
++    assert.equal(refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`, "--partial", "--partial"])).code, "CSM-USAGE");
++    // Every usable return: the plain merge, no unreviewedEntries key, pass kept.
++    const api = write("api.json", t29Usable("api"));
++    const full = JSON.parse(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `api=${api}`, "--child", `core=${core}`, "--partial"]).stdout);
++    assert.equal(Object.hasOwn(full, "unreviewedEntries"), false);
++    assert.equal(full.verdict.pass, true);
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+index d9a8c17bff5ea129e6ef798dc31934936764dda0..bc8ffb4fb2d5261ed77bbaa79eea29616a22992e 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+@@ -202,13 +202,18 @@ function splitOriginGate(query, context, deps, controlRoot) {
+   }
+   // C33A: the entries a verified PO exception names need no return (mergeSplitVerdicts refuses a named entry that has a usable one); every other entry still does.
+   const excepted = context.poExceptionEntries ?? [];
++  // C66 TF1 (1): a split round with at least one usable child return finalizes as a partly finalized round only when the caller states it in the context (`acceptPartial: true`, set by the
++  // finalizer): every entry without a usable return is then handed back in `unreviewedEntries` (entry id and paths) for the finalizer to record, and the verdict must be the partial merge,
++  // which is never a pass. Without the input a missing entry refuses exactly as before, so no round with an unreviewed entry can finalize without that record.
++  const partial = context.acceptPartial === true;
+   const missing = context.split.entries.filter((entry) => !byEntry.has(entry.id) && !excepted.includes(entry.id)).map((entry) => entry.id);
+-  if (missing.length > 0) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
+-  const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })), excepted.length === 0 ? null : { entries: excepted });
++  if (missing.length > 0 && !partial) fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(missing));
++  const merged = mergeSplitVerdicts(context.split, [...byEntry].map(([entryId, verdict]) => ({ entryId, verdict })), excepted.length === 0 ? null : { entries: excepted }, partial ? { partial: true } : null);
+   // C33-T29: an unusable child names the fresh-Critic route first (the CLI keeps only the first 200 characters of the first line); the library message follows in full.
+   if (!merged.ok) fail("SCF-SPLIT-MERGE", typeof merged.entryId === "string" ? `${merged.code}; repair: ${splitFreshCriticRoute(merged.entryId)}; ${merged.message}` : `${merged.code}: ${merged.message}`);
+   if (criticSplitDigest(merged.verdict) !== criticSplitDigest(context.verdict)) fail("SCF-SPLIT-MERGE-MISMATCH", "the verdict is not the merge of exactly the returned child verdicts; repair: finalize the output of critic-split-merge.mjs unchanged");
+-  return Object.freeze({ independence: excepted.length === 0 ? "source-issued-origin" : "po-exception", origin: excepted.length === 0 ? "source" : "po-exception", nativeAttestation: false });
++  return Object.freeze({ independence: excepted.length === 0 ? "source-issued-origin" : "po-exception", origin: excepted.length === 0 ? "source" : "po-exception", nativeAttestation: false,
++    ...(merged.unreviewed === undefined ? {} : { unreviewedEntries: Object.freeze(merged.unreviewed) }) });
+ }
+ 
+ export function originGate(query, options, deps, controlRoot, splitContext = null) {
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 9498c2dfa8f01eed4b41d36f46577a9ba24a1518..a465c7ce3b7a224bea8ea19192fadb7355d0245b 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3624,3 +3624,97 @@ test("C34-RSW mid-flight runner switch: open Claude split packet with 2 settled
+     assert.equal(finalized.output.receipt.session.id, "agy-session-rsw-1");
+   } finally { cleanup(fx); }
+ });
++
++// C66 TF1 (AC-175, existing accepted criterion; PO decision 2026-11-25): a split round with partly usable child returns finalizes as round 1 and records every entry without a usable
++// return as unreviewed; the round is never a pass. Criterion-bound cases written before the code. The origin gate is exercised directly: a finalize walk needs the finalizer script to
++// pass the typed input (see the notes of the held patch).
++async function tf1Gate() {
++  const { originGate } = await import("./session-critic-finalizer-cli-support.mjs");
++  const { CRITIC_SPLIT_SOURCE_RETURN_SCHEMA } = await import("../lib/critic-source-return.mjs");
++  const { CRITIC_SPLIT_SCHEMA, criticSplitDigest, mergeSplitVerdicts } = await import("../lib/critic-split.mjs");
++  const entry = (id, paths) => ({ id, moduleId: null, paths, scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `Batch scope: ${id}` });
++  const split = { schema: CRITIC_SPLIT_SCHEMA, base: "1".repeat(40), candidate: "2".repeat(40), maxChangedFiles: 18, changedFileCount: 3, plan: { status: "none", path: null },
++    entries: [entry("a", ["src/a.mjs"]), entry("b", ["src/b.mjs", "src/b2.mjs"]), entry("c", ["src/c.mjs"])] };
++  const splitSha256 = criticSplitDigest(split);
++  const query = { packetId: "a".repeat(32), packetDigest: "b".repeat(64), claimant: { runner: "claude", adapter: "native" }, sessionId: "sess-tf1", verdictSha256: "0".repeat(64) };
++  const verdict = (id, over = {}) => ({ findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "consistent", trajectory_evidence: `scope:${id} checked`, briefing_violations: [], pass: true, ...over });
++  const record = (entryId, value) => ({ schema: CRITIC_SPLIT_SOURCE_RETURN_SCHEMA, issuer: "source", packetId: query.packetId, packetDigest: query.packetDigest, claimant: query.claimant, sessionId: query.sessionId,
++    verdictSha256: createHash("sha256").update(canonicalJson(value)).digest("hex"), issuedAtMs: 1000, expiresAtMs: 5000, splitSha256, entryId, verdict: value });
++  const gate = (records, children, context = {}) => {
++    const merged = mergeSplitVerdicts(split, children, null, { partial: true });
++    return originGate(query, {}, { readSplitSourceReturnsFn: () => records, originNowMsFn: () => 2000 }, "unused-control-root", { split, splitSha256, verdict: context.verdict ?? merged.verdict, ...context.extra });
++  };
++  return { split, verdict, record, gate, mergeSplitVerdicts };
++}
++const tf1Code = (code) => (error) => error instanceof SessionCriticFinalizerError && error.code === code;
++
++test("C66 TF1 (1) the split origin gate finalizes a partly usable round only when the context accepts it, and then hands back every unreviewed entry with its paths", async () => {
++  const { split, verdict, record, gate } = await tf1Gate();
++  const one = [record("a", verdict("a"))];
++  const children = [{ entryId: "a", verdict: verdict("a") }];
++  // Today's behavior without the typed input: a missing child refuses.
++  assert.throws(() => gate(one, children), tf1Code("SCF-SPLIT-CHILD-MISSING"));
++  const accepted = gate(one, children, { extra: { acceptPartial: true } });
++  assert.equal(accepted.independence, "source-issued-origin");
++  assert.deepEqual(accepted.unreviewedEntries, [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }, { entryId: "c", paths: ["src/c.mjs"] }]);
++  // The finalized verdict must be the partial merge of exactly the returned children: a pass of the same children is refused.
++  const claimsPass = { ...verdict("a"), trajectory_evidence: "scope:a checked" };
++  assert.throws(() => gate(one, children, { extra: { acceptPartial: true }, verdict: claimsPass }), tf1Code("SCF-SPLIT-MERGE-MISMATCH"));
++  // Every usable return keeps the plain path: nothing is unreviewed, no field.
++  const all = ["a", "b", "c"];
++  const full = gate(all.map((id) => record(id, verdict(id))), all.map((id) => ({ entryId: id, verdict: verdict(id) })), { extra: { acceptPartial: true } });
++  assert.equal(Object.hasOwn(full, "unreviewedEntries"), false);
++  assert.equal(full.independence, "source-issued-origin");
++  assert.equal(split.entries.length, 3);
++});
++
++test("C66 TF1 (1) the split origin gate counts an unusable return as unreviewed, keeps refusing a round without one usable child, and keeps the shopping ban", async () => {
++  const { verdict, record, gate } = await tf1Gate();
++  const bad = verdict("b", { findings: [{ gap: "g", risk: "r", severity: "major", evidence: "src/b.mjs:1", spec_ref: "AC-1" }] }); // pass true against a major: unusable
++  const records = [record("a", verdict("a")), record("b", bad), record("c", verdict("c"))];
++  const children = [{ entryId: "a", verdict: verdict("a") }, { entryId: "b", verdict: bad }, { entryId: "c", verdict: verdict("c") }];
++  assert.throws(() => gate(records, children), tf1Code("SCF-SPLIT-MERGE"), "without the typed input an unusable child refuses as before");
++  const accepted = gate(records, children, { extra: { acceptPartial: true } });
++  assert.deepEqual(accepted.unreviewedEntries, [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }]);
++  // No usable child at all: nothing was reviewed, so no partial round.
++  assert.throws(() => gate([record("b", bad)], [{ entryId: "b", verdict: bad }], { extra: { acceptPartial: true }, verdict: verdict("a") }), tf1Code("SCF-SPLIT-MERGE"));
++  // Two records for one entry stay a duplicate, partial or not.
++  assert.throws(() => gate([record("a", verdict("a")), record("a", verdict("a", { deliberately_not_flagged: ["second run"] }))], children, { extra: { acceptPartial: true } }), tf1Code("SCF-SPLIT-DUPLICATE-ENTRY"));
++});
++
++test("C66 TF1 (1) the result and receipt carry the optional unreviewedEntries; a receipt with it is never a pass and the field is validated", async () => {
++  const { receiptFor, validateResult } = await import("../lib/critic-session-result.mjs");
++  const read = await import("../lib/session-critic-finalizer-read.mjs");
++  const { SESSION_PACKET_BINDING_SCHEMA } = await import("../lib/critic-packet-preflight-read.mjs");
++  const { SESSION_CRITIC_ASSURANCE, validateSessionCriticReceipt } = read;
++  const oid = (char) => char.repeat(40), digest = (char) => char.repeat(64);
++  const verdict = { findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "not verifiable", trajectory_evidence: "scope:a checked\nunreviewed entries: b", briefing_violations: [], pass: false };
++  const unreviewed = [{ entryId: "b", paths: ["src/b.mjs", "src/b2.mjs"] }];
++  const packet = { packetId: "a".repeat(32), request: { sessionBinding: { schema: SESSION_PACKET_BINDING_SCHEMA, sessionId: "sess-tf1", preflightSha256: digest("e"), assurance: SESSION_CRITIC_ASSURANCE, freshContext: true, historyInherited: false, mayDelegate: false } },
++    route: { projectionDigest: digest("e"), assurance: SESSION_CRITIC_ASSURANCE }, candidate: { base: oid("1"), commit: oid("2"), tree: oid("3") }, diff: { base: oid("1"), commit: oid("2"), sha256: digest("c") }, ruleset: { oid: oid("4") } };
++  const result = { schema: "pipeline.session-critic-result.v1", packetId: packet.packetId, packetDigest: digest("b"), session: { id: "sess-tf1", freshContext: true, historyInherited: false, mayDelegate: false }, independence: "source-issued-origin",
++    candidate: packet.candidate, reviewRange: { base: oid("1"), commit: oid("2"), diffSha256: digest("c") }, rulesetSha: oid("4"), assurance: SESSION_CRITIC_ASSURANCE, splitSha256: digest("d"), verdict, unreviewedEntries: unreviewed };
++  assert.equal(validateResult(result, packet, digest("b")), result, "a partial result with the field validates");
++  const receipt = receiptFor(result);
++  assert.deepEqual(receipt.unreviewedEntries, unreviewed);
++  assert.equal(receipt.reviewPass, false);
++  assert.equal(validateSessionCriticReceipt(receipt), receipt);
++  // The field without a split round, with a pass, empty, repeated, or with another shape refuses; a result without the field is the result of today.
++  const refusedResult = (over) => assert.throws(() => validateResult({ ...result, ...over }, packet, digest("b")), tf1Code("SCF-RESULT-BINDING"));
++  refusedResult({ splitSha256: undefined });
++  refusedResult({ unreviewedEntries: [] });
++  refusedResult({ unreviewedEntries: [...unreviewed, ...unreviewed] });
++  refusedResult({ unreviewedEntries: [{ entryId: "b", paths: [] }] });
++  refusedResult({ unreviewedEntries: [{ entryId: "B", paths: ["src/b.mjs"] }] });
++  refusedResult({ unreviewedEntries: [{ entryId: "b", paths: ["src/b.mjs"], note: "x" }] });
++  assert.throws(() => validateResult({ ...result, verdict: { ...verdict, pass: true, trajectory_verdict: "consistent" } }, packet, digest("b")), tf1Code("SCF-RESULT-BINDING"), "an unreviewed entry is never a pass");
++  const { unreviewedEntries: _unreviewed, ...plain } = result;
++  assert.equal(validateResult(plain, packet, digest("b")), plain);
++  assert.equal(Object.hasOwn(receiptFor(plain), "unreviewedEntries"), false);
++  const refusedReceipt = (over) => assert.throws(() => validateSessionCriticReceipt({ ...receipt, ...over }), tf1Code("SCF-RECEIPT"));
++  refusedReceipt({ reviewPass: true });
++  refusedReceipt({ splitSha256: undefined });
++  refusedReceipt({ unreviewedEntries: [] });
++  refusedReceipt({ unreviewedEntries: [{ entryId: "b", paths: ["src/b.mjs"] }, { entryId: "b", paths: ["src/c.mjs"] }] });
++  refusedReceipt({ unreviewedEntries: [{ entryId: "b" }] });
++});
+diff --git a/plugins/pipeline-core/skills/critic-review/SKILL.md b/plugins/pipeline-core/skills/critic-review/SKILL.md
+index 1051f848a7379d4615e5187da65e588d62cf93a3..f99b9089da66630060b8f15dd1156bb8f65fe7ff 100644
+--- a/plugins/pipeline-core/skills/critic-review/SKILL.md
++++ b/plugins/pipeline-core/skills/critic-review/SKILL.md
+@@ -115,7 +115,7 @@ refusal before a packet is reserved. Order:
+ 7. Commit the manifest and the request file the verb names.
+ 8. Rerun `critic-dispatch-preflight.mjs` for round 2 with the arguments the verb prints.
+ 
+-A delta round is reached after a finalized round (its lineage registered in step 3); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
++A delta round is reached after a finalized or partly finalized round (its lineage registered in step 3; a split round whose usable child returns were merged with `critic-split-merge.mjs --partial` lists its unreviewed entries, and the next delta round reviews them against the full round-1 range); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
+ 
+ Request files for the takeover verbs are regular `.json` files in the repository scratch:
+ inspect `{"schema":"pipeline.session-critic-course-takeover-inspect-request.v1","featureId":"<feature>"}`;

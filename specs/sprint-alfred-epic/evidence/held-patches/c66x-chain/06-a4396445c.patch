@@ -1,0 +1,545 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+index c812106d0ac7a82dc47cb91856a285d4853859da..4107e245c5684bf83e8d600fc273efa4c4dcec4e 100644
+--- a/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-stop-hook.mjs
+@@ -48,7 +48,10 @@ try {
+   const result = spawnSync(process.execPath, [STOP_SUGGEST], {
+ 
+     cwd: projectRoot,
+-    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
++    // C66 WP-4: stop-suggest reads the fan-out ledger of THIS runner; its one continuation (an unwaited Goldfish dispatch) reaches the agent
++    // below as stderr text, because whether the Antigravity Stop event can hold a turn is not established (no probe could be run for WP-4):
++    // stdout stays `{}`, the one output every runner reads as "no decision". The once-per-dispatch marker is spent on that notice.
++    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot, PIPELINE_STOP_RUNNER: "antigravity" },
+     encoding: "utf8",
+     input: rawInput,
+     timeout: 8_000,
+diff --git a/plugins/pipeline-core/hooks/stop-suggest.mjs b/plugins/pipeline-core/hooks/stop-suggest.mjs
+index aa985852055c4f0d9e729893fcf3f9bfb0cbf310..418428de5cb59bfea27aa0f0040792d040dd632d 100644
+--- a/plugins/pipeline-core/hooks/stop-suggest.mjs
++++ b/plugins/pipeline-core/hooks/stop-suggest.mjs
+@@ -58,8 +58,10 @@
+  * OUTPUT CONTRACT (Stop hook JSON shape)
+  *   Silent case: nothing on stdout, `process.exit(0)`.
+  *   Suggestion case: `{ systemMessage, hookSpecificOutput: { hookEventName: "Stop",
+- *   additionalContext } }` JSON on stdout, `process.exit(0)`. This hook NEVER blocks: no code
+- *   path here can ever produce a `decision` field.
++ *   additionalContext } }` JSON on stdout, `process.exit(0)`. The phase/gate suggestion NEVER blocks:
++ *   `decideOutput` / `decideDedupedOutput` can never produce a `decision` field. The ONE exception is the
++ *   dispatch continuation below ("C66 WP-4"): `{ decision: "block", reason }`, once per dispatch attempt, only
++ *   for a Goldfish dispatch of this session that has neither returned nor been waited for.
+  *
+  * ARCHITECTURE: mirrors `staleness-check.mjs` -- pure exported resolver functions
+  * (`loadStateSafe`, `resolveSuggestion`, `decideOutput`, `decideDedupedOutput`, the message
+@@ -91,6 +93,8 @@ import {
+ } from "node:path";
+ 
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
++import { liveSlices } from "../lib/fanout-ledger.mjs";
++import { hostCommitWaitCommand } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { loadManifestSafe, activePhases, gateConfig } from "../lib/manifest.mjs";
+ import {
+   LEGACY_STATE,
+@@ -393,6 +397,53 @@ export function decideDedupedOutput({ phaseMessage, priorMarker }) {
+   return { stdout: JSON.stringify(payload) + "\n", marker: { lastFingerprint: phaseMessage } };
+ }
+ 
++// ============================================================================================
++// C66 WP-4 (S1 change C): the one case in which this hook holds a turn. A governed Goldfish dispatch of THIS session that has neither
++// returned nor been waited for is still running when the turn ends, and a background child's "Agent finished" notice starts no
++// turn, so the session would stall until a human writes (measured: 21,646 s). The hook then answers ONCE for that dispatch with a
++// bounded continuation naming the wait command (`scripts/wait-host-commit.mjs`); the wait itself bounds the window, answers
++// `still-waiting` / `stalled` with a repair, and kills nothing. Everything else here stays advisory and never blocks.
++//   - once per dispatch attempt: the key `<dispatch id>@<launch time>` is written to the session marker BEFORE the continuation is
++//     emitted, and a failed write, an unresolvable session id or an unreadable ledger emits nothing (the opposite of the phase-suggestion
++//     dedup, which fails open towards speaking: a loop here would be worse than silence);
++//   - `stop_hook_active` (the host's own sign that a stop hook already continued this stop) never continues again;
++//   - the runner of the ledger is `PIPELINE_STOP_RUNNER` (the Antigravity adapter sets it), else `claude`.
++// Not wired for Codex: its Stop event runs only publication-readback-stop (hooks/codex-hooks.json), so a Codex continuation needs a hook
++// registration, which is out of this package. Antigravity: see hooks/antigravity-stop-hook.mjs (whether its Stop event can hold a turn is not established).
++// ============================================================================================
++const CONTINUED_LIMIT = 50;
++/** Ledger key of one dispatch attempt: a repaired and relaunched dispatch under the same id is a new attempt and earns its own continuation. */
++export const dispatchAttemptKey = (entry) => `${entry.sliceId}@${entry.launchedAt}`;
++
++/**
++ * The first live Goldfish dispatch of this session (launched by this session, per the ledger) that has not been continued yet, or `null`.
++ * Pure. `live` is `liveSlices()` output; `continued` the keys already answered.
++ * @returns {object|null}
++ */
++export function resolveUnwaitedDispatch({ live, continued = [], stopHookActive = false }) {
++  if (stopHookActive === true || !Array.isArray(live)) return null;
++  const done = new Set(continued);
++  return live.find((entry) => entry?.sources?.includes("launch") && typeof entry.launchedAt === "string"
++    && typeof entry.agentType === "string" && /goldfish/iu.test(entry.agentType) && !done.has(dispatchAttemptKey(entry))) ?? null;
++}
++
++/** The continuation text: what is running, why ending the turn stalls, and the exact command. `null` when a path cannot be quoted. */
++export function buildContinuationReason(entry, rootDir) {
++  const command = hostCommitWaitCommand({ root: rootDir, dispatchId: entry.sliceId, after: entry.launchedAt });
++  if (command === null) return null;
++  return `Pipeline: the dispatch ${entry.sliceId} of this session has neither returned nor been waited for, and a background child's "Agent finished" notice starts no turn, so ending the turn now stalls it until someone writes. Continue in this same turn: run ${command} (it waits up to 100 seconds and answers committed, stop-failed, still-waiting or stalled with a repair; run it again on still-waiting). This is said once for this dispatch.`;
++}
++
++function liveDispatchesSafe(rootDir, sessionId) {
++  try {
++    const commonDir = resolveGitCommonDirectorySafe(rootDir);
++    const runner = /^[a-z][a-z0-9-]{0,31}$/u.test(process.env.PIPELINE_STOP_RUNNER ?? "") ? process.env.PIPELINE_STOP_RUNNER : "claude";
++    return commonDir === null ? [] : liveSlices({ commonDir, runner, sessionId, evidenceDir: join(rootDir, "evidence"), now: Date.now() });
++  } catch {
++    return [];
++  }
++}
++
+ // ---- CLI entrypoint: real environment, always exit 0 ---------------------------------------
+ export function run() {
+   if (!observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) return;
+@@ -423,13 +474,24 @@ export function run() {
+   // (no dedup possible).
+   const markerFilePath = sessionId ? markerPath(rootDir, sessionId) : null;
+   const priorMarker = markerFilePath ? loadMarkerSafe(markerFilePath) : null;
++  const continued = Array.isArray(priorMarker?.continuedDispatches) ? priorMarker.continuedDispatches.filter((key) => typeof key === "string").slice(-CONTINUED_LIMIT) : [];
++
++  // C66 WP-4: an unreturned, unwaited Goldfish dispatch of this session holds the turn once (needs the marker to be writable).
++  if (markerFilePath) {
++    const entry = resolveUnwaitedDispatch({ live: liveDispatchesSafe(rootDir, sessionId), continued, stopHookActive: stdinInput?.stop_hook_active === true });
++    const reason = entry === null ? null : buildContinuationReason(entry, rootDir);
++    if (reason !== null && writeMarkerSafe(markerFilePath, { lastFingerprint: priorMarker?.lastFingerprint ?? "", continuedDispatches: [...continued, dispatchAttemptKey(entry)].slice(-CONTINUED_LIMIT) })) {
++      process.stdout.write(JSON.stringify({ decision: "block", reason }) + "\n");
++      process.exit(0);
++    }
++  }
+ 
+   const decided = decideDedupedOutput({ phaseMessage, priorMarker });
+ 
+-  if (markerFilePath && decided.marker) writeMarkerSafe(markerFilePath, decided.marker);
++  if (markerFilePath && decided.marker) writeMarkerSafe(markerFilePath, continued.length > 0 ? { ...decided.marker, continuedDispatches: continued } : decided.marker);
+ 
+   if (decided.stdout) process.stdout.write(decided.stdout);
+-  process.exit(0); // NEVER blocks, regardless of outcome
++  process.exit(0); // the phase suggestion never blocks, regardless of outcome (the one dispatch continuation exits above)
+ }
+ 
+ // Only auto-run when executed directly (`node stop-suggest.mjs`), never on import (the test
+diff --git a/plugins/pipeline-core/hooks/stop-suggest.test.mjs b/plugins/pipeline-core/hooks/stop-suggest.test.mjs
+index 4e2a442c6a710834d70a3905469574c9195129fd..9d601c29c2223b834a71b00b248fddbdc0706a61 100644
+--- a/plugins/pipeline-core/hooks/stop-suggest.test.mjs
++++ b/plugins/pipeline-core/hooks/stop-suggest.test.mjs
+@@ -58,7 +58,12 @@ import {
+   loadMarkerSafe,
+   writeMarkerSafe,
+   decideDedupedOutput,
++  resolveUnwaitedDispatch,
++  buildContinuationReason,
++  dispatchAttemptKey,
+ } from "./stop-suggest.mjs";
++import { appendEvent } from "../lib/fanout-ledger.mjs";
++import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import {
+   createCloseCoordinator,
+   storeCloseCoordinator,
+@@ -650,6 +655,102 @@ function writeGbFixture(rootDir, { phase = "implementation" } = {}) {
+   ok("sweep usage malformed: phase suggestion still present", r.stdout.includes("security-scan"), r.stdout);
+ }
+ 
++// ==========================================================================================
++// C66 WP-4 (S1 change C): an unreturned, unwaited Goldfish dispatch of this session holds the turn ONCE with the wait command.
++// The pure decision first, then the real CLI against a real fan-out ledger. Every case above stays as it was: no ledger -> no decision.
++// ==========================================================================================
++const liveEntry = (sliceId, over = {}) => ({ sliceId, sources: ["launch"], agentType: "pipeline-core:goldfish-deep", launchedAt: "2026-11-25T10:00:00.000Z", lastActivityAt: "2026-11-25T10:00:00.000Z", silentMinutes: 1, stale: false, ...over });
++{
++  const a = liveEntry("wd-a"), b = liveEntry("wd-b", { launchedAt: "2026-11-25T10:05:00.000Z" });
++  ok("C66 watch: a live Goldfish launched by this session qualifies", resolveUnwaitedDispatch({ live: [a, b] })?.sliceId === "wd-a");
++  ok("C66 watch: the dispatch already continued is skipped, the next one qualifies", resolveUnwaitedDispatch({ live: [a, b], continued: [dispatchAttemptKey(a)] })?.sliceId === "wd-b");
++  ok("C66 watch: every live dispatch continued -> nothing, never twice", resolveUnwaitedDispatch({ live: [a, b], continued: [dispatchAttemptKey(a), dispatchAttemptKey(b)] }) === null);
++  ok("C66 watch: a relaunch of the same id (new launch time) is a new attempt", resolveUnwaitedDispatch({ live: [liveEntry("wd-a", { launchedAt: "2026-11-25T11:00:00.000Z" })], continued: [dispatchAttemptKey(a)] })?.sliceId === "wd-a");
++  ok("C66 watch: stop_hook_active never continues again", resolveUnwaitedDispatch({ live: [a], stopHookActive: true }) === null);
++  ok("C66 watch: a Critic dispatch has no host-commit wait", resolveUnwaitedDispatch({ live: [liveEntry("wd-c", { agentType: "pipeline-core:critic" })] }) === null);
++  ok("C66 watch: a record-only slice (no launch by this session) does not qualify", resolveUnwaitedDispatch({ live: [liveEntry("wd-r", { sources: ["record"], launchedAt: null })] }) === null);
++  ok("C66 watch: no live dispatch, or garbage, is silent", resolveUnwaitedDispatch({ live: [] }) === null && resolveUnwaitedDispatch({ live: null }) === null);
++  const reason = buildContinuationReason(a, "/proj/root");
++  ok("C66 watch: the reason names the dispatch and the exact bounded wait command", reason.includes("wd-a") && /wait-host-commit\.mjs' --root '\/proj\/root' --dispatch wd-a --after 2026-11-25T10:00:00\.000Z/u.test(reason), reason);
++  ok("C66 watch: the reason says why the turn must not end and that it is said once", reason.includes("starts no turn") && reason.includes("said once"), reason);
++  ok("C66 watch: a root that cannot be quoted yields no continuation", buildContinuationReason(a, "/pro'j") === null);
++}
++
++// The shape hooks/guard-dispatch.mjs (launchEvents) really writes: no agentId; the agent type is the dispatched subagent type, with or without the plugin prefix.
++function launchInLedger(rootDir, runner, sessionId, sliceId, atIso = "2026-11-25T10:00:00.000Z", agentType = "pipeline-core:goldfish-implementor") {
++  appendEvent(join(rootDir, ".git"), runner, sessionId, { type: "launch", at: atIso, sliceId, agentType, model: "m1", writeScopeHash: "a".repeat(64), commitMode: "host-commit" });
++}
++const runCliRunner = (rootDir, inputObj, runner) => {
++  const res = spawnSync(process.execPath, [SCRIPT], { input: JSON.stringify(inputObj), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: rootDir, ...(runner === undefined ? {} : { PIPELINE_STOP_RUNNER: runner }) } });
++  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
++};
++{
++  const rootDir = fixtureDir("watch-cli");
++  writeGbFixture(rootDir);
++  launchInLedger(rootDir, "claude", "sess-w", "wd-a");
++  const r1 = runCliRunner(rootDir, { session_id: "sess-w" });
++  const decided = r1.stdout.trim() === "" ? null : JSON.parse(r1.stdout);
++  ok("C66 watch CLI: the turn is held once with a block naming the wait command", r1.status === 0 && decided?.decision === "block" && /wait-host-commit\.mjs' --root '.+' --dispatch wd-a --after 2026-11-25T10:00:00\.000Z/u.test(decided.reason), r1.stdout + r1.stderr);
++  ok("C66 watch CLI: the continuation is the only output (the phase suggestion waits)", !r1.stdout.includes("security-scan"), r1.stdout);
++  const marker = loadMarkerSafe(markerPath(rootDir, "sess-w"));
++  ok("C66 watch CLI: the attempt is recorded before the next stop", Array.isArray(marker?.continuedDispatches) && marker.continuedDispatches.includes("wd-a@2026-11-25T10:00:00.000Z"), JSON.stringify(marker));
++  const r2 = runCliRunner(rootDir, { session_id: "sess-w" });
++  ok("C66 watch CLI: the next stop never continues again for the same dispatch", r2.status === 0 && !r2.stdout.includes('"decision"'), r2.stdout);
++  ok("C66 watch CLI: the phase suggestion is emitted then, and the continuation record survives the dedup write", r2.stdout.includes("security-scan") && loadMarkerSafe(markerPath(rootDir, "sess-w"))?.continuedDispatches?.length === 1, r2.stdout);
++  const r3 = runCliRunner(rootDir, { session_id: "sess-w" });
++  ok("C66 watch CLI: a third stop is silent (dedup) and still never continues", r3.status === 0 && r3.stdout === "", r3.stdout);
++  launchInLedger(rootDir, "claude", "sess-w", "wd-b", "2026-11-25T10:30:00.000Z");
++  const r4 = runCliRunner(rootDir, { session_id: "sess-w" });
++  ok("C66 watch CLI: a second dispatch gets its own single continuation", r4.stdout.includes('"decision":"block"') && r4.stdout.includes("--dispatch wd-b"), r4.stdout);
++}
++{
++  const rootDir = fixtureDir("watch-cli-edges");
++  writeGbFixture(rootDir);
++  launchInLedger(rootDir, "claude", "sess-e", "wd-a");
++  ok("C66 watch CLI: another session's ledger holds no dispatch of this session", !runCliRunner(rootDir, { session_id: "sess-other" }).stdout.includes('"decision"'));
++  ok("C66 watch CLI: no session id -> silent about dispatches (no marker, no once-guarantee, so no continuation)", !runCliRunner(rootDir, {}).stdout.includes('"decision"'));
++  const active = runCliRunner(rootDir, { session_id: "sess-e", stop_hook_active: true });
++  ok("C66 watch CLI: stop_hook_active -> no continuation, and the attempt stays unspent", !active.stdout.includes('"decision"') && loadMarkerSafe(markerPath(rootDir, "sess-e"))?.continuedDispatches === undefined, active.stdout);
++  ok("C66 watch CLI: after that the continuation still comes once", runCliRunner(rootDir, { session_id: "sess-e" }).stdout.includes('"decision":"block"'));
++  appendEvent(join(rootDir, ".git"), "claude", "sess-e", { type: "finish", at: "2026-11-25T10:10:00.000Z", sliceId: "wd-a", how: "subagent-stop" });
++  launchInLedger(rootDir, "claude", "sess-f", "wd-z");
++  appendEvent(join(rootDir, ".git"), "claude", "sess-f", { type: "finish", at: "2026-11-25T10:10:00.000Z", sliceId: "wd-z", how: "subagent-stop" });
++  ok("C66 watch CLI: a dispatch that has returned (finish) is not continued", !runCliRunner(rootDir, { session_id: "sess-f" }).stdout.includes('"decision"'));
++  // A child that has already stopped without a commit (stop-failed or checkpoint; no terminal dispatch record) is still live in the ledger and
++  // still unheard by the coordinator: its one continuation names the wait, which then answers with the recovery at once.
++  const stopped = fixtureDir("watch-cli-stopped");
++  writeGbFixture(stopped);
++  launchInLedger(stopped, "claude", "sess-s", "wd-a");
++  writeNativeGoldfishStopOutcome({ commonDir: join(stopped, ".git"), dispatchId: "wd-a", result: { status: "recovery-required", code: "AGY-HOST-COMMIT-PATH-MISMATCH", commit: null }, message: "differ", now: () => new Date("2026-11-25T10:05:00.000Z") });
++  ok("C66 watch CLI: a child that stopped without a commit still gets its single continuation", runCliRunner(stopped, { session_id: "sess-s" }).stdout.includes("--dispatch wd-a"));
++  // Unwritable marker -> no once-guarantee -> no continuation (a loop would be worse than silence).
++  const blocked = fixtureDir("watch-cli-unwritable");
++  writeGbFixture(blocked);
++  launchInLedger(blocked, "claude", "sess-u", "wd-a");
++  mkdirSync(markerPath(blocked, "sess-u"), { recursive: true }); // a directory where the marker file must go
++  ok("C66 watch CLI: a marker that cannot be written emits no continuation", !runCliRunner(blocked, { session_id: "sess-u" }).stdout.includes('"decision"'));
++}
++{
++  // The Antigravity adapter names its runner: the ledger of that runner is the one read, and a Claude run never reads it.
++  const rootDir = fixtureDir("watch-cli-agy");
++  writeGbFixture(rootDir);
++  launchInLedger(rootDir, "antigravity", "sess-a", "wd-a", undefined, "goldfish-implementor"); // Antigravity's TypeName carries no plugin prefix
++  ok("C66 watch CLI: the claude runner does not see an antigravity ledger", !runCliRunner(rootDir, { session_id: "sess-a" }).stdout.includes('"decision"'));
++  ok("C66 watch CLI: PIPELINE_STOP_RUNNER=antigravity reads the antigravity ledger", runCliRunner(rootDir, { session_id: "sess-a" }, "antigravity").stdout.includes('"decision":"block"'));
++  ok("C66 watch CLI: a malformed runner name falls back to claude", !runCliRunner(rootDir, { session_id: "sess-a2" }, "../x").stdout.includes('"decision"'));
++}
++{
++  // The Antigravity adapter: stdout stays `{}` (the one output every runner reads as "no decision"); the notice is stderr text.
++  const rootDir = fixtureDir("watch-agy-adapter");
++  writeGbFixture(rootDir);
++  launchInLedger(rootDir, "antigravity", "sess-b", "wd-a");
++  const hook = fileURLToPath(new URL("./antigravity-stop-hook.mjs", import.meta.url));
++  const res = spawnSync(process.execPath, [hook], { input: JSON.stringify({ session_id: "sess-b", workspacePaths: [rootDir] }), encoding: "utf8" });
++  ok("C66 watch AGY adapter: stdout is {} and the continuation reaches the agent as stderr text", res.status === 0 && res.stdout.trim() === "{}" && res.stderr.includes("wait-host-commit.mjs") && res.stderr.includes("--dispatch wd-a"), `${res.stdout} | ${res.stderr}`);
++  const again = spawnSync(process.execPath, [hook], { input: JSON.stringify({ session_id: "sess-b", workspacePaths: [rootDir] }), encoding: "utf8" });
++  ok("C66 watch AGY adapter: said once", !again.stderr.includes("wait-host-commit.mjs"), again.stderr);
++}
++
+ // ---- cleanup + summary -----------------------------------------------------------------
+ try {
+   rmSync(WORKDIR, { recursive: true, force: true });
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index 6dbd030d5385ed69fedfc937403dbd675f966af3..e785c251acb2db55e6cd680d9c516b5e052b2975 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -10,15 +10,23 @@
+  * default time limit; run it a second time on `still-waiting`. After a compaction the launch notice is gone: the dispatch id is in the hand-back, and any time before the child's
+  * stop serves as --after, such as the time the hand-back arrived.
+  *
+- * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit), `still-waiting`, `refused`.
+- * Output: ONE JSON line. Exit 0 committed, checkpoint or still-waiting; 1 stop-failed or refused; 2 usage. It reads one private record and changes nothing.
++ * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
++ * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`.
++ * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
++ * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
++ * the answer names its `basis` and says so. It is a NOTICE with `repair` for the runner (inspect the child, message it, stop it and
++ * dispatch again only if it is hung), never a kill: a child in a legitimate long foreground run is silent too. A dispatch the ledger does not know cannot be called stalled and answers `still-waiting`.
++ * Output: ONE JSON line. Exit 0 committed, checkpoint, still-waiting or stalled; 1 stop-failed or refused; 2 usage. It reads private records and changes nothing.
+  */
+-import { realpathSync, statSync } from "node:fs";
++import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
++import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { runningGoldfishDispatches } from "../lib/running-goldfish-scope.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
++import { DEFAULT_STALE_AFTER_MINUTES, FANOUT_EVENT_SCHEMA } from "../lib/fanout-ledger.mjs";
+ 
+ const RESULT_SCHEMA = "pipeline.wait-host-commit-result.v1";
+ const USAGE = "usage: wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]\nAfter a compaction the launch notice is gone: any time before the child's stop serves as --after, such as the time the hand-back arrived.";
+@@ -41,7 +49,20 @@ function landingSteps(root, id) {
+     + `(3) ${scriptCommand("routine-repair.mjs", `run heal --no-goldfish-running --root ${quoted(root)} --reason "<why>"`)} (only when no Goldfish runs; the registry is retained aside, nothing is deleted)`;
+ }
+ 
+-function fromOutcome(outcome, waitedSeconds, root) {
++const shownPaths = (paths, count) => `${paths.join(", ")}${Number.isSafeInteger(count) && count > paths.length ? ` (+${count - paths.length} more)` : ""}`;
++/** C66 S5 C: the paths a stop failure of THIS dispatch and THIS attempt names. The stop-outcome record carries none, so the stop-failure diagnostic is read (bound to the dispatch, and not older than --after). */
++function failureDifference(commonDir, dispatch, after) {
++  const record = readNativeGoldfishStopFailure({ commonDir, dispatchId: dispatch, strict: true });
++  if (record === null || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
++  const { extraPaths, missingPaths, extraCount, missingCount } = record.detail ?? {};
++  if (extraPaths === undefined && missingPaths === undefined) return null;
++  const said = [];
++  if (extraPaths !== undefined) said.push(`changed but not claimed ${shownPaths(extraPaths, extraCount)}`);
++  if (missingPaths !== undefined) said.push(`claimed but not changed ${shownPaths(missingPaths, missingCount)}`);
++  return { ...(extraPaths === undefined ? {} : { extraPaths }), ...(missingPaths === undefined ? {} : { missingPaths }), said: said.join("; ") };
++}
++
++function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
+   if (outcome.status === "authored-commit-recorded") {
+     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
+@@ -71,10 +92,61 @@ function fromOutcome(outcome, waitedSeconds, root) {
+       + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch runs: wait for that dispatch to stop first.`;
+     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
+   }
++  if (difference !== null) {
++    const { said, ...paths } = difference;
++    return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
++  }
+   return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, message: `The stop finished without a recorded host commit. Follow this recovery before committing anything by hand: ${outcome.message}`.trim() } };
+ }
+ 
+-/** `deps` ({ commonDir, now, pause }) is for tests. */
++// C66 S1 B: how the repair reaches the child on each runner (the runner is the prefix of the session ledger's file name).
++const REACH = { claude: "message it with SendMessage", antigravity: "message it in its subagent conversation" };
++const stalledRepair = (runner, root, dispatch, silentMinutes) => `This is a notice, not a kill: the child has shown no activity for ${silentMinutes} minutes (the stale threshold is ${DEFAULT_STALE_AFTER_MINUTES}). Inspect the child first: read its latest output and check whether a legitimate long foreground run (a long check or a Full Verify) is in progress, and ${REACH[runner] ?? "message it through the runner's own subagent messaging"} to ask for its state. `
++  + `Stop it and dispatch it again only if it is hung; never stop it because of this notice alone. If it has ended without a host commit, recover in this order: ${landingSteps(root, dispatch)}.`;
++const MAX_LEDGER_BYTES = 8 * 1024 * 1024;
++/**
++ * The ledger's reading of this dispatch, or null: the newest launch of the slice across the session ledgers (their file name carries the runner; the wait knows no session), unless a later finish ended it,
++ * with the heartbeat of its agent (the budget counter's mtime) when the ledger bound one. Damaged lines and unreadable files are skipped; any fault reads as "not known".
++ */
++function ledgerReading(commonDir, dispatch) {
++  try {
++    const directory = join(commonDir, "agent-pipeline", "fanout");
++    let launch = null, finishMs = null, agent = null;
++    for (const name of readdirSync(directory)) {
++      const runner = /^([a-z][a-z0-9-]{0,31})-[0-9a-f]{32}\.jsonl$/u.exec(name)?.[1];
++      if (runner === undefined || statSync(join(directory, name)).size > MAX_LEDGER_BYTES) continue;
++      for (const line of readFileSync(join(directory, name), "utf8").split("\n")) {
++        let event;
++        try { event = JSON.parse(line); } catch { continue; }
++        const atMs = Date.parse(event?.at);
++        if (event?.schema !== FANOUT_EVENT_SCHEMA || event.sliceId !== dispatch || !Number.isFinite(atMs)) continue;
++        if (event.type === "launch" && (launch === null || atMs > launch.atMs)) launch = { atMs, runner };
++        if (event.type === "finish" && (finishMs === null || atMs > finishMs)) finishMs = atMs;
++        if ((event.type === "launch" || event.type === "finish") && typeof event.agentId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(event.agentId) && !event.agentId.includes("..") && (agent === null || atMs > agent.atMs)) agent = { atMs, id: event.agentId };
++      }
++    }
++    if (launch === null || (finishMs !== null && finishMs >= launch.atMs)) return null;
++    let heartbeatMs = null;
++    try { if (agent !== null) heartbeatMs = Math.round(statSync(join(commonDir, "agent-pipeline", "dispatch-budget", `${agent.id}.json`)).mtimeMs); } catch { /* no counter: the launch is the basis */ }
++    return { runner: launch.runner, launchMs: launch.atMs, heartbeatMs };
++  } catch { return null; }
++}
++/** The `stalled` answer, or null when the ledger does not know the dispatch or its latest sign of life is within the stale threshold. */
++function stalledAnswer({ commonDir, root, dispatch, after, nowMs, waitedSeconds }) {
++  const reading = ledgerReading(commonDir, dispatch);
++  if (reading === null) return null;
++  // Latest sign of life wins; on a tie the stronger basis (heartbeat, then launch) is the one named.
++  const signs = [["heartbeat", reading.heartbeatMs], ["launch", reading.launchMs], ["after", Date.parse(after)]].filter(([, ms]) => Number.isFinite(ms));
++  const [basis, lastMs] = signs.reduce((best, sign) => (sign[1] > best[1] ? sign : best));
++  const silentMs = Math.max(0, nowMs - lastMs);
++  if (silentMs <= DEFAULT_STALE_AFTER_MINUTES * 60_000) return null;
++  const silentMinutes = Math.round(silentMs / 60_000);
++  return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "stalled", code: "WHC-DISPATCH-STALLED", dispatch, runner: reading.runner, waitedSeconds, silentMinutes, staleAfterMinutes: DEFAULT_STALE_AFTER_MINUTES, basis,
++    repair: stalledRepair(reading.runner, root, dispatch, silentMinutes),
++    message: `The dispatch has shown no activity for ${silentMinutes} minutes (basis: ${basis}).${basis === "heartbeat" ? "" : " The ledger binds no agent counter to this dispatch, so no activity signal exists and the silence is counted from the launch (or from --after): a healthy long run reads the same."} Nothing was stopped. Act on the repair, then run this identical command once more in this same turn.` } };
++}
++
++/** `deps` ({ commonDir, now, pause, wallNow }) is for tests: `now` measures the wait, `wallNow` is the wall clock the silence is measured against. */
+ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFAULT_SECONDS }, deps = {}) {
+   let commonDir = deps.commonDir;
+   try { commonDir ??= resolveGitCommonDir(root); } catch { commonDir = null; }
+@@ -83,8 +155,13 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
+   for (;;) {
+     const elapsed = now() - started;
+     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
+-    if (outcome !== null) return fromOutcome(outcome, Math.round(elapsed / 1_000), root);
++    if (outcome !== null) {
++      const failed = !["authored-commit-recorded", "checkpoint-recorded"].includes(outcome.status);
++      return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureDifference(commonDir, dispatch, after) : null);
++    }
+     if (elapsed >= timeoutSeconds * 1_000) {
++      const stalled = stalledAnswer({ commonDir, root, dispatch, after, nowMs: (deps.wallNow ?? Date.now)(), waitedSeconds: Math.round(elapsed / 1_000) });
++      if (stalled !== null) return stalled;
+       // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.
+       // A dispatch the host still records as running keeps the original sentence byte for byte: nothing is said about landing a live child's tree.
+       const running = runningGoldfishDispatches({ root }).some((entry) => entry.dispatchId === dispatch);
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+index f1a8ea69b168ec42f2e02f825f467c41e2641003..ba46aee0c12b2c3e24109756dc13564a56bbbb53 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.test.mjs
+@@ -1,12 +1,13 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
++import { appendFileSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { test } from "node:test";
+ import { fileURLToPath } from "node:url";
+ import { hostCommitWaitCommand, writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
++import { appendEvent, DEFAULT_STALE_AFTER_MINUTES } from "../lib/fanout-ledger.mjs";
+ import { waitForHostCommit } from "./wait-host-commit.mjs";
+ 
+ const SCRIPT = fileURLToPath(new URL("./wait-host-commit.mjs", import.meta.url));
+@@ -176,6 +177,151 @@ test("the launch notice command carries the exact flags and refuses what it cann
+   assert.equal(hostCommitWaitCommand({ root: "/r", dispatchId: "a b", after: AFTER, pluginRoot: "/p" }), null);
+ });
+ 
++// C66 WP-4, S5 change C: a stop failure says what differed. The stop-outcome record carries no detail, so the paths come from the stop-failure
++// diagnostic of THIS dispatch and THIS attempt (observedAt not before --after); an earlier attempt's paths never answer for this one.
++const MISMATCH = { status: "recovery-required", code: "AGY-HOST-COMMIT-PATH-MISMATCH", commit: null };
++const writeFailure = (commonDir, dispatchId, observedAt, detail, name = "stop-failure-0123456789abcdef.json") => {
++  const dir = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++  mkdirSync(dir, { recursive: true });
++  writeFileSync(join(dir, name), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId, toolUseId: "toolu_x", status: "recovery-required", code: MISMATCH.code, stage: null, reason: null, commit: null, detail, observedAt })}\n`);
++};
++
++test("C66 S5 C: a stop failure names its code and the extra and missing paths, and a failure of an earlier attempt or another dispatch names none", () => inside((commonDir) => {
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: MISMATCH, message: "claim and change set differ", now: at("2026-11-10T08:00:30.000Z") });
++  writeFailure(commonDir, "fix-1", "2026-11-10T08:00:30.000Z", { extraPaths: ["evidence/a-red.txt"], missingPaths: ["src/b.mjs", "src/c.mjs"], extraCount: 1, missingCount: 2 });
++  const { exitCode, result } = waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
++  assert.equal(exitCode, 1);
++  assert.equal(result.status, "stop-failed");
++  assert.equal(result.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
++  assert.deepEqual(result.extraPaths, ["evidence/a-red.txt"]);
++  assert.deepEqual(result.missingPaths, ["src/b.mjs", "src/c.mjs"]);
++  assert.match(result.message, /changed but not claimed evidence\/a-red\.txt/u);
++  assert.match(result.message, /claimed but not changed src\/b\.mjs, src\/c\.mjs/u);
++  assert.match(result.message, /goldfish-host-commit-recover\.mjs/u, "the recovery command follows the paths");
++  // The same failure recorded before this attempt started (--after) is history.
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-2", result: MISMATCH, message: "differ", now: at("2026-11-10T08:00:30.000Z") });
++  writeFailure(commonDir, "fix-2", "2026-11-10T07:00:00.000Z", { extraPaths: ["old.txt"], missingPaths: [] }, "stop-failure-fedcba9876543210.json");
++  const earlier = waitForHostCommit({ root: "unused", dispatch: "fix-2", after: AFTER }, { commonDir, ...clock() }).result;
++  assert.equal(earlier.status, "stop-failed");
++  assert.equal(Object.hasOwn(earlier, "extraPaths"), false);
++  // Another dispatch's failure record never answers for this one.
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-3", result: MISMATCH, message: "differ", now: at("2026-11-10T08:00:30.000Z") });
++  const other = waitForHostCommit({ root: "unused", dispatch: "fix-3", after: AFTER }, { commonDir, ...clock() }).result;
++  assert.equal(other.status, "stop-failed");
++  assert.equal(Object.hasOwn(other, "extraPaths"), false);
++  assert.equal(Object.hasOwn(other, "missingPaths"), false);
++}));
++
++test("C66 S5 C: only the side that is known is named, and a stop failure without any diagnostic keeps the old answer", () => inside((commonDir) => {
++  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: MISMATCH, message: "differ", now: at("2026-11-10T08:00:30.000Z") });
++  writeFailure(commonDir, "fix-1", "2026-11-10T08:00:30.000Z", { missingPaths: ["src/b.mjs"] });
++  const { result } = waitForHostCommit({ root: "unused", dispatch: "fix-1", after: AFTER }, { commonDir, ...clock() });
++  assert.deepEqual(result.missingPaths, ["src/b.mjs"]);
++  assert.equal(Object.hasOwn(result, "extraPaths"), false);
++  assert.doesNotMatch(result.message, /changed but not claimed/u);
++}));
++
++// C66 WP-4, S1 change B: after the bounded window the answer is `stalled` (a notice with the runner's repair, never a kill) once the dispatch was silent past
++// the fan-out ledger's stale threshold, else `still-waiting`. The dispatch is found in the session ledgers by its id; the budget counter of its agent
++// is the heartbeat. A dispatch the ledger does not know keeps the old answer (no evidence of silence, no stall claim).
++const WALL = Date.parse("2026-11-25T12:00:00.000Z");
++const minutesBefore = (minutes) => WALL - minutes * 60_000;
++// The shape the real writer produces (hooks/guard-dispatch.mjs launchEvents): no agentId. `agentId` is the ledger's optional binding to a budget counter
++// (the heartbeat), which no writer sets today; the cases that pass one prove what the wait does when a ledger carries it.
++function ledgerLaunch(commonDir, runner, sliceId, atMs, agentId = undefined) {
++  appendEvent(commonDir, runner, "session-1", { type: "launch", at: new Date(atMs).toISOString(), sliceId, agentType: "pipeline-core:goldfish-deep", model: "m1", writeScopeHash: "a".repeat(64), commitMode: "host-commit", ...(agentId === undefined ? {} : { agentId }) });
++}
++function heartbeat(commonDir, agentId, atMs) {
++  const dir = join(commonDir, "agent-pipeline", "dispatch-budget");
++  mkdirSync(dir, { recursive: true });
++  writeFileSync(join(dir, `${agentId}.json`), "{}\n");
++  utimesSync(join(dir, `${agentId}.json`), atMs / 1_000, atMs / 1_000);
++}
++const waitFor = (commonDir, dispatch = "fix-1", after = new Date(minutesBefore(90)).toISOString()) => waitForHostCommit({ root: "unused", dispatch, after, timeoutSeconds: 3 }, { commonDir, ...clock(), wallNow: () => WALL });
++
++test("C66 S1 B: a dispatch silent past the stale threshold answers stalled with the runner's repair, and says it is not a kill", () => inside((commonDir) => {
++  ledgerLaunch(commonDir, "antigravity", "fix-1", minutesBefore(80));
++  const { exitCode, result } = waitFor(commonDir);
++  assert.equal(exitCode, 0, "a notice, not a failure");
++  assert.equal(result.status, "stalled");
++  assert.equal(result.code, "WHC-DISPATCH-STALLED");
++  assert.equal(result.dispatch, "fix-1");
++  assert.equal(result.silentMinutes, 80);
++  assert.equal(result.basis, "launch", "the real ledger binds no agent, so the silence is counted from the launch");
++  assert.match(result.message, /counted from the launch/u, "the answer says plainly that no activity signal exists");
++  assert.equal(result.runner, "antigravity");
++  assert.equal(result.staleAfterMinutes, DEFAULT_STALE_AFTER_MINUTES);
++  assert.match(result.repair, /inspect the child/iu);
++  assert.match(result.repair, /message it/iu);
++  assert.match(result.repair, /stop it and dispatch it again only if/iu);
++  assert.match(result.repair, /legitimate long foreground run/iu);
++  assert.match(result.repair, /never stop it because of this notice alone/iu);
++  assert.match(result.message, /wait-host-commit\.mjs|identical command/u, "the wait can still be repeated");
++}));
++
++test("C66 S1 B: the repair names the runner's own way to reach the child", () => inside((commonDir) => {
++  ledgerLaunch(commonDir, "claude", "fix-1", minutesBefore(80));
++  const claude = waitFor(commonDir).result;
++  assert.equal(claude.status, "stalled");
++  assert.equal(claude.runner, "claude");
++  assert.match(claude.repair, /SendMessage/u);
++  assert.doesNotMatch(claude.repair, /subagent conversation/iu);
++  ledgerLaunch(commonDir, "antigravity", "fix-2", minutesBefore(80));
++  const agy = waitFor(commonDir, "fix-2").result;
++  assert.equal(agy.runner, "antigravity");
++  assert.match(agy.repair, /subagent conversation/iu);
++  assert.doesNotMatch(agy.repair, /SendMessage/u);
++}));
++
++test("C66 S1 B: when the ledger binds the agent, its heartbeat decides: recent still-waiting (exactly as before), silent stalled", () => inside((commonDir) => {
++  ledgerLaunch(commonDir, "antigravity", "fix-1", minutesBefore(80), "agent-1");
++  heartbeat(commonDir, "agent-1", minutesBefore(2));
++  const { exitCode, result } = waitFor(commonDir);
++  assert.equal(exitCode, 0);
++  assert.equal(result.status, "still-waiting");
++  assert.equal(result.code, "WHC-NO-STOP-OUTCOME-YET");
++  assert.equal(Object.hasOwn(result, "repair"), false);
++  // Exactly at the threshold is not past it (the ledger's rule: more than the threshold).
++  heartbeat(commonDir, "agent-1", minutesBefore(DEFAULT_STALE_AFTER_MINUTES));
++  assert.equal(waitFor(commonDir).result.status, "still-waiting");
++  heartbeat(commonDir, "agent-1", minutesBefore(25));
++  const silent = waitFor(commonDir).result;
++  assert.equal(silent.status, "stalled");
++  assert.equal(silent.basis, "heartbeat");
++  assert.equal(silent.silentMinutes, 25);
++  assert.equal(silent.staleAfterMinutes, DEFAULT_STALE_AFTER_MINUTES);
++  assert.doesNotMatch(silent.message, /counted from the launch/u);
++}));
++
++test("C66 S1 B: an agent bound but without a counter, and a codex launch, fall back to the launch time and the answer names it", () => inside((commonDir) => {
++  ledgerLaunch(commonDir, "codex", "fix-1", minutesBefore(30), "agent-9");
++  const stalled = waitFor(commonDir).result;
++  assert.equal(stalled.status, "stalled");
++  assert.equal(stalled.basis, "launch");
++  assert.equal(stalled.silentMinutes, 30);
++  ledgerLaunch(commonDir, "codex", "fix-2", minutesBefore(5), "agent-8");
++  assert.equal(waitFor(commonDir, "fix-2").result.status, "still-waiting");
++}));
++
++test("C66 S1 B: a dispatch the ledger does not know, a launch of an earlier attempt, and another slice's heartbeat claim no stall", () => inside((commonDir) => {
++  assert.equal(waitFor(commonDir).result.status, "still-waiting", "no ledger at all");
++  ledgerLaunch(commonDir, "antigravity", "other", minutesBefore(80), "agent-5");
++  heartbeat(commonDir, "agent-5", minutesBefore(60));
++  assert.equal(waitFor(commonDir).result.status, "still-waiting", "the ledger knows another slice only");
++  // A launch older than --after belongs to an earlier attempt: this attempt's silence starts at --after.
++  ledgerLaunch(commonDir, "antigravity", "fix-1", minutesBefore(300));
++  const recent = waitFor(commonDir, "fix-1", new Date(minutesBefore(3)).toISOString()).result;
++  assert.equal(recent.status, "still-waiting");
++}));
++
++test("C66 S1 B: a damaged ledger line never breaks the wait", () => inside((commonDir) => {
++  ledgerLaunch(commonDir, "antigravity", "fix-1", minutesBefore(80));
++  const dir = join(commonDir, "agent-pipeline", "fanout");
++  const [file] = readdirSync(dir);
++  appendFileSync(join(dir, file), "{ not json\n");
++  assert.equal(waitFor(commonDir).result.status, "stalled");
++}));
++
+ test("the command line: one JSON line, usage is typed, --help is free", () => inside((root) => {
+   const run = (...args) => spawnSync(process.execPath, [SCRIPT, ...args], { encoding: "utf8" });
+   assert.equal(run("--help").status, 0);

@@ -1,0 +1,607 @@
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 7c3d554414a3c68d1a3ef19989c99b38aa26feb2..7b2667493579b87670947631bfd17860e30d0c81 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -16,7 +16,7 @@
+ import { createHash } from "node:crypto";
+ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+ import { join } from "node:path";
+-import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
++import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+ import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
+ import {
+   GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
+@@ -38,14 +38,17 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
+ export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
+ const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
+ const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
+-const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection"]);
++const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection", "checkTimeoutSeconds"]);
++// C66 WP-3 (plan S1 change A, interface frozen before Wave 1): the capture CLI's own default bound and the briefed cap of the package field.
++export const DEFAULT_CHECK_TIMEOUT_SECONDS = 600;
++export const CHECK_TIMEOUT_SECONDS_MAX = 3600;
+ // C23 (Antigravity greenfield report: five attempts at the package fields): the help text is built from the lists the validator uses, so it cannot drift from them.
+ export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIEFING_PACKAGE_SCHEMA}):
+   required strings: ${REQUIRED_STRINGS.join(", ")}
+   required lists of strings: ${REQUIRED_LISTS.join(", ")}
+   optional strings: ${OPTIONAL_STRINGS.join(", ")}
+   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
+-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)`;
++  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)`;
+ // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
+ const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
+ const VISUAL_QUESTION_MAX = 300;
+@@ -92,21 +95,38 @@ export function isReconNotePath(value) {
+     && value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git");
+ }
+ 
+-/** Closed schema: unknown keys, missing fields and wrongly typed fields are refusals, never ignored. */
+-export function validateBriefingPackage(pkg) {
++// C66 WP-3 (S8 change A): the checks run in stages that each refused by itself, so a package written from memory met one stop per stage.
++// The checks below run as one pass. A check that cannot run because a field it reads is unusable is named "not checked yet", never skipped silently.
++const NOT_CHECKED_BINDING = "binding-stage checks (path form DBG-PATH-INVALID, acceptance row DBG-AC-ROW-MISSING, queue row, scope overlap) run once the package itself is valid";
++const NOT_CHECKED_PATHS = "path existence (needs usable \"paths\", \"targeted\" and \"check\")";
++
++/** The names of the package's files that do not exist; declared new files are exempt. Pure apart from `exists`. */
++function missingPackagePaths(pkg, exists) {
++  const declaredNew = new Set(pkg.newFiles ?? []);
++  return namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
++}
++const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`;
++const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].every((list) => Array.isArray(list) && list.every(nonEmpty))
++  && (pkg.newFiles === undefined || (Array.isArray(pkg.newFiles) && pkg.newFiles.every(nonEmpty))) && (pkg.reconNote === undefined || typeof pkg.reconNote === "string");
++
++/**
++ * Closed schema, one pass: returns `{ problems, notChecked, pathsChecked }`. Every problem is `{ code, message, check }` (`check` names the
++ * stage a dry run reports it under). Throws only for a value that is not an object, since nothing else can be read from it. Path existence
++ * runs only when the caller passes `exists`.
++ */
++export function collectBriefingPackageProblems(pkg, { exists } = {}) {
+   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) {
+     refuse("DBG-PACKAGE-SHAPE", `a briefing package is one JSON object (${BRIEFING_PACKAGE_SCHEMA}); repair: write the package as a JSON object`);
+   }
++  const problems = [];
++  const note = (code, message, check = "package-fields") => { problems.push({ code, message, check }); };
+   const unknown = Object.keys(pkg).filter((key) => !KNOWN_KEYS.has(key)).sort();
+   if (unknown.length > 0) {
+-    refuse("DBG-PACKAGE-KEY-UNKNOWN", `unknown package keys ${unknown.join(", ")}; repair: remove them (known keys: ${[...KNOWN_KEYS].sort().join(", ")})`);
++    note("DBG-PACKAGE-KEY-UNKNOWN", `unknown package keys ${unknown.join(", ")}; repair: remove them (known keys: ${[...KNOWN_KEYS].sort().join(", ")})`);
+   }
+   if (pkg.schema !== undefined && pkg.schema !== BRIEFING_PACKAGE_SCHEMA) {
+-    refuse("DBG-PACKAGE-SCHEMA", `package schema ${JSON.stringify(pkg.schema)} is not ${BRIEFING_PACKAGE_SCHEMA}; repair: set "schema" to ${BRIEFING_PACKAGE_SCHEMA} or omit it`);
++    note("DBG-PACKAGE-SCHEMA", `package schema ${JSON.stringify(pkg.schema)} is not ${BRIEFING_PACKAGE_SCHEMA}; repair: set "schema" to ${BRIEFING_PACKAGE_SCHEMA} or omit it`);
+   }
+-  // The field checks collect every problem, so one answer lists all repairs instead of one per round trip.
+-  const problems = [];
+-  const note = (code, message) => { problems.push({ code, message }); };
+   for (const key of REQUIRED_STRINGS) {
+     if (!nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-MISSING", `package field "${key}" must be a non-empty string; repair: fill it in the package`);
+   }
+@@ -143,26 +163,98 @@ export function validateBriefingPackage(pkg) {
+   if (pkg.parallelCorrection !== undefined && typeof pkg.parallelCorrection !== "boolean") {
+     note("DBG-PACKAGE-FIELD-TYPE", `package field "parallelCorrection" must be a boolean when present; repair: set "parallelCorrection": true for a single-module parallel correction slice (ADR-0114), or omit it when one Correction Goldfish owns the batch`);
+   }
++  if (pkg.checkTimeoutSeconds !== undefined && (!Number.isSafeInteger(pkg.checkTimeoutSeconds) || pkg.checkTimeoutSeconds < 1 || pkg.checkTimeoutSeconds > CHECK_TIMEOUT_SECONDS_MAX)) {
++    note("DBG-PACKAGE-FIELD-TYPE", `package field "checkTimeoutSeconds" must be an integer from 1 to ${CHECK_TIMEOUT_SECONDS_MAX} when present; repair: set the bound in seconds that the capture of each check may run, or omit it for the ${DEFAULT_CHECK_TIMEOUT_SECONDS} s default`);
++  }
+   // C37-ENFORCE-AGY-PARITY: prevent test-light multi-feature / multi-file implementation bundles when `command:<id>` is used as the check:
+   // any `goldfish-implementor` slice that bundles >=2 distinct `AC-*` criteria or >=2 code files under `command:<id>` MUST bind at least
+   // one writable test file in `paths`, `newFiles`, or `check` so the implementor can actually author dedicated tests in its write scope.
+   const distinctAcIds = [...new Set([...String(pkg.ac ?? "").matchAll(/\bAC-\d+\b/gu)].map((m) => m[0]))];
+   const commandChecked = typeof pkg.check === "string" && pkg.check.startsWith("command:");
+   const declaredWritePaths = [...(Array.isArray(pkg.paths) ? pkg.paths : []), ...(Array.isArray(pkg.newFiles) ? pkg.newFiles : []), ...(commandChecked || String(pkg.check ?? "").startsWith("document:") ? [] : [pkg.check])];
+-  if (problems.length === 0 && pkg.agentType === "goldfish-implementor" && pkg.parallelCorrection !== true
++  if (!problems.some((problem) => problem.code.startsWith("DBG-PACKAGE-FIELD")) && pkg.agentType === "goldfish-implementor" && pkg.parallelCorrection !== true
+     && distinctAcIds.length >= 1 && (distinctAcIds.length >= 2 || (commandChecked && declaredWritePaths.length >= 2))) {
+     const TEST_FILE_PATTERN = /(?:^|[\\/])(?:tests?[\\/]|__tests__[\\/]|[\w.-]+(?:[-_.](?:test|spec))\.[A-Za-z0-9]+|test_[\w.-]+\.[A-Za-z0-9]+)/iu;
+     if (!declaredWritePaths.some((entry) => typeof entry === "string" && TEST_FILE_PATTERN.test(entry))) {
+-      refuse("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
++      note("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
+     }
+   }
+-  if (problems.length === 1) refuse(problems[0].code, problems[0].message);
+-  if (problems.length > 1) {
+-    refuse(problems[0].code, `the package has ${problems.length} field problems, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")}`);
++  const notChecked = [];
++  let pathsChecked = false;
++  if (typeof exists === "function") {
++    if (pathsUsable(pkg)) {
++      pathsChecked = true;
++      const missing = missingPackagePaths(pkg, exists);
++      if (missing.length > 0) note("DBG-PACKAGE-PATH-MISSING", pathMissingMessage(missing), "package-paths");
++    } else notChecked.push(NOT_CHECKED_PATHS);
+   }
++  if (problems.length > 0) notChecked.push(NOT_CHECKED_BINDING);
++  return { problems, notChecked, pathsChecked };
++}
++
++/** One refusal for a collected problem list: the first code, every message; a single defect keeps its own message byte for byte. */
++function refuseCollected({ problems, notChecked, pathsChecked }) {
++  const error = new BriefingPackageRefusal(problems[0].code, problems.length === 1 ? problems[0].message
++    : `the package has ${problems.length} ${problems.every((problem) => problem.code.startsWith("DBG-PACKAGE-FIELD")) ? "field problems" : "problems"}, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")} — not checked yet: ${notChecked.join("; ")}.`);
++  error.problems = problems;
++  error.pathsChecked = pathsChecked;
++  throw error;
++}
++
++/** Closed schema: unknown keys, missing fields and wrongly typed fields are refusals, never ignored; one answer lists them all. */
++export function validateBriefingPackage(pkg, options = {}) {
++  const collected = collectBriefingPackageProblems(pkg, options);
++  if (collected.problems.length > 0) refuseCollected(collected);
+   return pkg;
+ }
+ 
++// C66 WP-3 (plan S8 change B, the function; the `prepare-dispatch.mjs package` verb that calls it arrives with WP-10): a package a Goldfish
++// briefing can start from. It derives what the source holds (ids, item, scope, check, module reference), writes a fill-slot marker into every
++// field only a person can judge, and invents no key. The returned package passes `validateBriefingPackage` as written.
++export const PACKAGE_SKELETON_SOURCES = Object.freeze(["queue-row", "module-slice", "correction"]);
++const fillSlot = (name, hint) => `<FILL: ${name} - ${hint}>`;
++const FILL_STRINGS = Object.freeze({ agentType: "goldfish-implementor, goldfish-deep or goldfish-mechanic", modelId: "the configured model id of the tier", title: "one line", ac: "the acceptance criteria, e.g. AC-1, AC-2", goal: "the outcome in one paragraph" });
++const FILL_LISTS = Object.freeze({ context: "the files the Goldfish reads first", targeted: "the targeted check commands" });
++const TEST_FILE_SPELLING = /\.test\.(?:mjs|cjs|js)$/u;
++const skeletonInvalid = (message) => refuse("DBG-PACKAGE-SOURCE-INVALID", `${message}; repair: pass the fields the source kind needs (queue-row: row { id, delivery.itemId, writeScope }; module-slice: sliceId, item, module, modulePlan; correction: id, item, findings)`);
++
++export function buildBriefingPackageSkeleton(source) {
++  const kind = source !== null && typeof source === "object" ? source.kind : undefined;
++  if (!PACKAGE_SKELETON_SOURCES.includes(kind)) {
++    refuse("DBG-PACKAGE-SOURCE-UNKNOWN", `unknown package source ${JSON.stringify(kind ?? null)}; the sources are ${PACKAGE_SKELETON_SOURCES.join(", ")}; repair: name one of them as "kind"`);
++  }
++  const derived = { schema: BRIEFING_PACKAGE_SCHEMA };
++  if (kind === "queue-row") {
++    const row = source.row;
++    const itemId = row?.delivery?.itemId;
++    const scope = Array.isArray(row?.writeScope) ? row.writeScope.filter(nonEmpty) : [];
++    if (!nonEmpty(row?.id) || !nonEmpty(itemId) || scope.length === 0) skeletonInvalid("the queue row has no id, no delivery item or no write scope");
++    const check = scope.find((path) => TEST_FILE_SPELLING.test(path));
++    Object.assign(derived, { id: row.id, item: itemId.replace(/^pipeline\./u, ""), paths: scope, ...(check === undefined ? {} : { check }) });
++  } else if (kind === "module-slice") {
++    if (![source.sliceId, source.item, source.module, source.modulePlan].every(nonEmpty)) skeletonInvalid("the module slice has no sliceId, item, module or modulePlan");
++    Object.assign(derived, { id: source.sliceId, item: source.item, module: source.module, modulePlan: source.modulePlan });
++  } else {
++    const findings = Array.isArray(source.findings) ? source.findings.filter(nonEmpty) : [];
++    if (!nonEmpty(source.id) || !nonEmpty(source.item) || findings.length === 0) skeletonInvalid("the correction has no id, item or findings");
++    Object.assign(derived, {
++      id: source.id, item: source.item,
++      goal: `Correct the Critic findings ${findings.join(", ")} in the files of the write scope, each at its shared cause, and test every correction.`,
++      ...(Array.isArray(source.paths) && source.paths.every(nonEmpty) && source.paths.length > 0 ? { paths: source.paths } : {}),
++      ...(nonEmpty(source.check) ? { check: source.check } : {}),
++    });
++  }
++  const pkg = { ...derived };
++  const fillSlots = [];
++  for (const [name, hint] of Object.entries(FILL_STRINGS)) {
++    if (pkg[name] === undefined) { pkg[name] = fillSlot(name, hint); fillSlots.push(name); }
++  }
++  if (pkg.check === undefined) { pkg.check = fillSlot("check", "one .test.mjs file of the write scope"); fillSlots.push("check"); }
++  if (pkg.paths === undefined && pkg.module === undefined) { pkg.paths = [fillSlot("paths", "the exact files of the write scope")]; fillSlots.push("paths"); }
++  for (const [name, hint] of Object.entries(FILL_LISTS)) { pkg[name] = [fillSlot(name, hint)]; fillSlots.push(name); }
++  return { package: pkg, fillSlots };
++}
++
+ // PF-65: a package naming more delivery files than this, with no coordinator facts, makes a bounded implementor spend its tool budget on orientation.
+ export const ORIENTATION_PATH_BOUND = 6;
+ 
+@@ -217,11 +309,8 @@ export function namedPackagePaths(pkg) {
+ 
+ /** A named path must exist unless the package declares it new; a wrong briefed path costs a whole dispatch. */
+ export function assertPackagePathsExist(root, pkg, exists = (rel) => existsSync(join(root, rel))) {
+-  const declaredNew = new Set(pkg.newFiles ?? []);
+-  const missing = namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
+-  if (missing.length > 0) {
+-    refuse("DBG-PACKAGE-PATH-MISSING", `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`);
+-  }
++  const missing = missingPackagePaths(pkg, exists);
++  if (missing.length > 0) refuse("DBG-PACKAGE-PATH-MISSING", pathMissingMessage(missing));
+ }
+ 
+ const BOUNDARY_POLICY_REL = "architecture/boundary-policy.json";
+@@ -390,7 +479,7 @@ export function generatedBriefingAdmission(prompt, generatorCommand = "node <plu
+   }
+   const parsed = parseNativeGoldfishBriefing(prompt, { runners: DISPATCH_ADMISSION_BRIEFING_RUNNERS });
+   if (!requireGenerated && (!parsed.ok || parsed.binding.itemDelivery === undefined)) return null;
+-  return { code: "DBG-GENERATED-BRIEFING-REQUIRED", message: `a governed Goldfish item briefing must come from the briefing generator, not be assembled by hand; ${repair}` };
++  return { code: "DBG-GENERATED-BRIEFING-REQUIRED", message: `a governed Goldfish item briefing must come from the briefing generator, not be assembled by hand; ${repair}; to start the package, run \`node <plugin-root>/scripts/prepare-dispatch.mjs package\` (it writes a valid package and marks the fields you still fill in)` };
+ }
+ 
+ const factsBlock = (pkg) => (pkg.facts === undefined ? "" : `\n\nFacts established by the coordinator (do not re-derive):\n\n${pkg.facts.map((fact) => `- ${fact}`).join("\n")}`);
+@@ -426,9 +515,22 @@ function redEvidenceScopeClause(pkg) {
+ // C31-M4 (L7): an Antigravity child runs in its own branch worktree and commits there (agy-native-integrate refuses AGYI-NO-COMMITS otherwise);
+ // the host-commit line stays byte-identical for every other runner.
+ const HOST_COMMIT_LINE = "- No `git add`, no `git commit`, no dispatch record: the host commits (NATIVE HOST-COMMIT RULE).";
++// C66 WP-3 (greenfield F6): the generic directive says "leave all changes uncommitted for the host", which contradicts the line above for a
++// branch-mode child. One rule per runner: the Antigravity briefing prints the branch directive INSTEAD of the generic one (never both).
++const commitDirective = (runner) => (runner === "antigravity" ? NATIVE_GOLDFISH_BRANCH_DIRECTIVE : NATIVE_GOLDFISH_HOST_DIRECTIVE);
++const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commit on your worktree branch" : "\"nothing committed — host commits\"");
++
++// C66 WP-3 (plan S1 change A, text half): the line that makes the bounded capture form the one a Goldfish copies. The `--timeout` flag
++// is printed only when the package sets `checkTimeoutSeconds`; otherwise the CLI's own default bound applies and is stated.
++export function boundedCaptureLine(pkg) {
++  const set = pkg?.checkTimeoutSeconds;
++  const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
++  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.`;
++}
++
+ function commitLine(pkg, dispatchId) {
+   if (pkg?.runner !== "antigravity") return HOST_COMMIT_LINE;
+-  return `- Own branch worktree (this runner): no dispatch record and no push; the host-commit rule above does not apply to you. The child commits its owned files on its worktree branch with the briefed \`Dispatch: ${dispatchId} (goldfish)\` trailer before reporting (plus \`AI-Assisted: true\`, by explicit pathspec, never \`git add -A\`); the orchestrator integrates that branch, and without a commit \`agy-native-integrate\` refuses with AGYI-NO-COMMITS.`;
++  return `- Own branch worktree (this runner): no dispatch record and no push; the commit rule above is the one that applies to you. The child commits its owned files on its worktree branch with the briefed \`Dispatch: ${dispatchId} (goldfish)\` trailer before reporting (plus \`AI-Assisted: true\`, by explicit pathspec, never \`git add -A\`); the orchestrator integrates that branch, and without a commit \`agy-native-integrate\` refuses with AGYI-NO-COMMITS.`;
+ }
+ 
+ // Candidate 19 (B1, role rule GF-10): one fixed paragraph, our own wording of the smallest-complete-change rule, for every dispatch that carries a
+@@ -558,7 +660,7 @@ ${admittedShellShapesBlock()}
+ 
+ ${generated.block}
+ 
+-${NATIVE_GOLDFISH_HOST_DIRECTIVE}
++${commitDirective(pkg.runner)}
+ 
+ **Final return contract (your final message is exactly this JSON object and nothing else, one text block):**
+ 
+@@ -566,7 +668,7 @@ ${NATIVE_GOLDFISH_HOST_DIRECTIVE}
+ {"schema":"pipeline.native-goldfish-host-return.v1","dispatchId":"${b.dispatchId}","candidateCommit":"${b.candidateCommit}","outcome":"succeeded","report":"<the report below as one string>","changedPaths":["<sorted repository-relative paths you changed, each in the write scope>"]}
+ \`\`\`
+ 
+-\`outcome\` is \`succeeded\` only when every targeted check below is green. At the budget checkpoint, at a stop condition, or whenever a targeted check is not green, the final message is still this same JSON object with \`outcome\` set to \`checkpoint\`: the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: "nothing committed — host commits"; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
++\`outcome\` is \`succeeded\` only when every targeted check below is green. At the budget checkpoint, at a stop condition, or whenever a targeted check is not green, the final message is still this same JSON object with \`outcome\` set to \`checkpoint\`: the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: ${reportCommittedClause(pkg.runner)}; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
+ 
+ ## Briefing ${b.dispatchId}: ${pkg.title}
+ 
+@@ -586,6 +688,7 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
+ - Targeted checks — Goldfish owner:
+ ${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
+   Record each printed GREEN line with its counts.
++${boundedCaptureLine(pkg)}
+ - Quick check: missing — unknown, no quick PASS.
+ - Required broader checks: ${pkg.broader ?? "none named by this package"}.
+ ${verify}${lineBoundCheck}
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+index d7e319e8bbfe61ac8e323cb46af68c39ef667221..4b1e9e36d572d0d9a778afc53481f76b68e2fc72 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.mjs
+@@ -17,6 +17,9 @@ export const NATIVE_GOLDFISH_BRIEFING_SCHEMA = "pipeline.native-goldfish-host-br
+ export const NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA = "pipeline.native-goldfish-host-briefing.v3";
+ export const NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA = "pipeline.native-goldfish-host-briefing.v2";
+ export const NATIVE_GOLDFISH_HOST_DIRECTIVE = "NATIVE HOST-COMMIT RULE: Do not run git add, git commit, or write a dispatch-record; return the exact JSON contract below and leave all changes uncommitted for the host.";
++/** C66 WP-3 (greenfield F6): an Antigravity branch-mode child commits on its own worktree branch, so the generic directive would contradict its briefing. The rule line starts with the same prefix and appears exactly once, in place of the generic one. */
++export const NATIVE_GOLDFISH_DIRECTIVE_PREFIX = "NATIVE HOST-COMMIT RULE:";
++export const NATIVE_GOLDFISH_BRANCH_DIRECTIVE = "NATIVE HOST-COMMIT RULE: This runner works in its own branch worktree, so the host does not commit for you: do not write a dispatch-record and do not push; commit your owned files on your worktree branch (explicit pathspec, never git add -A) and return the exact JSON contract below.";
+ 
+ const SHA = /^[a-f0-9]{64}$/u;
+ const OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
+@@ -73,7 +76,7 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
+   if (end < 0) return fail("NGHR-BRIEFING-MARKER");
+   const trailing = prompt.slice(end + 4);
+   if (/<!-- pipeline-native-goldfish-host-commit:v[123]/u.test(trailing)) return fail("NGHR-BRIEFING-MARKER");
+-  if (prompt.split(NATIVE_GOLDFISH_HOST_DIRECTIVE).length !== 2) return fail("NGHR-BRIEFING-DIRECTIVE");
++  if (prompt.split(NATIVE_GOLDFISH_DIRECTIVE_PREFIX).length !== 2) return fail("NGHR-BRIEFING-DIRECTIVE");
+   let binding;
+   try { binding = parseStrictJson(prompt.slice(bodyStart, end)); } catch { return fail("NGHR-BRIEFING-JSON"); }
+   const codexNative = version === 2 || version === 3 && binding.runner === "codex";
+@@ -90,6 +93,8 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
+     || binding.allowedPaths.length === 0 || binding.allowedPaths.length > 64
+     || !binding.allowedPaths.every(normalizedPath)
+     || new Set(binding.allowedPaths).size !== binding.allowedPaths.length) return fail("NGHR-BRIEFING-SHAPE");
++  // The one directive line must be the generic rule, or the branch rule when (and only when) the binding names the Antigravity runner.
++  if (!prompt.includes(NATIVE_GOLDFISH_HOST_DIRECTIVE) && !(binding.runner === "antigravity" && prompt.includes(NATIVE_GOLDFISH_BRANCH_DIRECTIVE))) return fail("NGHR-BRIEFING-DIRECTIVE");
+   if(version === 3 && (!validateItemDeliveryBriefing(binding.itemDelivery).ok || !binding.allowedPaths.every(path=>binding.itemDelivery.checks.some(check=>check.dependencies.includes(path)))))return fail("NGHR-ITEM-DELIVERY-SHAPE");
+   try {
+     const required = binding.criticDecision?.schema === CRITIC_REQUIRED_SCHEMA;
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+index e0d572f60b115d7abcf29b0e94549524c2d31189..598e28faf41fd54749993b9b3564783c0811e98a 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs
+@@ -6,7 +6,7 @@ import { mkdtempSync, openSync, rmSync } from "node:fs";
+ import { tmpdir, devNull } from "node:os";
+ import { join } from "node:path";
+ import { NATIVE_GOLDFISH_BRIEFING_SCHEMA, NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA, NATIVE_GOLDFISH_RETURN_SCHEMA,
+-  NATIVE_GOLDFISH_HOST_DIRECTIVE, observeClaudeGoldfishReturn, observeCodexGoldfishReturn, parseNativeGoldfishBriefing,
++  NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_DIRECTIVE_PREFIX, NATIVE_GOLDFISH_HOST_DIRECTIVE, observeClaudeGoldfishReturn, observeCodexGoldfishReturn, parseNativeGoldfishBriefing,
+   validateNativeGoldfishFinal, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
+ 
+ const SHA = (text) => createHash("sha256").update(text).digest("hex");
+@@ -270,6 +270,19 @@ const cases = [
+     assert.equal(observeClaudeGoldfishReturn(input("claude-sonnet-5-5", ["claude-sonnet-5-5", "claude-opus-5-5"]), familyBinding("sonnet")).code, "NGHR-CLAUDE-MODEL-SWITCH");
+     assert.equal(observeClaudeGoldfishReturn(input("claude-sonnet-5-5"), familyBinding("no-family-model")).code, "NGHR-CLAUDE-RETURN-MODEL", "a value with no family has only the exact comparison");
+   }],
++  ["NGHR15 C66 WP-3 (F6): the branch directive is accepted once for the Antigravity runner only; two rule lines, none, a partial quote and the branch rule for another runner are refused", () => {
++    const agy = { ...binding, runner: "antigravity" };
++    const promptOf = (bound, ...rules) => `briefing\n<!-- pipeline-native-goldfish-host-commit:v1\n${JSON.stringify(bound)}\n-->\n${rules.join("\n")}\nrest`;
++    const options = { runners: ["claude", "codex", "antigravity"] };
++    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_BRANCH_DIRECTIVE), options).ok, true);
++    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_HOST_DIRECTIVE), options).ok, true);
++    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE), options).code, "NGHR-BRIEFING-DIRECTIVE");
++    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_BRANCH_DIRECTIVE), options).code, "NGHR-BRIEFING-DIRECTIVE");
++    assert.equal(parseNativeGoldfishBriefing(promptOf(agy), options).code, "NGHR-BRIEFING-DIRECTIVE");
++    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, `${NATIVE_GOLDFISH_DIRECTIVE_PREFIX} commit whatever you like.`), options).code, "NGHR-BRIEFING-DIRECTIVE", "a rule line that is neither sentence");
++    assert.equal(parseNativeGoldfishBriefing(promptOf(binding, NATIVE_GOLDFISH_BRANCH_DIRECTIVE)).code, "NGHR-BRIEFING-DIRECTIVE", "the branch rule is not valid for a host-committed runner");
++    assert.equal(parseNativeGoldfishBriefing(promptOf(binding, NATIVE_GOLDFISH_HOST_DIRECTIVE)).ok, true);
++  }],
+ ];
+ 
+ const temp = mkdtempSync(join(tmpdir(), "native-goldfish-host-return-"));
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index ea65e106f5066282e6536fdfc7213cbf00fd1c98..687f3ae5d37d1bedc42c55325eead1dd561d0126 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -24,7 +24,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
+   required lists of strings: paths, context, targeted
+   optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
+   optional lists of strings: newFiles, forbidden, stops, facts
+-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)
++  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)
+ 
+ probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
+   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
+@@ -53,7 +53,8 @@ build reads one closed pipeline.dispatch-briefing-package.v1 JSON object.
+   Optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation (MP-05|MP-07, as the flag), pinUpdateRule (one sentence: which pinned assertion of a write-scope file may be restated in place, and why; printed in the briefing's permission section).
+   module + modulePlan (both or neither): the module id and the repository-relative PRD with the approved architecture design; the write scope is
+     derived from the module cut (listed as the exact files the module owns today), a path of another module is refused (DBG-MODULE-SCOPE-CROSSES).
+-  Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls.
++  Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls; optional integer 1 to 3600: checkTimeoutSeconds (the --timeout the briefing prints in the bounded capture form of each check; absent: the CLI default of 600 s).
++  Package defects (unknown keys, schema, fields, missing paths) are reported together in one answer; the binding-stage checks run once the package is valid.
+   Unknown keys are refused. --package is repository-relative. Only --out writes,
+   to a repository-relative scratch/*.md file; without --out the text is returned as JSON.
+ 
+@@ -82,9 +83,12 @@ const { functionalTaskRoutesForRunner, projectFunctionalTaskRoutes } = cliHelp ?
+ export const {
+   BRIEFING_BUILD_SCHEMA,
+   BriefingPackageRefusal,
++  PACKAGE_SKELETON_SOURCES,
+   RECON_NOTE_PREFIXES,
+   assertPackagePathsExist,
+   budgetDecision,
++  buildBriefingPackageSkeleton,
++  collectBriefingPackageProblems,
+   isReconNotePath,
+   packageAdvisories,
+   renderGoldfishBriefing,
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 0d58fd78f54690c895c0becdfa35c4b08b6cb505..339e086b6261ac610df3ab878918d62515e87ab6 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "n
+ import { dirname, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
+-import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
++import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+ import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
+ 
+ export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
+@@ -204,7 +204,8 @@ export function buildDispatchBriefing(options, deps = {}) {
+   if (!bytes) refuse("DBG-PACKAGE-UNREADABLE", `package ${options.package} is not a readable regular file under --root; repair: write the package there`);
+   let pkg;
+   try { pkg = JSON.parse(bytes.toString("utf8")); } catch { refuse("DBG-PACKAGE-UNREADABLE", `package ${options.package} is not valid JSON; repair: fix its JSON`); }
+-  validateBriefingPackage(pkg);
++  // C66 WP-3 (S8 change A): key, schema, field and path-existence problems come back as one answer; the binding-stage checks run once the package is valid.
++  validateBriefingPackage(pkg, { exists: deps.pathExists ?? ((rel) => existsSync(resolve(root, rel))) });
+   pkg = inferPackageRunner(pkg, deps);
+   const moduleScope = resolveModulePackage(root, pkg, deps);
+   pkg = moduleScope.pkg;
+@@ -292,10 +293,20 @@ export function probeDispatchReadiness(options, deps = {}) {
+     const message = String(error?.message ?? error);
+     find(check, known ? error.code : "DBG-INTERNAL", message, repairOf(message));
+   };
++  let pathsChecked = false;
+   const fieldsOk = (() => {
+     const bytes = readRepoFile(root, options.package);
+     if (!bytes) { find("package-fields", "DBG-PACKAGE-UNREADABLE", `package ${options.package} is not a readable regular file under --root`, "repair: write the package there"); return null; }
+-    try { return validateBriefingPackage(JSON.parse(bytes.toString("utf8"))); } catch (error) {
++    try {
++      const parsed = JSON.parse(bytes.toString("utf8"));
++      // C66 WP-3 (S8 change A): every package defect is its own finding. A path-only defect keeps the later stages running (the
++      // package-paths step below reports it beside the binding findings, as before); any other defect ends the package stages here.
++      const collected = collectBriefingPackageProblems(parsed, { exists: deps.pathExists ?? ((rel) => existsSync(resolve(root, rel))) });
++      if (collected.problems.every((problem) => problem.check === "package-paths")) return validateBriefingPackage(parsed);
++      for (const problem of collected.problems) find(problem.check, problem.code, problem.message, repairOf(problem.message));
++      pathsChecked = collected.pathsChecked;
++      return null;
++    } catch (error) {
+       if (error instanceof SyntaxError) find("package-fields", "DBG-PACKAGE-UNREADABLE", `package ${options.package} is not valid JSON`, "repair: fix its JSON");
+       else failWith("package-fields", error);
+       return null;
+@@ -312,7 +323,7 @@ export function probeDispatchReadiness(options, deps = {}) {
+   if (pkg !== null) {
+     try { const resolved = resolveModulePackage(root, pkg, deps); pkg = resolved.pkg; moduleWarnings = resolved.warnings; } catch (error) { failWith("module-scope", error); moduleRefused = true; }
+   }
+-  if (pkg === null || moduleRefused) skipped.push("package-paths", "calibration", "binding", "tool-budget", "render");
++  if (pkg === null || moduleRefused) skipped.push(...(pathsChecked ? [] : ["package-paths"]), "calibration", "binding", "tool-budget", "render");
+   else {
+     try { assertPackagePathsExist(root, pkg, deps.pathExists); } catch (error) { failWith("package-paths", error); }
+     try { calibration = resolveBriefingCalibration(root, deps.calibration); } catch (error) { failWith("calibration", error); }
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 09a68e7552e204b572100a1c9553037a31509a08..47ca0ac017ae2ffbd500d61d8cfdfa77aa9978ef 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -3529,3 +3529,161 @@ test("C55: build and probe auto-detect runner antigravity when runner is omitted
+   assert.equal(builtClaude.ok, true, JSON.stringify(builtClaude));
+   assert.equal(builtClaude.dispatchCall?.tool, "Agent");
+ });
++
++// --- C66 WP-3 (AC-175; plan S1 change A text half, S8 changes A-C, F6): bounded check lines, one-pass package validation, package skeleton, one commit rule per runner ---
++
++const boundedFormLine = (text) => text.split("\n").find((line) => line.startsWith("  Bounded form:")) ?? "";
++
++test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the 600 s CLI default, and checkTimeoutSeconds sets --timeout", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx, pkg, argv } = packageFixture();
++  const built = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
++  const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
++  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${command}\n`), "each targeted line stays verbatim");
++  assert.match(block, /Record each printed GREEN line with its counts\./u);
++  const line = boundedFormLine(built.text);
++  assert.match(line, /capture-evidence\.mjs --out <evidence file> --label <label> -- <command> \[args\.\.\.\]/u);
++  assert.match(line, /600 s/u);
++  assert.match(line, /CAPTURE-TIMEOUT/u);
++  assert.match(line, /RED/u);
++  assert.equal(line.includes("--timeout"), false, "no --timeout flag while the package sets no bound");
++  const set = packageFixture({ checkTimeoutSeconds: 1200 });
++  const builtSet = runDispatchBriefing(set.argv, depsOf(set.fx));
++  assert.equal(builtSet.ok, true, JSON.stringify(builtSet).slice(0, 400));
++  const setLine = boundedFormLine(builtSet.text);
++  assert.match(setLine, /--label <label> --timeout 1200 -- <command>/u);
++  assert.match(setLine, /1200 s/u);
++  assert.equal(/600 s/u.test(setLine), false);
++});
++
++test("C66 WP-3 (a): checkTimeoutSeconds is one integer from 1 to 3600 and is a known, documented key", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { BRIEFING_PACKAGE_FIELDS_HELP } = await buildLib();
++  assert.match(BRIEFING_PACKAGE_FIELDS_HELP, /checkTimeoutSeconds/u);
++  for (const ok of [1, 3600]) {
++    const fixture = packageFixture({ checkTimeoutSeconds: ok });
++    assert.equal(runDispatchBriefing(fixture.argv, depsOf(fixture.fx)).ok, true, String(ok));
++  }
++  for (const bad of [0, -5, 3601, 1.5, "60", null, true]) {
++    const fixture = packageFixture({ checkTimeoutSeconds: bad });
++    const refused = runDispatchBriefing(fixture.argv, depsOf(fixture.fx));
++    assert.equal(refused.ok, false, JSON.stringify(bad));
++    assert.equal(refused.code, "DBG-PACKAGE-FIELD-TYPE", JSON.stringify(bad));
++    assert.match(refused.message, /"checkTimeoutSeconds".*repair: /u);
++  }
++});
++
++test("C66 WP-3 (b): an unknown key, a missing field and a missing path are one answer, the first code kept; single defects keep their code", async () => {
++  const { runDispatchBriefing } = await lib();
++  const bad = packageFixture({ cluster: "K13", goal: undefined, paths: [PATH_A, "plugins/x/new.mjs"] });
++  const refused = runDispatchBriefing(bad.argv, depsOf(bad.fx));
++  assert.equal(refused.ok, false);
++  assert.equal(refused.code, "DBG-PACKAGE-KEY-UNKNOWN");
++  assert.match(refused.message, /3 problems/u);
++  assert.match(refused.message, /cluster.*repair: /u);
++  assert.match(refused.message, /"goal".*repair: /u);
++  assert.match(refused.message, /plugins\/x\/new\.mjs.*repair: .*newFiles/u);
++  // a wrong schema value joins the same answer instead of stopping first
++  const schema = packageFixture({ schema: "pipeline.other.v9", goal: undefined });
++  const refusedSchema = runDispatchBriefing(schema.argv, depsOf(schema.fx));
++  assert.equal(refusedSchema.code, "DBG-PACKAGE-SCHEMA");
++  assert.match(refusedSchema.message, /2 problems/u);
++  assert.match(refusedSchema.message, /"goal"/u);
++  // the single-defect codes are unchanged
++  const single = (over) => { const fixture = packageFixture(over); return runDispatchBriefing(fixture.argv, depsOf(fixture.fx)); };
++  assert.equal(single({ cluster: "K13" }).code, "DBG-PACKAGE-KEY-UNKNOWN");
++  assert.equal(single({ schema: "pipeline.other.v9" }).code, "DBG-PACKAGE-SCHEMA");
++  assert.equal(single({ goal: undefined }).code, "DBG-PACKAGE-FIELD-MISSING");
++  assert.equal(single({ paths: [PATH_A, "plugins/x/new.mjs"] }).code, "DBG-PACKAGE-PATH-MISSING");
++});
++
++test("C66 WP-3 (b): checks that cannot run because a field is unusable are listed as not checked yet, never skipped silently", async () => {
++  const { runDispatchBriefing } = await lib();
++  const bad = packageFixture({ cluster: "K13", paths: undefined });
++  const refused = runDispatchBriefing(bad.argv, depsOf(bad.fx));
++  assert.equal(refused.ok, false);
++  assert.match(refused.message, /not checked yet: .*path existence/u);
++  assert.match(refused.message, /DBG-AC-ROW-MISSING/u, "the binding-stage checks are named as not checked yet");
++});
++
++test("C66 WP-3 (b): the probe lists every package defect as its own finding, the path one under package-paths", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { fx } = packageFixture({ cluster: "K13", goal: undefined, paths: [PATH_A, "plugins/x/new.mjs"] });
++  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx));
++  assert.equal(result.ready, false);
++  const own = result.findings.filter((finding) => finding.check === "package-fields" || finding.check === "package-paths");
++  assert.deepEqual(own.map((finding) => finding.code).sort(), ["DBG-PACKAGE-FIELD-MISSING", "DBG-PACKAGE-KEY-UNKNOWN", "DBG-PACKAGE-PATH-MISSING"]);
++  assert.equal(own.find((finding) => finding.code === "DBG-PACKAGE-PATH-MISSING").check, "package-paths");
++  for (const finding of own) assert.match(finding.repair, /repair: /u);
++});
++
++test("C66 WP-3 (c): the package skeleton derives what it can per source, marks the rest as fill slots, and refuses an unknown source with the list", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { buildBriefingPackageSkeleton, validateBriefingPackage, PACKAGE_SKELETON_SOURCES, BriefingPackageRefusal } = await buildLib();
++  assert.deepEqual([...PACKAGE_SKELETON_SOURCES], ["queue-row", "module-slice", "correction"]);
++  const row = { id: "ALF-T1", state: "ready", delivery: { itemId: "pipeline.sample-slug" }, writeScope: [CHECK, PATH_A] };
++  const fromRow = buildBriefingPackageSkeleton({ kind: "queue-row", row });
++  assert.equal(fromRow.package.id, "ALF-T1");
++  assert.equal(fromRow.package.item, "sample-slug");
++  assert.equal(fromRow.package.check, CHECK);
++  assert.deepEqual(fromRow.package.paths, [CHECK, PATH_A]);
++  assert.ok(fromRow.fillSlots.includes("goal") && fromRow.fillSlots.includes("modelId") && !fromRow.fillSlots.includes("check"), JSON.stringify(fromRow.fillSlots));
++  for (const slot of fromRow.fillSlots) assert.match(JSON.stringify(fromRow.package[slot]), /<FILL: /u, slot);
++  assert.doesNotThrow(() => validateBriefingPackage(fromRow.package), "the skeleton is a closed, shape-valid package");
++  // the module slice and the correction pass the same validation as written
++  const slice = buildBriefingPackageSkeleton({ kind: "module-slice", sliceId: "M-core", item: "sample-slug", module: "core", modulePlan: "specs/feat/prd.md" });
++  assert.equal(slice.package.module, "core");
++  assert.equal(slice.package.modulePlan, "specs/feat/prd.md");
++  assert.equal(Object.hasOwn(slice.package, "paths"), false, "a module slice derives its scope from the module cut");
++  assert.doesNotThrow(() => validateBriefingPackage(slice.package));
++  const correction = buildBriefingPackageSkeleton({ kind: "correction", id: "ALF-T1-c1", item: "sample-slug", findings: ["F-1", "F-2"], paths: [PATH_A], check: CHECK });
++  assert.match(correction.package.goal, /F-1, F-2/u);
++  assert.equal(correction.fillSlots.includes("goal"), false);
++  assert.doesNotThrow(() => validateBriefingPackage(correction.package));
++  // an unknown source is refused with the list of sources
++  for (const source of [{ kind: "cluster" }, null, "queue-row", {}]) {
++    assert.throws(() => buildBriefingPackageSkeleton(source), (error) => error instanceof BriefingPackageRefusal && error.code === "DBG-PACKAGE-SOURCE-UNKNOWN" && /queue-row, module-slice, correction/u.test(error.message) && /repair: /u.test(error.message), JSON.stringify(source));
++  }
++  assert.throws(() => buildBriefingPackageSkeleton({ kind: "queue-row", row: { id: "", delivery: {}, writeScope: [] } }), (error) => error.code === "DBG-PACKAGE-SOURCE-INVALID");
++  // journey: fill the slots with real values and the generator builds the briefing from it
++  const fixture = packageFixture();
++  const filled = { ...fromRow.package, spec: fixture.pkg.spec };
++  for (const slot of fromRow.fillSlots) filled[slot] = fixture.pkg[slot];
++  writeFileSync(join(fixture.fx.root, "scratch/pkg.json"), JSON.stringify(filled));
++  const built = runDispatchBriefing(fixture.argv, depsOf(fixture.fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
++});
++
++test("C66 WP-3 (c): the generator-only refusal names the package writer as its repair", async () => {
++  const { generatedBriefingAdmission } = await buildLib();
++  const refused = generatedBriefingAdmission("A hand-written Goldfish briefing.", "node gen.mjs", { requireGenerated: true });
++  assert.equal(refused.code, "DBG-GENERATED-BRIEFING-REQUIRED");
++  assert.match(refused.message, /prepare-dispatch\.mjs package/u);
++});
++
++test("C66 WP-3 (e): the Antigravity branch-mode briefing states ONE commit rule: the directive appears once, says commit on the branch, and no line says the host commits", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { NATIVE_GOLDFISH_HOST_DIRECTIVE: standard, NATIVE_GOLDFISH_BRANCH_DIRECTIVE } = await import("../lib/native-goldfish-host-return.mjs");
++  const route = await agyRouteOf("duty.implement");
++  const { fx, argv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity", criterion: "AC-1" });
++  const built = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 500));
++  assert.equal(built.text.split("NATIVE HOST-COMMIT RULE:").length, 2, "exactly one directive line");
++  assert.equal(built.text.split(NATIVE_GOLDFISH_BRANCH_DIRECTIVE).length, 2);
++  assert.equal(built.text.includes(standard), false);
++  assert.equal(/leave all changes uncommitted for the host/u.test(built.text), false);
++  assert.equal(/host-commit rule above does not apply/u.test(built.text), false);
++  assert.equal(built.text.includes('"nothing committed — host commits"'), false, "the report shape does not say the host commits either");
++  assert.match(built.text, /commits its owned files on its worktree branch with the briefed `Dispatch: ALF-T1 \(goldfish\)` trailer before reporting/u);
++  assert.match(built.text, /AGYI-NO-COMMITS/u);
++  const parsed = parseNativeGoldfishBriefing(built.text, { runners: ["claude", "codex", "antigravity"] });
++  assert.equal(parsed.ok, true, JSON.stringify(parsed));
++  // the Claude and Codex briefings keep the standard directive once and the host-commit line byte-identical
++  const claude = packageFixture({ criterion: "AC-1" });
++  const builtClaude = runDispatchBriefing(claude.argv, depsOf(claude.fx));
++  assert.equal(builtClaude.text.split(standard).length, 2);
++  assert.equal(builtClaude.text.split("NATIVE HOST-COMMIT RULE:").length, 2);
++  assert.equal(builtClaude.text.split(`\n${HOST_COMMIT_LINE}\n`).length, 2);
++  assert.equal(builtClaude.text.includes('"nothing committed — host commits"'), true);
++});
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index b03e44b7ff7119350c072f460da657f5b7b005bb..f7194ceb3a5f363ff7b79fd8f9d2cacac354cabf 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -410,6 +410,10 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
+   disk, and refuses to write anything at all (fail-closed) if a known host-path
+   shape survives redaction. This matters most for RED evidence: a failing
+   `node --test` run embeds the absolute path in its own `file://` stack traces.
++  Every capture is bounded: without `--timeout <seconds>` the run ends after 600 s
++  (the briefing's `checkTimeoutSeconds` sets `--timeout`, at most 3600), the whole
++  process tree is stopped, the partial output stays in the evidence file and one
++  line starting `CAPTURE-TIMEOUT` is printed.
+ - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
+   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
+   sized for the closing ceremony, not for polling (T86).
+diff --git a/templates/prompts/goldfish-task.md b/templates/prompts/goldfish-task.md
+index b03e44b7ff7119350c072f460da657f5b7b005bb..f7194ceb3a5f363ff7b79fd8f9d2cacac354cabf 100644
+--- a/templates/prompts/goldfish-task.md
++++ b/templates/prompts/goldfish-task.md
+@@ -410,6 +410,10 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
+   disk, and refuses to write anything at all (fail-closed) if a known host-path
+   shape survives redaction. This matters most for RED evidence: a failing
+   `node --test` run embeds the absolute path in its own `file://` stack traces.
++  Every capture is bounded: without `--timeout <seconds>` the run ends after 600 s
++  (the briefing's `checkTimeoutSeconds` sets `--timeout`, at most 3600), the whole
++  process tree is stopped, the partial output stays in the evidence file and one
++  line starting `CAPTURE-TIMEOUT` is printed.
+ - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
+   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
+   sized for the closing ceremony, not for polling (T86).

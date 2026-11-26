@@ -1,0 +1,352 @@
+diff --git a/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs b/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs
+index 413707b703f2dbe00c23e289be8759c4c34f5fa0..a0908ba9e814d9bf566332f9e12c35aecd994b2b 100644
+--- a/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-apply-patch.test.mjs
+@@ -312,9 +312,11 @@ check("valid Add/Update/Delete/Move paths are extracted and checked", () => {
+     "*** Delete File: docs/obsolete.md",
+     "*** End Patch",
+   ].join("\n");
++  // QG-04 restatement (ADR-0119): the product paths of the patch are refused with no active feature; the docs paths stay silent.
+   const result = run(patch, { root: readyIdleGuardFixture() });
+-  assert.equal(result.status, 0, result.stderr);
++  assert.equal(result.status, 2, result.stderr);
+   assert.match(result.stderr, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
++  assert.match(result.stderr, /submit-plan --by <name> --profile mini/u);
+   assert.doesNotMatch(result.stderr, /docs\/new\.md|docs\/obsolete\.md/u);
+ });
+ 
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.mjs b/plugins/pipeline-core/hooks/guard-devplan.mjs
+index 92af274042582c8996d2df46b500ed7a1a156769..00526a55aa432bd52d5e5569700af65091c3d2a1 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.mjs
+@@ -479,7 +479,9 @@ if (closedDenial !== null) emit(2, [closedDenial]);
+ 
+ const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
+ if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+-  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate);
++  const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
++  // ADR-0119 (F23): refused while gates.dev-plan is blocking, like the closed-feature denial above; warn mode keeps the admission with the warning.
++  if (noFeatureWarn !== null && noFeatureWarn.blocking) emit(2, [noFeatureWarn.text]);
+   if (noFeatureWarn !== null) {
+     process.stdout.write(`${JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: noFeatureWarn.text } })}\n`);
+     emit(0, [noFeatureWarn.text]);
+diff --git a/plugins/pipeline-core/hooks/guard-devplan.test.mjs b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+index db879065ba14220a9cc7e70b2368adab91d48333..33948d13d26beebcccba13e215e142657529b6e3 100644
+--- a/plugins/pipeline-core/hooks/guard-devplan.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-devplan.test.mjs
+@@ -26,6 +26,7 @@ import { writeDesignAdvisoryTransaction, DESIGN_ADVISORY_RECEIPT_DIRECTORY, DESI
+ import { designAdvisoryAdmission } from "../lib/guard-devplan-policy.mjs";
+ import { evaluateLifecycleReadyGuard, isReadOnlyDiagnosticCommand, isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
+ import { isBoundedSingleRg } from "./guard-command-grammar.mjs";
++import { devPlanShellRefusalHit } from "../lib/guard/devplan-shell-lane.mjs";
+ 
+ function writeAdvisorTransaction(dir, { unavailable = false } = {}) {
+   const commonDir = gitCommonDir(dir);
+@@ -263,7 +264,8 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
+   const dir = freshDir("no-feature");
+   writeManifest(dir, MANIFEST_BLOCKING);
+   writeState(dir, NO_FEATURE_STATE);
+-  check("DP05 allow  no activeFeature in state warns on product edit (ADR-0113)", "Edit", "src/foo.ts", ALLOW, {
++  // QG-04 restatement (ADR-0119, supersedes ADR-0113 Decision 2 second bullet): the product edit is refused, no longer admitted with a warning.
++  check("DP05 block no activeFeature in state refuses a product edit (ADR-0119)", "Edit", "src/foo.ts", BLOCK, {
+     projectDir: dir,
+     stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "set-feature", "mini"],
+   });
+@@ -277,6 +279,83 @@ const NO_FEATURE_STATE = { schema: "pipeline.state.v0" };
+   });
+ }
+ 
++// ---- F23 (ADR-0119): a product edit with no active feature is refused on every entry path; the silent paths, the warn mode and the commit lane stay as they were ----
++{
++  const dir = freshDir("f23-no-feature");
++  writeManifest(dir, MANIFEST_BLOCKING);
++  writeState(dir, NO_FEATURE_STATE);
++  const refusalNeedles = ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "set-feature --id <id> --plan-path specs/<id>/prd.md", "submit-plan --by <name> --profile mini", "signature"];
++  check("F23-a block Write of a product path", "Write", "src/new-module.ts", BLOCK, { projectDir: dir, stderrIncludes: refusalNeedles });
++  check("F23-b block an absolute product path inside the root", "Edit", join(dir, "src", "abs.ts"), BLOCK, { projectDir: dir, stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE"] });
++  check("F23-c block a backslash/traversal spelling that resolves to a product path", "Edit", "docs\\..\\src\\foo.ts", BLOCK, { projectDir: dir, stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE"] });
++  const notebook = spawnSync(process.execPath, [GUARD], {
++    input: JSON.stringify({ tool_name: "NotebookEdit", tool_input: { notebook_path: "analysis/model.ipynb", new_source: "x", cell_id: "c1" } }),
++    encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: dir }, timeout: 8_000,
++  });
++  if (notebook.status === BLOCK && (notebook.stderr ?? "").includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log("PASS  F23-d block NotebookEdit of a product notebook"); }
++  else { failures.push(`F23-d: NotebookEdit exit ${notebook.status}: ${(notebook.stderr ?? "").slice(0, 160)}`); console.log("FAIL  F23-d NotebookEdit"); }
++  for (const silent of ["scratch/probe.mjs", ".agent-pipeline/x.json", "telemetry/t.jsonl", "HISTORY.md", "specs/next/spec.md", ".claude/notes.md"]) {
++    check(`F23-e silent between features (${silent})`, "Edit", silent, ALLOW, { projectDir: dir, stderrEmpty: true });
++  }
++  // The shell lane: direct writes to a product path refuse, silent paths and opaque scripts do not (ADR-0119 Decision 4).
++  const readyDeps = { projectDir: dir, requireProjectOnboardingReadyFn: () => ({ schema: "pipeline.project-onboarding-ready-gate.v1", status: "ready", intent: "session" }) };
++  // Through the full lifecycle-ready guard (the Bash grammar of the guard refuses redirects and pipes before the dev-plan lane, so cp/mv are the reachable spellings there)...
++  for (const command of ["cp scratch/change.ts src/foo.ts", "mv scratch/change.ts src/foo.ts"]) {
++    const shell = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, readyDeps);
++    if (shell.exitCode === BLOCK && shell.stderr.includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE") && shell.stderr.includes("submit-plan --by <name> --profile mini")) { pass++; console.log(`PASS  F23-f shell lane refuses (${command})`); }
++    else { failures.push(`F23-f ${command}: exit ${shell.exitCode}: ${String(shell.stderr).slice(0, 200)}`); console.log(`FAIL  F23-f ${command}`); }
++  }
++  // ...and through the dev-plan shell lane itself, which runners with other grammars reach with redirect and tee targets.
++  for (const command of ["echo x > src/foo.ts", "echo x | tee src/foo.ts", "npm init -y"]) {
++    const hit = devPlanShellRefusalHit(command, dir);
++    if (hit?.verdict === "block" && hit.reason.includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log(`PASS  F23-f2 shell lane hit refuses (${command})`); }
++    else { failures.push(`F23-f2 ${command}: ${JSON.stringify(hit)?.slice(0, 200)}`); console.log(`FAIL  F23-f2 ${command}`); }
++  }
++  for (const command of ["echo x > docs/note.md", "echo x > backlog/items/a.md", "echo x > scratch/a.txt", "node some-script.mjs"]) {
++    const hit = devPlanShellRefusalHit(command, dir);
++    if (hit === null || hit.advisory === true ? (hit === null || !String(hit.notice).includes("NO-ACTIVE-FEATURE")) : false) { pass++; console.log(`PASS  F23-g shell lane stays silent (${command})`); }
++    else { failures.push(`F23-g ${command}: ${JSON.stringify(hit)?.slice(0, 200)}`); console.log(`FAIL  F23-g ${command}`); }
++  }
++  for (const command of ["cp scratch/a.md docs/note.md", "cp src/foo.ts scratch/copy.ts"]) {
++    const shell = evaluateLifecycleReadyGuard({ tool_name: "Bash", tool_input: { command } }, readyDeps);
++    if (shell.exitCode === ALLOW && !String(shell.stderr).includes("GUARD-DEVPLAN-NO-ACTIVE-FEATURE")) { pass++; console.log(`PASS  F23-g2 lifecycle guard silent path stays (${command})`); }
++    else { failures.push(`F23-g2 ${command}: exit ${shell.exitCode}: ${String(shell.stderr).slice(0, 200)}`); console.log(`FAIL  F23-g2 ${command}`); }
++  }
++}
++{
++  // gates.dev-plan = warn keeps the warning (ADR-0119 Decision 1); gate off, no manifest and no State admit as before (Decision 2).
++  const warnDir = freshDir("f23-warn");
++  writeManifest(warnDir, MANIFEST_WARN);
++  writeState(warnDir, NO_FEATURE_STATE);
++  check("F23-h warn mode still admits a no-feature product edit with the warning", "Edit", "src/foo.ts", ALLOW, { projectDir: warnDir, stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "WARNING"] });
++  const offDir = freshDir("f23-off");
++  writeManifest(offDir, MANIFEST_OFF);
++  writeState(offDir, NO_FEATURE_STATE);
++  check("F23-i gate off admits silently", "Edit", "src/foo.ts", ALLOW, { projectDir: offDir, stderrEmpty: true });
++  const noStateDir = freshDir("f23-nostate");
++  writeManifest(noStateDir, MANIFEST_BLOCKING);
++  check("F23-j no State (before kickoff) admits silently", "Edit", "src/foo.ts", ALLOW, { projectDir: noStateDir, stderrEmpty: true });
++  const customDir = freshDir("f23-custom-exempt");
++  writeManifest(customDir, MANIFEST_CUSTOM_EXEMPT);
++  writeState(customDir, NO_FEATURE_STATE);
++  check("F23-k configured exemptPaths stay silent", "Edit", "custom/x.ts", ALLOW, { projectDir: customDir, stderrEmpty: true });
++  // The text names the PO profile change instead of a mini that would be refused when the profile is still the onboarding intake profile.
++  const lockedDir = freshDir("f23-locked");
++  writeManifest(lockedDir, MANIFEST_BLOCKING);
++  writeState(lockedDir, { schema: "pipeline.state.v0", selectedProfile: "standard" });
++  check("F23-l locked onboarding profile: the refusal names the PO profile change", "Edit", "src/foo.ts", BLOCK, {
++    projectDir: lockedDir,
++    stderrIncludes: ["GUARD-DEVPLAN-NO-ACTIVE-FEATURE", "po-authority-acknowledge-plan", "--profile mini", "set-feature --id <id> --plan-path specs/<id>/prd.md"],
++  });
++  const closedDir = freshDir("f23-closed-profile");
++  writeManifest(closedDir, MANIFEST_BLOCKING);
++  writeState(closedDir, { schema: "pipeline.state.v0", selectedProfile: "standard", closedFeatures: [{ id: "feat-a", planPath: "specs/feat-a/prd.md", closedAt: "2026-11-21T12:00:00.000Z" }] });
++  check("F23-m after a closed feature the mini route is named, not the profile change", "Edit", "src/foo.ts", BLOCK, {
++    projectDir: closedDir,
++    stderrIncludes: ["submit-plan --by <name> --profile mini"],
++  });
++}
++
+ // ---- C34-F2 (ADR-0113): closed-feature artifacts (spec.md, PRD, acceptance) are permanently write-protected ----
+ {
+   const dir = freshDir("closed-feature-artifacts");
+diff --git a/plugins/pipeline-core/lib/guard-devplan-policy.mjs b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+index 64f1264927ac234277914244e2af97627455db01..11d0524fc1aa1a3ff56bb27e850f1f8d6f69e3e1 100644
+--- a/plugins/pipeline-core/lib/guard-devplan-policy.mjs
++++ b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+@@ -7,6 +7,7 @@
+ import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
++import { createRequire } from "node:module";
+ import { dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ 
+@@ -409,18 +410,57 @@ export function closedFeatureArtifactDenial(relPath, state) {
+   return null;
+ }
+ 
+-/** ADR-0113 (C34-F2): between features (no activeFeature), routine docs/backlog/specs/handover stay silent; product-code edits allow with a warning. */
+-export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate) {
++// Reads the onboarding intake profile lazily: a guard hook runs on every edit and the intake reader pulls in the onboarding modules, which only this refusal needs.
++function defaultReadIntakeProfile(projectDir) {
++  const { readOnboardingIntakeCheckpoint } = createRequire(import.meta.url)("./onboarding-continuity-c34-7.mjs");
++  const checkpoint = readOnboardingIntakeCheckpoint({ rootDir: projectDir });
++  return checkpoint.status === "present" ? (checkpoint.value?.values?.profile ?? null) : null;
++}
++
++/**
++ * ADR-0119 Decision 5: with no feature closed yet the plan profile is the onboarding intake profile (scripts/pipeline-state-c34-5.mjs inspectSelectedPlanProfile),
++ * and a `mini` submission under another profile is refused -- the refusal then names the PO profile change instead of a mini that would not run.
++ * Fails to "not locked" (names the mini route) when the intake cannot be read, so the refusal never becomes unrunnable on a read fault.
++ */
++function planProfileLockedToIntake(state, projectDir, readIntakeProfile) {
++  if (Array.isArray(state?.closedFeatures) && state.closedFeatures.length > 0) return false;
++  if (typeof state?.selectedProfile === "string" && state.selectedProfile !== "") return state.selectedProfile !== "mini";
++  try {
++    const intakeProfile = readIntakeProfile(projectDir);
++    return typeof intakeProfile === "string" && intakeProfile !== "" && intakeProfile !== "mini";
++  } catch { return false; }
++}
++
++/**
++ * ADR-0113 (C34-F2) silent paths stay silent between features: docs/backlog/specs/handover and the rest of the list below return null.
++ * ADR-0119 (F23, supersedes ADR-0113 Decision 2 second bullet): a product-code edit with no active feature is REFUSED (`blocking: true`) while `gates.dev-plan` is
++ * blocking, and keeps the warning (`blocking: false`) in warn mode. `context` carries `{state, projectDir, readIntakeProfile}` for the profile-lock wording.
++ */
++export function noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state = null, projectDir = null, readIntakeProfile = defaultReadIntakeProfile } = {}) {
+   const customExempt = Array.isArray(gate?.exemptPaths) ? gate.exemptPaths.filter((p) => typeof p === "string" && p !== "") : [];
+   const betweenFeaturePrefixes = [...DEFAULT_EXEMPT_PREFIXES, ".agent-pipeline/", "telemetry/", ...customExempt];
+   if (normalizedPath === "history.md"
+     || betweenFeaturePrefixes.some((prefix) => normalizedPath.startsWith(normalize(prefix)))
+     || isOnboardingScaffoldPath(normalizedPath)) return null;
+-  const text = [
+-    `[guard-devplan] WARNING (${NO_ACTIVE_FEATURE_ADVISORY_CODE}, ADR-0113): editing product path "${relPath}" with no activeFeature in Pipeline State is admitted, but untracked by an active feature.`,
+-    "Start a feature (`set-feature --id <id> --plan-path specs/<id>/prd.md` and `submit-plan`) or submit a `mini` change (`submit-plan --profile mini`) before continuing product implementation.",
+-  ].join("\n");
+-  return { code: NO_ACTIVE_FEATURE_ADVISORY_CODE, text };
++  const blocking = gate?.mode !== "warn";
++  const startFeature = `Start a feature or a \`mini\` first: \`${pipelineStateScriptRef()} set-feature --id <id> --plan-path specs/<id>/prd.md\`, then \`submit-plan --by <name> --profile mini\`.`;
++  const locked = blocking && projectDir !== null && planProfileLockedToIntake(state, projectDir, readIntakeProfile);
++  const route = locked
++    ? [
++      startFeature.replace(", then `submit-plan --by <name> --profile mini`.", "."),
++      "The plan profile is still the onboarding intake profile, so a `mini` submission would be refused: the PO changes the profile first (`po-authority-acknowledge-plan --by <name> --runner <runner> --profile mini --reason \"<why>\"`, then `po-authority-acknowledge-apply`, signed by the PO), then `submit-plan --by <name> --profile mini`.",
++    ]
++    : [startFeature, "In signature mode the approval of the `mini` needs the PO's signature."];
++  const text = blocking
++    ? [
++      `BLOCKED (guard-devplan, plugin pipeline-core): ${NO_ACTIVE_FEATURE_ADVISORY_CODE} (ADR-0119): "${relPath}" is a product path and no feature is active in Pipeline State, so this edit is refused.`,
++      ...route,
++    ].join("\n")
++    : [
++      `[guard-devplan] WARNING (${NO_ACTIVE_FEATURE_ADVISORY_CODE}, ADR-0119): editing product path "${relPath}" with no activeFeature in Pipeline State is admitted (gates.dev-plan is warn), but untracked by an active feature.`,
++      startFeature,
++    ].join("\n");
++  return { code: NO_ACTIVE_FEATURE_ADVISORY_CODE, text, blocking };
+ }
+ 
+ /**
+@@ -536,8 +576,10 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate =
+   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
+   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+     if (!stagedCommit && !forceLifecycleGate) {
+-      const noFeatureWarn = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate);
+-      if (noFeatureWarn !== null) return { verdict: "allow", advisory: noFeatureWarn.text, advisoryCode: noFeatureWarn.code };
++      const noFeature = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
++      if (noFeature !== null && noFeature.blocking) return { verdict: "block", reason: noFeature.text };
++      // gates.dev-plan = warn keeps the admission with the warning; the shell lane reads `advisory`.
++      if (noFeature !== null) return { verdict: "allow", advisory: noFeature.text, advisoryCode: noFeature.code };
+     }
+     return { verdict: "allow" }; // no active feature -- exempt between-feature work stays silent
+   }
+diff --git a/plugins/pipeline-core/lib/guard-devplan-policy.test.mjs b/plugins/pipeline-core/lib/guard-devplan-policy.test.mjs
+index ceab50eb3820c1de2543cb371ef99d2bcd5b4c70..9c9e341c488bbe1c2617f06f37a39fe00362c154 100644
+--- a/plugins/pipeline-core/lib/guard-devplan-policy.test.mjs
++++ b/plugins/pipeline-core/lib/guard-devplan-policy.test.mjs
+@@ -4,7 +4,7 @@ import test from "node:test";
+ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+-import { completedFeaturePackageEditDenial, devPlanGateVerdict, evaluateStagedDevPlanPaths, isCriticScratchNotesPath } from "./guard-devplan-policy.mjs";
++import { completedFeaturePackageEditDenial, devPlanGateVerdict, evaluateStagedDevPlanPaths, isCriticScratchNotesPath, noActiveFeatureProductEditAdvisory } from "./guard-devplan-policy.mjs";
+ 
+ function lifecycleFixture({ phase = "design", planApproved = false } = {}) {
+   const root = mkdtempSync(join(tmpdir(), "staged-devplan-policy-"));
+@@ -230,10 +230,14 @@ test("C34-F2 (ADR-0113): devPlanGateVerdict permanently blocks closed-feature PR
+     });
+     assert.equal(closeCommit.ok, true, "staged close commit of acceptance.md and handover stays unblocked");
+ 
++    // QG-04 restatement (ADR-0119 supersedes ADR-0113 Decision 2, second bullet): the no-active-feature product edit is refused.
+     const productEdit = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: root });
+-    assert.equal(productEdit.verdict, "allow");
+-    assert.equal(productEdit.advisoryCode, "GUARD-DEVPLAN-NO-ACTIVE-FEATURE");
+-    assert.match(productEdit.advisory, /set-feature.*mini/su);
++    assert.equal(productEdit.verdict, "block");
++    assert.match(productEdit.reason, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
++    assert.match(productEdit.reason, /set-feature --id <id> --plan-path specs\/<id>\/prd\.md/u);
++    assert.match(productEdit.reason, /submit-plan --by <name> --profile mini/u);
++    assert.match(productEdit.reason, /signature/u);
++    assert.doesNotMatch(productEdit.reason, /po-authority-acknowledge-plan/u, "a closed feature frees the profile: the mini route is runnable");
+ 
+     for (const between of ["docs/state.md", "backlog/items/x.md", "specs/next-feat/spec.md", "README.md", "HISTORY.md"]) {
+       const res = devPlanGateVerdict({ filePath: between, projectDir: root });
+@@ -244,3 +248,62 @@ test("C34-F2 (ADR-0113): devPlanGateVerdict permanently blocks closed-feature PR
+     rmSync(root, { recursive: true, force: true });
+   }
+ });
++
++function noFeatureFixture(mode, state = { schema: "pipeline.state.v0" }) {
++  const root = mkdtempSync(join(tmpdir(), "no-feature-policy-"));
++  mkdirSync(join(root, ".claude"), { recursive: true });
++  writeFileSync(join(root, ".claude", "pipeline.yaml"), `schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: ${mode}\n    type: human\n`);
++  writeFileSync(join(root, ".claude", "pipeline-state.json"), JSON.stringify(state));
++  return root;
++}
++
++test("F23 (ADR-0119): a no-feature product edit is refused in blocking mode, warned in warn mode, and the lanes that stay unchanged stay unchanged", () => {
++  const blocking = noFeatureFixture("blocking");
++  const warn = noFeatureFixture("warn");
++  try {
++    const refused = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking });
++    assert.equal(refused.verdict, "block");
++    assert.match(refused.reason, /^BLOCKED \(guard-devplan, plugin pipeline-core\): GUARD-DEVPLAN-NO-ACTIVE-FEATURE/u);
++    const absolute = devPlanGateVerdict({ filePath: join(blocking, "src", "app.mjs"), projectDir: blocking });
++    assert.equal(absolute.verdict, "block");
++    // Warn mode keeps the admission with the warning, as the active-feature branch does; the shell lane reads `advisory`.
++    const warned = devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: warn });
++    assert.equal(warned.verdict, "allow");
++    assert.equal(warned.advisoryCode, "GUARD-DEVPLAN-NO-ACTIVE-FEATURE");
++    assert.match(warned.advisory, /WARNING/u);
++    // Opaque scripts and package managers (forceLifecycleGate) and the commit lane (stagedCommit) are not part of the refusal (ADR-0119 Decision 4).
++    assert.equal(devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking, forceLifecycleGate: true }).verdict, "allow");
++    assert.equal(devPlanGateVerdict({ filePath: "src/app.mjs", projectDir: blocking, stagedCommit: true }).verdict, "allow");
++    assert.equal(evaluateStagedDevPlanPaths({ projectDir: blocking, stagedPaths: ["src/app.mjs"] }).ok, true);
++    // The silent paths of ADR-0113 stay silent.
++    for (const silent of ["docs/state.md", "backlog/items/x.md", "specs/next/spec.md", ".claude/notes.md", ".agent-pipeline/x.json", "scratch/x.mjs", "telemetry/t.jsonl", "HISTORY.md"]) {
++      const res = devPlanGateVerdict({ filePath: silent, projectDir: blocking });
++      assert.equal(res.verdict, "allow", silent);
++      assert.equal(res.advisory, undefined, silent);
++    }
++  } finally {
++    rmSync(blocking, { recursive: true, force: true });
++    rmSync(warn, { recursive: true, force: true });
++  }
++});
++
++test("F23 (ADR-0119 Decision 5): the refusal names the PO profile change while the profile is still the onboarding intake profile, and the mini route otherwise", () => {
++  const root = noFeatureFixture("blocking");
++  try {
++    const gate = { mode: "blocking" };
++    const locked = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "standard" });
++    assert.equal(locked.blocking, true);
++    assert.match(locked.text, /po-authority-acknowledge-plan/u);
++    assert.match(locked.text, /--profile mini/u);
++    assert.match(locked.text, /set-feature --id <id> --plan-path specs\/<id>\/prd\.md/u);
++    const intakeMini = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "mini" });
++    assert.doesNotMatch(intakeMini.text, /po-authority-acknowledge-plan/u);
++    assert.match(intakeMini.text, /submit-plan --by <name> --profile mini/u);
++    const unreadable = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => { throw new Error("unreadable"); } });
++    assert.match(unreadable.text, /submit-plan --by <name> --profile mini/u, "an unreadable intake never makes the refusal unrunnable");
++    const afterClose = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", gate, { state: { schema: "pipeline.state.v0", selectedProfile: "standard", closedFeatures: [{ id: "x" }] }, projectDir: root, readIntakeProfile: () => "standard" });
++    assert.doesNotMatch(afterClose.text, /po-authority-acknowledge-plan/u);
++    const warnText = noActiveFeatureProductEditAdvisory("src/a.mjs", "src/a.mjs", { mode: "warn" }, { state: { schema: "pipeline.state.v0" }, projectDir: root, readIntakeProfile: () => "mini" });
++    assert.equal(warnText.blocking, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+index 224d7f3e61d81ccff5e1c8146499ab5e43a62201..3832a7462693223cb7a250aa907e55323e8db032 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane.mjs
+@@ -8,7 +8,7 @@ import { loadDeclarativeVerifySuites } from "../verify-suite-registration.mjs";
+ import { observeReaderPlanScope } from '../doc-reader-plan-scope.mjs';
+ import { physicalBytes, jsonBytes, hash, requireFact } from '../doc-reader-documentation-snapshot.mjs';
+ import { DOC_READER_COURSE_SCRIPT } from './constants.mjs';
+-import { DEVPLAN_SHELL_DENIAL_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
++import { DEVPLAN_SHELL_DENIAL_CODE, NO_ACTIVE_FEATURE_ADVISORY_CODE, devPlanGateVerdict, hooksDisableSettingsWriteFinding } from "../guard-devplan-policy.mjs";
+ import { extractShellWriteTargets } from "../protected-test-paths.mjs";
+ import { parseGuardCommand } from "../guard-command-grammar-core.mjs";
+ import { PIPELINE_STATE_SCRIPT, SETTINGS_ALLOWLIST_MERGE_SCRIPT } from "./constants.mjs";
+@@ -362,6 +362,16 @@ export function devPlanShellBlocked(hit, overrideGuidance) {
+   if (typeof hit.helpHint === "string") {
+     return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.helpHint}\n${overrideGuidance ?? ""}`);
+   }
++  // ADR-0119 (F23): with no active feature the reason already names the route (a feature or a mini); the implementation-phase explanation below does not fit.
++  if (typeof hit.reason === "string" && hit.reason.includes(NO_ACTIVE_FEATURE_ADVISORY_CODE)) {
++    return verdict(
++      2,
++      "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "
++        + `${DEVPLAN_SHELL_DENIAL_CODE}: ${hit.reason}\n`
++        + `Detected as a shell write to a product path (lane: ${hit.lane}).\n`
++        + (overrideGuidance ?? ""),
++    );
++  }
+   return verdict(
+     2,
+     "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): "

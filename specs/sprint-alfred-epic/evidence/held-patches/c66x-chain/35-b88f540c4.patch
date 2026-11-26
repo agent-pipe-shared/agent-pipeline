@@ -1,0 +1,299 @@
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index d387afa8e150685ed0d001bd8cbff502208bd168..6026178e1cc283ee72b8f7d02d66e0062a2c2861 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -394,7 +394,111 @@ export function skipInheritedCodexRecords(records) {
+   return { records: [meta, ...records.slice(ownIndex)], skipped: ownIndex - 1 };
+ }
+ 
+-export function buildTimeline(format, records, actor, malformed, partial = null) {
++// C66 TG2 (T1/T18): role buckets and phases. A subagent is classified ONLY by an agent type its own record names (a Claude meta file, a Codex
++// session_meta role field); anything else is `unclassified`, counted and named, never guessed from a file name or a prompt.
++// product = the goldfish-* agent types; review = the names below; admin = the main session's own turns. The `pipeline-core:` prefix is optional.
++export const REVIEW_AGENT_TYPES = ["critic", "readiness-reviewer", "plan-verifier", "consult-advisor"];
++
++export function bucketOfAgentType(value) {
++  if (typeof value !== "string") return null;
++  const name = value.replace(/^pipeline-core:/u, "");
++  if (/^goldfish-[a-z0-9-]+$/u.test(name)) return "product";
++  return REVIEW_AGENT_TYPES.includes(name) ? "review" : null;
++}
++
++// The phase markers: Bash commands of the pipeline's own phase scripts in the MAIN transcript. First matching entry wins; one list, printed in the output.
++export const PHASE_MARKERS = [
++  { phase: "plan-approval", re: /\b(?:submit-plan|approve-design|design-approval)\b/u },
++  { phase: "dispatch-briefing", re: /\b(?:goldfish-task-briefing|briefing-generator|build-briefing|dispatch-briefing)\b/u },
++  { phase: "critic-dispatch", re: /\bcritic-dispatch-(?:preflight|prepare)\b/u },
++  { phase: "verify", re: /[\\/]verify\.mjs\b/u },
++  { phase: "close", re: /\b(?:finish-feature|close-feature)\b/u },
++  { phase: "push-gate", re: /\b(?:approve-push|push-gate)\b/u },
++];
++
++// [{ms, phase}] from the Bash tool calls of a Claude main transcript (a call without a timestamp cannot be placed and is dropped).
++export function claudePhaseMarkers(records) {
++  const markers = [];
++  for (const record of records) {
++    if (!isTimelineObject(record) || record.type !== "assistant" || !isTimelineObject(record.message) || !Array.isArray(record.message.content)) continue;
++    const ms = timelineMs(record.timestamp);
++    if (ms === null) continue;
++    for (const block of record.message.content) {
++      const command = isTimelineObject(block) && block.type === "tool_use" && block.name === "Bash" && isTimelineObject(block.input) ? block.input.command : null;
++      const found = typeof command === "string" ? PHASE_MARKERS.find((marker) => marker.re.test(command)) : undefined;
++      if (found) markers.push({ ms, phase: found.phase });
++    }
++  }
++  return markers.sort((a, b) => a.ms - b.ms);
++}
++
++// The role a Codex child rollout records about itself (session_meta); `child` is false for a top-level rollout.
++export function codexRolloutRole(records) {
++  const meta = records.find((record) => isTimelineObject(record) && record.type === "session_meta" && isTimelineObject(record.payload));
++  if (!meta) return { child: false, role: null };
++  const payload = meta.payload;
++  const sub = isTimelineObject(payload.source) ? payload.source.subagent : undefined;
++  const child = typeof payload.forked_from_id === "string" || sub !== undefined;
++  const found = [payload.agent_role, isTimelineObject(sub) ? sub.agent_role : undefined, isTimelineObject(sub) && isTimelineObject(sub.thread_spawn) ? sub.thread_spawn.agent_role : undefined]
++    .find((value) => typeof value === "string" && TOOL_NAME_RE.test(value));
++  return { child, role: found ?? null };
++}
++
++const BUCKET_ORDER = ["admin", "product", "review", "unclassified"];
++
++// sources: [{name, bucket (null = unclassified), source, agentType, responses}] (responses as in a timeline); markers: from claudePhaseMarkers or null.
++// A response belongs to the phase of the LAST marker strictly before it (a turn that issues the marker is before it).
++export function buildRoleSummary(sources, markers) {
++  const sum = (list) => ({ inputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0, outputTokens: 0, responses: 0, ...list });
++  const addTo = (entry, usage) => {
++    entry.inputTokens += usage.inputTokens ?? 0; entry.cacheReadTokens += usage.cacheReadTokens ?? 0;
++    entry.cacheWriteTokens += usage.cacheWriteTokens ?? 0; entry.outputTokens += usage.outputTokens ?? 0; entry.responses++;
++  };
++  const buckets = new Map();
++  const phaseRows = new Map();
++  for (const entry of sources) {
++    const bucket = entry.bucket ?? "unclassified";
++    const source = entry.bucket === null ? "unclassified" : entry.source;
++    const row = buckets.get(`${bucket}|${source}`) ?? sum({ bucket, source, sources: 0 });
++    row.sources++;
++    buckets.set(`${bucket}|${source}`, row);
++    for (const response of entry.responses) {
++      if (!response.usage) continue;
++      addTo(row, response.usage);
++      if (markers === null) continue;
++      const ms = timelineMs(response.at);
++      const before = ms === null ? undefined : markers.filter((marker) => marker.ms < ms).at(-1);
++      const phase = ms === null ? "no-timestamp" : before ? before.phase : "before-first-marker";
++      const prow = phaseRows.get(phase) ?? sum({ phase });
++      phaseRows.set(phase, prow);
++      addTo(prow, response.usage);
++    }
++  }
++  return {
++    roleBuckets: {
++      buckets: [...buckets.values()].sort((a, b) => BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket)),
++      unclassified: sources.filter((entry) => entry.bucket === null).map((entry) => ({ name: entry.name, agentType: typeof entry.agentType === "string" && TOOL_NAME_RE.test(entry.agentType) ? entry.agentType : null })),
++    },
++    phases: markers === null ? null : { markers: PHASE_MARKERS.map((marker) => marker.phase), rows: [...phaseRows.values()] },
++  };
++}
++
++function renderRoleSummary(timeline) {
++  const lines = [];
++  const counts = (row) => `input ${row.inputTokens} | cache-read ${row.cacheReadTokens} | cache-write ${row.cacheWriteTokens} | output ${row.outputTokens}`;
++  if (timeline.roleBuckets) {
++    lines.push("", "Role buckets (each number states its classification source: meta-file, rollout-field, main-session, unclassified):");
++    for (const row of timeline.roleBuckets.buckets) lines.push(`- ${row.bucket} | source ${row.source} | ${counts(row)} | responses ${row.responses}`);
++    if (timeline.roleBuckets.unclassified.length > 0) lines.push(`Unclassified: ${timeline.roleBuckets.unclassified.map((entry) => `${entry.name} (${entry.agentType === null ? "no agent type recorded" : `agent type ${entry.agentType}`})`).sort().join(", ")}`);
++  }
++  if (timeline.phases) {
++    lines.push("", `Phases (markers: ${timeline.phases.markers.join(", ")}; a turn belongs to the last marker before it):`);
++    for (const row of timeline.phases.rows) lines.push(`- ${row.phase} | ${counts(row)} | responses ${row.responses}`);
++  }
++  return lines;
++}
++
++export function buildTimeline(format, records, actor, malformed, partial = null, roles = null) {
+   const runner = format === "antigravity-steps" ? "antigravity" : format;
+   const events = format === "claude" ? claudeTimelineEvents(records) : format === "codex" ? codexTimelineEvents(records)
+     : format === "antigravity-steps" ? antigravityStepTimelineEvents(records) : antigravityTimelineEvents(records);
+@@ -474,6 +578,8 @@ export function buildTimeline(format, records, actor, malformed, partial = null)
+     schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
+     // C66 TG (T12): null = the file was read whole; else the typed partial note (inherited child records dropped, lines beyond the cap unread).
+     partial,
++    // C66 TG2: null = no role source for this format (never a guess).
++    roleBuckets: roles?.roleBuckets ?? null, phases: roles?.phases ?? null,
+     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
+     toolResults: observed ? summarizeToolResults(events) : null,
+     turnTiming,
+@@ -540,6 +646,7 @@ export function renderTimeline(timeline) {
+     if (tool.refusalCodes.length > 0) lines.push("By refusal code (a refused result is also counted above):", ...tool.refusalCodes.map(row));
+     if (timeline.runner === "antigravity") lines.push("Note: this transcript layout does not record which tool produced a result, so results are not grouped by script.");
+   }
++  lines.push(...renderRoleSummary(timeline));
+   return lines.join("\n");
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.mjs b/plugins/pipeline-core/scripts/usage-ledger.mjs
+index d6fad2e31792777233ecee069e8655964ed4a8da..185334c9349f70e1d95ec19c2e86ea590df26e0c 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.mjs
+@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
+ import path from "node:path";
+ import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
+ import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
+-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, buildTimeline, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
++import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, bucketOfAgentType, buildRoleSummary, buildTimeline, claudePhaseMarkers, codexRolloutRole, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
+ 
+ // Default price file lives next to this script (repo-relative by construction,
+ // independent of the invoking cwd).
+@@ -225,6 +225,48 @@ function runTranscriptRow(args, flag) {
+   process.exit(0);
+ }
+ 
++// C66 TG2: the agent type a Claude subagent's meta file records (`<name>.meta.json` beside `<name>.jsonl`, the file the host writes); null when absent or unreadable.
++function metaAgentType(transcriptFile) {
++  try {
++    const meta = JSON.parse(readFileSync(`${transcriptFile.replace(/\.jsonl$/u, "")}.meta.json`, "utf8"));
++    return isTimelineObject(meta) && typeof meta.agentType === "string" ? meta.agentType : null;
++  } catch {
++    return null;
++  }
++}
++
++// The role summary of ONE timeline: Claude main = admin plus its direct `<session>/subagents/agent-*.jsonl` children (each by its meta file);
++// a Claude subagent file = that one file by its meta file; Codex = main-session, or the role the child rollout records; other formats = none.
++function roleSources(runner, file, actor, records) {
++  const responsesOf = (recs, name) => buildTimeline("claude", recs, name, 0).responses;
++  if (runner === "claude") {
++    if (actor !== "main") {
++      const agentType = metaAgentType(file);
++      return buildRoleSummary([{ name: actor.slice("subagent:".length), bucket: bucketOfAgentType(agentType), source: "meta-file", agentType, responses: responsesOf(records, actor) }], null);
++    }
++    const sources = [{ name: "main", bucket: "admin", source: "main-session", agentType: null, responses: responsesOf(records, "main") }];
++    let children = [];
++    try {
++      children = readdirSync(path.join(file.replace(/\.jsonl$/u, ""), "subagents"), { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith(".jsonl")).map((entry) => entry.name).sort();
++    } catch {
++      // no subagents directory: a session without children
++    }
++    for (const name of children) {
++      const childFile = path.join(file.replace(/\.jsonl$/u, ""), "subagents", name);
++      const agentType = metaAgentType(childFile);
++      const childRecords = readTranscriptRecords(childFile, "usage-ledger --timeline: timeline-input-unreadable", TIMELINE_MAX_LINES).records;
++      sources.push({ name: name.replace(/\.jsonl$/u, ""), bucket: bucketOfAgentType(agentType), source: "meta-file", agentType, responses: responsesOf(childRecords, name) });
++    }
++    return buildRoleSummary(sources, claudePhaseMarkers(records));
++  }
++  if (runner === "codex") {
++    const { child, role } = codexRolloutRole(records);
++    const responses = buildTimeline("codex", records, "main", 0).responses;
++    return buildRoleSummary([child ? { name: "rollout", bucket: bucketOfAgentType(role), source: "rollout-field", agentType: role, responses } : { name: "main", bucket: "admin", source: "main-session", agentType: null, responses }], null);
++  }
++  return null;
++}
++
+ function runTimeline(args) {
+   if (args.includes("--row") || args.includes("--metering")) usage("--timeline is exclusive with --row and --metering.");
+   let file;
+@@ -246,7 +288,8 @@ function runTimeline(args) {
+   // C66 TG (T12): a Codex child rollout starts with the parent's lines; they are dropped and counted.
+   const inherited = runner === "codex" ? skipInheritedCodexRecords(read.records) : { records: read.records, skipped: 0 };
+   const partial = read.unreadLines > 0 || inherited.skipped > 0 ? { unreadLines: read.unreadLines, lineCap: TIMELINE_MAX_LINES, inheritedRecordsSkipped: inherited.skipped } : null;
+-  const timeline = buildTimeline(runner, inherited.records, actorFromSegments(file.split(/[\\/]/u)), read.malformed, partial);
++  const actor = actorFromSegments(file.split(/[\\/]/u));
++  const timeline = buildTimeline(runner, inherited.records, actor, read.malformed, partial, roleSources(runner, file, actor, inherited.records));
+   console.log(json ? JSON.stringify(timeline) : renderTimeline(timeline));
+   process.exit(0);
+ }
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 21a4f3c9cc4c028f29ea12cbd71fdf73a707c8fd..7c2ad6a82a4ea9cada492163c34c54b18532ed19 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1224,3 +1224,88 @@ test("C66-TG (codex, very large rollout) reads up to the line cap and reports th
+     rmSync(dir, { recursive: true, force: true });
+   }
+ });
++
++// --- C66 TG2 (T1/T18, AC-175): subagents are classified by their recorded agent type (meta file), tokens are summed per bucket and per phase marker. ---
++const bashCall = (id, command) => [{ type: "tool_use", id, name: "Bash", input: { command } }];
++const u = (input, output, cacheWrite = 0, cacheRead = 0) => ({ input_tokens: input, output_tokens: output, cache_creation_input_tokens: cacheWrite, cache_read_input_tokens: cacheRead });
++
++function roleFixture() {
++  const { dir, file } = timelineFile([
++    claudeUser("2026-08-19T10:00:00.000Z", "start"),
++    claudeAssistant("2026-08-19T10:00:05.000Z", "msg_a", u(10, 1)),
++    claudeAssistant("2026-08-19T10:00:10.000Z", "msg_b", u(20, 2), bashCall("toolu_v", "node harness/scripts/verify.mjs")),
++    claudeAssistant("2026-08-19T10:00:30.000Z", "msg_c", u(30, 3)),
++    claudeAssistant("2026-08-19T10:00:40.000Z", "msg_d", u(40, 4), bashCall("toolu_c", "node plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs --x")),
++    claudeAssistant("2026-08-19T10:01:00.000Z", "msg_e", u(50, 5)),
++  ]);
++  const sub = (name, at, usage, agentType) => {
++    const base = join(dir, "session", "subagents", name);
++    mkdirSync(dirname(base), { recursive: true });
++    writeFileSync(`${base}.jsonl`, jsonl([claudeAssistant(at, `msg_${name}`, usage)]));
++    if (agentType !== undefined) writeFileSync(`${base}.meta.json`, JSON.stringify(agentType === null ? { description: "no type" } : { agentType, description: "synthetic" }));
++  };
++  sub("agent-g1", "2026-08-19T10:00:35.000Z", u(100, 10, 3, 7), "pipeline-core:goldfish-implementor");
++  sub("agent-c1", "2026-08-19T10:01:10.000Z", u(200, 20), "critic");
++  sub("agent-x1", "2026-08-19T10:01:15.000Z", u(300, 30), "general-purpose");
++  sub("agent-n1", "2026-08-19T10:01:20.000Z", u(400, 40));
++  return { dir, file };
++}
++
++test("C66-TG2 (claude) subagent tokens are bucketed by the agentType of their meta file; other or missing types are unclassified and named", () => {
++  const { dir, file } = roleFixture();
++  try {
++    const data = timelineJson(file);
++    const bucket = (name) => data.roleBuckets.buckets.find((entry) => entry.bucket === name);
++    assert.deepEqual([bucket("admin").inputTokens, bucket("admin").outputTokens, bucket("admin").source], [150, 15, "main-session"]);
++    assert.deepEqual([bucket("product").inputTokens, bucket("product").outputTokens, bucket("product").cacheWriteTokens, bucket("product").cacheReadTokens, bucket("product").source], [100, 10, 3, 7, "meta-file"]);
++    assert.deepEqual([bucket("review").inputTokens, bucket("review").source], [200, "meta-file"]);
++    assert.deepEqual([bucket("unclassified").inputTokens, bucket("unclassified").source], [700, "unclassified"]);
++    assert.deepEqual(data.roleBuckets.unclassified.map((entry) => entry.name).sort(), ["agent-n1", "agent-x1"]);
++    assert.equal(data.roleBuckets.unclassified.find((entry) => entry.name === "agent-x1").agentType, "general-purpose");
++    assert.equal(data.roleBuckets.unclassified.find((entry) => entry.name === "agent-n1").agentType, null);
++    const text = run(["--timeline", file]).stdout;
++    assert.match(text, /Role buckets/u);
++    assert.match(text, /- product \| source meta-file \| input 100 \| cache-read 7 \| cache-write 3 \| output 10/u);
++    assert.match(text, /- unclassified \| source unclassified \| input 700/u);
++    assert.match(text, /Unclassified: agent-n1 \(no agent type recorded\), agent-x1 \(agent type general-purpose\)/u);
++    // a subagent file named directly is classified by the meta file beside it
++    const direct = timelineJson(join(dir, "session", "subagents", "agent-c1.jsonl"));
++    assert.deepEqual(direct.roleBuckets.buckets.map((entry) => [entry.bucket, entry.source, entry.inputTokens]), [["review", "meta-file", 200]]);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C66-TG2 (claude) tokens are split per phase by the last pipeline phase-script marker before each turn, and the marker list is named", () => {
++  const { dir, file } = roleFixture();
++  try {
++    const data = timelineJson(file);
++    const phase = (name) => data.phases.rows.find((entry) => entry.phase === name);
++    assert.equal(phase("before-first-marker").inputTokens, 30, "the marker's own turn (msg_b) is before the marker it issues");
++    assert.equal(phase("verify").inputTokens, 170, "msg_c, msg_d and the goldfish response at 10:00:35");
++    assert.equal(phase("critic-dispatch").inputTokens, 950);
++    assert.ok(data.phases.markers.includes("verify") && data.phases.markers.includes("critic-dispatch"));
++    assert.match(run(["--timeline", file]).stdout, /Phases \(markers: [^)]*verify[^)]*\)/u);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C66-TG2 (codex) a child rollout uses the role its session_meta records, else unclassified; a top-level rollout is the main session", () => {
++  const child = (payload) => timelineFile([
++    codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "c", timestamp: "2026-08-19T10:00:00.000Z", source: { subagent: payload } }),
++    codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }),
++    codexUsageRec("2026-08-19T10:00:05.000Z", 60, 61),
++  ]);
++  const withRole = child({ thread_spawn: { agent_role: "goldfish-deep" } });
++  const noRole = child({ other: true });
++  const top = timelineFile([codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "t" }), codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }), codexUsageRec("2026-08-19T10:00:05.000Z", 5, 6)]);
++  try {
++    assert.deepEqual(timelineJson(withRole.file).roleBuckets.buckets.map((entry) => [entry.bucket, entry.source, entry.inputTokens]), [["product", "rollout-field", 60]]);
++    assert.deepEqual(timelineJson(noRole.file).roleBuckets.buckets.map((entry) => [entry.bucket, entry.source]), [["unclassified", "unclassified"]]);
++    assert.deepEqual(timelineJson(top.file).roleBuckets.buckets.map((entry) => [entry.bucket, entry.source]), [["admin", "main-session"]]);
++    assert.equal(timelineJson(top.file).phases, null, "the phase split reads a Claude main transcript only");
++  } finally {
++    for (const entry of [withRole, noRole, top]) rmSync(entry.dir, { recursive: true, force: true });
++  }
++});

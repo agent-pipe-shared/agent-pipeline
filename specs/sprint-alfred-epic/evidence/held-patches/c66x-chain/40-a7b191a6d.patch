@@ -1,0 +1,508 @@
+diff --git a/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs b/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
+index f9b243873306c9f3ada6d4f40daa435d399431a5..6b5ac9d452af8a6b5291dbe4515aef4ef3b38036 100644
+--- a/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
++++ b/plugins/pipeline-core/lib/evidence-carry-forward-reader.mjs
+@@ -12,7 +12,7 @@
+  */
+ import { execFileSync, spawnSync } from "node:child_process";
+ import { isInstalled, resolveGitleaksConfigPath } from "./gitleaks-core.mjs";
+-import { evaluateEvidenceCarryForward } from "./evidence-carry-forward.mjs";
++import { evaluateEvidenceCarryForward, readProductPaths } from "./evidence-carry-forward.mjs";
+ 
+ export const CARRY_FORWARD_SCAN_TIMEOUT_MS = 120000;
+ 
+@@ -67,11 +67,16 @@ export function evidenceCarriedForward({ root, record, kind, candidateCommit, se
+ 
+ function decide({ root, record, kind, candidateCommit, secretScan, evaluate }) {
+   try {
+-    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan });
+-    if (decision?.carried !== true) return { carried: false, reason: typeof decision?.reason === "string" ? decision.reason : "NOT-CARRIED" };
++    // C66-TJ2: only a Verify record reuses by product set, and only when the calibration at the candidate commit declares a valid key. A malformed
++    // key behaves as undeclared and is reported in the decision (`productPathsRefusal`); readProductPaths never throws.
++    const declared = kind === "verify" ? readProductPaths(root, candidateCommit) : { status: "undeclared" };
++    const productPaths = declared.status === "declared" ? declared.paths : undefined;
++    const note = declared.status === "invalid" ? { productPathsRefusal: declared.code } : {};
++    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan, productPaths });
++    if (decision?.carried !== true) return { carried: false, reason: typeof decision?.reason === "string" ? decision.reason : "NOT-CARRIED", ...note };
+     const evidenceTree = execFileSync("git", ["-C", root, "rev-parse", `${record.commit}^{tree}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+     if (!/^[0-9a-f]{40}$/u.test(evidenceTree)) return { carried: false, reason: "CARRY-FORWARD-INPUT-INVALID" };
+-    return { ...decision, evidenceTree };
++    return { ...decision, evidenceTree, ...note };
+   } catch {
+     return { carried: false, reason: "CARRY-FORWARD-INPUT-INVALID" };
+   }
+diff --git a/plugins/pipeline-core/lib/evidence-carry-forward.mjs b/plugins/pipeline-core/lib/evidence-carry-forward.mjs
+index 6606f4dfeb8a311aa436124461a5fdbc141a06ea..fcb7612f74ab6226ea49a14a1051550c62f4ad05 100644
+--- a/plugins/pipeline-core/lib/evidence-carry-forward.mjs
++++ b/plugins/pipeline-core/lib/evidence-carry-forward.mjs
+@@ -60,6 +60,73 @@ export function productTreeSha256(root, commit) {
+   return createHash("sha256").update(kept.join("\n")).digest("hex");
+ }
+ 
++// C66-TJ2 (ADR-0122 Decision 2): the product set is a calibration fact. The optional calibration key `productPaths` lists 1 to 256
++// repository-relative entries, each a directory prefix ending in "/" or an exact file path (no absolute path, no "..", no backslash, no glob).
++// A follower commit whose product set is byte-identical to the verified commit's reuses a Verify record; a project that leaves the key unset
++// (or malformed, which is reported) keeps the exact-commit binding.
++export const PRODUCT_PATHS_MAX = 256;
++export const PRODUCT_PATHS_REFUSALS = Object.freeze({
++  NOT_ARRAY: "PRODUCT-PATHS-NOT-ARRAY",
++  COUNT: "PRODUCT-PATHS-COUNT",
++  ENTRY: "PRODUCT-PATHS-ENTRY-INVALID",
++  CALIBRATION_UNPARSEABLE: "PRODUCT-PATHS-CALIBRATION-UNPARSEABLE",
++});
++/** The calibration files that declare productPaths (neutral location first, legacy second), as the calibration reader resolves them. */
++export const CALIBRATION_PATHS = Object.freeze(["project/pipeline.json", ".claude/pipeline.json"]);
++
++function validProductPathEntry(entry) {
++  if (typeof entry !== "string" || entry === "" || entry.startsWith("/") || /[\\*?[\]{}:\u0000-\u001f]/u.test(entry)) return false;
++  return (entry.endsWith("/") ? entry.slice(0, -1) : entry).split("/").every((part) => part !== "" && part !== "." && part !== "..");
++}
++
++/** The one validating reader of a `productPaths` value: the frozen set, "undeclared" (absent or empty) or a typed refusal code. Never throws. */
++export function validateProductPaths(value) {
++  if (value === undefined) return { status: "undeclared" };
++  if (!Array.isArray(value)) return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.NOT_ARRAY };
++  if (value.length === 0) return { status: "undeclared" };
++  if (value.length > PRODUCT_PATHS_MAX) return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.COUNT };
++  if (!value.every(validProductPathEntry)) return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.ENTRY };
++  return { status: "declared", paths: Object.freeze([...new Set(value)].sort()) };
++}
++
++/** `productPaths` as the calibration file of `commit` declares it (committed bytes, never the working tree). Never throws; an unreadable repository is undeclared. */
++export function readProductPaths(root, commit) {
++  try {
++    requireCommit("commit", commit);
++    for (const path of CALIBRATION_PATHS) {
++      let bytes;
++      try { bytes = git(root, ["show", `${commit}:${path}`]); } catch { continue; }
++      let parsed;
++      try { parsed = JSON.parse(bytes); } catch { return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.CALIBRATION_UNPARSEABLE }; }
++      return validateProductPaths(parsed?.productPaths);
++    }
++    return { status: "undeclared" };
++  } catch {
++    return { status: "undeclared" };
++  }
++}
++
++function inProductSet(path, productPaths) {
++  return productPaths.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
++}
++
++/** Digest of the tree entries of `commit` under the declared entries: sha256 of the sorted `mode type oid path` lines (same style as productTreeSha256). */
++function productSet(root, commit, productPaths) {
++  requireCommit("commit", commit);
++  const kept = [];
++  for (const entry of git(root, ["ls-tree", "-r", "-z", "--full-tree", commit]).split("\0").filter(Boolean)) {
++    const tab = entry.indexOf("\t");
++    const path = entry.slice(tab + 1);
++    if (inProductSet(path, productPaths)) kept.push(`${entry.slice(0, tab)} ${path}`);
++  }
++  kept.sort();
++  return { count: kept.length, sha256: createHash("sha256").update(kept.join("\n")).digest("hex") };
++}
++
++export function productSetSha256(root, commit, productPaths) {
++  return productSet(root, commit, productPaths).sha256;
++}
++
+ /**
+  * @param {object} input
+  * @param {string} input.root repository root
+@@ -67,9 +134,10 @@ export function productTreeSha256(root, commit) {
+  * @param {string} input.candidateCommit the full commit id the record would be carried to
+  * @param {"verify"|"security"} input.kind
+  * @param {(files: string[], context: {root: string, commit: string, evidenceCommit: string}) => {status: "clean"|"finding"|"unavailable"}} [input.secretScan] required for kind "security"
+- * @returns {{carried: boolean, reason: string, ...}} `carried: true` only when every changed path lies in the evidence set (and, for security, the scan is clean)
++ * @param {readonly string[]} [input.productPaths] the validated calibration product set; only a Verify record uses it
++ * @returns {{carried: boolean, reason: string, ...}} `carried: true` only when every changed path lies in the evidence set (and, for security, the scan is clean), or (Verify, productPaths declared) the product set is byte-identical
+  */
+-export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan } = {}) {
++export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan, productPaths } = {}) {
+   if (kind !== "verify" && kind !== "security") throw new Error('kind must be "verify" or "security"');
+   requireCommit("evidenceCommit", evidenceCommit);
+   requireCommit("candidateCommit", candidateCommit);
+@@ -81,7 +149,19 @@ export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCo
+   const passedOverCommits = git(root, ["rev-list", "--reverse", `${evidenceCommit}..${candidateCommit}`]).split("\n").filter(Boolean);
+   const changedPaths = [...new Set(git(root, ["diff", "--name-only", "-z", "--no-renames", evidenceCommit, candidateCommit]).split("\0").filter(Boolean))].sort();
+   const productPath = changedPaths.find((path) => !isEvidencePath(path));
+-  if (productPath !== undefined) return result(false, "PRODUCT-PATH-CHANGED", { path: productPath });
++  if (productPath !== undefined) {
++    if (kind !== "verify" || !Array.isArray(productPaths) || productPaths.length === 0) return result(false, "PRODUCT-PATH-CHANGED", { path: productPath });
++    // A calibration change in ANY passed-over commit (even one reverted before the follower) can change what the product set means.
++    if (git(root, ["rev-list", "--full-history", `${evidenceCommit}..${candidateCommit}`, "--", ...CALIBRATION_PATHS]).trim() !== "") return result(false, "CALIBRATION-CHANGED");
++    const followerSet = productSet(root, candidateCommit, productPaths);
++    if (followerSet.count === 0) return result(false, "PRODUCT-SET-EMPTY");
++    if (productSet(root, evidenceCommit, productPaths).sha256 !== followerSet.sha256) {
++      const changed = changedPaths.find((path) => inProductSet(path, productPaths));
++      return changed === undefined ? result(false, "PRODUCT-TREE-CHANGED") : result(false, "PRODUCT-PATH-CHANGED", { path: changed });
++    }
++    const provenance = { verifiedCommit: evidenceCommit, verifiedTree: git(root, ["rev-parse", `${evidenceCommit}^{tree}`]).trim(), followerCommit: candidateCommit, productSetSha256: followerSet.sha256 };
++    return result(true, "PRODUCT-SET-IDENTICAL", { passedOverCommits, changedPaths, provenance });
++  }
+   const before = productTreeSha256(root, evidenceCommit);
+   const after = productTreeSha256(root, candidateCommit);
+   if (before !== after) return result(false, "PRODUCT-TREE-CHANGED");
+diff --git a/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs b/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs
+index 9ed61063063ff0071d710aaf334707ab403e347f..5bdb580dbd8ee828a22c1671a3053db2c245c806 100644
+--- a/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs
++++ b/plugins/pipeline-core/lib/evidence-carry-forward.test.mjs
+@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
+ 
+ import { CARRY_FORWARD_SCHEMA, EVIDENCE_PATH_PATTERNS, evaluateEvidenceCarryForward, isEvidencePath, productTreeSha256 } from "./evidence-carry-forward.mjs";
+ import { evidenceCarriedForward, gitleaksRangeSecretScan } from "./evidence-carry-forward-reader.mjs";
++import * as ecf from "./evidence-carry-forward.mjs";
+ import { isInstalled as isGitleaksInstalled } from "../scripts/security-adapters/gitleaks.mjs";
+ 
+ const scratchRoots = [];
+@@ -216,3 +217,159 @@ test("ECF11: with the real gitleaks, a clean range is clean and a planted token
+   assert.equal(decision.carried, false);
+   assert.equal(decision.reason, "SECRET-SCAN-FINDING");
+ });
++
++// C66-TJ2 (ADR-0122 Decision 2): a calibration key `productPaths` declares the product set; a follower commit whose product set is
++// byte-identical to the verified commit reuses the Verify, with a stored provenance. Undeclared keeps the exact-commit binding.
++const NO_KEY = Symbol("no productPaths key");
++function declaredRepo(productPaths = ["src/", "package.json"]) {
++  const root = fixture();
++  const calibration = productPaths === NO_KEY ? { project: "fixture" } : { project: "fixture", productPaths };
++  const base = commit(root, {
++    "project/pipeline.json": `${JSON.stringify(calibration)}\n`,
++    "src/app.mjs": "export const a = 1;\n",
++    "package.json": "{}\n",
++    "docs/state.md": "state\n",
++    "specs/f/evidence/verify.json": "{}\n",
++  }, "base");
++  return { root, base };
++}
++
++test("ECF12: productPaths is validated by one reader that returns a frozen set or a typed refusal and never throws", () => {
++  const ok = ecf.validateProductPaths(["src/", "package.json", "src/"]);
++  assert.equal(ok.status, "declared");
++  assert.deepEqual(ok.paths, ["package.json", "src/"]);
++  assert.ok(Object.isFrozen(ok.paths));
++  assert.deepEqual(ecf.validateProductPaths(undefined), { status: "undeclared" });
++  assert.deepEqual(ecf.validateProductPaths([]), { status: "undeclared" });
++  const codes = ecf.PRODUCT_PATHS_REFUSALS;
++  assert.deepEqual(ecf.validateProductPaths("src/"), { status: "invalid", code: codes.NOT_ARRAY });
++  assert.deepEqual(ecf.validateProductPaths({}), { status: "invalid", code: codes.NOT_ARRAY });
++  assert.deepEqual(ecf.validateProductPaths(Array.from({ length: 257 }, (_, i) => `d${i}/`)), { status: "invalid", code: codes.COUNT });
++  assert.equal(ecf.validateProductPaths(Array.from({ length: 256 }, (_, i) => `d${i}/`)).status, "declared");
++  for (const bad of ["", "/abs/", "a/../b", "../a", "a\\b", "src/*", "src/**/x.mjs", "a?b", "a[b]", "{a,b}/", "./src/", "a//b", "a/./b", 7, null, "a\u0000b"]) {
++    assert.deepEqual(ecf.validateProductPaths(["src/", bad]), { status: "invalid", code: codes.ENTRY }, JSON.stringify(bad));
++  }
++  assert.ok(Object.isFrozen(codes));
++});
++
++test("ECF13: the calibration is read from the commit itself; absent, unparseable and malformed keys are reported without throwing", () => {
++  const { root, base } = declaredRepo();
++  assert.deepEqual(ecf.readProductPaths(root, base), { status: "declared", paths: ["package.json", "src/"] });
++  const undeclared = declaredRepo(NO_KEY);
++  assert.deepEqual(ecf.readProductPaths(undeclared.root, undeclared.base), { status: "undeclared" });
++  const malformed = declaredRepo(["src/*"]);
++  assert.deepEqual(ecf.readProductPaths(malformed.root, malformed.base), { status: "invalid", code: ecf.PRODUCT_PATHS_REFUSALS.ENTRY });
++  const noFile = baseRepo();
++  assert.deepEqual(ecf.readProductPaths(noFile.root, noFile.base), { status: "undeclared" });
++  const broken = fixture();
++  const brokenCommit = commit(broken, { "project/pipeline.json": "{not json" }, "broken calibration");
++  assert.deepEqual(ecf.readProductPaths(broken, brokenCommit), { status: "invalid", code: ecf.PRODUCT_PATHS_REFUSALS.CALIBRATION_UNPARSEABLE });
++  assert.deepEqual(ecf.readProductPaths(join(broken, "missing"), brokenCommit), { status: "undeclared" }, "an unreadable repository is undeclared, not a throw");
++});
++
++test("ECF14: the product set digest covers only the declared entries and changes with any of their bytes", () => {
++  const { root, base } = declaredRepo();
++  const docs = commit(root, { "docs/state.md": "changed\n", "docs/new.md": "n\n" }, "docs");
++  const product = commit(root, { "src/app.mjs": "export const a = 2;\n" }, "product");
++  const paths = ["package.json", "src/"];
++  const digest = ecf.productSetSha256(root, base, paths);
++  assert.match(digest, /^[0-9a-f]{64}$/u);
++  assert.equal(ecf.productSetSha256(root, docs, paths), digest);
++  assert.notEqual(ecf.productSetSha256(root, product, paths), digest);
++  assert.notEqual(ecf.productSetSha256(root, base, ["src/"]), digest);
++  assert.equal(ecf.productSetSha256(root, base, ["src"]), ecf.productSetSha256(root, base, ["nothing/"]), "a file entry never matches a directory by prefix");
++});
++
++test("ECF15: declared productPaths + a documentation-only follower carries the Verify and stores the provenance", () => {
++  const { root, base } = declaredRepo();
++  const first = commit(root, { "docs/state.md": "handover\n", "backlog/item.md": "b\n" }, "handover");
++  const head = commit(root, { "specs/f/plan.md": "p\n", "specs/f/evidence/new.json": "{}\n" }, "docs and evidence");
++  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
++  assert.equal(decision.carried, true);
++  assert.equal(decision.reason, "PRODUCT-SET-IDENTICAL");
++  assert.deepEqual(decision.passedOverCommits, [first, head]);
++  assert.deepEqual(decision.provenance, {
++    verifiedCommit: base,
++    verifiedTree: git(root, "rev-parse", `${base}^{tree}`),
++    followerCommit: head,
++    productSetSha256: ecf.productSetSha256(root, base, ["package.json", "src/"]),
++  });
++  assert.equal(decision.evidenceTree, decision.provenance.verifiedTree);
++  const direct = evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify", productPaths: ["package.json", "src/"] });
++  assert.equal(direct.reason, "PRODUCT-SET-IDENTICAL");
++  assert.deepEqual(direct.provenance, decision.provenance);
++});
++
++test("ECF16: declared productPaths + the existing evidence-only carry stays exactly EVIDENCE-ONLY", () => {
++  const { root, base } = declaredRepo();
++  const head = commit(root, { "specs/f/evidence/new.json": "{}\n" }, "evidence");
++  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
++  assert.equal(decision.carried, true);
++  assert.equal(decision.reason, "EVIDENCE-ONLY");
++  assert.equal(decision.provenance, undefined);
++});
++
++test("ECF17: declared productPaths + one changed product file refuses with the existing product-changed code", () => {
++  for (const [files, path] of [[{ "src/app.mjs": "export const a = 2;\n" }, "src/app.mjs"], [{ "src/new.mjs": "x\n" }, "src/new.mjs"], [{ "package.json": "{\"x\":1}\n" }, "package.json"]]) {
++    const { root, base } = declaredRepo();
++    commit(root, { "docs/state.md": "d\n" }, "docs");
++    const head = commit(root, files, "product");
++    const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
++    assert.equal(decision.carried, false, path);
++    assert.equal(decision.reason, "PRODUCT-PATH-CHANGED", path);
++    const direct = evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify", productPaths: ["package.json", "src/"] });
++    assert.equal(direct.reason, "PRODUCT-PATH-CHANGED", path);
++    assert.equal(direct.path, path, "the decision names the changed product path");
++  }
++  const { root, base } = declaredRepo();
++  git(root, "rm", "-q", "src/app.mjs");
++  git(root, "commit", "-q", "-m", "delete product file");
++  const head = git(root, "rev-parse", "HEAD");
++  assert.equal(evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head }).reason, "PRODUCT-PATH-CHANGED");
++});
++
++test("ECF18: declared productPaths + a calibration change in any passed-over commit refuses, even when it is reverted", () => {
++  const { root, base } = declaredRepo();
++  const widened = commit(root, { "project/pipeline.json": `${JSON.stringify({ project: "fixture", productPaths: ["package.json"] })}\n` }, "narrow the product set");
++  const direct = evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: widened, kind: "verify", productPaths: ["package.json"] });
++  assert.equal(direct.carried, false);
++  assert.equal(direct.reason, "CALIBRATION-CHANGED");
++  const reverted = commit(root, { "project/pipeline.json": `${JSON.stringify({ project: "fixture", productPaths: ["src/", "package.json"] })}\n`, "docs/state.md": "handover\n" }, "revert calibration and update the handover");
++  assert.equal(git(root, "diff", "--name-only", base, reverted), "docs/state.md", "the range diff alone shows only the documentation change");
++  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: reverted });
++  assert.equal(decision.carried, false);
++  assert.equal(decision.reason, "CALIBRATION-CHANGED");
++});
++
++test("ECF19: an undeclared key keeps the exact-commit binding; a malformed key is reported and behaves as undeclared", () => {
++  const undeclared = declaredRepo(NO_KEY);
++  const head = commit(undeclared.root, { "docs/state.md": "d\n" }, "docs");
++  const decision = evidenceCarriedForward({ root: undeclared.root, record: { commit: undeclared.base }, kind: "verify", candidateCommit: head });
++  assert.equal(decision.carried, false);
++  assert.equal(decision.reason, "PRODUCT-PATH-CHANGED");
++  assert.deepEqual(decision, { carried: false, reason: "PRODUCT-PATH-CHANGED" }, "an undeclared key keeps today's refusal shape byte for byte");
++  const empty = declaredRepo([]);
++  const emptyHead = commit(empty.root, { "docs/state.md": "d\n" }, "docs");
++  assert.equal(evidenceCarriedForward({ root: empty.root, record: { commit: empty.base }, kind: "verify", candidateCommit: emptyHead }).carried, false);
++  for (const [value, code] of [["src/", ecf.PRODUCT_PATHS_REFUSALS.NOT_ARRAY], [["src/", "/etc/"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY], [["src/", "../x"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY]]) {
++    const malformed = declaredRepo(value);
++    const malformedHead = commit(malformed.root, { "docs/state.md": "d\n" }, "docs");
++    const refused = evidenceCarriedForward({ root: malformed.root, record: { commit: malformed.base }, kind: "verify", candidateCommit: malformedHead });
++    assert.equal(refused.carried, false, JSON.stringify(value));
++    assert.equal(refused.reason, "PRODUCT-PATH-CHANGED");
++    assert.equal(refused.productPathsRefusal, code, JSON.stringify(value));
++  }
++});
++
++test("ECF20: a declared set that matches nothing, and a Security record, never take the product-set carry", () => {
++  const { root, base } = declaredRepo(["nothing/"]);
++  const head = commit(root, { "docs/state.md": "d\n" }, "docs");
++  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
++  assert.equal(decision.carried, false);
++  assert.equal(decision.reason, "PRODUCT-SET-EMPTY");
++  const declared = declaredRepo();
++  const docs = commit(declared.root, { "docs/state.md": "d\n" }, "docs");
++  const security = evidenceCarriedForward({ root: declared.root, record: { commit: declared.base }, kind: "security", candidateCommit: docs, secretScan: () => ({ status: "clean" }) });
++  assert.equal(security.carried, false);
++  assert.equal(security.reason, "PRODUCT-PATH-CHANGED");
++});
+diff --git a/plugins/pipeline-core/lib/manifest.mjs b/plugins/pipeline-core/lib/manifest.mjs
+index d5bce3de531fa6d11fb7807749dd97cd3dc24f58..10781189c8cf625bc889c3d7ae82fd834156d0ba 100644
+--- a/plugins/pipeline-core/lib/manifest.mjs
++++ b/plugins/pipeline-core/lib/manifest.mjs
+@@ -11,7 +11,7 @@
+  * "validate-manifest" found ONLY forward-looking planning prose -- no prior manifest
+  * reader/validator code anywhere to extend instead. Confirmed zero field overlap
+  * with .claude/pipeline.json (project/verify/handover/autonomy/branchModel/verification/
+- * wipLimit/worktree/claudeMdMaxLines/stakes/constraints/ritualExtensions -- calibration
++ * wipLimit/worktree/claudeMdMaxLines/stakes/constraints/ritualExtensions/productPaths -- calibration
+  * concerns) vs. this manifest's fields (schema/phases/gates/security/modelRouting/
+  * criticExport/profiles/governance/flags -- declarative pipeline-shape concerns): disjoint sets,
+  * pipeline.json is untouched by this delivery.
+diff --git a/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs b/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
+index 74aa0c92acae46f1a53ed11772c819ff77b7d651..5390097fb9d47bbed0cac3c877757610639e871d 100644
+--- a/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare-cli-support.mjs
+@@ -205,6 +205,8 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+   // evidence set, the unchanged product tree, the ancestor check and (for Security) a clean secret scan of the passed-over commits all
+   // hold. The readback names the passed-over commits so a reader can re-check them.
+   let passedOver = [];
++  let provenance = null;
++  let productPathsRefusal = null;
+   const promoted = () => {
+     if (id !== "verify-evidence" && id !== "security-evidence") return false;
+     if (promotedByEnvelope()) {
+@@ -214,9 +216,15 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+     const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
+       root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
+     });
++    if (typeof carried.productPathsRefusal === "string") productPathsRefusal = carried.productPathsRefusal;
+     if (carried.carried === true) {
+       promotedFrom = data.commit;
+       promotedVia = "evidence-only carry-forward";
++      // C66-TJ2: a Verify record reused because the declared product set is byte-identical; the stored provenance is printed.
++      if (carried.reason === "PRODUCT-SET-IDENTICAL") {
++        promotedVia = "product-set carry-forward";
++        provenance = carried.provenance ?? null;
++      }
+       passedOver = Array.isArray(carried.passedOverCommits) ? carried.passedOverCommits : [];
+       return true;
+     }
+@@ -228,11 +236,12 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {})
+   });
+   if (code === EVIDENCE_FRESHNESS_CODES.MISSING) return { id, ok: false, code, message: `${relPath} is missing or unreadable.`, remedy, remedyPlan };
+   if (code === EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO) return { id, ok: false, code, message: `${relPath}: exitCode=${JSON.stringify(data.exitCode)} (expected 0).`, remedy, remedyPlan };
+-  if (code === EVIDENCE_FRESHNESS_CODES.STALE_COMMIT) return { id, ok: false, code, message: `${relPath}: commit=${JSON.stringify(data.commit)} is stale (HEAD is ${JSON.stringify(headCommit)}).`, remedy, remedyPlan };
++  if (code === EVIDENCE_FRESHNESS_CODES.STALE_COMMIT) return { id, ok: false, code, message: `${relPath}: commit=${JSON.stringify(data.commit)} is stale (HEAD is ${JSON.stringify(headCommit)}).${productPathsRefusal === null ? "" : ` productPaths ignored: ${productPathsRefusal}.`}`, remedy, remedyPlan };
+   if (code === EVIDENCE_FRESHNESS_CODES.NOT_PUSH_BOUNDARY) return { id, ok: false, code, message: `${relPath}: Verify evidence was not produced for the push boundary.`, remedy: `${remedy} --mode push`, remedyPlan };
+   if (promotedFrom !== null) {
+     const passed = passedOver.length > 0 ? `; passed over ${passedOver.map((commit) => String(commit).slice(0, 8)).join(", ")}` : "";
+-    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}).` };
++    const stored = provenance === null ? "" : `; provenance ${JSON.stringify(provenance)}`;
++    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }) };
+   }
+   return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
+ }
+diff --git a/plugins/pipeline-core/scripts/push-prepare.test.mjs b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+index 8c6e0f506cb28bb97ba7cc3000339f92bf66b9b8..76ede088e3bf61cbfae7097154efe5e6d34771ea 100644
+--- a/plugins/pipeline-core/scripts/push-prepare.test.mjs
++++ b/plugins/pipeline-core/scripts/push-prepare.test.mjs
+@@ -261,6 +261,70 @@ test("checkEvidenceFreshness: stale commit with invalid promotion envelope -> ok
+   assert.match(result.message, /stale/);
+ });
+ 
++// C66-TJ2 (ADR-0122 Decision 2): the product-set carry of a Verify record, with its stored provenance, as push-prepare prints it.
++test("checkEvidenceFreshness (TJ2): a product-set carry names its provenance and keeps the evidence-only wording for the old carry", () => {
++  const provenance = { verifiedCommit: "a".repeat(40), verifiedTree: "b".repeat(40), followerCommit: "c".repeat(40), productSetSha256: "d".repeat(64) };
++  const run = (decision) => checkEvidenceFreshness("verify-evidence", "evidence/verify-latest.json", FIXTURE_DIR, "c".repeat(40), {
++    readFile: () => JSON.stringify(pushVerifyEvidence("a".repeat(40))),
++    promotionEnvelope: null,
++    validateReleasePromotionEnvelope: () => ({ ok: false, reason: "none" }),
++    evidenceCarriedForward: () => decision,
++  });
++  const productSet = run({ carried: true, reason: "PRODUCT-SET-IDENTICAL", passedOverCommits: ["c".repeat(40)], provenance });
++  assert.equal(productSet.ok, true);
++  assert.match(productSet.message, /via product-set carry-forward/u);
++  assert.match(productSet.message, new RegExp(`provenance ${JSON.stringify(provenance).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u"));
++  assert.deepEqual(productSet.provenance, provenance);
++  const evidenceOnly = run({ carried: true, reason: "EVIDENCE-ONLY", passedOverCommits: ["c".repeat(40)] });
++  assert.equal(evidenceOnly.ok, true);
++  assert.match(evidenceOnly.message, /via evidence-only carry-forward/u);
++  assert.equal(evidenceOnly.provenance, undefined);
++  assert.doesNotMatch(evidenceOnly.message, /provenance/u);
++});
++
++test("checkEvidenceFreshness (TJ2): against a real repository a declared productPaths carries a docs follower; undeclared and malformed do not", () => {
++  const repo = mkdtempSync(join(SCRATCH, "push-prepare-tj2-"));
++  const git = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).stdout.trim();
++  const commitFiles = (files, message) => {
++    for (const [path, content] of Object.entries(files)) {
++      mkdirSync(dirname(join(repo, path)), { recursive: true });
++      writeFileSync(join(repo, path), content);
++    }
++    git("add", "--all");
++    git("commit", "-q", "-m", message);
++    return git("rev-parse", "HEAD");
++  };
++  try {
++    git("init", "-q");
++    const check = (base, head) => checkEvidenceFreshness("verify-evidence", "evidence/verify-latest.json", repo, head, {
++      readFile: () => JSON.stringify(pushVerifyEvidence(base)),
++      promotionEnvelope: null,
++      validateReleasePromotionEnvelope: () => ({ ok: false, reason: "none" }),
++    });
++    const calibration = (productPaths) => `${JSON.stringify({ project: "fixture", productPaths })}\n`;
++    const base = commitFiles({ "project/pipeline.json": calibration(["src/"]), "src/a.mjs": "a\n", "docs/state.md": "s\n" }, "base");
++    const head = commitFiles({ "docs/state.md": "handover\n" }, "handover");
++    const carried = check(base, head);
++    assert.equal(carried.ok, true, carried.message);
++    assert.match(carried.message, /via product-set carry-forward/u);
++    assert.equal(carried.provenance.verifiedCommit, base);
++    assert.equal(carried.provenance.followerCommit, head);
++    assert.equal(carried.provenance.verifiedTree, git("rev-parse", `${base}^{tree}`));
++    assert.match(carried.provenance.productSetSha256, /^[0-9a-f]{64}$/u);
++    const changed = commitFiles({ "src/a.mjs": "b\n" }, "product change");
++    const refused = check(base, changed);
++    assert.equal(refused.ok, false);
++    assert.match(refused.message, /stale/u);
++    const malformedBase = commitFiles({ "project/pipeline.json": calibration("src/*") }, "malformed key");
++    const malformedHead = commitFiles({ "docs/state.md": "again\n" }, "docs after malformed key");
++    const malformed = check(malformedBase, malformedHead);
++    assert.equal(malformed.ok, false);
++    assert.match(malformed.message, /productPaths ignored: PRODUCT-PATHS-NOT-ARRAY/u);
++  } finally {
++    rmSync(repo, { recursive: true, force: true });
++  }
++});
++
+ test("resolveEvidenceProjectDir: linked worktree reads Verify evidence from its primary checkout", () => {
+   const primary = mkdtempSync(join(SCRATCH, "push-prepare-primary-"));
+   const common = join(primary, ".git");
+diff --git a/project/pipeline.json b/project/pipeline.json
+index 7dcee70f9d1ab0db45c6de766f6fd905e863c7d0..80b714ad4155d94598ffcb7947464b2bc5e82dd6 100644
+--- a/project/pipeline.json
++++ b/project/pipeline.json
+@@ -27,5 +27,40 @@
+       "displayLabel": "Human"
+     }
+   },
+-  "pipelineUpdateChannel": "alpha"
++  "pipelineUpdateChannel": "alpha",
++  "productPaths": [
++    ".agents/",
++    ".claude-plugin/",
++    ".claude/",
++    ".codex/",
++    ".env.example",
++    ".gitattributes",
++    ".github/",
++    ".gitignore",
++    ".gitleaks.toml",
++    ".gitleaksignore",
++    "AGENTS.md",
++    "CLAUDE.md",
++    "CODEOWNERS",
++    "GEMINI.md",
++    "VERSION",
++    "architecture/",
++    "governance/",
++    "guardrails/",
++    "harness/",
++    "install-agy.mjs",
++    "pipeline.user.schema.json",
++    "pipeline.user.yaml",
++    "plugins/",
++    "policies/",
++    "project/",
++    "roles/",
++    "schemas/",
++    "scripts/",
++    "setup.mjs",
++    "setup.test.mjs",
++    "templates/",
++    "third-party-licenses.json"
++  ],
++  "$productPaths": "The product set (ADR-0122 Decision 2): what ships or configures this repository. A follower commit whose product set is byte-identical to the verified commit's reuses the Verify (push-prepare prints the stored provenance); docs/, backlog/, specs/, evidence/, telemetry/, scratch/ and the other top-level Markdown files are outside it. Changing this file ends any reuse across the change."
+ }
+diff --git a/templates/pipeline.json.example b/templates/pipeline.json.example
+index 543f4aba86163714b33260a41b13aa216b44a7bc..4bb551122e872295a4b44359867974bdb80172ca 100644
+--- a/templates/pipeline.json.example
++++ b/templates/pipeline.json.example
+@@ -27,6 +27,8 @@
+   "$claudeMdMaxLines": "Hard length gate for the project CLAUDE.md. Checked in close-block step 4.",
+   "riskZones": ["app/api/**", "prisma/**", ".claude/**"],
+   "$riskZones": "Paths whose diffs raise the risk class in triage (harness/review-protocol.md §2.1, Trigger decision table); .claude/** additionally marks guardrail surface.",
++  "productPaths": ["app/", "prisma/", "package.json", "pnpm-lock.yaml", "tsconfig.json"],
++  "$productPaths": "Optional; the product set (ADR-0122 Decision 2): 1 to 256 repository-relative entries, each a directory prefix ending in '/' or an exact file path (no absolute path, no '..', no backslash, no glob). A follower commit whose product set is byte-identical to the verified commit's (source, tests, configuration; NOT documentation, handover, backlog or evidence) reuses the Verify, and push-prepare prints the stored provenance {verifiedCommit, verifiedTree, followerCommit, productSetSha256}. Any calibration-file change in the passed-over commits ends the reuse. Absent, empty or malformed (reported) = unset: the exact-commit binding stays.",
+   "handover": "docs/state.md",
+   "$handover": "Optional; the project's single handover/state file. Default when absent: docs/state.md (docs/operating-model.md, The lifecycle, step 8 Close, convention).",
+   "$driftThreshold": "Optional override of the bootstrap handover-drift check (session-bootstrap.md Step 4, #27). Default (used when this key is absent): warn when the repo's last commit is newer than the handover state AND the delta since then contains at least one non-docs commit.",

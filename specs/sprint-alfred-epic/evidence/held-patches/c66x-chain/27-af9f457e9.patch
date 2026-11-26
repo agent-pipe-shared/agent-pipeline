@@ -1,0 +1,396 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+index 547cbbbd4de966bad99b27be55f0e07f6a76abef..af1c8b08deebd2849a1d9d6ac67e8be1f6fb9ff8 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+@@ -67,7 +67,7 @@ export const BRIEFING_GENERATOR_SCRIPT = fileURLToPath(new URL("../scripts/dispa
+ 
+ // D52 (2): a session-authority refusal without a repair of its own names the general repair, which reports the cause and the exact command that clears it.
+ export const sessionAuthorityRepair = (code, root) => typeof code === "string" && code.startsWith("SDC-")
+-  ? `node ${fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url))} inspect --root ${root} names the cause and the command that clears it`
++  ? `node ${fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url))} inspect --root ${root} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): node ${fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${root} --reason "<why>" (the registry is retained aside, nothing is deleted)`
+   : null;
+ 
+ // D75: the warning for a queue row a refused dispatch prepared and could not roll back. The release it names is a cancel,
+diff --git a/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs b/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
+index a36d1e3e01d5c533306ea4b9a78ab1364872fcd5..c557bc076f45a72c856996edcbcbd1351e258802 100644
+--- a/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
++++ b/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
+@@ -179,3 +179,33 @@ test("C48 (T5): direct Write/Edit and mutating shell commands into .git/hooks/ o
+     assert.equal(writeRefused(run(readCmd)), false, readCmd);
+   }
+ });
++
++// C66 T13: GUARD-CROSS-REPO-MUTATION judged the TEXT of a here-doc body as if it were shell: a `>` followed by an outside path inside the body
++// (an arrow, a blockquote, a code sample) classified an in-root write as a cross-repository mutation. A body is data; only the opener line is shell.
++const CROSS = "GUARD-CROSS-REPO-MUTATION";
++const crossRefused = (result) => result.exitCode === 2 && result.stderr.includes(CROSS);
++
++test("C66 T13: an in-root here-doc whose body mentions an outside path after a > is not a cross-repository mutation", () => {
++  for (const body of ["status: ok\nvalue => /var/log/x is only text\n", "> /etc/hosts is quoted here\n", "don't flow -> /tmp/x\n"]) {
++    const command = `cat > scratch/note.md <<'EOF'\n${body}EOF`;
++    assert.equal(crossRefused(run(command)), false, command);
++  }
++  assert.equal(crossRefused(run("cat > scratch/note.md <<-'EOF'\n\t=> /var/log/x\n\tEOF")), false, "a tab-stripped terminator ends the body");
++});
++
++test("C66 T13: a real outside redirect stays refused, before, after or instead of a here-doc", () => {
++  for (const command of [
++    "echo hi > /etc/pipeline-probe",
++    "cat > /etc/pipeline-probe <<'EOF'\nbody\nEOF",
++    "cat <<'EOF' > /etc/pipeline-probe\nbody\nEOF",
++    "cat > scratch/note.md <<'EOF'\nbody\nEOF\necho hi > /etc/pipeline-probe",
++    "cat > scratch/note.md <<'EOF'\n=> /var/log/x\n",
++  ]) assert.equal(crossRefused(run(command)), true, command);
++});
++
++test("C66 T13: the cross-repository denial names the Write tool for a file inside the project", () => {
++  const result = run("echo hi > /etc/pipeline-probe");
++  assert.ok(crossRefused(result), result.stderr);
++  assert.match(result.stderr, /use the Write tool with the project-relative path/u, result.stderr);
++});
++
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index 55f35e6f5eb3d5085649c2cfd25cb846f28f323e..29b51d068910a8fe91deb132c3ab94395cff2019 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -208,6 +208,9 @@ export function isNullDeviceStderrRedirect(fd, target) {
+  */
+ export function hasExternalOutputRedirect(command, root) {
+   let quote = null;
++  // C66 T13: a here-doc body is data, not shell. The opener line is still scanned (a redirect after `<<EOF` counts); from the next
++  // line on, the body up to its terminator line is skipped. An unterminated body is not skipped (fail closed: it is scanned as before).
++  const pending = [];
+   for (let index = 0; index < command.length; index += 1) {
+     const char = command[index];
+     if (quote !== null) {
+@@ -215,6 +218,32 @@ export function hasExternalOutputRedirect(command, root) {
+       else if (quote === "\"" && char === "\\") index += 1;
+       continue;
+     }
++    if (char === "<" && command[index + 1] === "<" && command[index + 2] !== "<") {
++      const opener = /^<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))/u.exec(command.slice(index));
++      if (opener !== null) {
++        pending.push({ delimiter: opener[2] ?? opener[3] ?? opener[4], stripTabs: opener[1] === "-" });
++        index += opener[0].length - 1;
++        continue;
++      }
++    }
++    if (char === "\n" && pending.length > 0) {
++      let cursor = index + 1;
++      for (const { delimiter, stripTabs } of pending.splice(0)) {
++        let found = -1;
++        for (let lineStart = cursor; lineStart <= command.length;) {
++          let lineEnd = command.indexOf("\n", lineStart);
++          if (lineEnd === -1) lineEnd = command.length;
++          const line = command.slice(lineStart, lineEnd).replace(/\r$/u, "");
++          if ((stripTabs ? line.replace(/^\t+/u, "") : line) === delimiter) { found = lineEnd; break; }
++          if (lineEnd >= command.length) break;
++          lineStart = lineEnd + 1;
++        }
++        if (found === -1) break;
++        cursor = found + 1;
++      }
++      index = cursor - 1;
++      continue;
++    }
+     if (char === "'" || char === "\"") {
+       quote = char;
+       continue;
+diff --git a/plugins/pipeline-core/lib/guard/verdict.mjs b/plugins/pipeline-core/lib/guard/verdict.mjs
+index e2d085a43d881768a5af4f9869c488a020af6f06..06369774ad5d6734883fe60fd4820be2c59b616c 100644
+--- a/plugins/pipeline-core/lib/guard/verdict.mjs
++++ b/plugins/pipeline-core/lib/guard/verdict.mjs
+@@ -47,6 +47,7 @@ export function crossRepositoryMutationBlocked(overrideGuidance = "") {
+       + "Pipeline source, another repository, marketplace metadata, cachebuster updates, "
+       + "and plugin installation require a separate session rooted at the exact target "
+       + "plus their own explicit PO authorization.\n"
++      + "To create or change a file inside this project (a scratch note, a draft), use the Write tool with the project-relative path: no shell redirect or here-doc is needed for it.\n"
+       + overrideGuidance,
+   );
+ }
+diff --git a/plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-orphan.mjs b/plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-orphan.mjs
+index 8484339ac74ce2274f902ec34816b0a6249c8bca..9acfbfa3699fbab7c60a7dc529d17e2579d500ad 100644
+--- a/plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-orphan.mjs
++++ b/plugins/pipeline-core/lib/onboarding-continuity-session-cleanup-orphan.mjs
+@@ -3,6 +3,7 @@
+ 
+ import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { dirname, join } from "node:path";
++import { fileURLToPath } from "node:url";
+ import { inspectSessionOwnerRuntime, listActiveSessionDescriptors, loadSessionDescriptor, inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { OrphanMemberStepError, runOrphanSessionAuthorityMemberStep } from "./session-authority-orphan-member-step.mjs";
+ import { KickoffError, SHA256_RE, acquireLock, authorityPaths, canonicalIsoTimestamp, canonicalSha256, continuityAuthorityRepository, defaultGitSpawn, fail, fsyncDirectory, isObject, releaseLock } from "./onboarding-continuity-support.mjs";
+@@ -129,12 +130,18 @@ export function planOrphanSessionCleanupBindingRelease({
+     fail("SESSION-CLEANUP-ORPHAN-RELEASE-NOT-DISCARDED", "orphan cleanup release targets neither the active transition feature nor a discarded feature");
+   }
+   if (activeTarget && expectedStateAfterSha256 === null) {
+-    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "active-feature release planning requires the exact discarded State postimage digest");
++    // C66 T31: the digest is that of the State AFTER the discard, which does not exist until discard-feature writes it, and only
++    // discard-feature computes it; a hand-supplied digest could not be checked. The route is therefore named, not a digest option.
++    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "active-feature release planning requires the exact discarded State postimage digest, and only discard-feature computes it "
++      + "(it is the digest of the State after the discard, which does not exist before it). "
++      + `Repair: the binding belongs to the active feature, so abandon the feature with the command the PO runs in their own terminal: node ${fileURLToPath(new URL("../scripts/pipeline-state.mjs", import.meta.url))} discard-feature --by "<name>" --reason "<why>"; it plans and applies this release itself. `
++      + "To keep the feature, leave its binding alone: it is not an orphan.");
+   }
+   const stateAfterSha256 = expectedStateAfterSha256 ?? initial.stateSha256;
+   if (discardedEntry && expectedStateAfterSha256 !== null
+     && expectedStateAfterSha256 !== initial.stateSha256) {
+-    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "discarded-feature recovery must bind the current State digest");
++    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "discarded-feature recovery must bind the current State digest, and the State changed after the digest was computed. "
++      + `Repair: release the binding of the already discarded feature without an expected digest, which binds the current State digest: node ${fileURLToPath(new URL("../scripts/session-cleanup.mjs", import.meta.url))} release-orphan-binding --repo ${rootDir} --by "<name>" --reason "<why>".`);
+   }
+ 
+   if (privateBinding === null) {
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.mjs b/plugins/pipeline-core/lib/protected-test-paths.mjs
+index d173048a6672a1938113bba5e1199b47cf6e1fa0..f1c59618ed029c50f0e3650f1a71930dc1c7bb14 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.mjs
+@@ -576,17 +576,17 @@ export function readOnlyGitApplyCheckArguments(argv) {
+     } else if (!["--no-pager", "--literal-pathspecs"].includes(option)) return null;
+   }
+   if (argv[index++] !== "apply") return null;
+-  // `--reverse` only flips the direction of a validation; it is admitted once, directly
+-  // before or directly after `--check`, and nowhere else.
+-  let reverse = false;
+-  const takeReverse = () => {
+-    if (reverse || argv[index] !== "--reverse") return;
+-    reverse = true;
+-    index += 1;
+-  };
+-  takeReverse();
+-  if (argv[index++] !== "--check") return null;
+-  takeReverse();
++  // `--check`, `--stat`, `--numstat` and `--summary` only report what a patch would do and never
++  // write; `--reverse` only flips the direction of that report. Each is admitted once, in any
++  // order, directly after `apply` and before every other option, and at least one reporting flag
++  // must be present (`--reverse` alone still applies the patch).
++  const reporting = new Set(["--check", "--stat", "--numstat", "--summary"]);
++  const flags = new Set();
++  while (index < argv.length && (reporting.has(argv[index]) || argv[index] === "--reverse")) {
++    if (flags.has(argv[index])) return null;
++    flags.add(argv[index++]);
++  }
++  if (![...flags].some(flag => reporting.has(flag))) return null;
+   const modes = ["nowarn", "warn", "fix", "error", "error-all"];
+   if (argv[index] === "--whitespace") {
+     index += 1;
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.test.mjs b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+index c6b6baaa8c22ec0498a27c7dc9758f7f909e42c1..99a47076d8391d2a027f61d157080e342e46b2d8 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.test.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+@@ -119,6 +119,47 @@ test("the strict read-only git apply --check preflight is admitted; a write, a m
+   }
+ });
+ 
++// C66 T32: `git apply --stat/--numstat/--summary` only print what a patch would do, exactly like `--check`; they are
++// admitted alone or combined with `--check`/`--reverse` (each once), under the same patch-path validation.
++test("C66 T32: git apply --stat, --numstat and --summary (alone or combined with --check) are read-only and admitted", () => {
++  for (const command of [
++    "git apply --stat scratch/change.patch",
++    "git apply --numstat scratch/change.patch",
++    "git apply --summary scratch/change.patch",
++    "git apply --stat --summary scratch/change.patch",
++    "git apply --stat --numstat --summary --check scratch/change.patch",
++    "git apply --check --stat scratch/change.patch",
++    "git apply --check --summary --whitespace=error scratch/change.patch",
++    "git apply --reverse --stat scratch/change.patch",
++    "git apply --stat --reverse scratch/change.patch",
++    "git apply --stat -- scratch/change.diff",
++    "git -C other apply --stat scratch/change.patch",
++  ]) {
++    assert.deepEqual(extractShellWriteTargets({ command, root: "/repo" }), [], command);
++  }
++});
++
++test("C66 T32: a stat form never admits a write, a repeated flag, an unsafe path or an ambiguous argument", () => {
++  for (const command of [
++    "git apply --stat",
++    "git apply --stat -",
++    "git apply --stat ../outside.patch",
++    "git apply --stat scratch/change.txt",
++    "git apply --stat --stat scratch/change.patch",
++    "git apply --stat --apply scratch/change.patch",
++    "git apply --stat --index scratch/change.patch",
++    "git apply --stat --cached scratch/change.patch",
++    "git apply --stat --directory=src scratch/change.patch",
++    "git apply --reverse scratch/change.patch",
++    "git apply --whitespace=error --stat scratch/change.patch",
++    "git apply --stat scratch/change.patch && git apply scratch/change.patch",
++    "git apply --stat scratch/change.patch; git apply scratch/change.patch",
++  ]) {
++    assert.throws(() => extractShellWriteTargets({ command, root: "/repo" }),
++      /mutating git apply has unbound patch targets/u, command);
++  }
++});
++
+ test("NVA-B8: Git revision-only working-tree verbs never invent a path from a commit or ref", () => {
+   for (const command of [
+     "git revert --no-edit d2b1dbfc",
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.mjs b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+index d4ba830adfff4932c01f24a70240afbbc7f92eb5..b68698bb9e6e099044f6d07820496b14f12ba238 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.mjs
+@@ -147,8 +147,14 @@ function readBoundAt(repoReal, commit, path, role) {
+ }
+ 
+ // C32 (Claude greenfield 2026-11-19): the refusal printed the FILE path as "the output directory" and named no repair. It names the directory and the way out.
++// C66 T24c: the directory part of the output path, split on both separators.
++const outputDirectory = (outPath) => {
++  const cut = Math.max(outPath.lastIndexOf("/"), outPath.lastIndexOf("\\"));
++  return cut >= 0 ? outPath.slice(0, cut) : ".";
++};
++
+ function missingParentMessage(outPath) {
+-  const directory = outPath.includes("/") ? outPath.slice(0, outPath.lastIndexOf("/")) : ".";
++  const directory = outputDirectory(outPath);
+   return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}; during draft place design review receipts inside specs/<feature>/ rather than evidence/)`;
+ }
+ 
+@@ -159,7 +165,9 @@ function resolveOutput(repoReal, outPath) {
+     lstatSync(absolute);
+     return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
+   } catch (error) {
+-    if (error?.code !== "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", `the output directory is not usable: ${outPath}`);
++    if (error?.code !== "ENOENT") {
++      return refuse("DRC-OUT-PARENT-MISSING", `the output directory is not usable (${error?.code ?? "unreadable"}): ${outputDirectory(outPath)} (a path component is not a directory or cannot be read; choose an existing directory inside the repository, such as the feature's own specs folder, then run the command again with --out ${outPath})`);
++    }
+   }
+   try {
+     if (!isInside(repoReal, realpathSync(dirname(absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`);
+diff --git a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+index bdb8b1dd35366e854d6ea55b5ee4c5a684b71d4e..07c69273411202fdafa691a054265edaaf1b9251 100644
+--- a/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
++++ b/plugins/pipeline-core/scripts/design-review-receipt.test.mjs
+@@ -363,6 +363,14 @@ test("an output whose directory does not exist is refused, never created", withR
+   assert.match(result.message, /create it by writing any file into it with the Write tool, or choose an existing directory/u);
+ }));
+ 
++// C66 T24c: a non-ENOENT stat error used to print only "not usable" with the FILE path; it names the directory and the way out like the missing-directory refusal.
++test("an output whose parent is a file is refused naming the directory and the repair, not only 'not usable'", withRepo((repo) => {
++  const result = createReceiptFromDisk(request(repo, { outPath: `${SPEC}/receipt.json` }), { env: CLAUDE, now });
++  assert.equal(result.code, "DRC-OUT-PARENT-MISSING");
++  assert.match(result.message, new RegExp(`the output directory is not usable \\(ENOTDIR\\): ${SPEC.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&")} \\(`, "u"));
++  assert.match(result.message, /choose an existing directory inside the repository, such as the feature's own specs folder, then run the command again with --out specs\/feat-x\/spec\.md\/receipt\.json/u);
++}));
++
+ test("no runner signal is refused and nothing is written", withRepo((repo) => {
+   for (const env of [{}, { CLAUDECODE: "0" }, { CODEX_SESSION_ID: "" }]) {
+     const result = createReceiptFromDisk(request(repo), { env, now });
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index e22709621ccb885dee36e7b81a4a9b624cc3384a..d56e99afc76feba9f169824d68eb21a937125759 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -654,7 +654,9 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
+   if (/^PS-AUTHORITY-OWNER-(?:INVALID|FOREIGN|CONFLICT|UNREGISTERED)$/u.test(code)) {
+     return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
+   }
+-  return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it.${elapsedText}`;
++  // C66 T24a: a member left armed by a cut-off dispatch holds the route for ever; the routine heal clears it and is an agent step once no Goldfish runs.
++  const healNoGoldfish = `node ${fileURLToPath(new URL("./routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${dir} --reason "<why>"`;
++  return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): ${healNoGoldfish} (only when no Goldfish runs; the registry is retained aside, nothing is deleted).${elapsedText}`;
+ }
+ function stateAuthorityOwnerRefusalCauseAndRepair(error) {
+   const cause = error.code === "PS-AUTHORITY-OWNER-UNREGISTERED" ? (typeof error.cause?.code === "string" ? error.cause.code : "not-loaded") : error.code;
+diff --git a/plugins/pipeline-core/scripts/session-authority-repair.test.mjs b/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
+index e8fcb54855d5f1eb22af69b1f1d6656a6b292d9f..ce3ee77d14bd6b55a6b0c000861bef7b0a8feeab 100644
+--- a/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
++++ b/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
+@@ -10,6 +10,7 @@ import { observeLinuxProcess } from "../lib/native-platform-process-observer.mjs
+ import { join, resolve } from "node:path";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ import { runSessionAuthorityRepair } from "./session-authority-repair.mjs";
++import { sessionAuthorityRepair } from "../hooks/guard-dispatch-host-support.mjs";
+ import { cancelUnstartedGovernedItemSlice, checkpointNativeGoldfishItemDelivery, prepareGovernedItemQueue, prepareNativeGoldfishHostState, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
+ import { enterSessionOwnerFromEnvironment, runCli } from "./slice-queue.mjs";
+ import { run as runState, describeStateAuthorityRefusal } from "./pipeline-state.mjs";
+@@ -702,6 +703,19 @@ const cases = [
+     assert.match(noContext, /Stop and report this code to the human/u, noContext);
+     assert.doesNotMatch(noContext, /names the cause and the command that clears it/u, noContext);
+   } },
++  // C66 T24a: a session-authority refusal names the inspect command AND the routine heal that clears a left-armed member, which an agent may run when no Goldfish runs.
++  { id: "SAS01B", name: "C66 T24a: the State authority refusal and the dispatch-guard repair name the routine heal next to inspect; the specific repair texts stay as they were", run: () => {
++    const text = describeStateAuthorityRefusal({ code: "SDC-AUTHORITY-HELD", reason: "state-operation-in-flight" }, { elapsedMs: 1, dir: "/project" });
++    assert.match(text, /names the cause and the command that clears it/u, text);
++    assert.match(text, /node \S+routine-repair\.mjs run heal --no-goldfish-running --root \/project --reason "<why>"/u, text);
++    assert.match(text, /only when no Goldfish runs/u, text);
++    const hook = sessionAuthorityRepair("SDC-AUTHORITY-UNAVAILABLE", "/project");
++    assert.match(hook, /session-authority-repair\.mjs inspect --root \/project names the cause and the command that clears it/u, hook);
++    assert.match(hook, /node \S+routine-repair\.mjs run heal --no-goldfish-running --root \/project --reason "<why>"/u, hook);
++    assert.equal(sessionAuthorityRepair("DR-OTHER", "/project"), null);
++    const slice = readFileSync(new URL("./slice-queue.mjs", import.meta.url), "utf8");
++    assert.match(slice, /routine-repair\.mjs", import\.meta\.url\)\)\} run heal --no-goldfish-running --root \$\{queueRoot\(\)\}/u, "the queue CLI names the same heal");
++  } },
+   { id: "SAS02", name: "SAD diag (2) an error without code and reason keeps the default code alone in the parenthesis and names its class, message and at most two bare frames after it", run: () => {
+     const untyped = describeStateAuthorityRefusal(new TypeError("boom"), { elapsedMs: 5 });
+     assert.ok(untyped.includes("(SDC-AUTHORITY-UNAVAILABLE); cause: untyped TypeError: boom; at "), untyped);
+diff --git a/plugins/pipeline-core/scripts/session-cleanup-binding.test.mjs b/plugins/pipeline-core/scripts/session-cleanup-binding.test.mjs
+index 1a48182a55ebb617bc2a6559153db0a0deb83c33..2d50e693b636a11fa231a31b58956bc8851526fa 100644
+--- a/plugins/pipeline-core/scripts/session-cleanup-binding.test.mjs
++++ b/plugins/pipeline-core/scripts/session-cleanup-binding.test.mjs
+@@ -3106,6 +3106,45 @@ test("orphan release plan is read-only and apply refuses until the exact discard
+   }
+ });
+ 
++// C66 T31: the two SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE refusals name the route that supplies the digest, so a refusal is no dead end.
++test("C66 T31: an active-feature release plan without the postimage digest names discard-feature as the route that computes it", () => {
++  const root = neutralFixture("orphan-release-postimage-route-active");
++  try {
++    const started = invoke(["start", "--repo", root, "--session", "session-postimage-route-active"]);
++    unlinkSync(loadSessionDescriptor(root, started.output.sessionId, {
++      expectedDescriptorSha256: started.output.descriptorSha256,
++    }).path);
++    const discard = plannedDiscardState(root);
++    assert.throws(() => planOrphanSessionCleanupBindingRelease({
++      rootDir: root, by: "PO", reason: "no digest", featureId: discard.featureId,
++    }), (error) => error.code === "SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE"
++      && /only discard-feature computes it/u.test(error.message)
++      && /pipeline-state\.mjs discard-feature --by "<name>" --reason "<why>"/u.test(error.message)
++      && /plans and applies this release itself/u.test(error.message), "refusal message");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++test("C66 T31: a stale postimage digest for a discarded feature names release-orphan-binding, which binds the current State digest", () => {
++  const root = neutralFixture("orphan-release-postimage-route-stale");
++  try {
++    const started = invoke(["start", "--repo", root, "--session", "session-postimage-route-stale"]);
++    unlinkSync(loadSessionDescriptor(root, started.output.sessionId, {
++      expectedDescriptorSha256: started.output.descriptorSha256,
++    }).path);
++    const discard = plannedDiscardState(root);
++    writeFileSync(discard.statePath, discard.afterBytes);
++    assert.throws(() => planOrphanSessionCleanupBindingRelease({
++      rootDir: root, by: "PO", reason: "stale digest", featureId: discard.featureId, expectedStateAfterSha256: "a".repeat(64),
++    }), (error) => error.code === "SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE"
++      && /session-cleanup\.mjs release-orphan-binding --repo \S+ --by "<name>" --reason "<why>"/u.test(error.message)
++      && /current State digest/u.test(error.message), "refusal message");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ test("orphan release apply replays the same exact plan after a crash following receipt commit", () => {
+   const root = neutralFixture("orphan-release-plan-replay");
+   try {
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 6e9b81ac72d92f8f546efe5ec56e072e81f19800..50b3a5d259c5a1a1595d12ad2f32866bac900192 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -39,6 +39,7 @@ import { spawnSync } from "node:child_process";
+ import { createHash, randomBytes } from "node:crypto";
+ import { mkdirSync, readFileSync, renameSync, statSync, lstatSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
+ import { basename, dirname, join, resolve } from "node:path";
++import { fileURLToPath } from "node:url";
+ 
+ import { resolveGovernedItemQueue, observeGovernedItemIntegrationReadiness, integrationReadinessRefusal, cancelUnstartedGovernedItemSlice, importGovernedHandoverQueue } from "../lib/native-goldfish-host-state.mjs";
+ import { sliceQueueLocation, readSliceQueueSource, writeWorkingQueue } from "../lib/slice-queue-location.mjs";
+@@ -655,7 +656,7 @@ export function runCli(argv) {
+   } catch (error) {
+     // D52 (2): a session-authority refusal names its typed code and the general repair, never only SQ-IO.
+     const authority = typeof error?.code === "string" && error.code.startsWith("SDC-");
+-    const repair = authority && !(error instanceof CliError && error.extra?.repair) ? { repair: `${sessionAuthorityRepairCommand(queueRoot())} names the cause and the command that clears it` } : {};
++    const repair = authority && !(error instanceof CliError && error.extra?.repair) ? { repair: `${sessionAuthorityRepairCommand(queueRoot())} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): node ${fileURLToPath(new URL("./routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${queueRoot()} --reason "<why>" (the registry is retained aside, nothing is deleted)` } : {};
+     if (error instanceof CliError) return { exit: error.exit, output: { schema: CLI_SCHEMA, verb, ok: false, code: error.code, message: error.message, ...error.extra, ...repair } };
+     if (authority) return { exit: EXIT.INVALID, output: { schema: CLI_SCHEMA, verb, ok: false, code: error.code, message: String(error.reason ?? error.message).slice(0, 240), ...repair } };
+     return { exit: EXIT.IO, output: { schema: CLI_SCHEMA, verb, ok: false, code: "SQ-IO", message: `unexpected failure (${error?.code ?? error?.name ?? "error"})` } };

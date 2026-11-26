@@ -1,0 +1,79 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index 36e592670177d7bedf5b7ebf0911fbd08515ee18..32d6c4a65b97f8902b6200c6aa102cb30ad845a9 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -135,6 +135,13 @@ test("the vendored template copy stays byte-identical to the canonical one", ()
+   assert.equal(readFileSync(fileURLToPath(VENDORED_URL), "utf8"), readFileSync(fileURLToPath(CANONICAL_URL), "utf8"));
+ });
+ 
++test("C66-CT: the Critic template routes plain reads to Read/Grep/Glob and grades an orchestrator-attested record by runner witness", () => {
++  assert.match(TEMPLATE, /plain reads of repository files use Read, Grep and Glob, not composed Bash/u);
++  assert.match(TEMPLATE, /on ANY round, when the runner has no host witness for a child's writes \(Antigravity today\)/u);
++  assert.match(TEMPLATE, /orchestrator-attested record grade `trajectory_verdict` as `consistent` with the attestation disclosed/u);
++  assert.match(TEMPLATE, /On Claude Code and Codex an orchestrator-attested record comes from a recovery commit and keeps its current grading/u);
++});
++
+ test("C34-DELTA: Re-Critic delta rounds (ordinal >= 2) scope AC_IDS to the correction diff, bind stripped dispatch records, and trigger zero contamination findings", () => {
+   const deltaPreflight = {
+     ...preflight(),
+diff --git a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+index 63d5f8794dcb7d09dce6c550dffbaf9155181ae4..a66721a5f3070d04412e4f55c8a24b0999bf5262 100644
+--- a/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
++++ b/plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.v1.json
+@@ -40,7 +40,7 @@
+     },
+     {
+       "path": "templates/prompts/critic-review.md",
+-      "rawSha256": "1aa5bef35bfdaff0aa1fd1364b028078a72433dec87562611261febd89ada590"
++      "rawSha256": "fc60438cebdc7ab08d8c96f9d2b415efb4004428c85899e7d105cf85ba2d2de5"
+     }
+   ]
+ }
+diff --git a/plugins/pipeline-core/templates/prompts/critic-review.md b/plugins/pipeline-core/templates/prompts/critic-review.md
+index a845a0de8d7f7e76fa0037bdd4fe16122ac029d9..2e5d0844da01cf392c47e0feb54183d60cfdbfd2 100644
+--- a/plugins/pipeline-core/templates/prompts/critic-review.md
++++ b/plugins/pipeline-core/templates/prompts/critic-review.md
+@@ -106,7 +106,9 @@ USAGE (Elephant)
+    consume a narrative, continue the review, or issue a substantive pass/fail
+    judgment.
+ 4. Standard level: dispatch as read-only session subagent (tools:
+-   Read/Grep/Glob + git diff/log via Bash; no memory, no write tools). T1 uses
++   Read/Grep/Glob + git diff/log via Bash; no memory, no write tools).
++   In every case plain reads of repository files use Read, Grep and Glob, not composed Bash
++   (the closed shell grammar refuses composed reads and each refusal spends budget). T1 uses
+    the same fresh session lane (route per MP-07: review tier; the higher-capability
+    tier only for the one batched critical architecture/security Critic).
+    `claude -p --bare` and corresponding runner-native launchers are optional
+@@ -451,6 +453,8 @@ goodwill. Argue to learn, not to win.
+ 
+ **Delta-round Re-Critic delta boundary (mandatory when `Re-critic (MP-07)` and `Review ordinal` >= 2 are present):** examine ONLY the enumerated correction commits (`FIRST_SHA^..LAST_SHA`), their fixes, and direct regressions in touched call paths. Read unchanged direct contracts only to understand the delta; do NOT reopen untouched cleared areas, do NOT run another whole-spec/current-artifact hunt, and do NOT flag "listed files untouched" outside this correction diff. When `DISPATCH_LIST_PATH` carries no stripped record on a Re-Critic delta round whose commits carry valid `Dispatch:` trailers and passing deterministic `EVIDENCE_PATHS` checks, grade `trajectory_verdict` as `consistent` (disclosing trailer-based authorship verification in `trajectory_evidence`), never `not verifiable` solely for absent stripped projections.
+ 
++**Orchestrator-attested record (any round):** on ANY round, when the runner has no host witness for a child's writes (Antigravity today), valid `Dispatch:` trailers plus an orchestrator-attested record grade `trajectory_verdict` as `consistent` with the attestation disclosed in `trajectory_evidence` (the record never claims a host observation). On Claude Code and Codex an orchestrator-attested record comes from a recovery commit and keeps its current grading (it still draws a warning).
++
+ Hunt systematically, in this order:
+ 
+ 1. **Spec fidelity:** For each acceptance criterion ({{AC_IDS or "all in the
+diff --git a/templates/prompts/critic-review.md b/templates/prompts/critic-review.md
+index a845a0de8d7f7e76fa0037bdd4fe16122ac029d9..2e5d0844da01cf392c47e0feb54183d60cfdbfd2 100644
+--- a/templates/prompts/critic-review.md
++++ b/templates/prompts/critic-review.md
+@@ -106,7 +106,9 @@ USAGE (Elephant)
+    consume a narrative, continue the review, or issue a substantive pass/fail
+    judgment.
+ 4. Standard level: dispatch as read-only session subagent (tools:
+-   Read/Grep/Glob + git diff/log via Bash; no memory, no write tools). T1 uses
++   Read/Grep/Glob + git diff/log via Bash; no memory, no write tools).
++   In every case plain reads of repository files use Read, Grep and Glob, not composed Bash
++   (the closed shell grammar refuses composed reads and each refusal spends budget). T1 uses
+    the same fresh session lane (route per MP-07: review tier; the higher-capability
+    tier only for the one batched critical architecture/security Critic).
+    `claude -p --bare` and corresponding runner-native launchers are optional
+@@ -451,6 +453,8 @@ goodwill. Argue to learn, not to win.
+ 
+ **Delta-round Re-Critic delta boundary (mandatory when `Re-critic (MP-07)` and `Review ordinal` >= 2 are present):** examine ONLY the enumerated correction commits (`FIRST_SHA^..LAST_SHA`), their fixes, and direct regressions in touched call paths. Read unchanged direct contracts only to understand the delta; do NOT reopen untouched cleared areas, do NOT run another whole-spec/current-artifact hunt, and do NOT flag "listed files untouched" outside this correction diff. When `DISPATCH_LIST_PATH` carries no stripped record on a Re-Critic delta round whose commits carry valid `Dispatch:` trailers and passing deterministic `EVIDENCE_PATHS` checks, grade `trajectory_verdict` as `consistent` (disclosing trailer-based authorship verification in `trajectory_evidence`), never `not verifiable` solely for absent stripped projections.
+ 
++**Orchestrator-attested record (any round):** on ANY round, when the runner has no host witness for a child's writes (Antigravity today), valid `Dispatch:` trailers plus an orchestrator-attested record grade `trajectory_verdict` as `consistent` with the attestation disclosed in `trajectory_evidence` (the record never claims a host observation). On Claude Code and Codex an orchestrator-attested record comes from a recovery commit and keeps its current grading (it still draws a warning).
++
+ Hunt systematically, in this order:
+ 
+ 1. **Spec fidelity:** For each acceptance criterion ({{AC_IDS or "all in the

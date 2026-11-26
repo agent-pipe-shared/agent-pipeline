@@ -1,0 +1,236 @@
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index af53c239cee982ab78c00657b09aa89406965b42..608de5ea3ab2defcb24a1ecb3c405bc0e6967219 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -111,14 +111,61 @@ function matchingCandidateEvidence(bytes, candidateCommit, candidateTree, path,
+         : `${path} lacks required guardrails (${requiredGuardrailPaths.join(", ")}). Re-produce the diagnostic so the producer derives the required guardrails itself: node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs --root <root> --spec <spec> --log <evidence log> --out <evidence file> --candidate ${candidateCommit} --base ${diagnosticBase} -- <command>; with --base it adds every required guardrail on its own, so never pass a protected calibration path by --guardrail (the shell guard refuses that command). Keep --base exactly as printed (this preflight's base; a base equal to the candidate derives an empty set). Produce it while HEAD is still the candidate or only evidence-only commits (a registration, an export, an addendum) follow it, and the tree is clean (CDI-DIRTY-CANDIDATE after a follow-up commit that is not evidence-only); a second diagnostic for the same candidate gives CCA-DELTA-BINDING until the delta request is registered again`;
+       fail("CDP-EVIDENCE-MODE", `Invalid Critic diagnostic evidence: ${path}; the diagnostic lacks required guardrails: ${requiredGuardrailPaths.join(", ")}`, { diagnosticCode, requiredGuardrailPaths, diagnosticBase, reason });
+     }
++    // C66 WP-8 (S6 A, greenfield F12): with a feature package the refusal prints the capture command whole, the evidence path already under
++    // specs/<feature>/evidence/ (the registration rule FPR-DIAG-PATH), so the repair is one command, not a search.
++    const names = evidenceRepairNames(packageFeatureIdForSpec(root, candidateCommit, spec.path), candidateCommit);
+     const reason = value?.schema === "pipeline.verify-evidence.v0"
+-      ? `A Verify evidence of mode critic is required (${diagnosticCode}); ${path} is not one. Produce it for the exact candidate: node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --out <evidence file>`
+-      : `${path} is not a valid Critic diagnostic evidence (${diagnosticCode}); produce one with node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs, or pass a Verify evidence of mode critic (verify-evidence-producer.mjs --root <root> --mode critic --out <evidence file>)`;
++      ? `A Verify evidence of mode critic is required (${diagnosticCode}); ${path} is not one. Produce it for the exact candidate: ${names === null ? "node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --out <evidence file>" : verifyCaptureCommand(names, candidateCommit, diagnosticBase)}`
++      : names === null
++        ? `${path} is not a valid Critic diagnostic evidence (${diagnosticCode}); produce one with node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs, or pass a Verify evidence of mode critic (verify-evidence-producer.mjs --root <root> --mode critic --out <evidence file>)`
++        : `${path} is not a valid Critic diagnostic evidence (${diagnosticCode}); repair with one command: ${verifyCaptureCommand(names, candidateCommit, diagnosticBase)}; or produce a diagnostic evidence: ${diagnosticCaptureCommand(names, spec.path, candidateCommit, diagnosticBase)}`;
+     fail("CDP-EVIDENCE-MODE", `Invalid Critic diagnostic evidence: ${path}`, { diagnosticCode, reason });
+   }
+   return { path, sha256: sha256(bytes), candidate: { commit: candidateCommit, tree: candidateTree }, diagnostic };
+ }
+ 
++/** C66 WP-8: the file names of the one-command evidence repair; null without a feature (nothing to place under specs/<feature>/evidence/). */
++function evidenceRepairNames(featureId, candidateCommit) {
++  if (featureId === null) return null;
++  const dir = `specs/${featureId}/evidence/`, tag = candidateCommit.slice(0, 12);
++  return { dir, verifyOut: `${dir}critic-verify-${tag}.json`, diagnosticLog: `${dir}critic-diagnostic-${tag}.log`, diagnosticOut: `${dir}critic-diagnostic-${tag}.json` };
++}
++function verifyCaptureCommand(names, candidateCommit, baseCommit) {
++  return `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic${typeof baseCommit === "string" ? ` --base ${baseCommit}` : ""} --commit ${candidateCommit} --out ${names.verifyOut}`;
++}
++function diagnosticCaptureCommand(names, specPath, candidateCommit, baseCommit) {
++  return `node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs --root <root> --spec ${specPath} --log ${names.diagnosticLog} --out ${names.diagnosticOut} --candidate ${candidateCommit}${typeof baseCommit === "string" ? ` --base ${baseCommit}` : ""} -- <check command>`;
++}
++
++/**
++ * C66 WP-8 (S4 B): a request commit reference that does not resolve (a retyped id) costs a whole Critic bootstrap when it surfaces in the
++ * child. Returns the failing references of the request together, in --base, --candidate, --registration-commit order, with the fixed
++ * candidate named; null when every reference holds. The registration commit must be the candidate or a commit after it (the evidence-only chain).
++ */
++function commitReferenceRefusal(root, { base, candidate, registrationCommit }) {
++  const shown = (value) => String(value).slice(0, 100);
++  const problems = [];
++  let candidateCommit = null;
++  if (typeof base === "string") { try { resolveBase(root, base); } catch { problems.push({ flag: "--base", value: shown(base), problem: "does not resolve to a commit" }); } }
++  if (typeof candidate === "string") candidateCommit = gitOrNull(root, ["rev-parse", "--verify", `${candidate}^{commit}`]);
++  if (candidateCommit === null && typeof candidate === "string") problems.push({ flag: "--candidate", value: shown(candidate), problem: "does not resolve to a commit" });
++  if (typeof registrationCommit === "string") {
++    const registration = gitOrNull(root, ["rev-parse", "--verify", `${registrationCommit}^{commit}`]);
++    if (registration === null) problems.push({ flag: "--registration-commit", value: shown(registrationCommit), problem: "does not resolve to a commit" });
++    else if (candidateCommit !== null && gitOrNull(root, ["merge-base", "--is-ancestor", candidateCommit, registration]) === null) problems.push({ flag: "--registration-commit", value: shown(registrationCommit), problem: "is not the candidate or a commit after it" });
++  }
++  if (problems.length === 0) return null;
++  // A candidate that does not resolve is never replaced by HEAD: HEAD may be an evidence-only commit after the candidate. It is named as HEAD only.
++  const checkedOutHead = candidateCommit === null ? gitOrNull(root, ["rev-parse", "--verify", "HEAD^{commit}"]) : null;
++  const named = candidateCommit !== null ? `The fixed candidate of this round is ${candidateCommit}.`
++    : `The given --candidate does not resolve; the checked-out HEAD is ${checkedOutHead}, which is the candidate unless evidence-only commits follow it.`;
++  const reason = `Commit reference check, every failing reference at once: ${problems.map((entry) => `${entry.flag} ${entry.value} ${entry.problem}`).join("; ")}. ${named} Pass full 40-hex commit ids copied from git rev-parse, never retyped: --base is the previous reviewed commit, --candidate is the fixed candidate, --registration-commit is the evidence-only commit after it.`;
++  const code = problems.some((entry) => entry.flag !== "--registration-commit") ? "CDP-GIT" : "CDP-COMMIT-REF";
++  const error = new CriticDispatchPreflightError(code, `Commit reference does not resolve: ${problems.map((entry) => entry.flag).join(", ")}.`, { reason, unresolvedReferences: problems, fixedCandidate: candidateCommit, ...(candidateCommit === null ? { checkedOutHead } : {}) });
++  sourceFailureCodes.set(error, code);
++  return error;
++}
++
+ function requiredCandidateReadback(root, candidate, byPath, paths, label) {
+   return paths.map((path) => {
+     const file = byPath.get(path);
+@@ -147,10 +194,23 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
+   if (scope === null && typeof base !== "string") fail("CDP-INPUT", "base is required for an exact-range review.", { reason: "--base is required for an exact-range review (a current-artifact review gives a review scope instead)", missingFlags: ["--base"] });
+   if (scope !== null && base !== null) fail("CDP-SCOPE-MIXED", "Current-artifact scope cannot include a review base.");
+   stage = "candidate";
+-  const rangeBase = scope === null ? resolveBase(realRoot, base) : null;
++  const registrationCommit = typeof courseContext?.registrationCommit === "string" ? courseContext.registrationCommit : null;
++  let rangeBase, candidateCommit;
++  try {
++    rangeBase = scope === null ? resolveBase(realRoot, base) : null;
++    candidateCommit = git(realRoot, ["rev-parse", "--verify", `${candidate}^{commit}`]);
++  } catch (error) {
++    // C66 WP-8: the same CDP-GIT, with every failing request reference named at once (a retyped id otherwise surfaces in the Critic child).
++    const refusal = error instanceof CriticDispatchPreflightError && error.code === "CDP-GIT"
++      ? commitReferenceRefusal(realRoot, { base: scope === null ? base : null, candidate, registrationCommit }) : null;
++    throw refusal ?? error;
++  }
+   const baseCommit = rangeBase?.commit ?? null;
+   const baseTree = rangeBase?.tree ?? null;
+-  const candidateCommit = git(realRoot, ["rev-parse", "--verify", `${candidate}^{commit}`]);
++  if (registrationCommit !== null) {
++    const refusal = commitReferenceRefusal(realRoot, { base: null, candidate: candidateCommit, registrationCommit });
++    if (refusal !== null) throw refusal;
++  }
+   const candidateTree = git(realRoot, ["rev-parse", `${candidateCommit}^{tree}`]);
+   if (![candidateCommit, candidateTree, ...(scope === null ? [baseTree] : [])].every((value) => OID.test(value))) fail("CDP-REF", "Git returned an invalid candidate binding.");
+   if (baseCommit !== null && !OID.test(baseCommit)) fail("CDP-REF", "Git returned an invalid candidate binding.");
+@@ -175,7 +235,10 @@ export function preflightCriticDispatch({ root, base = null, candidate, specPath
+   const evidence = uniquePaths(evidencePaths, "evidence path");
+   if (evidence.length === 0) {
+     // Candidate 17 (Toolbox): the refusal carried no reason; name what is admitted, the exact producers and the flag that passes it.
+-    const reason = `No --evidence was given. Produce evidence for the exact candidate ${candidateCommit}, then pass it with --evidence <file> (repeatable): either a Verify evidence of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base <base> --commit ${candidateCommit} --out <evidence file>) or a Critic diagnostic evidence (node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs, see its --help). Security evidence is not admitted here. Produce it while HEAD is the candidate (or only evidence-only commits follow it) and the tree is clean.`;
++    // C66 WP-8 (S6 A): with a feature package the refusal opens with the runnable capture command, the --out path already under specs/<feature>/evidence/.
++    const names = evidenceRepairNames(packageFeatureIdForSpec(realRoot, candidateCommit, spec, isObject(courseContext) && typeof courseContext.featureId === "string" ? [courseContext.featureId] : []), candidateCommit);
++    const oneCommand = names === null ? "" : `Run this one command: ${verifyCaptureCommand(names, candidateCommit, baseCommit)} (then pass its --out file with --evidence). `;
++    const reason = `${oneCommand}No --evidence was given. Produce evidence for the exact candidate ${candidateCommit}, then pass it with --evidence <file> (repeatable): either a Verify evidence of mode critic (node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base <base> --commit ${candidateCommit} --out <evidence file>) or a Critic diagnostic evidence (node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs, see its --help). Security evidence is not admitted here. Produce it while HEAD is the candidate (or only evidence-only commits follow it) and the tree is clean.`;
+     // C29 A2 (test round 28d): each refusal of the Critic preparation revealed only the next prerequisite. The first refusal an agent meets
+     // now lists the later ones in their fixed order, as push-init lists its unmet checks; the code, the stage and the field set of a
+     // project without a map or a feature package are unchanged.
+@@ -523,7 +586,7 @@ function evidenceRequiredPrerequisites(root, candidateCommit, specPath, courseCo
+       const evidenceDir = `specs/${featureId}/evidence/`;
+       checks.push(
+         { id: "diagnostic-evidence", ok: null, status: "unchecked", code: "CCA-DETERMINISTIC-UNAVAILABLE",
+-          remedy: `node \${PIPELINE_PLUGIN_ROOT}/scripts/critic-diagnostic-evidence.mjs with --log and --out under ${evidenceDir} (FPR-DIAG-PATH refuses a bare evidence/ path), both names new (CDI-OUTPUT-EXISTS: evidence is never overwritten), and --full-verify only with a FULL Verify evidence (CDI-FULL-VERIFY)` },
++          remedy: `${diagnosticCaptureCommand(evidenceRepairNames(featureId, candidateCommit), specPath, candidateCommit, null)} (FPR-DIAG-PATH refuses a bare evidence/ path; --log and --out stay under ${evidenceDir}), both names new (CDI-OUTPUT-EXISTS: evidence is never overwritten), and --full-verify only with a FULL Verify evidence (CDI-FULL-VERIFY)` },
+         { id: "diagnostic-registration", ok: null, status: "unchecked", code: "CCA-DETERMINISTIC-UNAVAILABLE",
+           remedy: `node \${PIPELINE_PLUGIN_ROOT}/scripts/register-feature-package.mjs --root <root> --add-diagnostic-evidence <path> BEFORE committing (registration reads the working tree), then commit the artifact, its log and the manifest in ONE evidence-only commit` },
+         { id: "registration-commit", ok: null, status: "unchecked", code: "CDP-ARGUMENT",
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index 91da11dc29bcbb19ab705a48f7ac9b8d67097d48..2b1fc06a47a0e34dfda8ed75f970a31a96248df2 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -888,9 +888,19 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
+     [{ priorCriticEvidencePath: "evidence/verify.json" }, "CDP-PRIOR-ALIASED"],
+     [{ specPath: "specs/absent.md" }, "CDP-CANDIDATE-PATH"],
+     [{ specPath: "../spec.md" }, "CDP-PATH"],
+-    [{ candidate: "absent-candidate" }, "CDP-GIT"],
+   ]) assert.deepEqual(directCli(fx, producerArgv(input(fx, patch))), { status: 1, stdout: "",
+     stderr: JSON.stringify({ schema: "pipeline.critic-dispatch-preflight.v1", status: "rejected", code }) + "\n" });
++  // C66 WP-8 (AC-175) restatement, criterion kept (exit 1, empty stdout, same schema/status/code CDP-GIT on stderr): the unresolvable-candidate refusal used to be a
++  // bare code; it now also names the failing reference and the fixed candidate (the commit-reference check), so the body is compared without those details.
++  const absentCandidate = directCli(fx, producerArgv(input(fx, { candidate: "absent-candidate" })));
++  assert.equal(absentCandidate.status, 1);
++  assert.equal(absentCandidate.stdout, "");
++  const { reason: absentReason, unresolvedReferences: absentRefs, fixedCandidate: absentFixed, checkedOutHead: absentHead, ...absentBody } = JSON.parse(absentCandidate.stderr);
++  assert.deepEqual(absentBody, { schema: "pipeline.critic-dispatch-preflight.v1", status: "rejected", code: "CDP-GIT" });
++  assert.deepEqual(absentRefs.map(({ flag }) => flag), ["--candidate"]);
++  assert.equal(absentFixed, null);
++  assert.equal(absentHead, git(fx.root, ["rev-parse", "HEAD"]));
++  assert.match(absentReason, new RegExp(absentHead, "u"));
+   // C18-8 (AC-239) restatement, criterion kept (exit 1, empty stdout, same schema/status/code on stderr): the refusal used to be a bare code; it now also
+   // carries the human `reason` on the same stderr line, so the assertion compares the body without `reason` and requires the reason separately.
+   const unknownFlag = directCli(fx, ["--unknown"]);
+@@ -2918,4 +2928,95 @@ test("C55: preflightCriticDispatch resolves a V4 neutral project/pipeline.yaml m
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C66 WP-8 (S4 change B, S6 change A; AC-175 forensics-and-audit-evidence): the refusals name the exact repair a retyped id or a wrongly placed
++// evidence file otherwise costs a whole Critic round to find.
++function wp8PackageFixture() {
++  const fx = fixture();
++  mkdirSync(join(fx.root, "specs", "pkg"), { recursive: true });
++  writeFileSync(join(fx.root, "specs", "pkg", "spec.md"), "# Package spec\n");
++  writeFileSync(join(fx.root, "specs", "pkg", "lifecycle.json"), "{}\n");
++  const candidate = commit(fx.root, "feature package candidate");
++  return { ...fx, candidate, tree: git(fx.root, ["rev-parse", "HEAD^{tree}"]) };
++}
++const WP8_BOGUS = "0".repeat(40);
++
++test("C66 WP-8 an unresolvable base or candidate is refused with every failing reference at once and the fixed candidate named; the code stays CDP-GIT", () => {
++  const fx = fixture();
++  try {
++    const both = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: WP8_BOGUS, candidate: "f".repeat(40) })), "CDP-GIT");
++    assert.deepEqual(both.details.unresolvedReferences.map(({ flag }) => flag), ["--base", "--candidate"]);
++    assert.equal(both.details.fixedCandidate, null, "a candidate that does not resolve is not replaced by HEAD");
++    assert.equal(both.details.checkedOutHead, fx.candidate);
++    assert.match(both.details.reason, new RegExp(`checked-out HEAD is ${fx.candidate}, which is the candidate unless evidence-only commits follow it`, "u"));
++    assert.match(both.details.reason, /--base/u); assert.match(both.details.reason, /--candidate/u);
++    writeFileSync(join(fx.root, "evidence", "follower.txt"), "evidence-only follower\n");
++    const follower = commit(fx.root, "evidence-only follower");
++    const afterFollower = cdpRefusal(() => preflightCriticDispatch(input(fx, { candidate: "e".repeat(40) })), "CDP-GIT");
++    assert.equal(afterFollower.details.checkedOutHead, follower, "HEAD is named as HEAD, never as the candidate");
++    assert.equal(afterFollower.details.fixedCandidate, null);
++    assert.doesNotMatch(afterFollower.details.reason, /fixed candidate of this round is/u);
++    const baseOnly = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: WP8_BOGUS })), "CDP-GIT");
++    assert.deepEqual(baseOnly.details.unresolvedReferences.map(({ flag }) => flag), ["--base"]);
++    assert.equal(baseOnly.details.fixedCandidate, fx.candidate);
++    assert.equal(Object.hasOwn(baseOnly.details, "checkedOutHead"), false);
++    assert.match(baseOnly.details.reason, new RegExp(`The fixed candidate of this round is ${fx.candidate}\\.`, "u"));
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 WP-8 a registration commit that does not resolve, or does not follow the candidate, is refused CDP-COMMIT-REF naming the fixed candidate; an unnamed one changes nothing", () => {
++  const fx = fixture();
++  try {
++    const bogus = cdpRefusal(() => preflightCriticDispatch(input(fx, { courseContext: { featureId: "x", registrationCommit: WP8_BOGUS } })), "CDP-COMMIT-REF");
++    assert.deepEqual(bogus.details.unresolvedReferences, [{ flag: "--registration-commit", value: WP8_BOGUS, problem: "does not resolve to a commit" }]);
++    assert.equal(bogus.details.fixedCandidate, fx.candidate);
++    assert.match(bogus.details.reason, new RegExp(fx.candidate, "u"));
++    const before = cdpRefusal(() => preflightCriticDispatch(input(fx, { courseContext: { featureId: "x", registrationCommit: fx.base } })), "CDP-COMMIT-REF");
++    assert.equal(before.details.unresolvedReferences[0].problem, "is not the candidate or a commit after it");
++    const together = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: WP8_BOGUS, courseContext: { featureId: "x", registrationCommit: WP8_BOGUS } })), "CDP-GIT");
++    assert.deepEqual(together.details.unresolvedReferences.map(({ flag }) => flag), ["--base", "--registration-commit"]);
++    assert.equal(preflightCriticDispatch(input(fx)).status, "packet-ready", "no registration commit and resolvable references: unchanged");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 WP-8 the evidence-mode refusal of a feature package prints the capture command with --mode critic and the specs/<feature>/evidence/ path filled in", () => {
++  const fx = wp8PackageFixture();
++  try {
++    const failed = verifyValue(fx.candidate, fx.tree); failed.selection = { ...failed.selection, selectionSha256: "f".repeat(64) };
++    writeFileSync(join(fx.root, "evidence/verify.json"), JSON.stringify(failed));
++    const verifyRefusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", priorCriticEvidencePath: null })), "CDP-EVIDENCE-MODE");
++    const sha12 = fx.candidate.slice(0, 12);
++    assert.match(verifyRefusal.details.reason, /verify-evidence-producer\.mjs --root <root> --mode critic/u, "the producer and mode stay named as before");
++    assert.ok(verifyRefusal.details.reason.includes(`--mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`), verifyRefusal.details.reason);
++    writeFileSync(join(fx.root, "evidence/diag.json"), JSON.stringify({ schema: "pipeline.critic-diagnostic-evidence.v1", candidate: { commit: fx.candidate, tree: fx.tree } }));
++    const diagnostic = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: ["evidence/diag.json"], priorCriticEvidencePath: null })), "CDP-EVIDENCE-MODE");
++    assert.ok(diagnostic.details.reason.includes(`--mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`), diagnostic.details.reason);
++    assert.ok(diagnostic.details.reason.includes(`critic-diagnostic-evidence.mjs --root <root> --spec specs/pkg/spec.md --log specs/pkg/evidence/critic-diagnostic-${sha12}.log --out specs/pkg/evidence/critic-diagnostic-${sha12}.json --candidate ${fx.candidate} --base ${fx.base} -- <check command>`), diagnostic.details.reason);
++    const plain = fixture();
++    try {
++      const failedPlain = verifyValue(plain.candidate, plain.tree); failedPlain.selection = { ...failedPlain.selection, selectionSha256: "f".repeat(64) };
++      writeFileSync(join(plain.root, "evidence/verify.json"), JSON.stringify(failedPlain));
++      const unpackaged = cdpRefusal(() => preflightCriticDispatch(input(plain)), "CDP-EVIDENCE-MODE");
++      assert.match(unpackaged.details.reason, /--out <evidence file>/u, "no feature package: the placeholder wording is unchanged");
++    } finally { rmSync(plain.root, { recursive: true, force: true }); }
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 WP-8 the no-evidence refusal of a feature package opens with the runnable capture command and fills the diagnostic --log and --out under specs/<feature>/evidence/", () => {
++  const fx = wp8PackageFixture();
++  try {
++    const refusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: null })), "CDP-EVIDENCE-REQUIRED");
++    const sha12 = fx.candidate.slice(0, 12);
++    const command = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
++    assert.ok(refusal.details.reason.startsWith(`Run this one command: ${command}`), refusal.details.reason);
++    assert.match(refusal.details.reason, /--evidence <file>/u, "the later wording stays");
++    const diagnostic = refusal.details.checks.find((check) => check.id === "diagnostic-evidence").remedy;
++    assert.ok(diagnostic.includes(`critic-diagnostic-evidence.mjs --root <root> --spec specs/pkg/spec.md --log specs/pkg/evidence/critic-diagnostic-${sha12}.log --out specs/pkg/evidence/critic-diagnostic-${sha12}.json --candidate ${fx.candidate} -- <check command>`), diagnostic);
++    const plain = fixture();
++    try {
++      const unpackaged = cdpRefusal(() => preflightCriticDispatch(input(plain, { evidencePaths: [] })), "CDP-EVIDENCE-REQUIRED");
++      assert.doesNotMatch(unpackaged.details.reason, /^Run this one command/u, "no feature package: the refusal keeps its text");
++    } finally { rmSync(plain.root, { recursive: true, force: true }); }
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});

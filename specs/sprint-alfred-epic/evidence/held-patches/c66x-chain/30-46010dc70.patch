@@ -1,0 +1,318 @@
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 7b2667493579b87670947631bfd17860e30d0c81..a755eeef577c5b3f1dc9645f0b7df01bc993cd05 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -636,7 +636,18 @@ function addedTestCasesSentence(pkg, allowedPaths) {
+ 
+ export function antigravityPathRuleParagraph(runner) {
+   if (runner !== "antigravity") return "";
+-  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths.\n\n";
++  return "Antigravity path rule (read before your first tool call): native file tools (`read_file`, `write_file`, `edit_file`) accept ABSOLUTE paths only. Prepend your active worktree root directory (shown in `Active Workspaces` / `Command Working Directory` of your session context, `<worktree-root>/<repo-relative-path>`) to every repository-relative path in this briefing. Shell commands (`rg`, `git`, `node`) already run in `<worktree-root>` and take repository-relative paths. Set a `run_command` notification timeout so a hung test cannot hold the session.\n\n";
++}
++
++// C66 TC1 (T25): a briefed node test command that sets no timeout is rendered with one, so a hung case fails instead of holding the run.
++// `node --test` takes the flag right after --test; the clone-slice tool test-in.mjs passes extra flags through to node --test, so it takes the
++// flag after its clone argument (before the test files). A command that already names --test-timeout and any other command stay verbatim.
++const DEFAULT_TEST_TIMEOUT_FLAG = "--test-timeout=600000";
++export function withTestTimeout(command) {
++  if (typeof command !== "string" || command.includes("--test-timeout")) return command;
++  const nodeTest = /(^|`)(node(?:\.exe)?[ \t]+--test)(?=[ \t`]|$)/u;
++  if (nodeTest.test(command)) return command.replace(nodeTest, `$1$2 ${DEFAULT_TEST_TIMEOUT_FLAG}`);
++  return command.replace(/(^|`)(node(?:\.exe)?[ \t]+\S*test-in\.mjs[ \t]+\S+)(?=[ \t`]|$)/u, `$1$2 ${DEFAULT_TEST_TIMEOUT_FLAG}`);
+ }
+ 
+ export function renderGoldfishBriefing(pkg, generated, calibration, budget = { raised: false, exceeds: false }, obligationsPath = null, lineBound = null) {
+@@ -686,7 +697,7 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
+ - Source binding: ${pkg.criterion === undefined ? "the accepted original-item row" : `existing accepted criterion ${pkg.criterion} (fresh bounded attempt under its unchanged Spec text)`}; candidate ${b.candidateCommit}, write scope ${b.allowedPaths.join(", ")}, check ${pkg.check}.${addedTestCasesSentence(pkg, b.allowedPaths)} Report the targeted outcome and leave integrated review and PO acceptance to the Coordinator.
+ - Project resource headroom: unknown — no project resource limit applies to this change.
+ - Targeted checks — Goldfish owner:
+-${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
++${pkg.targeted.map((command) => `  - ${withTestTimeout(command)}`).join("\n")}
+   Record each printed GREEN line with its counts.
+ ${boundedCaptureLine(pkg)}
+ - Quick check: missing — unknown, no quick PASS.
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-core.mjs b/plugins/pipeline-core/lib/dispatch-budget-core.mjs
+index 9abeaa5b6c87f444305b5b296fedaff1d15f797a..f338fa6adf92e0314121d67e1a9cccf802b50ba4 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-core.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-core.mjs
+@@ -106,7 +106,7 @@ export function decideDispatchBudgetCall(input = {}) {
+ // ---------------------------------------------------------------------------
+ 
+ export const CHECKPOINT_REPEAT_CALLS = 3;
+-export const MAX_GRANT_EXTRA_PER_CALL = 40;
++export const MAX_GRANT_EXTRA_PER_CALL = 80;
+ export const MAX_GRANT_ENTRIES = 20;
+ export const MAX_GRANT_REASON_LENGTH = 500;
+ export const GRANT_SCHEMA = "pipeline.dispatch-budget-grant.v1";
+diff --git a/plugins/pipeline-core/lib/dispatch-budget-core.test.mjs b/plugins/pipeline-core/lib/dispatch-budget-core.test.mjs
+index 7adbb5d0e23242a57c8f0dfec8e5a4eb6442a83e..f9d484b21b50e88537ea18d97d1d6568a1faaf51 100644
+--- a/plugins/pipeline-core/lib/dispatch-budget-core.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-budget-core.test.mjs
+@@ -7,7 +7,9 @@ import {
+   CLOSING_ALLOWANCE,
+   DENIAL_CODE,
+   INVALID_INPUT_CODE,
++  MAX_GRANT_EXTRA_PER_CALL,
+   SAFETY_MARGIN,
++  appendGrant,
+   classifyDispatchBudgetCaller,
+   decideDispatchBudgetCall,
+   dispatchWorkingCap,
+@@ -187,7 +189,18 @@ check("decideDispatchBudgetCall denies invalid numeric and closing inputs with a
+   assert.equal(decideDispatchBudgetCall({ maxTurns: 20, baseCalls: 0, currentCount: 0, isClosingAct: false }).reason, "base-calls-must-be-a-positive-safe-integer");
+ });
+ 
+-assert.equal(cases.length, 11, "the complete dispatch-budget corpus must be registered before execution begins");
++// C66 TC1 (T16, AC-175): a grant may add up to 80 calls (it was 40). The usage text of the grant script is not asserted here: that script is
++// closed to a dispatched agent by the budget guard, so its two `1..40` strings are a dispatcher-side edit (see the held patch notes).
++check("a single grant may add up to 80 calls; 81 and 0 stay out of range", () => {
++  assert.equal(MAX_GRANT_EXTRA_PER_CALL, 80);
++  const base = { agentId: "agent-1", reason: "finish the remaining scope", grantedAt: "2026-11-26T10:00:00.000Z" };
++  assert.equal(appendGrant({ ...base, extra: 80 }).ok, true, "80 is admitted");
++  assert.deepEqual(appendGrant({ ...base, extra: 81 }), { ok: false, code: "grant-extra-out-of-range" });
++  assert.deepEqual(appendGrant({ ...base, extra: 0 }), { ok: false, code: "grant-extra-out-of-range" });
++});
++
++// QG-04 restated: the registered count is 12 with the grant-range case above (it was 11); no existing case changed.
++assert.equal(cases.length, 12, "the complete dispatch-budget corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/grammar-denials-core.mjs b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+index fddeeb2e6639a989cbd37f260a3143b8d1106760..90a443f0ff7c8b6bc88d7c598360cdebfe21c34b 100644
+--- a/plugins/pipeline-core/lib/grammar-denials-core.mjs
++++ b/plugins/pipeline-core/lib/grammar-denials-core.mjs
+@@ -236,4 +236,7 @@ export const READ_SCOPE_DENIAL_REMEDY = [
+ export const GRAMMAR_DENIAL_REMEDY_SHORT = [
+   "Use one simple shell command per tool call; no ;, pipelines, redirects, or line continuation outside the admitted grammar.",
+   "The complete admitted grammar with exact spellings was already printed on an earlier grammar refusal in this context window; reuse one of the shapes shown there, for example \"rg -n needle probe.txt\".",
++  // C66 TC1 (T19): the bare pointer was retried blind; the three shapes a refused command most often needs ride along (a short list, never the table).
++  // The two table examples are executed by powershell-bash-guard-parity.test.mjs; the test run is the C18-8 alternative pinned by g23-read-help.test.mjs.
++  `Admitted shapes most often needed: \"${ADMITTED_GRAMMAR_SHAPES[0].example}\"; \"${ADMITTED_GRAMMAR_SHAPES[1].example}\"; a test run as its own tool call, \"${GRAMMAR_CD_TEST_ALTERNATIVE_EXAMPLE}\".`,
+ ];
+diff --git a/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs b/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
+index 3424ba2abe8727e7b38f6b8e1cc0be274d83b499..642bfd72edf973960695387a39ed17152ee0e731 100644
+--- a/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
++++ b/plugins/pipeline-core/lib/powershell-bash-guard-parity.test.mjs
+@@ -77,6 +77,19 @@ test("C21 the printed grammar names rg --files, the grep and rg context flags an
+   for (const command of ["rg --files docs", "rg -n -C 2 needle probe.txt"]) assert.equal(ps(command).exitCode, 0, `PowerShell admits the read-only rg ${command}`);
+ }));
+ 
++// C66 TC1 (T19, AC-175): a repeat grammar refusal said only "already printed" and was retried blind. It now also prints two or three admitted shapes
++// (a short list, never the table), each one admitted by the guard itself, and keeps the pointer sentence the refusal pins read.
++test("T19 a repeat grammar refusal prints two or three admitted shapes next to the already-printed pointer, never the full table", () => withRoot(({ root }) => {
++  const short = denials.GRAMMAR_DENIAL_REMEDY_SHORT.join("\n");
++  assert.match(short, /already printed on an earlier grammar refusal in this context window/u);
++  const candidates = [...new Set(ADMITTED_GRAMMAR_SHAPES.map((shape) => shape.example))];
++  // a quoted match: an example that is only the prefix of another printed example is not a second shape
++  const shown = candidates.filter((example) => short.includes(`"${example}"`));
++  assert.ok(shown.length >= 2 && shown.length <= 3, `two or three quoted admitted shapes, saw ${JSON.stringify(shown)}`);
++  for (const example of shown) assert.equal(isReadOnlyDiagnosticCommand(example, root), true, `a printed repeat shape is admitted: ${example}`);
++  assert.ok(short.length < denials.GRAMMAR_DENIAL_REMEDY.join("\n").length / 2, "the repeat form stays a short list, not the full table");
++}));
++
+ test("read-only git observations get the Bash verdict in the PowerShell dialect, mutating git stays refused", () => withRoot(({ root, ps }) => {
+   const mustBeAdmitted = ["git status", "git status --short", "git log", "git log -n 5 --oneline", "git diff --stat", "git diff", "git show HEAD",
+     "git rev-parse HEAD", "git ls-files", "git describe", "git for-each-ref", "git branch --show-current", "git tag --list", "git remote -v", "git stash list"];
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+index 687f3ae5d37d1bedc42c55325eead1dd561d0126..eeace9b0b85265bbbd543915ecae0d21f58a1ec2 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs
+@@ -777,11 +777,14 @@ export function budgetEnforcementFor(runner) {
+   return runner === "claude" ? "enforced" : `unenforced:${runner}`;
+ }
+ 
+-export function toolBudgetFor(agentType, maxTurns) {
++// C66 TC1 (T16, PO tile 2026-11-26): the start budget follows the briefed estimate: clamp(ceil(1.2 x estimate), the tier default, maxTurns - 15).
++// The tier default is the floor and maxTurns - 15 the host ceiling (a ceiling below the tier default still wins, as before); no estimate keeps min(tier default, ceiling).
++export function toolBudgetFor(agentType, maxTurns, estimatedToolCalls = undefined) {
+   const cap = /≤(\d+) tool uses/u.exec(dispatchBudgetLineForRole(agentType) ?? "");
+   if (!cap) refuse("DBG-BUDGET-TIER", `no tool-budget tier cap is defined for ${agentType}`);
+   const tierCap = Number(cap[1]);
+-  const budget = Math.min(tierCap, maxTurns - 15);
++  const wanted = Number.isSafeInteger(estimatedToolCalls) && estimatedToolCalls > 0 ? Math.max(tierCap, Math.ceil(estimatedToolCalls * 1.2)) : tierCap;
++  const budget = Math.min(wanted, maxTurns - 15);
+   if (!Number.isSafeInteger(budget) || budget < 1) refuse("DBG-BUDGET-TIER", `${agentType} maxTurns ${maxTurns} leaves no tool budget after the 15-call reserve`);
+   return { tierCap, budget, checkpoint: Math.floor(budget * 0.8) };
+ }
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+index 19a3d2dca03be9e32ad7fa30831f85acffa0e67d..33e90067bf89e61546276e7a126281614539b219 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs
+@@ -349,7 +349,7 @@ export function generateDispatchBinding(options, deps = {}) {
+     .filter((entry) => !(Array.isArray(entry.writeScope) && entry.writeScope.length > 0 && !scopesOverlap(allowedPaths, entry.writeScope)))
+     .map((entry) => entry.dispatchId).sort();
+   for (const owner of startedOwners) {
+-    warnings.push({ code: "DBG-CHECKPOINTED-OWNER", dispatchId: owner, message: `slice ${owner} of item ${itemId} is started and not finished, so a fresh dispatch for the same outcome is the successor route. Standard procedure: read its report, grant extra calls with node <plugin>/scripts/dispatch-budget-grant.mjs --agent-id <the agent id of that run> --extra <1..40> --reason "<why>" and resume the SAME agent through the runner's continuation route (SendMessage on Claude; on a runner without a budget counter there is no grant to record, so resume it with a fresh message that restates the remaining steps). A fresh dispatch is meant only for an agent that is lost or has run itself into a corner (successor reason elephant-restart, owner-lost, context-poisoned or new-vertical-outcome). To release the slice instead: node <plugin>/scripts/slice-queue.mjs cancel ${owner} --started --reason "<why>" --class budget. When its scope must change (a check it may not touch, a path outside its scope): cancel it with --class wrong-premise instead, land the diff it left with node <plugin>/scripts/goldfish-host-commit-recover.mjs plan, then brief the successor under a new id` });
++    warnings.push({ code: "DBG-CHECKPOINTED-OWNER", dispatchId: owner, message: `slice ${owner} of item ${itemId} is started and not finished, so a fresh dispatch for the same outcome is the successor route. Standard procedure: read its report, grant extra calls with node <plugin>/scripts/dispatch-budget-grant.mjs --agent-id <the agent id of that run> --extra <1..80> --reason "<why>" and resume the SAME agent through the runner's continuation route (SendMessage on Claude; on a runner without a budget counter there is no grant to record, so resume it with a fresh message that restates the remaining steps). A fresh dispatch is meant only for an agent that is lost or has run itself into a corner (successor reason elephant-restart, owner-lost, context-poisoned or new-vertical-outcome). To release the slice instead: node <plugin>/scripts/slice-queue.mjs cancel ${owner} --started --reason "<why>" --class budget. When its scope must change (a check it may not touch, a path outside its scope): cancel it with --class wrong-premise instead, land the diff it left with node <plugin>/scripts/goldfish-host-commit-recover.mjs plan, then brief the successor under a new id` });
+   }
+ 
+   // D76: the write scope is admitted only when it is disjoint from every other running dispatch of this checkout. The check
+@@ -490,7 +490,7 @@ export function generateDispatchBinding(options, deps = {}) {
+   let maxTurns;
+   try { maxTurns = Number.parseInt(parseAgentFrontmatter(readFileSync(resolve(agentsDir, `${agentType}.md`), "utf8")).maxTurns, 10); } catch { maxTurns = NaN; }
+   if (!Number.isSafeInteger(maxTurns)) refuse("DBG-AGENT-UNRESOLVED", `agent definition ${agentType} declares no integer maxTurns`);
+-  const budget = toolBudgetFor(agentType, maxTurns);
++  const budget = toolBudgetFor(agentType, maxTurns, options.estimatedToolCalls);
+   const budgetEnforcement = budgetEnforcementFor(runner);
+   if (budgetEnforcement !== "enforced") warnings.push({ code: "DBG-BUDGET-UNENFORCED", runner, budgetEnforcement, message: `${runner} has no tool-call counter: the briefing's cap is self-policed and no hook stops the agent at ${budget.budget} calls (a measured Codex child payload would be needed to build one); plan the slice size and the hand-back checkpoint accordingly` });
+ 
+@@ -648,7 +648,7 @@ export function generateDispatchBinding(options, deps = {}) {
+     `- Write scope: ${allowedPaths.join(", ")}`,
+     // 17 (runner neutrality): only the Claude route counts a child's tool calls (hooks/guard-dispatch-budget.mjs). Another runner's briefing
+     // says so in a machine-readable line, so the cap is a limit the agent polices itself on, never one described as counted.
+-    `- **Tool budget (${budgetEnforcement === "enforced" ? "TB-09, hard cap" : `TB-09, self-policed on ${runner}`}):** ≤${budget.budget} tool uses (min(tier cap ${budget.tierCap}, maxTurns ${maxTurns} - 15)). 80 % checkpoint at about call ${budget.checkpoint}: stop editing and end the turn with an interim report naming what remains.`,
++    `- **Tool budget (${budgetEnforcement === "enforced" ? "TB-09, hard cap" : `TB-09, self-policed on ${runner}`}):** ≤${budget.budget} tool uses (tier default ${budget.tierCap}, 1.2 x the briefed estimate when higher, at most maxTurns ${maxTurns} - 15). 80 % checkpoint at about call ${budget.checkpoint}: stop editing and end the turn with an interim report naming what remains.`,
+     ...(budgetEnforcement === "enforced" ? [] : [`- **Budget enforcement:** \`${budgetEnforcement}\` -- no hook on ${runner} counts your tool calls and none will stop you at the cap, so count them yourself, checkpoint at about call ${budget.checkpoint}, and hand back with a continuation card; a message that tells you to continue is not a grant.`]),
+   ];
+   const skeleton = [
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 47ca0ac017ae2ffbd500d61d8cfdfa77aa9978ef..a101fa63248b5c97ee467f5c1df7fa5e66417384 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -747,7 +747,7 @@ function packageFixture(over = {}, { calibration = true } = {}) {
+ 
+ test("build renders the complete briefing: the binding parses back, the fields match the package, the marker verifies", async () => {
+   const { runDispatchBriefing } = await lib();
+-  const { verifyGeneratedBriefing } = await buildLib();
++  const { verifyGeneratedBriefing, withTestTimeout } = await buildLib();
+   const { fx, pkg, argv } = packageFixture();
+   const result = runDispatchBriefing(argv, depsOf(fx));
+   assert.equal(result.ok, true, JSON.stringify(result));
+@@ -763,7 +763,8 @@ test("build renders the complete briefing: the binding parses back, the fields m
+   for (const heading of ["### 1. Goal", "### 2. Context files", "### 3. DoD checks", "### 4. Forbidden", "### 5. Stop conditions", "### 6. Dispatch metadata"]) {
+     assert.equal(result.text.split(heading).length, 2, heading);
+   }
+-  for (const text of [pkg.title, pkg.goal, ...pkg.context, ...pkg.targeted, ...pkg.forbidden, ...pkg.stops, pkg.modelWhy]) {
++  // QG-04 restated (C66 TC1, T25, AC-175): a targeted node --test command is rendered with the --test-timeout flag appended by the generator.
++  for (const text of [pkg.title, pkg.goal, ...pkg.context, ...pkg.targeted.map(withTestTimeout), ...pkg.forbidden, ...pkg.stops, pkg.modelWhy]) {
+     assert.ok(result.text.includes(text), text);
+   }
+   assert.ok(result.text.includes("Calibration file: `project/pipeline.json` (project `fixture-project`, handover `docs/state.md`)"));
+@@ -1054,7 +1055,9 @@ test("the generated briefing carries the targeted, quick and final Verify routes
+   const { text } = built;
+   assert.deepEqual(checkRouteProblems(text, { verifyCommand: "node verify.mjs" }), []);
+   const block = text.slice(text.indexOf("- Targeted checks — Goldfish owner:"), text.indexOf("- Quick check: "));
+-  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${command}`), `every targeted command is listed under the targeted route: ${command}`);
++  // QG-04 restated (C66 TC1, T25, AC-175): each node --test command is listed with the generator's appended --test-timeout flag.
++  const { withTestTimeout } = await buildLib();
++  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${withTestTimeout(command)}`), `every targeted command is listed under the targeted route: ${command}`);
+   assert.match(block, /Record each printed GREEN line with its counts\./u);
+   // RED proof: the checker fails on a briefing whose routes are swapped, whose quick route is invented, and whose Verify is the worker's.
+   const swapped = text.replace("- Quick check: missing — unknown, no quick PASS.\n", "").replace("- Targeted checks — Goldfish owner:", "- Quick check: missing — unknown, no quick PASS.\n- Targeted checks — Goldfish owner:");
+@@ -2240,7 +2243,8 @@ test("D196 R1: a started, unfinished slice of the same item warns DBG-CHECKPOINT
+   assert.ok(warning, JSON.stringify(result.warnings));
+   assert.match(warning.message, /ALF-T0/u);
+   // QG-04: restated in place. The per-grant limit is 40 since c34f9a2ef; this pin had kept the old 30.
+-  assert.match(warning.message, /dispatch-budget-grant\.mjs --agent-id <the agent id of that run> --extra <1\.\.40> --reason/u);
++  // QG-04 restated (C66 TC1, T16, AC-175): the grant step is 80 now (MAX_GRANT_EXTRA_PER_CALL), the warning text names <1..80>.
++  assert.match(warning.message, /dispatch-budget-grant\.mjs --agent-id <the agent id of that run> --extra <1\.\.80> --reason/u);
+   assert.match(warning.message, /SendMessage/u);
+   assert.match(warning.message, /elephant-restart, owner-lost, context-poisoned or new-vertical-outcome/u);
+   assert.match(warning.message, /slice-queue\.mjs cancel ALF-T0 --started --reason "<why>" --class budget/u);
+@@ -3267,7 +3271,8 @@ test("C33-FR2 T17 (3): a not-yet-existing test file named in targeted is accepte
+   const declared = packageFixture({ newFiles: [NEW_TEST], targeted });
+   const built = runDispatchBriefing(declared.argv, depsOf(declared.fx));
+   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+-  assert.ok(built.text.includes(`node --test ${NEW_TEST}`));
++  // QG-04 restated (C66 TC1, T25, AC-175): the command is listed with the generator's appended --test-timeout flag.
++  assert.ok(built.text.includes(`node --test --test-timeout=600000 ${NEW_TEST}`));
+   assert.ok(parseNativeGoldfishBriefing(built.text).binding.allowedPaths.includes(NEW_TEST), "the new test file is also in the write scope");
+   const undeclared = packageFixture({ targeted });
+   const refused = runDispatchBriefing(undeclared.argv, depsOf(undeclared.fx));
+@@ -3540,7 +3545,9 @@ test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the
+   const built = runDispatchBriefing(argv, depsOf(fx));
+   assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+   const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
+-  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${command}\n`), "each targeted line stays verbatim");
++  // QG-04 restated (C66 TC1, T25, AC-175): a targeted line is verbatim apart from the --test-timeout flag the generator appends to a node --test command.
++  const { withTestTimeout } = await buildLib();
++  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${withTestTimeout(command)}\n`), "each targeted line stays verbatim apart from the appended timeout flag");
+   assert.match(block, /Record each printed GREEN line with its counts\./u);
+   const line = boundedFormLine(built.text);
+   assert.match(line, /capture-evidence\.mjs --out <evidence file> --label <label> -- <command> \[args\.\.\.\]/u);
+@@ -3687,3 +3694,60 @@ test("C66 WP-3 (e): the Antigravity branch-mode briefing states ONE commit rule:
+   assert.equal(builtClaude.text.split(`\n${HOST_COMMIT_LINE}\n`).length, 2);
+   assert.equal(builtClaude.text.includes('"nothing committed — host commits"'), true);
+ });
++
++// --- C66 TC1 (AC-175; toil sweep T16, T25): the start budget follows the briefed estimate; a briefed node test carries a timeout ---
++
++test("C66 TC1 T16 (a): toolBudgetFor is clamp(ceil(1.2 x estimate), the tier default, maxTurns - 15); no estimate keeps today's result", async () => {
++  const { toolBudgetFor } = await import("./dispatch-briefing-support-1.mjs");
++  const plain = toolBudgetFor("goldfish-deep", 400);
++  assert.deepEqual(plain, { tierCap: 160, budget: 160, checkpoint: 128 }, "absent estimate: min(tier default, maxTurns - 15) as before");
++  assert.deepEqual(toolBudgetFor("goldfish-deep", 400, 140), { tierCap: 160, budget: 168, checkpoint: 134 }, "140 x 1.2 = 168 is above the tier default");
++  assert.equal(toolBudgetFor("goldfish-deep", 400, 100).budget, 160, "a small estimate never lowers the tier default");
++  assert.equal(toolBudgetFor("goldfish-deep", 400, 1000).budget, 385, "the host ceiling maxTurns - 15 stays the limit");
++  assert.equal(toolBudgetFor("goldfish-deep", 400, 321).budget, 385, "ceil(1.2 x 321) = 386 is cut to the ceiling");
++  assert.equal(toolBudgetFor("goldfish-implementor", 400, 100).budget, 120, "the implement tier follows its estimate too");
++  assert.equal(toolBudgetFor("goldfish-deep", 100, 50).budget, 85, "a ceiling below the tier default wins (min(tier default, maxTurns - 15))");
++});
++
++test("C66 TC1 T16 (a): the generated binding's cap follows options.estimatedToolCalls and its text names the rule, the guard parser reads it back", async () => {
++  const { generateDispatchBinding, parseBindingArgv } = await lib();
++  const { bindDispatchBudget } = await import("../lib/dispatch-budget-binding.mjs");
++  const fx = makeFixture();
++  // the fixture's implementor definition has maxTurns 50 (ceiling 35, below the tier default); the shipped one has 400
++  writeFileSync(join(fx.agentsDir, "goldfish-implementor.md"), agentFile("goldfish-implementor", "sonnet", "medium", 400));
++  const options = parseBindingArgv(argvOf(fx));
++  const base = generateDispatchBinding(options, depsOf(fx));
++  assert.equal(budgetOf(base.skeleton), capOf("goldfish-implementor"), "no estimate: the tier default");
++  const estimated = generateDispatchBinding({ ...options, estimatedToolCalls: 100 }, depsOf(fx));
++  assert.equal(budgetOf(estimated.skeleton), 120, "100 x 1.2");
++  assert.match(estimated.skeleton, /tool uses \(tier default \d+, 1\.2 x the briefed estimate when higher, at most maxTurns \d+ - 15\)/u);
++  assert.equal(estimated.skeleton.includes("min(tier cap"), false, "the old rule text is gone");
++  assert.equal(bindDispatchBudget({ prompt: estimated.skeleton, maxTurns: 400, applicable: true }).baseCalls, 120, "the budget guard reads the raised cap from the line");
++  const small = generateDispatchBinding({ ...options, estimatedToolCalls: 30 }, depsOf(fx));
++  assert.equal(budgetOf(small.skeleton), capOf("goldfish-implementor"), "an estimate under the tier default leaves it");
++});
++
++test("C66 TC1 T25 (c): a briefed node --test command without --test-timeout is rendered with --test-timeout=600000; one that sets it, and any other command, stays verbatim", async () => {
++  const { runDispatchBriefing } = await lib();
++  const { withTestTimeout } = await buildLib();
++  assert.equal(withTestTimeout("node --test plugins/x/y.test.mjs"), "node --test --test-timeout=600000 plugins/x/y.test.mjs");
++  assert.equal(withTestTimeout("`node --test plugins/x/y.test.mjs` (green)"), "`node --test --test-timeout=600000 plugins/x/y.test.mjs` (green)");
++  assert.equal(withTestTimeout("node --test --test-timeout=5000 plugins/x/y.test.mjs"), "node --test --test-timeout=5000 plugins/x/y.test.mjs");
++  assert.equal(withTestTimeout("node scratch/agent-out/test-in.mjs scratch/agent-out/c1 plugins/x/y.test.mjs"), "node scratch/agent-out/test-in.mjs scratch/agent-out/c1 --test-timeout=600000 plugins/x/y.test.mjs", "test-in.mjs passes the flag through, placed before the test file");
++  for (const same of ["node harness/scripts/verify.mjs", "rg -n needle plugins/x/y.mjs", "node scripts/x.mjs --test"]) assert.equal(withTestTimeout(same), same);
++  const { fx, pkg, argv } = packageFixture();
++  const built = runDispatchBriefing(argv, depsOf(fx));
++  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
++  const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
++  assert.match(block, /`node --test --test-timeout=600000 plugins\/x\/y\.test\.mjs` \(green\)/u);
++  assert.equal(pkg.targeted[0].includes("--test-timeout"), false, "the package itself is not rewritten");
++  const own = packageFixture({ targeted: [`\`node --test --test-timeout=5000 ${CHECK}\` (green)`] });
++  const ownBuilt = runDispatchBriefing(own.argv, depsOf(own.fx));
++  assert.equal(ownBuilt.text.split("--test-timeout").length, 2, "a command that already sets the timeout gets no second one");
++});
++
++test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_command notification timeout so a hung test cannot hold the session", async () => {
++  const { antigravityPathRuleParagraph } = await buildLib();
++  assert.match(antigravityPathRuleParagraph("antigravity"), /run_command` notification timeout so a hung test cannot hold the session/u);
++  assert.equal(antigravityPathRuleParagraph("claude"), "");
++});
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index f7194ceb3a5f363ff7b79fd8f9d2cacac354cabf..339ae8eb12a165513a4952ef45ee08b966727e45 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -28,6 +28,7 @@ USAGE (Elephant)
+    learned them by being refused, and each refusal cost a retry out of the
+    budget that is also the stop condition. Do not retype the rules here — the
+    copy drifts, which is the defect the generated file exists to remove.
++   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing.
+ 1. **One briefing, one independently verifiable outcome — or one coherent
+    correction assignment for a frozen batch.** The item owner receives analysis,
+    test cases, implementation and targeted checks together. Do not split those
+diff --git a/templates/prompts/goldfish-task.md b/templates/prompts/goldfish-task.md
+index f7194ceb3a5f363ff7b79fd8f9d2cacac354cabf..339ae8eb12a165513a4952ef45ee08b966727e45 100644
+--- a/templates/prompts/goldfish-task.md
++++ b/templates/prompts/goldfish-task.md
+@@ -28,6 +28,7 @@ USAGE (Elephant)
+    learned them by being refused, and each refusal cost a retry out of the
+    budget that is also the stop condition. Do not retype the rules here — the
+    copy drifts, which is the defect the generated file exists to remove.
++   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing.
+ 1. **One briefing, one independently verifiable outcome — or one coherent
+    correction assignment for a frozen batch.** The item owner receives analysis,
+    test cases, implementation and targeted checks together. Do not split those

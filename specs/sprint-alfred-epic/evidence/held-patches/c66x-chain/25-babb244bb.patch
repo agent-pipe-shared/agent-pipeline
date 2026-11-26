@@ -1,0 +1,257 @@
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index bd06a02b174137c507cf0ea98448b4c7b7ca8dba..8b2264c2a30301beeb97e52eaa17f18354103264 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { resolve } from "node:path";
++import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
+ 
+ export const NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA="pipeline.native-goldfish-host-commit-baseline.v2";
+ export const AGY_HOST_COMMIT_BASELINE_SCHEMA = "pipeline.agy-host-commit-baseline.v1";
+@@ -42,6 +43,26 @@ export function declaredRedEvidencePaths(binding) {
+   const feature = /^specs\/([A-Za-z0-9._-]+)\//u.exec(binding.itemDelivery?.criterionLocator?.sourcePath ?? "")?.[1];
+   return [`evidence/${id}-red-evidence.txt`, ...(feature === undefined || feature === "." || feature === ".." ? [] : [`specs/${feature}/evidence/${id}-red-evidence.txt`])];
+ }
++/**
++ * C66 TK (toil T33): the closed list of Pipeline-owned TRANSIENT runtime files, matched by exact path. The enrollment-consent lock is created and removed
++ * around a real write by whichever process (another session, another Goldfish) writes the consent marker; at one dispatch's stop it is another process's
++ * file, not a foreign change. It is excluded only while it is the writer's own regular file holding exactly its descriptor, or already gone, and only
++ * as an untracked file the child did not claim. Never a pattern: any other path, even one ending in .lock, stays a foreign path.
++ */
++function consentLockIsTransient(root) {
++  let raw;
++  try {
++    const file = resolve(root, CONSENT_LOCK_GIT_PATH);
++    const stat = lstatSync(file);
++    if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0 || stat.size > 4096) return false;
++    raw = readFileSync(file, "utf8");
++  } catch (error) { return error?.code === "ENOENT"; }
++  try {
++    const value = JSON.parse(raw);
++    return value !== null && typeof value === "object" && !Array.isArray(value) && value.schema === CONSENT_LOCK_SCHEMA
++      && Object.keys(value).sort().join("|") === "dev|ino|pid|root|schema";
++  } catch { return false; }
++}
+ function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
+ function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
+ function physicalRoot(root) {
+@@ -104,7 +125,8 @@ function captureHostCommitBaseline({ root, candidateCommit, resultPath } = {}, c
+     return { ...fail("AGY-HOST-BASELINE-DIRTY"), headMatches: head.trim() === candidateCommit, dirtyPaths };
+   }
+   if (resultExists(physical, resultPath)) return fail("AGY-HOST-BASELINE-RESULT-COLLISION");
+-  const files = untrackedDigests(physical, untracked.filter(path=>!concurrent?.foreignPaths.includes(path)));
++  const transientLock = untracked.includes(CONSENT_LOCK_GIT_PATH) && consentLockIsTransient(physical);
++  const files = untrackedDigests(physical, untracked.filter(path=>!concurrent?.foreignPaths.includes(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
+   if (files === null) return fail("AGY-HOST-BASELINE-UNSAFE");
+   return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files } };
+ }
+@@ -174,7 +196,9 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   const reclaimed = baseline.untracked.map((entry) => entry.path).filter((path) => final.changedPaths.includes(path) && allowedPaths.includes(path));
+   // C66 WP-5: the dispatch's declared RED evidence file, when the child leaves it unclaimed, is outside the comparison (a re-dispatch may rewrite its
+   // predecessor's copy). It is never staged or committed: only the literal declared path, only as an untracked file, never when claimed.
+-  const unclaimedEvidence = (path) => evidencePaths.includes(path) && !final.changedPaths.includes(path);
++  // C66 TK: the same for the transient consent lock (gone, or the writer's own descriptor), judged once for this assessment.
++  const lockTransient = consentLockIsTransient(baseline.root);
++  const unclaimedEvidence = (path) => (evidencePaths.includes(path) || (path === CONSENT_LOCK_GIT_PATH && lockTransient)) && !final.changedPaths.includes(path);
+   const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path));
+   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
+   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+index eea3270726613461908a221754d4a76feb7caddf..1ebcd2f484f450209ed1a38f9e564b513ffcb8d3 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+@@ -1,7 +1,8 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+ import { execFileSync } from "node:child_process";
+-import { mkdtempSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { mkdtempSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { consentMarkerPath, recordConsentGiven } from "./onboarding-consent-marker.mjs";
+ import { tmpdir, devNull } from "node:os";
+ import { join } from "node:path";
+ import * as admission from "./agy-host-commit-admission.mjs";
+@@ -304,7 +305,93 @@ test("AHC20 C66 F1: the evidence file its stopped predecessor left may be rewrit
+   assert.deepEqual(declared(null), []);
+ }));
+ 
+-assert.equal(cases.length, 20,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
++// C66 TK (toil T33): the enrollment-consent lock is a Pipeline-owned transient file next to the consent marker. While another process holds it, a parallel
++// host commit used to see it as a foreign changed path (NATIVE-HOST-COMMIT-PATH-MISMATCH) and the whole stop failed. The writer's own bytes are used below.
++const lockPath = ".agent-pipeline/onboarding-consent.json.lock";
++function realLockBytes() {
++  const holder = mkdtempSync(join(tmpdir(), "agy-host-lock-source-"));
++  try {
++    let seen = null;
++    recordConsentGiven({ rootDir: holder, deps: { atomicWriteFileSyncFn: () => { seen = readFileSync(`${consentMarkerPath(holder)}.lock`, "utf8"); } } });
++    assert.notEqual(seen, null, "the writer holds the lock while it writes");
++    return seen;
++  } finally { rmSync(holder, { recursive: true, force: true }); }
++}
++function putLock(root, bytes) { mkdirSync(join(root, ".agent-pipeline"), { recursive: true }); writeFileSync(join(root, lockPath), bytes); }
++const claimOne = (baseline) => ({ baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] });
++
++test("AHC21 C66 TK: the consent lock, untracked and holding the writer's own descriptor, is no extra path (present at the stop, appearing after, or in the baseline and gone)", () => fixture((context) => {
++  const bytes = realLockBytes();
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  putLock(context.root, bytes);
++  const admitted = assessAgyHostCommit(claimOne(baseline));
++  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED");
++  assert.deepEqual(admitted.paths, ["src/one.mjs"], "the lock is never part of the admitted (and committed) set");
++  // Held while the baseline is captured, released before the stop: the baseline must not preserve it, or its disappearance reads as a mutated input.
++  context.git("checkout", "-q", "--", "src/one.mjs");
++  const heldBaseline = capture(context);
++  assert.deepEqual(heldBaseline.untracked, [], "the baseline records no transient lock");
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  rmSync(join(context.root, lockPath));
++  assert.equal(assessAgyHostCommit(claimOne(heldBaseline)).code, "AGY-HOST-COMMIT-ADMITTED");
++  // A baseline written before this change may still list the lock; once the lock is gone it is no mutated input either.
++  const legacy = { ...baseline, untracked: [{ path: lockPath, sha256: "0".repeat(64) }] };
++  assert.equal(assessAgyHostCommit(claimOne(legacy)).code, "AGY-HOST-COMMIT-ADMITTED");
++}));
++
++test("AHC22 C66 TK: the exclusion is one exact path of one valid descriptor: every other file stays a foreign path", () => fixture((context) => {
++  const bytes = realLockBytes();
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  const descriptor = JSON.parse(bytes);
++  const refused = (path, why) => {
++    const result = assessAgyHostCommit(claimOne(baseline));
++    assert.equal(result.code, "AGY-HOST-COMMIT-PATH-MISMATCH", why);
++    assert.deepEqual(result.detail.extraPaths, [path], why);
++  };
++  for (const [why, content] of [["not JSON", "garbage\n"], ["empty", ""], ["another schema", JSON.stringify({ ...descriptor, schema: "pipeline.other.v1" })],
++    ["an extra key", JSON.stringify({ ...descriptor, extra: 1 })], ["a missing key", JSON.stringify({ schema: descriptor.schema })], ["an array", "[]"]]) {
++    putLock(context.root, content);
++    refused(lockPath, why);
++    rmSync(join(context.root, lockPath));
++  }
++  // Only the exact path: a lookalike, the recovery guard file, a product file ending in .lock and the same name elsewhere are all extra.
++  for (const stray of [".agent-pipeline/onboarding-consent.json.lock.recover", ".agent-pipeline/other.lock", "src/x.lock", "src/.agent-pipeline/onboarding-consent.json.lock", "onboarding-consent.json.lock"]) {
++    mkdirSync(join(context.root, stray, ".."), { recursive: true });
++    writeFileSync(join(context.root, stray), bytes);
++    refused(stray, stray);
++    rmSync(join(context.root, stray));
++  }
++  // A symlink at the lock path is not the writer's regular file.
++  mkdirSync(join(context.root, ".agent-pipeline"), { recursive: true });
++  const outside = mkdtempSync(join(tmpdir(), "agy-host-lock-target-"));
++  try {
++    writeFileSync(join(outside, "target"), bytes);
++    symlinkSync(join(outside, "target"), join(context.root, lockPath));
++    refused(lockPath, "a symlink");
++  } finally { rmSync(outside, { recursive: true, force: true }); }
++}));
++
++test("AHC23 C66 TK: a tracked lock path that changed, and a lock the child claims, are ordinary paths", () => fixture((context) => {
++  const bytes = realLockBytes();
++  putLock(context.root, "tracked on purpose\n");
++  context.git("add", lockPath); context.git("commit", "-qm", "tracked lock");
++  const moved = capture({ ...context, candidateCommit: context.git("rev-parse", "HEAD") });
++  putLock(context.root, bytes);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  const refused = assessAgyHostCommit(claimOne(moved));
++  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "a tracked path is never excluded");
++  assert.deepEqual(refused.detail.extraPaths, [lockPath]);
++  context.git("checkout", "-q", "--", "src/one.mjs");
++  context.git("rm", "-q", "--cached", lockPath); context.git("commit", "-qm", "untrack");
++  const baseline = capture({ ...context, candidateCommit: context.git("rev-parse", "HEAD") });
++  const claimed = assessAgyHostCommit({ baseline, final: { changedPaths: [lockPath] }, allowedPaths: [lockPath] });
++  assert.equal(claimed.code, "AGY-HOST-COMMIT-ADMITTED", "a claim inside the consent is an ordinary claim");
++  assert.deepEqual(claimed.paths, [lockPath]);
++}));
++
++assert.equal(cases.length, 23,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/onboarding-consent-marker.mjs b/plugins/pipeline-core/lib/onboarding-consent-marker.mjs
+index 3736735fe2afe713c87d4afad79e2379af6651c4..dcd59b7b03c46df76a27a9e3ec87b30821ac5998 100644
+--- a/plugins/pipeline-core/lib/onboarding-consent-marker.mjs
++++ b/plugins/pipeline-core/lib/onboarding-consent-marker.mjs
+@@ -65,6 +65,9 @@ import { fsyncDirectoryDurable } from "./fs-durability.mjs";
+ export const CONSENT_MARKER_SCHEMA = "pipeline.onboarding-consent-marker.v1";
+ export const CONSENT_MARKER_STATUS = "consent-given-onboarding-incomplete";
+ export const CONSENT_AUDIT_SCHEMA = "pipeline.onboarding-consent-audit.v1";
++/** The transient lock beside the marker, held only around a real write (record, clear, retire). Git-style path for the host-commit admission's closed list. */
++export const CONSENT_LOCK_SCHEMA = "pipeline.enrollment-retirement-consent-lock.v1";
++export const CONSENT_LOCK_GIT_PATH = ".agent-pipeline/onboarding-consent.json.lock";
+ const MARKER_RELATIVE_PATH = join(".agent-pipeline", "onboarding-consent.json");
+ const AUDIT_RELATIVE_PATH = join(".agent-pipeline", "onboarding-consent-audit.jsonl");
+ const CLEAR_REASONS = new Set(["onboarding-complete", "po-explicit-override"]);
+@@ -159,6 +162,10 @@ function recordConsentGivenLocked({ rootDir, now = new Date(), deps = {} } = {})
+  * audit log -- nothing was cleared).
+  */
+ export function clearConsentMarker(options = {}) {
++  // C66 TK: an absent marker writes nothing, so it takes no lock either (the lock and its directory would only show up in a parallel host commit's
++  // change set). The reason is still validated first; a marker that appears meanwhile is cleared by the next call, as before.
++  if (!CLEAR_REASONS.has(options.reason)) return clearConsentMarkerLocked(options); // throws the unrecognized-reason error, no lock for a refusal
++  if (readConsentMarker({ rootDir: options.rootDir, deps: options.deps }).status === "absent") return { status: "absent" };
+   return withEnrollmentConsentLock(options.rootDir, () => clearConsentMarkerLocked(options));
+ }
+ function clearConsentMarkerLocked({ rootDir, reason, deps = {} } = {}) {
+@@ -208,7 +215,7 @@ function withEnrollmentConsentLock(rootDir,operation){
+  if(realpathSync(resolve(rootDir))!==resolve(rootDir)||!lstatSync(resolve(rootDir)).isDirectory())throw Error("ER-CONSENT-ROOT");
+  if(!existsSync(directory))mkdirSync(directory,{mode:0o700});
+  if(lstatSync(directory).isSymbolicLink()||realpathSync(directory)!==directory)throw Error("ER-CONSENT-ALIAS");
+- const lock=target+'.lock',rootStat=lstatSync(resolve(rootDir)),descriptor={schema:'pipeline.enrollment-retirement-consent-lock.v1',root:resolve(rootDir),dev:String(rootStat.dev),ino:String(rootStat.ino),pid:process.pid};
++ const lock=target+'.lock',rootStat=lstatSync(resolve(rootDir)),descriptor={schema:CONSENT_LOCK_SCHEMA,root:resolve(rootDir),dev:String(rootStat.dev),ino:String(rootStat.ino),pid:process.pid};
+  let fd;
+  try{fd=openSync(lock,'wx',0o600);}catch(error){
+   if(error.code!=='EEXIST')throw error;const stat=lstatSync(lock);if(!stat.isFile()||stat.isSymbolicLink()||stat.nlink!==1||stat.size>4096)throw Error('ER-CONSENT-LOCK');
+diff --git a/plugins/pipeline-core/lib/onboarding-consent-marker.test.mjs b/plugins/pipeline-core/lib/onboarding-consent-marker.test.mjs
+index 13d75f7488dee5ce663e7bd4c3e1e465dd34a0e7..d59119bd4a216b7079e9da04ac6138f145037d9e 100644
+--- a/plugins/pipeline-core/lib/onboarding-consent-marker.test.mjs
++++ b/plugins/pipeline-core/lib/onboarding-consent-marker.test.mjs
+@@ -15,6 +15,8 @@ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ 
+ import {
++  CONSENT_LOCK_GIT_PATH,
++  CONSENT_LOCK_SCHEMA,
+   CONSENT_MARKER_STATUS,
+   clearConsentMarker,
+   consentAuditPath,
+@@ -167,6 +169,40 @@ check("OCM9 a present marker with an unrecognized shape still reads as blocking"
+   }
+ });
+ 
++// OCM10 -- C66 TK (toil T33): the transient lock appears only around a real write, never for an operation that writes nothing.
++check("OCM10 clearing an absent marker takes no lock and creates no directory", () => {
++  const root = freshRoot();
++  try {
++    assert.deepEqual(clearConsentMarker({ rootDir: root, reason: "onboarding-complete" }), { status: "absent" });
++    assert.equal(existsSync(join(root, ".agent-pipeline")), false, "nothing was written, not even the directory the lock lives in");
++    assert.throws(() => clearConsentMarker({ rootDir: root, reason: "session-just-moved-on" }), /unrecognized reason/u, "an invalid reason still throws before the shortcut");
++    assert.equal(existsSync(join(root, ".agent-pipeline")), false);
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
++// OCM11 -- the lock exists exactly while a real write runs, holds the one documented descriptor and is gone afterwards.
++check("OCM11 record and clear hold the lock only around their write, with the documented descriptor", () => {
++  const root = freshRoot();
++  const lock = `${consentMarkerPath(root)}.lock`;
++  try {
++    let during = null;
++    recordConsentGiven({ rootDir: root, deps: { atomicWriteFileSyncFn: (path, bytes) => { during = readFileSync(lock, "utf8"); writeFileSync(path, bytes); } } });
++    assert.equal(existsSync(lock), false);
++    const descriptor = JSON.parse(during);
++    assert.deepEqual(Object.keys(descriptor).sort(), ["dev", "ino", "pid", "root", "schema"]);
++    assert.equal(descriptor.schema, CONSENT_LOCK_SCHEMA);
++    let seen = false;
++    clearConsentMarker({ rootDir: root, reason: "onboarding-complete", deps: { unlinkSyncFn: (path) => { seen = existsSync(lock); rmSync(path); } } });
++    assert.equal(seen, true, "a real clear holds the lock");
++    assert.equal(existsSync(lock), false);
++    assert.equal(CONSENT_LOCK_GIT_PATH, ".agent-pipeline/onboarding-consent.json.lock");
++  } finally {
++    rmSync(root, { recursive: true, force: true });
++  }
++});
++
+ console.log(`\n${pass}/${pass + failures.length} cases passed.`);
+ if (failures.length > 0) {
+   console.log("Failures:");

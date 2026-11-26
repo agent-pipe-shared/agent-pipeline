@@ -1,0 +1,92 @@
+diff --git a/harness/scripts/doc-reader-terminal-binding.mjs b/harness/scripts/doc-reader-terminal-binding.mjs
+index 4c8992f1014d8b867ca94e2b3db026b1021da3e6..ded7ced7b7fb5f529569467f24de40164354d331 100644
+--- a/harness/scripts/doc-reader-terminal-binding.mjs
++++ b/harness/scripts/doc-reader-terminal-binding.mjs
+@@ -5,9 +5,10 @@ export const TERMINAL_READER_SCHEMA='pipeline.doc-reader-terminal-record.v1';
+ export const TERMINAL_READER_SCHEMA_V2='pipeline.doc-reader-terminal-record.v2';
+ export const parseTerminalReaderRecord=bytes=>JSON.parse(JSON.stringify(parseStrictJson(bytes)));
+ // Closed, digest-bound list of the HISTORICAL Reader course of one feature (PO decision 2026-10-23, batch 13, "Older-course
+-// reports"). Its four rounds were reviewed and published before the current course began; their phase-one/phase-two reports
+-// sit in the same evidence directories, bytes unchanged. A v2 course for that feature recognises exactly these eight
+-// reports (blob digest at the candidate, one committed publication, never rewritten) and skips them in the round-set rule.
++// reports"), extended by the PO decision of 2026-11-25 with the two rounds of the 2026-10-23 course. These six rounds were
++// reviewed and published before the current course began; their phase-one/phase-two reports sit in the same evidence
++// directories, bytes unchanged. A v2 course for that feature recognises exactly these twelve reports (blob digest at the
++// candidate, one committed publication, never rewritten) and skips them in the round-set rule.
+ // It is a list of reports, not a round budget: any other round (a fourth of the current course, a renamed or deleted
+ // current-course report, any historical report with other bytes) is still refused by the unchanged rule below.
+ export const HISTORICAL_READER_COURSE=Object.freeze({featureId:'sprint-alfred-epic',rounds:Object.freeze([
+@@ -15,6 +16,10 @@ export const HISTORICAL_READER_COURSE=Object.freeze({featureId:'sprint-alfred-ep
+   Object.freeze({id:'round-20260924a',phaseOne:'3a2020fae76533aa4377387a2637f72bdba4118a927fc175e142e5089d373066',phaseTwo:'56f94c47e68d92bb350e3da71c55074068da91ddc494d3fe6b81e5205d73ff69'}),
+   Object.freeze({id:'round-20260927a',phaseOne:'c41b8254758c0b656d64a43881412da3a50bddc86429b892a94b455d8c8a4bec',phaseTwo:'329f37a656732a160bf38fc570810ef4c4420bb37371b905865e296d1bfcc39d'}),
+   Object.freeze({id:'round-20260927b',phaseOne:'e3a04c1c123f17bec1ba2bdf28b7992f2015e3a82f06feffa24578932090998e',phaseTwo:'683251e9c6fcbe55955bc029f2014bf4274e2d64167b304ad289365aa5f45b10'}),
++  // PO decision 2026-11-25 (specs/sprint-alfred-epic/evidence/reader-review/course-decision-2026-11-25.md): the 2026-10-23 course
++  // closed without a binding after its two regular rounds; its four reports join this list unchanged, the open findings carry forward.
++  Object.freeze({id:'round-20261023a',phaseOne:'3faae5c10aecf23f3aa28dac7127e9a643eb9a1fbd1176c3e938a3e93b4ebbb1',phaseTwo:'55abfcea03ca72b2724dc05792b584dd2b8b0191c3fc641370df6a06e725f371'}),
++  Object.freeze({id:'round-20261023b',phaseOne:'963955a72110a29b468fcffc8d96b5bb1a7f575f1b8cb497e37d356662893d81',phaseTwo:'2f3115efd66ee9127b76744b9d8d5505d8f79211ab0932d33bbb597135afb1df'}),
+ ])});
+ const sha=/^[a-f0-9]{64}$/,oid=/^[a-f0-9]{40}$/,id=/^[a-z0-9][a-z0-9-]{0,62}$/;
+ const findingId=/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+diff --git a/plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs b/plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs
+index 528aeb1123aace355c02f942efcbbb8b10b09f54..4c9ca90e20a0ad2ec7abdffd050e3a1ac327f26e 100644
+--- a/plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs
++++ b/plugins/pipeline-core/lib/pins/bounded-reader-terminal-binding.test.mjs
+@@ -402,7 +402,8 @@ test("unresolved, partial and unknown dispositions stay non-passing beside a val
+ // feature-bound list the checker recognises and skips. The oracle here is the committed evidence itself: the fixtures copy
+ // the real report bytes, so a list that drifts from them cannot pass.
+ const HISTORICAL_FEATURE = "sprint-alfred-epic";
+-const HISTORICAL_IDS = ["round-20260923a", "round-20260924a", "round-20260927a", "round-20260927b"];
++// PO decision 2026-11-25: the two rounds of the closed 2026-10-23 course joined the list.
++const HISTORICAL_IDS = ["round-20260923a", "round-20260924a", "round-20260927a", "round-20260927b", "round-20261023a", "round-20261023b"];
+ const HISTORICAL_EVIDENCE = join(REPO, "specs", HISTORICAL_FEATURE, "evidence", "reader-review");
+ function fixtureV2({ count = 2, historical = true, featureId = HISTORICAL_FEATURE, escalation = true } = {}) {
+   const root = mkdtempSync(join(BASE, "v2-")); fixtureRoots.push(root);
+@@ -437,7 +438,7 @@ function fixtureV2({ count = 2, historical = true, featureId = HISTORICAL_FEATUR
+       escalationRef = { afterRound: 2, reason: "A surrounding regression needs one complete paired escalation.", source: { path: escalationPath, sha256: hash(read(escalationPath)) } };
+       commit("Synthetic prelaunch escalation justification");
+     }
+-    const round = { id: `round-2026102${3}${"abc"[i]}`, mode: i === 1 ? "corrections-only" : "complete", reviewed: snap(true) };
++    const round = { id: `round-2026112${5}${"abc"[i]}`, mode: i === 1 ? "corrections-only" : "complete", reviewed: snap(true) };
+     for (const [field, phase] of [["phaseOne", "phase-one"], ["phaseTwo", "phase-two"]]) {
+       const path = `${prefix}${phase}/${round.id}.md`, bytes = Buffer.from(`# Synthetic ${phase}\nF1: correct the public fixture paragraph.\n`);
+       write(path, bytes); round[field] = { path, sha256: hash(bytes), publication: { kind: "raw", rawSha256: hash(bytes) } };
+@@ -464,10 +465,10 @@ function fixtureV2({ count = 2, historical = true, featureId = HISTORICAL_FEATUR
+ const passedV2 = (fx) => { const r = fx.check(); assert.equal(r.status, "passed", joined(r)); assert.equal(r.reviewedCommit, fx.record.rounds.at(-1).reviewed.commit); return r; };
+ const failedV2 = (fx, pattern) => { const r = fx.check(); assert.equal(r.status, "failed", joined(r)); assert.match(joined(r), pattern); return r; };
+ 
+-test("v2: the four historical-course reports plus the current course's two rounds pass the round-set rule", () => {
+-  const fx = fixtureV2(); assert.equal(fx.historicalPaths.length, 8);
++test("v2: the six historical-course rounds plus the current course's two rounds pass the round-set rule", () => {
++  const fx = fixtureV2(); assert.equal(fx.historicalPaths.length, 12);
+   const reports = fx.git(["ls-tree", "-r", "--name-only", "HEAD", "--", `${fx.prefix}phase-one/`, `${fx.prefix}phase-two/`]).split("\n");
+-  assert.equal(reports.length, 12); // 8 historical + 2 x 2 current
++  assert.equal(reports.length, 16); // 12 historical + 2 x 2 current
+   passedV2(fx);
+ });
+ 
+@@ -481,9 +482,9 @@ test("v2: a justified third round of the current course passes beside the histor
+ test("v2: a fifth unlisted round id still fails with the existing text, and deleting it cannot erase it", () => {
+   {
+     const fx = fixtureV2({ count: 3 }); passedV2(fx);
+-    fx.write(`${fx.prefix}phase-one/round-20261023d.md`, "# Synthetic unwanted extra review\n"); fx.commit("Synthetic extra report");
++    fx.write(`${fx.prefix}phase-one/round-20261125d.md`, "# Synthetic unwanted extra review\n"); fx.commit("Synthetic extra report");
+     failedV2(fx, /unlisted fourth or renamed committed round/);
+-    rmSync(join(fx.root, `${fx.prefix}phase-one/round-20261023d.md`)); fx.commit("Delete synthetic extra report");
++    rmSync(join(fx.root, `${fx.prefix}phase-one/round-20261125d.md`)); fx.commit("Delete synthetic extra report");
+     failedV2(fx, /unlisted fourth or renamed committed round/);
+   }
+   // a historical-looking id that is not on the list is not recognised
+@@ -494,11 +495,11 @@ test("v2: a fifth unlisted round id still fails with the existing text, and dele
+ 
+ test("v2: a fourth round of the current course is refused as before, by record bound and by committed evidence", () => {
+   const four = fixtureV2({ count: 3 }); passedV2(four);
+-  for (const path of ["phase-one/round-20261023d.md", "phase-two/round-20261023d.md", "disposition/round-20261023d.json"]) four.write(four.prefix + path, "Synthetic forbidden fourth evidence\n");
++  for (const path of ["phase-one/round-20261125d.md", "phase-two/round-20261125d.md", "disposition/round-20261125d.json"]) four.write(four.prefix + path, "Synthetic forbidden fourth evidence\n");
+   four.commit("Synthetic fourth evidence"); failedV2(four, /unlisted fourth or renamed committed round/);
+   const bound = fixtureV2({ count: 3 }); bound.record.rounds.push(structuredClone(bound.record.rounds[2])); bound.record.correctionBatches.push({ afterRound: 4, commits: bound.record.correctionBatches[2].commits });
+   bound.refresh(); failedV2(bound, /bounded 2\+1 course/);
+-  for (const path of ["phase-one/round-20261023d.md", "phase-two/round-20261023d.md", "disposition/round-20261023d.json"]) rmSync(join(four.root, four.prefix + path));
++  for (const path of ["phase-one/round-20261125d.md", "phase-two/round-20261125d.md", "disposition/round-20261125d.json"]) rmSync(join(four.root, four.prefix + path));
+   four.commit("Synthetic deleted fourth evidence"); failedV2(four, /unlisted fourth or renamed committed round/); // deleting it cannot erase it
+ });
+ 

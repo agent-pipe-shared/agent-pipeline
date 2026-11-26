@@ -1,0 +1,77 @@
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index c15d98fb1fa502b36858c7179337f98a3a915173..f2935f00060a7c7f6c0d73268cb5b21f90901f12 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -29,6 +29,7 @@ const scriptPath = (name) => join(HERE, name);
+ const SELF = fileURLToPath(import.meta.url);
+ const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+ const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
++const SOURCE_READER_CHECKER = "harness/scripts/check-doc-reader-binding.mjs";
+ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
+ 
+ export const PREPARE_DISPATCH_HELP = `Usage:
+@@ -530,11 +531,22 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
+     return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
+   }
+   const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
++  // C66: the candidate must name a real commit of --root; a mistyped or invented 40-hex id used to pass straight into the plan.
++  const known = runCmd("git", ["-C", root, "cat-file", "-e", `${candidate}^{commit}`]);
++  if (known?.status !== 0) {
++    return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: `--candidate ${candidate} is not a commit of --root; pass the full id printed by git rev-parse HEAD`, repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
++  }
+   let resolvedRelChecker = checkerPath;
+   if (resolvedRelChecker === null) {
+     const listed = runCmd("git", ["-C", root, "ls-files"]);
+     const matches = String(listed.stdout ?? "").split(/\r?\n/u).filter((line) => /(?:^|\/)check-doc-reader-binding\.mjs$/u.test(line));
+-    resolvedRelChecker = matches.length === 1 ? matches[0] : null;
++    // C66: a source checkout may also track archived copies of the checker (evidence snapshots); the canonical
++    // harness/scripts path wins there, and any other ambiguity stops instead of silently degrading to the consumer plan.
++    if (matches.length === 1) resolvedRelChecker = matches[0];
++    else if (matches.includes(SOURCE_READER_CHECKER)) resolvedRelChecker = SOURCE_READER_CHECKER;
++    else if (matches.length > 1) {
++      return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-AMBIGUOUS", reason: `${matches.length} tracked check-doc-reader-binding.mjs files and none at ${SOURCE_READER_CHECKER}`, repair: "pass --checker <repo-relative path of the checker to use>" }, "PREP-READER-CHECKER-AMBIGUOUS");
++    }
+   }
+   const checker = resolvedRelChecker === null ? null : resolve(root, resolvedRelChecker);
+   if (checker === null || !(deps.exists ?? existsSync)(checker)) {
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index db00ed600e94cdcae161707ef9fd91a4cd1e96c6..0df88cf62828900979b0d3fcea46690cbb0ccc68 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -797,6 +797,7 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: prepare-dispatch design-review and re
+   assert.equal(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: r1Text }).findings.length, 0);
+ 
+   const readerSteps = stub({
++    "git -C": { status: 0, stdout: "", stderr: "" },
+     "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-delta-snapshot.v1", deltaEligible: true, changedFiles: ["README.md"], docsetSha256: "f".repeat(64) }),
+   });
+   const rr = runPrepareDispatch(["reader-review", "--root", repo, "--feature", "feat-x", "--candidate", CANDIDATE, "--previous-round", "round-1", "--checker", "tools/check-doc-reader-binding.mjs"], {
+@@ -827,3 +828,28 @@ test("C42-READER-REVIEW-CONSUMER-FALLBACK: consumer repo without tracked check-d
+   assert.equal(explicitMissing.status, "stopped");
+   assert.equal(explicitMissing.stop.code, "PREP-READER-CHECKER-MISSING");
+ });
++
++test("C66-READER-PREP: an unknown candidate stops; archived checker copies never send a source checkout into the consumer plan", () => {
++  const unknown = stub({ "git -C": (n) => (n === 1 ? { status: 128, stdout: "", stderr: "fatal: Not a valid object name" } : { status: 0, stdout: "", stderr: "" }) });
++  const refused = runPrepareDispatch(["reader-review", "--root", ROOT, "--feature", "feat-x", "--candidate", CANDIDATE], { exists: () => true, runCommand: unknown.runCommand });
++  assert.equal(refused.status, "stopped", JSON.stringify(refused));
++  assert.equal(refused.stop.code, "PREP-ARGUMENT");
++  assert.match(refused.stop.reason, /is not a commit of --root/u);
++
++  const listing = "harness/scripts/check-doc-reader-binding.mjs\nspecs/x/base-source/harness/scripts/check-doc-reader-binding.mjs\nspecs/x/postimages/harness/scripts/check-doc-reader-binding.mjs\n";
++  const source = stub({
++    "git -C": (n) => ({ status: 0, stdout: n === 2 ? listing : "", stderr: "" }),
++    "check-doc-reader-binding.mjs": ok({ schema: "pipeline.doc-reader-docset-snapshot.v1", docsetSha256: "e".repeat(64) }),
++  });
++  const bound = runPrepareDispatch(["reader-review", "--root", ROOT, "--feature", "feat-x", "--candidate", CANDIDATE], { exists: () => true, runCommand: source.runCommand });
++  assert.equal(bound.status, "ready", JSON.stringify(bound));
++  assert.equal(bound.checkerBinding, undefined, "the source checker binds; no consumer fallback");
++  assert.equal(bound.docsetSha256, "e".repeat(64));
++  const snapshotCall = source.calls.find((call) => call.key === "check-doc-reader-binding.mjs");
++  assert.ok(snapshotCall.argv[0].endsWith(join("harness", "scripts", "check-doc-reader-binding.mjs")));
++
++  const copiesOnly = stub({ "git -C": (n) => ({ status: 0, stdout: n === 2 ? "a/check-doc-reader-binding.mjs\nb/check-doc-reader-binding.mjs\n" : "", stderr: "" }) });
++  const ambiguous = runPrepareDispatch(["reader-review", "--root", ROOT, "--feature", "feat-x", "--candidate", CANDIDATE], { exists: () => true, runCommand: copiesOnly.runCommand });
++  assert.equal(ambiguous.status, "stopped", JSON.stringify(ambiguous));
++  assert.equal(ambiguous.stop.code, "PREP-READER-CHECKER-AMBIGUOUS");
++});

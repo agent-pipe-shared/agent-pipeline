@@ -1,0 +1,81 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
+index 994c492a55a7b5948fb21641e28e5aab66aac086..51b848abcef3329183e3c64148c5f7ca28c4b35a 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget-checkpoint.test.mjs
+@@ -258,7 +258,7 @@ register("GDBC07", "core: grant records reject malformed, oversized, tampered an
+     record = step.record;
+   }
+   assert.equal(appendGrant({ record, agentId: "ag1", extra: 1, reason: "one too many", grantedAt: "2026-10-05T10:00:00Z" }).code, "grant-record-oversized");
+-  for (const bad of [0, 41, 1.5, "5"]) assert.equal(appendGrant({ agentId: "ag1", extra: bad, reason: "r", grantedAt: "2026-10-05T10:00:00Z" }).code, "grant-extra-out-of-range");
++  for (const bad of [0, 81, 1.5, "5"]) assert.equal(appendGrant({ agentId: "ag1", extra: bad, reason: "r", grantedAt: "2026-10-05T10:00:00Z" }).code, "grant-extra-out-of-range");
+   assert.equal(appendGrant({ agentId: "ag1", extra: 1, reason: "x".repeat(501), grantedAt: "2026-10-05T10:00:00Z" }).code, "grant-reason-invalid");
+   assert.equal(appendGrant({ agentId: "ag1", extra: 1, reason: "line\nbreak", grantedAt: "2026-10-05T10:00:00Z" }).code, "grant-reason-invalid");
+   assert.equal(appendGrant({ agentId: "../ag1", extra: 1, reason: "r", grantedAt: "2026-10-05T10:00:00Z" }).code, "grant-agent-id-invalid");
+@@ -458,7 +458,7 @@ register("GDBC15", "grant script: refuses malformed arguments, an unknown agent
+   const base = ["--agent-id", "s1", "--reason", "why", "--root", root];
+   const code = (extra) => grantDispatchBudget(["--extra", ...extra, ...base]).code;
+   assert.equal(code(["0"]), "extra-out-of-range");
+-  assert.equal(code(["41"]), "extra-out-of-range");
++  assert.equal(code(["81"]), "extra-out-of-range");
+   assert.equal(code(["abc"]), "extra-out-of-range");
+   assert.equal(code(["-3"]), "extra-out-of-range");
+   const missing = grantDispatchBudget(["--extra", "5", "--agent-id", "nope", "--reason", "why", "--root", root]);
+@@ -500,7 +500,7 @@ register("GDBC15", "grant script: refuses malformed arguments, an unknown agent
+     const help = spawnSync(process.execPath, [GRANT_SCRIPT, flag], { cwd: root, encoding: "utf8", timeout: 60000 });
+     assert.equal(help.status, 0, help.stderr);
+     assert.equal(help.stdout, GRANT_USAGE);
+-    assert.match(help.stdout, /--agent-id <id> --extra <1\.\.40> --reason <text>/u);
++    assert.match(help.stdout, /--agent-id <id> --extra <1\.\.80> --reason <text>/u);
+   }
+   assert.equal(grantDispatchBudget(["--help"]).code, "unknown-argument", "the library entry still refuses --help; only the CLI answers it");
+   // The checkpoint notice carries the exact grant line: the Critic tier (maxTurns 65, base 50) has headroom 9, and the line
+@@ -519,11 +519,12 @@ register("GDBC15", "grant script: refuses malformed arguments, an unknown agent
+   assert.equal(checkpointNoticeText({ critic: true, nativeHost: false, count: 40, workingCap: 50, remaining: 10 }).includes("GRANT-COMMAND"), false, "without the field the text is the prior one");
+   // Candidate 21b (Claude greenfield): a headroom of 314 printed `--extra 314`, which the grant script refuses (at most 40 per grant). The line the
+   // notice orders copied verbatim must be one the script accepts, and the text must say the rest needs another grant.
++  // C66 TC1 (PO tile T16): the per-grant ceiling is 80, so a large headroom prints --extra 80 (QG-04 restatement).
+   const large = grantCommandLine({ scriptPath: "/p/s.mjs", rootDir: "/r", agentId: "a", headroom: 314 });
+-  assert.match(large, /--extra 40 --reason/u);
++  assert.match(large, /--extra 80 --reason/u);
+   assert.match(grantCommandLine({ scriptPath: "/p/s.mjs", rootDir: "/r", agentId: "a", headroom: 40 }), /--extra 40 --reason/u);
+   const capped = checkpointNoticeText({ critic: false, nativeHost: false, count: 70, workingCap: 80, remaining: 10, grantCommand: { headroom: 314, line: large } });
+-  assert.match(capped, /it grants 40 calls, the most one grant may add; 314 calls of headroom remain and a grant is repeatable/u);
++  assert.match(capped, /it grants 80 calls, the most one grant may add; 314 calls of headroom remain and a grant is repeatable/u);
+   assert.doesNotMatch(capped, /whole remaining headroom/u);
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+index 339e086b6261ac610df3ab878918d62515e87ab6..219befbb66c59d2f1bc806f085b2c82852517507 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.mjs
+@@ -137,6 +137,8 @@ function packageBindingOptions(root, pkg, agentType) {
+     ...(pkg.documentationModule === undefined ? {} : { documentationModule: pkg.documentationModule }),
+     ...(pkg.modulePlan === undefined ? {} : { modulePlan: pkg.modulePlan }),
+     ...(pkg.parallelCorrection === true ? { parallelCorrection: true } : {}),
++    // C66 TC1 (PO tile T16): the start budget follows the briefed estimate.
++    ...(Number.isInteger(pkg.estimatedToolCalls) ? { estimatedToolCalls: pkg.estimatedToolCalls } : {}),
+   };
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs b/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs
+index e4d75c999a87a7958e90256296e253b9f8fc9264..743b1315a86cbeab27660a2fb155eb520f4a3d17 100644
+--- a/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-budget-grant.mjs
+@@ -5,7 +5,7 @@
+  * working calls to ONE dispatched agent that handed back at its budget
+  * checkpoint (PO decision 2026-10-05, ALFRED-BUDGET-20261005).
+  *
+- *   node dispatch-budget-grant.mjs --agent-id <id> --extra <1..40> --reason <text> [--root <repo>]
++ *   node dispatch-budget-grant.mjs --agent-id <id> --extra <1..80> --reason <text> [--root <repo>]
+  *
+  * The grant is a closed-shape, digest-chained, append-only record under the
+  * git common dir of the repository it runs in:
+@@ -191,7 +191,7 @@ export function grantDispatchBudget(argv, dependencies = {}) {
+ }
+ 
+ // G20-73: a dispatcher's first reflex is --help; answer it instead of refusing it as an unknown argument.
+-export const GRANT_USAGE = "usage: node dispatch-budget-grant.mjs --agent-id <id> --extra <1..40> --reason <text> [--root <repo>]\n"
++export const GRANT_USAGE = "usage: node dispatch-budget-grant.mjs --agent-id <id> --extra <1..80> --reason <text> [--root <repo>]\n"
+   + "Grants extra working calls to one dispatched Claude agent that handed back at its budget checkpoint; resume the same agent with SendMessage afterwards.\n"
+   + "The checkpoint notice gives the child the exact GRANT-COMMAND line (agent id and the remaining headroom); run that line verbatim. "
+   + "--extra above the remaining headroom (working cap plus closing allowance stay below the agent's maxTurns) is refused.\n";

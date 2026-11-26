@@ -1,0 +1,311 @@
+diff --git a/docs/adr/0120-a-partly-usable-split-critic-round-counts-as-round-one.md b/docs/adr/0120-a-partly-usable-split-critic-round-counts-as-round-one.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..726b0d4a29aa29589df9c506a1a404b5a2fb6440
+--- /dev/null
++++ b/docs/adr/0120-a-partly-usable-split-critic-round-counts-as-round-one.md
+@@ -0,0 +1,48 @@
++# A partly usable split Critic round counts as round one
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-26
++
++> **Accepted as ADR-0120 on 2026-11-26.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in
++> tiles on 2026-11-25 after the greenfield 070_10 reports
++> (`specs/sprint-alfred-epic/plans/c66-greenfield-timesinks-plan.md`, section "Critic delta rounds
++> and the toil sweep").
++
++**Status:** accepted (2026-11-26)
++
++**Narrows:** [ADR-0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) (the delta
++scope also carries the unreviewed entries of a partly finalized round).
++
++## Context
++
++The operating model on all three runners is one full Critic on the content at the end, then delta
++rounds only over the areas actually corrected. In one greenfield run the first split round never
++finalized because some child returns were unusable; the packet was released, the course was
++superseded with no registered lineage, and admission numbered the next round as round one, so a
++second full split round ran. In the same run the unusable children had graded the trajectory "not
++verifiable" only because authorship records were missing.
++
++## Decision
++
++1. **Partial finalization.** A split round with at least one usable child return finalizes as a
++   round. Every entry without a usable return is recorded as unreviewed (entry id and paths). The
++   merged verdict of such a round is never a pass; a FAIL child stays FAIL.
++2. **Lineage is kept.** Releasing or superseding a packet that holds usable returns keeps them as
++   lineage. A new full round for that feature needs an explicit full-round confirmation.
++3. **Delta scope.** The next delta round reviews the corrected paths plus every unreviewed entry,
++   the latter against the full range of the first round. Coverage never shrinks; a PO exception
++   under [ADR-0110](0110-a-critic-round-or-split-entry-may-be-skipped-by-a-po-exception.md) stays
++   the only way to skip an entry. The close refuses while an unreviewed entry has no later round
++   covering it.
++4. **Reviewer count follows the diff.** A delta round whose changed paths all lie inside the prior
++   round's finding set runs one Critic; otherwise at most one entry per module with changed files.
++   Unreviewed entries are exempt from the one-Critic collapse.
++5. **Authorship before dispatch.** The Critic preflight refuses, before any child starts, when a
++   Goldfish commit in the reviewed range has neither a dispatch record nor the stripped authorship
++   projection, and names the attest or recover command per commit. A child that failed only on a
++   missing authorship projection is repairable by a same-packet rerun, not a lost round.
++
++## Consequences
++
++One unusable child no longer costs a second full split round. The Critic result format gains an
++optional list of unreviewed entries; older results without it read as before.
+diff --git a/docs/adr/0121-the-design-readiness-course-ends-after-a-pass.md b/docs/adr/0121-the-design-readiness-course-ends-after-a-pass.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..245d7a3f7d04261a569b1e5f947eb4777a805c7a
+--- /dev/null
++++ b/docs/adr/0121-the-design-readiness-course-ends-after-a-pass.md
+@@ -0,0 +1,34 @@
++# The design readiness course ends after a pass
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-26
++
++> **Accepted as ADR-0121 on 2026-11-26.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in a
++> tile on 2026-11-25 after the greenfield 070_10 reports.
++
++**Status:** accepted (2026-11-26)
++
++**Amends:** the PO decision of 2026-11-16 on the readiness review course (one full round and up to
++two delta rounds): the round cap of three stays the ceiling; the course now also ends early.
++
++## Context
++
++In one greenfield run the second and the third readiness round both returned pass on unchanged
++documents. In another, about twenty small stage, hash and commit steps around the readiness rounds
++cost about 26 minutes of main-session ceremony before any code.
++
++## Decision
++
++1. After a round whose verdict is pass, the course is complete unless the PRD, the Spec or a bound
++   companion changed since that pass receipt (digest comparison against the receipt's bound
++   sources). A further round on unchanged documents is refused with `DRR-COURSE-COMPLETE`, whose
++   repair names the next step (`submit-plan` / `present-plan` with the receipts so far). A round
++   after a pass with changed documents stays a delta round.
++2. Writing a receipt can stage exactly the receipt, its bound report and the answer files in one
++   call and print the one commit command.
++3. The receipt schema and the signed design-approval binding are unchanged.
++
++## Consequences
++
++A design phase that passes early saves the remaining reviewer rounds. Tests that expected a delta
++round after a pass on unchanged documents now expect `DRR-COURSE-COMPLETE`.
+diff --git a/docs/adr/0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md b/docs/adr/0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..f440f1898d09625cc767486cbcbe60b5b77d976c
+--- /dev/null
++++ b/docs/adr/0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md
+@@ -0,0 +1,40 @@
++# A Verify result is reused when its product inputs are identical
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-26
++
++> **Accepted as ADR-0122 on 2026-11-26.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in
++> tiles on 2026-11-25 (one Verify per close) and 2026-11-26 (follow-up commits, Critic diagnostic).
++
++**Status:** accepted (2026-11-26)
++
++**Supersedes in part:** [ADR-0104](0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md),
++which kept the exact-commit binding (Option A) and required a stored provenance field and a new ADR
++for any wider reuse. This ADR is that ADR for the cases below; everything else keeps Option A.
++
++## Context
++
++The close ran the full Verify twice for one candidate; a follow-up commit after the close that only
++changed docs or the handover ran it a third time (about two hours each on a large suite); and the
++Critic preparation ran its own suite again for the same candidate.
++
++## Decision
++
++1. **Inside one close.** A passing Verify of the current commit and tree, from an earlier call of
++   the same close, is reused; any other commit, tree, verify command or a failed earlier Verify
++   runs it again. Release mode and `--no-reuse` always run everything.
++2. **Product-identical follower.** A follower commit whose product set is byte-identical to the
++   verified candidate reuses the Verify. The product set is the calibration's product paths
++   (source, tests, configuration); documentation, handover, backlog and evidence paths are outside
++   it. The reuse is recorded in a stored provenance field (the verified commit and tree, the
++   follower commit and the digest of the product set), so the decision can be checked from
++   committed or registered data.
++3. **Critic diagnostic.** The Critic diagnostic may be derived from a Verify receipt of the same
++   commit, tree and exact command. It is then labelled `verify-receipt-derived`, never captured
++   process output; any drift runs the diagnostic suite as before.
++
++## Consequences
++
++A close runs the Verify once and a docs-only follow-up commit costs no Verify. The product set
++becomes a calibration fact the Pipeline relies on; a project that leaves it unset keeps the
++exact-commit binding.
+diff --git a/docs/adr/0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md b/docs/adr/0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..b3bfe553bd7806485f120ed3c137624fc0d14b82
+--- /dev/null
++++ b/docs/adr/0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md
+@@ -0,0 +1,33 @@
++# The Critic fallback acknowledgement rides on the design signature
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-26
++
++> **Accepted as ADR-0123 on 2026-11-26.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in a
++> tile on 2026-11-25 after the greenfield 070_10 reports.
++
++**Status:** accepted (2026-11-26)
++
++**Amends:** [ADR-0110](0110-a-critic-round-or-split-entry-may-be-skipped-by-a-po-exception.md) and
++the caller-authored Critic acknowledgement it relies on: the acknowledgement may be given early.
++
++## Context
++
++In one run the native Critic route was unavailable on the host (a child stdio error), so the
++instruction-bound fallback needed a separate PO acknowledgement signature. It surfaced only about
++1.9 hours into Verify and Critic, while the PO was away.
++
++## Decision
++
++1. The native Critic route is probed at bootstrap or before the design approval, not first at
++   Critic preparation.
++2. When the probe shows the fallback will be needed, the design approval binding carries an
++   optional Critic fallback acknowledgement, so the one design signature covers it. The close
++   accepts that acknowledgement in place of a separate one.
++3. If the route observed at Critic time differs from the acknowledged one, the separate
++   acknowledgement is asked again.
++
++## Consequences
++
++The run asks the PO once less in the middle of implementation. An approval without the optional
++field behaves as before.
+diff --git a/docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md b/docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..91747c465d7c785db5064723f209e2d25b270d82
+--- /dev/null
++++ b/docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md
+@@ -0,0 +1,30 @@
++# Declared generated output is not a dirty baseline
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-26
++
++> **Accepted as ADR-0124 on 2026-11-26.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in a
++> tile on 2026-11-25 after the greenfield 070_10 reports.
++
++**Status:** accepted (2026-11-26)
++
++## Context
++
++In one run a shared generated build output serialised two corrections with disjoint write scopes:
++the dirty output stopped the second dispatch with a dirty-baseline refusal, and the orchestrating
++session rebuilt the output itself in an orchestrator commit. In another run the orchestrating
++session committed generated output under a stage-0 trailer.
++
++## Decision
++
++1. A dispatch package may declare generated paths. A declared generated path does not count as a
++   dirty baseline at dispatch start.
++2. One build-last step regenerates the declared output: a Goldfish or a deterministic build command
++   named in the package, never the orchestrating session.
++3. The orchestrating session builds no product output, in line with EL-01 and
++   [ADR-0119](0119-a-product-edit-with-no-active-feature-is-refused.md).
++
++## Consequences
++
++Disjoint corrections no longer wait for each other because of shared generated output. A package
++without the field behaves as before.
+diff --git a/docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md b/docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md
+new file mode 100644
+index 0000000000000000000000000000000000000000..c09ee2b30bb80fcdb358916581ffe342d1f3403b
+--- /dev/null
++++ b/docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md
+@@ -0,0 +1,29 @@
++# Codex onboarding allows read-only Pipeline scripts
++
++> Agent-Pipeline · Sprint Alfred · as of 2026-11-26
++
++> **Accepted as ADR-0125 on 2026-11-26.** Numbered in the act of acceptance per
++> [ADR-0069](0069-adr-numbers-are-allocated-at-acceptance.md) Decision 2. Decided by the PO in a
++> tile on 2026-11-26 after the greenfield 070_10 reports.
++
++**Status:** accepted (2026-11-26)
++
++**Keeps:** the decision of 2026-11-08 that the Codex sandbox stays strict.
++
++## Context
++
++In one Codex run 255 automatic reviewer checks (about 22.6 million tokens, about 13 minutes and one
++8-minute stall) came from Pipeline scripts that only read state, running as escalated commands.
++
++## Decision
++
++1. Codex onboarding ships a Pipeline-owned rules file that admits a fixed list of read-only
++   Pipeline script verbs (status, inspect, readback, probe and similar) without escalation.
++2. Every script call that writes state, signs, commits or pushes stays escalated; the list is
++   closed and names verbs, not whole scripts.
++3. The sandbox mode itself is unchanged.
++
++## Consequences
++
++Pure reads no longer cost reviewer turns on Codex. The host layout check admits the new rules file
++in the project's Codex directory. The behaviour is proven only on a Codex host.
+diff --git a/docs/adr/README.md b/docs/adr/README.md
+index f476ddfe2c89ed2e8c25192a3af8905b1b9a9532..65c6daf3843de6d441ecf947d6d0f034db0aa330 100644
+--- a/docs/adr/README.md
++++ b/docs/adr/README.md
+@@ -110,7 +110,7 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0101](0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md) | The stage-0 fast path admits small changes with tests, at any rigor | accepted | 2026-11-14 |
+ | [0102](0102-the-main-session-is-reminded-to-work-in-parallel.md) | The main session is reminded to work in parallel | accepted | 2026-11-14 |
+ | [0103](0103-the-close-scans-infrastructure-files-with-trivy-and-blocks-only-new-findings.md) | The close scans infrastructure files with Trivy and blocks only new findings | accepted | 2026-11-14 |
+-| [0104](0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md) | An evidence-only follower commit and what a Verify result covers (Option A kept: the exact-commit binding stays; Option B needs a stored provenance field and a new ADR) | accepted | 2026-11-18 |
++| [0104](0104-an-evidence-only-follower-commit-and-what-a-verify-result-covers.md) | An evidence-only follower commit and what a Verify result covers (Option A kept: the exact-commit binding stays; Option B needs a stored provenance field and a new ADR) | accepted; superseded in part by 0122 (product-identical follower reuse) | 2026-11-18 |
+ | [0105](0105-a-prd-may-name-its-user-documentation-the-review-asks-and-the-close-offers-one-reader-review.md) | A PRD may name its user documentation; the review asks and the close offers one reader review, and neither blocks | accepted | 2026-11-19 |
+ | [0106](0106-product-acceptance-in-signature-mode-is-a-signed-proof.md) | Product acceptance in signature mode is a signed proof (stage 1, local; stage 2 needs PO decisions) | accepted | 2026-11-20 |
+ | [0107](0107-layer-order-facade-policy-and-test-import-rule.md) | The layer order, the facade policy, no file moves, and the test-import rule (option O1; the check change that implements it is a prerequisite of the layer-module transaction, not part of this ADR) | accepted | 2026-11-20 |
+@@ -122,10 +122,16 @@ The candidate ADR-1…9 correspond to 0001…0009; the "ADR-10/ADR-11" required
+ | [0113](0113-closed-feature-artifacts-are-permanently-write-protected-and-no-feature-product-edits-warn.md) | Closed-feature artifacts (`spec.md`, PRD, acceptance file) are permanently write-protected; product-code edits with no active feature are admitted with a warning naming feature start or `mini`, while handover/backlog/docs stay silent | accepted; the no-feature product-edit warning superseded by 0119 | 2026-11-21 |
+ | [0114](0114-parallel-correction-goldfish-are-admitted-across-disjoint-architecture-modules.md) | Parallel Correction Goldfish are admitted when every finding is local to one module and architecture ownership separates the modules; `dispatch-briefing.mjs` enforces module-local non-overlapping ownership, otherwise one Correction Goldfish takes the batch | accepted | 2026-11-21 |
+ | [0115](0115-mid-flight-runner-handover-and-po-rebound-critic-packets.md) | Mid-flight runner handover classifies state across Claude, Codex and Antigravity and rebinds open claimed Critic packets (preserving settled split returns) only with PO approval (`runner-switch.mjs`) | accepted | 2026-11-21 |
+-| [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic delta scope boundary and auto-stripped authorship evidence | accepted | 2026-11-22 |
++| [0116](0116-re-critic-delta-scope-and-stripped-authorship-evidence.md) | Re-Critic delta scope boundary and auto-stripped authorship evidence | accepted; delta scope narrowed by 0120 | 2026-11-22 |
+ | [0117](0117-po-trust-anchor-rotation.md) | Attended PO trust-anchor rotation command (`po-human-approval.mjs rotate-trust-anchor`) with current-key signature and lost-key recovery | accepted | 2026-11-23 |
+ | [0118](0118-three-update-channels-on-the-published-main-line.md) | Three update channels on `main`: alpha is the `main` tip, beta the highest reachable `vX.Y.Z-beta.N` tag, stable the highest reachable final tag; supersedes 0078 | accepted | 2026-11-25 |
+ | [0119](0119-a-product-edit-with-no-active-feature-is-refused.md) | A product edit with no active feature is refused (`gates.dev-plan` blocking), naming feature or `mini` start; stage-0 applies only inside a feature; supersedes the warning of 0113 Decision 2 | accepted | 2026-11-25 |
++| [0120](0120-a-partly-usable-split-critic-round-counts-as-round-one.md) | A partly usable split Critic round counts as round one: unreviewed entries are listed and carried into the delta round, lineage survives release, reviewer count follows the diff, authorship is checked before dispatch; narrows 0116 | accepted | 2026-11-26 |
++| [0121](0121-the-design-readiness-course-ends-after-a-pass.md) | The design readiness course ends after a pass unless the PRD, Spec or a bound companion changed (`DRR-COURSE-COMPLETE`); the cap of three stays the ceiling | accepted | 2026-11-26 |
++| [0122](0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md) | A Verify result is reused inside one close, for a follower commit with a byte-identical calibration product set (stored provenance), and as a `verify-receipt-derived` Critic diagnostic; supersedes 0104 in part | accepted | 2026-11-26 |
++| [0123](0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md) | The native Critic route is probed early and the fallback acknowledgement may ride on the design signature; a changed route asks again | accepted | 2026-11-26 |
++| [0124](0124-declared-generated-output-is-not-a-dirty-baseline.md) | Declared generated output is not a dirty baseline; one build-last step regenerates it; the orchestrating session builds no product output | accepted | 2026-11-26 |
++| [0125](0125-codex-onboarding-allows-read-only-pipeline-scripts.md) | Codex onboarding allows a closed list of read-only Pipeline script verbs without escalation; writes, signatures, commits and pushes stay escalated; the sandbox stays strict | accepted | 2026-11-26 |
+ | [0067](0067-tri-runner-antigravity-integration.md) | Elevate Google Antigravity CLI (`agy`) with Gemini models to a full 3rd runner with hard hook enforcement, headless dispatch and honest profile mapping, extending ADR-0051/0057 | accepted | 2026-08-22 |
+ | [0068](0068-backlog-ledger-merge-semantics.md) | Merging two parallel sprints' backlog ledgers: one active chain with archived, integrity-checked siblings; amendments become status-neutral and bind their target by `entryHash` rather than by physical sequence | accepted | 2026-08-27 |
+ | [0069](0069-adr-numbers-are-allocated-at-acceptance.md) | ADR numbers are allocated at acceptance into the trunk, never at drafting time, and carry no sprint prefix; duplicates are a hard Verify failure, and an existing collision is resolved by reference load with a forwarding line rather than by rewriting archives | accepted | 2026-08-27 |
+@@ -233,6 +239,12 @@ Architecture Decision Records der Agent-Pipeline. Die ADRs formalisieren das kan
+ | [0117](0117-po-trust-anchor-rotation.md) | Begleitetes Kommando zur PO-Trust-Anchor-Rotation (`po-human-approval.mjs rotate-trust-anchor`) mit Altschlüssel-Signatur und Lost-Key-Recovery | akzeptiert | 2026-11-23 |
+ | [0118](0118-three-update-channels-on-the-published-main-line.md) | Drei Update-Kanäle auf `main`: Alpha ist die `main`-Spitze, Beta der höchste erreichbare `vX.Y.Z-beta.N`-Tag, Stable der höchste erreichbare finale Tag; ersetzt 0078 | akzeptiert | 2026-11-25 |
+ | [0119](0119-a-product-edit-with-no-active-feature-is-refused.md) | Ein Produkt-Edit ohne aktives Feature wird abgewiesen (`gates.dev-plan` blocking) und nennt den Feature- oder `mini`-Start; Stage-0 gilt nur innerhalb eines Features; ersetzt die Warnung aus 0113 Entscheidung 2 | akzeptiert | 2026-11-25 |
++| [0120](0120-a-partly-usable-split-critic-round-counts-as-round-one.md) | Eine teilweise brauchbare Split-Critic-Runde zählt als Runde eins: ungeprüfte Einträge werden gelistet und in die Delta-Runde getragen, die Lineage überlebt die Freigabe, die Prüferzahl folgt dem Diff, Authorship wird vor dem Dispatch geprüft; verengt 0116 | akzeptiert | 2026-11-26 |
++| [0121](0121-the-design-readiness-course-ends-after-a-pass.md) | Der Design-Readiness-Kurs endet nach einem Pass, außer PRD, Spec oder ein gebundener Begleiter hat sich geändert (`DRR-COURSE-COMPLETE`); die Obergrenze von drei bleibt | akzeptiert | 2026-11-26 |
++| [0122](0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md) | Ein Verify-Ergebnis wird innerhalb eines Close, für einen Folge-Commit mit byte-gleichem Kalibrierungs-Produktsatz (gespeicherte Provenienz) und als `verify-receipt-derived` Critic-Diagnose wiederverwendet; ersetzt 0104 teilweise | akzeptiert | 2026-11-26 |
++| [0123](0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md) | Die native Critic-Route wird früh geprüft und die Fallback-Bestätigung darf mit der Design-Signatur kommen; eine geänderte Route fragt erneut | akzeptiert | 2026-11-26 |
++| [0124](0124-declared-generated-output-is-not-a-dirty-baseline.md) | Deklarierte generierte Ausgabe ist keine schmutzige Ausgangslage; ein Build-last-Schritt erzeugt sie neu; die orchestrierende Session baut keine Produktausgabe | akzeptiert | 2026-11-26 |
++| [0125](0125-codex-onboarding-allows-read-only-pipeline-scripts.md) | Das Codex-Onboarding erlaubt eine geschlossene Liste lesender Pipeline-Skript-Verben ohne Eskalation; Schreiben, Signieren, Commits und Pushes bleiben eskaliert; die Sandbox bleibt strikt | akzeptiert | 2026-11-26 |
+ 
+ ## Wiedervorlagen
+ 
+diff --git a/governance/observation-doc-governance.json b/governance/observation-doc-governance.json
+index 0c28f45717f9b9e34b41e496513f2dd9e909c1c7..abbd0be2387fdbe548520f567805ac8ce4316cc7 100644
+--- a/governance/observation-doc-governance.json
++++ b/governance/observation-doc-governance.json
+@@ -325,6 +325,12 @@
+           "docs/adr/0117-po-trust-anchor-rotation.md",
+           "docs/adr/0118-three-update-channels-on-the-published-main-line.md",
+           "docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md",
++          "docs/adr/0120-a-partly-usable-split-critic-round-counts-as-round-one.md",
++          "docs/adr/0121-the-design-readiness-course-ends-after-a-pass.md",
++          "docs/adr/0122-a-verify-result-is-reused-when-its-product-inputs-are-identical.md",
++          "docs/adr/0123-the-critic-fallback-acknowledgement-rides-on-the-design-signature.md",
++          "docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md",
++          "docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md",
+           "docs/adr/README.md"
+         ]
+       },
