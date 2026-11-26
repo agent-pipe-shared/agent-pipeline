@@ -110,9 +110,14 @@ test("a later git add segment is still checked", () => {
   assert.equal(guard("git add .env.example && git add .env").code, 2);
 });
 
-test("git add . and -A behave as before (allowed by GG-11)", () => {
-  assert.equal(guard("git add .").code, 0);
-  assert.equal(guard("git add -A").code, 0);
+test("git add . and -A are not GG-11 matches; GG-23 refuses them (PO decision 2026-11-25, ADR-0013 union)", () => {
+  const dot = guard("git add .");
+  const all = guard("git add -A");
+  assert.equal(dot.code, 2);
+  assert.equal(all.code, 2);
+  assert.doesNotMatch(`${dot.stderr ?? ""}${dot.stdout ?? ""}`, /GG-11/);
+  assert.doesNotMatch(`${all.stderr ?? ""}${all.stdout ?? ""}`, /GG-11/);
+  assert.equal(guard("git add -- src/a.mjs").code, 0);
 });
 
 test("global-option interposition does not bypass", () => {
