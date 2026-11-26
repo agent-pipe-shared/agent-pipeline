@@ -9,11 +9,12 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
+import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
 import { ROLE_DISPATCH_REQUEST_SCHEMA } from "../lib/role-dispatch-preflight.mjs";
 import { prepareFromRequest } from "./antigravity-native-dispatch-prepare.mjs";
 
@@ -100,4 +101,75 @@ test("A4: a long list is bounded and the CLI never counts its own request file",
   assert.equal(output.untrackedBeforeBranch.count, 8, "the request file the agent itself wrote is not one of the files to resolve");
   assert.equal(output.untrackedBeforeBranch.files.length, 5);
   assert.ok(!output.untrackedBeforeBranch.files.includes("agy-request.json"));
+}));
+
+// C66 WP-12 (S4 change C, Antigravity half; criterion AC-175): the prompt of a prepared call comes from the prepared briefing file, not from the
+// coordinator's retyping. `promptFile` names that file; a prompt typed next to it that differs is refused here with both digests, so a typing
+// error costs seconds and not a child that bootstraps on the wrong commit id.
+const PROMPT_TEXT = "Inspect input-a.txt. Model: gemini-3.7; Ruleset-SHA: local.\n";
+
+function fileRequest(root, { promptFile = "scratch/briefing.md", text = PROMPT_TEXT, write = true } = {}) {
+  if (write) {
+    mkdirSync(join(root, "scratch"), { recursive: true });
+    writeFileSync(join(root, promptFile), text);
+  }
+  const request = flatRequest(root, { Prompt: text });
+  delete request.Prompt;
+  delete request.packets[0].prompt;
+  return { ...request, promptFile };
+}
+
+test("WP-12: promptFile supplies the Prompt and the packet prompt; the answer names the file digest and the admission check accepts the call", () => withRepository((root) => {
+  const result = prepareFromRequest(fileRequest(root), root);
+  assert.equal(result.status, "prepared", JSON.stringify(result));
+  assert.equal(result.promptFile, "scratch/briefing.md");
+  assert.equal(result.promptSha256, hash(PROMPT_TEXT));
+  assert.equal(result.invocation.Prompt, PROMPT_TEXT, "the invocation carries the file's bytes unchanged");
+  assert.equal(Object.hasOwn(result.invocation, "promptFile"), false, "promptFile is a request field, never a host argument");
+  const verdict = verifyAntigravityNativeDispatch({ root, nativeSubagents: [result.invocation], callShape: "flat" });
+  assert.equal(verdict.status, "prepared", JSON.stringify(verdict));
+  assert.equal(verdict.packets[0].prompt, PROMPT_TEXT, "the packet prompt came from the same file");
+}));
+
+test("WP-12: an inline prompt that differs from promptFile is refused with the digest it expected and the digest it got; an equal one is prepared", () => withRepository((root) => {
+  const retyped = PROMPT_TEXT.replace("local", "locql");
+  for (const where of ["Prompt", "packet"]) {
+    const request = fileRequest(root);
+    if (where === "Prompt") request.Prompt = retyped; else request.packets[0].prompt = retyped;
+    const result = prepareFromRequest(request, root);
+    assert.equal(result.status, "rejected", where);
+    assert.equal(result.code, "AGY-NATIVE-PROMPT-FILE-MISMATCH", where);
+    assert.equal(result.expectedSha256, hash(PROMPT_TEXT), where);
+    assert.equal(result.gotSha256, hash(retyped), where);
+    assert.match(result.repair, /promptFile/u, where);
+    assert.equal(verifyAntigravityNativeDispatch({ root, nativeSubagents: [{ TypeName: "consult-advisor", Role: "Advisor", Prompt: retyped, Model: "pro" }], callShape: "flat" }).code, "AGY-NATIVE-ARTIFACT-MISSING", `${where}: a refused preparation publishes nothing`);
+  }
+  const equal = { ...fileRequest(root), Prompt: PROMPT_TEXT };
+  equal.packets[0].prompt = PROMPT_TEXT;
+  assert.equal(prepareFromRequest(equal, root).status, "prepared", "an inline prompt equal to the file is the same prompt");
+}));
+
+test("WP-12: a promptFile that is absolute, outside the root, missing, a directory, a symlink or too large is refused; a batch with promptFile keeps its shape refusal", () => withRepository((root) => {
+  mkdirSync(join(root, "scratch", "a-dir"), { recursive: true });
+  symlinkSync(join(root, "input-a.txt"), join(root, "scratch", "link.md"));
+  writeFileSync(join(root, "scratch", "big.md"), "x".repeat(1024 * 1024 + 1));
+  for (const promptFile of [join(root, "scratch", "briefing.md"), "../outside.md", "scratch/missing.md", "scratch/a-dir", "scratch/link.md", "scratch/big.md", ""]) {
+    const result = prepareFromRequest(fileRequest(root, { promptFile, write: false }), root);
+    assert.equal(result.status, "rejected", promptFile);
+    assert.equal(result.code, "AGY-NATIVE-PROMPT-FILE", promptFile);
+  }
+  const flat = fileRequest(root);
+  const { TypeName, Role, Model, promptFile } = flat;
+  const batch = { packets: flat.packets, Subagents: [{ TypeName, Role, Prompt: PROMPT_TEXT, Model }], promptFile };
+  assert.equal(prepareFromRequest(batch, root).code, "AGY-NATIVE-REQUEST-SHAPE");
+}));
+
+test("WP-12: the CLI prepares a promptFile request and prints the file digest", () => withRepository((root) => {
+  writeFileSync(join(root, "agy-request.json"), `${JSON.stringify(fileRequest(root))}\n`);
+  const run = spawnSync(process.execPath, [prepareScript, "prepare", "--root", root, "--request", "agy-request.json"], { cwd: root, encoding: "utf8", shell: false });
+  assert.equal(run.status, 0, run.stderr);
+  const output = JSON.parse(run.stdout);
+  assert.equal(output.status, "prepared");
+  assert.equal(output.promptSha256, hash(PROMPT_TEXT));
+  assert.match(spawnSync(process.execPath, [prepareScript, "--help"], { encoding: "utf8" }).stdout, /promptFile/u, "the usage names the field");
 }));

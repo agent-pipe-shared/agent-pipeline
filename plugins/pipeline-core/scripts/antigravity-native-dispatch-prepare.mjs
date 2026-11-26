@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: SUL-1.0
 
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 
@@ -29,10 +30,67 @@ function untrackedBeforeBranch(root, nativeSubagents, exceptRelativePath) {
   };
 }
 
-export function prepareFromRequest(value, root = value?.root, { requestPath = null } = {}) {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+const rejection = (code, extra = {}) => ({ status: "rejected", code, ...extra, modelCalls: 0, launcherCalls: 0 });
+
+/**
+ * C66 WP-12 (S4 change C, Antigravity half). A flat request may name `promptFile`, a repository-relative regular file: its bytes become the
+ * `Prompt` of the call and the `prompt` of its packet, so nobody retypes a briefing. A `Prompt` or packet `prompt` typed next to it that differs
+ * is refused with both digests, before any child starts. Contained exactly like the request file (inside the root, no symlink, at most 1 MiB).
+ */
+function applyPromptFile(value, root) {
+  const spelled = value.promptFile;
+  let text;
+  try {
+    const physicalRoot = realpathSync(resolve(root));
+    const lexical = resolve(physicalRoot, spelled);
+    const rel = relative(physicalRoot, lexical);
+    if (typeof spelled !== "string" || spelled === "" || isAbsolute(spelled) || rel === "" || rel === ".." || rel.startsWith(`..${sep}`) || isAbsolute(rel)) throw new Error("outside");
+    const stat = lstatSync(lexical);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024 || realpathSync(lexical) !== lexical) throw new Error("not a plain file");
+    const bytes = readFileSync(lexical);
+    text = bytes.toString("utf8");
+    // The digest is of the file's bytes (it equals `sha256sum`), so the bytes must survive the round trip through a string unchanged.
+    if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("not UTF-8");
+  } catch {
+    return rejection("AGY-NATIVE-PROMPT-FILE", { field: "promptFile", repair: "name a repository-relative regular file (no symlink, at most 1 MiB, inside the root) that holds the exact prompt, e.g. the briefing file the generator wrote under scratch/" });
+  }
+  const expectedSha256 = sha256(text);
+  const typed = [value.Prompt, ...(Array.isArray(value.packets) ? value.packets.map((packet) => packet?.prompt) : [])].filter((prompt) => prompt !== undefined);
+  const differing = typed.find((prompt) => prompt !== text);
+  if (differing !== undefined) {
+    return rejection("AGY-NATIVE-PROMPT-FILE-MISMATCH", {
+      field: value.Prompt !== undefined && value.Prompt !== text ? "Prompt" : "packets.prompt",
+      expectedSha256,
+      gotSha256: typeof differing === "string" ? sha256(differing) : null,
+      repair: "delete `Prompt` and every packet `prompt` from the request and keep only `promptFile`: the prepare step then takes the prompt from that file byte for byte, so nothing is retyped",
+    });
+  }
+  const { promptFile, ...rest } = value;
+  return {
+    value: { ...rest, Prompt: text, ...(Array.isArray(value.packets) ? { packets: value.packets.map((packet) => (packet !== null && typeof packet === "object" && !Array.isArray(packet) ? { ...packet, prompt: text } : packet)) } : {}) },
+    promptFile: spelled,
+    promptSha256: expectedSha256,
+  };
+}
+
+export function prepareFromRequest(requested, root = requested?.root, { requestPath = null } = {}) {
+  if (requested === null || typeof requested !== "object" || Array.isArray(requested)) {
     return { status: "rejected", code: "AGY-NATIVE-REQUEST-SHAPE", modelCalls: 0, launcherCalls: 0 };
   }
+  let value = requested;
+  let promptEvidence = null;
+  if (Object.hasOwn(requested, "promptFile") && !Object.hasOwn(requested, "Subagents")) {
+    const applied = applyPromptFile(requested, root);
+    if (applied.status === "rejected") return applied;
+    ({ value } = applied);
+    promptEvidence = { promptFile: applied.promptFile, promptSha256: applied.promptSha256 };
+  }
+  const prepared = prepareFromShape(value, root, requestPath);
+  return promptEvidence !== null && prepared.status === "prepared" ? { ...prepared, ...promptEvidence } : prepared;
+}
+
+function prepareFromShape(value, root, requestPath) {
   const flatFields = ["TypeName", "Role", "Prompt", "Model", "Workspace"];
   const hasBatch = Object.hasOwn(value, "Subagents");
   const hasFlat = flatFields.some((field) => Object.hasOwn(value, field));
@@ -85,6 +143,10 @@ The request file holds one JSON object: "packets" (one per child), optional "roo
 or the flat fields "TypeName", "Role", "Prompt" and optional "Model" and "Workspace". The two shapes cannot be mixed.
 Each packet: "schema" (pipeline.role-dispatch-request.v1), "dispatchId", "transport" ("antigravity"), "role", "prompt",
 "candidate" {"commit","tree"}, "requiredPaths", "requiredPathSha256", "resultDestination" ({"kind":"return"}).
+
+Optional "promptFile" (flat shape only): a repository-relative regular file whose bytes become "Prompt" and every packet "prompt", so nothing
+is retyped. Leave "Prompt" and the packet "prompt" out; one that differs from the file is refused with both digests (AGY-NATIVE-PROMPT-FILE-MISMATCH).
+The prepared answer then names "promptFile" and "promptSha256".
 
 The whole route, with an example packet: skills/pipeline-start/references/antigravity-native-dispatch.md
 `;

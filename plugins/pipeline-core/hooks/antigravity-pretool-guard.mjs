@@ -3,7 +3,7 @@
 
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
@@ -18,7 +18,7 @@ import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFai
 import { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR } from "../lib/guard/po-commands.mjs";
 import { commandIsGitPush } from "../lib/git-cmd.mjs";
 import { classifyGhCommand } from "../lib/gh-cmd.mjs";
-import { verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
 import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
 import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
@@ -61,6 +61,44 @@ function boundedSpawn(executable, args, options, { capMs, reserveMs }) {
     ...options,
     timeout: Math.max(1, Math.min(capMs, available)),
   });
+}
+
+/**
+ * C66 WP-12 (S4 change C, Antigravity half). Read-only, bounded and advisory: when a call is refused AGY-NATIVE-ARTIFACT-MISSING, find the ONE
+ * prepared, unexpired artifact of this repository whose entries equal the call's except for the Prompt and say which digest it expected, which
+ * it received and where the two first differ. Never consumes or renames an artifact, never prints prompt text, and any failure returns "" so
+ * the refusal keeps today's text.
+ */
+function nativePromptMismatchHint(root, nativeSubagents, callShape) {
+  try {
+    const physicalRoot = realpathSync(resolve(root));
+    const commonDir = resolveGitCommonDir(physicalRoot);
+    if (commonDir === null) return "";
+    const { artifactDirectory, sha256 } = antigravityNativeDispatchInternals;
+    const directory = artifactDirectory(commonDir);
+    const prefix = `${sha256(physicalRoot)}-`;
+    const withoutPrompt = ({ Prompt, ...rest }) => JSON.stringify(rest);
+    const matches = [];
+    for (const name of readdirSync(directory).filter((entry) => entry.startsWith(prefix) && entry.endsWith(".json")).slice(0, 64)) {
+      const path = join(directory, name);
+      if (statSync(path).size > 1024 * 1024) continue;
+      const { artifactSha256, ...body } = JSON.parse(readFileSync(path, "utf8"));
+      const prepared = body.nativeSubagents;
+      if (sha256(JSON.stringify(body)) !== artifactSha256 || body.callShape !== callShape || !(body.expiresAtEpochMs >= Date.now())
+        || !Array.isArray(prepared) || prepared.length !== nativeSubagents.length
+        || !prepared.every((entry, index) => withoutPrompt(entry) === withoutPrompt(nativeSubagents[index]))) continue;
+      const differing = prepared.map((entry, index) => ({ entry, index })).filter(({ entry, index }) => entry.Prompt !== nativeSubagents[index].Prompt);
+      if (differing.length > 0) matches.push(differing);
+    }
+    if (matches.length !== 1) return "";
+    return matches[0].slice(0, 5).map(({ entry, index }) => {
+      const expected = String(entry.Prompt);
+      const received = String(nativeSubagents[index].Prompt);
+      let offset = 0;
+      while (offset < expected.length && offset < received.length && expected[offset] === received[offset]) offset += 1;
+      return `Prompt check, entry ${index} (${entry.TypeName}): the prepared Prompt is ${expected.length} characters, sha256 ${sha256(expected)}; the Prompt received is ${received.length} characters, sha256 ${sha256(received)}; they first differ at character ${offset}. Pass the prepared Prompt byte for byte (the invocation of the prepared answer). To retype nothing, prepare with a request that names promptFile: the prepare step then reads the Prompt from that file.`;
+    }).join("\n");
+  } catch { return ""; }
 }
 
 process.on("uncaughtException", (error) => {
@@ -453,6 +491,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
     // A bare `--by <name>` carries none of them and stays refused here.
     const proofBearingRoute = isLifecycleTool
       && /(?:^|\s)--(?:design-approval-request|design-workflow-approval-request|bootstrap-acknowledgement-receipt|mini-plan-approval-request)\s+\S/u.test(command);
+    // C66 WP-12 / F37b: a request, receipt or proof flag on an argv the closed check refused (an invented `--design-approval-proof`, a repeated
+    // flag, a foreign script, a `=` spelling) is the agent using the proof route wrongly, not a self-approval attempt: name the cause and the repair.
+    const proofShapedFlag = /(?:^|\s)--[A-Za-z0-9-]*(?:approval|proof|receipt)[A-Za-z0-9-]*(?:=|\s|$)/u.test(command);
+    if (!globalChatAttribution && !proofBearingRoute && proofShapedFlag) {
+      deny("BLOCKED (PO Gate): approve-plan refused: its argv is not the closed proof-bearing form the lifecycle admission accepts (extra or unknown flag; run exactly the nextAction argv that `pipeline-state.mjs inspect` prints, adding or changing nothing). 'approve-plan' is an explicit Human/PO decision; the PO signs the request out of band and inspect offers the exact command to run afterwards.");
+    }
     if (!globalChatAttribution && !proofBearingRoute) {
       deny("BLOCKED (PO Gate): Agent self-approval prohibited. 'approve-plan' is an explicit Human/PO decision. You must present the PRD and Technical Specification to the user in chat and request approval. The user must approve the plan by running: pipeline-state approve-plan --by <name> (or, once the PO has signed the design-approval request, run the exact `approve-plan --design-approval-request <request>` command that inspect offers)");
     }
@@ -572,7 +616,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
       callShape: normalized.nativeCallShape,
     });
     if (nativeVerdict.status !== "prepared") {
-      deny(`BLOCKED (Antigravity dispatch preflight): ${nativeVerdict.code}: the complete invoke_subagent batch must be prepared and candidate-bound before launch.\n${nativeDispatchPreparationGuidance(projectRoot, nativeVerdict.code)}`);
+      deny(`BLOCKED (Antigravity dispatch preflight): ${nativeVerdict.code}: the complete invoke_subagent batch must be prepared and candidate-bound before launch.\n${nativeDispatchPreparationGuidance(projectRoot, nativeVerdict.code)}${nativeVerdict.code === "AGY-NATIVE-ARTIFACT-MISSING" ? `\n${nativePromptMismatchHint(projectRoot, normalized.nativeSubagents, normalized.nativeCallShape)}`.trimEnd() : ""}`);
     }
   }
 

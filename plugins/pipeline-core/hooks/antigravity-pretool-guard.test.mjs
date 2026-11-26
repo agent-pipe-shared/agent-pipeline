@@ -1204,6 +1204,53 @@ check("17 Antigravity admits the design-workflow request and the bootstrap ackno
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+// C66 WP-12 / greenfield F37b: an approve-plan whose argv names a request, receipt or proof flag but fails the closed argv check (an invented flag such
+// as --design-approval-proof, a repeated flag, a foreign script, an unrecognised request path, a `=` spelling) is the agent trying to use the proof
+// route, not a self-approval attempt. Its refusal names the real cause and the one repair, the nextAction argv that `pipeline-state.mjs inspect`
+// prints. A genuine self-approval (a bare approve-plan, an agent-supplied `--by` and nothing proof-shaped) keeps its refusal text.
+check("WP-12 F37b: a closed-argv failure on a proof-shaped approve-plan names the extra or unknown flag and the inspect nextAction, not self-approval", () => {
+  const { root, requestPath, prefix, digest } = designApprovalFixture();
+  try {
+    writeFileSync(join(root, "pipeline-state.mjs"), "// foreign script\n");
+    const miniRequest = `scratch/mini-plan-approval-request-${digest}.json`;
+    writeFileSync(join(root, miniRequest), "{}\n");
+    for (const command of [
+      `${prefix} approve-plan --by 'Agent' --mini-plan-approval-request ${miniRequest}`,
+      `${prefix} approve-plan --design-approval-request ${requestPath} --design-approval-proof scratch/design-approval-proof-${digest}.json`,
+      `${prefix} approve-plan --design-approval-proof scratch/design-approval-proof-${digest}.json --design-approval-request ${requestPath}`,
+      `${prefix} approve-plan --by 'Agent' --design-approval-proof scratch/design-approval-proof-${digest}.json`,
+      `${prefix} approve-plan --design-approval-proof scratch/design-approval-proof-${digest}.json`,
+      `${prefix} approve-plan --design-approval-request=${requestPath}`,
+      `${prefix} approve-plan --design-approval-request ${requestPath} --design-approval-request ${requestPath}`,
+      `${prefix} approve-plan --design-approval-request ${requestPath} --root /elsewhere`,
+      `node ${JSON.stringify(join(root, "pipeline-state.mjs"))} approve-plan --design-approval-request ${requestPath}`,
+    ]) {
+      const res = decision(run({ toolCall: { name: "run_command", args: { CommandLine: command } } }, root));
+      assert.equal(res.decision, "deny", `${command}: ${JSON.stringify(res)}`);
+      assert.match(res.reason, /extra or unknown flag/u, command);
+      assert.match(res.reason, /run exactly the nextAction argv that `pipeline-state\.mjs inspect` prints/u, command);
+      assert.doesNotMatch(res.reason, /Agent self-approval prohibited/u, command);
+      assert.match(res.reason, /'approve-plan' is an explicit Human\/PO decision/u, `${command}: the Human/PO sentence stays`);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("WP-12 F37b: a genuine self-approval attempt (an agent-supplied --by, a bare approve-plan, nothing proof-shaped) keeps the self-approval refusal", () => {
+  const { root, prefix } = designApprovalFixture();
+  try {
+    for (const command of [
+      `${prefix} approve-plan --by 'Agent'`,
+      `${prefix} approve-plan --by 'PO chat acknowledgement' --note x`,
+      `${prefix} approve-plan`,
+    ]) {
+      const res = decision(run({ toolCall: { name: "run_command", args: { CommandLine: command } } }, root));
+      assert.equal(res.decision, "deny", `${command}: ${JSON.stringify(res)}`);
+      assert.match(res.reason, /Agent self-approval prohibited/u, command);
+      assert.doesNotMatch(res.reason, /extra or unknown flag/u, command);
+    }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 check("17 Antigravity gives the cold lifecycle readback room inside the manifest's own hook timeout", () => {
   const source = readFileSync(join(pluginRoot, "hooks", "antigravity-pretool-guard.mjs"), "utf8");
   const budget = Number(/const HOOK_BUDGET_MS = ([\d_]+);/u.exec(source)?.[1]?.replaceAll("_", ""));
@@ -1469,6 +1516,60 @@ check("Antigravity pretool guard does not treat a paths-only critic dispatch as 
 
   assert.equal(res.decision, "allow");
   rmSync(root, { recursive: true, force: true });
+});
+
+// C66 WP-12 (S4 change C, Antigravity half; AC-175): a prompt that is not the prepared one stays refused exactly as before, and the refusal now says
+// which digest it expected, where the two prompts first differ and how to prepare again, so a retyped commit id costs seconds. The hook can only
+// allow or deny (this adapter emits no replacement input; whether the HOST would honour one is not established without a live host), so a pointer
+// prompt is not expanded for this carrier: it is a prompt that differs, and is refused.
+const HINT_PROMPT = [
+  "specs/feat-1/prd.md",
+  "docs/adr/0014-critic-contract.md",
+  "ruleset-sha: b6e2db657d078f023773853e8571a941bb29c2a5",
+  "model: sonnet",
+  "- **Tool budget (hard cap, first-class field):** ≤24 tool uses.",
+].join("\n");
+const sha256Hex = (value) => createHash("sha256").update(value).digest("hex");
+const criticCall = (Prompt) => ({
+  tool_use_id: "agy-prompt-hint",
+  toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "critic", Role: "Critic", Prompt }] } },
+});
+
+check("WP-12: a retyped prompt is refused with the digest it expected, the first differing character and the prepare command; the prepared call is still admitted afterwards", () => {
+  const root = nativeFixture();
+  try {
+    prepareNative(root, [{ TypeName: "critic", Role: "Critic", Prompt: HINT_PROMPT }]);
+    const retyped = HINT_PROMPT.replace("b6e2db657d078f023773853e8571a941bb29c2a5", "b6e2db657d078f023773853e8571a941bb29c2a4");
+    const offset = [...HINT_PROMPT].findIndex((character, index) => character !== retyped[index]);
+    const res = decision(run(criticCall(retyped), root));
+    assert.equal(res.decision, "deny");
+    assert.match(res.reason, /AGY-NATIVE-ARTIFACT-MISSING/u, "the admission code is unchanged");
+    assert.ok(res.reason.includes(sha256Hex(HINT_PROMPT)), "names the digest of the prepared prompt");
+    assert.ok(res.reason.includes(sha256Hex(retyped)), "names the digest of the prompt it received");
+    assert.match(res.reason, new RegExp(`first differ at character ${offset}\\b`, "u"));
+    assert.match(res.reason, /antigravity-native-dispatch-prepare\.mjs/u, "names the prepare command");
+    assert.match(res.reason, /promptFile/u, "names the route that retypes nothing");
+    const exact = decision(run(criticCall(HINT_PROMPT), root));
+    assert.equal(exact.decision, "allow", `a refused prompt consumes nothing: ${JSON.stringify(exact)}`);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+check("WP-12: a pointer prompt, a prompt for an unprepared child and a prompt for another role never get the digest hint and stay refused", () => {
+  const root = nativeFixture();
+  try {
+    prepareNative(root, [{ TypeName: "critic", Role: "Critic", Prompt: HINT_PROMPT }]);
+    const pointer = decision(run(criticCall(`pipeline-briefing-file: scratch/briefing.md sha256:${sha256Hex(HINT_PROMPT)}`), root));
+    assert.equal(pointer.decision, "deny", "a pointer is not expanded on this carrier");
+    const other = decision(run({ ...criticCall(HINT_PROMPT), toolCall: { name: "invoke_subagent", args: { model: AGY_TOOL_LAYER_MODEL, Subagents: [{ TypeName: "critic", Role: "Another Critic", Prompt: HINT_PROMPT.replace("sonnet", "opus") }] } } }, root));
+    assert.equal(other.decision, "deny");
+    assert.doesNotMatch(other.reason, /first differ at character/u, "a different Role is a different child, not a retyped prompt");
+    const fresh = nativeFixture();
+    try {
+      const none = decision(run(criticCall(HINT_PROMPT), fresh));
+      assert.equal(none.decision, "deny", "nothing prepared");
+      assert.doesNotMatch(none.reason, /first differ at character/u, "no prepared artifact, no hint");
+    } finally { rmSync(fresh, { recursive: true, force: true }); }
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 check("Antigravity pretool guard allows a Critic dispatch naming the canonical templates/prompts/critic-review.md path (D2)", () => {
