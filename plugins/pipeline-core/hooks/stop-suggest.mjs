@@ -58,8 +58,10 @@
  * OUTPUT CONTRACT (Stop hook JSON shape)
  *   Silent case: nothing on stdout, `process.exit(0)`.
  *   Suggestion case: `{ systemMessage, hookSpecificOutput: { hookEventName: "Stop",
- *   additionalContext } }` JSON on stdout, `process.exit(0)`. This hook NEVER blocks: no code
- *   path here can ever produce a `decision` field.
+ *   additionalContext } }` JSON on stdout, `process.exit(0)`. The phase/gate suggestion NEVER blocks:
+ *   `decideOutput` / `decideDedupedOutput` can never produce a `decision` field. The ONE exception is the
+ *   dispatch continuation below ("C66 WP-4"): `{ decision: "block", reason }`, once per dispatch attempt, only
+ *   for a Goldfish dispatch of this session that has neither returned nor been waited for.
  *
  * ARCHITECTURE: mirrors `staleness-check.mjs` -- pure exported resolver functions
  * (`loadStateSafe`, `resolveSuggestion`, `decideOutput`, `decideDedupedOutput`, the message
@@ -91,6 +93,8 @@ import {
 } from "node:path";
 
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+import { liveSlices } from "../lib/fanout-ledger.mjs";
+import { hostCommitWaitCommand } from "../lib/native-goldfish-stop-outcome.mjs";
 import { loadManifestSafe, activePhases, gateConfig } from "../lib/manifest.mjs";
 import {
   LEGACY_STATE,
@@ -393,6 +397,53 @@ export function decideDedupedOutput({ phaseMessage, priorMarker }) {
   return { stdout: JSON.stringify(payload) + "\n", marker: { lastFingerprint: phaseMessage } };
 }
 
+// ============================================================================================
+// C66 WP-4 (S1 change C): the one case in which this hook holds a turn. A governed Goldfish dispatch of THIS session that has neither
+// returned nor been waited for is still running when the turn ends, and a background child's "Agent finished" notice starts no
+// turn, so the session would stall until a human writes (measured: 21,646 s). The hook then answers ONCE for that dispatch with a
+// bounded continuation naming the wait command (`scripts/wait-host-commit.mjs`); the wait itself bounds the window, answers
+// `still-waiting` / `stalled` with a repair, and kills nothing. Everything else here stays advisory and never blocks.
+//   - once per dispatch attempt: the key `<dispatch id>@<launch time>` is written to the session marker BEFORE the continuation is
+//     emitted, and a failed write, an unresolvable session id or an unreadable ledger emits nothing (the opposite of the phase-suggestion
+//     dedup, which fails open towards speaking: a loop here would be worse than silence);
+//   - `stop_hook_active` (the host's own sign that a stop hook already continued this stop) never continues again;
+//   - the runner of the ledger is `PIPELINE_STOP_RUNNER` (the Antigravity adapter sets it), else `claude`.
+// Not wired for Codex: its Stop event runs only publication-readback-stop (hooks/codex-hooks.json), so a Codex continuation needs a hook
+// registration, which is out of this package. Antigravity: see hooks/antigravity-stop-hook.mjs (whether its Stop event can hold a turn is not established).
+// ============================================================================================
+const CONTINUED_LIMIT = 50;
+/** Ledger key of one dispatch attempt: a repaired and relaunched dispatch under the same id is a new attempt and earns its own continuation. */
+export const dispatchAttemptKey = (entry) => `${entry.sliceId}@${entry.launchedAt}`;
+
+/**
+ * The first live Goldfish dispatch of this session (launched by this session, per the ledger) that has not been continued yet, or `null`.
+ * Pure. `live` is `liveSlices()` output; `continued` the keys already answered.
+ * @returns {object|null}
+ */
+export function resolveUnwaitedDispatch({ live, continued = [], stopHookActive = false }) {
+  if (stopHookActive === true || !Array.isArray(live)) return null;
+  const done = new Set(continued);
+  return live.find((entry) => entry?.sources?.includes("launch") && typeof entry.launchedAt === "string"
+    && typeof entry.agentType === "string" && /goldfish/iu.test(entry.agentType) && !done.has(dispatchAttemptKey(entry))) ?? null;
+}
+
+/** The continuation text: what is running, why ending the turn stalls, and the exact command. `null` when a path cannot be quoted. */
+export function buildContinuationReason(entry, rootDir) {
+  const command = hostCommitWaitCommand({ root: rootDir, dispatchId: entry.sliceId, after: entry.launchedAt });
+  if (command === null) return null;
+  return `Pipeline: the dispatch ${entry.sliceId} of this session has neither returned nor been waited for, and a background child's "Agent finished" notice starts no turn, so ending the turn now stalls it until someone writes. Continue in this same turn: run ${command} (it waits up to 100 seconds and answers committed, stop-failed, still-waiting or stalled with a repair; run it again on still-waiting). This is said once for this dispatch.`;
+}
+
+function liveDispatchesSafe(rootDir, sessionId) {
+  try {
+    const commonDir = resolveGitCommonDirectorySafe(rootDir);
+    const runner = /^[a-z][a-z0-9-]{0,31}$/u.test(process.env.PIPELINE_STOP_RUNNER ?? "") ? process.env.PIPELINE_STOP_RUNNER : "claude";
+    return commonDir === null ? [] : liveSlices({ commonDir, runner, sessionId, evidenceDir: join(rootDir, "evidence"), now: Date.now() });
+  } catch {
+    return [];
+  }
+}
+
 // ---- CLI entrypoint: real environment, always exit 0 ---------------------------------------
 export function run() {
   if (!observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) return;
@@ -423,13 +474,24 @@ export function run() {
   // (no dedup possible).
   const markerFilePath = sessionId ? markerPath(rootDir, sessionId) : null;
   const priorMarker = markerFilePath ? loadMarkerSafe(markerFilePath) : null;
+  const continued = Array.isArray(priorMarker?.continuedDispatches) ? priorMarker.continuedDispatches.filter((key) => typeof key === "string").slice(-CONTINUED_LIMIT) : [];
+
+  // C66 WP-4: an unreturned, unwaited Goldfish dispatch of this session holds the turn once (needs the marker to be writable).
+  if (markerFilePath) {
+    const entry = resolveUnwaitedDispatch({ live: liveDispatchesSafe(rootDir, sessionId), continued, stopHookActive: stdinInput?.stop_hook_active === true });
+    const reason = entry === null ? null : buildContinuationReason(entry, rootDir);
+    if (reason !== null && writeMarkerSafe(markerFilePath, { lastFingerprint: priorMarker?.lastFingerprint ?? "", continuedDispatches: [...continued, dispatchAttemptKey(entry)].slice(-CONTINUED_LIMIT) })) {
+      process.stdout.write(JSON.stringify({ decision: "block", reason }) + "\n");
+      process.exit(0);
+    }
+  }
 
   const decided = decideDedupedOutput({ phaseMessage, priorMarker });
 
-  if (markerFilePath && decided.marker) writeMarkerSafe(markerFilePath, decided.marker);
+  if (markerFilePath && decided.marker) writeMarkerSafe(markerFilePath, continued.length > 0 ? { ...decided.marker, continuedDispatches: continued } : decided.marker);
 
   if (decided.stdout) process.stdout.write(decided.stdout);
-  process.exit(0); // NEVER blocks, regardless of outcome
+  process.exit(0); // the phase suggestion never blocks, regardless of outcome (the one dispatch continuation exits above)
 }
 
 // Only auto-run when executed directly (`node stop-suggest.mjs`), never on import (the test

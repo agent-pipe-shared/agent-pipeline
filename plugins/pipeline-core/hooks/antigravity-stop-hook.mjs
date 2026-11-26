@@ -48,7 +48,10 @@ try {
   const result = spawnSync(process.execPath, [STOP_SUGGEST], {
 
     cwd: projectRoot,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot },
+    // C66 WP-4: stop-suggest reads the fan-out ledger of THIS runner; its one continuation (an unwaited Goldfish dispatch) reaches the agent
+    // below as stderr text, because whether the Antigravity Stop event can hold a turn is not established (no probe could be run for WP-4):
+    // stdout stays `{}`, the one output every runner reads as "no decision". The once-per-dispatch marker is spent on that notice.
+    env: { ...process.env, CLAUDE_PROJECT_DIR: projectRoot, PIPELINE_STOP_RUNNER: "antigravity" },
     encoding: "utf8",
     input: rawInput,
     timeout: 8_000,

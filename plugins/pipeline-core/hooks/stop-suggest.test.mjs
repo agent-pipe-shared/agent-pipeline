@@ -58,7 +58,12 @@ import {
   loadMarkerSafe,
   writeMarkerSafe,
   decideDedupedOutput,
+  resolveUnwaitedDispatch,
+  buildContinuationReason,
+  dispatchAttemptKey,
 } from "./stop-suggest.mjs";
+import { appendEvent } from "../lib/fanout-ledger.mjs";
+import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import {
   createCloseCoordinator,
   storeCloseCoordinator,
@@ -648,6 +653,102 @@ function writeGbFixture(rootDir, { phase = "implementation" } = {}) {
   ok("sweep usage malformed: exits 0", r.status === 0, `stderr=${r.stderr}`);
   ok("sweep usage malformed: no decision field", !r.stdout.includes('"decision"'), r.stdout);
   ok("sweep usage malformed: phase suggestion still present", r.stdout.includes("security-scan"), r.stdout);
+}
+
+// ==========================================================================================
+// C66 WP-4 (S1 change C): an unreturned, unwaited Goldfish dispatch of this session holds the turn ONCE with the wait command.
+// The pure decision first, then the real CLI against a real fan-out ledger. Every case above stays as it was: no ledger -> no decision.
+// ==========================================================================================
+const liveEntry = (sliceId, over = {}) => ({ sliceId, sources: ["launch"], agentType: "pipeline-core:goldfish-deep", launchedAt: "2026-11-25T10:00:00.000Z", lastActivityAt: "2026-11-25T10:00:00.000Z", silentMinutes: 1, stale: false, ...over });
+{
+  const a = liveEntry("wd-a"), b = liveEntry("wd-b", { launchedAt: "2026-11-25T10:05:00.000Z" });
+  ok("C66 watch: a live Goldfish launched by this session qualifies", resolveUnwaitedDispatch({ live: [a, b] })?.sliceId === "wd-a");
+  ok("C66 watch: the dispatch already continued is skipped, the next one qualifies", resolveUnwaitedDispatch({ live: [a, b], continued: [dispatchAttemptKey(a)] })?.sliceId === "wd-b");
+  ok("C66 watch: every live dispatch continued -> nothing, never twice", resolveUnwaitedDispatch({ live: [a, b], continued: [dispatchAttemptKey(a), dispatchAttemptKey(b)] }) === null);
+  ok("C66 watch: a relaunch of the same id (new launch time) is a new attempt", resolveUnwaitedDispatch({ live: [liveEntry("wd-a", { launchedAt: "2026-11-25T11:00:00.000Z" })], continued: [dispatchAttemptKey(a)] })?.sliceId === "wd-a");
+  ok("C66 watch: stop_hook_active never continues again", resolveUnwaitedDispatch({ live: [a], stopHookActive: true }) === null);
+  ok("C66 watch: a Critic dispatch has no host-commit wait", resolveUnwaitedDispatch({ live: [liveEntry("wd-c", { agentType: "pipeline-core:critic" })] }) === null);
+  ok("C66 watch: a record-only slice (no launch by this session) does not qualify", resolveUnwaitedDispatch({ live: [liveEntry("wd-r", { sources: ["record"], launchedAt: null })] }) === null);
+  ok("C66 watch: no live dispatch, or garbage, is silent", resolveUnwaitedDispatch({ live: [] }) === null && resolveUnwaitedDispatch({ live: null }) === null);
+  const reason = buildContinuationReason(a, "/proj/root");
+  ok("C66 watch: the reason names the dispatch and the exact bounded wait command", reason.includes("wd-a") && /wait-host-commit\.mjs' --root '\/proj\/root' --dispatch wd-a --after 2026-11-25T10:00:00\.000Z/u.test(reason), reason);
+  ok("C66 watch: the reason says why the turn must not end and that it is said once", reason.includes("starts no turn") && reason.includes("said once"), reason);
+  ok("C66 watch: a root that cannot be quoted yields no continuation", buildContinuationReason(a, "/pro'j") === null);
+}
+
+// The shape hooks/guard-dispatch.mjs (launchEvents) really writes: no agentId; the agent type is the dispatched subagent type, with or without the plugin prefix.
+function launchInLedger(rootDir, runner, sessionId, sliceId, atIso = "2026-11-25T10:00:00.000Z", agentType = "pipeline-core:goldfish-implementor") {
+  appendEvent(join(rootDir, ".git"), runner, sessionId, { type: "launch", at: atIso, sliceId, agentType, model: "m1", writeScopeHash: "a".repeat(64), commitMode: "host-commit" });
+}
+const runCliRunner = (rootDir, inputObj, runner) => {
+  const res = spawnSync(process.execPath, [SCRIPT], { input: JSON.stringify(inputObj), encoding: "utf8", env: { ...process.env, CLAUDE_PROJECT_DIR: rootDir, ...(runner === undefined ? {} : { PIPELINE_STOP_RUNNER: runner }) } });
+  return { status: res.status, stdout: res.stdout ?? "", stderr: res.stderr ?? "" };
+};
+{
+  const rootDir = fixtureDir("watch-cli");
+  writeGbFixture(rootDir);
+  launchInLedger(rootDir, "claude", "sess-w", "wd-a");
+  const r1 = runCliRunner(rootDir, { session_id: "sess-w" });
+  const decided = r1.stdout.trim() === "" ? null : JSON.parse(r1.stdout);
+  ok("C66 watch CLI: the turn is held once with a block naming the wait command", r1.status === 0 && decided?.decision === "block" && /wait-host-commit\.mjs' --root '.+' --dispatch wd-a --after 2026-11-25T10:00:00\.000Z/u.test(decided.reason), r1.stdout + r1.stderr);
+  ok("C66 watch CLI: the continuation is the only output (the phase suggestion waits)", !r1.stdout.includes("security-scan"), r1.stdout);
+  const marker = loadMarkerSafe(markerPath(rootDir, "sess-w"));
+  ok("C66 watch CLI: the attempt is recorded before the next stop", Array.isArray(marker?.continuedDispatches) && marker.continuedDispatches.includes("wd-a@2026-11-25T10:00:00.000Z"), JSON.stringify(marker));
+  const r2 = runCliRunner(rootDir, { session_id: "sess-w" });
+  ok("C66 watch CLI: the next stop never continues again for the same dispatch", r2.status === 0 && !r2.stdout.includes('"decision"'), r2.stdout);
+  ok("C66 watch CLI: the phase suggestion is emitted then, and the continuation record survives the dedup write", r2.stdout.includes("security-scan") && loadMarkerSafe(markerPath(rootDir, "sess-w"))?.continuedDispatches?.length === 1, r2.stdout);
+  const r3 = runCliRunner(rootDir, { session_id: "sess-w" });
+  ok("C66 watch CLI: a third stop is silent (dedup) and still never continues", r3.status === 0 && r3.stdout === "", r3.stdout);
+  launchInLedger(rootDir, "claude", "sess-w", "wd-b", "2026-11-25T10:30:00.000Z");
+  const r4 = runCliRunner(rootDir, { session_id: "sess-w" });
+  ok("C66 watch CLI: a second dispatch gets its own single continuation", r4.stdout.includes('"decision":"block"') && r4.stdout.includes("--dispatch wd-b"), r4.stdout);
+}
+{
+  const rootDir = fixtureDir("watch-cli-edges");
+  writeGbFixture(rootDir);
+  launchInLedger(rootDir, "claude", "sess-e", "wd-a");
+  ok("C66 watch CLI: another session's ledger holds no dispatch of this session", !runCliRunner(rootDir, { session_id: "sess-other" }).stdout.includes('"decision"'));
+  ok("C66 watch CLI: no session id -> silent about dispatches (no marker, no once-guarantee, so no continuation)", !runCliRunner(rootDir, {}).stdout.includes('"decision"'));
+  const active = runCliRunner(rootDir, { session_id: "sess-e", stop_hook_active: true });
+  ok("C66 watch CLI: stop_hook_active -> no continuation, and the attempt stays unspent", !active.stdout.includes('"decision"') && loadMarkerSafe(markerPath(rootDir, "sess-e"))?.continuedDispatches === undefined, active.stdout);
+  ok("C66 watch CLI: after that the continuation still comes once", runCliRunner(rootDir, { session_id: "sess-e" }).stdout.includes('"decision":"block"'));
+  appendEvent(join(rootDir, ".git"), "claude", "sess-e", { type: "finish", at: "2026-11-25T10:10:00.000Z", sliceId: "wd-a", how: "subagent-stop" });
+  launchInLedger(rootDir, "claude", "sess-f", "wd-z");
+  appendEvent(join(rootDir, ".git"), "claude", "sess-f", { type: "finish", at: "2026-11-25T10:10:00.000Z", sliceId: "wd-z", how: "subagent-stop" });
+  ok("C66 watch CLI: a dispatch that has returned (finish) is not continued", !runCliRunner(rootDir, { session_id: "sess-f" }).stdout.includes('"decision"'));
+  // A child that has already stopped without a commit (stop-failed or checkpoint; no terminal dispatch record) is still live in the ledger and
+  // still unheard by the coordinator: its one continuation names the wait, which then answers with the recovery at once.
+  const stopped = fixtureDir("watch-cli-stopped");
+  writeGbFixture(stopped);
+  launchInLedger(stopped, "claude", "sess-s", "wd-a");
+  writeNativeGoldfishStopOutcome({ commonDir: join(stopped, ".git"), dispatchId: "wd-a", result: { status: "recovery-required", code: "AGY-HOST-COMMIT-PATH-MISMATCH", commit: null }, message: "differ", now: () => new Date("2026-11-25T10:05:00.000Z") });
+  ok("C66 watch CLI: a child that stopped without a commit still gets its single continuation", runCliRunner(stopped, { session_id: "sess-s" }).stdout.includes("--dispatch wd-a"));
+  // Unwritable marker -> no once-guarantee -> no continuation (a loop would be worse than silence).
+  const blocked = fixtureDir("watch-cli-unwritable");
+  writeGbFixture(blocked);
+  launchInLedger(blocked, "claude", "sess-u", "wd-a");
+  mkdirSync(markerPath(blocked, "sess-u"), { recursive: true }); // a directory where the marker file must go
+  ok("C66 watch CLI: a marker that cannot be written emits no continuation", !runCliRunner(blocked, { session_id: "sess-u" }).stdout.includes('"decision"'));
+}
+{
+  // The Antigravity adapter names its runner: the ledger of that runner is the one read, and a Claude run never reads it.
+  const rootDir = fixtureDir("watch-cli-agy");
+  writeGbFixture(rootDir);
+  launchInLedger(rootDir, "antigravity", "sess-a", "wd-a", undefined, "goldfish-implementor"); // Antigravity's TypeName carries no plugin prefix
+  ok("C66 watch CLI: the claude runner does not see an antigravity ledger", !runCliRunner(rootDir, { session_id: "sess-a" }).stdout.includes('"decision"'));
+  ok("C66 watch CLI: PIPELINE_STOP_RUNNER=antigravity reads the antigravity ledger", runCliRunner(rootDir, { session_id: "sess-a" }, "antigravity").stdout.includes('"decision":"block"'));
+  ok("C66 watch CLI: a malformed runner name falls back to claude", !runCliRunner(rootDir, { session_id: "sess-a2" }, "../x").stdout.includes('"decision"'));
+}
+{
+  // The Antigravity adapter: stdout stays `{}` (the one output every runner reads as "no decision"); the notice is stderr text.
+  const rootDir = fixtureDir("watch-agy-adapter");
+  writeGbFixture(rootDir);
+  launchInLedger(rootDir, "antigravity", "sess-b", "wd-a");
+  const hook = fileURLToPath(new URL("./antigravity-stop-hook.mjs", import.meta.url));
+  const res = spawnSync(process.execPath, [hook], { input: JSON.stringify({ session_id: "sess-b", workspacePaths: [rootDir] }), encoding: "utf8" });
+  ok("C66 watch AGY adapter: stdout is {} and the continuation reaches the agent as stderr text", res.status === 0 && res.stdout.trim() === "{}" && res.stderr.includes("wait-host-commit.mjs") && res.stderr.includes("--dispatch wd-a"), `${res.stdout} | ${res.stderr}`);
+  const again = spawnSync(process.execPath, [hook], { input: JSON.stringify({ session_id: "sess-b", workspacePaths: [rootDir] }), encoding: "utf8" });
+  ok("C66 watch AGY adapter: said once", !again.stderr.includes("wait-host-commit.mjs"), again.stderr);
 }
 
 // ---- cleanup + summary -----------------------------------------------------------------

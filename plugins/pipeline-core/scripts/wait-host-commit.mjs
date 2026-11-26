@@ -10,15 +10,23 @@
  * default time limit; run it a second time on `still-waiting`. After a compaction the launch notice is gone: the dispatch id is in the hand-back, and any time before the child's
  * stop serves as --after, such as the time the hand-back arrived.
  *
- * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit), `still-waiting`, `refused`.
- * Output: ONE JSON line. Exit 0 committed, checkpoint or still-waiting; 1 stop-failed or refused; 2 usage. It reads one private record and changes nothing.
+ * Status: `committed`, `checkpoint` (a budget checkpoint, nothing committed), `stop-failed` (the stop ended without a commit; it carries `code`, and `extraPaths` / `missingPaths` when the stop's
+ * failure diagnostic of this attempt names them), `still-waiting`, `stalled`, `refused`.
+ * `stalled` (C66 WP-4, the one runner-neutral wait): the window ended and the ledger of a session knows this dispatch as launched and not finished, and neither its agent's heartbeat (the budget counter),
+ * its launch, nor --after is newer than the fan-out ledger's stale threshold (DEFAULT_STALE_AFTER_MINUTES). No writer binds an agent counter to a launch today, so the basis is in practice the launch:
+ * the answer names its `basis` and says so. It is a NOTICE with `repair` for the runner (inspect the child, message it, stop it and
+ * dispatch again only if it is hung), never a kill: a child in a legitimate long foreground run is silent too. A dispatch the ledger does not know cannot be called stalled and answers `still-waiting`.
+ * Output: ONE JSON line. Exit 0 committed, checkpoint, still-waiting or stalled; 1 stop-failed or refused; 2 usage. It reads private records and changes nothing.
  */
-import { realpathSync, statSync } from "node:fs";
+import { readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { runningGoldfishDispatches } from "../lib/running-goldfish-scope.mjs";
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+import { readNativeGoldfishStopFailure } from "../lib/native-goldfish-host-finalizer.mjs";
+import { DEFAULT_STALE_AFTER_MINUTES, FANOUT_EVENT_SCHEMA } from "../lib/fanout-ledger.mjs";
 
 const RESULT_SCHEMA = "pipeline.wait-host-commit-result.v1";
 const USAGE = "usage: wait-host-commit.mjs --root <project-root> --dispatch <dispatch id> --after <ISO time of the launch> [--timeout-seconds <1..170>]\nAfter a compaction the launch notice is gone: any time before the child's stop serves as --after, such as the time the hand-back arrived.";
@@ -41,7 +49,20 @@ function landingSteps(root, id) {
     + `(3) ${scriptCommand("routine-repair.mjs", `run heal --no-goldfish-running --root ${quoted(root)} --reason "<why>"`)} (only when no Goldfish runs; the registry is retained aside, nothing is deleted)`;
 }
 
-function fromOutcome(outcome, waitedSeconds, root) {
+const shownPaths = (paths, count) => `${paths.join(", ")}${Number.isSafeInteger(count) && count > paths.length ? ` (+${count - paths.length} more)` : ""}`;
+/** C66 S5 C: the paths a stop failure of THIS dispatch and THIS attempt names. The stop-outcome record carries none, so the stop-failure diagnostic is read (bound to the dispatch, and not older than --after). */
+function failureDifference(commonDir, dispatch, after) {
+  const record = readNativeGoldfishStopFailure({ commonDir, dispatchId: dispatch, strict: true });
+  if (record === null || !(Date.parse(record.observedAt) >= Date.parse(after))) return null;
+  const { extraPaths, missingPaths, extraCount, missingCount } = record.detail ?? {};
+  if (extraPaths === undefined && missingPaths === undefined) return null;
+  const said = [];
+  if (extraPaths !== undefined) said.push(`changed but not claimed ${shownPaths(extraPaths, extraCount)}`);
+  if (missingPaths !== undefined) said.push(`claimed but not changed ${shownPaths(missingPaths, missingCount)}`);
+  return { ...(extraPaths === undefined ? {} : { extraPaths }), ...(missingPaths === undefined ? {} : { missingPaths }), said: said.join("; ") };
+}
+
+function fromOutcome(outcome, waitedSeconds, root, difference = null) {
   const common = { schema: RESULT_SCHEMA, dispatch: outcome.dispatchId, code: outcome.code, waitedSeconds };
   if (outcome.status === "authored-commit-recorded") {
     // C29 K-38 (Glossover): a refused Main integration names its code and reason, and what it means. The host commit is in; the commit
@@ -71,10 +92,61 @@ function fromOutcome(outcome, waitedSeconds, root) {
       + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch runs: wait for that dispatch to stop first.`;
     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
   }
+  if (difference !== null) {
+    const { said, ...paths } = difference;
+    return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, ...paths, message: `The stop finished without a recorded host commit (${outcome.code}): ${said}. Follow this recovery before committing anything by hand: ${outcome.message} Recovery, in this order: ${landingSteps(root, outcome.dispatchId)}.`.trim() } };
+  }
   return { exitCode: 1, result: { ...common, status: "stop-failed", commit: outcome.commit, message: `The stop finished without a recorded host commit. Follow this recovery before committing anything by hand: ${outcome.message}`.trim() } };
 }
 
-/** `deps` ({ commonDir, now, pause }) is for tests. */
+// C66 S1 B: how the repair reaches the child on each runner (the runner is the prefix of the session ledger's file name).
+const REACH = { claude: "message it with SendMessage", antigravity: "message it in its subagent conversation" };
+const stalledRepair = (runner, root, dispatch, silentMinutes) => `This is a notice, not a kill: the child has shown no activity for ${silentMinutes} minutes (the stale threshold is ${DEFAULT_STALE_AFTER_MINUTES}). Inspect the child first: read its latest output and check whether a legitimate long foreground run (a long check or a Full Verify) is in progress, and ${REACH[runner] ?? "message it through the runner's own subagent messaging"} to ask for its state. `
+  + `Stop it and dispatch it again only if it is hung; never stop it because of this notice alone. If it has ended without a host commit, recover in this order: ${landingSteps(root, dispatch)}.`;
+const MAX_LEDGER_BYTES = 8 * 1024 * 1024;
+/**
+ * The ledger's reading of this dispatch, or null: the newest launch of the slice across the session ledgers (their file name carries the runner; the wait knows no session), unless a later finish ended it,
+ * with the heartbeat of its agent (the budget counter's mtime) when the ledger bound one. Damaged lines and unreadable files are skipped; any fault reads as "not known".
+ */
+function ledgerReading(commonDir, dispatch) {
+  try {
+    const directory = join(commonDir, "agent-pipeline", "fanout");
+    let launch = null, finishMs = null, agent = null;
+    for (const name of readdirSync(directory)) {
+      const runner = /^([a-z][a-z0-9-]{0,31})-[0-9a-f]{32}\.jsonl$/u.exec(name)?.[1];
+      if (runner === undefined || statSync(join(directory, name)).size > MAX_LEDGER_BYTES) continue;
+      for (const line of readFileSync(join(directory, name), "utf8").split("\n")) {
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        const atMs = Date.parse(event?.at);
+        if (event?.schema !== FANOUT_EVENT_SCHEMA || event.sliceId !== dispatch || !Number.isFinite(atMs)) continue;
+        if (event.type === "launch" && (launch === null || atMs > launch.atMs)) launch = { atMs, runner };
+        if (event.type === "finish" && (finishMs === null || atMs > finishMs)) finishMs = atMs;
+        if ((event.type === "launch" || event.type === "finish") && typeof event.agentId === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(event.agentId) && !event.agentId.includes("..") && (agent === null || atMs > agent.atMs)) agent = { atMs, id: event.agentId };
+      }
+    }
+    if (launch === null || (finishMs !== null && finishMs >= launch.atMs)) return null;
+    let heartbeatMs = null;
+    try { if (agent !== null) heartbeatMs = Math.round(statSync(join(commonDir, "agent-pipeline", "dispatch-budget", `${agent.id}.json`)).mtimeMs); } catch { /* no counter: the launch is the basis */ }
+    return { runner: launch.runner, launchMs: launch.atMs, heartbeatMs };
+  } catch { return null; }
+}
+/** The `stalled` answer, or null when the ledger does not know the dispatch or its latest sign of life is within the stale threshold. */
+function stalledAnswer({ commonDir, root, dispatch, after, nowMs, waitedSeconds }) {
+  const reading = ledgerReading(commonDir, dispatch);
+  if (reading === null) return null;
+  // Latest sign of life wins; on a tie the stronger basis (heartbeat, then launch) is the one named.
+  const signs = [["heartbeat", reading.heartbeatMs], ["launch", reading.launchMs], ["after", Date.parse(after)]].filter(([, ms]) => Number.isFinite(ms));
+  const [basis, lastMs] = signs.reduce((best, sign) => (sign[1] > best[1] ? sign : best));
+  const silentMs = Math.max(0, nowMs - lastMs);
+  if (silentMs <= DEFAULT_STALE_AFTER_MINUTES * 60_000) return null;
+  const silentMinutes = Math.round(silentMs / 60_000);
+  return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "stalled", code: "WHC-DISPATCH-STALLED", dispatch, runner: reading.runner, waitedSeconds, silentMinutes, staleAfterMinutes: DEFAULT_STALE_AFTER_MINUTES, basis,
+    repair: stalledRepair(reading.runner, root, dispatch, silentMinutes),
+    message: `The dispatch has shown no activity for ${silentMinutes} minutes (basis: ${basis}).${basis === "heartbeat" ? "" : " The ledger binds no agent counter to this dispatch, so no activity signal exists and the silence is counted from the launch (or from --after): a healthy long run reads the same."} Nothing was stopped. Act on the repair, then run this identical command once more in this same turn.` } };
+}
+
+/** `deps` ({ commonDir, now, pause, wallNow }) is for tests: `now` measures the wait, `wallNow` is the wall clock the silence is measured against. */
 export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFAULT_SECONDS }, deps = {}) {
   let commonDir = deps.commonDir;
   try { commonDir ??= resolveGitCommonDir(root); } catch { commonDir = null; }
@@ -83,8 +155,13 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
   for (;;) {
     const elapsed = now() - started;
     const outcome = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after });
-    if (outcome !== null) return fromOutcome(outcome, Math.round(elapsed / 1_000), root);
+    if (outcome !== null) {
+      const failed = !["authored-commit-recorded", "checkpoint-recorded"].includes(outcome.status);
+      return fromOutcome(outcome, Math.round(elapsed / 1_000), root, failed ? failureDifference(commonDir, dispatch, after) : null);
+    }
     if (elapsed >= timeoutSeconds * 1_000) {
+      const stalled = stalledAnswer({ commonDir, root, dispatch, after, nowMs: (deps.wallNow ?? Date.now)(), waitedSeconds: Math.round(elapsed / 1_000) });
+      if (stalled !== null) return stalled;
       // C33-FR1 (T17 (5)): the host's own reading (the commit guard's reader) says whether the child is still recorded as running; either way the recovery is printed.
       // A dispatch the host still records as running keeps the original sentence byte for byte: nothing is said about landing a live child's tree.
       const running = runningGoldfishDispatches({ root }).some((entry) => entry.dispatchId === dispatch);
