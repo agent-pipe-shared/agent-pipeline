@@ -1,0 +1,184 @@
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index b449fcce3..d387afa8e 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -375,7 +375,26 @@ export function antigravityStepTimelineEvents(records) {
+   return events;
+ }
+ 
+-export function buildTimeline(format, records, actor, malformed) {
++// C66 TG (T12): a very large rollout is read up to this many non-empty lines; the rest is counted, never parsed.
++export const TIMELINE_MAX_LINES = 100000;
++
++// C66 TG (T12): a Codex child rollout (its session_meta names a parent: `forked_from_id`, or a `source.subagent`) starts with the parent's
++// lines. Everything before the child's OWN task_started (the first one stamped at or after the child's session start) is inherited and
++// dropped; the child's session_meta stays. Without a recognisable child marker or an own task_started nothing is dropped (not guessed).
++export function skipInheritedCodexRecords(records) {
++  const metaIndex = records.findIndex((record) => isTimelineObject(record) && record.type === "session_meta" && isTimelineObject(record.payload)
++    && (typeof record.payload.forked_from_id === "string" || (isTimelineObject(record.payload.source) && record.payload.source.subagent !== undefined)));
++  if (metaIndex < 0) return { records, skipped: 0 };
++  const meta = records[metaIndex];
++  const startMs = timelineMs(meta.payload.timestamp ?? meta.timestamp);
++  if (startMs === null) return { records, skipped: 0 };
++  const ownIndex = records.findIndex((record, index) => index > metaIndex && isTimelineObject(record) && record.type === "event_msg" && isTimelineObject(record.payload)
++    && record.payload.type === "task_started" && (timelineMs(record.timestamp ?? record.payload.timestamp) ?? -1) >= startMs);
++  if (ownIndex < 0) return { records, skipped: 0 };
++  return { records: [meta, ...records.slice(ownIndex)], skipped: ownIndex - 1 };
++}
++
++export function buildTimeline(format, records, actor, malformed, partial = null) {
+   const runner = format === "antigravity-steps" ? "antigravity" : format;
+   const events = format === "claude" ? claudeTimelineEvents(records) : format === "codex" ? codexTimelineEvents(records)
+     : format === "antigravity-steps" ? antigravityStepTimelineEvents(records) : antigravityTimelineEvents(records);
+@@ -453,6 +472,8 @@ export function buildTimeline(format, records, actor, malformed) {
+     : null;
+   return {
+     schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
++    // C66 TG (T12): null = the file was read whole; else the typed partial note (inherited child records dropped, lines beyond the cap unread).
++    partial,
+     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
+     toolResults: observed ? summarizeToolResults(events) : null,
+     turnTiming,
+@@ -494,6 +515,10 @@ export function renderTimeline(timeline) {
+   else if (Object.keys(timeline.refusals).length === 0) lines.push("- none");
+   else for (const [code, count] of Object.entries(timeline.refusals).sort()) lines.push(`- ${code}: ${count}`);
+   if (timeline.malformedLines > 0) lines.push("", `Malformed lines skipped: ${timeline.malformedLines}`);
++  if (timeline.partial) {
++    if (timeline.partial.unreadLines > 0) lines.push("", `Partial result: ${timeline.partial.unreadLines} line(s) beyond the ${timeline.partial.lineCap}-line cap were not read.`);
++    if (timeline.partial.inheritedRecordsSkipped > 0) lines.push("", `Inherited parent records skipped: ${timeline.partial.inheritedRecordsSkipped} (everything before the child's own task_started).`);
++  }
+   const totals = timeline.totals;
+   lines.push("", `TOTAL: run time gross ${secs(totals.grossMs)} | human wait ${secs(totals.humanWaitMs)}${totals.signatureWaitMs ? ` (of it signature wait ${secs(totals.signatureWaitMs)})` : ""} | run time net ${secs(totals.netMs)} | refusals ${na(totals.refusals)} | human turns ${na(totals.humanTurns)}`);
+   if (timeline.turnTiming !== null && timeline.turnTiming !== undefined) {
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.mjs b/plugins/pipeline-core/scripts/usage-ledger.mjs
+index 09c4491fc..d6fad2e31 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.mjs
+@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
+ import path from "node:path";
+ import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
+ import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
+-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, actorFromSegments, antigravityStepTimelineEvents, buildTimeline, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
++import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, buildTimeline, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
+ 
+ // Default price file lives next to this script (repo-relative by construction,
+ // independent of the invoking cwd).
+@@ -37,7 +37,8 @@ if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
+ }
+ 
+ // One transcript file read as JSONL records (a regular file, bounded size); an unreadable file prints `failMessage` (never the path) and exits 1.
+-function readTranscriptRecords(file, failMessage) {
++// With `lineCap`, only that many non-empty lines are parsed; the rest are counted in `unreadLines` (the timeline degrades, it does not fail).
++function readTranscriptRecords(file, failMessage, lineCap = Infinity) {
+   let text;
+   try {
+     const info = lstatSync(file);
+@@ -49,15 +50,18 @@ function readTranscriptRecords(file, failMessage) {
+   }
+   const records = [];
+   let malformed = 0;
++  let unreadLines = 0;
++  let seen = 0;
+   for (const line of text.split(/\r?\n/u)) {
+     if (!line.trim()) continue;
++    if (++seen > lineCap) { unreadLines++; continue; }
+     try {
+       records.push(JSON.parse(line));
+     } catch {
+       malformed++;
+     }
+   }
+-  return { records, malformed };
++  return { records, malformed, unreadLines };
+ }
+ 
+ // C31-B5 (AC-112, lane L17): `--row [label] --antigravity-transcript <file>` and `--row [label] --codex-rollout <file>` print a
+@@ -233,13 +237,16 @@ function runTimeline(args) {
+     } else if (args[i] === "--json") json = true;
+     else usage("--timeline is exclusive: it accepts only one <file> and --json.");
+   }
+-  const { records, malformed } = readTranscriptRecords(file, "usage-ledger --timeline: timeline-input-unreadable");
+-  const runner = detectTimelineFormat(records);
++  const read = readTranscriptRecords(file, "usage-ledger --timeline: timeline-input-unreadable", TIMELINE_MAX_LINES);
++  const runner = detectTimelineFormat(read.records);
+   if (!runner) {
+     console.error("usage-ledger --timeline: timeline-format-unknown");
+     process.exit(1);
+   }
+-  const timeline = buildTimeline(runner, records, actorFromSegments(file.split(/[\\/]/u)), malformed);
++  // C66 TG (T12): a Codex child rollout starts with the parent's lines; they are dropped and counted.
++  const inherited = runner === "codex" ? skipInheritedCodexRecords(read.records) : { records: read.records, skipped: 0 };
++  const partial = read.unreadLines > 0 || inherited.skipped > 0 ? { unreadLines: read.unreadLines, lineCap: TIMELINE_MAX_LINES, inheritedRecordsSkipped: inherited.skipped } : null;
++  const timeline = buildTimeline(runner, inherited.records, actorFromSegments(file.split(/[\\/]/u)), read.malformed, partial);
+   console.log(json ? JSON.stringify(timeline) : renderTimeline(timeline));
+   process.exit(0);
+ }
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index b7cc9d446..21a4f3c9c 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1163,3 +1163,64 @@ test("C66-WP1 (claude) idle time before the first prompt and after the last turn
+     rmSync(dir, { recursive: true, force: true });
+   }
+ });
++
++// --- C66 TG (T12, AC-175): a Codex child rollout carries inherited parent lines before its own task_started; a very large rollout degrades to a typed partial result. ---
++const codexRec = (timestamp, type, payload) => ({ timestamp, type, payload });
++const codexUsageRec = (at, last, total) => codexRec(at, "event_msg", { type: "token_count", info: { last_token_usage: { input_tokens: last, cached_input_tokens: 0, output_tokens: 1 }, total_token_usage: { total_tokens: total } } });
++
++test("C66-TG (codex child rollout) lines before the child's own task_started are inherited parent lines and are not counted", () => {
++  const { dir, file } = timelineFile([
++    codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "child-1", forked_from_id: "parent-1", timestamp: "2026-08-19T10:00:00.000Z" }),
++    // inherited from the parent: older timestamps, a parent turn with its own task_started and tokens
++    codexRec("2026-08-19T09:00:00.000Z", "event_msg", { type: "task_started" }),
++    codexRec("2026-08-19T09:00:01.000Z", "event_msg", { type: "user_message", message: "parent prompt" }),
++    codexUsageRec("2026-08-19T09:00:05.000Z", 7000, 7001),
++    codexRec("2026-08-19T09:00:09.000Z", "event_msg", { type: "task_complete" }),
++    // the child's own turn
++    codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }),
++    codexRec("2026-08-19T10:00:02.000Z", "event_msg", { type: "user_message", message: "child prompt" }),
++    codexUsageRec("2026-08-19T10:00:06.000Z", 100, 101),
++    codexRec("2026-08-19T10:00:07.000Z", "event_msg", { type: "task_complete" }),
++  ]);
++  try {
++    const data = timelineJson(file);
++    assert.deepEqual(data.responses.filter((entry) => entry.usage).map((entry) => entry.usage.inputTokens), [100], "only the child's own response counts");
++    assert.equal(data.humanTurns.length, 1);
++    assert.equal(data.partial.inheritedRecordsSkipped, 4);
++    assert.equal(data.partial.unreadLines, 0);
++    assert.match(run(["--timeline", file]).stdout, /Inherited parent records skipped: 4/u);
++    // a rollout that is not a child is read whole and carries no partial note
++    const own = timelineFile([codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "top" }), codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }), codexUsageRec("2026-08-19T10:00:05.000Z", 5, 6)]);
++    try {
++      assert.equal(timelineJson(own.file).partial, null);
++    } finally {
++      rmSync(own.dir, { recursive: true, force: true });
++    }
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C66-TG (codex, very large rollout) reads up to the line cap and reports the unread lines as a typed partial result instead of failing", () => {
++  const dir = mkdtempSync(join(tmpdir(), "usage-ledger-timeline-"));
++  const file = join(dir, "rollout.jsonl");
++  const head = [
++    codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "big-1" }),
++    codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "user_message", message: "go" }),
++    codexUsageRec("2026-08-19T10:00:05.000Z", 42, 43),
++  ].map((record) => JSON.stringify(record));
++  const filler = Array.from({ length: 100_050 }, () => '{"type":"noise"}');
++  writeFileSync(file, `${[...head, ...filler].join("\n")}\n`);
++  try {
++    const result = run(["--timeline", file, "--json"]);
++    assert.equal(result.status, 0, result.stderr);
++    const data = JSON.parse(result.stdout);
++    assert.equal(data.schema, "pipeline.usage-timeline.v1");
++    assert.equal(data.responses[0].usage.inputTokens, 42);
++    assert.equal(data.partial.unreadLines, 53, "100,053 lines minus the 100,000-line cap");
++    assert.equal(data.partial.lineCap, 100000);
++    assert.match(run(["--timeline", file]).stdout, /Partial result: 53 line\(s\) beyond the 100000-line cap were not read/u);
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
