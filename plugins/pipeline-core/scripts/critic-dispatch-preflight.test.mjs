@@ -888,9 +888,19 @@ test("actual direct CLI preserves complete packet-ready and representative rejec
     [{ priorCriticEvidencePath: "evidence/verify.json" }, "CDP-PRIOR-ALIASED"],
     [{ specPath: "specs/absent.md" }, "CDP-CANDIDATE-PATH"],
     [{ specPath: "../spec.md" }, "CDP-PATH"],
-    [{ candidate: "absent-candidate" }, "CDP-GIT"],
   ]) assert.deepEqual(directCli(fx, producerArgv(input(fx, patch))), { status: 1, stdout: "",
     stderr: JSON.stringify({ schema: "pipeline.critic-dispatch-preflight.v1", status: "rejected", code }) + "\n" });
+  // C66 WP-8 (AC-175) restatement, criterion kept (exit 1, empty stdout, same schema/status/code CDP-GIT on stderr): the unresolvable-candidate refusal used to be a
+  // bare code; it now also names the failing reference and the fixed candidate (the commit-reference check), so the body is compared without those details.
+  const absentCandidate = directCli(fx, producerArgv(input(fx, { candidate: "absent-candidate" })));
+  assert.equal(absentCandidate.status, 1);
+  assert.equal(absentCandidate.stdout, "");
+  const { reason: absentReason, unresolvedReferences: absentRefs, fixedCandidate: absentFixed, checkedOutHead: absentHead, ...absentBody } = JSON.parse(absentCandidate.stderr);
+  assert.deepEqual(absentBody, { schema: "pipeline.critic-dispatch-preflight.v1", status: "rejected", code: "CDP-GIT" });
+  assert.deepEqual(absentRefs.map(({ flag }) => flag), ["--candidate"]);
+  assert.equal(absentFixed, null);
+  assert.equal(absentHead, git(fx.root, ["rev-parse", "HEAD"]));
+  assert.match(absentReason, new RegExp(absentHead, "u"));
   // C18-8 (AC-239) restatement, criterion kept (exit 1, empty stdout, same schema/status/code on stderr): the refusal used to be a bare code; it now also
   // carries the human `reason` on the same stderr line, so the assertion compares the body without `reason` and requires the reason separately.
   const unknownFlag = directCli(fx, ["--unknown"]);
@@ -2916,6 +2926,97 @@ test("C55: preflightCriticDispatch resolves a V4 neutral project/pipeline.yaml m
     assert.deepEqual(result.guardrails.map(({ path }) => path), ["governance/guidelines/review.md", "governance/policies/checklist.md", "project/pipeline.yaml"]);
     assert.deepEqual(result.dispatch.reviewerInput.guardrailPaths, ["governance/guidelines/review.md", "governance/policies/checklist.md", "project/pipeline.yaml"]);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// C66 WP-8 (S4 change B, S6 change A; AC-175 forensics-and-audit-evidence): the refusals name the exact repair a retyped id or a wrongly placed
+// evidence file otherwise costs a whole Critic round to find.
+function wp8PackageFixture() {
+  const fx = fixture();
+  mkdirSync(join(fx.root, "specs", "pkg"), { recursive: true });
+  writeFileSync(join(fx.root, "specs", "pkg", "spec.md"), "# Package spec\n");
+  writeFileSync(join(fx.root, "specs", "pkg", "lifecycle.json"), "{}\n");
+  const candidate = commit(fx.root, "feature package candidate");
+  return { ...fx, candidate, tree: git(fx.root, ["rev-parse", "HEAD^{tree}"]) };
+}
+const WP8_BOGUS = "0".repeat(40);
+
+test("C66 WP-8 an unresolvable base or candidate is refused with every failing reference at once and the fixed candidate named; the code stays CDP-GIT", () => {
+  const fx = fixture();
+  try {
+    const both = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: WP8_BOGUS, candidate: "f".repeat(40) })), "CDP-GIT");
+    assert.deepEqual(both.details.unresolvedReferences.map(({ flag }) => flag), ["--base", "--candidate"]);
+    assert.equal(both.details.fixedCandidate, null, "a candidate that does not resolve is not replaced by HEAD");
+    assert.equal(both.details.checkedOutHead, fx.candidate);
+    assert.match(both.details.reason, new RegExp(`checked-out HEAD is ${fx.candidate}, which is the candidate unless evidence-only commits follow it`, "u"));
+    assert.match(both.details.reason, /--base/u); assert.match(both.details.reason, /--candidate/u);
+    writeFileSync(join(fx.root, "evidence", "follower.txt"), "evidence-only follower\n");
+    const follower = commit(fx.root, "evidence-only follower");
+    const afterFollower = cdpRefusal(() => preflightCriticDispatch(input(fx, { candidate: "e".repeat(40) })), "CDP-GIT");
+    assert.equal(afterFollower.details.checkedOutHead, follower, "HEAD is named as HEAD, never as the candidate");
+    assert.equal(afterFollower.details.fixedCandidate, null);
+    assert.doesNotMatch(afterFollower.details.reason, /fixed candidate of this round is/u);
+    const baseOnly = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: WP8_BOGUS })), "CDP-GIT");
+    assert.deepEqual(baseOnly.details.unresolvedReferences.map(({ flag }) => flag), ["--base"]);
+    assert.equal(baseOnly.details.fixedCandidate, fx.candidate);
+    assert.equal(Object.hasOwn(baseOnly.details, "checkedOutHead"), false);
+    assert.match(baseOnly.details.reason, new RegExp(`The fixed candidate of this round is ${fx.candidate}\\.`, "u"));
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C66 WP-8 a registration commit that does not resolve, or does not follow the candidate, is refused CDP-COMMIT-REF naming the fixed candidate; an unnamed one changes nothing", () => {
+  const fx = fixture();
+  try {
+    const bogus = cdpRefusal(() => preflightCriticDispatch(input(fx, { courseContext: { featureId: "x", registrationCommit: WP8_BOGUS } })), "CDP-COMMIT-REF");
+    assert.deepEqual(bogus.details.unresolvedReferences, [{ flag: "--registration-commit", value: WP8_BOGUS, problem: "does not resolve to a commit" }]);
+    assert.equal(bogus.details.fixedCandidate, fx.candidate);
+    assert.match(bogus.details.reason, new RegExp(fx.candidate, "u"));
+    const before = cdpRefusal(() => preflightCriticDispatch(input(fx, { courseContext: { featureId: "x", registrationCommit: fx.base } })), "CDP-COMMIT-REF");
+    assert.equal(before.details.unresolvedReferences[0].problem, "is not the candidate or a commit after it");
+    const together = cdpRefusal(() => preflightCriticDispatch(input(fx, { base: WP8_BOGUS, courseContext: { featureId: "x", registrationCommit: WP8_BOGUS } })), "CDP-GIT");
+    assert.deepEqual(together.details.unresolvedReferences.map(({ flag }) => flag), ["--base", "--registration-commit"]);
+    assert.equal(preflightCriticDispatch(input(fx)).status, "packet-ready", "no registration commit and resolvable references: unchanged");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C66 WP-8 the evidence-mode refusal of a feature package prints the capture command with --mode critic and the specs/<feature>/evidence/ path filled in", () => {
+  const fx = wp8PackageFixture();
+  try {
+    const failed = verifyValue(fx.candidate, fx.tree); failed.selection = { ...failed.selection, selectionSha256: "f".repeat(64) };
+    writeFileSync(join(fx.root, "evidence/verify.json"), JSON.stringify(failed));
+    const verifyRefusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", priorCriticEvidencePath: null })), "CDP-EVIDENCE-MODE");
+    const sha12 = fx.candidate.slice(0, 12);
+    assert.match(verifyRefusal.details.reason, /verify-evidence-producer\.mjs --root <root> --mode critic/u, "the producer and mode stay named as before");
+    assert.ok(verifyRefusal.details.reason.includes(`--mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`), verifyRefusal.details.reason);
+    writeFileSync(join(fx.root, "evidence/diag.json"), JSON.stringify({ schema: "pipeline.critic-diagnostic-evidence.v1", candidate: { commit: fx.candidate, tree: fx.tree } }));
+    const diagnostic = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: ["evidence/diag.json"], priorCriticEvidencePath: null })), "CDP-EVIDENCE-MODE");
+    assert.ok(diagnostic.details.reason.includes(`--mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`), diagnostic.details.reason);
+    assert.ok(diagnostic.details.reason.includes(`critic-diagnostic-evidence.mjs --root <root> --spec specs/pkg/spec.md --log specs/pkg/evidence/critic-diagnostic-${sha12}.log --out specs/pkg/evidence/critic-diagnostic-${sha12}.json --candidate ${fx.candidate} --base ${fx.base} -- <check command>`), diagnostic.details.reason);
+    const plain = fixture();
+    try {
+      const failedPlain = verifyValue(plain.candidate, plain.tree); failedPlain.selection = { ...failedPlain.selection, selectionSha256: "f".repeat(64) };
+      writeFileSync(join(plain.root, "evidence/verify.json"), JSON.stringify(failedPlain));
+      const unpackaged = cdpRefusal(() => preflightCriticDispatch(input(plain)), "CDP-EVIDENCE-MODE");
+      assert.match(unpackaged.details.reason, /--out <evidence file>/u, "no feature package: the placeholder wording is unchanged");
+    } finally { rmSync(plain.root, { recursive: true, force: true }); }
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C66 WP-8 the no-evidence refusal of a feature package opens with the runnable capture command and fills the diagnostic --log and --out under specs/<feature>/evidence/", () => {
+  const fx = wp8PackageFixture();
+  try {
+    const refusal = cdpRefusal(() => preflightCriticDispatch(input(fx, { specPath: "specs/pkg/spec.md", evidencePaths: [], priorCriticEvidencePath: null })), "CDP-EVIDENCE-REQUIRED");
+    const sha12 = fx.candidate.slice(0, 12);
+    const command = `node \${PIPELINE_PLUGIN_ROOT}/scripts/verify-evidence-producer.mjs --root <root> --mode critic --base ${fx.base} --commit ${fx.candidate} --out specs/pkg/evidence/critic-verify-${sha12}.json`;
+    assert.ok(refusal.details.reason.startsWith(`Run this one command: ${command}`), refusal.details.reason);
+    assert.match(refusal.details.reason, /--evidence <file>/u, "the later wording stays");
+    const diagnostic = refusal.details.checks.find((check) => check.id === "diagnostic-evidence").remedy;
+    assert.ok(diagnostic.includes(`critic-diagnostic-evidence.mjs --root <root> --spec specs/pkg/spec.md --log specs/pkg/evidence/critic-diagnostic-${sha12}.log --out specs/pkg/evidence/critic-diagnostic-${sha12}.json --candidate ${fx.candidate} -- <check command>`), diagnostic);
+    const plain = fixture();
+    try {
+      const unpackaged = cdpRefusal(() => preflightCriticDispatch(input(plain, { evidencePaths: [] })), "CDP-EVIDENCE-REQUIRED");
+      assert.doesNotMatch(unpackaged.details.reason, /^Run this one command/u, "no feature package: the refusal keeps its text");
+    } finally { rmSync(plain.root, { recursive: true, force: true }); }
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
 registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 32768});
