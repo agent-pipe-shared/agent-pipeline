@@ -792,8 +792,36 @@ test("the whole chain after a released round: the corrected candidate is refused
     const again=reserveCourseRound(fx,courseInput,"f".repeat(32));
     assert.equal(assertFeatureCriticReviewUnitOwnership({repoRoot:fx.root,courseKey:again.courseKey,logicalWorkIds:["AC-1","AC-2"]}).claimed,true);
     cgr02Preflight();
+    cd1KeptConflict();
   }finally{rmSync(fx.root,{recursive:true,force:true});}
 });
+// C66 CD1 (2, AC-175 existing accepted criterion): a released round whose packet held a usable Source return is not "nothing to lose". The conflict repair names those returns and the explicit
+// full-round confirmation instead of inviting the supersede verb, and the read-only inspection lists them. (Run from inside an existing case: the case-id list of this suite is pinned by the harness.)
+function cd1KeptConflict(){
+  const fx=fixture({feature:true});try{
+    const c=reservedCourse(fx),packetId="e".repeat(32);
+    releaseCriticPacket({controlRoot:c.controlRoot,packetId,reason:"round lost"});
+    const auditPath=join(c.controlRoot,"released","audit.jsonl");
+    const audit=JSON.parse(readFileSync(auditPath,"utf8").trim().split("\n")[0]);
+    writeFileSync(auditPath,`${JSON.stringify({...audit,keptReturns:[{entryId:"a",verdictSha256:"a".repeat(64),pass:false,findingCount:1,severities:["major"]}]})}\n`);
+    writeFileSync(join(fx.root,"repair.txt"),"correction\n");
+    git(fx.root,["add","repair.txt"]);git(fx.root,["-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","correction"]);
+    fx.candidate=git(fx.root,["rev-parse","HEAD"]);
+    const courseInput=registerCourseDiagnostic(fx,"-2");
+    const refused=readCriticCourseAdmission(courseInput);
+    assert.equal(refused.decision.code,"CGB-CONFLICT",JSON.stringify(refused.decision));
+    assert.doesNotMatch(refused.decision.reason,/supersede-course-takeover/u,"a kept return is never retired by the invited verb");
+    assert.match(refused.decision.reason,/usable Critic return/u);
+    assert.match(refused.decision.reason,/confirmFullRound/u);
+    assert.ok(refused.decision.reason.includes(packetId),refused.decision.reason);
+    mkdirSync(join(fx.root,"scratch"),{recursive:true});
+    writeFileSync(join(fx.root,"scratch/inspect.json"),JSON.stringify({schema:"pipeline.session-critic-course-takeover-inspect-request.v1",featureId:"course-feature"}));
+    const inspected=runSessionCriticFinalizerCli(["inspect-course-takeover","--root",fx.root,"--request","scratch/inspect.json"]);
+    assert.equal(inspected.exitCode,0,JSON.stringify(inspected.output));
+    assert.deepEqual(inspected.output.keptReturns.map(k=>k.packetId),[packetId]);
+    assert.equal(inspected.output.keptReturns[0].entryId,"a");
+  }finally{rmSync(fx.root,{recursive:true,force:true});}
+}
 // CGR-02 (candidate 22): an old round that holds an unconsumed packet refuses the newer candidate, and the refusal hands over the release of each open packet as a ready, exact
 // action with its cost, so the stale round is replaced without first being run to its end. (Run from inside two existing cases: the case-id list of this suite is pinned by the harness.)
 // The preflight-side refusal of a newer candidate names the release of every open packet of the old round, and running that action lets the takeover verbs go on.

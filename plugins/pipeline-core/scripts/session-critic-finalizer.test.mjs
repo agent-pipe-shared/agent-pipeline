@@ -1005,6 +1005,11 @@ test("closed CLI admits before verdict and finalizes only that durable packet", 
     assert.equal(admission.exitCode, 0);
     assert.equal(admission.output.schema, "pipeline.session-critic-prelaunch-admission.v1");
     assert.equal(admission.output.packetId, "6".repeat(32));
+    // C66 CD1 (2): the request may carry the Coordinator's explicit yes to a new full round (a boolean only).
+    assert.equal(runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", writeScratchRequest(fx, "confirm-true.json", cliBatchRequest(fx, { confirmFullRound: true }))]).exitCode, 0);
+    const notBoolean = runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", writeScratchRequest(fx, "confirm-text.json", cliBatchRequest(fx, { confirmFullRound: "yes" }))]);
+    assert.equal(notBoolean.exitCode, 2);
+    assert.equal(notBoolean.output.code, "SCF-REQUEST");
     writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict())}\n`);
     const result = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", requestPath],
       { readOriginalSourceReturnFn: originStub() });
@@ -1821,6 +1826,14 @@ test("C33A PR-2 a second packet over a range an open or released admitted packet
     assert.equal(existsSync(join(controlRoot, second)), false, "the refusal writes no packet");
     assert.equal(releaseCriticPacket({ controlRoot, packetId: fx.request.packetId, reason: "test release without verdict" }).status, "released");
     assert.equal(refusedCode(), "SCF-RANGE-ALREADY-ADMITTED", "a round released without a verdict is not replaced by a second full round");
+    // C66 CD1 (2): a released packet that held a usable Source return keeps it as lineage (the release audit names it); a new FULL round for the same spec then needs the explicit confirmation.
+    const auditPath = join(controlRoot, "released", "audit.jsonl");
+    const audit = JSON.parse(readFileSync(auditPath, "utf8").trim().split("\n")[0]);
+    writeFileSync(auditPath, `${JSON.stringify({ ...audit, keptReturns: [{ entryId: "a", verdictSha256: "a".repeat(64), pass: false, findingCount: 1, severities: ["major"] }] })}\n`);
+    const refusal = (extra) => { try { admitSessionCriticReview({ ...fx.request, packetId: second, ...extra }); return null; } catch (error) { return error; } };
+    assert.equal(refusal({})?.code, "SCF-PARTIAL-ROUND-FULL-REPEAT", "a usable return of a released round is never discarded by a silent second full round");
+    assert.equal(refusal({ confirmFullRound: true })?.code, "SCF-RANGE-ALREADY-ADMITTED", "the confirmation lifts only this gate; every other admission check still applies");
+    assert.equal(existsSync(join(controlRoot, second)), false, "neither refusal writes a packet");
     // C50: a released packet whose preflightSha256/splitSha256 changed (e.g. after an exclusion fix) or a correction-diff delta round is not deadlocked.
     const { admittedPacketForRange } = await import("../lib/critic-packet-release.mjs");
     const releasedDir = join(controlRoot, "released", fx.request.packetId);

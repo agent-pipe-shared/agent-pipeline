@@ -4,7 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { listReleasedPacketsForFeature, releaseCriticPacket } from "./critic-packet-release.mjs";
+import { createHash } from "node:crypto";
+import { test as nodeTest } from "node:test";
+import { criticSplitDigest } from "./critic-split.mjs";
+import { keptReturnsOfReleasedPackets, listReleasedPacketsForFeature, releaseCriticPacket } from "./critic-packet-release.mjs";
 
 const completionCaseIds = Object.freeze(["CPR001", "CPR002", "CPR003", "CPR004", "CPR005"]);
 const completionCases = [];
@@ -82,4 +85,47 @@ test("D60 (g) the audit record carries no absolute path", () => {
     assert.deepEqual(listReleasedPacketsForFeature({ controlRoot: root, featureId: "other-feature" }), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+// C66 CD1 (2, AC-175 existing accepted criterion): releasing a packet that holds usable Source returns keeps them as lineage. These cases use the plain runner on purpose: the case-id list of
+// the registered cases above is pinned by the harness configuration.
+const SPEC = "specs/feat-alpha/spec.md";
+const cd1Entry = (id) => ({ id, moduleId: null, paths: [`src/${id}.mjs`], scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `Batch scope: ${id}` });
+const cd1Verdict = (id, over = {}) => ({ findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "consistent", trajectory_evidence: `scope:${id} checked`, briefing_violations: [], pass: true, ...over });
+function cd1SplitPacket(returns) {
+  const root = fixture();
+  const split = { schema: "pipeline.critic-review-split.v1", base: "1".repeat(40), candidate: "2".repeat(40), maxChangedFiles: 18, changedFileCount: 2, plan: { status: "none", path: null }, entries: [cd1Entry("a"), cd1Entry("b")] };
+  writeFileSync(join(root, ID, "packet.json"), JSON.stringify({ request: { specPath: SPEC }, candidate: { base: "1".repeat(40), commit: "2".repeat(40) } }));
+  // The stores the library reads are private files (mode 0600), as the packet writers create them.
+  writeFileSync(join(root, ID, "split.json"), JSON.stringify(split), { mode: 0o600 });
+  writeFileSync(join(root, ID, "session-admission.json"), JSON.stringify({ splitSha256: criticSplitDigest(split) }));
+  returns.forEach(({ entryId, verdict }, index) => {
+    const verdictSha256 = createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
+    writeFileSync(join(root, ID, `source-return-${String(index).repeat(64)}.json`), JSON.stringify({ entryId, verdict, verdictSha256, splitSha256: criticSplitDigest(split), issuedAtMs: 1000 + index }), { mode: 0o600 });
+  });
+  return root;
+}
+
+nodeTest("C66 CD1 (2) the release of a split packet records every usable child return in its audit record; an unusable return and a packet without returns record none", () => {
+  const major = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
+  const root = cd1SplitPacket([{ entryId: "a", verdict: cd1Verdict("a", { pass: false, findings: [major] }) }, { entryId: "b", verdict: cd1Verdict("b", { findings: [major] }) }]);
+  try {
+    const out = releaseCriticPacket({ controlRoot: root, packetId: ID, reason: "round lost" });
+    assert.equal(out.status, "released");
+    assert.equal(out.keptReturns, 1, "entry b says pass true against its own major finding: unusable, not kept");
+    const record = JSON.parse(readFileSync(join(root, "released", "audit.jsonl"), "utf8").trim());
+    assert.deepEqual(record.keptReturns.map(({ entryId, pass, findingCount, severities }) => ({ entryId, pass, findingCount, severities })), [{ entryId: "a", pass: false, findingCount: 1, severities: ["major"] }]);
+    assert.match(record.keptReturns[0].verdictSha256, /^[a-f0-9]{64}$/u);
+    assert.doesNotMatch(JSON.stringify(record), /["':]\/[a-z]|[A-Za-z]:\\/u);
+    assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: root, specPath: SPEC }).map((kept) => kept.packetId), [ID]);
+    assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: root, specPath: "specs/other/spec.md" }), []);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+  const bare = fixture();
+  try {
+    const out = releaseCriticPacket({ controlRoot: bare, packetId: ID, reason: "failed earlier admit" });
+    assert.equal(Object.hasOwn(out, "keptReturns"), false, "the result shape of a packet without returns is unchanged");
+    assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(bare, "released", "audit.jsonl"), "utf8").trim()), "keptReturns"), false);
+    assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: bare, specPath: SPEC }), []);
+  } finally { rmSync(bare, { recursive: true, force: true }); }
+});
+
 registerTestCaseCompletion({ cases: completionCases, fd: 3, maxBytes: 8192 });

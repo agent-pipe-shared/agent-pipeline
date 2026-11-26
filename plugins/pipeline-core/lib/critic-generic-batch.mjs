@@ -15,6 +15,7 @@ import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-pa
 import { normalizePacketPath, inspectCandidatePacket, inspectClaimedCandidatePacket } from "./critic-packet-checkout.mjs";
 import { readCriticCourseAdmission } from "./critic-course-admission.mjs";
 import { receiptMatchesVerdict } from "./critic-round-pass.mjs";
+import { keptReturnsOfReleasedPackets } from "./critic-packet-release.mjs";
 import { CORRECTION, DECLARATION, GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, HELD_LOCK_DETAIL, ID, LEGACY_CORRECTION_KEY, LOCK_OWNER_FILE, MAX_BATCH_DELTA_ORDINAL, MEMBER, OID, REGISTRATION, SHA, aclPlatform, assertNamespace, boundIndex, compare, directory, eq, exact, fail, genericCriticBatchIo, hostIdentity, indexPath, indexValue, invoke, lockOwnerRecord, logical, packetConsumed, packetDigest, paths, physicalStep, procStartTicks, readLockOwner, ref, registration, releaseActionsOf, reservationAt, reservationFile, reservations, shape, stableJson, unlocked, writeLockOwner } from "./critic-generic-batch-support.mjs";
 
 export { GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, GenericCriticBatchError, genericCriticBatchIo } from "./critic-generic-batch-support.mjs";
@@ -661,12 +662,23 @@ function ownerReleaseActions(c, batchRefs) {
   } catch { return []; }
 }
 
+// C66 CD1 (2): the packets a batch released (the reservation file is renamed on release) and the usable Source returns those packets kept as lineage (their release audit names them).
+const releasedPacketIdsOf = dir => [...new Set(readdirSync(dir).map(name => /^released-([a-f0-9]{32})-.+-admission\.json$/u.exec(name)?.[1]).filter(Boolean))].sort();
+function keptReturnsOfBatches(c, batchRefs) {
+  try {
+    const ids = [];
+    for (const batchRef of new Map(batchRefs.map(b => [canonicalJson(b), b])).values()) ids.push(...releasedPacketIdsOf(registration(c, ref(batchRef)).dir));
+    return keptReturnsOfReleasedPackets({ controlRoot: c.controlRoot, packetIds: [...new Set(ids)] });
+  } catch { return []; }
+}
+const keptReturnsDetail = kept => `The review unit's logical work ids are owned by an earlier batch whose released round kept ${kept.length} usable Critic return(s) (packet ${[...new Set(kept.map(k => k.packetId))].join(", ")}, entries ${[...new Set(kept.map(k => k.entryId))].join(", ")}): they are lineage, not a free slot, and the batch is not retired silently. A new full round over this work discards them and is the Coordinator's explicit decision: say so with "confirmFullRound": true in the admit request. The read-only inspect-course-takeover verb lists the kept returns first; otherwise continue the earlier review as a delta round over the corrected paths once its round is registered.`;
+
 function featureOwnership(c, courseKey, work) {
   const hits = work.map(id => indexPath(c, "logical", id)).filter(p => existsSync(p)).map(p => stableJson(p));
   const origin=indexPath(c,"origins",{kind:"feature-course",courseKey});
   if (!hits.length) { if(existsSync(origin))fail("CGB-CONFLICT");return null; }
   const batchRef = ref(hits[0].batchRef);
-  const conflict = () => { const actions = ownerReleaseActions(c, hits.map(h => h.batchRef)); fail("CGB-CONFLICT", TAKEOVER_DETAIL + releaseActionsText(actions), actions.length > 0 ? actions : null); };
+  const conflict = () => { const actions = ownerReleaseActions(c, hits.map(h => h.batchRef)); const kept = keptReturnsOfBatches(c, hits.map(h => h.batchRef)); fail("CGB-CONFLICT", (kept.length > 0 ? keptReturnsDetail(kept) : TAKEOVER_DETAIL) + releaseActionsText(actions), actions.length > 0 ? actions : null); };
   if (hits.length !== work.length || !hits.every(h => eq(h.batchRef, batchRef))) conflict();
   const registered = registration(c, batchRef);
   if (registered.value.schema !== GENERIC_CRITIC_BATCH_V2_SCHEMA
@@ -704,7 +716,10 @@ function takeoverState(c, courseKey, work, courseHistoryRegistered, registeredRo
   facts.allPacketsConsumed = rows.length > 0 && rows.every(x => packetConsumed(c, x.packetId));
   facts.openPacketIds = rows.filter(x => !packetConsumed(c, x.packetId)).map(x => x.packetId);
   // A packet release renames its reservation to released-<packetId>-<name>; those packets reviewed nothing the course keeps.
-  facts.releasedPacketIds = [...new Set(readdirSync(r.dir).map(name => /^released-([a-f0-9]{32})-.+-admission\.json$/u.exec(name)?.[1]).filter(Boolean))].sort();
+  facts.releasedPacketIds = releasedPacketIdsOf(r.dir);
+  // C66 CD1 (2): usable returns a released packet kept stay named by the inspection and the supersede audit (only when there are any: the facts and their digest are unchanged otherwise).
+  const keptReturns = keptReturnsOfReleasedPackets({ controlRoot: c.controlRoot, packetIds: facts.releasedPacketIds });
+  if (keptReturns.length > 0) facts.keptReturns = keptReturns;
   if (facts.originKind === "feature-course" && facts.originTargets[0].courseKey === courseKey) {
     // Same course key: only the rounds above the registered lineage (the unregistrable tail) may be retired; without the count, nothing is.
     if (registeredRounds === null) return done("CGB-TAKEOVER-COURSE");
@@ -781,13 +796,13 @@ export function supersedeFeatureCourseTakeover(input) {
             { from: `members/${x.memberSha256}.complete.json`, to: `members/${x.memberSha256}.complete.json` }]);
           audit = { schema: "pipeline.critic-feature-course-takeover-audit.v1", digestSha256: input.digestSha256, courseKey: input.courseKey, reason: input.reason,
             batchRef: state.facts.batchRef, registrationSchema: state.facts.registrationSchema, originKind: state.facts.originKind, logicalWorkIds: work, moves: [],
-            scope: "round", tailOrdinals: state.facts.tailOrdinals, roundMoves, at: new Date().toISOString() };
+            scope: "round", tailOrdinals: state.facts.tailOrdinals, roundMoves, ...(state.facts.keptReturns === undefined ? {} : { keptReturns: state.facts.keptReturns }), at: new Date().toISOString() };
           durable(auditPath, audit);
         } else {
         const moves = [...work.map(id => ({ kind: "logical", file: `${sha256Canonical(id)}.json` })), ...state.facts.originEntries.map(e => ({ kind: "origins", file: e.file }))];
         audit = { schema: "pipeline.critic-feature-course-takeover-audit.v1", digestSha256: input.digestSha256, courseKey: input.courseKey, reason: input.reason,
           batchRef: state.facts.batchRef, registrationSchema: state.facts.registrationSchema, originKind: state.facts.originKind, logicalWorkIds: work, moves,
-          at: new Date().toISOString() };
+          ...(state.facts.keptReturns === undefined ? {} : { keptReturns: state.facts.keptReturns }), at: new Date().toISOString() };
         durable(auditPath, audit);
         }
       }

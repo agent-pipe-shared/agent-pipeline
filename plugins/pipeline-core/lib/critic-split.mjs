@@ -14,8 +14,10 @@
  * for the children lives in lib/critic-source-return.mjs; the gate over it in scripts/session-critic-finalizer.mjs. The verdict schema gets no new field.
  */
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { deriveCriticCorrectionInputBindings } from "./critic-correction-input-bindings.mjs";
+import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
 import { dispatchCheckpointThreshold, dispatchWorkingCap } from "./dispatch-budget-core.mjs";
 import { sha256Canonical } from "./review-economy.mjs";
 import { validateAgainstSchema } from "./schema-lite.mjs";
@@ -285,6 +287,29 @@ function diffChangedLines(root, base, candidate, paths) {
 }
 
 /**
+ * C66 CD1 (4): the paths the findings of the consumed round whose candidate is `base` cite (the same lookup `deriveCriticDeltaTargets` makes, read-only and without importing its write API:
+ * this module is pinned write-free). Empty when there is no such round, no finding or git is unreadable.
+ */
+function priorFindingPaths(root, base) {
+  const cited = new Set();
+  try {
+    const common = gitLines(root, ["rev-parse", "--git-common-dir"])?.[0]?.trim();
+    if (common === undefined || common === "") return cited;
+    const store = join(resolve(root, common), "agent-pipeline", "critic-packets");
+    if (!existsSync(store)) return cited;
+    for (const name of readdirSync(store).sort()) {
+      if (!/^[a-f0-9]{32}$/u.test(name) || !existsSync(join(store, name, "result.json"))) continue;
+      const parsed = JSON.parse(readFileSync(join(store, name, "result.json"), "utf8"));
+      const body = parsed?.body ?? parsed;
+      if (body?.candidate?.commit !== base || !Array.isArray(body?.verdict?.findings)) continue;
+      for (const finding of body.verdict.findings) for (const { path } of extractFindingCitations(finding)) cited.add(path);
+      return cited;
+    }
+  } catch { /* an unreadable store narrows nothing */ }
+  return cited;
+}
+
+/**
  * The changed paths of a packet-ready exact-range result and the ones left once the bound exclusions are removed, or null (a review scope, no range, git unreadable).
  * `remaining` is what a Critic is given as its path list and its diff command: no history path, prior review, verdict or receipt the bindings exclude (C28-CRITIC-TOIL).
  */
@@ -345,6 +370,12 @@ export function buildCriticSplit({ root, result }) {
   if (isDelta) {
     const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);
     if (effectiveFiles <= SPLIT_MAX_CHANGED_FILES && totalLines <= SPLIT_MAX_PART_LINES) return null;
+    // C66 CD1 (4): the reviewer count follows the diff. A correction confined to the paths the prior round's findings cite needs one Critic over it, however many modules those paths belong to;
+    // the file-count bound of one Critic still applies (a larger set is cut as before).
+    if (reviewable.length <= SPLIT_MAX_CHANGED_FILES) {
+      const cited = priorFindingPaths(root, base);
+      if (cited.size > 0 && reviewable.every((path) => cited.has(path))) return null;
+    }
   }
   // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
   // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
@@ -473,7 +504,18 @@ function childFormProblem(entry, verdict) {
     }
     return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
   }
+  // C66 CD1 (3): a child that failed ONLY because no stripped authorship projection was among its evidence judged nothing about the code: the briefing is the defect, so it is the same repairable
+  // packet-level case as a briefing violation (same cause, so the merge script names no resume), not a lost round. A finding of severity blocker or major keeps the child a FAIL.
+  if (projectionOnlyUnverifiable(verdict)) return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not verifiable only because the stripped authorship projections were absent from its evidence`, `the briefing handed no stripped dispatch record; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
   return null;
+}
+const PROJECTION_TOPIC = /\b(?:stripped|authorship|dispatch[ _-]?list)\b/iu;
+const ABSENCE = /\b(?:absent|missing|none|without|never|no stripped|not (?:among|present|provided|available|verifiable|verified|run|produced|in))\b/iu;
+/** True only when EVERY clause of the evidence that reports something absent or unverifiable names the stripped projection: another missing artifact keeps the child a FAIL. */
+function projectionOnlyUnverifiable(verdict) {
+  const absent = verdict.trajectory_evidence.split(/[.;\n]/u).filter((clause) => ABSENCE.test(clause));
+  return verdict.pass === false && verdict.trajectory_verdict === "not verifiable" && verdict.briefing_violations.length === 0
+    && verdict.findings.every(({ severity }) => severity === "minor") && absent.length > 0 && absent.every((clause) => PROJECTION_TOPIC.test(clause));
 }
 function childScopeProblem(split, entry, verdict) {
   const others = split.entries.filter((other) => other.id !== entry.id);

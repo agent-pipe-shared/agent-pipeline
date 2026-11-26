@@ -115,6 +115,8 @@ refusal before a packet is reserved. Order:
 7. Commit the manifest and the request file the verb names.
 8. Rerun `critic-dispatch-preflight.mjs` for round 2 with the arguments the verb prints.
 
+A delta round is reached after a finalized round (its lineage registered in step 3); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
+
 Request files for the takeover verbs are regular `.json` files in the repository scratch:
 inspect `{"schema":"pipeline.session-critic-course-takeover-inspect-request.v1","featureId":"<feature>"}`;
 supersede adds `"digestSha256"` and `"reason"` and uses the `...-supersede-request.v1` schema.

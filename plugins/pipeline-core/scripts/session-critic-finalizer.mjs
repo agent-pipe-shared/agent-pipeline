@@ -12,7 +12,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { isSafeTaskId } from "../lib/dispatch-record.mjs";
 import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
 import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
-import { admittedPacketForRange, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+import { admittedPacketForRange, keptReturnsOfReleasedPackets, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
 import { readAdmittedSplit } from "../lib/critic-source-return.mjs";
 import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult } from "../lib/critic-split.mjs";
 import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
@@ -38,7 +38,9 @@ function validateCliRequest(value) {
   const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
   const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
-  if (!exact(value, hasSignedImportAnchor ? [...REQUEST_KEYS, "signedQualityImportAnchor"] : REQUEST_KEYS) || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
+  // C66 CD1 (2): the optional Coordinator yes to a new FULL round after a released round that kept usable returns (admit only; a boolean).
+  const hasConfirmFullRound = record(value) && Object.hasOwn(value, "confirmFullRound");
+  if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
     || !isSafeTaskId(value.taskId) || !SAFE_ID.test(value.projectId ?? "")
     || !SAFE_ID.test(value.sessionId ?? "") || !PACKET_ID.test(value.packetId ?? "")
     || !["T0", "T1", "T2", "T3"].includes(value.trigger)
@@ -229,6 +231,15 @@ export function admitSessionCriticReview(options, deps = {}) {
   // (never a correction-diff delta round or a re-admission whose preflight/split changed after a briefing/exclusion fix).
   const isCorrectionDiff = Number.isSafeInteger(preflight?.course?.round) && preflight.course.round > 1 && preflight.course.fallbackFull !== true;
   const splitSha256 = split === null ? null : criticSplitDigest(split);
+  // C66 CD1 (2): a released packet of this spec that held usable Source returns kept them as lineage. A new FULL round over the spec would discard them silently, so it needs the explicit yes
+  // (`confirmFullRound: true` in the admit request); a correction-diff round continues the course and is never gated here.
+  if (!isCorrectionDiff && options.confirmFullRound !== true) {
+    const kept = keptReturnsOfReleasedPackets({ controlRoot, specPath: preflight.spec?.path ?? null });
+    if (kept.length > 0) {
+      const packets = [...new Set(kept.map(({ packetId: id }) => id))];
+      fail("SCF-PARTIAL-ROUND-FULL-REPEAT", `released packet ${packets.join(", ")} kept ${kept.length} usable Critic return(s) (entries ${[...new Set(kept.map(({ entryId }) => entryId))].join(", ")}) of this spec; a new full round would discard them. Repair: continue that review as a delta round over the corrected paths (register-feature-package.mjs --add-delta-request) when its round is registered, or, when a full round is meant, say so with "confirmFullRound": true in this admit request`);
+    }
+  }
   const prior = admittedPacketForRange({
     controlRoot,
     base: candidateFor(preflight).base,
@@ -798,6 +809,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
       trigger: request.trigger,
       route: request.route,
       ...(request.signedQualityImportAnchor === undefined ? {} : { signedQualityImportAnchor: request.signedQualityImportAnchor }),
+      ...(request.confirmFullRound === undefined ? {} : { confirmFullRound: request.confirmFullRound }),
       ...(request.event === null ? {} : {
         eventOutPath: request.event.eventOutPath,
         featureId: request.event.featureId ?? { state: "not-applicable" },

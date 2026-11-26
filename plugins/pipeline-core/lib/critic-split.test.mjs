@@ -362,3 +362,69 @@ test("C37-ENFORCE-SURGICAL-CRITIC-DELTA: 28 micro-touched files on Round >= 2 st
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// C66 CD1 (AC-175, existing accepted criterion; PO decision 2026-11-25: one full Critic, then delta rounds over corrected areas only). Criterion-bound cases written before the code.
+const cd1Entry = (id, paths) => ({ id, moduleId: null, paths, scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `Batch scope: ${id}` });
+const cd1Split = () => ({ schema: splitLib.CRITIC_SPLIT_SCHEMA, base: "1".repeat(40), candidate: "2".repeat(40), maxChangedFiles: 18, changedFileCount: 2, plan: { status: "none", path: null }, entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"])] });
+const cd1Verdict = (id, over = {}) => ({ findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "consistent", trajectory_evidence: `scope:${id} checked`, briefing_violations: [], pass: true, ...over });
+const NO_PROJECTION = "scope:a the stripped authorship projection is absent from the evidence paths, so authorship is not verifiable";
+
+test("C66 CD1 (3) a child judged not verifiable only because the stripped authorship projections were absent is CSM-CHILD-INVALID (a same-packet rerun repairs it), not a lost round", () => {
+  const split = cd1Split();
+  const projectionOnly = cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: NO_PROJECTION });
+  assert.equal(splitLib.splitChildUnusable(split, "a", projectionOnly), "CSM-CHILD-INVALID");
+  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: projectionOnly }, { entryId: "b", verdict: cd1Verdict("b") }]);
+  assert.equal(merged.ok, false);
+  assert.equal(merged.code, "CSM-CHILD-INVALID");
+  assert.equal(merged.entryId, "a");
+  // The briefing is the defect (it handed no stripped projection), so the merge script's existing briefing-defect branch applies: no resume hint, the rerun route only.
+  assert.equal(merged.cause, "briefing-violation");
+  assert.ok(merged.message.includes(splitLib.splitRerunRoute("a")), merged.message);
+  // A rerun of that entry in the same packet replaces the unusable return (the WP-7 route); the round then merges.
+  const rerun = cd1Verdict("a", { trajectory_evidence: "scope:a checked, authorship verified from the Dispatch trailers" });
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: rerun }, { entryId: "b", verdict: cd1Verdict("b") }]).ok, true);
+});
+
+test("C66 CD1 (3) a FAIL child stays FAIL: a real finding, a different trajectory cause or a plain consistent verdict is never reclassified", () => {
+  const split = cd1Split();
+  const major = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
+  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, findings: [major], trajectory_verdict: "not verifiable", trajectory_evidence: NO_PROJECTION })), null);
+  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: "scope:a the targeted log was never produced" })), null);
+  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, findings: [major] })), null);
+  // Another missing artifact beside the projection keeps the child a FAIL: the projection is not the only reason.
+  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: `${NO_PROJECTION}; the verify log is missing` })), null);
+  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: "scope:a authorship verified from the Dispatch trailers; the verify log is missing" })), null);
+  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a", { pass: false, findings: [major] }) }, { entryId: "b", verdict: cd1Verdict("b") }]).verdict.pass, false);
+});
+
+function cd1PriorResult(root, base, evidences) {
+  const common = git(root, ["rev-parse", "--git-common-dir"]);
+  const dir = join(root, common, "agent-pipeline", "critic-packets", "d".repeat(32));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "result.json"), JSON.stringify({ candidate: { commit: base }, verdict: { findings: evidences.map((evidence) => ({ severity: "major", gap: "g", risk: "r", evidence, spec_ref: "AC-1" })) } }));
+}
+
+test("C66 CD1 (4) a delta whose every changed path lies inside the prior round's finding set is one Critic entry, not a module split", () => {
+  const fx = rangeFixture(many(15, 300));
+  try {
+    const delta = { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } };
+    const paths = Object.keys(fx.files);
+    assert.ok(buildCriticSplit({ root: fx.root, result: delta }) !== null, "SETUP: this delta is above the no-split thresholds, so it would split");
+    cd1PriorResult(fx.root, fx.result.base.commit, paths.slice(0, 5).map((path) => `${path}:3`));
+    assert.ok(buildCriticSplit({ root: fx.root, result: delta }) !== null, "a prior finding set that covers only part of the changed paths still splits");
+    cd1PriorResult(fx.root, fx.result.base.commit, paths.map((path) => `${path}:3`));
+    assert.equal(buildCriticSplit({ root: fx.root, result: delta }), null, "every changed path is inside the prior finding set: one Critic");
+    assert.ok(buildCriticSplit({ root: fx.root, result: fx.result }) !== null, "a full round is never narrowed by a prior finding set");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
+test("C66 CD1 (4) the one-entry delta keeps the one-Critic file bound: more changed paths than a Critic reads are still cut, even inside the prior finding set", () => {
+  const fx = rangeFixture(many(SPLIT_MAX_CHANGED_FILES + 2, 300));
+  try {
+    const delta = { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } };
+    cd1PriorResult(fx.root, fx.result.base.commit, Object.keys(fx.files).map((path) => `${path}:3`));
+    const split = buildCriticSplit({ root: fx.root, result: delta });
+    assert.ok(split !== null && split.entries.length >= 2);
+    assert.ok(split.entries.every((entry) => entry.paths.length <= SPLIT_MAX_CHANGED_FILES));
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});

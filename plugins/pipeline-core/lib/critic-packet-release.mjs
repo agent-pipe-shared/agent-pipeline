@@ -12,6 +12,8 @@
 import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
+import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
+import { splitChildUnusable } from "./critic-split.mjs";
 
 export const CRITIC_PACKET_RELEASE_AUDIT_SCHEMA = "pipeline.critic-packet-release-audit.v1";
 export const CRITIC_PACKET_RELEASE_RESULT_SCHEMA = "pipeline.critic-packet-release.v1";
@@ -31,6 +33,50 @@ function physicalDir(path, code) {
 }
 function readJson(path, code) {
   try { return JSON.parse(readFileSync(path, "utf8")); } catch { fail(code); }
+}
+
+/**
+ * C66 CD1 (2): the usable child returns of a split packet, as `{ entryId, verdictSha256, pass, findingCount, severities }` (no finding text and no path: the returns themselves stay in the
+ * parked packet directory, this is the digest-bound index of them). Usable is the closed definition of `splitChildUnusable`, settled by the shared rule. Empty for a packet that holds none
+ * (an unsplit packet, no admission, no split). Never throws: what cannot be read keeps nothing, and a release is never blocked by it.
+ */
+function usableSplitReturns(root, packetId) {
+  try {
+    const dir = join(root, packetId);
+    const admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8"));
+    const split = readAdmittedSplit(dir, admission?.splitSha256);
+    if (split === undefined || split === null) return [];
+    return settleSplitReturns(readCriticSplitSourceReturns({ controlRoot: root, packetId }), split)
+      .filter((record) => /^[a-f0-9]{64}$/u.test(record?.verdictSha256 ?? "") && splitChildUnusable(split, record.entryId, record.verdict) === null)
+      .map(({ entryId, verdictSha256, verdict }) => ({ entryId, verdictSha256, pass: verdict.pass, findingCount: verdict.findings.length, severities: verdict.findings.map(({ severity }) => severity) }));
+  } catch { return []; }
+}
+
+/**
+ * C66 CD1 (2): the usable returns a released packet kept, flattened to `{ packetId, ...return }`, for the packets of one spec (`specPath`) or the named `packetIds`. Read from the release audit
+ * (`released/audit.jsonl`); the spec of a packet is the one its parked `packet.json` binds. Never throws.
+ */
+export function keptReturnsOfReleasedPackets({ controlRoot, specPath = null, packetIds = null } = {}) {
+  try {
+    if (typeof controlRoot !== "string" || controlRoot === "") return [];
+    const releasedDir = join(resolve(controlRoot), "released");
+    const auditPath = join(releasedDir, "audit.jsonl");
+    if (!existsSync(auditPath)) return [];
+    const kept = [];
+    for (const line of readFileSync(auditPath, "utf8").split(/\r?\n/u)) {
+      let rec; try { rec = JSON.parse(line); } catch { continue; }
+      if (!PACKET_ID.test(rec?.packetId ?? "") || !Array.isArray(rec.keptReturns) || rec.keptReturns.length === 0) continue;
+      if (packetIds !== null && !packetIds.includes(rec.packetId)) continue;
+      if (specPath !== null) {
+        let packet = null;
+        try { packet = JSON.parse(readFileSync(join(releasedDir, rec.packetId, "packet.json"), "utf8")); } catch { continue; }
+        const bound = String(packet?.request?.specPath ?? packet?.specPath ?? packet?.references?.find?.((entry) => entry?.kind === "spec")?.path ?? "").replace(/\\/gu, "/");
+        if (bound !== specPath) continue;
+      }
+      for (const entry of rec.keptReturns) kept.push({ packetId: rec.packetId, ...entry });
+    }
+    return kept;
+  } catch { return []; }
 }
 
 /** Release one prepared or claimed packet. Consumed (and any other) phases are refused typed. */
@@ -58,6 +104,8 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
     if (process.platform === "win32") hardenWindowsPrivateDirectory(releasedDir);
   }
   if (existsSync(parked)) fail("CPR-ALREADY-PARKED");
+  // C66 CD1 (2): usable child returns of the packet are kept as lineage: the audit names them (before the packet moves, like everything else here).
+  const keptReturns = usableSplitReturns(root, packetId);
   // The audit record is durable before the packet moves; a crash in between leaves a retryable, never a silent, state.
   const record = {
     schema: CRITIC_PACKET_RELEASE_AUDIT_SCHEMA,
@@ -66,6 +114,7 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
     reason,
     releasedAt: new Date(now).toISOString(),
     actor: "session-critic-finalizer release",
+    ...(keptReturns.length === 0 ? {} : { keptReturns }),
   };
   appendFileSync(join(releasedDir, "audit.jsonl"), `${JSON.stringify(record)}\n`, { flag: "a", mode: 0o600 });
   // Free the review-unit reservation held by this packet in the same step.
@@ -86,7 +135,7 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
     }
   }
   renameSync(packetDir, parked);
-  return Object.freeze({ schema: CRITIC_PACKET_RELEASE_RESULT_SCHEMA, status: "released", packetId, phaseBefore: state.phase, reservationsFreed: freed });
+  return Object.freeze({ schema: CRITIC_PACKET_RELEASE_RESULT_SCHEMA, status: "released", packetId, phaseBefore: state.phase, reservationsFreed: freed, ...(keptReturns.length === 0 ? {} : { keptReturns: keptReturns.length }) });
 }
 
 /**
