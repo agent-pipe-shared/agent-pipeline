@@ -8,8 +8,9 @@ import { join } from "node:path";
 import { test } from "node:test";
 import {
   OPEN_MINORS_BEGIN, OPEN_MINORS_END, OPEN_MINORS_HEADING, minorsFromVerdictFindings, openMinorsCloseLine, readOpenMinors,
-  recordOpenMinors, summarizeOpenMinors, upsertOpenMinors,
+  recordOpenMinors, summarizeOpenMinors, upsertOpenMinors, writeMinorBacklogItems,
 } from "./open-minors.mjs";
+import { existsSync, readdirSync } from "node:fs";
 
 const PACKET = "0123456789abcdef0123456789abcdef";
 const finding = (severity, gap) => ({ gap, risk: "r", severity, evidence: "e", spec_ref: "s" });
@@ -79,5 +80,30 @@ test("record and summarize work on the real handover file and refuse a path that
       symlinkSync(join(root, "docs", "state.md"), join(root, "docs", "link.md"));
       assert.throws(() => recordOpenMinors({ root, handoverPath: "docs/link.md", entries }), /OPEN-MINORS-PATH/u);
     } catch (error) { if (error?.code !== "EPERM") throw error; }
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("C66-CM F28: every minor becomes one backlog item in the item shape; a project without backlog/ gets the directory; a second call writes nothing again", () => {
+  const root = mkdtempSync(join(tmpdir(), "open-minors-backlog-"));
+  try {
+    const entries = minorsFromVerdictFindings({ featureId: "feat-a", packetId: PACKET, findings: verdict });
+    assert.equal(entries.length, 2);
+    assert.equal(existsSync(join(root, "backlog")), false);
+    const reportPath = `specs/feat-a/evidence/critic/${PACKET}/report.md`;
+    const written = writeMinorBacklogItems({ root, entries, reportPath, created: "2026-11-25" });
+    assert.equal(written.length, 2);
+    assert.deepEqual(readdirSync(join(root, "backlog", "items")).sort(), written.map((path) => path.split("/").pop()).sort());
+    for (const [index, path] of written.entries()) {
+      assert.match(path, /^backlog\/items\/2026-11-25-open-minor-crf-/u);
+      const text = readFileSync(join(root, path), "utf8");
+      assert.match(text, /^---\nschema: pipeline\.backlog-item\.v1\nid: pipeline\.open-minor-crf-/u);
+      for (const line of ["type: defect", "owner: pipeline", "status: open", "created: 2026-11-25", "sprint: none", "done_when: manual"]) assert.ok(text.includes(`\n${line}\n`), line);
+      assert.ok(text.includes(entries[index].summary), "the title is the finding's own text");
+      assert.ok(text.includes(reportPath), "the item links the Critic report");
+      assert.ok(text.includes(entries[index].id));
+    }
+    assert.deepEqual(writeMinorBacklogItems({ root, entries, reportPath, created: "2026-11-26" }), [], "idempotent: a rerun on another day adds no duplicate");
+    assert.equal(readdirSync(join(root, "backlog", "items")).length, 2);
+    assert.deepEqual(writeMinorBacklogItems({ root, entries: [], reportPath, created: "2026-11-25" }), []);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });

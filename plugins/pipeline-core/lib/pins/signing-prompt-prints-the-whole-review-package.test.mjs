@@ -130,9 +130,20 @@ test("P4: the post-sign result for a human is exactly one short line; machine ca
     paths: { proof: "/x/proof.json", signer: "/x/signer.json", scratchProofPath: "/r/p.json", scratchSignerPath: "/r/s.json" } };
   const human = formatHumanApprovalCliResult(result, { humanFacing: true });
   assert.equal(human.trimEnd().split("\n").length, 1);
-  assert.deepEqual(JSON.parse(human), { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", proofPath: "/x/proof.json" });
+  // C66-CM F15 (QG-04, restated in place): the line used to carry only the key-directory proof path; it now also names the scratch proof the close waits for.
+  // Same subject (the one short line a human sees), same strength: still one line, still short, and the key-directory path is unchanged.
+  assert.deepEqual(JSON.parse(human), { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", proofPath: "/x/proof.json", scratchProofPath: "/r/p.json" });
   assert.ok(human.length < 200);
   assert.ok(formatHumanApprovalCliResult(result, { humanFacing: false }).split("\n").length > 5);
+});
+
+test("C66-CM F15: a result without a scratch proof path prints the old one-key line, and a non-string scratch path is never printed", () => {
+  const base = { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", intentSha256: INTENT, paths: { proof: "/x/proof.json", signer: "/x/signer.json" } };
+  assert.deepEqual(JSON.parse(formatHumanApprovalCliResult(base, { humanFacing: true })), { ok: true, code: "PO-HUMAN-SIGN-INTENT-READY", proofPath: "/x/proof.json" });
+  const odd = { ...base, paths: { ...base.paths, scratchProofPath: 7 } };
+  assert.equal(Object.hasOwn(JSON.parse(formatHumanApprovalCliResult(odd, { humanFacing: true })), "scratchProofPath"), false);
+  const ready = { ...base, code: "PO-HUMAN-PROOF-READY", paths: { ...base.paths, scratchProofPath: "/r/q.json" } };
+  assert.equal(JSON.parse(formatHumanApprovalCliResult(ready, { humanFacing: true })).scratchProofPath, "/r/q.json");
 });
 
 test("P5 (structural): sign-intent prints a progress line first, dispatches one describer per request schema and binds the review file digest", () => {

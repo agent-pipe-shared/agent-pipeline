@@ -2893,3 +2893,45 @@ test("C55: detectMissingProjectAdrs and closed-local surface a non-blocking noti
     assert.equal(withAdr.adrCoverage, undefined);
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
+  const f = closedLocalFixture();
+  try {
+    assert.equal(Object.hasOwn(oneShotClose(f.resumed, { runCommand: f.runner }), "remoteSetup"), false, "no local-only calibration: nothing to say");
+    const calibration = join(f.root, ".claude", "pipeline.json");
+    const before = existsSync(calibration) ? JSON.parse(readFileSync(calibration, "utf8")) : {};
+    mkdirSync(join(f.root, ".claude"), { recursive: true });
+    writeFileSync(calibration, JSON.stringify({ ...before, repositoryMode: "local-only" }));
+    const done = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(done.status, "closed-local", JSON.stringify(done).slice(0, 400));
+    assert.equal(done.remoteSetup.status, "no-remote-yet");
+    assert.match(done.message, /no-remote-yet/u);
+    assert.match(done.message, /add a remote/u);
+    assert.match(done.message, /repository-mode-promote\.mjs/u);
+    assert.match(done.message, /scan/u);
+    assert.equal(Object.hasOwn(done, "repositoryMode"), false, "the remote-exists notice is a different state");
+    f.git("remote", "add", "publish", "https://example.invalid/x.git");
+    const withRemote = oneShotClose(f.resumed, { runCommand: f.runner });
+    assert.equal(Object.hasOwn(withRemote, "remoteSetup"), false);
+    assert.doesNotMatch(withRemote.message, /no-remote-yet/u);
+    assert.match(withRemote.message, /still says local-only although a remote exists/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C66-CM F28: the close writes one backlog item per open minor into the one close commit (directory created), and keeps the handover section", () => {
+  const verdict = { verdict: { findings: [{ severity: "minor", gap: "a small gap" }, { severity: "major", gap: "not a minor" }, { severity: "minor", gap: "another small gap" }] } };
+  const f = oneShotFixture(); mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/state.md"), "# State\n");
+  try {
+    assert.equal(existsSync(join(f.root, "backlog")), false);
+    const result = oneShotClose(f.input, { runCommand: f.runner, readConsumedCandidateResultFn: () => ({ result: verdict }) });
+    assert.equal(result.status, "commit-required");
+    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
+    assert.equal(items.length, 2, `the commit carries one item per minor: ${result.commit.paths}`);
+    assert.ok(items.every((path) => /-open-minor-crf-/u.test(path)));
+    const texts = items.map((path) => readFileSync(join(f.root, path), "utf8")).join("\n");
+    assert.ok(texts.includes("a small gap") && texts.includes("another small gap") && !texts.includes("not a minor"));
+    assert.ok(texts.includes(`specs/feature-abc/evidence/critic/${f.packetId}/report.md`), "links the Critic report path");
+    assert.match(readFileSync(join(f.root, "docs/state.md"), "utf8"), /## Open minor findings/u, "the handover section stays");
+    assert.match(result.openMinors, /2 open/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});

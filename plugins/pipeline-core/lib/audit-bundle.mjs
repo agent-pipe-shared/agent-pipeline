@@ -45,7 +45,9 @@ function commitSplitSection(split) {
   }
   return "\n## Commits of the feature range\n\nThe commits of the feature range could not be counted at the time this bundle was built; no count is stated.\n";
 }
-function auditorReadme(manifest, commitSplit) {
+function auditorReadme(manifest, commitSplit, outputPath = `audit-bundles/${manifest.bundleId}`) {
+  // C66-CM F18: the real stamped path the bundle was built at, not only the bundle id.
+  const where = String(outputPath).replace(/\/+$/u, "");
   const artifactLines = manifest.artifacts.map((artifact) => `- \`${artifact.path}\` (source: \`${artifact.sourcePath}\`, SHA-256: \`${artifact.sha256}\`)`).join("\n");
   return `# Audit bundle: ${manifest.bundleId}
 
@@ -55,7 +57,7 @@ This directory is a candidate-bound audit bundle. It contains the copied artifac
 
 - Commit: \`${manifest.candidate.commit}\`
 - Tree: \`${manifest.candidate.tree}\`
-- Bundle directory convention: \`audit-bundles/${manifest.bundleId}/\` (the producer may choose another explicit output path).
+- Bundle directory: \`${where}/\`
 
 ## Artifacts
 
@@ -65,9 +67,9 @@ ${evidenceSection(manifest)}${proofsSection(manifest)}${evidenceIndexSection(man
 
 Prerequisites: Node.js and a copy of the repository containing \`plugins/pipeline-core/scripts/audit-bundle.mjs\`; no network, provider, key, or deployment access is required.
 
-From that repository checkout, with this bundle copied to \`audit-bundles/${manifest.bundleId}\`:
+From that repository checkout, with this bundle copied to \`${where}\`:
 
-\`node plugins/pipeline-core/scripts/audit-bundle.mjs verify --bundle ./audit-bundles/${manifest.bundleId}\`
+\`node plugins/pipeline-core/scripts/audit-bundle.mjs verify --bundle ./${where}\`
 
 The command exits 0 only for \`verified\` and nonzero for \`invalid\` or a command error. A verified result means the manifest shape, listed artifact bytes, and this README's recorded digest were internally consistent at verification time. An invalid result includes findings naming the failed check.
 
@@ -524,7 +526,7 @@ export async function buildAuditBundle({ repositoryRoot, outputPath, plan, commi
   const baseManifest = { schema: "pipeline.audit-bundle-manifest.v1", bundleId: plan.bundleId, candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256, artifacts: plan.artifacts.map((entry) => ({ path: entry.bundlePath, sourcePath: entry.sourcePath, sha256: entry.sha256 })), ...(hasExportMetadata(plan) ? { exportMetadata: plan.exportMetadata } : {}), ...(Object.hasOwn(plan, "evidence") ? { evidence: plan.evidence } : {}), ...(Object.hasOwn(plan, "proofs") ? { proofs: proofsManifest(plan.proofs) } : {}), ...(Object.hasOwn(plan, "evidenceIndex") ? { evidenceIndex: plan.evidenceIndex } : {}) };
   if (Object.hasOwn(plan, "proofs")) { await mkdir(join(output, "proofs")); for (const entry of plan.proofs) await writeFile(join(output, entry.bundlePath), proofBytes(entry.proof), { flag: "wx", mode: 0o644 }); }
   await copyLocalRawDispatchEvidence(root, output, plan);
-  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit), "utf8");
+  const readmeBytes = Buffer.from(auditorReadme(baseManifest, commitSplit, outputPath), "utf8");
   const manifest = { ...baseManifest, readmeSha256: digest(readmeBytes) };
   const bytes = `${canonicalizeJson(manifest)}\n`; await writeFile(join(output, "manifest.json"), bytes, { encoding: "utf8", flag: "wx", mode: 0o644 }); await writeFile(join(output, "README.md"), readmeBytes, { flag: "wx", mode: 0o644 });
   return Object.freeze({ schema: "pipeline.audit-bundle-build-receipt.v1", status: "built", bundleId: plan.bundleId, outputPath, manifestSha256: digest(bytes), candidate: plan.candidate, effectivePolicySha256: plan.effectivePolicySha256 });

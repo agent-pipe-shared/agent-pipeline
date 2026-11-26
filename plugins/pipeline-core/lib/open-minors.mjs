@@ -14,7 +14,7 @@
  * Wiring (done by the close, not here): a Critic round or the close calls `recordOpenMinors` with the minors of the consumed
  * verdict; the close summary prints `openMinorsCloseLine(...)` (its value comes from `summarizeOpenMinors`).
  */
-import { lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 
 export const OPEN_MINORS_HEADING = "## Open minor findings";
@@ -97,6 +97,34 @@ export function summarizeOpenMinors({ root, handoverPath }) {
   try {
     return { ...readOpenMinors(readFileSync(handoverFile(root, handoverPath), "utf8")), readable: true, handoverPath };
   } catch { return { open: 0, accepted: 0, entries: [], readable: false, handoverPath }; }
+}
+
+/**
+ * C66-CM F28 (PO decision 2026-11-25): every open minor ALSO becomes one backlog item (backlog/items/<created>-open-minor-<slug>.md, the shape of
+ * backlog/items/TEMPLATE.md). The directory is created when the project has none. An entry whose item already exists (any date) is skipped, so a
+ * rerun adds nothing. Returns the repository-relative paths written.
+ */
+export function writeMinorBacklogItems({ root, entries, reportPath, created = new Date().toISOString().slice(0, 10) }) {
+  if (!Array.isArray(entries) || !/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u.test(created)) throw new TypeError("OPEN-MINORS-BACKLOG-INPUT");
+  const dir = join(root, "backlog", "items");
+  mkdirSync(dir, { recursive: true });
+  const existing = readdirSync(dir);
+  const written = [];
+  for (const entry of entries) {
+    if (!ID.test(entry?.id ?? "")) throw new TypeError("OPEN-MINORS-ENTRY");
+    const slug = entry.id.toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "");
+    if (existing.some((name) => name.endsWith(`-open-minor-${slug}.md`))) continue;
+    const name = `${created}-open-minor-${slug}.md`;
+    const title = oneLine(entry.summary) || "(no text)";
+    const report = typeof reportPath === "string" && reportPath !== "" ? reportPath : "the Critic report of the closed round";
+    const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-minor-${slug}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\n`
+      + `source: "minor Critic finding ${entry.id} left open by the close; report ${report}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
+      + `## Description\n\n${title}\n\n## Triggering situation\n\nMinor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}. The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
+      + `## Affected artifact\n\nSee the finding in ${report}.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
+    writeFileSync(join(dir, name), text, { encoding: "utf8", flag: "wx" });
+    written.push(`backlog/items/${name}`);
+  }
+  return written;
 }
 
 /** Merge `entries` into the handover file (temp file, then rename in the same directory). Returns the new counts. */

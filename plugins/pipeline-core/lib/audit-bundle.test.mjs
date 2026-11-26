@@ -847,3 +847,19 @@ test("C34-AUD part 1: local audit bundle carries git-ignored raw dispatch record
   rmSync(join(bundleDir, "local-raw"), { recursive: true, force: true });
   assert.equal((await verifyAuditBundle({ bundleRoot: bundleDir })).status, "verified");
 });
+
+test("C66-CM F18: the README names the real stamped bundle path (audit-bundles/<feature>/<commit>), not only the bundle id, and still verifies", async () => {
+  const input = fixture(); const plan = planAuditBundle({ repositoryRoot: input.root, manifestPath: input.manifest, bundleId: "release-evidence", coreVersion: "0.4.7", packs: [pack()] });
+  const out = `audit-bundles/release-evidence/${"a".repeat(40)}`;
+  mkdirSync(join(input.root, "audit-bundles", "release-evidence"), { recursive: true });
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: out, plan });
+  const readme = readFileSync(join(input.root, out, "README.md"), "utf8");
+  assert.ok(readme.includes(`- Bundle directory: \`${out}/\``), "the directory line names the real path");
+  assert.ok(readme.includes(`copied to \`${out}\``), "the offline instruction names the real path");
+  assert.ok(readme.includes(`verify --bundle ./${out}\``), "the verify command names the real path");
+  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, out) })).status, "verified");
+  mkdirSync(join(input.root, "elsewhere"));
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "elsewhere/one", plan });
+  const other = readFileSync(join(input.root, "elsewhere", "one", "README.md"), "utf8");
+  assert.ok(other.includes("`elsewhere/one/`") && other.includes("verify --bundle ./elsewhere/one`"), "another explicit output path is named as it is");
+});

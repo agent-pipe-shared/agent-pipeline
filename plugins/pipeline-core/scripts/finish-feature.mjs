@@ -16,7 +16,7 @@ import { listReleasedPacketsForFeature } from "../lib/critic-packet-release.mjs"
 import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 import { loadResidualAcceptanceDepsForPacket, residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
 import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
-import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors } from "../lib/open-minors.mjs";
+import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
 import { prepareCloseAuditFollowUp } from "../lib/audit-proof-collection.mjs";
 import { declaredRepositoryMode } from "./repository-freshness.mjs";
@@ -824,7 +824,9 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
   // C22: the calibrated handover is part of the one close commit when the close rewrote it (CGF-12).
   const commitFacts = () => commitOf([statePath, `specs/${closedFeatureId}`, `audit-bundles/${closedFeatureId}`, ...(externalResultPath === null ? [] : [externalResultPath]), ...(existsSync(resolve(root, handoverPath)) ? [handoverPath] : []),
     // C29 (C2): an ignore line added on the close's postimage stop travels in the same one close commit, so the freeze and the final scan see it.
-    ...(existsSync(resolve(root, ".gitleaksignore")) ? [".gitleaksignore"] : [])], `chore(close): close feature ${closedFeatureId}`);
+    ...(existsSync(resolve(root, ".gitleaksignore")) ? [".gitleaksignore"] : []),
+    // C66-CM F28: the backlog items the close wrote for the open minors travel in the same commit (also on a rerun in a new process).
+    ...(existsSync(resolve(root, "backlog", "items")) ? ["backlog/items/*-open-minor-*.md"] : [])], `chore(close): close feature ${closedFeatureId}`);
   // C31-B4 (lane L6 stage 1): at closed-local the final Verify and the security verdict the close just recorded go into the bundle as the typed evidence follow-up.
   // C31-B8 (PO decision 2026-11-19): the close commits exactly those files itself, with the writer's own commit facts (commitOf: paths, subject, capability armed for a protected path) and the standard
   // trailers. The paths are the ones the writer just wrote; a rerun at the same HEAD (the list exists, the commit does not) derives them from git, limited to the names the writer gives its files.
@@ -867,7 +869,11 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
         const readResult = deps.readConsumedCandidateResultFn ?? readConsumedCandidateResult;
         const consumed = bound === null ? null : readResult({ controlRoot: join(common() ?? root, "agent-pipeline", "critic-packets"), packetId: bound });
         const entries = consumed === null ? [] : minorsFromVerdictFindings({ featureId: closedFeatureId, packetId: bound, findings: consumed.result.verdict.findings });
-        if (entries.length > 0) recordOpenMinors({ root, handoverPath, entries });
+        if (entries.length > 0) {
+          recordOpenMinors({ root, handoverPath, entries });
+          // C66-CM F28: the same minors also become one backlog item each, written before the close commit is read (the pathspec below carries them).
+          writeMinorBacklogItems({ root, entries, reportPath: `specs/${closedFeatureId}/evidence/critic/${bound}/report.md` });
+        }
       } catch { /* the close line below reports only what the handover really lists */ }
       openMinors = openMinorsCloseLine(summarizeOpenMinors({ root, handoverPath }), handoverPath);
     }
@@ -941,15 +947,17 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
     let declaredMode = null; try { declaredMode = declaredRepositoryMode(root)?.mode ?? null; } catch { declaredMode = null; }
     const remotes = declaredMode === "local-only" ? String(rawGit(["remote"]) ?? "").split(/\r?\n/u).map((line) => line.trim()).filter(Boolean) : [];
     const repositoryMode = remotes.length === 0 ? null : { declared: "local-only", remotes, status: "calibration-behind-the-remote", next: "Correct it before the push, in this same feature, as its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (push-init names the step; no signature): the Critic carry admits exactly that one-token change, and Verify runs again on the new HEAD." };
+    // C66-CM F17: a local-only project with no remote at all is not an error; the close says so and names the way to a remote.
+    const remoteSetup = declaredMode === "local-only" && remotes.length === 0 ? { declared: "local-only", status: "no-remote-yet", next: "add a remote (git remote add <name> <url>), then promote the calibration in its own commit with repository-mode-promote.mjs --root <repo> --to remote-tracked (no signature), then run the security scan with the remote present before the push." } : null;
     let dispatchCheckCoverage = null;
     try { dispatchCheckCoverage = detectUncoveredDispatchChecks(root, { runGit: (args) => runner("git", args) }); } catch { dispatchCheckCoverage = null; }
     let adrCoverage = null;
     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
+    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
       ...(followUp === null ? {} : { followUp }),
       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
   }
   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
 }

@@ -482,7 +482,9 @@ export function formatHumanApprovalCliResult(result, { humanFacing = process.std
     if (result.code === "PO-HUMAN-CRITICAL-AUTHORIZATION-READY" && result.action?.kind !== undefined && result.action.kind !== "push") {
       return JSON.stringify({ ok: true, code: result.code, ...nonPushCriticalHandoff(result) }) + "\n";
     }
-    return JSON.stringify({ ok: true, code: result.code, proofPath }) + "\n";
+    // C66-CM F15: the key-directory proof is not the file the close waits for; the scratch copy next to the request is. Named when the result carries it.
+    const scratchProofPath = result.code === "PO-HUMAN-CRITICAL-AUTHORIZATION-READY" ? undefined : result.paths?.scratchProofPath;
+    return JSON.stringify({ ok: true, code: result.code, proofPath, ...(typeof scratchProofPath === "string" && scratchProofPath !== "" ? { scratchProofPath } : {}) }) + "\n";
   }
   // C18-11 (AC-262): a non-TTY (agent-run) non-push critical result carries the same path
   // keys as the TTY shape, on top of the full result. Paths only, never key material.
