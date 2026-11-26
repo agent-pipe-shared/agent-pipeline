@@ -491,8 +491,10 @@ test("library refusals pass through under their own code and write nothing", wit
 }));
 
 test("a delta over unchanged sources is refused by the library and writes nothing", withRepo((repo) => {
-  assert.equal(createReceiptFromDisk(request(repo), { env: CLAUDE, now }).ok, true);
-  const result = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2 }), { env: CLAUDE, now });
+  // C66-DR: the earlier round has an open finding (after a PASS the refusal is DRR-COURSE-COMPLETE, pinned below).
+  writeFileSync(join(repo, REPORT1), "# Critic report\n\nVerdict: NOT READY\n\nBlocking findings:\n- F-1 text\n");
+  assert.equal(createReceiptFromDisk(request(repo, { openFindingIds: ["F-1"] }), { env: CLAUDE, now }).ok, true);
+  const result = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2, openFindingIds: ["F-1"] }), { env: CLAUDE, now });
   assert.deepEqual([result.ok, result.code], [false, "DRR-DELTA-UNCHANGED"]);
   assert.equal(existsSync(join(repo, RECEIPT2)), false);
 }));
@@ -873,4 +875,50 @@ test("C37-ENFORCE-DESIGN-AND-READER-DELTA: DRR-QUESTION-NOT-BLOCKING, DRR-DELTA-
   assert.equal(built.deltaDiffPath, "scratch/design-review/delta-r2.diff");
   assert.equal(existsSync(join(repo, built.deltaDiffPath)), true);
   assert.deepEqual(dispatchFindings({ subagentType: "pipeline-core:readiness-reviewer", prompt: built.text }).findings, []);
+}));
+
+// ------------------------------------------------------------------ C66-DR (PO 2026-11-25)
+
+test("C66-DR: after a PASS over unchanged documents the receipt route and the briefing both end the course and name the next step", withRepo(async (repo) => {
+  assert.equal(createReceiptFromDisk(request(repo), { env: CLAUDE, now }).ok, true);
+  const refused = createReceiptFromDisk(request(repo, { reportPath: REPORT2, previousPath: RECEIPT1, outPath: RECEIPT2 }), { env: CLAUDE, now });
+  assert.deepEqual([refused.ok, refused.code], [false, "DRR-COURSE-COMPLETE"]);
+  assert.match(refused.message, /submit-plan/u);
+  assert.match(refused.message, /present-plan/u);
+  assert.equal(existsSync(join(repo, RECEIPT2)), false);
+  const { buildDesignReviewBriefing } = await import("../lib/design-review-briefing.mjs");
+  const unchanged = buildDesignReviewBriefing({ root: repo, featureId: "feat-x", prdPath: PRD, specPath: SPEC, previousPath: RECEIPT1, rulesetSha: "0f38b425", modelId: "claude-sonnet-5" });
+  assert.deepEqual([unchanged.ok, unchanged.code], [false, "DRR-COURSE-COMPLETE"]);
+  assert.match(unchanged.message, /present-plan/u);
+  writeFileSync(join(repo, SPEC), "# Spec\n\nspec text v2 after an answer\n");
+  const changed = buildDesignReviewBriefing({ root: repo, featureId: "feat-x", prdPath: PRD, specPath: SPEC, previousPath: RECEIPT1, rulesetSha: "0f38b425", modelId: "claude-sonnet-5" });
+  assert.equal(changed.ok, true, JSON.stringify(changed));
+}));
+
+test("C66-DR: create --stage writes the receipt, stages exactly receipt, report and named answer files, and prints the one commit command", withRepo((repo) => {
+  gitIn(repo, "init", "-q");
+  const answer = "specs/feat-x/answers.md";
+  writeFileSync(join(repo, answer), "# Answers\n");
+  writeFileSync(join(repo, "specs/feat-x/unrelated.md"), "not staged\n");
+  const run = runMain([...baseArgv(repo), "--answer", answer, "--stage"]);
+  assert.equal(run.code, 0, run.stderr);
+  assert.deepEqual(gitIn(repo, "diff", "--cached", "--name-only").split("\n").sort(), [answer, RECEIPT1, REPORT1].sort());
+  assert.deepEqual([...run.json.staged].sort(), [answer, RECEIPT1, REPORT1].sort());
+  assert.match(run.json.commitCommand, /^git commit -m "docs\(design\): design review round 1 receipt \(pass\)" --trailer "AI-Assisted: true" --trailer "Dispatch: design \(elephant\)" -- /u);
+  for (const path of [answer, RECEIPT1, REPORT1]) assert.ok(run.json.commitCommand.includes(path), path);
+  assert.equal(run.json.commitCommand.includes("unrelated.md"), false);
+}));
+
+test("C66-DR: without --stage nothing is staged and no commit command is printed; --answer alone is refused; an unsafe or missing answer stages nothing", withRepo((repo) => {
+  gitIn(repo, "init", "-q");
+  const plain = runMain(baseArgv(repo));
+  assert.equal(plain.code, 0, plain.stderr);
+  assert.equal(gitIn(repo, "diff", "--cached", "--name-only"), "");
+  assert.equal(Object.hasOwn(plain.json, "commitCommand"), false);
+  const alone = runMain([...baseArgv(repo, { out: RECEIPT2, report: REPORT2 }), "--answer", REPORT1]);
+  assert.equal(alone.json.code, "DRC-USAGE");
+  const missing = runMain([...baseArgv(repo, { out: RECEIPT2, report: REPORT2 }), "--answer", "specs/feat-x/nope.md", "--stage"]);
+  assert.equal(missing.json.code, "DRC-FILE-MISSING");
+  assert.equal(existsSync(join(repo, RECEIPT2)), false, "a refused answer writes no receipt");
+  assert.equal(gitIn(repo, "diff", "--cached", "--name-only"), "");
 }));

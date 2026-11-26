@@ -135,6 +135,22 @@ was needed; capability evidence is not an Advisor answer.
    reviewed bytes unchanged; an edit of the PRD, the Spec or an ADR draft after a
    receipt makes the next round a delta (`present-plan` refuses
    `DCC-REVIEW-RECEIPT-BINDING` until it has one), so choose that knowingly.
+   **The course is complete after a pass (C66-DR, PO 2026-11-25).** When a round's
+   receipt says `pass`, do not dispatch another reviewer: a further round over the
+   same PRD, Spec and companions is refused (`DRR-COURSE-COMPLETE`, from `create` and
+   from `prepare-dispatch.mjs design-review`), and the next step is `submit-plan`,
+   then `present-plan` with every receipt so far, initial first. Only a change to
+   the PRD, the Spec or a bound companion since the pass (an answer written into
+   one of them counts; a separate answers file next to the Spec does not) keeps a
+   further delta round admissible, within the cap of 3.
+   **One call after a reviewer returns (C66-DR, toil sweep T3):** add `--stage` to
+   `design-review-receipt.mjs create` (and `--answer <path>` once per answer file
+   written for the round). It writes the receipt, runs `git add --` on exactly the
+   receipt, its bound report and the named answer files (nothing else, never
+   `git add -A`), and prints `staged` and `commitCommand`: the one plain
+   `git commit ... -- <those paths>` to run next, as its own call. The script itself
+   commits nothing; the commit stays your single command. Without `--stage` nothing
+   is staged, as before.
    Before `submit-plan` a correction
    is an ordinary edit and commit; `reopen-design` exists only for a package
    that was already submitted. A delta over unchanged documents may only withdraw findings of the round before.

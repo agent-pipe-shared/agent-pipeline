@@ -30,6 +30,8 @@ export const DESIGN_REVIEW_MAX_ROUNDS = 64;
  * (`DRR-ROUND-CAP`) and `present-plan` stops refusing an open review after this round (the PO signs the open findings knowingly,
  * the binding already carries them). It is a creation and presentation rule only: `DESIGN_REVIEW_MAX_ROUNDS` stays the parse bound,
  * so a longer chain made before this rule still parses and an approval already signed keeps verifying.
+ * C66-DR (PO 2026-11-25): the course also ends after a PASS unless the PRD, the Spec or a companion changed since it
+ * (`DRR-COURSE-COMPLETE`); the cap stays the ceiling.
  */
 export const DESIGN_REVIEW_POLICY_ROUNDS = 3;
 export const DESIGN_REVIEW_RECEIPT_MAX_BYTES = 65536;
@@ -441,6 +443,8 @@ export function createDesignReviewReceipt(input) {
     if (earlier.round >= DESIGN_REVIEW_POLICY_ROUNDS) return refuse("DRR-ROUND-CAP");
     if (earlier.featureId !== featureId || earlier.sources.prd.path !== normalized.prd.path || earlier.sources.spec.path !== normalized.spec.path) return refuse("DRR-DELTA-CHAIN");
     if (sameSources(earlier.sources, normalized)) {
+      // C66-DR (PO 2026-11-25): a pass over these very documents completes the course; only a changed document reopens a delta.
+      if (earlier.verdict === "pass") return refuse("DRR-COURSE-COMPLETE");
       const withdrawn = earlier.openFindingIds.filter((id) => !ids.includes(id));
       if (withdrawn.length === 0 || !ids.every((id) => earlier.openFindingIds.includes(id))) return refuse("DRR-DELTA-UNCHANGED");
       withdrawnFindingIds = withdrawn;

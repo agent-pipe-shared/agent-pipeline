@@ -572,13 +572,14 @@ test("U2-11: a delta without open findings is a round-2 PASS", () => {
 
 // ------------------------------------------------------------------ U2-12
 
+// C66-DR: the previous receipt of these three cases is an open-findings round (a PASS over unchanged sources is DRR-COURSE-COMPLETE since PO 2026-11-25); the unchanged-sources rule they pin is untouched.
 test("U2-12: a delta over identical sources is DRR-DELTA-UNCHANGED", () => {
-  const previous = previousOf(initialObject());
-  assert.deepStrictEqual(create({ previous, sources: clone(SOURCES_1), report: clone(REPORT_2) }), refuse("DRR-DELTA-UNCHANGED"));
+  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
+  assert.deepStrictEqual(create({ previous, sources: clone(SOURCES_1), report: clone(REPORT_2), openFindingIds: ["F-1"] }), refuse("DRR-DELTA-UNCHANGED"));
 });
 
 test("U2-12: a different report, findings or timestamp does not make unchanged sources changed", () => {
-  const previous = previousOf(initialObject());
+  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
   const result = create({
     previous, sources: clone(SOURCES_1), report: clone(REPORT_2), openFindingIds: ["F-3", "AC-ONE"], reviewedAt: "2026-10-08T08:00:00.000Z",
   });
@@ -586,9 +587,9 @@ test("U2-12: a different report, findings or timestamp does not make unchanged s
 });
 
 test("U2-12: unchanged is judged on canonical sources, so companion input order does not matter", () => {
-  const previous = previousOf(initialObject());
+  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
   const reordered = sourcesWith((s) => { s.companions.reverse(); });
-  assert.deepStrictEqual(create({ previous, sources: reordered, report: clone(REPORT_2) }), refuse("DRR-DELTA-UNCHANGED"));
+  assert.deepStrictEqual(create({ previous, sources: reordered, report: clone(REPORT_2), openFindingIds: ["F-1"] }), refuse("DRR-DELTA-UNCHANGED"));
 });
 
 test("PO 2026-11-09: a delta over unchanged sources may withdraw findings and names them on the receipt", () => {
@@ -1131,4 +1132,38 @@ test("AC-155-8: Spec bytes that are not the bound Spec are refused (DRR-SPEC-BYT
   const { specBytes, ...withoutBytes } = specInput(UNTRACED);
   assert.equal(specBytes instanceof Uint8Array, true);
   assert.equal(createDesignReviewReceipt(withoutBytes).ok, true);
+});
+
+// ------------------------------------------------------------------ C66-DR (PO 2026-11-25): the course ends after a pass
+
+test("C66-DR: a round after a PASS over unchanged documents is DRR-COURSE-COMPLETE, at round 1 and round 2 alike", () => {
+  const afterInitial = previousOf(initialObject());
+  assert.deepStrictEqual(create({ previous: afterInitial, sources: clone(SOURCES_1), report: clone(REPORT_2) }), refuse("DRR-COURSE-COMPLETE"));
+  const afterDelta = previousOf(deltaObject({ verdict: "pass", openFindingIds: [] }), RECEIPT2_PATH);
+  const report = { path: "specs/feat-x/review/design-review-3.md", sha256: sha("report-3") };
+  assert.deepStrictEqual(create({ previous: afterDelta, sources: clone(SOURCES_2), report }), refuse("DRR-COURSE-COMPLETE"));
+  assert.deepStrictEqual(create({ previous: afterDelta, sources: clone(SOURCES_2), report, openFindingIds: ["F-9"] }), refuse("DRR-COURSE-COMPLETE"), "new findings over unchanged documents do not reopen the course");
+});
+
+test("C66-DR: a round after a PASS with a changed PRD, Spec or companion stays admitted as a delta", () => {
+  const previous = previousOf(initialObject());
+  const variants = [
+    sourcesWith((s) => { s.spec.sha256 = sha("spec-answered"); }),
+    sourcesWith((s) => { s.prd.sha256 = sha("prd-answered"); }),
+    sourcesWith((s) => { s.companions[0].sha256 = sha("design-answered"); }),
+    sourcesWith((s) => { s.companions.pop(); }),
+  ];
+  for (const sources of variants) {
+    const result = create({ previous, sources, report: clone(REPORT_2) });
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.deepStrictEqual([result.receipt.kind, result.receipt.round], ["delta", 2]);
+  }
+});
+
+test("C66-DR: DRR-DELTA-UNCHANGED stays the answer after an open-findings round; the round cap of 3 stays the ceiling", () => {
+  const previous = previousOf(initialObject({ verdict: "open-findings", openFindingIds: ["F-1"] }));
+  assert.deepStrictEqual(create({ previous, sources: clone(SOURCES_1), report: clone(REPORT_2), openFindingIds: ["F-1"] }), refuse("DRR-DELTA-UNCHANGED"));
+  const roundThreePass = previousOf(deltaObject({ round: 3, verdict: "pass", openFindingIds: [] }), RECEIPT2_PATH);
+  const changed = sourcesWith((s) => { s.companions[0].sha256 = sha("design-4"); }, SOURCES_2);
+  assert.deepStrictEqual(create({ previous: roundThreePass, sources: changed, report: { path: "specs/feat-x/review/design-review-4.md", sha256: sha("report-4") } }), refuse("DRR-ROUND-CAP"));
 });

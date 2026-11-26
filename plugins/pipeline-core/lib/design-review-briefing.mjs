@@ -138,6 +138,12 @@ export function buildDesignReviewBriefing({
     if (earlier.round >= DESIGN_REVIEW_POLICY_ROUNDS) {
       return { ok: false, code: "DRR-ROUND-CAP", message: `previous receipt is already round ${earlier.round} (max ${DESIGN_REVIEW_POLICY_ROUNDS})` };
     }
+    // C66-DR (PO 2026-11-25): a pass over these very documents completes the course; no briefing for another round is made.
+    const sameDocuments = allPaths.length === 2 + earlier.sources.companions.length
+      && allPaths.every((p) => [earlier.sources.prd, earlier.sources.spec, ...earlier.sources.companions].some((ref) => ref.path === p && ref.sha256 === sourceDigests.get(p)));
+    if (earlier.verdict === "pass" && sameDocuments) {
+      return { ok: false, code: "DRR-COURSE-COMPLETE", message: "the previous receipt is a pass over unchanged PRD, Spec and companions: the design review course is complete. Next: submit-plan, then present-plan with every receipt so far (initial first). A round after a pass needs a changed document." };
+    }
     kind = "delta";
     round = earlier.round + 1;
     previousReceiptSha256 = parsed.sha256;

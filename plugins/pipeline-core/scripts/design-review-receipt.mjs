@@ -23,7 +23,7 @@
  * Refusals are typed. Library codes (DRR-*) pass through unchanged; this command adds DRC-USAGE,
  * DRC-UNKNOWN-FLAG, DRC-FORBIDDEN-FLAG, DRC-PATH-UNSAFE, DRC-OUT-EXISTS, DRC-OUT-PARENT-MISSING,
  * DRC-FILE-MISSING, DRC-FILE-UNSAFE, DRC-NO-RUNNER, DRC-CLOCK,
- * DRC-REPO-INVALID, DRC-WRITE-FAILED, DRC-OBSERVATION-REPLAYED and DRC-INTERNAL; `export-report` adds DRC-OBSERVATION-STORE,
+ * DRC-REPO-INVALID, DRC-WRITE-FAILED, DRC-STAGE-FAILED (`--stage`), DRC-OBSERVATION-REPLAYED and DRC-INTERNAL; `export-report` adds DRC-OBSERVATION-STORE,
  * DRC-OBSERVATION-MISSING and DRC-OBSERVATION-AMBIGUOUS.
  *
  * Its pure counterpart is lib/design-review-receipt-write-guard.mjs, which recognises a receipt that
@@ -44,7 +44,7 @@ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
 export const DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA = "pipeline.design-review-receipt-create.v1";
 
 const USAGE = "Usage: design-review-receipt.mjs create --repo <repo-root> --feature <feature-id> --report <critic-report> --prd <prd> --spec <spec> "
-  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] --out <receipt>\n"
+  + "[--original-report <path>] [--companion <path>]... [--previous <receipt>] [--open-finding <id>]... [--sources-at <commit>] [--requested-route <route>] [--observed-identity <identity>] [--fallback-reason-code <RRP-code>] [--stage [--answer <path>]...] --out <receipt>\n"
   + "       design-review-receipt.mjs export-report --repo <repo-root> --out <report> [--observation <sha256>]\n"
   + "Every path is repo-relative. The review time, runner, reviewer model and all digests are derived, never supplied. On Claude the "
   + "reviewer model is read from the host's record of the readiness-reviewer dispatch, found by the report's digest (export-report "
@@ -66,7 +66,7 @@ const SINGLE_FLAGS = new Map([
 // K128: the one fallback route name, as the canonical fallback result and the recovery state spell it.
 const FALLBACK_ROUTE = "fallback-self-dispatch";
 const FALLBACK_REASON_CODE_PATTERN = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+){1,7}$/u;
-const REPEATED_FLAGS = new Map([["companion", "companionPaths"], ["open-finding", "openFindingIds"]]);
+const REPEATED_FLAGS = new Map([["companion", "companionPaths"], ["open-finding", "openFindingIds"], ["answer", "answerPaths"]]);
 const REQUIRED = ["repo", "feature", "report", "prd", "spec", "out"];
 // A flag whose name asks for a value the producer derives (time, digest, runner, model) is named as such.
 const DERIVED_VALUE_FLAG = /(?:time|date|stamp|reviewed|clock|now|sha|hash|digest|model|runner|reviewer)/iu;
@@ -399,6 +399,10 @@ export function createReceiptFromDisk(input, deps = {}) {
     if (created.code === "DRR-ROUND-CAP") {
       return refuse(created.code, "design review receipt refused: DRR-ROUND-CAP: the design review is one full round and at most two delta rounds (C30-6), and the previous receipt is already round 3. No round 4 is made. Correct what you can, commit, and run present-plan with every receipt of the chain: the findings still open after round 3 are carried in the design binding and shown to the PO before the one signature, who accepts them knowingly or sends the design back.");
     }
+    // C66-DR (PO 2026-11-25): the course ends after a pass unless a bound document changed since it.
+    if (created.code === "DRR-COURSE-COMPLETE") {
+      return refuse(created.code, "design review receipt refused: DRR-COURSE-COMPLETE: the previous receipt is a pass and the PRD, Spec and companions are unchanged since it, so the design review course is complete and no further round is made. Next: submit-plan, then present-plan with every receipt of the chain, initial first. Only a change to the PRD, the Spec or a bound companion makes another delta round admissible.");
+    }
     if (created.code === "DRR-DELTA-UNCHANGED") {
       return refuse(created.code, "design review receipt refused: DRR-DELTA-UNCHANGED: the documents did not change, so a second receipt may only withdraw findings of the first (fewer open ids, no new id, the reviewer's report says so). Otherwise change a document and review again.");
     }
@@ -488,11 +492,19 @@ function parseArgv(argv) {
   if (command === "export-report") return parseExportArgv(rest);
   if (command !== "create") return refuse("DRC-USAGE", `expected the subcommand \`create\` or \`export-report\`\n${USAGE}`);
   const single = new Map();
-  const repeated = { companionPaths: [], openFindingIds: [] };
+  const repeated = { companionPaths: [], openFindingIds: [], answerPaths: [] };
+  let stage = false;
   let index = 0;
   while (index < rest.length) {
     const token = rest[index];
     if (typeof token !== "string" || !token.startsWith("--")) return refuse("DRC-USAGE", `unexpected argument ${JSON.stringify(token)}\n${USAGE}`);
+    // C66-DR: the one value-less flag; it stages the receipt, its report and the named answer files after the receipt is written.
+    if (token === "--stage") {
+      if (stage) return refuse("DRC-USAGE", `--stage was given more than once\n${USAGE}`);
+      stage = true;
+      index += 1;
+      continue;
+    }
     const equals = token.indexOf("=");
     const name = token.slice(2, equals === -1 ? undefined : equals);
     const isSingle = SINGLE_FLAGS.has(name);
@@ -515,7 +527,8 @@ function parseArgv(argv) {
   }
   const missing = REQUIRED.find((name) => !single.has(name));
   if (missing !== undefined) return refuse("DRC-USAGE", `missing --${missing}\n${USAGE}`);
-  const request = { ...repeated, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
+  if (repeated.answerPaths.length > 0 && !stage) return refuse("DRC-USAGE", `--answer names files to stage and needs --stage\n${USAGE}`);
+  const request = { ...repeated, stage, previousPath: null, originalReportPath: null, sourcesAt: null, requestedRoute: null, observedIdentity: null, fallbackReasonCode: null };
   for (const [name, key] of SINGLE_FLAGS) if (single.has(name)) request[key] = single.get(name);
   return { ok: true, command: "create", request };
 }
@@ -534,6 +547,41 @@ function parseExportArgv(rest) {
   }
   if (request.repo === null || request.outPath === null) return refuse("DRC-USAGE", `export-report needs --repo and --out\n${USAGE}`);
   return { ok: true, command: "export-report", request };
+}
+
+/** C66-DR: each --answer path is a safe repo-relative regular file inside the repository, else a typed refusal. */
+function checkAnswerFiles(request) {
+  let repoReal;
+  try { repoReal = realpathSync(request.repo); } catch { return refuse("DRC-REPO-INVALID", "the repository root is not an existing directory"); }
+  for (const path of request.answerPaths) {
+    if (!isSafePath(path)) return refuse("DRC-PATH-UNSAFE", `--answer ${JSON.stringify(String(path).slice(0, 80))} is not a safe repo-relative path`);
+    const read = readBound(repoReal, path, "answer");
+    if (!read.ok) return read;
+  }
+  return { ok: true };
+}
+
+const shellWord = (path) => (/^[A-Za-z0-9_.\/-]+$/u.test(path) ? path : JSON.stringify(path));
+
+/**
+ * C66-DR (toil sweep T3): the one call after a review returns. The receipt is already written; stage exactly the receipt, its bound
+ * report and the named answer files (never `git add -A`, never anything else), and hand back the one commit command. This script
+ * commits nothing itself: a commit of Pipeline-written files has no sanctioned Pipeline-owned route here, and the commit stays the
+ * agent's one plain command, which the commit guards read.
+ */
+function stageReceiptFiles(request, result) {
+  const paths = [...new Set([result.path, request.reportPath, ...request.answerPaths])];
+  try {
+    execFileSync("git", ["add", "--", ...paths], { cwd: request.repo, stdio: ["ignore", "ignore", "ignore"], maxBuffer: 1 << 20 });
+  } catch {
+    return refuse("DRC-STAGE-FAILED", `the receipt ${result.path} was written, but git add of ${paths.join(" ")} failed (is ${request.repo} a git repository, and are the files ignored?); stage them yourself with git add -- <those paths>`);
+  }
+  const subject = `docs(design): design review round ${result.receipt.round} receipt (${result.receipt.verdict})`;
+  return {
+    ok: true,
+    paths,
+    commitCommand: `git commit -m "${subject}" --trailer "AI-Assisted: true" --trailer "Dispatch: design (elephant)" -- ${paths.map(shellWord).join(" ")}`,
+  };
 }
 
 export function main(argv = process.argv.slice(2), env = process.env, deps = {}) {
@@ -558,8 +606,15 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
       write(`${JSON.stringify({ schema: DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA, status: "exported", path: exported.path, resultSha256: exported.resultSha256, model: exported.model, assurance: exported.assurance })}\n`);
       return 0;
     }
+    // C66-DR: every answer file is checked BEFORE the receipt is written, so a refused answer leaves nothing behind.
+    if (parsed.request.stage) {
+      const checked = checkAnswerFiles(parsed.request);
+      if (!checked.ok) return refused(checked);
+    }
     const result = createReceiptFromDisk(parsed.request, { env, now: deps.now, commonDirFn: deps.commonDirFn });
     if (!result.ok) return refused(result);
+    const staged = parsed.request.stage ? stageReceiptFiles(parsed.request, result) : null;
+    if (staged !== null && !staged.ok) return refused(staged);
     write(`${JSON.stringify({
       schema: DESIGN_REVIEW_RECEIPT_CREATE_SCHEMA,
       status: "created",
@@ -575,6 +630,7 @@ export function main(argv = process.argv.slice(2), env = process.env, deps = {})
       ...(result.fallback === undefined ? {} : { fallback: result.fallback }),
       ...(result.reviewerObservation === undefined ? {} : { reviewerObservation: result.reviewerObservation }),
       ...(result.notice === undefined ? {} : { notice: result.notice }),
+      ...(staged === null ? {} : { staged: staged.paths, commitCommand: staged.commitCommand }),
     })}\n`);
     return 0;
   } catch (error) {
