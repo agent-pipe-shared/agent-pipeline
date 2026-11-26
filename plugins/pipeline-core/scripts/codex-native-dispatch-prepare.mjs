@@ -101,7 +101,7 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   if (!observeGovernanceScope({ rootDir: physicalRoot }).requiresEnforcement) {
     return { schema: CODEX_PREPARE_SCHEMA, status: "not-applicable", code: "CODEX-PREPARE-NOT-GOVERNED",
       reason: "this repository is not enrolled in Pipeline governance, so no admission applies and no state was written",
-      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text }, modelCalls: 0 };
+      briefingDelivery: "full-text", spawn_agent: { agent_type: agentType, message: text, fork_turns: "none" }, modelCalls: 0 };
   }
   const identity = resolveModelRoleHostSessionIdentity({ runner: "codex", env });
   if (!identity.ok) {
@@ -169,7 +169,8 @@ export function prepareCodexNativeDispatch({ root, briefing, env = process.env, 
   if (pointerMessage !== null && !pointer) warnings.push("the by-reference switch is on but the digest record of this prepared state could not be kept, so the full briefing text is returned");
   const briefingDelivery = pointer ? "pointer" : "full-text";
   return { schema: CODEX_PREPARE_SCHEMA, status: "prepared", dispatchId, preparedToken, bindWindowSeconds, briefingDelivery, briefingSha256,
-    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text },
+    // C66 TA1 (T8): like the Critic path, the child starts from its briefing alone and never inherits the parent's history.
+    spawn_agent: { agent_type: agentType, message: pointer ? pointerMessage : text, fork_turns: "none" },
     waitContract: { minTimeoutMs: 240_000, maxIdleProbesWhileWorkerRunning: 2 },
     ...(warnings.length > 0 ? { warnings } : {}),
     next: `Call spawn_agent now with exactly spawn_agent.agent_type and spawn_agent.message (${pointer ? `the pointer to the verified briefing file ${briefing}, which must stay unchanged until the child has stopped; the SubagentStop hook refuses the host commit of a changed file` : "the verified briefing bytes"}) within ${bindWindowSeconds} seconds of this preparation; the SubagentStart hook binds the started child to the prepared state and the SubagentStop hook host-commits its work. After spawning, call wait_agent with timeout_ms >= 240000 (4 minutes) and do NOT busy-poll git status/cat/rg while the worker is running (>2 passive probes are blocked with GUARD-ORCHESTRATOR-BUSY-POLL). If the window passes first, run prepare again (it reuses the prepared state while the window is open).`,

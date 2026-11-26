@@ -12,6 +12,8 @@ import {
 } from "../lib/onboarding-continuity.mjs";
 
 import { readAnsweredIntakeValues } from "../lib/answered-intake-values.mjs";
+import { readRestartBarrier } from "../lib/codex-onboarding-runtime.mjs";
+import { restartAction } from "../lib/project-onboarding-v3-c34-4.mjs";
 
 function value(args, flag) { const index = args.indexOf(flag); return index < 0 ? null : args[index + 1] ?? null; }
 function basis(args) {
@@ -115,7 +117,18 @@ function main() {
     const digestRecord = readResumeHintCardDigest({ rootDir });
     // C20 G20-30: the one typed readback of every already-answered key (gitAuthor, language, profile, designAnswers, verifyCommand)
     // and where each answer lives; a question whose key is answered here is never asked again (lib/answered-intake-values.mjs).
-    return { ...hint, intakeCheckpoint, answeredValues: readAnsweredIntakeValues({ rootDir }), cardDigest: digestRecord ? digestRecord.cardDigest : null };
+    // C66 TA1 (T9): an ordinary Codex resume restores the context but leaves an open restart barrier; report it with the one exact launcher
+    // command so the agent prints that instead of treating the context as complete. Read-only and fail-open: no barrier, an unreadable one or a
+    // cleared one adds no field and no error.
+    let runtime = {};
+    try {
+      const barrier = readRestartBarrier({ rootDir });
+      if (barrier.status === "present" && barrier.barrier.state === "restart-required") {
+        runtime = { runtime: { status: "restart-required", barrierSha256: barrier.rawSha256,
+          copyCommand: restartAction(rootDir, barrier.rawSha256, "codex").launch.copyCommand } };
+      }
+    } catch {}
+    return { ...hint, intakeCheckpoint, answeredValues: readAnsweredIntakeValues({ rootDir }), cardDigest: digestRecord ? digestRecord.cardDigest : null, ...runtime };
   }
   if (command === "discard") return discardResumeHint({ rootDir });
   const cardFile = value(args, "--card-file");

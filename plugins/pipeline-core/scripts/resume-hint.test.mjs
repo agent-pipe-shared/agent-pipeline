@@ -19,6 +19,9 @@ import { dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { createGovernanceScopeController } from "../lib/governance-scope.mjs";
+import { persistRestartBarrier, prepareRuntimeRestartBinding } from "../lib/codex-onboarding-runtime.mjs";
+import { loadRuntimeProjectionV3OwnedKeys } from "../lib/runtime-projection-v3.mjs";
+import { restartAction } from "../lib/project-onboarding-v3-c34-4.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "resume-hint.mjs");
@@ -348,6 +351,47 @@ test("C33b S1: usage leads consume and query with the required --session-id <id>
   assert.notEqual(missing.status, 0);
   assert.match(missing.stderr, /consume --session-id <id> --root <project>/u);
   assert.match(missing.stderr, /query --session-id <id> --root <project>/u);
+});
+
+// C66 TA1 (T9, Codex greenfield): after an ordinary resume the context was restored but the restart barrier stayed open. inspect is admitted
+// in every lifecycle state, so it reports the open barrier and the one exact launcher command, read-only, and fails open.
+function openRestartBarrier(root) {
+  const runtimeTargets = loadRuntimeProjectionV3OwnedKeys().targets.filter((target) => target.path.startsWith(".codex/")).map((target) => target.path).sort()
+    .map((path) => ({ path, beforeSha256: null, afterSha256: "a".repeat(64) }));
+  const binding = prepareRuntimeRestartBinding({ rootDir: root, sourceSha256: "b".repeat(64), runtimeTargets, codexExecutable: process.execPath });
+  return persistRestartBarrier({ rootDir: root, binding });
+}
+const captureCard = (root) => {
+  const cardFile = join(root, "card.json");
+  writeFileSync(cardFile, JSON.stringify(VALID_CARD), "utf8");
+  assert.equal(run(["capture", "--root", root, "--card-file", cardFile]).status, 0);
+};
+
+test("C66 TA1 T9: inspect reports an open restart barrier with its digest and the exact launcher command", () => {
+  const root = freshRoot("barrier-open");
+  captureCard(root);
+  const persisted = openRestartBarrier(root);
+  const inspected = run(["inspect", "--root", root]);
+  assert.equal(inspected.status, 0, inspected.stderr);
+  const out = JSON.parse(inspected.stdout);
+  assert.equal(out.status, "available", "the resume card is still reported");
+  assert.equal(out.runtime.status, "restart-required");
+  assert.equal(out.runtime.barrierSha256, persisted.rawSha256);
+  assert.deepEqual(out.runtime.copyCommand, restartAction(root, persisted.rawSha256, "codex").launch.copyCommand);
+});
+
+test("C66 TA1 T9: inspect adds no runtime field without a barrier, with a corrupt barrier, and keeps its exit code", () => {
+  const none = freshRoot("barrier-none");
+  captureCard(none);
+  const clean = run(["inspect", "--root", none]);
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.equal(Object.hasOwn(JSON.parse(clean.stdout), "runtime"), false);
+  const bad = freshRoot("barrier-corrupt");
+  captureCard(bad);
+  writeFileSync(openRestartBarrier(bad).paths.barrier, "{ not json", "utf8");
+  const broken = run(["inspect", "--root", bad]);
+  assert.equal(broken.status, 0, "an unreadable barrier never fails inspect");
+  assert.equal(Object.hasOwn(JSON.parse(broken.stdout), "runtime"), false);
 });
 
 test("C35 P1-4: pre-git capture stages cardDigest under scratch and Codex SessionStart falls back to CODEX_THREAD_ID after git init", () => {

@@ -273,6 +273,8 @@ manualCheck("GDW05 G20-63 the Codex prepare command admits a generated item brie
   assert.equal(prepared.json.status, "prepared");
   assert.equal(prepared.json.spawn_agent.agent_type, "worker");
   assert.equal(prepared.json.spawn_agent.message, text, "the message is the verified briefing bytes");
+  // C66 TA1 (T8): a Goldfish child starts from its briefing alone, like the Critic path; it must not inherit the parent's history.
+  assert.equal(prepared.json.spawn_agent.fork_turns, "none", "the Goldfish spawn carries fork_turns none");
   assert.match(prepared.json.preparedToken, PREPARED_TOKEN);
   assert.equal(prepared.json.dispatchId, "GD15N-CODEX-WORKER");
   assert.equal(pendingCodexFiles(root).length, 1, "one native pending state");

@@ -54,10 +54,10 @@ test("Goldfish ready on Claude names the Agent call and the default briefing pat
 
 test("Goldfish on Codex runs the native preparation and returns its spawn_agent fields", () => {
   const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok({ ...BUILT, dispatchCall: { tool: "spawn_agent" } }),
-    "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", bindWindowSeconds: 90, spawn_agent: { agent_type: "worker", message: "text" }, next: "call it" }) });
+    "codex-native-dispatch-prepare.mjs prepare": ok({ status: "prepared", bindWindowSeconds: 90, spawn_agent: { agent_type: "worker", message: "text", fork_turns: "none" }, next: "call it" }) });
   const result = prepareGoldfishDispatch(input, { ...withRunner("codex"), runCommand: steps.runCommand });
   assert.equal(result.status, "ready");
-  assert.deepEqual(result.next, { tool: "spawn_agent", agent_type: "worker", message: "text", bindWindowSeconds: 90, note: "call it" });
+  assert.deepEqual(result.next, { tool: "spawn_agent", agent_type: "worker", message: "text", fork_turns: "none", bindWindowSeconds: 90, note: "call it" });
   assert.ok(steps.calls[2].argv.includes("scratch/w1.briefing.md"));
 });
 
