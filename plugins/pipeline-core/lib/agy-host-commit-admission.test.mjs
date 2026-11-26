@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
+import * as admission from "./agy-host-commit-admission.mjs";
 import { captureAgyHostCommitBaseline, assessAgyHostCommit, observeAgyHostHead } from "./agy-host-commit-admission.mjs";
 import { nativeGoldfishHookMessage } from "../hooks/native-goldfish-host.mjs";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
@@ -247,7 +248,63 @@ test("AHC17 a re-dispatch may claim the untracked file its stopped predecessor l
   assert.equal(assessAgyHostCommit({ baseline, final: { changedPaths: [left] }, allowedPaths: [left] }).code, "AGY-HOST-COMMIT-PATH-MISMATCH");
 }));
 
-assert.equal(cases.length, 17,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+// C66 WP-5 (S5 change B, greenfield F1): the briefed RED evidence file of the dispatch is written by the Goldfish beside its work, is "not a changed path"
+// in the briefing, and used to be an extra untracked path (every item-governed slice ended in AGY-HOST-COMMIT-PATH-MISMATCH and a manual recovery).
+const evidencePath = "evidence/AGY-EX-1-red-evidence.txt";
+test("AHC18 C66 F1: the declared RED evidence file of the dispatch, left untracked and unclaimed, is no extra path; every other untracked file still is", () => fixture((context) => {
+  const baseline = capture(context);
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  mkdirSync(join(context.root, "evidence"));
+  writeFileSync(join(context.root, evidencePath), "RED output\n");
+  const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] };
+  assert.equal(assessAgyHostCommit(input).code, "AGY-HOST-COMMIT-PATH-MISMATCH", "without the declaration the file is an extra path, as before");
+  const admitted = assessAgyHostCommit({ ...input, evidencePaths: [evidencePath] });
+  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED");
+  assert.deepEqual(admitted.paths, ["src/one.mjs"], "the evidence file is never part of the admitted (and committed) set");
+  // Only the literal declared path: another dispatch's evidence file, a sibling file under evidence/ and a stray file are all still extra.
+  for (const stray of ["evidence/OTHER-1-red-evidence.txt", "evidence/AGY-EX-1-notes.txt", "src/stray.mjs"]) {
+    writeFileSync(join(context.root, stray), "x\n");
+    const refused = assessAgyHostCommit({ ...input, evidencePaths: [evidencePath] });
+    assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", stray);
+    assert.deepEqual(refused.detail.extraPaths, [stray]);
+    rmSync(join(context.root, stray));
+  }
+}));
+
+test("AHC19 C66 F1: a claimed evidence file is an ordinary claim (consent-bound), and a tracked evidence file that changed is still an extra path", () => fixture((context) => {
+  const baseline = capture(context);
+  mkdirSync(join(context.root, "evidence"));
+  writeFileSync(join(context.root, evidencePath), "RED output\n");
+  const claimed = { baseline, final: { changedPaths: [evidencePath] }, evidencePaths: [evidencePath] };
+  assert.equal(assessAgyHostCommit({ ...claimed, allowedPaths: ["src/one.mjs"] }).code, "AGY-HOST-COMMIT-CONSENT-PATH");
+  assert.deepEqual(assessAgyHostCommit({ ...claimed, allowedPaths: [evidencePath] }).paths, [evidencePath]);
+  context.git("add", evidencePath); context.git("commit", "-qm", "evidence landed");
+  const moved = capture({ ...context, candidateCommit: context.git("rev-parse", "HEAD") });
+  writeFileSync(join(context.root, evidencePath), "RED output, rewritten\n");
+  const refused = assessAgyHostCommit({ baseline: moved, final: { changedPaths: [] }, allowedPaths: ["src/one.mjs"], evidencePaths: [evidencePath] });
+  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+  assert.deepEqual(refused.detail.extraPaths, [evidencePath]);
+}));
+
+test("AHC20 C66 F1: the evidence file its stopped predecessor left may be rewritten by the re-dispatch; the declaration is derived from the binding, literally", () => fixture((context) => {
+  mkdirSync(join(context.root, "evidence"));
+  writeFileSync(join(context.root, evidencePath), "first RED\n");
+  const baseline = capture(context);
+  writeFileSync(join(context.root, evidencePath), "second RED\n");
+  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
+  const input = { baseline, final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] };
+  assert.equal(assessAgyHostCommit(input).code, "AGY-HOST-COMMIT-BASELINE-CHANGED");
+  assert.equal(assessAgyHostCommit({ ...input, evidencePaths: [evidencePath] }).code, "AGY-HOST-COMMIT-ADMITTED");
+  const declared = (binding) => admission.declaredRedEvidencePaths(binding);
+  const locator = { criterionLocator: { sourcePath: "specs/feat-a/spec.md" } };
+  assert.deepEqual(declared({ dispatchId: "AGY-EX-1", allowedPaths: [] }), ["evidence/AGY-EX-1-red-evidence.txt"]);
+  assert.deepEqual(declared({ dispatchId: "AGY-EX-1", itemDelivery: locator }), ["evidence/AGY-EX-1-red-evidence.txt", "specs/feat-a/evidence/AGY-EX-1-red-evidence.txt"]);
+  assert.deepEqual(declared({ dispatchId: "AGY-EX-1", itemDelivery: { criterionLocator: { sourcePath: "docs/spec.md" } } }), ["evidence/AGY-EX-1-red-evidence.txt"]);
+  for (const bad of ["", "../x", "a/b", "a*", undefined, 7]) assert.deepEqual(declared({ dispatchId: bad }), [], String(bad));
+  assert.deepEqual(declared(null), []);
+}));
+
+assert.equal(cases.length, 20,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

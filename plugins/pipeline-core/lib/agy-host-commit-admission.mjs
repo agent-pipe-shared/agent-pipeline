@@ -30,6 +30,18 @@ function git(root, args) {
   const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 15_000, maxBuffer: 1024 * 1024, env: agyHostGitEnvironment() });
   return run.error || run.status !== 0 ? null : run.stdout;
 }
+/**
+ * C66 WP-5 (S5 change B): the literal repository-relative path(s) of the RED evidence file a briefing declares for this dispatch, derived on the
+ * host from the stored binding only (never from the child's return). The briefing names `evidence/<id>-red-evidence.txt`, or the same file under
+ * `specs/<feature>/evidence/` when the package carries a spec; the binding keeps the dispatch id and, for an item delivery, the criterion's source
+ * path, so both literals are returned and nothing else. Never a pattern.
+ */
+export function declaredRedEvidencePaths(binding) {
+  const id = binding?.dispatchId;
+  if (typeof id !== "string" || !/^[A-Za-z0-9._-]+$/u.test(id) || id === "." || id === "..") return [];
+  const feature = /^specs\/([A-Za-z0-9._-]+)\//u.exec(binding.itemDelivery?.criterionLocator?.sourcePath ?? "")?.[1];
+  return [`evidence/${id}-red-evidence.txt`, ...(feature === undefined || feature === "." || feature === ".." ? [] : [`specs/${feature}/evidence/${id}-red-evidence.txt`])];
+}
 function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
 function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
 function physicalRoot(root) {
@@ -130,10 +142,11 @@ export function observeAgyHostHead({ baseline } = {}) {
 
 /** Admit only the exact child-claimed diff and consent-bound paths. */
 export function assessAgyHostCommit(input={}){return assessHostCommit(input);}
-function assessHostCommit({ baseline, final, allowedPaths } = {}, concurrent=null) {
+function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] } = {}, concurrent=null) {
   if (baseline?.schema !== AGY_HOST_COMMIT_BASELINE_SCHEMA || physicalRoot(baseline.root) !== baseline.root
     || !OID.test(baseline.candidateCommit ?? "") || !normalizedPath(baseline.resultPath)
     || !Array.isArray(baseline.untracked) || !validBaselineUntracked(baseline.untracked) || !Array.isArray(final?.changedPaths)
+    || !Array.isArray(evidencePaths) || evidencePaths.length > 2 || !evidencePaths.every(normalizedPath)
     || !Array.isArray(allowedPaths) || !final.changedPaths.every(normalizedPath)
     || !allowedPaths.every(normalizedPath) || new Set(final.changedPaths).size !== final.changedPaths.length
     || new Set(allowedPaths).size !== allowedPaths.length) return fail("AGY-HOST-COMMIT-INPUT");
@@ -159,10 +172,13 @@ function assessHostCommit({ baseline, final, allowedPaths } = {}, concurrent=nul
   // A re-dispatch inherits the untracked files of its stopped predecessor, so they are in the baseline. A child that claims such a path, inside its consent, owns it: it counts
   // as this child's change and leaves the preserved set. Any other baseline file stays preserved byte for byte.
   const reclaimed = baseline.untracked.map((entry) => entry.path).filter((path) => final.changedPaths.includes(path) && allowedPaths.includes(path));
-  const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path));
+  // C66 WP-5: the dispatch's declared RED evidence file, when the child leaves it unclaimed, is outside the comparison (a re-dispatch may rewrite its
+  // predecessor's copy). It is never staged or committed: only the literal declared path, only as an untracked file, never when claimed.
+  const unclaimedEvidence = (path) => evidencePaths.includes(path) && !final.changedPaths.includes(path);
+  const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path));
   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
-  const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath);
+  const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
   const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)).sort();
   if (!same(actual, final.changedPaths)) {
     // pipeline.owned-gitignore-without-evidence-breaks-every-item-governed-host-commit: when the claim is exactly the actual change

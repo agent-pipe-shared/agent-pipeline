@@ -96,12 +96,12 @@ function unchangedRetryAdmission(root, admitted, stagedTree, originalIndex, spaw
   return same(currentIndex,originalIndex) && lockHasCeased(join(dirname(originalIndex.path),"index.lock"));
 }
 
-function commitAdmittedReturn({ baseline, final, allowedPaths, taskId, priorAdmission, nativeAuthority } = {}, dependencies = {}, {
+function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, taskId, priorAdmission, nativeAuthority } = {}, dependencies = {}, {
   runner, subject, body, marker, codePrefix,
 } = {}) {
   const code = (suffix) => `${codePrefix}-${suffix}`;
   if (!isSafeTaskId(taskId) || final?.outcome !== "succeeded") return fail(code("HOST-COMMIT-INPUT"));
-  const admitted = nativeAuthority && runner!=="antigravity" ? assessSourceOwnedNativeHostCommit({baseline,final,allowedPaths,authority:nativeAuthority}) : assessAgyHostCommit({ baseline, final, allowedPaths });
+  const admitted = nativeAuthority && runner!=="antigravity" ? assessSourceOwnedNativeHostCommit({baseline,final,allowedPaths,evidencePaths,authority:nativeAuthority}) : assessAgyHostCommit({ baseline, final, allowedPaths, evidencePaths });
   const nativePlan=nativeAuthority&&runner!=="antigravity"&&admitted.ok?inspectSourceOwnedNativeConcurrentAdmission(admitted):null;
   if(nativePlan)baseline={...baseline,candidateCommit:nativePlan.parentCommit};
   if (!admitted.ok) return { ...admitted, code: admitted.code.replace(/^AGY-/u, `${codePrefix}-`) };
@@ -130,7 +130,9 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, taskId, priorAdmi
   // A patch or diff file stores its context lines as " " + the line, so every blank context line is a trailing-whitespace "error" in
   // the file that carries it: the check must not read those files as source, or every Goldfish that delivers a held patch fails here
   // (measured 2026-11-01: 16 stop failures, 12 of them in the last two days, and a member left armed for the repair to clear).
-  const check = runGit(root, ["diff", "--cached", "--check", "--", ".", ":(exclude,glob)**/*.patch", ":(exclude,glob)**/*.diff"], spawn);
+  // C66 WP-5: the same holds for this dispatch's own RED evidence file when its briefed scope names it: captured output, not source. Only the literal
+  // `<id>-red-evidence.txt` of THIS dispatch (the id is a safe-id charset, no glob metacharacter), never another file under evidence/.
+  const check = runGit(root, ["diff", "--cached", "--check", "--", ".", ":(exclude,glob)**/*.patch", ":(exclude,glob)**/*.diff", `:(exclude,glob)**/${taskId}-red-evidence.txt`], spawn);
   if (check.error || check.status !== 0) {
     // K-33 (Glossover, 29c): the refusal leaves the index as it found it (the admission demanded an empty one), so the recovery route
     // can run at once, and it names the files git flagged. A generated file (a framework's SQL migration) is excused by the project's

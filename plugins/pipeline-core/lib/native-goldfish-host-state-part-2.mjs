@@ -11,7 +11,7 @@ import { dirname, join, resolve, relative } from "node:path";
 import { createAgyFamilyDispatchAuthorityProducerPort, readAgyIntegratedItemDelivery } from "./agy-session-dispatch.mjs";
 import { readAgyAuthorityInventory } from "./agy-host-observed-store.mjs";
 import { parseStrictJson } from "./governance-event.mjs";
-import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment } from "./agy-host-commit-admission.mjs";
+import { NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, declaredRedEvidencePaths } from "./agy-host-commit-admission.mjs";
 import { observeCurrentPlanApprovalForCalibration } from "./pipeline-state-plan-approval-core.mjs";
 import { isMaintenanceDelivery, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 import { sliceQueueLocation, readSliceQueueSource, readBoundedFile, writeWorkingQueue, takeHandoverQueue } from "./slice-queue-location.mjs";
@@ -135,7 +135,9 @@ function nativeConcurrentPlan({repository,boundary,allowedPaths,baseCommit,ownPe
     // K-46 (Glossover 2026-11-14): a settled (cancelled or integrated) sibling may share paths with this slice, since the collision
     // rule above admits it. Those shared paths belong to this live slice: kept as foreign, the admission dropped them from this
     // slice's own change set (AGY-HOST-COMMIT-PATH-MISMATCH, "claimed but not changed"). Its other paths stay foreign as before.
-    if(member.phase!=='released'){const settledSibling=settled.has(pending.delivery.sliceId);for(const path of pending.binding.allowedPaths){if(settledSibling&&allowedPaths.includes(path))continue;foreignPaths.add(path);siblingScopes.add(path);}inFlightSiblings.push(pending.binding.dispatchId);}
+    if(member.phase!=='released'){const settledSibling=settled.has(pending.delivery.sliceId);for(const path of pending.binding.allowedPaths){if(settledSibling&&allowedPaths.includes(path))continue;foreignPaths.add(path);siblingScopes.add(path);}
+      // C66 WP-5: the literal RED evidence file(s) an in-flight sibling declares sit untracked in the shared tree beside its work; they are the sibling's, not this slice's change. A released sibling's are not kept foreign.
+      for(const path of declaredRedEvidencePaths(pending.binding))foreignPaths.add(path);inFlightSiblings.push(pending.binding.dispatchId);}
     const terminal=read.entries.find(row=>row.relativePath===`authority-terminal-${entry.sourceFact.sha256}.json`);
     if(terminal){const observed=read.entries.find(row=>row.sourceFact.sha256===terminal.value.observationSha256);
       if(!observed||!observed.value.changedPaths.every(path=>pending.binding.allowedPaths.includes(path)))throw nativeManagedFault('native-concurrent-foreign-observation');
@@ -828,7 +830,7 @@ export function readSettledItemSliceIds({repository,boundary,governed=resolveGov
 /** The repair a reservation collision names: the slice that still holds it and the commands that release it. */
 export function itemReservationRepair(sliceId) {
   return typeof sliceId==='string'
-    ?`slice ${sliceId} still holds this reservation. If it delivered, its "Dispatch: ${sliceId} (goldfish)" commit releases it. If its Goldfish no longer runs: node ${SLICE_QUEUE_SCRIPT} cancel ${sliceId} --started --reason "<why>" ${cancelClassArg()} (${cancelClassTeaching()})`
+    ?`slice ${sliceId} still holds this reservation. A Goldfish with a recorded terminal outcome (its "Dispatch: ${sliceId} (goldfish)" host commit) does not release it: the slice is released only when it is integrated (its result landed as an orchestrator commit carrying "Dispatch: ${sliceId} (goldfish)" and "Commit-Act: orchestrator") or cancelled. If its Goldfish no longer runs: node ${SLICE_QUEUE_SCRIPT} cancel ${sliceId} --started --reason "<why>" ${cancelClassArg()} (${cancelClassTeaching()})`
     :'a reservation that names no slice holds this item; report it to the PO with the refusal';
 }
 

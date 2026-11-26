@@ -5,12 +5,12 @@
 // check allows 60 s per check. prepareGovernedItemQueue itself is therefore not driven from this file.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { devNull } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { candidateAdvancedDisjointly, NATIVE_TERMINAL_SIBLING_RACES, nativeBoundaryRounds, orderAndCoverAdmittedSlice, retryWhileSessionAuthorityLockHeld } from "./native-goldfish-host-state.mjs";
+import { candidateAdvancedDisjointly, itemReservationRepair, NATIVE_TERMINAL_SIBLING_RACES, nativeBoundaryRounds, orderAndCoverAdmittedSlice, retryWhileSessionAuthorityLockHeld } from "./native-goldfish-host-state.mjs";
 import { ITEM_QUEUE_SCHEMA, validateSliceQueue } from "./slice-queue.mjs";
 
 const BASE = "a".repeat(40);
@@ -257,6 +257,23 @@ const cases = [
     assert.equal(admits("HEAD", overlapping), false, "a non-hash candidate refuses");
     assert.equal(candidateAdvancedDisjointly(root, { commit: base }, {}, scope), false, "a repository without a candidate refuses");
   }) },
+  // C66 WP-5 (F4b): a recorded terminal outcome frees nothing; the repair says what does (integration or cancellation) and keeps the cancel command and the trailer.
+  { id: "NGFO09", name: "C66 F4b: the reservation repair says a terminal outcome does not release the slice, only its integration or cancellation does", run: () => {
+    const repair = itemReservationRepair("S-1");
+    assert.match(repair, /recorded terminal outcome[^.]*does not release/u);
+    assert.match(repair, /integrated[^.]*"Dispatch: S-1 \(goldfish\)"[^.]*"Commit-Act: orchestrator"[^.]*or cancelled/u);
+    assert.match(repair, /slice-queue\.mjs cancel S-1 --started --reason/u);
+    assert.equal(/commit releases it/u.test(repair), false, "the host commit alone is no release");
+    assert.match(itemReservationRepair(null), /report it to the PO/u);
+  } },
+  // C66 WP-5 (S5 change B): the literal RED evidence file(s) of an in-flight sibling are foreign paths of this slice, those of a released sibling are not.
+  // Pinned at the source because the registry fixture of the plan costs minutes; the literal derivation itself is covered in agy-host-commit-admission.test.mjs.
+  { id: "NGFO10", name: "C66 WP-5: only a sibling that is not released keeps its declared RED evidence paths foreign", run: () => {
+    const source = readFileSync(fileURLToPath(new URL("./native-goldfish-host-state-part-2.mjs", import.meta.url)), "utf8");
+    const branch = /if\(member\.phase!=='released'\)\{([\s\S]*?)inFlightSiblings\.push/u.exec(source)?.[1] ?? "";
+    assert.match(branch, /for\(const path of declaredRedEvidencePaths\(pending\.binding\)\)foreignPaths\.add\(path\);/u);
+    assert.equal((source.match(/declaredRedEvidencePaths\(/gu) ?? []).length, 1, "used nowhere outside the not-released branch");
+  } },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

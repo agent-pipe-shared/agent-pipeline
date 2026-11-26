@@ -13,7 +13,7 @@ import { realpathSync } from "node:fs";
 import { mkdirSync as stopMkdir, writeFileSync as stopWrite, unlinkSync as stopUnlink, readdirSync as stopReaddir, readFileSync as stopRead } from "node:fs";
 import { createHash as stopHash } from "node:crypto";
 import { resolve, dirname, isAbsolute, join } from "node:path";
-import { assessAgyHostCommit, assessSourceOwnedNativeHostCommit, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA } from "./agy-host-commit-admission.mjs";
+import { AGY_HOST_COMMIT_BASELINE_SCHEMA, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA } from "./agy-host-commit-admission.mjs";
 import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
 import { CRITIC_REQUIRED_SCHEMA, criticDecisionPathFinding, validateCriticDecision } from "./critic-skip-decision.mjs";
 import { OUTCOME_CLASSIFICATION_SCHEMA, validateDispatchRecord } from "./dispatch-record.mjs";
@@ -199,7 +199,17 @@ export function checkSubagentHandbackBeforeStop({ root, input } = {}) {
     const state = stop.pending.state;
     if (state.root !== physical || state.commonDir !== commonDir || state.runner !== "claude" || state.binding?.runner !== "claude") return allow;
     const final = validateNativeGoldfishFinal(input.tool_input.message, { binding: state.binding, allowCheckpoint: true });
-    if (final.ok) return allow;
+    let refused = final;
+    if (final.ok) {
+      // C66 WP-5 (S5 change A): the same read-only admission the stop runs, against the claimed paths, while the worker can still correct its claim or remove
+      // a stray file. Only a succeeded return of the plain baseline route is judged, and only the path mismatch the worker can repair refuses (a claim that
+      // differs from the working tree; a claim outside its consent is already refused by the shape check above); drift, a git fault or any doubt allows, and
+      // the stop repeats the check. The item-governed (concurrent) route needs the registry boundary and is not read here.
+      if (final.final.outcome !== "succeeded" || state.baseline?.schema !== AGY_HOST_COMMIT_BASELINE_SCHEMA) return allow;
+      const admission = assessAgyHostCommit({ baseline: state.baseline, final: final.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
+      if (admission.ok || admission.code !== "AGY-HOST-COMMIT-PATH-MISMATCH") return allow;
+      refused = { code: admission.code.replace(/^AGY-/u, "NATIVE-"), detail: admission.detail };
+    }
     const directory = stopDiagnosticsDirectory(commonDir);
     const file = join(directory, `handback-refusals-${stopHash("sha256").update(`${state.sessionId}\0${state.toolUseId}`).digest("hex").slice(0, 32)}.json`);
     let refusals = 0;
@@ -207,7 +217,7 @@ export function checkSubagentHandbackBeforeStop({ root, input } = {}) {
     if (!Number.isSafeInteger(refusals) || refusals < 0 || refusals >= HANDBACK_REFUSAL_LIMIT) return allow;
     stopMkdir(directory, { recursive: true, mode: 0o700 });
     stopWrite(file, `${JSON.stringify({ schema: "pipeline.native-goldfish-handback-refusals.v1", dispatchId: state.binding.dispatchId, refusals: refusals + 1, observedAt: new Date().toISOString() })}\n`, { mode: 0o600 });
-    return { action: "refuse", code: final.code, detail: sanitizeStopFailureDetail(final.detail), refusal: refusals + 1, limit: HANDBACK_REFUSAL_LIMIT };
+    return { action: "refuse", code: refused.code, detail: sanitizeStopFailureDetail(refused.detail), refusal: refusals + 1, limit: HANDBACK_REFUSAL_LIMIT };
   } catch { return allow; }
 }
 
@@ -553,7 +563,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
 
   const concurrent=state.binding.itemDelivery&&state.baseline?.schema===NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA;
   let admission = concurrent ? null : (dependencies.assess ?? assessAgyHostCommit)({ baseline: state.baseline,
-    final: observation.final, allowedPaths: state.binding.allowedPaths });
+    final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding) });
   if (!concurrent && !admission?.ok) return withDetail(fail(admission?.code ?? "NGHF-COMMIT-ADMISSION"), admission?.detail);
 
   // Read before committing; new public evidence is published afterwards so it
@@ -577,14 +587,14 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   const commitStartedMs = lockClock();
   try {
     const commit = nativeAuthority => {
-      if(nativeAuthority)admission=assessSourceOwnedNativeHostCommit({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,authority:nativeAuthority});
+      if(nativeAuthority)admission=assessSourceOwnedNativeHostCommit({baseline:state.baseline,final:observation.final,allowedPaths:state.binding.allowedPaths,evidencePaths:declaredRedEvidencePaths(state.binding),authority:nativeAuthority});
       if(!admission?.ok)return admission;
       // C18-1C: after a tolerated sibling commit the commit is made on the HEAD the admission was made against; the recorded pending
       // state is not rewritten, only the baseline handed to this one commit call carries that HEAD as its parent.
       const commitBaseline = admission.headMoved ? { ...state.baseline, candidateCommit: admission.candidateCommit } : state.baseline;
       return (dependencies.commit ?? commitAdmittedNativeGoldfishReturn)({ runner,
         adapterVersion: state.binding.adapterVersion ?? 1, baseline: commitBaseline,
-        final: observation.final, allowedPaths: state.binding.allowedPaths,
+        final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding),
         taskId: state.binding.dispatchId, priorAdmission: admission,...(nativeAuthority?{nativeAuthority}:{}) });
     };
     // w237 (O10): the stop's reads no longer wait for the registry lock, so the first lock it can meet is this write's. It waits for it here (bounded, the

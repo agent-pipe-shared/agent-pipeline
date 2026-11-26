@@ -1019,6 +1019,52 @@ const cases = [
     assert.deepEqual(sanitizeStopFailureDetail({ errorMessage: "at /home/x/y" }), null, "a message holding a path separator never travels");
     assert.deepEqual(sanitizeStopFailureDetail({ missingKeys: "changedPaths" }), null);
   } },
+  // NGHF50-NGHF51 -- C66 WP-5 (S5 change A, greenfield F1): the same path admission the stop runs is applied to the claimed changedPaths at the child's own handback.
+  { id: "NGHF50", name: "C66 WP-5: a hand-back whose claim differs from the working tree is refused with the extra and missing paths named; the corrected claim passes, and so does the stop", run: () => fixture((ctx) => {
+    handbackWriteMeta(ctx);
+    const { root, commonDir, binding, dependencies, facts, stopInput } = ctx;
+    writeFileSync(join(root, "src", "stray.mjs"), "export const stray = 1;\n");
+    const before = snapshot(ctx.commonDir);
+    // A stray file the claim leaves out (the claim itself stays inside the consent, which the shape check already enforces).
+    const refused = spawnHandbackHook(root, handbackPre(ctx, finalText(binding)));
+    assert.equal(refused.status, 2, `${refused.stderr}${refused.stdout}`);
+    assert.match(refused.stderr, /NATIVE-HOST-COMMIT-PATH-MISMATCH/u);
+    assert.match(refused.stderr, /changed but not claimed src\/stray\.mjs/u);
+    assert.equal(refused.stderr.includes(root), false, "no host path in the refusal");
+    assert.equal(snapshot(commonDir), before, "the host-commit private state is untouched");
+    assert.equal(refusalFiles(commonDir).length, 1);
+    // A claimed file that did not change, and a checkpoint (never judged).
+    rmSync(join(root, "src", "stray.mjs")); ctx.git("checkout", "--", "src/change.mjs");
+    const missing = spawnHandbackHook(root, handbackPre(ctx, finalText(binding), { tool_use_id: "toolu-handback-2" }));
+    assert.equal(missing.status, 2, missing.stderr);
+    assert.match(missing.stderr, /claimed but not changed src\/change\.mjs/u);
+    const checkpoint = spawnHandbackHook(root, handbackPre(ctx, finalText(binding, { outcome: "checkpoint", report: "Budget stop; continuation card follows." })));
+    assert.equal(checkpoint.status, 0, checkpoint.stderr);
+    // The worker makes the claimed change and removes nothing else: the hand-back passes, and the stop commits it once.
+    writeFileSync(join(root, "src", "change.mjs"), "export const value='after';\n");
+    const message = finalText(binding);
+    const passed = spawnHandbackHook(root, handbackPre(ctx, message));
+    assert.equal(passed.status, 0, passed.stderr); assert.equal(passed.stderr, "");
+    writeFileSync(join(stopInput(binding, "x").transcript_path.slice(0, -".jsonl".length), "subagents", "agent-agent-bg.jsonl"), `${JSON.stringify({ type: "assistant",
+      message: { role: "assistant", content: [{ type: "tool_use", name: "SubagentHandback", input: { message } }] } })}\n`);
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, undefined) }, dependencies);
+    assert.equal(result.status, "authored-commit-recorded", result.code);
+    assert.equal(facts.commits, 1);
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF51", name: "C66 WP-5: the path refusal never traps the worker: after three refusals the fourth attempt is allowed and the stop records the mismatch as before", run: () => fixture((ctx) => {
+    handbackWriteMeta(ctx);
+    const { root, commonDir, binding, dependencies, stopInput } = ctx;
+    ctx.git("checkout", "--", "src/change.mjs");
+    const message = finalText(binding);
+    for (let attempt = 1; attempt <= 3; attempt += 1) assert.equal(spawnHandbackHook(root, handbackPre(ctx, message)).status, 2, `refusal ${attempt}`);
+    assert.equal(spawnHandbackHook(root, handbackPre(ctx, message)).status, 0, "the attempt after the limit is allowed");
+    writeFileSync(join(stopInput(binding, "x").transcript_path.slice(0, -".jsonl".length), "subagents", "agent-agent-bg.jsonl"), `${JSON.stringify({ type: "assistant",
+      message: { role: "assistant", content: [{ type: "tool_use", name: "SubagentHandback", input: { message } }] } })}\n`);
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, undefined) }, dependencies);
+    assert.equal(result.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
+    assert.deepEqual(result.detail.missingPaths, ["src/change.mjs"]);
+    assert.equal(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")).length, 1);
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined

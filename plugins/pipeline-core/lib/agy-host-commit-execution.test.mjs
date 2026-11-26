@@ -294,7 +294,38 @@ test("AHE16 K-33: a generated file the project marks -whitespace in .gitattribut
   assert.equal(git(root, "rev-parse", "HEAD~1"), parent);
 }, { ".gitattributes": "*.sql -whitespace\n" }));
 
-assert.equal(cases.length, 16, "the complete Agy Host Commit Execution corpus must be registered before execution begins");
+// C66 WP-5 (greenfield F1): the declared RED evidence file is captured output. Unclaimed it stays untracked beside the host commit (the
+// orchestrator lands it); claimed inside the briefed scope its trailing whitespace is no whitespace error of the source diff.
+test("AHE17 C66 F1: an unclaimed declared RED evidence file is neither staged nor committed and does not stop the commit", () => fixture(({ root, parent, baseline }) => {
+  const evidence = "evidence/AGY-EXAMPLE-17-red-evidence.txt";
+  mkdirSync(join(root, "evidence"));
+  writeFileSync(join(root, evidence), "RED output \n");
+  writeFileSync(join(root, "file.txt"), "after\n");
+  const result = commitFromObservedAdmission({ baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] },
+    allowedPaths: ["file.txt"], taskId: "AGY-EXAMPLE-17", evidencePaths: [evidence] });
+  assert.equal(result.ok, true, result.code);
+  assert.deepEqual(result.paths, ["file.txt"]);
+  assert.equal(git(root, "status", "--porcelain", "-uall"), `?? ${evidence}`, "the evidence file is left untracked, byte for byte");
+  assert.equal(readFileSync(join(root, evidence), "utf8"), "RED output \n");
+}));
+
+test("AHE18 C66 F1: trailing whitespace in the claimed evidence file of this dispatch passes the diff check; the same in a source file or another dispatch's evidence file does not", () => fixture(({ root, parent, baseline }) => {
+  mkdirSync(join(root, "evidence"));
+  const own = "evidence/AGY-EXAMPLE-18-red-evidence.txt", other = "evidence/AGY-OTHER-1-red-evidence.txt";
+  writeFileSync(join(root, own), "RED output \n");
+  const input = { baseline, final: { outcome: "succeeded", changedPaths: [own] }, allowedPaths: [own], taskId: "AGY-EXAMPLE-18", evidencePaths: [own] };
+  const committed = commitFromObservedAdmission(input);
+  assert.equal(committed.ok, true, committed.code);
+  assert.deepEqual(committed.paths, [own]);
+  const next = captureAgyHostCommitBaseline({ root, candidateCommit: committed.commit, resultPath: "scratch/return.json" }).baseline;
+  writeFileSync(join(root, other), "RED output \n");
+  const refused = commitFromObservedAdmission({ ...input, baseline: next,
+    final: { outcome: "succeeded", changedPaths: [other] }, allowedPaths: [other], evidencePaths: [] });
+  assert.equal(refused.code, "AGY-HOST-COMMIT-DIFF-CHECK");
+  assert.deepEqual(refused.detail.paths, [other]);
+}));
+
+assert.equal(cases.length, 18,"the complete Agy Host Commit Execution corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
