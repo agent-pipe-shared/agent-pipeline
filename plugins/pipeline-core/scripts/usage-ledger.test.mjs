@@ -1163,3 +1163,64 @@ test("C66-WP1 (claude) idle time before the first prompt and after the last turn
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// --- C66 TG (T12, AC-175): a Codex child rollout carries inherited parent lines before its own task_started; a very large rollout degrades to a typed partial result. ---
+const codexRec = (timestamp, type, payload) => ({ timestamp, type, payload });
+const codexUsageRec = (at, last, total) => codexRec(at, "event_msg", { type: "token_count", info: { last_token_usage: { input_tokens: last, cached_input_tokens: 0, output_tokens: 1 }, total_token_usage: { total_tokens: total } } });
+
+test("C66-TG (codex child rollout) lines before the child's own task_started are inherited parent lines and are not counted", () => {
+  const { dir, file } = timelineFile([
+    codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "child-1", forked_from_id: "parent-1", timestamp: "2026-08-19T10:00:00.000Z" }),
+    // inherited from the parent: older timestamps, a parent turn with its own task_started and tokens
+    codexRec("2026-08-19T09:00:00.000Z", "event_msg", { type: "task_started" }),
+    codexRec("2026-08-19T09:00:01.000Z", "event_msg", { type: "user_message", message: "parent prompt" }),
+    codexUsageRec("2026-08-19T09:00:05.000Z", 7000, 7001),
+    codexRec("2026-08-19T09:00:09.000Z", "event_msg", { type: "task_complete" }),
+    // the child's own turn
+    codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }),
+    codexRec("2026-08-19T10:00:02.000Z", "event_msg", { type: "user_message", message: "child prompt" }),
+    codexUsageRec("2026-08-19T10:00:06.000Z", 100, 101),
+    codexRec("2026-08-19T10:00:07.000Z", "event_msg", { type: "task_complete" }),
+  ]);
+  try {
+    const data = timelineJson(file);
+    assert.deepEqual(data.responses.filter((entry) => entry.usage).map((entry) => entry.usage.inputTokens), [100], "only the child's own response counts");
+    assert.equal(data.humanTurns.length, 1);
+    assert.equal(data.partial.inheritedRecordsSkipped, 4);
+    assert.equal(data.partial.unreadLines, 0);
+    assert.match(run(["--timeline", file]).stdout, /Inherited parent records skipped: 4/u);
+    // a rollout that is not a child is read whole and carries no partial note
+    const own = timelineFile([codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "top" }), codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "task_started" }), codexUsageRec("2026-08-19T10:00:05.000Z", 5, 6)]);
+    try {
+      assert.equal(timelineJson(own.file).partial, null);
+    } finally {
+      rmSync(own.dir, { recursive: true, force: true });
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C66-TG (codex, very large rollout) reads up to the line cap and reports the unread lines as a typed partial result instead of failing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "usage-ledger-timeline-"));
+  const file = join(dir, "rollout.jsonl");
+  const head = [
+    codexRec("2026-08-19T10:00:00.000Z", "session_meta", { id: "big-1" }),
+    codexRec("2026-08-19T10:00:01.000Z", "event_msg", { type: "user_message", message: "go" }),
+    codexUsageRec("2026-08-19T10:00:05.000Z", 42, 43),
+  ].map((record) => JSON.stringify(record));
+  const filler = Array.from({ length: 100_050 }, () => '{"type":"noise"}');
+  writeFileSync(file, `${[...head, ...filler].join("\n")}\n`);
+  try {
+    const result = run(["--timeline", file, "--json"]);
+    assert.equal(result.status, 0, result.stderr);
+    const data = JSON.parse(result.stdout);
+    assert.equal(data.schema, "pipeline.usage-timeline.v1");
+    assert.equal(data.responses[0].usage.inputTokens, 42);
+    assert.equal(data.partial.unreadLines, 53, "100,053 lines minus the 100,000-line cap");
+    assert.equal(data.partial.lineCap, 100000);
+    assert.match(run(["--timeline", file]).stdout, /Partial result: 53 line\(s\) beyond the 100000-line cap were not read/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

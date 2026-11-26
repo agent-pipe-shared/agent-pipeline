@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { USAGE_ATTRIBUTION_LIMITS, UsageIngestionError, summarizeUsageAttribution } from "../lib/runner-usage-v1.mjs";
 import { readProjectRouting } from "../lib/runner-profiles-v3.mjs";
-import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, actorFromSegments, antigravityStepTimelineEvents, buildTimeline, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
+import { KEY_SEP, SESSION_ID_RE, TIMELINE_MAX_BYTES, TIMELINE_MAX_LINES, actorFromSegments, skipInheritedCodexRecords, antigravityStepTimelineEvents, buildTimeline, detectTimelineFormat, isTimelineObject, readMeteringBundle, renderTimeline, rows, usage } from "../lib/usage-ledger-core.mjs";
 
 // Default price file lives next to this script (repo-relative by construction,
 // independent of the invoking cwd).
@@ -37,7 +37,8 @@ if (argv.length === 1 && (argv[0] === "--help" || argv[0] === "-h")) {
 }
 
 // One transcript file read as JSONL records (a regular file, bounded size); an unreadable file prints `failMessage` (never the path) and exits 1.
-function readTranscriptRecords(file, failMessage) {
+// With `lineCap`, only that many non-empty lines are parsed; the rest are counted in `unreadLines` (the timeline degrades, it does not fail).
+function readTranscriptRecords(file, failMessage, lineCap = Infinity) {
   let text;
   try {
     const info = lstatSync(file);
@@ -49,15 +50,18 @@ function readTranscriptRecords(file, failMessage) {
   }
   const records = [];
   let malformed = 0;
+  let unreadLines = 0;
+  let seen = 0;
   for (const line of text.split(/\r?\n/u)) {
     if (!line.trim()) continue;
+    if (++seen > lineCap) { unreadLines++; continue; }
     try {
       records.push(JSON.parse(line));
     } catch {
       malformed++;
     }
   }
-  return { records, malformed };
+  return { records, malformed, unreadLines };
 }
 
 // C31-B5 (AC-112, lane L17): `--row [label] --antigravity-transcript <file>` and `--row [label] --codex-rollout <file>` print a
@@ -233,13 +237,16 @@ function runTimeline(args) {
     } else if (args[i] === "--json") json = true;
     else usage("--timeline is exclusive: it accepts only one <file> and --json.");
   }
-  const { records, malformed } = readTranscriptRecords(file, "usage-ledger --timeline: timeline-input-unreadable");
-  const runner = detectTimelineFormat(records);
+  const read = readTranscriptRecords(file, "usage-ledger --timeline: timeline-input-unreadable", TIMELINE_MAX_LINES);
+  const runner = detectTimelineFormat(read.records);
   if (!runner) {
     console.error("usage-ledger --timeline: timeline-format-unknown");
     process.exit(1);
   }
-  const timeline = buildTimeline(runner, records, actorFromSegments(file.split(/[\\/]/u)), malformed);
+  // C66 TG (T12): a Codex child rollout starts with the parent's lines; they are dropped and counted.
+  const inherited = runner === "codex" ? skipInheritedCodexRecords(read.records) : { records: read.records, skipped: 0 };
+  const partial = read.unreadLines > 0 || inherited.skipped > 0 ? { unreadLines: read.unreadLines, lineCap: TIMELINE_MAX_LINES, inheritedRecordsSkipped: inherited.skipped } : null;
+  const timeline = buildTimeline(runner, inherited.records, actorFromSegments(file.split(/[\\/]/u)), read.malformed, partial);
   console.log(json ? JSON.stringify(timeline) : renderTimeline(timeline));
   process.exit(0);
 }

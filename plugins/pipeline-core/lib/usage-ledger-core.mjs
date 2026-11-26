@@ -375,7 +375,26 @@ export function antigravityStepTimelineEvents(records) {
   return events;
 }
 
-export function buildTimeline(format, records, actor, malformed) {
+// C66 TG (T12): a very large rollout is read up to this many non-empty lines; the rest is counted, never parsed.
+export const TIMELINE_MAX_LINES = 100000;
+
+// C66 TG (T12): a Codex child rollout (its session_meta names a parent: `forked_from_id`, or a `source.subagent`) starts with the parent's
+// lines. Everything before the child's OWN task_started (the first one stamped at or after the child's session start) is inherited and
+// dropped; the child's session_meta stays. Without a recognisable child marker or an own task_started nothing is dropped (not guessed).
+export function skipInheritedCodexRecords(records) {
+  const metaIndex = records.findIndex((record) => isTimelineObject(record) && record.type === "session_meta" && isTimelineObject(record.payload)
+    && (typeof record.payload.forked_from_id === "string" || (isTimelineObject(record.payload.source) && record.payload.source.subagent !== undefined)));
+  if (metaIndex < 0) return { records, skipped: 0 };
+  const meta = records[metaIndex];
+  const startMs = timelineMs(meta.payload.timestamp ?? meta.timestamp);
+  if (startMs === null) return { records, skipped: 0 };
+  const ownIndex = records.findIndex((record, index) => index > metaIndex && isTimelineObject(record) && record.type === "event_msg" && isTimelineObject(record.payload)
+    && record.payload.type === "task_started" && (timelineMs(record.timestamp ?? record.payload.timestamp) ?? -1) >= startMs);
+  if (ownIndex < 0) return { records, skipped: 0 };
+  return { records: [meta, ...records.slice(ownIndex)], skipped: ownIndex - 1 };
+}
+
+export function buildTimeline(format, records, actor, malformed, partial = null) {
   const runner = format === "antigravity-steps" ? "antigravity" : format;
   const events = format === "claude" ? claudeTimelineEvents(records) : format === "codex" ? codexTimelineEvents(records)
     : format === "antigravity-steps" ? antigravityStepTimelineEvents(records) : antigravityTimelineEvents(records);
@@ -453,6 +472,8 @@ export function buildTimeline(format, records, actor, malformed) {
     : null;
   return {
     schema: TIMELINE_SCHEMA, runner, malformedLines: malformed,
+    // C66 TG (T12): null = the file was read whole; else the typed partial note (inherited child records dropped, lines beyond the cap unread).
+    partial,
     humanTurns: observed ? humanTurns : null, responses, refusals: observed ? refusals : null,
     toolResults: observed ? summarizeToolResults(events) : null,
     turnTiming,
@@ -494,6 +515,10 @@ export function renderTimeline(timeline) {
   else if (Object.keys(timeline.refusals).length === 0) lines.push("- none");
   else for (const [code, count] of Object.entries(timeline.refusals).sort()) lines.push(`- ${code}: ${count}`);
   if (timeline.malformedLines > 0) lines.push("", `Malformed lines skipped: ${timeline.malformedLines}`);
+  if (timeline.partial) {
+    if (timeline.partial.unreadLines > 0) lines.push("", `Partial result: ${timeline.partial.unreadLines} line(s) beyond the ${timeline.partial.lineCap}-line cap were not read.`);
+    if (timeline.partial.inheritedRecordsSkipped > 0) lines.push("", `Inherited parent records skipped: ${timeline.partial.inheritedRecordsSkipped} (everything before the child's own task_started).`);
+  }
   const totals = timeline.totals;
   lines.push("", `TOTAL: run time gross ${secs(totals.grossMs)} | human wait ${secs(totals.humanWaitMs)}${totals.signatureWaitMs ? ` (of it signature wait ${secs(totals.signatureWaitMs)})` : ""} | run time net ${secs(totals.netMs)} | refusals ${na(totals.refusals)} | human turns ${na(totals.humanTurns)}`);
   if (timeline.turnTiming !== null && timeline.turnTiming !== undefined) {
