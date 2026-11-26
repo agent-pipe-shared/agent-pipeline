@@ -176,6 +176,24 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
   };
 }
 
+/**
+ * C66-TI T10 (PO decision 2026-11-24: expiry in local time first): the one line saying what is open for the PO. The State records no list of pending signing
+ * cards a read-only wait could use, so the line names this wait's own deadline only (local wall-clock time and zone first, then the stored UTC value) and says
+ * that no other pending decision is read here. A UTC or unknown zone shows UTC alone, never a guessed local time.
+ */
+export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+  const deadlineIso = new Date(deadlineMs).toISOString();
+  const utc = `${deadlineIso.slice(0, 10)} ${deadlineIso.slice(11, 16)} UTC`;
+  let when = `${utc} (stored as ${deadlineIso})`;
+  if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
+    try {
+      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(deadlineMs)).map((part) => [part.type, part.value]));
+      when = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${deadlineIso})`;
+    } catch { /* an unknown zone keeps the UTC rendering */ }
+  }
+  return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${when}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
+}
+
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 /** The mirror files of one signing kind (request, proof, authority, signer share one fixed name per repository), derived from the proof's own name. */
@@ -199,7 +217,8 @@ export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DE
   const deadline = started + timeoutSeconds * 1000;
   // C29 (Codex run 3, C9; PO tile 2026-11-13 "bounded wait, silent"): every result labels the time it waited as PO wait, so a timeline or
   // report nets it out of agent time instead of counting it as active work.
-  const waited = () => ({ waitedSeconds: Math.max(0, Math.round((now() - started) / 1000)), waitClass: PROOF_WAIT_CLASS });
+  const openForPo = describeOpenForPo({ deadlineMs: deadline });
+  const waited = () => ({ waitedSeconds: Math.max(0, Math.round((now() - started) / 1000)), waitClass: PROOF_WAIT_CLASS, openForPo });
   let last;
   for (;;) {
     last = observe(root, proof, subjectSha256);

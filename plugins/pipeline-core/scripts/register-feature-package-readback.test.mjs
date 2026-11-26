@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: SUL-1.0
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -19,7 +19,7 @@ import { admitSessionCriticReview, finalizeSessionCriticReview } from "./session
 import { addCriticDeltaRequest, addCriticReviewLineage, addCriticReviewUnit, addVerifyEvidence, checkCriticLineageBeforeCommit, registerFeaturePackage } from "../lib/feature-package-registration.mjs";
 import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
 import { PLAN_SUBMISSION_SCHEMA, RETAINED_APPROVAL_SCHEMA, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
-import { REGISTER_FEATURE_PACKAGE_HELP, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
+import { REGISTER_FEATURE_PACKAGE_HELP, commitStagedPaths, otherStagedPaths, pushThreatModelReadback, runRegisterFeaturePackage } from "./register-feature-package.mjs";
 
 const SHIPPED_TEMPLATE = join(dirname(fileURLToPath(import.meta.url)), "..", "docs", "default-push-threat-model.md");
 
@@ -378,6 +378,66 @@ test("SUP10: the CLI accepts exactly --root <root> --supersedes <id> as the new 
   }
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /--root <root> --supersedes <predecessor feature id>/u);
   assert.match(REGISTER_FEATURE_PACKAGE_HELP, /discard-feature/u);
+});
+
+// C66-TI (AC-175 is the closest accepted criterion): --commit commits exactly the staged registration paths with the commit-pipeline-owned trailers.
+function gitRepo() {
+  const root = tempRoot();
+  const g = (...args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8" });
+  g("init", "-q"); g("config", "user.email", "t@example.invalid"); g("config", "user.name", "T"); g("config", "commit.gpgsign", "false");
+  put(root, "seed.txt", "seed\n"); g("add", "--", "seed.txt"); g("commit", "-q", "-m", "seed");
+  return { root, g };
+}
+const runCli = (argv) => { let text = ""; const code = runRegisterFeaturePackage(argv, (chunk) => { text += chunk; }); return { code, out: JSON.parse(text) }; };
+
+test("C66TI-1: --commit commits exactly the registration paths with both agent trailers and returns the commit id; an untracked foreign file stays out", () => {
+  const { root, g } = gitRepo();
+  put(root, "specs/f/lifecycle.json", "{}\n"); put(root, "specs/f/evidence/env.json", "{}\n"); put(root, "foreign.txt", "x\n");
+  const paths = ["specs/f/lifecycle.json", "specs/f/evidence/env.json"];
+  for (const path of paths) g("add", "--", path);
+  const result = commitStagedPaths(root, { status: "registered", commitPaths: paths, staged: paths });
+  assert.equal(result.status, "registered", JSON.stringify(result));
+  assert.equal(result.commit, g("rev-parse", "HEAD").stdout.trim());
+  assert.deepEqual(g("show", "--name-only", "--format=", "HEAD").stdout.trim().split("\n").sort(), ["specs/f/evidence/env.json", "specs/f/lifecycle.json"]);
+  assert.match(g("log", "-1", "--format=%B").stdout, /\n\nAI-Assisted: true\nDispatch: stage-0 \(elephant\)\n/u);
+  assert.match(g("status", "--porcelain").stdout, /^\?\? foreign\.txt$/mu);
+});
+
+test("C66TI-2: --commit refuses before any write when other paths are already staged, naming them; a clean index is accepted by the argument check", () => {
+  const { root, g } = gitRepo();
+  put(root, "other.txt", "o\n"); g("add", "--", "other.txt");
+  assert.deepEqual(otherStagedPaths(root), ["other.txt"]);
+  const refused = runCli(["--root", root, "--commit"]);
+  assert.equal(refused.code, 2); assert.equal(refused.out.code, "FPR-COMMIT-STAGED-OTHER"); assert.match(refused.out.reason, /other\.txt/u);
+  assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
+  g("reset", "-q", "--", "other.txt");
+  assert.equal(runCli(["--root", root, "--commit"]).out.code, "FPR-NO-APPROVED-PLAN", "accepted shape; the State is the next refusal");
+});
+
+test("C66TI-3: --commit is a last-argument flag like --stage: any other position is FPR-ARGS, and the help names it", () => {
+  const root = tempRoot();
+  for (const argv of [["--commit", "--root", root], ["--root", "--commit"], ["--root", root, "--commit", "--stage"], ["--root", root, "--commit", "extra"]]) {
+    const refusal = runCli(argv);
+    assert.equal(refusal.code, 2); assert.equal(refusal.out.code, "FPR-ARGS", JSON.stringify(argv));
+  }
+  assert.match(REGISTER_FEATURE_PACKAGE_HELP, /--commit/u);
+});
+
+test("C66TI-5: a commit that Git refuses (a failing pre-commit hook) is FPR-COMMIT-FAILED with status refused, the registration paths stay staged and HEAD does not move", () => {
+  const { root, g } = gitRepo();
+  put(root, ".git/hooks/pre-commit", "#!/bin/sh\nexit 1\n"); chmodSync(join(root, ".git/hooks/pre-commit"), 0o755);
+  put(root, "specs/f/lifecycle.json", "{}\n"); g("add", "--", "specs/f/lifecycle.json");
+  const result = commitStagedPaths(root, { status: "registered", commitPaths: ["specs/f/lifecycle.json"], staged: ["specs/f/lifecycle.json"] });
+  assert.equal(result.status, "refused"); assert.equal(result.code, "FPR-COMMIT-FAILED"); assert.match(result.repair, /stay staged/u);
+  assert.deepEqual(otherStagedPaths(root), ["specs/f/lifecycle.json"]);
+  assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
+});
+
+test("C66TI-4: with nothing newly staged (an already-registered package) --commit makes no empty commit and says so", () => {
+  const { root, g } = gitRepo();
+  const result = commitStagedPaths(root, { status: "already-registered", commitPaths: ["seed.txt"], staged: ["seed.txt"] });
+  assert.equal(result.commit, null); assert.equal(result.status, "already-registered");
+  assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
 });
 
 // C30J-J13 (AC-112 is the closest accepted criterion; consumer blocker 2026-11-17): an active feature has a DISCARDED predecessor whose registration is retained, both with

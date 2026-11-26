@@ -3,7 +3,8 @@
 //
 // register-feature-package.mjs --root <root> [--add-review-unit | --add-diagnostic-evidence <path>] [--stage]
 //
-// `--stage` (last argument) stages exactly the `commitPaths` of the result; it never commits.
+// `--stage` (last argument) stages exactly the `commitPaths` of the result; it never commits. `--commit` (last argument, implies --stage) also commits
+// exactly those paths with the commit-pipeline-owned trailers (C66-TI).
 //
 // `--add-diagnostic-evidence <path>` (D165-CDR) registers a Critic diagnostic (a file under
 // `specs/<feature>/evidence/`, produced by critic-diagnostic-evidence.mjs) and the log it names as
@@ -35,10 +36,11 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
 import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage, writeCriticDeltaSkeleton } from "../lib/feature-package-registration.mjs";
+import { registrationCommitMessage } from "./commit-pipeline-owned.mjs";
 import { readAcceptedDeliveryContract, readState } from "./pipeline-state.mjs";
 
-function git(root, args) {
-  return spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 10000 });
+function git(root, args, timeout = 10000) {
+  return spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout });
 }
 
 /** Commit order the operator must follow; the binding carries the candidate, so it comes last. */
@@ -87,6 +89,9 @@ export const REGISTER_FEATURE_PACKAGE_HELP = [
   "",
   "Add --stage as the LAST argument to stage exactly the paths the result names in commitPaths (the result then carries staged: [...]). It never commits and stages nothing else:",
   "  your commit stays one `git commit -F scratch/<message>.txt` of what is staged, ending with both GIT-03 trailers (`AI-Assisted: true` and `Dispatch: stage-0 (elephant)`). Note: `commit-pipeline-owned.mjs` takes no file path arguments (passing a path under `specs/<feature>/evidence/` refuses CPO-ARGS).",
+  "",
+  "Add --commit as the LAST argument instead of --stage (it implies --stage) to also commit exactly those paths in the same call: one commit of commitPaths only, with the message and both GIT-03 trailers of commit-pipeline-owned.mjs (`AI-Assisted: true`, `Dispatch: stage-0 (elephant)`); the result carries commit: <id>.",
+  "  It refuses FPR-COMMIT-STAGED-OTHER before any write when other paths are already staged (naming them), never uses a wildcard add, and makes no empty commit when nothing new was staged.",
   "",
   "Feature-close audit route, package side (run in this order, nothing committed in between: the package candidate must equal HEAD):",
   "  1. Produce passing Verify evidence for HEAD: verify-evidence-producer.mjs --root <root> --mode candidate --critic-packet-id <id> --out specs/<feature>/evidence/<name>.json",
@@ -161,15 +166,43 @@ export function stageCommitPaths(root, result) {
   return { ...result, staged };
 }
 
+/** C66-TI: the paths already staged in the index, or null when Git cannot say (the caller then refuses: nothing is guessed). */
+export function otherStagedPaths(root) {
+  const staged = git(root, ["diff", "--cached", "--name-only", "-z"]);
+  return staged.status === 0 && typeof staged.stdout === "string" ? staged.stdout.split("\0").filter(Boolean) : null;
+}
+
+/**
+ * `--commit` (C66-TI T1): commit exactly the paths this run staged, with the commit-pipeline-owned message and trailers. The pathspec names every
+ * path, so nothing else rides along; nothing staged (an already-registered package) makes no commit; a failure keeps the staged paths and says so.
+ */
+export function commitStagedPaths(root, result) {
+  if (result === null || typeof result !== "object" || result.status === "refused" || !Array.isArray(result.staged) || result.stageRefused !== undefined) return result;
+  if (git(root, ["diff", "--cached", "--quiet", "--", ...result.staged]).status === 0) return { ...result, commit: null, commitNote: "nothing newly staged: no commit made" };
+  const commit = git(root, ["commit", "-m", registrationCommitMessage(), "--", ...result.staged], 60000);
+  if (commit.status !== 0) return { ...result, status: "refused", code: "FPR-COMMIT-FAILED", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, repair: "the registration paths stay staged; fix the cause Git names and commit exactly commitPaths with git commit -F scratch/<message>.txt" };
+  const head = git(root, ["rev-parse", "HEAD"]);
+  return { ...result, commit: head.status === 0 ? head.stdout.trim() : null };
+}
+
 export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.write(text)) {
   if (argv.length === 1 && argv[0] === "--help") { out(REGISTER_FEATURE_PACKAGE_HELP); return 0; }
-  const stage = argv.length > 2 && argv.at(-1) === "--stage";
+  // C66-TI: `--commit` (last argument, implies --stage) stages and then commits exactly the registration paths.
+  const commit = argv.length > 2 && argv.at(-1) === "--commit";
+  const stage = commit || (argv.length > 2 && argv.at(-1) === "--stage");
   if (stage) argv = argv.slice(0, -1);
   // C30J-J13: an optional trailing `--feature <feature id>` names the feature course for the lineage and delta verbs only (it combines with nothing else).
   let featureSelector = null;
   if (argv.length > 4 && argv.at(-2) === "--feature") { featureSelector = argv.at(-1); argv = argv.slice(0, -2); }
   let stagingRoot = null;
-  const emit = (value) => `${JSON.stringify(stage && stagingRoot !== null ? stageCommitPaths(stagingRoot, value) : value)}\n`;
+  // `--commit` that could not stage or commit exits 2 although the registration itself succeeded: the caller must not read a missing commit as done.
+  let commitFailed = false;
+  const emit = (value) => {
+    const staged = stage && stagingRoot !== null ? stageCommitPaths(stagingRoot, value) : value;
+    const finished = commit && stagingRoot !== null ? commitStagedPaths(stagingRoot, staged) : staged;
+    if (commit && (finished?.code === "FPR-COMMIT-FAILED" || finished?.stageRefused !== undefined)) commitFailed = true;
+    return `${JSON.stringify(finished)}\n`;
+  };
   const rootIndex = argv.indexOf("--root");
   const rootValue = rootIndex >= 0 ? argv[rootIndex + 1] : undefined;
   // PF-34: `--add-review-unit` adds the Critic review unit to a feature registered before it existed.
@@ -200,6 +233,14 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
     return 2;
   }
   stagingRoot = root;
+  if (commit) {
+    // Before any write: a commit of exactly the registration paths is only honest when the index holds nothing else.
+    const others = otherStagedPaths(root);
+    if (others === null || others.length > 0) {
+      out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-COMMIT-STAGED-OTHER", reason: others === null ? "git could not list the staged paths" : `--commit needs an index with nothing else staged; already staged: ${others.slice(0, 8).join(", ")}${others.length > 8 ? ", ..." : ""}`, repair: "commit or unstage those paths first (git restore --staged -- <path>), or register with --stage and commit by hand; nothing was written" })}\n`);
+      return 2;
+    }
+  }
   const read = readState(root);
   if (read?.status !== "ok") {
     out(`${JSON.stringify({ schema: "pipeline.feature-package-registration.v1", status: "refused", code: "FPR-NO-APPROVED-PLAN", reason: "the project authority State is unavailable; run set-feature, submit-plan, present-plan and approve-plan first", stateStatus: read?.status ?? null })}\n`);
@@ -208,42 +249,42 @@ export function runRegisterFeaturePackage(argv, out = (text) => process.stdout.w
   if (writeSkeleton) {
     const written = writeCriticDeltaSkeleton({ root, inputPath: argv[3], state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
     out(emit(written));
-    return written.status === "refused" ? 2 : 0;
+    return written.status === "refused" || commitFailed ? 2 : 0;
   }
   if (addDelta) {
     const added = addCriticDeltaRequest({ root, inputPath: argv[3], readAcceptedDeliveryContract, confirmFullRound: argv[4] === "--confirm-full-round", state: read.state, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
     out(emit(added));
-    return added.status === "refused" ? 2 : 0;
+    return added.status === "refused" || commitFailed ? 2 : 0;
   }
   if (addAddendum) {
     const added = addSpecAddendum({ root, state: read.state, approvalPath: argv[3], readAcceptedDeliveryContract });
     out(emit(added));
-    return added.status === "refused" ? 2 : 0;
+    return added.status === "refused" || commitFailed ? 2 : 0;
   }
   if (addLineage) {
     const added = addCriticReviewLineage({ root, packetId: argv[4], readAcceptedDeliveryContract, ...(featureSelector === null ? {} : { featureId: featureSelector }) });
     out(emit(added));
-    return added.status === "refused" ? 2 : 0;
+    return added.status === "refused" || commitFailed ? 2 : 0;
   }
   if (addDiagnostic) {
     const added = addCriticDiagnosticEvidence({ root, state: read.state, path: argv[3], readAcceptedDeliveryContract });
     out(emit(added));
-    return added.status === "refused" ? 2 : 0;
+    return added.status === "refused" || commitFailed ? 2 : 0;
   }
   if (addVerify) {
     const added = addVerifyEvidence({ root, state: read.state, path: argv[3], readAcceptedDeliveryContract });
     out(emit(added));
-    return added.status === "refused" ? 2 : 0;
+    return added.status === "refused" || commitFailed ? 2 : 0;
   }
   if (addReviewUnit) {
     const added = addCriticReviewUnit({ root, state: read.state, readAcceptedDeliveryContract });
     out(emit(added));
-    return added.status === "refused" ? 2 : 0;
+    return added.status === "refused" || commitFailed ? 2 : 0;
   }
   const result = registerFeaturePackage({ root, state: read.state, readAcceptedDeliveryContract, ...(withSupersedes ? { supersedes: argv[3] } : {}) });
   const printed = result.status === "registered" || result.status === "already-registered" ? { ...result, ...commitPlan(root, result) } : result;
   out(emit(printed));
-  return result.status === "refused" ? 2 : 0;
+  return result.status === "refused" || commitFailed ? 2 : 0;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

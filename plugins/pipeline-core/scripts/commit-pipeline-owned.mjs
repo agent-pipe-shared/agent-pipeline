@@ -41,6 +41,14 @@ export function commitPipelineOwnedMessage({ agent, carried = false, acknowledge
   return (agent ? body + AGENT_TRAILERS : body) + (agent ? "" : trailers ? "\n" : "") + trailers;
 }
 
+/** C66-TI: the message of `register-feature-package.mjs --commit`: the same agent trailers as above, a registration subject; the last body paragraph is prose, so Git keeps the blank line before the trailers. */
+export function registrationCommitMessage() {
+  return "chore(pipeline): register the feature package\n\n"
+    + "Committed by register-feature-package.mjs --commit: exactly the paths that registration named in\n"
+    + "commitPaths (the feature manifest, the accepted delivery contract envelope and any generated pointer or record).\n"
+    + AGENT_TRAILERS;
+}
+
 function parse(argv) {
   const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
   const flags = { dryRun: false, agent: undefined, acknowledge: [] };

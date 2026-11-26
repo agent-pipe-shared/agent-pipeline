@@ -1149,7 +1149,8 @@ test("NVA-SWEEP-F2: sign-intent --request reads the digest from a repo-root scra
   }
 });
 
-import { signCommandForProof as c21fSignCommand, waitForSignedProof as c21fWaitForProof } from "../lib/signed-proof-wait.mjs";
+import { describeOpenForPo as c66tiDescribe, signCommandForProof as c21fSignCommand, waitForSignedProof as c21fWaitForProof } from "../lib/signed-proof-wait.mjs";
+import { runProofWait as c66tiRunProofWait } from "./proof-wait.mjs";
 import { PO_APPROVAL_DIRECTORY_ENV as C21F_DIRECTORY_ENV } from "../lib/po-human-approval-read.mjs";
 
 // The printed line carries no --directory: the PO's terminal resolves the key directory itself, so the run does the same.
@@ -1184,6 +1185,47 @@ test("C21F: the printed signing command runs unchanged and ends the agent's wait
   } finally {
     cleanup(dirs);
   }
+});
+
+// C66-TI T10 (AC-175 is the closest accepted criterion; PO decision 2026-11-24: expiry in local time first). No State reader of pending signing cards exists,
+// so the summary names this wait's own deadline only and says that no other pending decision is read here.
+test("C66TI-PW1: the open-for-PO line shows the deadline in local time first, then the stored UTC value, and says no other pending decision is read; a UTC zone shows UTC alone", () => {
+  const deadlineMs = Date.parse("2026-11-26T13:03:00.000Z");
+  const berlin = c66tiDescribe({ deadlineMs, timeZone: "Europe/Berlin" });
+  assert.equal(berlin.deadlineIso, "2026-11-26T13:03:00.000Z");
+  assert.match(berlin.summary, /14:03 local time \(Europe\/Berlin/u);
+  assert.ok(berlin.summary.indexOf("local time") < berlin.summary.indexOf("2026-11-26T13:03:00.000Z"), "local time comes first");
+  assert.match(berlin.summary, /no other pending decision is read here/u);
+  assert.equal(berlin.otherPendingRead, false);
+  const utc = c66tiDescribe({ deadlineMs, timeZone: "UTC" });
+  assert.doesNotMatch(utc.summary, /local time/u);
+  assert.match(utc.summary, /13:03 UTC/u);
+});
+
+test("C66TI-PW2: every wait result (present, timeout, stale) carries the open-for-PO summary bound to the wait's own deadline", () => {
+  let tick = 1_700_000_000_000;
+  const now = () => { tick += 1000; return tick - 1000; };
+  const base = { root: tmpdir(), proof: "scratch/x-proof-1.json", timeoutSeconds: 3, now, pause: () => {} };
+  const timeout = c21fWaitForProof({ ...base, observe: () => ({ state: "absent" }) });
+  assert.equal(timeout.code, "PROOF-WAIT-TIMEOUT");
+  assert.equal(timeout.openForPo.deadlineIso, new Date(1_700_000_000_000 + 3000).toISOString());
+  assert.match(timeout.openForPo.summary, /^Open for the PO: /u);
+  tick = 1_700_000_000_000;
+  const stale = c21fWaitForProof({ ...base, subjectSha256: "a".repeat(64), observe: () => ({ state: "stale", reason: "r" }) });
+  assert.equal(stale.code, "PROOF-WAIT-STALE"); assert.equal(typeof stale.openForPo.summary, "string");
+  tick = 1_700_000_000_000;
+  const present = c21fWaitForProof({ ...base, observe: () => ({ state: "present" }) });
+  assert.equal(present.status, "proof-present"); assert.equal(typeof present.openForPo.deadlineIso, "string");
+});
+
+test("C66TI-PW3: proof-wait prints the same summary in its one JSON line, read-only", () => {
+  let tick = 1_700_000_000_000;
+  let text = "";
+  const code = c66tiRunProofWait(["--root", tmpdir(), "--proof", "scratch/x-proof-1.json", "--timeout", "1"], (line) => { text += line; }, { now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }) });
+  assert.equal(code, 2);
+  const printed = JSON.parse(text);
+  assert.equal(printed.code, "PROOF-WAIT-TIMEOUT");
+  assert.match(printed.openForPo.summary, /no other pending decision is read here/u);
 });
 
 test("C21F: a critical mirror has no sign-intent line, because sign-intent refuses its request; the wait names authorize-critical instead", { skip: REQUIRES_OPENSSL }, () => {
