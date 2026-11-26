@@ -1,7 +1,7 @@
 # C66 toil sweep: greenfield 070_10 beyond the official findings
 
 Three read-only scouts read each greenfield report in full (Claude, Codex, Antigravity runs) and compared
-it against F1-F37, sinks S1-S10 and WP-1..WP-12 of `c66-greenfield-timesinks-plan.md`. T31-T32 come from
+it against F1-F37, sinks S1-S10 and WP-1..WP-12 of `c66-greenfield-timesinks-plan.md`. T31-T34b come from
 this build session. Code locations below are scout locations, not audits: every slice carries a
 "premise not reproduced" stop.
 
@@ -53,8 +53,11 @@ this build session. Code locations below are scout locations, not audits: every 
 | T24 | refusals without repair (SDC-AUTHORITY-UNAVAILABLE, CRITICAL-PROOF-EXTERNAL-PATH, DRC-OUT-PARENT-MISSING, ONESHOT-VERIFY-RED) | message fixes |
 | T25 | no default test timeout in briefed node test commands; Antigravity notify hint | briefing build |
 | T26 | unfilled template placeholders reached plan submission | placeholder lint |
-| T27 | wave barrier instead of dependency-ready scheduling (about 2 min) | not planned |
+| T27 | wave barrier instead of dependency-ready scheduling (about 2 min) | build (PO 2026-11-26 "der ganze Toil muss raus"): the queue hands out each slice as soon as its own dependencies landed |
 | T29 | pending manual verification not tracked | close writes it with the open minors |
 | T30 | plan-approval proof relay by the PO | verify only |
 | T31 | orphan binding release refuses without naming how to obtain the digest | refusal names the route |
 | T32 | read-only `git apply --stat` classified as mutating | classifier admits the read-only forms |
+| T33 | host commit refused NATIVE-HOST-COMMIT-PATH-MISMATCH on the transient untracked onboarding-consent lock that a concurrent reader created during the stop window (cause of most failed host commits in this build) | admission excludes exactly that writer's lock; an inspection with no marker takes no lock (slice TK) |
+| T34 | DBG-RULESET-LOCK-HELD on a registry lock whose owner is dead, four times in one night, each cleared only by a manual heal | the briefing build retires a provably dead-owner lock itself through the heal retirement (slice TL) |
+| T34b | the Goldfish stop hook holds the registry lock across the whole `git commit` (more than 280 s observed): parallel builds and host commits refuse while it runs, and a hook killed at its timeout leaves the dead lock of T34 | design decision (the lock is the source mutex of the concurrent commit) |
