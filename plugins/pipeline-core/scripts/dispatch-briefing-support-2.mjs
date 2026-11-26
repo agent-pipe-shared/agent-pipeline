@@ -5,9 +5,16 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { readSettledPendingPreview } from "../lib/routine-repair.mjs";
+import { createRequire } from "node:module";
 import { readSpecAddenda } from "../lib/spec-addendum.mjs";
 import { classifyCriticChangedPaths } from "../lib/critic-skip-decision.mjs";
 import { AGENT_TYPES, ANTIGRAVITY_NATIVE_MODELS, BLOCK_CLOSE, BLOCK_OPEN, CANCEL_CLASSES, CANCEL_CLASS_HELP, COMMAND_CHECK_PREFIX, CONFIGURED_VERIFY_CHECK, CRITERION_ID_FORMS, CRITERION_SHAPES, DEFAULT_AGENTS_DIR, DISPATCH_BINDING_SCHEMA, DOCUMENT_CHECK_FILE, DOCUMENT_CHECK_PREFIX, DUTY_ROUTE_OF_AGENT, EFFORT_ESCALATION_ACTS, EFFORT_RANK, INTERFACE_VIEW_MAX_CONTRACTS, INTERFACE_VIEW_MAX_DEPENDENCIES, INTERFACE_VIEW_MAX_RESPONSIBILITY, ITEM_ID, MAINTENANCE_BINDING_SCHEMA, MAX_ALLOWED_PATHS, MAX_CRITERION_BYTES, NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA, OID, OTHER_PROVIDER_MODEL, RECON_NOTE_PREFIXES, REGISTRY_LOCK_WAIT_MS, RUNNERS, SHA, STOP_FAILURE_DIR, STOP_FAILURE_LEGACY_DIR, STOP_FAILURE_SCHEMA, VERIFY_COMMAND_ID, acceptedFamilyForms, activeFeatureIdFromState, budgetEnforcementFor, continuityAuthorityDriftRefusalText, continuityAuthorityDriftSources, defaultAntigravityRoute, defaultAntigravityRouteModel, defaultClaudeRoute, defaultCodexRoute, defaultGit, defaultIntegratedSliceIds, defaultQueueRow, defaultQueueRows, defaultRegistryLock, defaultRetireRegistryLock, defaultRunningDispatches, defaultSpecPathFromState, defaultStartedOwners, defaultStopFailures, evaluateCorrectionWavePolicy, evaluateDispatchModel, findCriterionOccurrences, findCriterionRows, hasDeliveredSliceOfItem, isCriterionId, isReconNotePath, listDirectoryFiles, loadMapBundle, maintenanceReadiness, maintenanceScopeRefusal, modelBelongsToFamily, observeContinuityAuthorityDrift, observePipelineStartPreflight, owningModules, parseAgentFrontmatter, parseDispatchSlice, parseMaintenanceCheckSpelling, parseNativeGoldfishBriefing, preflightInputFor, protectedBaselineRuleFor, readConsumerVerifyConfiguration, readRepoFile, refuse, requireAcceptedCriterion, resolveAgentModel, resolveAuthorityArtifactPath, resolveProtectedBaseline, scopesOverlap, sha256, sleepMs, snapshotPhysicalPluginRoot, stopFailureCauseText, toolBudgetFor, validRepoPath, validateItemDeliveryBriefing, validateParallelCorrectionScope } from "./dispatch-briefing-support-1.mjs";
+
+// C66 TM: the bound comes from the host-commit finalizer, loaded only when a build reaches the registry-lock wait: the public --help path reads no
+// private state and must not load that module graph (the audit in dispatch-briefing.test.mjs pins it). An unloadable module means the short wait, as before.
+const hostCommitHoldBoundMs = ({ runner }) => {
+  try { return createRequire(import.meta.url)("../lib/native-goldfish-host-finalizer.mjs").hostCommitHoldBoundMs({ runner }); } catch { return null; }
+};
 
 /** Invariants the host relies on that no flag combination should be able to break. */
 export function assertBindingInvariants(binding) {
@@ -519,20 +526,32 @@ export function generateDispatchBinding(options, deps = {}) {
     const lockOf = deps.registryLock ?? defaultRegistryLock;
     const pause = deps.pause ?? sleepMs;
     const now = deps.now ?? Date.now;
-    const deadline = now() + REGISTRY_LOCK_WAIT_MS;
+    const waitStartedMs = now();
     let lock = lockOf(root);
-    let waited = false;
+    let waited = false, paused = false;
+    // C66 TM (toil T34b): the registry lock is held across the host commit of a concurrent slice, so a LIVE holder is normally a stop hook that is committing. The
+    // build waits for it as long as one host commit can take (derived from the declared SubagentStop timeout) plus the short registry wait for the hand-over;
+    // every other owner, an undeclared timeout and the read-only probe keep the short wait. The output says that it waited and for how long.
+    const holdBoundMs = deps.softRefusals === undefined ? hostCommitHoldBoundMs({ runner }) : null;
+    const waitLimitMs = () => (lock?.owner === "live" && holdBoundMs !== null ? holdBoundMs + REGISTRY_LOCK_WAIT_MS : REGISTRY_LOCK_WAIT_MS);
+    const holderOf = (held) => (held.pid === null || held.pid === undefined ? "an owner it does not record" : `pid ${held.pid}`);
     // C66 TL (toil T34): a lock whose owner is provably gone is retired here, not left for a manual heal: it can never clear by waiting. The
-    // read-only probe (softRefusals) writes nothing and keeps its finding; any other owner keeps the refusal below.
-    if (lock?.status === "held" && lock.owner === "dead" && deps.softRefusals === undefined) {
+    // read-only probe (softRefusals) writes nothing and keeps its finding; any other owner keeps the refusal below. A holder that dies WHILE the build waits
+    // (C66 TM) turns into this case at once, so the same step runs again after every pause.
+    const retireDeadOwner = () => {
+      if (!(lock?.status === "held" && lock.owner === "dead" && deps.softRefusals === undefined)) return;
       const retired = (deps.retireRegistryLock ?? defaultRetireRegistryLock)(root);
       if (retired?.status === "retired") warnings.push({ code: "DBG-REGISTRY-LOCK-RETIRED", message: `the session-authority registry lock held by ${lock.pid === null || lock.pid === undefined ? "an owner it does not record" : `pid ${lock.pid}`} (owner process gone, for ${lock.ageSeconds}s) was retired by this build, as heal does; it is retained aside${typeof retired.aside === "string" ? ` at ${retired.aside}` : ""}` });
       if (retired?.status === "retired" || retired?.status === "absent") { lock = lockOf(root); waited = true; }
-    }
-    while ((lock?.status === "held" && lock.owner !== "dead") && now() < deadline) { pause(50); waited = true; lock = lockOf(root); }
+    };
+    retireDeadOwner();
+    const firstHeld = lock?.status === "held" ? lock : null;
+    while ((lock?.status === "held" && lock.owner !== "dead") && now() - waitStartedMs < waitLimitMs()) { pause(50); waited = true; paused = true; lock = lockOf(root); retireDeadOwner(); }
+    const waitedSeconds = Math.round((now() - waitStartedMs) / 1000);
+    if (paused && lock?.status !== "held" && firstHeld) warnings.push({ code: "DBG-REGISTRY-LOCK-WAITED", message: `waited ${waitedSeconds}s for the session-authority registry lock held by ${holderOf(firstHeld)} (${firstHeld.owner}) before the ruleset identity was read; it was released and the build went on` });
     if (lock?.status === "held") {
-      const holder = lock.pid === null || lock.pid === undefined ? "an owner it does not record" : `pid ${lock.pid}`;
-      refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}, for ${lock.ageSeconds}s) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
+      const holder = holderOf(lock);
+      refuse("DBG-RULESET-LOCK-HELD", `the session-authority registry lock is held by ${holder} (${lock.owner}, for ${lock.ageSeconds}s${paused ? `; this build waited ${waitedSeconds}s for it` : ""}) and no fallback ruleset identity is taken while it is (preflight status: ${identityStatus}); repair: ${lock.owner === "dead"
         ? `the owner is gone, so no wait will clear this and this build could not retire the lock itself: run \`node ${fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url))} heal --root ${root}\` (it retires a lock whose owner is provably gone), then retry this command`
         : "this start was not consumed: dispatch starts go one after another, so retry this command (send the same prompt again) after the running start has settled; to wait longer run `node <plugin-root>/scripts/session-authority-repair.mjs wait --root <repo> --timeout 120`; if the owner cannot be judged run `... release-lock --root <repo> --no-pipeline-running --reason \"<why>\"`"}`);
     }

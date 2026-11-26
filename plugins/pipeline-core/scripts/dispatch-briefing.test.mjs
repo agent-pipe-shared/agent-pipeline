@@ -637,6 +637,78 @@ test("C66 TL the read-only probe (soft refusals) never retires a lock, and a ret
   }
 });
 
+// C66 TM (toil T34b, AC-175; PO tile 2026-11-26 "wait instead of refuse"): the host commit of a concurrent slice runs under the registry lock, so a live
+// holder is normally a stop hook that is committing. The briefing build waits for such a holder as long as one host commit can take (derived from the
+// SubagentStop timeout the hook declares), says that it waited and for how long, and keeps its short wait for every other owner and for the read-only probe.
+const finalizerLibrary = () => import("../lib/native-goldfish-host-finalizer.mjs");
+const tmDeps = (fx, over) => depsOf(fx, { observePreflight: unavailableThenAvailable(), snapshotPluginRoot: () => ({ contentSha256: "e".repeat(64) }), ...over });
+const REGISTRY_SHORT_WAIT_MS = 1500;
+
+test("C66 TM a LIVE registry lock holder is waited for as long as one host commit can take, and the build says it waited and for how long", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { hostCommitHoldBoundMs } = await finalizerLibrary();
+  const bound = hostCommitHoldBoundMs({ runner: "claude" });
+  assert.ok(Number.isSafeInteger(bound) && bound > 60_000, `the hold bound is derived from the declared hook timeout: ${bound}`);
+  const fx = makeFixture(); let clock = 0;
+  const result = runDispatchBriefing(argvOf(fx), tmDeps(fx, { registryLock: () => (clock < 45_000 ? heldLock({ owner: "live", pid: 4242 }) : { status: "absent" }),
+    retireRegistryLock: () => { throw new Error("a live owner must never be retired"); }, now: () => clock, pause: (ms) => { clock += ms; } }));
+  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 400));
+  assert.equal(result.binding.rulesetSha, RULESET, "the loaded identity is read again after the wait");
+  assert.equal(result.warnings.some((warning) => warning.code === "DBG-RULESET-FALLBACK"), false);
+  const waited = result.warnings.find((entry) => entry.code === "DBG-REGISTRY-LOCK-WAITED");
+  assert.ok(waited, "the output says that the build waited");
+  assert.match(waited.message, /waited 45s/u); assert.match(waited.message, /pid 4242/u);
+});
+
+test("C66 TM a live holder that never lets go ends the wait at the derived bound, not before, and the refusal says how long it waited", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { hostCommitHoldBoundMs } = await finalizerLibrary();
+  const bound = hostCommitHoldBoundMs({ runner: "claude" });
+  const fx = makeFixture(); let clock = 0;
+  const result = runDispatchBriefing(argvOf(fx), tmDeps(fx, { registryLock: () => heldLock({ owner: "live", pid: 4242, ageSeconds: 300 }),
+    retireRegistryLock: () => { throw new Error("a live owner must never be retired"); }, now: () => clock, pause: (ms) => { clock += ms; } }));
+  assert.equal(result.code, "DBG-RULESET-LOCK-HELD", result.message);
+  assert.ok(clock >= bound && clock <= bound + REGISTRY_SHORT_WAIT_MS + 100, `waited ${clock} ms against the bound ${bound} + ${REGISTRY_SHORT_WAIT_MS}`);
+  assert.match(result.message, new RegExp(`waited ${Math.round(clock / 1000)}s`, "u"));
+  assert.match(result.message, /pid 4242/u); assert.match(result.message, /this start was not consumed/u);
+});
+
+test("C66 TM a holder that dies while the build waits is retired at once by the TL retirement, and the build goes on", async () => {
+  const { runDispatchBriefing } = await lib();
+  const fx = makeFixture(); let clock = 0; const retired = [];
+  const result = runDispatchBriefing(argvOf(fx), tmDeps(fx, {
+    registryLock: () => (retired.length > 0 ? { status: "absent" } : heldLock({ owner: clock < 20_000 ? "live" : "dead", pid: 4242, ageSeconds: 30 })),
+    retireRegistryLock: (root) => { retired.push(root); return { status: "retired", aside: "agent-pipeline/session-authority-abandoned/20261126000000000-abcd1234-registry-lock" }; },
+    now: () => clock, pause: (ms) => { clock += ms; } }));
+  assert.equal(result.ok, true, JSON.stringify(result).slice(0, 400));
+  assert.deepEqual(retired, [realpathSync(fx.root)]);
+  assert.ok(clock >= 20_000 && clock < 21_000, `the retirement ran when the owner turned dead, not at the end of the wait: ${clock}`);
+  assert.ok(result.warnings.some((entry) => entry.code === "DBG-REGISTRY-LOCK-RETIRED"));
+});
+
+test("C66 TM the short wait stays for an owner that cannot be judged and for the read-only probe", async () => {
+  const { runDispatchBriefing } = await lib();
+  for (const [label, owner, soft] of [["unknown owner", "unknown", undefined], ["probe, live owner", "live", []]]) {
+    const fx = makeFixture(); let clock = 0;
+    const result = runDispatchBriefing(argvOf(fx), tmDeps(fx, { ...(soft ? { softRefusals: soft } : {}), registryLock: () => heldLock({ owner }),
+      retireRegistryLock: () => { throw new Error("nothing is retired here"); }, now: () => clock, pause: (ms) => { clock += ms; } }));
+    assert.equal(result.code, "DBG-RULESET-LOCK-HELD", `${label}: ${result.message}`);
+    assert.ok(clock <= REGISTRY_SHORT_WAIT_MS + 100, `${label}: waited ${clock} ms`);
+  }
+});
+
+test("C66 TM the hold bound is derived from the declared SubagentStop timeout of each runner and unavailable without one", async () => {
+  const { hostCommitHoldBoundMs, declaredStopTimeoutMs } = await finalizerLibrary();
+  for (const runner of ["claude", "codex"]) {
+    const declared = declaredStopTimeoutMs(runner, "SubagentStop");
+    assert.ok(Number.isSafeInteger(declared) && declared > 0, `${runner}: ${declared}`);
+    const bound = hostCommitHoldBoundMs({ runner });
+    assert.ok(bound > 0 && bound < declared, `${runner}: a host commit is bounded below the hook timeout (${bound} < ${declared})`);
+  }
+  assert.equal(hostCommitHoldBoundMs({ runner: "antigravity" }), null, "a runner with no such hook declares nothing");
+  assert.equal(declaredStopTimeoutMs("claude", "SubagentStop", { hooksDirectory: new URL("file:///nonexistent-hooks-directory/") }), null);
+});
+
 test("K12 a lock that clears within the wait changes nothing: the identity is read again and the loaded one is used", async () => {
   const { runDispatchBriefing } = await lib();
   const fx = makeFixture();

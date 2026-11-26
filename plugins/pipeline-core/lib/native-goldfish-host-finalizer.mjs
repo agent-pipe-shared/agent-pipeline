@@ -7,13 +7,14 @@ import { completeNativeGoldfishAuthority, prepareNativeGoldfishAuthorityTerminal
 import { admissionProgress } from './admission-progress.mjs';
 import { readNativeGoldfishHostObservation } from './native-goldfish-host-observation.mjs';
 import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync, writeSync, fsyncSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { parseStrictJson } from './governance-event.mjs';
 /** Host-owned Claude/Codex Goldfish completion: validate, commit, receipt, then v4 record. */
 import { realpathSync } from "node:fs";
 import { mkdirSync as stopMkdir, writeFileSync as stopWrite, unlinkSync as stopUnlink, readdirSync as stopReaddir, readFileSync as stopRead } from "node:fs";
 import { createHash as stopHash } from "node:crypto";
 import { resolve, dirname, isAbsolute, join } from "node:path";
-import { AGY_HOST_COMMIT_BASELINE_SCHEMA, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA } from "./agy-host-commit-admission.mjs";
+import { AGY_HOST_COMMIT_BASELINE_SCHEMA, agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, declaredRedEvidencePaths, NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA } from "./agy-host-commit-admission.mjs";
 import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
 import { CRITIC_REQUIRED_SCHEMA, criticDecisionPathFinding, validateCriticDecision } from "./critic-skip-decision.mjs";
 import { OUTCOME_CLASSIFICATION_SCHEMA, validateDispatchRecord } from "./dispatch-record.mjs";
@@ -35,6 +36,66 @@ function failAt(stage, error, fallback, waitedMs = null) {
 }
 function physicalRoot(value) {
   try { return realpathSync(resolve(value)); } catch { return null; }
+}
+
+// C66 TM (toil T34b, PO tile 2026-11-26 "wait instead of refuse"): the time one stop has is the timeout its hook declares, read from the hook registration itself
+// (hooks.json / codex-hooks.json), never copied into a second number. HOST_STOP_RESERVE_MS is kept back at the end for the stop's own failure record and message
+// (the same margin as the 240 s stop-wait ceiling of native-goldfish-host-state-part-1.mjs inside the 300 s timeout, and the 30 s the hook keeps after the
+// integration step). A host commit runs under HOST_COMMIT_BUDGET_SHARE of what is left when it starts; the rest is for the writes after it, which take the lock again.
+export const HOST_STOP_RESERVE_MS = 60_000;
+export const HOST_COMMIT_BUDGET_SHARE = 0.5;
+const HOST_COMMIT_FLOOR_MS = 1_000;
+const HOST_COMMIT_GRACE_MS = 5_000; // the few quick git reads that follow a timed-out call (HEAD, the index) still need to run to say what the timeout left
+const HOOK_FILE_OF_RUNNER = Object.freeze({ claude: "hooks.json", codex: "codex-hooks.json" });
+
+/** The timeout in ms the native host hook is registered with for `event` under `runner`, or null when it declares none or cannot be read. */
+export function declaredStopTimeoutMs(runner, event, { hooksDirectory = new URL("../hooks/", import.meta.url) } = {}) {
+  const file = HOOK_FILE_OF_RUNNER[runner];
+  if (!file || typeof event !== "string") return null;
+  try {
+    const config = JSON.parse(readFileSync(new URL(file, hooksDirectory), "utf8"));
+    const seconds = (Array.isArray(config?.hooks?.[event]) ? config.hooks[event] : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []))
+      .filter((hook) => String(hook?.command).includes("native-goldfish-host.mjs")).map((hook) => hook.timeout).filter((value) => Number.isSafeInteger(value) && value > 0);
+    return seconds.length > 0 ? Math.min(...seconds) * 1000 : null;
+  } catch { return null; }
+}
+
+/** The longest one host commit can hold the registry lock: its share of a whole stop, or null when the hook declares no timeout. The briefing build waits this long. */
+export function hostCommitHoldBoundMs({ runner = "claude", event = "SubagentStop", timeoutMs = declaredStopTimeoutMs(runner, event) } = {}) {
+  return Number.isSafeInteger(timeoutMs) && timeoutMs > HOST_STOP_RESERVE_MS ? Math.floor((timeoutMs - HOST_STOP_RESERVE_MS) * HOST_COMMIT_BUDGET_SHARE) : null;
+}
+
+/**
+ * Waits for a registry lock like retryWhileSessionAuthorityLockHeld, and for a LIVE holder (the lock refusal names the owner: usually a second stop that is
+ * committing under the lock) keeps waiting after that bound for as long as the hook has left (`hookLeftMs`, null without a declared timeout). Any other
+ * owner, an explicit wait budget and a refusal raised after the callback ran keep the plain bound; nothing is repeated once the callback ran.
+ */
+function waitForLockHolder(attempt, options, { explicitBudget, hookLeftMs }) {
+  const ran = { value: false };
+  const tracked = (entered) => { try { return attempt(entered); } finally { if (entered.value) ran.value = true; } };
+  const cap = explicitBudget ? null : hookLeftMs();
+  try { return retryWhileSessionAuthorityLockHeld(tracked, cap === null ? options : { ...options, budgetMs: Math.min(options.budgetMs, cap) }); }
+  catch (error) {
+    if (cap === null || ran.value || error?.code !== "SDC-LOCK-HELD" || error?.lock?.owner !== "live") throw error;
+    const more = hookLeftMs();
+    if (!(more > 0)) throw error;
+    return retryWhileSessionAuthorityLockHeld(tracked, { ...options, budgetMs: more });
+  }
+}
+
+/** A spawnSync for the host commit that ends every git call at one deadline and, past it, the git process group (a hook the commit started must not outlive it). */
+function deadlineBoundSpawn(limitMs) {
+  const deadline = Date.now() + limitMs, state = { timedOut: false };
+  const spawn = (command, args, options = {}) => {
+    const timeout = state.timedOut ? HOST_COMMIT_GRACE_MS : Math.max(1, deadline - Date.now());
+    const result = spawnSync(command, args, { ...options, timeout: Math.min(options.timeout ?? timeout, timeout), ...(process.platform === "win32" ? {} : { detached: true }) });
+    if (result.error?.code === "ETIMEDOUT" && !state.timedOut) {
+      state.timedOut = true;
+      if (process.platform !== "win32" && Number.isSafeInteger(result.pid)) { try { process.kill(-result.pid, "SIGKILL"); } catch { /* nothing of the group is left */ } }
+    }
+    return result;
+  };
+  return { spawn, state };
 }
 
 // The observation receipt is keyed by dispatchId + the NEW host commit, which a replayed stop cannot know, so "already
@@ -486,6 +547,12 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   if (!physical) return fail("NGHF-ROOT");
   const commonDir = (dependencies.resolveCommonDir ?? resolveGitCommonDir)(physical);
   if (typeof commonDir !== "string") return fail("NGHF-COMMON-DIR");
+  // C66 TM: what this stop has left of the timeout its hook declares (null: none declared, every wait and the commit keep their own bounds as before).
+  const stopClock = typeof dependencies.lockWait?.now === "function" ? dependencies.lockWait.now : Date.now, stopStartedMs = stopClock();
+  const declaredMs = dependencies.hookTimeoutMs === undefined ? declaredStopTimeoutMs(runner, input.hook_event_name)
+    : Number.isSafeInteger(dependencies.hookTimeoutMs) && dependencies.hookTimeoutMs > 0 ? dependencies.hookTimeoutMs : null;
+  const hookLeftMs = () => (declaredMs === null ? null : Math.max(0, declaredMs - HOST_STOP_RESERVE_MS - (stopClock() - stopStartedMs)));
+  const waitForHolder = (attempt, options) => waitForLockHolder(attempt, options, { explicitBudget: Number.isSafeInteger(dependencies.lockWait?.budgetMs), hookLeftMs });
 
   if (runner === "codex" && input.hook_event_name === "SubagentStart") {
     const bound = bindNativeCodexStart({ commonDir, input });
@@ -579,7 +646,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
   // C18-1C: a registry lock held by a live sibling stop is waited for (bounded, injectable clock) before the typed refusal.
   const lockClock = typeof dependencies.lockWait?.now === "function" ? dependencies.lockWait.now : Date.now, lockStartedMs = lockClock();
   let lockWaitMarked = false;
-  try { retryWhileSessionAuthorityLockHeld(() => (dependencies.prepareTerminal ?? prepareNativeGoldfishAuthorityTerminal)({repository:inspectSignedDescriptorCustodyRepository(physical),pendingSha256:pending.sha256,lockWait:dependencies.lockWait??null}), { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!lockWaitMarked) { lockWaitMarked = true; admissionProgress("lock-wait"); } } }); }
+  try { waitForHolder(() => (dependencies.prepareTerminal ?? prepareNativeGoldfishAuthorityTerminal)({repository:inspectSignedDescriptorCustodyRepository(physical),pendingSha256:pending.sha256,lockWait:dependencies.lockWait??null}), { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!lockWaitMarked) { lockWaitMarked = true; admissionProgress("lock-wait"); } } }); }
   catch(error) { const failed = failAt("authority-terminal-prepare", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - lockStartedMs); if (failed.lock) admissionProgress("lock-held"); return failed; }
   admissionProgress("commit");
 
@@ -592,20 +659,34 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
       // C18-1C: after a tolerated sibling commit the commit is made on the HEAD the admission was made against; the recorded pending
       // state is not rewritten, only the baseline handed to this one commit call carries that HEAD as its parent.
       const commitBaseline = admission.headMoved ? { ...state.baseline, candidateCommit: admission.candidateCommit } : state.baseline;
-      return (dependencies.commit ?? commitAdmittedNativeGoldfishReturn)({ runner,
+      // C66 TM: the commit (and the Git hooks it runs) is bounded by its share of what the hook has left, counted from the moment the lock is held. With no time
+      // left the commit is refused before anything is staged; otherwise every git call ends at the deadline, so a slow commit hook ends the commit and the
+      // boundary releases the lock in its normal finally path instead of the host ending the whole hook while it holds it.
+      const left = hookLeftMs(), limitMs = left === null ? null : Math.floor(left * HOST_COMMIT_BUDGET_SHARE);
+      if (limitMs !== null && limitMs < HOST_COMMIT_FLOOR_MS) return { ok: false, code: "NGHF-COMMIT-TIME-BUDGET" };
+      const bound = limitMs === null ? null : deadlineBoundSpawn(limitMs);
+      const headBefore = bound ? nativeGoldfishHostStateInternals.git(physical, ["rev-parse", "HEAD"]) : null;
+      const outcome = (dependencies.commit ?? commitAdmittedNativeGoldfishReturn)({ runner,
         adapterVersion: state.binding.adapterVersion ?? 1, baseline: commitBaseline,
         final: observation.final, allowedPaths: state.binding.allowedPaths, evidencePaths: declaredRedEvidencePaths(state.binding),
-        taskId: state.binding.dispatchId, priorAdmission: admission,...(nativeAuthority?{nativeAuthority}:{}) });
+        taskId: state.binding.dispatchId, priorAdmission: admission,...(nativeAuthority?{nativeAuthority}:{}) }, bound ? { spawnSync: bound.spawn } : undefined);
+      if (!bound?.state.timedOut || outcome?.ok) return outcome;
+      // A timed-out Git call: say whether the commit landed (HEAD moved: the recovery writes only the lost record) or not (the admitted paths are unstaged again,
+      // as the whitespace refusal leaves them, because the recovery plan refuses a staged index). No lock file is removed: Git ended with the signal and cleaned its own.
+      const headNow = typeof outcome?.commit === "string" ? outcome.commit : nativeGoldfishHostStateInternals.git(physical, ["rev-parse", "HEAD"]);
+      const landed = typeof headNow === "string" && headNow !== "" && headNow !== headBefore;
+      if (!landed) spawnSync("git", ["-C", physical, "--literal-pathspecs", "reset", "-q", "--", ...admission.paths], { env: agyHostGitEnvironment(), shell: false, timeout: HOST_COMMIT_GRACE_MS, stdio: "ignore" });
+      return { ...outcome, detail: { reason: "host-commit-time-limit", condition: "git-commit-aborted-at-limit" }, commit: landed ? headNow : null, timeLimit: true };
     };
     // w237 (O10): the stop's reads no longer wait for the registry lock, so the first lock it can meet is this write's. It waits for it here (bounded, the
     // same budget and seam as the terminal prepare), and only a refusal raised before the callback ran is repeated: once the callback ran, Git may have changed.
-    committed=concurrent?retryWhileSessionAuthorityLockHeld(entered=>withSourceOwnedNativeConcurrentCommit({root:physical,pendingSha256:pending.sha256,settle:{budgetMs:nativeStopWaitBudgetMs(),...(dependencies.lockWait??{})}},nativeAuthority=>{entered.value=true;commitEntered=true;return commit(nativeAuthority);}),
+    committed=concurrent?waitForHolder(entered=>withSourceOwnedNativeConcurrentCommit({root:physical,pendingSha256:pending.sha256,settle:{budgetMs:nativeStopWaitBudgetMs(),...(dependencies.lockWait??{})}},nativeAuthority=>{entered.value=true;commitEntered=true;return commit(nativeAuthority);}),
       { budgetMs: nativeStopWaitBudgetMs(), ...(dependencies.lockWait ?? {}), onWait: () => { if (!commitWaitMarked) { commitWaitMarked = true; admissionProgress("lock-wait"); } } }):commit(null);
   } catch (error) {
     if (!commitEntered) { const failed = failAt("authority-commit-lock", error, "NGHF-AUTHORITY-RECOVERY", lockClock() - commitStartedMs); if (failed.lock) { admissionProgress("lock-held"); return failed; } }
     return { ...withDetail(fail("NGHF-COMMIT-EXCEPTION"), exceptionDetail(error)), commit: "unknown" };
   }
-  if (!committed?.ok) return { ...withDetail(fail(committed?.code ?? "NGHF-COMMIT-FAILED"), committed?.detail), commit: committed?.commit ?? null };
+  if (!committed?.ok) return { ...withDetail(fail(committed?.code ?? "NGHF-COMMIT-FAILED"), committed?.detail), ...(committed?.timeLimit ? { stage: "host-commit", causeReason: "host-commit-time-limit" } : {}), commit: committed?.commit ?? null };
 
   let postCommitStage = "attempt-admission";
   let attempt;

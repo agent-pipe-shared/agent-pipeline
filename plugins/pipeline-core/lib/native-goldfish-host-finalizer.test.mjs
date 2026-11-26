@@ -2,13 +2,15 @@
 import assert from "node:assert/strict";
 import { prepareApprovedItemCourseFixture, nativeContractFixtureParent, nativeContractFixtureRepositoryRoot } from "./test-item-approved-course-fixture.mjs";
 import { createGovernanceScopeController } from "./governance-scope.mjs";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { hostname } from "node:os";
+import { observeLinuxProcess } from "./native-platform-process-observer.mjs";
 import { appendGrant } from "./dispatch-budget-core.mjs";
 import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import { registerTestCaseCompletion } from "./test-case-completion.mjs";
-import { finalizeNativeGoldfishHostReturn, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "./native-goldfish-host-finalizer.mjs";
+import { HOST_COMMIT_BUDGET_SHARE, HOST_STOP_RESERVE_MS, declaredStopTimeoutMs, finalizeNativeGoldfishHostReturn, hostCommitHoldBoundMs, sanitizeStopFailureDetail, sanitizeStopFailureLock } from "./native-goldfish-host-finalizer.mjs";
 import { sessionAuthorityLockFacts } from "./native-goldfish-host-state.mjs";
 import { NATIVE_GOLDFISH_HOST_DIRECTIVE, NATIVE_GOLDFISH_RETURN_SCHEMA } from "./native-goldfish-host-return.mjs";
 import { inspectSourceOwnedNativeConfiguredRoute, prepareNativeGoldfishHostState, prepareNativeGoldfishAuthorityTerminal } from "./native-goldfish-host-state.mjs";
@@ -166,8 +168,9 @@ function itemFixture(check, options = {}) {
       assert.equal(finalizeNativeGoldfishHostReturn({ root, runner: "codex", input: { ...pre, hook_event_name: "SubagentStart", agent_id: "codex-item-worker", agent_type: "worker", model: binding.model } }).status, "agent-bound");
       writeFileSync(join(root, "src/change.mjs"), "// actual approved Codex item change\nexport const value='expected';\n");
       // Planted only after commit admission (an untracked file earlier would fail the path check): right after the record is published.
-      const dependencies = options.preExisting ? { writeRecord: (request) => { const written = writeHostObservedNativeGoldfishDispatchRecord(request);
-        writeFileSync(join(root, "evidence/dispatch-checks-CODEX-AC-1.json"), "{\"pre\":\"existing\"}\n"); return written; } } : {};
+      const dependencies = { ...(options.preExisting ? { writeRecord: (request) => { const written = writeHostObservedNativeGoldfishDispatchRecord(request);
+        writeFileSync(join(root, "evidence/dispatch-checks-CODEX-AC-1.json"), "{\"pre\":\"existing\"}\n"); return written; } } : {}), ...(options.dependencies ? options.dependencies({ root, git }) : {}) };
+      options.setup?.({ root, git });
       const text = JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: binding.dispatchId, candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Authored original criterion; candidate-bound check recorded.", changedPaths: ["src/change.mjs"] });
       const finalized = finalizeNativeGoldfishHostReturn({ root, runner: "codex", input: { hook_event_name: "SubagentStop", session_id: pre.session_id, agent_id: "codex-item-worker", agent_type: "worker", model: binding.model, last_assistant_message: text } }, dependencies);
       return check({ root, finalized, git });
@@ -192,6 +195,17 @@ const testFirstCase = (id, name, { testFirst, plant, expected }) => ({ id, name,
   if (expected !== "absent") assert.match(facts.publishedRecord.log[1].note, /self-attested/u);
 }) });
 const TF_BLOCK = { red: [{ command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" }], greenCommand: "node --test src/change.test.mjs" };
+// C66 TM: a registry lock held by this very process (judged live), released by a second process after `ms`; the finalizer blocks synchronously, as a hook does.
+const tmLockPath = (root) => join(root, ".git/agent-pipeline/session-authority/registry.lock");
+function tmWriteLiveLock(root) {
+  const own = observeLinuxProcess(process.pid);
+  writeFileSync(tmLockPath(root), JSON.stringify({ schema: "pipeline.session-authority-lock.v2", repositorySha256: "a".repeat(64), nonce: "d".repeat(64),
+    owner: { pid: process.pid, hostSha256: createHash("sha256").update(hostname()).digest("hex"), process: { start: own.start, bootSha256: own.bootSha256 }, acquiredAt: new Date().toISOString() } }), { mode: 0o600, flag: "wx" });
+}
+function tmReleaseLater(path, ms) {
+  spawn(process.execPath, ["-e", `setTimeout(()=>{try{require('node:fs').unlinkSync(process.argv[1])}catch{}},${ms})`, path], { stdio: "ignore", detached: true }).unref();
+}
+
 const cases = [
   testFirstCase("NGHF-TF1", "AC-239: testFirst with an existing non-empty evidence file is recorded as attested", { testFirst: TF_BLOCK, plant: "FAIL 1 case\n", expected: "attested" }),
   testFirstCase("NGHF-TF2", "AC-239: testFirst naming a missing evidence file is unverifiable and the commit still lands", { testFirst: TF_BLOCK, plant: null, expected: "unverifiable" }),
@@ -1065,6 +1079,128 @@ const cases = [
     assert.deepEqual(result.detail.missingPaths, ["src/change.mjs"]);
     assert.equal(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")).length, 1);
   }, "claude", 1, "goldfish-implementor", { background: true }) },
+  // NGHF52-NGHF59 -- C66 TM (toil T34b, AC-175; PO tile 2026-11-26 "wait instead of refuse"). A stop that meets a registry lock held by a LIVE owner
+  // (normally another stop hook that is committing under the lock) waits for it up to the time its own hook has left, derived from the timeout the hook
+  // declares; the host commit itself runs under a time limit below what is left, so a slow commit hook ends the commit instead of the hook holding the lock.
+  { id: "NGHF52", name: "C66 TM: a registry lock held by a LIVE owner is waited for past the old 90 s bound, inside the hook timeout, and the stop then succeeds", run: () => fixture(({ root, binding, dependencies, facts, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    let clock = 0;
+    const live = Object.freeze({ owner: "live", pid: 4242, acquiredAt: "2026-11-26T10:00:00.000Z", ageSeconds: 61, waitedMs: 1500, waitBoundMs: 1500 });
+    const held = { ...dependencies, lockWait: { now: () => clock, sleep: (ms) => { clock += ms; } }, prepareTerminal: (request) => {
+      if (clock < 130_000) throw Object.assign(new Error("held"), { code: "SDC-LOCK-HELD", reason: "registry-lock-held", lock: live });
+      return prepareNativeGoldfishAuthorityTerminal(request); } };
+    const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, held);
+    assert.equal(result.code, "NGHF-AUTHORED-RECORD-VERIFIED", JSON.stringify(result));
+    assert.equal(facts.commits, 1);
+    assert.ok(clock >= 130_000 && clock < 240_000, `the wait outlasted the old 90 s bound and stayed inside the hook budget: ${clock}`);
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF53", name: "C66 TM: a live holder that never lets go ends the wait before the hook timeout minus its reserve, in the typed refusal, and the recovery plan command is named", run: () => fixture(({ root, commonDir, binding, dependencies, facts, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    let clock = 0;
+    const live = Object.freeze({ owner: "live", pid: 4242, acquiredAt: "2026-11-26T10:00:00.000Z", ageSeconds: 61, waitedMs: 1500, waitBoundMs: 1500 });
+    const held = { ...dependencies, lockWait: { now: () => clock, sleep: (ms) => { clock += ms; } }, prepareTerminal: () => {
+      throw Object.assign(new Error("held"), { code: "SDC-LOCK-HELD", reason: "registry-lock-held", lock: live }); } };
+    const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, held);
+    assert.equal(failed.code, "SDC-LOCK-HELD", JSON.stringify(failed));
+    assert.equal(failed.stage, "authority-terminal-prepare");
+    assert.equal(failed.lock.owner, "live");
+    const bound = declaredStopTimeoutMs("claude", "SubagentStop") - HOST_STOP_RESERVE_MS;
+    assert.ok(clock > 90_000 && clock <= bound, `waited ${clock} ms: more than the old bound, never past the hook timeout minus the reserve (${bound})`);
+    assert.equal(facts.commits, 0);
+    const notice = nativeGoldfishHookMessage(null, { stopFailure: readNativeGoldfishStopFailure({ commonDir }), root });
+    assert.match(notice, /goldfish-host-commit-recover\.mjs' plan --root/u, "the repair names the recovery plan command");
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF54", name: "C66 TM: an owner that is not live, and a hook with no declared timeout, keep the 90 s bound", run: () => fixture(({ root, binding, dependencies, writeMeta, stopInput }) => {
+    writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
+    for (const [label, owner, hookTimeoutMs] of [["unknown owner", "unknown", undefined], ["no recorded owner", undefined, undefined], ["live owner, no declared timeout", "live", null]]) {
+      let clock = 0;
+      const lock = owner === undefined ? undefined : Object.freeze({ owner, pid: 4242, acquiredAt: "2026-11-26T10:00:00.000Z", ageSeconds: 61, waitedMs: 1500, waitBoundMs: 1500 });
+      const held = { ...dependencies, ...(hookTimeoutMs === undefined ? {} : { hookTimeoutMs }), lockWait: { now: () => clock, sleep: (ms) => { clock += ms; } }, prepareTerminal: () => {
+        throw Object.assign(new Error("held"), { code: "SDC-LOCK-HELD", reason: "registry-lock-held", ...(lock ? { lock } : {}) }); } };
+      const failed = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, finalText(binding)) }, held);
+      assert.equal(failed.code, "SDC-LOCK-HELD", `${label}: ${JSON.stringify(failed)}`);
+      assert.ok(clock > 0 && clock <= 90_000 + 1000, `${label}: waited ${clock} ms`);
+    }
+  }, "claude", 1, "goldfish-implementor", { background: true }) },
+  { id: "NGHF55", name: "C66 TM: at the commit stage a live holder is waited for within the time the hook has left, and refused typed beyond it (real lock file, derived bound)", run: () => {
+    for (const [label, holdMs, released] of [["released within the bound", 2500, true], ["held beyond the bound", 25_000, false]]) {
+      let startedMs = 0, lockPath, headBefore;
+      itemFixture(({ root, finalized, git }) => {
+        const elapsed = Date.now() - startedMs;
+        if (released) {
+          assert.equal(finalized.status, "authored-commit-recorded", `${label}: ${JSON.stringify(finalized)}`);
+          assert.ok(elapsed >= holdMs - 200 && elapsed < 20_000, `${label}: ${elapsed} ms (the wait ends at the release, then the commit and the record writes follow)`);
+        } else {
+          assert.equal(finalized.code, "SDC-LOCK-HELD", `${label}: ${JSON.stringify(finalized)}`);
+          assert.equal(finalized.stage, "authority-commit-lock");
+          assert.equal(finalized.lock.owner, "live");
+          assert.ok(elapsed >= 3000 && elapsed < 12_000, `${label}: gave up at the derived bound, not at the old 90 s and not before: ${elapsed} ms`);
+          assert.equal(git("rev-parse", "HEAD"), headBefore, "no commit was made");
+          assert.equal(existsSync(lockPath), true, "the live holder's lock is never touched");
+          rmSync(lockPath, { force: true });
+        }
+      }, { dependencies: ({ root, git }) => ({
+        hookTimeoutMs: HOST_STOP_RESERVE_MS + 8000,
+        prepareTerminal: (request) => {
+          const prepared = prepareNativeGoldfishAuthorityTerminal(request);
+          headBefore = git("rev-parse", "HEAD"); lockPath = tmLockPath(root); startedMs = Date.now(); tmWriteLiveLock(root); tmReleaseLater(lockPath, holdMs);
+          return prepared;
+        } }) });
+    }
+  } },
+  { id: "NGHF56", name: "C66 TM: a git commit whose hook runs past the commit time limit is ended, the lock is released and the index restored, and a typed stop failure names the recovery", run: () => {
+    let startedMs = 0, headBefore;
+    itemFixture(({ root, finalized, git }) => {
+      const elapsed = Date.now() - startedMs;
+      assert.equal(finalized.code, "NATIVE-HOST-COMMIT-OUTCOME-UNKNOWN", JSON.stringify(finalized));
+      assert.equal(finalized.causeReason, "host-commit-time-limit");
+      assert.equal(finalized.detail.condition, "git-commit-aborted-at-limit");
+      assert.equal(finalized.commit, null, "HEAD never moved, so no commit is claimed");
+      assert.ok(elapsed < 14_000, `the commit ended at its own limit (at most half of the 20 s the hook has left), not when the 12 s hook finished: ${elapsed} ms`);
+      assert.equal(git("rev-parse", "HEAD"), headBefore, "HEAD did not move");
+      assert.equal(git("diff", "--cached", "--name-only"), "", "the admitted paths are not left staged (the recovery plan refuses a staged index)");
+      assert.equal(existsSync(join(root, ".git/index.lock")), false);
+      assert.equal(existsSync(tmLockPath(root)), false, "the registry lock was released through the normal path");
+      const message = nativeGoldfishHookMessage(finalized, { root });
+      assert.match(message, /goldfish-host-commit-recover\.mjs' plan --root/u);
+      assert.match(message, /host-commit-time-limit/u);
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 6000);
+      assert.equal(existsSync(join(root, ".git/tm-hook-finished")), false, "the hook the commit started does not outlive it");
+    }, { setup: ({ root, git }) => { writeFileSync(join(root, ".git/hooks/pre-commit"), "#!/bin/sh\nsleep 12\ntouch .git/tm-hook-finished\n", { mode: 0o755 }); headBefore = git("rev-parse", "HEAD"); startedMs = Date.now(); },
+      dependencies: () => ({ hookTimeoutMs: HOST_STOP_RESERVE_MS + 20_000 }) });
+  } },
+  { id: "NGHF57", name: "C66 TM: when the commit landed and only a slow post-commit hook hit the limit, the commit is claimed so the recovery writes only the lost record", run: () => {
+    itemFixture(({ root, finalized, git }) => {
+      assert.equal(finalized.code, "NATIVE-HOST-COMMIT-OUTCOME-UNKNOWN", JSON.stringify(finalized));
+      assert.equal(finalized.causeReason, "host-commit-time-limit");
+      assert.equal(finalized.commit, git("rev-parse", "HEAD"), "the host commit exists and is named");
+      assert.match(git("log", "-1", "--format=%B"), /Dispatch: CODEX-AC-1 \(goldfish\)/u);
+      assert.equal(git("diff", "--cached", "--name-only"), "");
+      assert.equal(existsSync(tmLockPath(root)), false);
+    }, { setup: ({ root }) => { writeFileSync(join(root, ".git/hooks/post-commit"), "#!/bin/sh\nsleep 12\n", { mode: 0o755 }); },
+      dependencies: () => ({ hookTimeoutMs: HOST_STOP_RESERVE_MS + 20_000 }) });
+  } },
+  { id: "NGHF58", name: "C66 TM: with no time left before the reserve the host commit is refused typed before it stages anything", run: () => {
+    let attempted = 0;
+    itemFixture(({ finalized, git }) => {
+      assert.equal(finalized.code, "NGHF-COMMIT-TIME-BUDGET", JSON.stringify(finalized));
+      assert.equal(attempted, 0, "the commit function was not called");
+      assert.equal(git("diff", "--cached", "--name-only"), "");
+      assert.equal(finalized.commit, null);
+    }, { dependencies: () => ({ hookTimeoutMs: HOST_STOP_RESERVE_MS, commit: () => { attempted += 1; return { ok: false, code: "SHOULD-NOT-RUN" }; } }) });
+  } },
+  { id: "NGHF59", name: "C66 TM: the stop timing is read from the hook registrations of each runner, bounded below the declared timeout, and unavailable without one", run: () => {
+    for (const runner of ["claude", "codex"]) {
+      const declared = declaredStopTimeoutMs(runner, "SubagentStop");
+      assert.equal(declared, 300_000, runner);
+      assert.ok(hostCommitHoldBoundMs({ runner }) > 0 && hostCommitHoldBoundMs({ runner }) < declared - HOST_STOP_RESERVE_MS + 1);
+    }
+    assert.equal(declaredStopTimeoutMs("claude", "PostToolUse"), 300_000);
+    assert.equal(declaredStopTimeoutMs("antigravity", "SubagentStop"), null);
+    assert.equal(declaredStopTimeoutMs("claude", "NoSuchEvent"), null);
+    assert.equal(declaredStopTimeoutMs("claude", "SubagentStop", { hooksDirectory: new URL("file:///nonexistent-hooks-directory/") }), null);
+    assert.equal(hostCommitHoldBoundMs({ runner: "claude", timeoutMs: HOST_STOP_RESERVE_MS + 40_000 }), Math.floor(40_000 * HOST_COMMIT_BUDGET_SHARE));
+  } },
 ];
 
 const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
