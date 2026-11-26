@@ -576,17 +576,17 @@ export function readOnlyGitApplyCheckArguments(argv) {
     } else if (!["--no-pager", "--literal-pathspecs"].includes(option)) return null;
   }
   if (argv[index++] !== "apply") return null;
-  // `--reverse` only flips the direction of a validation; it is admitted once, directly
-  // before or directly after `--check`, and nowhere else.
-  let reverse = false;
-  const takeReverse = () => {
-    if (reverse || argv[index] !== "--reverse") return;
-    reverse = true;
-    index += 1;
-  };
-  takeReverse();
-  if (argv[index++] !== "--check") return null;
-  takeReverse();
+  // `--check`, `--stat`, `--numstat` and `--summary` only report what a patch would do and never
+  // write; `--reverse` only flips the direction of that report. Each is admitted once, in any
+  // order, directly after `apply` and before every other option, and at least one reporting flag
+  // must be present (`--reverse` alone still applies the patch).
+  const reporting = new Set(["--check", "--stat", "--numstat", "--summary"]);
+  const flags = new Set();
+  while (index < argv.length && (reporting.has(argv[index]) || argv[index] === "--reverse")) {
+    if (flags.has(argv[index])) return null;
+    flags.add(argv[index++]);
+  }
+  if (![...flags].some(flag => reporting.has(flag))) return null;
   const modes = ["nowarn", "warn", "fix", "error", "error-all"];
   if (argv[index] === "--whitespace") {
     index += 1;

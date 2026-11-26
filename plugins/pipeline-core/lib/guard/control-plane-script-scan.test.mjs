@@ -179,3 +179,33 @@ test("C48 (T5): direct Write/Edit and mutating shell commands into .git/hooks/ o
     assert.equal(writeRefused(run(readCmd)), false, readCmd);
   }
 });
+
+// C66 T13: GUARD-CROSS-REPO-MUTATION judged the TEXT of a here-doc body as if it were shell: a `>` followed by an outside path inside the body
+// (an arrow, a blockquote, a code sample) classified an in-root write as a cross-repository mutation. A body is data; only the opener line is shell.
+const CROSS = "GUARD-CROSS-REPO-MUTATION";
+const crossRefused = (result) => result.exitCode === 2 && result.stderr.includes(CROSS);
+
+test("C66 T13: an in-root here-doc whose body mentions an outside path after a > is not a cross-repository mutation", () => {
+  for (const body of ["status: ok\nvalue => /var/log/x is only text\n", "> /etc/hosts is quoted here\n", "don't flow -> /tmp/x\n"]) {
+    const command = `cat > scratch/note.md <<'EOF'\n${body}EOF`;
+    assert.equal(crossRefused(run(command)), false, command);
+  }
+  assert.equal(crossRefused(run("cat > scratch/note.md <<-'EOF'\n\t=> /var/log/x\n\tEOF")), false, "a tab-stripped terminator ends the body");
+});
+
+test("C66 T13: a real outside redirect stays refused, before, after or instead of a here-doc", () => {
+  for (const command of [
+    "echo hi > /etc/pipeline-probe",
+    "cat > /etc/pipeline-probe <<'EOF'\nbody\nEOF",
+    "cat <<'EOF' > /etc/pipeline-probe\nbody\nEOF",
+    "cat > scratch/note.md <<'EOF'\nbody\nEOF\necho hi > /etc/pipeline-probe",
+    "cat > scratch/note.md <<'EOF'\n=> /var/log/x\n",
+  ]) assert.equal(crossRefused(run(command)), true, command);
+});
+
+test("C66 T13: the cross-repository denial names the Write tool for a file inside the project", () => {
+  const result = run("echo hi > /etc/pipeline-probe");
+  assert.ok(crossRefused(result), result.stderr);
+  assert.match(result.stderr, /use the Write tool with the project-relative path/u, result.stderr);
+});
+

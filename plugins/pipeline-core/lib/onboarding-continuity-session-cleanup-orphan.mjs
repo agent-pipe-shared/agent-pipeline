@@ -3,6 +3,7 @@
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { inspectSessionOwnerRuntime, listActiveSessionDescriptors, loadSessionDescriptor, inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { OrphanMemberStepError, runOrphanSessionAuthorityMemberStep } from "./session-authority-orphan-member-step.mjs";
 import { KickoffError, SHA256_RE, acquireLock, authorityPaths, canonicalIsoTimestamp, canonicalSha256, continuityAuthorityRepository, defaultGitSpawn, fail, fsyncDirectory, isObject, releaseLock } from "./onboarding-continuity-support.mjs";
@@ -129,12 +130,18 @@ export function planOrphanSessionCleanupBindingRelease({
     fail("SESSION-CLEANUP-ORPHAN-RELEASE-NOT-DISCARDED", "orphan cleanup release targets neither the active transition feature nor a discarded feature");
   }
   if (activeTarget && expectedStateAfterSha256 === null) {
-    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "active-feature release planning requires the exact discarded State postimage digest");
+    // C66 T31: the digest is that of the State AFTER the discard, which does not exist until discard-feature writes it, and only
+    // discard-feature computes it; a hand-supplied digest could not be checked. The route is therefore named, not a digest option.
+    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "active-feature release planning requires the exact discarded State postimage digest, and only discard-feature computes it "
+      + "(it is the digest of the State after the discard, which does not exist before it). "
+      + `Repair: the binding belongs to the active feature, so abandon the feature with the command the PO runs in their own terminal: node ${fileURLToPath(new URL("../scripts/pipeline-state.mjs", import.meta.url))} discard-feature --by "<name>" --reason "<why>"; it plans and applies this release itself. `
+      + "To keep the feature, leave its binding alone: it is not an orphan.");
   }
   const stateAfterSha256 = expectedStateAfterSha256 ?? initial.stateSha256;
   if (discardedEntry && expectedStateAfterSha256 !== null
     && expectedStateAfterSha256 !== initial.stateSha256) {
-    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "discarded-feature recovery must bind the current State digest");
+    fail("SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE", "discarded-feature recovery must bind the current State digest, and the State changed after the digest was computed. "
+      + `Repair: release the binding of the already discarded feature without an expected digest, which binds the current State digest: node ${fileURLToPath(new URL("../scripts/session-cleanup.mjs", import.meta.url))} release-orphan-binding --repo ${rootDir} --by "<name>" --reason "<why>".`);
   }
 
   if (privateBinding === null) {

@@ -10,6 +10,7 @@ import { observeLinuxProcess } from "../lib/native-platform-process-observer.mjs
 import { join, resolve } from "node:path";
 import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
 import { runSessionAuthorityRepair } from "./session-authority-repair.mjs";
+import { sessionAuthorityRepair } from "../hooks/guard-dispatch-host-support.mjs";
 import { cancelUnstartedGovernedItemSlice, checkpointNativeGoldfishItemDelivery, prepareGovernedItemQueue, prepareNativeGoldfishHostState, resolveGovernedItemQueue } from "../lib/native-goldfish-host-state.mjs";
 import { enterSessionOwnerFromEnvironment, runCli } from "./slice-queue.mjs";
 import { run as runState, describeStateAuthorityRefusal } from "./pipeline-state.mjs";
@@ -701,6 +702,19 @@ const cases = [
     assert.match(noContext, /discard-feature needs an owning lifecycle context/u, noContext);
     assert.match(noContext, /Stop and report this code to the human/u, noContext);
     assert.doesNotMatch(noContext, /names the cause and the command that clears it/u, noContext);
+  } },
+  // C66 T24a: a session-authority refusal names the inspect command AND the routine heal that clears a left-armed member, which an agent may run when no Goldfish runs.
+  { id: "SAS01B", name: "C66 T24a: the State authority refusal and the dispatch-guard repair name the routine heal next to inspect; the specific repair texts stay as they were", run: () => {
+    const text = describeStateAuthorityRefusal({ code: "SDC-AUTHORITY-HELD", reason: "state-operation-in-flight" }, { elapsedMs: 1, dir: "/project" });
+    assert.match(text, /names the cause and the command that clears it/u, text);
+    assert.match(text, /node \S+routine-repair\.mjs run heal --no-goldfish-running --root \/project --reason "<why>"/u, text);
+    assert.match(text, /only when no Goldfish runs/u, text);
+    const hook = sessionAuthorityRepair("SDC-AUTHORITY-UNAVAILABLE", "/project");
+    assert.match(hook, /session-authority-repair\.mjs inspect --root \/project names the cause and the command that clears it/u, hook);
+    assert.match(hook, /node \S+routine-repair\.mjs run heal --no-goldfish-running --root \/project --reason "<why>"/u, hook);
+    assert.equal(sessionAuthorityRepair("DR-OTHER", "/project"), null);
+    const slice = readFileSync(new URL("./slice-queue.mjs", import.meta.url), "utf8");
+    assert.match(slice, /routine-repair\.mjs", import\.meta\.url\)\)\} run heal --no-goldfish-running --root \$\{queueRoot\(\)\}/u, "the queue CLI names the same heal");
   } },
   { id: "SAS02", name: "SAD diag (2) an error without code and reason keeps the default code alone in the parenthesis and names its class, message and at most two bare frames after it", run: () => {
     const untyped = describeStateAuthorityRefusal(new TypeError("boom"), { elapsedMs: 5 });

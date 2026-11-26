@@ -119,6 +119,47 @@ test("the strict read-only git apply --check preflight is admitted; a write, a m
   }
 });
 
+// C66 T32: `git apply --stat/--numstat/--summary` only print what a patch would do, exactly like `--check`; they are
+// admitted alone or combined with `--check`/`--reverse` (each once), under the same patch-path validation.
+test("C66 T32: git apply --stat, --numstat and --summary (alone or combined with --check) are read-only and admitted", () => {
+  for (const command of [
+    "git apply --stat scratch/change.patch",
+    "git apply --numstat scratch/change.patch",
+    "git apply --summary scratch/change.patch",
+    "git apply --stat --summary scratch/change.patch",
+    "git apply --stat --numstat --summary --check scratch/change.patch",
+    "git apply --check --stat scratch/change.patch",
+    "git apply --check --summary --whitespace=error scratch/change.patch",
+    "git apply --reverse --stat scratch/change.patch",
+    "git apply --stat --reverse scratch/change.patch",
+    "git apply --stat -- scratch/change.diff",
+    "git -C other apply --stat scratch/change.patch",
+  ]) {
+    assert.deepEqual(extractShellWriteTargets({ command, root: "/repo" }), [], command);
+  }
+});
+
+test("C66 T32: a stat form never admits a write, a repeated flag, an unsafe path or an ambiguous argument", () => {
+  for (const command of [
+    "git apply --stat",
+    "git apply --stat -",
+    "git apply --stat ../outside.patch",
+    "git apply --stat scratch/change.txt",
+    "git apply --stat --stat scratch/change.patch",
+    "git apply --stat --apply scratch/change.patch",
+    "git apply --stat --index scratch/change.patch",
+    "git apply --stat --cached scratch/change.patch",
+    "git apply --stat --directory=src scratch/change.patch",
+    "git apply --reverse scratch/change.patch",
+    "git apply --whitespace=error --stat scratch/change.patch",
+    "git apply --stat scratch/change.patch && git apply scratch/change.patch",
+    "git apply --stat scratch/change.patch; git apply scratch/change.patch",
+  ]) {
+    assert.throws(() => extractShellWriteTargets({ command, root: "/repo" }),
+      /mutating git apply has unbound patch targets/u, command);
+  }
+});
+
 test("NVA-B8: Git revision-only working-tree verbs never invent a path from a commit or ref", () => {
   for (const command of [
     "git revert --no-edit d2b1dbfc",

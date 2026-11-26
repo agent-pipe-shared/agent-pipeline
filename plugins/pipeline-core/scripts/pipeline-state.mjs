@@ -654,7 +654,9 @@ export function describeStateAuthorityRefusal(error, { elapsedMs = 0, dir = ".",
   if (/^PS-AUTHORITY-OWNER-(?:INVALID|FOREIGN|CONFLICT|UNREGISTERED)$/u.test(code)) {
     return `Error: State authority route unavailable (${code}${reasonText}); no success is reported, nothing was written. ${stateAuthorityOwnerRefusalCauseAndRepair(error)}${elapsedText}`;
   }
-  return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it.${elapsedText}`;
+  // C66 T24a: a member left armed by a cut-off dispatch holds the route for ever; the routine heal clears it and is an agent step once no Goldfish runs.
+  const healNoGoldfish = `node ${fileURLToPath(new URL("./routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${dir} --reason "<why>"`;
+  return `Error: State authority route unavailable (${code}${reasonText})${causeText}; no success is reported. Repair: ${repairInspect} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): ${healNoGoldfish} (only when no Goldfish runs; the registry is retained aside, nothing is deleted).${elapsedText}`;
 }
 function stateAuthorityOwnerRefusalCauseAndRepair(error) {
   const cause = error.code === "PS-AUTHORITY-OWNER-UNREGISTERED" ? (typeof error.cause?.code === "string" ? error.cause.code : "not-loaded") : error.code;

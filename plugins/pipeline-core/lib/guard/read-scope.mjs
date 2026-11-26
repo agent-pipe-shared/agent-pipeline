@@ -208,11 +208,40 @@ export function isNullDeviceStderrRedirect(fd, target) {
  */
 export function hasExternalOutputRedirect(command, root) {
   let quote = null;
+  // C66 T13: a here-doc body is data, not shell. The opener line is still scanned (a redirect after `<<EOF` counts); from the next
+  // line on, the body up to its terminator line is skipped. An unterminated body is not skipped (fail closed: it is scanned as before).
+  const pending = [];
   for (let index = 0; index < command.length; index += 1) {
     const char = command[index];
     if (quote !== null) {
       if (char === quote) quote = null;
       else if (quote === "\"" && char === "\\") index += 1;
+      continue;
+    }
+    if (char === "<" && command[index + 1] === "<" && command[index + 2] !== "<") {
+      const opener = /^<<(-?)[ \t]*(?:'([A-Za-z_][A-Za-z0-9_]*)'|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))/u.exec(command.slice(index));
+      if (opener !== null) {
+        pending.push({ delimiter: opener[2] ?? opener[3] ?? opener[4], stripTabs: opener[1] === "-" });
+        index += opener[0].length - 1;
+        continue;
+      }
+    }
+    if (char === "\n" && pending.length > 0) {
+      let cursor = index + 1;
+      for (const { delimiter, stripTabs } of pending.splice(0)) {
+        let found = -1;
+        for (let lineStart = cursor; lineStart <= command.length;) {
+          let lineEnd = command.indexOf("\n", lineStart);
+          if (lineEnd === -1) lineEnd = command.length;
+          const line = command.slice(lineStart, lineEnd).replace(/\r$/u, "");
+          if ((stripTabs ? line.replace(/^\t+/u, "") : line) === delimiter) { found = lineEnd; break; }
+          if (lineEnd >= command.length) break;
+          lineStart = lineEnd + 1;
+        }
+        if (found === -1) break;
+        cursor = found + 1;
+      }
+      index = cursor - 1;
       continue;
     }
     if (char === "'" || char === "\"") {

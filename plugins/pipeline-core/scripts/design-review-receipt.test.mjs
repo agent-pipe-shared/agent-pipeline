@@ -363,6 +363,14 @@ test("an output whose directory does not exist is refused, never created", withR
   assert.match(result.message, /create it by writing any file into it with the Write tool, or choose an existing directory/u);
 }));
 
+// C66 T24c: a non-ENOENT stat error used to print only "not usable" with the FILE path; it names the directory and the way out like the missing-directory refusal.
+test("an output whose parent is a file is refused naming the directory and the repair, not only 'not usable'", withRepo((repo) => {
+  const result = createReceiptFromDisk(request(repo, { outPath: `${SPEC}/receipt.json` }), { env: CLAUDE, now });
+  assert.equal(result.code, "DRC-OUT-PARENT-MISSING");
+  assert.match(result.message, new RegExp(`the output directory is not usable \\(ENOTDIR\\): ${SPEC.replace(/[.*+?^${}()|[\]\\/]/gu, "\\$&")} \\(`, "u"));
+  assert.match(result.message, /choose an existing directory inside the repository, such as the feature's own specs folder, then run the command again with --out specs\/feat-x\/spec\.md\/receipt\.json/u);
+}));
+
 test("no runner signal is refused and nothing is written", withRepo((repo) => {
   for (const env of [{}, { CLAUDECODE: "0" }, { CODEX_SESSION_ID: "" }]) {
     const result = createReceiptFromDisk(request(repo), { env, now });

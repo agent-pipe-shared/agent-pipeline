@@ -67,7 +67,7 @@ export const BRIEFING_GENERATOR_SCRIPT = fileURLToPath(new URL("../scripts/dispa
 
 // D52 (2): a session-authority refusal without a repair of its own names the general repair, which reports the cause and the exact command that clears it.
 export const sessionAuthorityRepair = (code, root) => typeof code === "string" && code.startsWith("SDC-")
-  ? `node ${fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url))} inspect --root ${root} names the cause and the command that clears it`
+  ? `node ${fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url))} inspect --root ${root} names the cause and the command that clears it. When no Goldfish runs (an agent step, no human needed): node ${fileURLToPath(new URL("../scripts/routine-repair.mjs", import.meta.url))} run heal --no-goldfish-running --root ${root} --reason "<why>" (the registry is retained aside, nothing is deleted)`
   : null;
 
 // D75: the warning for a queue row a refused dispatch prepared and could not roll back. The release it names is a cancel,

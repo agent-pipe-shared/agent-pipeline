@@ -147,8 +147,14 @@ function readBoundAt(repoReal, commit, path, role) {
 }
 
 // C32 (Claude greenfield 2026-11-19): the refusal printed the FILE path as "the output directory" and named no repair. It names the directory and the way out.
+// C66 T24c: the directory part of the output path, split on both separators.
+const outputDirectory = (outPath) => {
+  const cut = Math.max(outPath.lastIndexOf("/"), outPath.lastIndexOf("\\"));
+  return cut >= 0 ? outPath.slice(0, cut) : ".";
+};
+
 function missingParentMessage(outPath) {
-  const directory = outPath.includes("/") ? outPath.slice(0, outPath.lastIndexOf("/")) : ".";
+  const directory = outputDirectory(outPath);
   return `the output directory does not exist: ${directory} (this command never creates one; create it by writing any file into it with the Write tool, or choose an existing directory such as the feature's own specs folder, then run the command again with --out ${outPath}; during draft place design review receipts inside specs/<feature>/ rather than evidence/)`;
 }
 
@@ -159,7 +165,9 @@ function resolveOutput(repoReal, outPath) {
     lstatSync(absolute);
     return refuse("DRC-OUT-EXISTS", `the output already exists and is never overwritten: ${outPath}; choose a new --out path (for example the same name with a -2 suffix) and run the command again`);
   } catch (error) {
-    if (error?.code !== "ENOENT") return refuse("DRC-OUT-PARENT-MISSING", `the output directory is not usable: ${outPath}`);
+    if (error?.code !== "ENOENT") {
+      return refuse("DRC-OUT-PARENT-MISSING", `the output directory is not usable (${error?.code ?? "unreadable"}): ${outputDirectory(outPath)} (a path component is not a directory or cannot be read; choose an existing directory inside the repository, such as the feature's own specs folder, then run the command again with --out ${outPath})`);
+    }
   }
   try {
     if (!isInside(repoReal, realpathSync(dirname(absolute)))) return refuse("DRC-PATH-UNSAFE", `the output directory resolves outside the repository: ${outPath}`);

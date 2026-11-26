@@ -3106,6 +3106,45 @@ test("orphan release plan is read-only and apply refuses until the exact discard
   }
 });
 
+// C66 T31: the two SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE refusals name the route that supplies the digest, so a refusal is no dead end.
+test("C66 T31: an active-feature release plan without the postimage digest names discard-feature as the route that computes it", () => {
+  const root = neutralFixture("orphan-release-postimage-route-active");
+  try {
+    const started = invoke(["start", "--repo", root, "--session", "session-postimage-route-active"]);
+    unlinkSync(loadSessionDescriptor(root, started.output.sessionId, {
+      expectedDescriptorSha256: started.output.descriptorSha256,
+    }).path);
+    const discard = plannedDiscardState(root);
+    assert.throws(() => planOrphanSessionCleanupBindingRelease({
+      rootDir: root, by: "PO", reason: "no digest", featureId: discard.featureId,
+    }), (error) => error.code === "SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE"
+      && /only discard-feature computes it/u.test(error.message)
+      && /pipeline-state\.mjs discard-feature --by "<name>" --reason "<why>"/u.test(error.message)
+      && /plans and applies this release itself/u.test(error.message), "refusal message");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("C66 T31: a stale postimage digest for a discarded feature names release-orphan-binding, which binds the current State digest", () => {
+  const root = neutralFixture("orphan-release-postimage-route-stale");
+  try {
+    const started = invoke(["start", "--repo", root, "--session", "session-postimage-route-stale"]);
+    unlinkSync(loadSessionDescriptor(root, started.output.sessionId, {
+      expectedDescriptorSha256: started.output.descriptorSha256,
+    }).path);
+    const discard = plannedDiscardState(root);
+    writeFileSync(discard.statePath, discard.afterBytes);
+    assert.throws(() => planOrphanSessionCleanupBindingRelease({
+      rootDir: root, by: "PO", reason: "stale digest", featureId: discard.featureId, expectedStateAfterSha256: "a".repeat(64),
+    }), (error) => error.code === "SESSION-CLEANUP-ORPHAN-RELEASE-POSTIMAGE"
+      && /session-cleanup\.mjs release-orphan-binding --repo \S+ --by "<name>" --reason "<why>"/u.test(error.message)
+      && /current State digest/u.test(error.message), "refusal message");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("orphan release apply replays the same exact plan after a crash following receipt commit", () => {
   const root = neutralFixture("orphan-release-plan-replay");
   try {

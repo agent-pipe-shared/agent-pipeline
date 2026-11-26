@@ -47,6 +47,7 @@ export function crossRepositoryMutationBlocked(overrideGuidance = "") {
       + "Pipeline source, another repository, marketplace metadata, cachebuster updates, "
       + "and plugin installation require a separate session rooted at the exact target "
       + "plus their own explicit PO authorization.\n"
+      + "To create or change a file inside this project (a scratch note, a draft), use the Write tool with the project-relative path: no shell redirect or here-doc is needed for it.\n"
       + overrideGuidance,
   );
 }
