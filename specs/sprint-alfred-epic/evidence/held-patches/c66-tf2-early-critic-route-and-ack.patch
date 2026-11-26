@@ -1,0 +1,519 @@
+diff --git a/plugins/pipeline-core/lib/critic-route-assurance.mjs b/plugins/pipeline-core/lib/critic-route-assurance.mjs
+index c67c7959c..ae48be4b3 100644
+--- a/plugins/pipeline-core/lib/critic-route-assurance.mjs
++++ b/plugins/pipeline-core/lib/critic-route-assurance.mjs
+@@ -3,18 +3,28 @@
+  * C22 (CGF-03, CGF-20, AC-108): the assurance a Critic route will really deliver, stated BEFORE the dispatch. The Codex greenfield run learned that its
+  * Critic was caller-authored (receipt: freshContext false, historyInherited true, `caller-authored-fallback`) only at the close, which then asked for a
+  * PO acknowledgement nobody had planned for. This module reads the planned route and states, in the receipt's own vocabulary and never a stronger word,
+- * what the finalized receipt will say and whether the close will need its own acknowledgement. Pure: no I/O, no state, never throws.
++ * what the finalized receipt will say and whether the close will need its own acknowledgement. Pure: no state, never throws; the one I/O is the route probe's read of
++ * the host's sandbox preflight receipt (TF2, ADR-0123), through the existing launch decision and an injectable reader.
+  *
+  * It is a notice, not a gate. A route below the critical profile is not refused here: the one exception route that already exists for it is the PO
+  * acknowledgement of exactly this packet at the close (`pipeline-state.mjs approve-critic-acknowledgement`, critic-acknowledgement.mjs), so the rule
+  * never deadlocks, and the close gate (close-coordinator.mjs `assertCriticIndependenceForClose`) stays the one enforcing check.
+  */
++import { createHash } from "node:crypto";
++
++import { decideCodexCriticLaunchRoute } from "./codex-critic-launch-route.mjs";
++
+ const RECEIPT_SOURCE = Object.freeze({ independence: "source-issued-origin", freshContext: true, historyInherited: false });
+ const RECEIPT_FALLBACK = Object.freeze({ independence: "caller-authored-fallback", freshContext: false, historyInherited: true });
+ const CRITICAL_TRIGGERS = Object.freeze(["T1", "T2"]);
+ const PACKET_ID = /^[a-f0-9]{32}$/u;
+ 
+ export const CRITIC_ROUTE_ASSURANCE_SCHEMA = "pipeline.critic-route-assurance.v1";
++export const CRITIC_ROUTE_PROBE_SCHEMA = "pipeline.critic-route-probe.v1";
++// Receipt reasons that show the host's sandbox will not run a Critic; a missing, unreadable or invalid-role input decides nothing.
++const EVIDENCED_FALLBACK_REASONS = Object.freeze(["eligibility-insufficient", "terminal-code-not-ok", "receipt-schema-mismatch"]);
++const isCriticalTrigger = (trigger) => CRITICAL_TRIGGERS.includes(trigger) || !["T1", "T2", "T3"].includes(trigger);
++const routeLabel = (runner) => `${runner}:${RECEIPT_FALLBACK.independence}`;
+ 
+ /** The runner of the calling session from its own markers; `unknown` when none is present (the assurance then promises nothing). */
+ export function criticRunnerFromEnv(env) {
+@@ -45,18 +55,21 @@ function expectedReceipt(runner, launchRoute) {
+  *   decideCodexCriticLaunchRoute (Codex only); `rigor` is the feature package's rigor when readable, else null; `wsl` marks a Linux WSL2 host.
+  */
+ export function describeCriticRouteAssurance(input) {
+-  const { runner = "unknown", trigger = "T1", rigor = null, packetId = null, launchRoute = null, wsl = false } = input !== null && typeof input === "object" ? input : {};
++  const { runner = "unknown", trigger = "T1", rigor = null, packetId = null, launchRoute = null, wsl = false, designFallbackAck = null } = input !== null && typeof input === "object" ? input : {};
+   const wslDetected = wsl === true;
+   const expected = expectedReceipt(runner, launchRoute);
+-  const critical = CRITICAL_TRIGGERS.includes(trigger) || !["T1", "T2", "T3"].includes(trigger);
++  const critical = isCriticalTrigger(trigger);
+   // The close rule (close-coordinator.mjs): a caller-authored round satisfies the close only at rigor 0 and low risk; the critical profile is the high-risk duty.
+   const whenFallback = critical || (Number.isInteger(rigor) && rigor >= 1) ? true : rigor === 0 ? false : "unknown";
+-  const required = expected === null ? (whenFallback === false ? false : "conditional") : expected === RECEIPT_FALLBACK ? whenFallback : false;
++  // TF2 (ADR-0123): the one design signature may already carry the acknowledgement of exactly this planned fallback route; the close then accepts it.
++  const covered = expected === RECEIPT_FALLBACK && designFallbackAck !== null && typeof designFallbackAck === "object" && designFallbackAck.route === routeLabel(runner);
++  const required = covered ? false : expected === null ? (whenFallback === false ? false : "conditional") : expected === RECEIPT_FALLBACK ? whenFallback : false;
+   const packet = typeof packetId === "string" && PACKET_ID.test(packetId) ? packetId : "<packet-id>";
+   const command = `node \${PIPELINE_PLUGIN_ROOT}/scripts/pipeline-state.mjs approve-critic-acknowledgement --by <name> --critic-packet ${packet}`;
+   const status = !critical ? "not-critical" : expected === null ? "conditional" : expected === RECEIPT_SOURCE ? "meets" : "below-required";
+-  const exception = status === "below-required" || status === "conditional"
+-    ? Object.freeze({ route: "po-acknowledgement", command, note: "a deliberate, recorded exception for exactly this packet and its candidate; never inferred, never generic" }) : null;
++  const exception = covered ? Object.freeze({ route: "design-signature", command: null, note: "the acknowledgement the one design signature already carries for exactly this route; if the route observed at Critic time differs, the separate acknowledgement is asked again" })
++    : status === "below-required" || status === "conditional"
++      ? Object.freeze({ route: "po-acknowledgement", command, note: "a deliberate, recorded exception for exactly this packet and its candidate; never inferred, never generic" }) : null;
+   const unknownRoute = expected === null
+     ? (runner === "codex"
+       ? (wslDetected
+@@ -68,10 +81,11 @@ export function describeCriticRouteAssurance(input) {
+   const notice = [
+     expected === null ? `No Critic assurance is promised yet: ${unknownRoute}; the floor is ${words(RECEIPT_FALLBACK)}.`
+       : `The planned Critic route will be recorded as ${words(expected)}${expected === RECEIPT_FALLBACK ? ", protected by instruction only" : ""}.`,
+-    required === true ? `The close will need the PO acknowledgement of this round (${critical ? "critical profile" : "rigor 1 or more"}): ${command}.`
+-      : required === "conditional" || required === "unknown" ? `If the round is recorded as the fallback, the close will need the PO acknowledgement of this round: ${command}.`
+-        : "The close needs no separate acknowledgement unless the round is finalized as the fallback.",
+-    status === "below-required" ? "This is below the critical profile; the acknowledgement above is the deliberate exception." : "",
++    covered ? "The close needs no separate acknowledgement: the design signature already carries the PO acknowledgement of this fallback route."
++      : required === true ? `The close will need the PO acknowledgement of this round (${critical ? "critical profile" : "rigor 1 or more"}): ${command}.`
++        : required === "conditional" || required === "unknown" ? `If the round is recorded as the fallback, the close will need the PO acknowledgement of this round: ${command}.`
++          : "The close needs no separate acknowledgement unless the round is finalized as the fallback.",
++    status === "below-required" ? `This is below the critical profile; the acknowledgement ${covered ? "carried by the design signature" : "above"} is the deliberate exception.` : "",
+   ].filter(Boolean).join(" ");
+   return Object.freeze({
+     schema: CRITIC_ROUTE_ASSURANCE_SCHEMA,
+@@ -80,9 +94,39 @@ export function describeCriticRouteAssurance(input) {
+     expected,
+     floor: RECEIPT_FALLBACK,
+     profile: Object.freeze({ name: critical ? "critical" : "standard", status }),
+-    closeAcknowledgement: Object.freeze({ required, whenFallback, command }),
++    closeAcknowledgement: Object.freeze({ required, whenFallback, command, ...(covered ? { coveredByDesignSignature: true } : {}) }),
+     exception,
+     ...(wslDetected ? { wslDetected: true } : {}),
+     notice,
+   });
+ }
++
++function routeProbeResult(runner, role, launchRoute, fallbackNeeded) {
++  const body = { schema: CRITIC_ROUTE_PROBE_SCHEMA, runner, role, launchRoute, fallbackNeeded };
++  // The digest binds the decision, never the receipt's machine-specific path.
++  const probeSha256 = createHash("sha256").update(JSON.stringify(body)).digest("hex");
++  return Object.freeze({ ...body, expectedIndependence: fallbackNeeded === true ? RECEIPT_FALLBACK.independence : fallbackNeeded === false ? RECEIPT_SOURCE.independence : null,
++    probeSha256, criticFallbackAck: fallbackNeeded === true ? Object.freeze({ route: routeLabel(runner), probeSha256 }) : null });
++}
++
++/**
++ * TF2 (C66, ADR-0123, AC-175): the Critic route probed BEFORE the design approval, so the human learns once, at the design signature, whether the fallback will be
++ * needed. Read-only: no child process is launched; the only input is the sandbox preflight receipt the host already holds (Codex), read through the existing launch
++ * decision. `fallbackNeeded` is true only on evidence (a readable receipt that shows no usable sandbox), false for a sandboxed Codex route or a native Claude or
++ * Antigravity route, and "unknown" when nothing decides (no or unreadable receipt, unknown runner): nothing undecided is ever acknowledged. A result that needs the
++ * fallback carries `criticFallbackAck` ({ route, probeSha256 }), the optional field of the design approval binding. Never throws.
++ * @param {{ runner?: string, trigger?: string, receiptPath?: string, readText?: (path: string) => string }} input
++ */
++export function probeCriticRoute(input) {
++  try {
++    const { runner, trigger = "T1", receiptPath, readText } = input !== null && typeof input === "object" ? input : {};
++    if (runner === "claude" || runner === "antigravity") return routeProbeResult(runner, null, null, false);
++    if (runner !== "codex") return routeProbeResult(typeof runner === "string" ? runner : "unknown", null, null, "unknown");
++    const role = isCriticalTrigger(trigger) ? "critic-high-risk" : "critic";
++    const decided = decideCodexCriticLaunchRoute({ role, receiptPath, ...(typeof readText === "function" ? { readText } : {}) });
++    if (decided.sandboxed === true) return routeProbeResult(runner, role, { agentType: decided.agentType, sandboxed: true }, false);
++    return routeProbeResult(runner, role, { agentType: decided.agentType, sandboxed: false, reason: decided.reason }, EVIDENCED_FALLBACK_REASONS.includes(decided.reason) ? true : "unknown");
++  } catch {
++    return routeProbeResult("unknown", null, null, "unknown");
++  }
++}
+diff --git a/plugins/pipeline-core/lib/critic-route-assurance.test.mjs b/plugins/pipeline-core/lib/critic-route-assurance.test.mjs
+index 491de11d8..1a5aac8a7 100644
+--- a/plugins/pipeline-core/lib/critic-route-assurance.test.mjs
++++ b/plugins/pipeline-core/lib/critic-route-assurance.test.mjs
+@@ -4,7 +4,9 @@
+ // historyInherited:true, caller-authored-fallback"; critical profile blocks or takes a deliberate exception up front) and CGF-20 ("a caller-authored Critic
+ // needs its own acknowledgement only late in close": avoidable late discovery).
+ import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
+ import test from "node:test";
++import * as assuranceModule from "./critic-route-assurance.mjs";
+ import { CRITIC_ROUTE_ASSURANCE_SCHEMA, criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "./critic-route-assurance.mjs";
+ 
+ const PACKET = "a".repeat(32);
+@@ -103,3 +105,95 @@ test("C41-WSL-CODEX-CRITIC: isWslEnv detects WSL2 on linux only, and describeCri
+   assert.match(wslCodex.notice, /--allow-caller-authored-fallback/u);
+   assert.equal(/independent/iu.test(JSON.stringify(wslCodex)), false, "WSL notice must never upgrade wording to independent");
+ });
++
++// TF2 (C66, ADR-0123, AC-175): the route probe, callable BEFORE the design approval. Written from the criterion before the code. Read-only: the only
++// input is the sandbox preflight receipt the host already has (an injected reader here); it never launches a child, and only a readable receipt decides.
++const RECEIPT = "/probe/receipt.json";
++const receiptText = (fields) => JSON.stringify({ schema: "pipeline.codex-sandbox-preflight.v1", eligibility: "intermediate", terminalCode: "ok", ...fields });
++const probe = (input) => assuranceModule.probeCriticRoute({ trigger: "T1", receiptPath: RECEIPT, ...input });
++const SHA = /^[a-f0-9]{64}$/u;
++
++test("TF2-P1: a Codex host whose sandbox receipt is insufficient is probed as needing the fallback, with the acknowledgement the design signature can carry", () => {
++  assert.equal(typeof assuranceModule.probeCriticRoute, "function");
++  for (const fields of [{ eligibility: "none", terminalCode: "child-stdio-error" }, { terminalCode: "child-stdio-error" }, { eligibility: "weak" }]) {
++    const result = probe({ runner: "codex", readText: () => receiptText(fields) });
++    assert.equal(result.schema, "pipeline.critic-route-probe.v1");
++    assert.equal(result.fallbackNeeded, true, JSON.stringify(fields));
++    assert.equal(result.expectedIndependence, "caller-authored-fallback");
++    assert.equal(result.launchRoute.agentType, "default");
++    assert.match(result.probeSha256, SHA);
++    assert.deepStrictEqual({ ...result.criticFallbackAck }, { route: "codex:caller-authored-fallback", probeSha256: result.probeSha256 });
++    assert.ok(Object.isFrozen(result));
++  }
++  assert.equal(probe({ runner: "codex", readText: () => "not json" }).fallbackNeeded, true, "a receipt that is no preflight receipt resolves to default, as the launch route does");
++});
++
++test("TF2-P2: a usable sandbox, a native runner or no decision never yields an acknowledgement; only a readable receipt decides", () => {
++  const sandboxed = probe({ runner: "codex", readText: () => receiptText({}) });
++  assert.equal(sandboxed.fallbackNeeded, false);
++  assert.equal(sandboxed.expectedIndependence, "source-issued-origin");
++  assert.deepStrictEqual({ ...sandboxed.launchRoute }, { agentType: "critic-high-risk", sandboxed: true });
++  assert.equal(sandboxed.criticFallbackAck, null);
++  assert.equal(probe({ runner: "codex", trigger: "T3", readText: () => receiptText({}) }).launchRoute.agentType, "critic", "the high-risk role only for the critical triggers");
++  for (const runner of ["claude", "antigravity"]) {
++    const native = probe({ runner });
++    assert.equal(native.fallbackNeeded, false, runner);
++    assert.equal(native.criticFallbackAck, null);
++  }
++  const undecided = [
++    probe({ runner: "codex", receiptPath: undefined }),
++    probe({ runner: "codex", receiptPath: "relative/receipt.json" }),
++    probe({ runner: "codex", readText: () => { throw new Error("EACCES"); } }),
++    probe({ runner: "unknown" }),
++    probe({ runner: 7 }),
++  ];
++  for (const result of undecided) {
++    assert.equal(result.fallbackNeeded, "unknown", JSON.stringify(result));
++    assert.equal(result.expectedIndependence, null);
++    assert.equal(result.criticFallbackAck, null, "nothing undecided is ever acknowledged");
++  }
++  assert.equal(probe({ runner: "codex", receiptPath: undefined }).launchRoute.reason, "no-receipt");
++});
++
++test("TF2-P3: the probe digest binds the decision (runner, role, route, reason), not the machine path, and is stable", () => {
++  const insufficient = (path, fields = { eligibility: "none" }) => probe({ runner: "codex", receiptPath: path, readText: () => receiptText(fields) });
++  const a = insufficient("/one/receipt.json");
++  assert.equal(a.probeSha256, insufficient("/another/place/receipt.json").probeSha256, "the receipt path is machine-specific and not part of the digest");
++  assert.equal(a.probeSha256, insufficient("/one/receipt.json").probeSha256);
++  assert.notEqual(a.probeSha256, insufficient("/one/receipt.json", { terminalCode: "child-stdio-error" }).probeSha256, "another reason is another probe");
++  assert.notEqual(a.probeSha256, probe({ runner: "codex", trigger: "T3", readText: () => receiptText({ eligibility: "none" }) }).probeSha256, "another role is another probe");
++  assert.equal(JSON.stringify(a).includes("/one/"), false, "no machine path in the probe");
++});
++
++test("TF2-P4: the probe never throws on any input", () => {
++  for (const input of [undefined, null, 7, "x", [], { runner: {} }, { runner: "codex", trigger: {}, receiptPath: 5 }, { runner: "codex", readText: 5, receiptPath: RECEIPT }]) {
++    const result = assuranceModule.probeCriticRoute(input);
++    assert.equal(result.schema, "pipeline.critic-route-probe.v1");
++    assert.ok(["unknown", true, false].includes(result.fallbackNeeded));
++    if (result.fallbackNeeded !== true) assert.equal(result.criticFallbackAck, null);
++  }
++});
++
++test("TF2-P5: a design-signed acknowledgement for the planned route removes the separate close acknowledgement from the notice; another route changes nothing", () => {
++  const covered = { route: "codex:caller-authored-fallback", probeSha256: "b".repeat(64) };
++  const base = describe({ runner: "codex", launchRoute: DEFAULT_ROUTE });
++  assert.equal(base.closeAcknowledgement.required, true);
++  const result = describe({ runner: "codex", launchRoute: DEFAULT_ROUTE, designFallbackAck: covered });
++  assert.equal(result.closeAcknowledgement.required, false);
++  assert.equal(result.closeAcknowledgement.coveredByDesignSignature, true);
++  assert.match(result.notice, /design signature/u);
++  assert.equal(result.notice.includes("approve-critic-acknowledgement"), false, "no separate command is asked for");
++  assert.equal(result.expected.independence, "caller-authored-fallback", "the label itself is never upgraded");
++  assert.equal(/independent/iu.test(JSON.stringify(result)), false);
++  for (const designFallbackAck of [{ route: "claude:caller-authored-fallback", probeSha256: "b".repeat(64) }, { route: 5 }, null, "x"]) {
++    assert.deepStrictEqual(describe({ runner: "codex", launchRoute: DEFAULT_ROUTE, designFallbackAck }), base, JSON.stringify(designFallbackAck));
++  }
++  assert.deepStrictEqual(describe({ runner: "claude", designFallbackAck: covered }), describe({ runner: "claude" }), "a native route needs none and states none");
++  assert.deepStrictEqual(describe({ runner: "codex", designFallbackAck: covered }), describe({ runner: "codex" }), "an undecided route is not covered by an acknowledgement of another decision");
++});
++
++test("TF2-P6: the Critic preflight imports this module, so its imports stay read-only: no design approval, state or private-store module", () => {
++  const source = readFileSync(new URL("./critic-route-assurance.mjs", import.meta.url), "utf8");
++  const imports = [...source.matchAll(/^import\s[^;]*from\s+"([^"]+)";/gmu)].map((match) => match[1]).sort();
++  assert.deepStrictEqual(imports, ["./codex-critic-launch-route.mjs", "node:crypto"]);
++});
+diff --git a/plugins/pipeline-core/lib/design-approval-binding.mjs b/plugins/pipeline-core/lib/design-approval-binding.mjs
+index acff39403..1972556dc 100644
+--- a/plugins/pipeline-core/lib/design-approval-binding.mjs
++++ b/plugins/pipeline-core/lib/design-approval-binding.mjs
+@@ -62,13 +62,18 @@ const BINDING_REQUIRED_KEYS = ["schema", "featureId", "sources", "reviewReceipts
+ // Late binding of the PRD and the Spec: `sealPlanSha256` is the digest of the prepared seal plan of a draft package. It sits
+ // inside the binding, so the binding digest (the intent's subject) and therefore the one PO signature cover it. A package
+ // without a seal plan carries no such key and its binding, digest and intent are byte-identical to before.
+-const BINDING_OPTIONAL_KEYS = ["unreviewedSourceDelta", "pathRebind", "sealPlanSha256"];
++// TF2 (C66, ADR-0123, AC-175): `criticFallbackAck` ({ route, probeSha256 }) is the PO's acknowledgement, given with the one design signature, that the Critic route
++// probed before the approval will run as the caller-authored fallback. Added exactly like `sealPlanSha256`: absent for every earlier binding, whose digest, intent
++// and signature are therefore byte-identical to before.
++const BINDING_OPTIONAL_KEYS = ["unreviewedSourceDelta", "pathRebind", "sealPlanSha256", "criticFallbackAck"];
+ const REQUEST_KEYS = ["schema", "binding", "bindingSha256", "approvalIntent"];
+ const CREATE_BINDING_KEYS = ["featureId", "receipts", "currentSources"];
+-const CREATE_BINDING_OPTIONAL_KEYS = ["sealPlanSha256"];
++const CREATE_BINDING_OPTIONAL_KEYS = ["sealPlanSha256", "criticFallbackAck"];
+ const CREATE_REQUEST_KEYS = ["binding", "candidate"];
+ const VERIFY_KEYS = ["request", "featureId", "receipts", "currentSources"];
+-const VERIFY_OPTIONAL_KEYS = ["sealPlanSha256"];
++const VERIFY_OPTIONAL_KEYS = ["sealPlanSha256", "criticFallbackAck"];
++const ACK_ROUTE = /^[a-z][a-z0-9-]{0,31}:[a-z][a-z0-9-]{0,63}$/u;
++const PACKET_ID = /^[a-f0-9]{32}$/u;
+ 
+ /** Exact required keys plus any subset of the optional keys (no other key, no undefined value). */
+ function hasKeysWithOptional(value, required, optional) {
+@@ -175,9 +180,15 @@ function isValidBinding(binding) {
+   }
+   if (Object.hasOwn(binding, "pathRebind") && !isPathRebind(binding.pathRebind, binding.sources)) return false;
+   if (Object.hasOwn(binding, "sealPlanSha256") && !isSha(binding.sealPlanSha256)) return false;
++  if (Object.hasOwn(binding, "criticFallbackAck") && !isCriticFallbackAck(binding.criticFallbackAck)) return false;
+   return true;
+ }
+ 
++/** The closed acknowledgement: exactly { route: "<runner>:<receipt label>", probeSha256 }. */
++function isCriticFallbackAck(value) {
++  return hasExactKeys(value, ["route", "probeSha256"]) && typeof value.route === "string" && ACK_ROUTE.test(value.route) && isSha(value.probeSha256);
++}
++
+ /** The closed rebind record: exactly two distinct safe directories, the second being where the bound sources now sit. */
+ function isPathRebind(value, sources) {
+   if (!hasExactKeys(value, ["fromDir", "toDir"]) || !isSafePath(value.fromDir) || !isSafePath(value.toDir) || value.fromDir === value.toDir) return false;
+@@ -243,7 +254,8 @@ const copySources = (sources) => ({
+ export function createDesignApprovalBinding(input) {
+   if (!hasKeysWithOptional(input, CREATE_BINDING_KEYS, CREATE_BINDING_OPTIONAL_KEYS) || !isFeatureId(input.featureId) || !Array.isArray(input.receipts)) return refuse("DAB-SHAPE");
+   if (Object.hasOwn(input, "sealPlanSha256") && !isSha(input.sealPlanSha256)) return refuse("DAB-SHAPE");
+-  const { featureId, receipts, currentSources, sealPlanSha256 } = input;
++  if (Object.hasOwn(input, "criticFallbackAck") && !isCriticFallbackAck(input.criticFallbackAck)) return refuse("DAB-SHAPE");
++  const { featureId, receipts, currentSources, sealPlanSha256, criticFallbackAck } = input;
+ 
+   const summaries = [];
+   const receiptCauses = [];
+@@ -282,6 +294,7 @@ export function createDesignApprovalBinding(input) {
+     if (delta.length > 0) binding.unreviewedSourceDelta = delta;
+   }
+   if (sealPlanSha256 !== undefined) binding.sealPlanSha256 = sealPlanSha256;
++  if (criticFallbackAck !== undefined) binding.criticFallbackAck = { route: criticFallbackAck.route, probeSha256: criticFallbackAck.probeSha256 };
+   const validated = validateDesignApprovalBinding(binding);
+   if (!validated.ok) return validated;
+   return { ok: true, binding, bindingSha256: validated.bindingSha256 };
+@@ -324,6 +337,48 @@ export function describeOpenReviewFindings(binding, policyRounds = 3) {
+   return [`open review findings: the last allowed readiness round (round ${round} of ${policyRounds}) left ${ids.length} blocking finding${ids.length === 1 ? "" : "s"} open (${ids.join(", ")}); signing accepts ${ids.length === 1 ? "it" : "them"} knowingly, declining sends the design back`];
+ }
+ 
++/**
++ * TF2: what the human sees before signing about the Critic fallback the signature also acknowledges: one sentence, read from the signed binding itself so it
++ * cannot drift from what is signed. Pure; `[]` when the binding carries none (or a malformed one).
++ */
++export function describeCriticFallbackAck(binding) {
++  const ack = field(binding, "criticFallbackAck");
++  if (!isCriticFallbackAck(ack)) return [];
++  return [`critic fallback: the Critic route probed for this design will run as ${ack.route} (protected by instruction only, history inherited); signing also acknowledges that route (probe ${ack.probeSha256.slice(0, 12)}), so the close asks for no separate acknowledgement unless the route observed at Critic time differs`];
++}
++
++/**
++ * TF2: the validated acknowledgement of a binding with the binding's digest, or null (no field, an invalid binding or no object). The close compares the digest
++ * with the one the stored design approval signed.
++ * @returns {{ route: string, probeSha256: string, bindingSha256: string } | null}
++ */
++export function criticFallbackAckOfBinding(binding) {
++  const validated = validateDesignApprovalBinding(binding);
++  if (!validated.ok || !Object.hasOwn(binding, "criticFallbackAck")) return null;
++  return { route: binding.criticFallbackAck.route, probeSha256: binding.criticFallbackAck.probeSha256, bindingSha256: validated.bindingSha256 };
++}
++
++/**
++ * TF2: the acknowledgement the one design signature carries, offered to the close in place of the separate approve-critic-acknowledgement record, only when the
++ * route observed at Critic time (`runner` of the consumed packet's route + the receipt's `independence`, joined as `<runner>:<independence>`) is exactly the
++ * acknowledged one. The binding must validate and its digest must be the one the stored design approval signed; the approval mode (signature or chat) is
++ * carried, never upgraded. Else null, and the close asks for the separate acknowledgement as before. Pure; never throws. It lives here, not in the
++ * assurance module, because the Critic preflight imports that module and its import closure must stay read-only.
++ */
++export function criticFallbackAckAtClose(input) {
++  try {
++    const { planApproval, packetId, runner, independence } = input;
++    if (typeof packetId !== "string" || !PACKET_ID.test(packetId) || typeof runner !== "string" || independence !== "caller-authored-fallback") return null;
++    const approval = planApproval?.designApproval;
++    const ack = criticFallbackAckOfBinding(planApproval?.designApprovalBinding);
++    if (ack === null || ack.route !== `${runner}:${independence}` || approval?.bindingSha256 !== ack.bindingSha256) return null;
++    const mode = approval.mode === "signature" ? "design-signature" : approval.mode === "chat" ? "design-chat-attributed-unattested" : null;
++    if (mode === null || typeof approval.approvedBy !== "string" || typeof approval.approvedAt !== "string") return null;
++    return Object.freeze({ kind: "critic-fallback-design-signature-ack", packetId, route: ack.route, probeSha256: ack.probeSha256, bindingSha256: ack.bindingSha256,
++      approvedBy: approval.approvedBy, approvedAt: approval.approvedAt, mode });
++  } catch { return null; }
++}
++
+ // ----------------------------------------------------------------------------- request
+ 
+ /** The approval intent over a binding; null when createPoApprovalIntent rejects the candidate or a field. */
+@@ -375,7 +430,7 @@ export function createDesignApprovalRequest(input) {
+  */
+ export function verifyDesignApprovalRequest(input) {
+   if (!hasKeysWithOptional(input, VERIFY_KEYS, VERIFY_OPTIONAL_KEYS)) return refuse("DAB-SHAPE");
+-  const { request, featureId, receipts, currentSources, sealPlanSha256 } = input;
++  const { request, featureId, receipts, currentSources, sealPlanSha256, criticFallbackAck } = input;
+ 
+   // (1) the request is closed and its binding is a valid binding
+   if (!hasExactKeys(request, REQUEST_KEYS) || request.schema !== DESIGN_APPROVAL_REQUEST_SCHEMA || !isSha(request.bindingSha256)) return refuse("DAB-SHAPE");
+@@ -393,7 +448,7 @@ export function verifyDesignApprovalRequest(input) {
+   if (request.binding.featureId !== featureId) return refuse("DAB-REVIEW-CHAIN", [CHAIN_BINDING_CODE]);
+ 
+   // (4) recompute the binding from the receipts and sources as they are now
+-  const recomputed = createDesignApprovalBinding({ featureId, receipts, currentSources, ...(sealPlanSha256 === undefined ? {} : { sealPlanSha256 }) });
++  const recomputed = createDesignApprovalBinding({ featureId, receipts, currentSources, ...(sealPlanSha256 === undefined ? {} : { sealPlanSha256 }), ...(criticFallbackAck === undefined ? {} : { criticFallbackAck }) });
+   if (!recomputed.ok) return recomputed;
+ 
+   // (5) the request's binding and digest are exactly the recomputed ones
+diff --git a/plugins/pipeline-core/lib/design-approval-binding.test.mjs b/plugins/pipeline-core/lib/design-approval-binding.test.mjs
+index ecdc66544..aefa45fb2 100644
+--- a/plugins/pipeline-core/lib/design-approval-binding.test.mjs
++++ b/plugins/pipeline-core/lib/design-approval-binding.test.mjs
+@@ -1160,3 +1160,120 @@ test("CGR-03d: the design signing description puts that statement before the com
+   assert.ok(statement < source.indexOf("complete bounded design binding follows"));
+   assert.match(source.slice(statement, statement + 80), /physicalRequest\.binding/u, "it describes the binding the request carries, which the signature covers");
+ });
++
++// ---------------------------------------------------------------------------
++// TF2 (C66, ADR-0123, AC-175): the optional Critic fallback acknowledgement. Written from the criterion before the code: the ONE design
++// signature covers a Critic fallback acknowledgement when the route probe shows the fallback will be needed; the close accepts it in place of a
++// separate acknowledgement only when the route observed at Critic time is the acknowledged one; a binding without the field is byte-identical.
++// ---------------------------------------------------------------------------
++
++const TF2_ACK = Object.freeze({ route: "codex:caller-authored-fallback", probeSha256: digestOf("tf2-probe") });
++// Digest of the unedited code's binding over passScenario(): the key is added the way sealPlanSha256 was, so no existing signature changes.
++const TF2_PASS_BINDING_SHA256 = "599b8e05085553cad91820b141685174a81d7205e8ce044d634fcc940b4dee3c";
++const TF2_PACKET = "a".repeat(32);
++
++test("TF2-1: a binding without the acknowledgement is byte-identical to before (digest pinned), and an undefined value is refused like sealPlanSha256", () => {
++  const made = mustCreate(passScenario());
++  assert.equal(made.bindingSha256, TF2_PASS_BINDING_SHA256);
++  assert.equal(Object.hasOwn(made.binding, "criticFallbackAck"), false);
++  assertRefusal(create(passScenario(), { criticFallbackAck: undefined }), "DAB-SHAPE");
++});
++
++test("TF2-2: the acknowledgement sits inside the binding, so the binding digest, the intent and the one signature cover it, and verify recomputes it", () => {
++  const scenario = passScenario();
++  const plain = mustCreate(scenario);
++  const withAck = create(scenario, { criticFallbackAck: TF2_ACK });
++  assert.equal(withAck.ok, true, JSON.stringify(withAck));
++  assert.deepStrictEqual(withAck.binding.criticFallbackAck, TF2_ACK);
++  assert.notEqual(withAck.bindingSha256, plain.bindingSha256);
++  assert.equal(validateDesignApprovalBinding(withAck.binding).bindingSha256, withAck.bindingSha256);
++  const request = mustRequest(withAck);
++  assert.equal(request.request.approvalIntent.value.subjectSha256, withAck.bindingSha256, "the intent subject is the digest of the binding that carries it");
++  assert.notEqual(request.intentSha256, mustRequest(plain).intentSha256);
++  assert.equal(verify(request.request, scenario, { criticFallbackAck: TF2_ACK }).ok, true);
++  assertRefusal(verify(request.request, scenario), "DAB-BINDING-DRIFT", [], "a request that carries it is not verified as one that does not");
++  assertRefusal(verify(request.request, scenario, { criticFallbackAck: { ...TF2_ACK, probeSha256: digestOf("other-probe") } }), "DAB-BINDING-DRIFT", [], "another probe digest");
++  assert.equal(verify(mustRequest(plain).request, scenario).ok, true, "a plain request still verifies unchanged");
++  assertRefusal(verify(mustRequest(plain).request, scenario, { criticFallbackAck: TF2_ACK }), "DAB-BINDING-DRIFT", [], "an acknowledgement the signed binding does not carry");
++});
++
++test("TF2-3: the acknowledgement is a closed object { route, probeSha256 }; every other shape is DAB-SHAPE at create and at validate", () => {
++  const bad = [
++    null, "codex:caller-authored-fallback", [], {}, { route: TF2_ACK.route }, { probeSha256: TF2_ACK.probeSha256 },
++    { ...TF2_ACK, extra: 1 }, { ...TF2_ACK, probeSha256: "xyz" }, { ...TF2_ACK, probeSha256: TF2_ACK.probeSha256.toUpperCase() },
++    { ...TF2_ACK, route: "" }, { ...TF2_ACK, route: "Codex:caller-authored-fallback" }, { ...TF2_ACK, route: "codex" }, { ...TF2_ACK, route: 7 },
++  ];
++  for (const ack of bad) assertRefusal(create(passScenario(), { criticFallbackAck: ack }), "DAB-SHAPE", [], JSON.stringify(ack));
++  const goodMade = create(passScenario(), { criticFallbackAck: TF2_ACK });
++  assert.equal(goodMade.ok, true, "the closed object itself is accepted");
++  const good = goodMade.binding;
++  for (const ack of bad) assertRefusal(validateDesignApprovalBinding({ ...good, criticFallbackAck: ack }), "DAB-SHAPE", [], `validate ${JSON.stringify(ack)}`);
++});
++
++test("TF2-4: the signing description names the acknowledgement in one sentence, read from the binding; nothing is stated without it", () => {
++  const scenario = passScenario();
++  assert.equal(typeof bindingModule.describeCriticFallbackAck, "function");
++  assert.deepStrictEqual(bindingModule.describeCriticFallbackAck(mustCreate(scenario).binding), []);
++  assert.deepStrictEqual(bindingModule.describeCriticFallbackAck(null), []);
++  assert.deepStrictEqual(bindingModule.describeCriticFallbackAck({ criticFallbackAck: { route: 5 } }), [], "a malformed value states nothing");
++  const lines = bindingModule.describeCriticFallbackAck(create(scenario, { criticFallbackAck: TF2_ACK }).binding);
++  assert.equal(lines.length, 1);
++  assert.match(lines[0], /codex:caller-authored-fallback/u);
++  assert.ok(lines[0].includes(TF2_ACK.probeSha256.slice(0, 12)), "the probe digest the signature binds is named");
++  assert.match(lines[0], /instruction/iu, "protected by instruction only, never upgraded");
++  assert.equal(/independent/iu.test(lines[0]), false, "wording is never upgraded");
++  assert.equal((lines[0].match(/\. /gu) ?? []).length, 0, "one sentence");
++});
++
++test("TF2-5: criticFallbackAckOfBinding returns the validated acknowledgement with the binding digest, or null", () => {
++  assert.equal(typeof bindingModule.criticFallbackAckOfBinding, "function");
++  const withAck = create(passScenario(), { criticFallbackAck: TF2_ACK });
++  assert.deepStrictEqual(bindingModule.criticFallbackAckOfBinding(withAck.binding), { route: TF2_ACK.route, probeSha256: TF2_ACK.probeSha256, bindingSha256: withAck.bindingSha256 });
++  assert.equal(bindingModule.criticFallbackAckOfBinding(mustCreate(passScenario()).binding), null);
++  assert.equal(bindingModule.criticFallbackAckOfBinding(null), null);
++  assert.equal(bindingModule.criticFallbackAckOfBinding({ ...withAck.binding, criticFallbackAck: { route: "x" } }), null, "an invalid binding yields no acknowledgement");
++  assert.equal(bindingModule.criticFallbackAckOfBinding({ ...withAck.binding, verdict: "open-findings" }), null);
++});
++
++function tf2Plan(mode = "signature", overrides = {}) {
++  const made = create(passScenario(), { criticFallbackAck: TF2_ACK });
++  const designApproval = { schema: "pipeline.design-approval.v1", mode, approvedBy: "the-po", approvedAt: "2026-11-26T10:00:00.000Z", bindingSha256: made.bindingSha256, intentSha256: digestOf("intent"), proofSha256: null, proof: null };
++  return { made, planApproval: { designApprovalBinding: made.binding, designApproval, ...overrides } };
++}
++
++test("TF2-6: the close accepts the design-signed acknowledgement only for the route observed at Critic time, with the approval mode never upgraded", () => {
++  assert.equal(typeof bindingModule.criticFallbackAckAtClose, "function");
++  const { made, planApproval } = tf2Plan();
++  const at = (overrides = {}, plan = planApproval) => bindingModule.criticFallbackAckAtClose({ planApproval: plan, packetId: TF2_PACKET, runner: "codex", independence: "caller-authored-fallback", ...overrides });
++  assert.deepStrictEqual({ ...at() }, { kind: "critic-fallback-design-signature-ack", packetId: TF2_PACKET, route: TF2_ACK.route, probeSha256: TF2_ACK.probeSha256, bindingSha256: made.bindingSha256, approvedBy: "the-po", approvedAt: "2026-11-26T10:00:00.000Z", mode: "design-signature" });
++  assert.equal(at({}, tf2Plan("chat").planApproval).mode, "design-chat-attributed-unattested", "a chat approval stays attributed, never a signature");
++  assert.equal(at({ runner: "claude" }), null, "another runner's fallback is another route: the separate acknowledgement is asked");
++  assert.equal(at({ runner: "antigravity" }), null);
++  assert.equal(at({ independence: "source-issued-origin" }), null);
++  assert.equal(at({ independence: undefined }), null);
++  assert.equal(at({ packetId: "nope" }), null);
++});
++
++test("TF2-7: the close never accepts what the signature does not cover: no field, a digest mismatch, a tampered binding or unreadable input", () => {
++  const { planApproval } = tf2Plan();
++  const at = (plan) => bindingModule.criticFallbackAckAtClose({ planApproval: plan, packetId: TF2_PACKET, runner: "codex", independence: "caller-authored-fallback" });
++  const plain = mustCreate(passScenario());
++  assert.equal(at({ designApprovalBinding: plain.binding, designApproval: { ...planApproval.designApproval, bindingSha256: plain.bindingSha256 } }), null, "a binding without the field (every earlier approval) behaves as before");
++  assert.equal(at({ ...planApproval, designApproval: { ...planApproval.designApproval, bindingSha256: digestOf("another-binding") } }), null);
++  assert.equal(at({ designApprovalBinding: { ...planApproval.designApprovalBinding, criticFallbackAck: { ...TF2_ACK, probeSha256: digestOf("forged") } }, designApproval: planApproval.designApproval }), null, "the approved digest no longer matches");
++  assert.equal(at({ ...planApproval, designApproval: null }), null);
++  assert.equal(at({ ...planApproval, designApproval: { ...planApproval.designApproval, mode: "unknown" } }), null);
++  for (const plan of [null, undefined, {}, [], "x", { designApprovalBinding: null, designApproval: null }]) assert.equal(at(plan), null);
++  assert.equal(bindingModule.criticFallbackAckAtClose(undefined), null);
++  assert.equal(bindingModule.criticFallbackAckAtClose(null), null);
++});
++
++test("TF2-8: the close takes the design-signed acknowledgement after the separate one and before refusing, and names a route mismatch", () => {
++  const source = readFileSync(new URL("../scripts/close-coordinator-support.mjs", import.meta.url), "utf8");
++  const separate = source.indexOf("findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt })");
++  const design = source.indexOf("criticFallbackAckAtClose(");
++  const refusal = source.indexOf('fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet');
++  assert.ok(separate > 0 && design > separate && refusal > design, "separate acknowledgement first, then the design signature, then the refusal");
++  assert.match(source, /criticFallbackAckAtClose\(\{[^}]*runner:[^}]*packet\?\.route\?\.runner/u, "the runner comes from the consumed packet's own route, never from the calling session");
++  assert.match(source, /design signature/u, "the refusal names the design signature when its route differs");
++});
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-support.mjs b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+index 626b5e801..d0ea4eac5 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-support.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+@@ -17,6 +17,7 @@ import { walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+ import { criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
+ import { canonicalJson as criticPacketCanonicalJson, readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
+ import { findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
++import { criticFallbackAckAtClose, criticFallbackAckOfBinding } from "../lib/design-approval-binding.mjs";
+ import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionReportLines, requireCriticPoException } from "../lib/critic-po-exception.mjs";
+ import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
+ import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
+@@ -323,7 +324,8 @@ export function assertCriticIndependenceForClose({ root, common, lifecycle }) {
+   const packetId = lifecycle.receipt?.critic?.packetId;
+   let independence;
+   let receipt;
+-  try { receipt = readConsumedCandidateReceipt({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId }).receipt; independence = receipt?.independence; }
++  let packet;
++  try { ({ receipt, packet } = readConsumedCandidateReceipt({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId })); independence = receipt?.independence; }
+   catch (error) { fail("CLOSE-CRITIC-CALLER-AUTHORED", `the consumed Critic receipt of packet ${packetId} could not be read to classify its independence (${error?.code ?? "unreadable"}); repair: restore the consumed receipt or run the Critic review as a fresh native session and finalize without the fallback`); }
+   // C33A: a Critic skipped by a PO exception is reported as such (never as a Critic pass); its bound approval must still verify at the close.
+   if (receipt?.poException !== undefined) {
+@@ -348,7 +350,15 @@ export function assertCriticIndependenceForClose({ root, common, lifecycle }) {
+   // route) admits the identical close; the label stays caller-authored-fallback and travels with the acknowledgement reference.
+   const acknowledgement = findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt });
+   if (acknowledgement !== null) return Object.freeze({ independence, acknowledgement });
+-  fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which satisfies the feature close only at rigor 0 and low risk; found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk;${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: record the PO acknowledgement of this caller-authored Critic for exactly this packet and its candidate with node ${STATE_WRITER} approve-critic-acknowledgement --by <name> --critic-packet ${packetId}, where <name> is the name the PO gives for this command (in signature mode that exact command prints the signing command for this packet, the wait for its proof and the follow-up command: hand the PO only the signing command, the PO reports nothing back, then run the wait and the follow-up yourself), then run the identical close command again; a runner whose Critic subagent stop issues the Source return record needs no acknowledgement`);
++  // TF2 (ADR-0123): the one design signature may already carry that acknowledgement for the route probed before the approval. It is accepted only when the route
++  // observed now (the consumed packet's runner and the receipt's label) is exactly the acknowledged one; otherwise the separate acknowledgement is asked as before.
++  let planApproval = null;
++  try { planApproval = stateSnapshot(root).state.planApproval ?? null; } catch { /* no readable approval: the separate acknowledgement is asked */ }
++  const designAcknowledgement = criticFallbackAckAtClose({ planApproval, packetId, runner: packet?.route?.runner, independence });
++  if (designAcknowledgement !== null) return Object.freeze({ independence, acknowledgement: designAcknowledgement });
++  const designRoute = criticFallbackAckOfBinding(planApproval?.designApprovalBinding)?.route;
++  const routeNote = designRoute === undefined ? "" : ` the design signature acknowledged the route ${designRoute}, which is not the route observed at Critic time (${packet?.route?.runner}:${independence}), so it does not apply;`;
++  fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which satisfies the feature close only at rigor 0 and low risk; found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk;${routeNote}${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: record the PO acknowledgement of this caller-authored Critic for exactly this packet and its candidate with node ${STATE_WRITER} approve-critic-acknowledgement --by <name> --critic-packet ${packetId}, where <name> is the name the PO gives for this command (in signature mode that exact command prints the signing command for this packet, the wait for its proof and the follow-up command: hand the PO only the signing command, the PO reports nothing back, then run the wait and the follow-up yourself), then run the identical close command again; a runner whose Critic subagent stop issues the Source return record needs no acknowledgement`);
+ }
+ 
+ export function startPlan(values) {
