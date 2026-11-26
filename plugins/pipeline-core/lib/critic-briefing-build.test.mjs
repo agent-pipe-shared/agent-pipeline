@@ -135,6 +135,13 @@ test("the vendored template copy stays byte-identical to the canonical one", () 
   assert.equal(readFileSync(fileURLToPath(VENDORED_URL), "utf8"), readFileSync(fileURLToPath(CANONICAL_URL), "utf8"));
 });
 
+test("C66-CT: the Critic template routes plain reads to Read/Grep/Glob and grades an orchestrator-attested record by runner witness", () => {
+  assert.match(TEMPLATE, /plain reads of repository files use Read, Grep and Glob, not composed Bash/u);
+  assert.match(TEMPLATE, /on ANY round, when the runner has no host witness for a child's writes \(Antigravity today\)/u);
+  assert.match(TEMPLATE, /orchestrator-attested record grade `trajectory_verdict` as `consistent` with the attestation disclosed/u);
+  assert.match(TEMPLATE, /On Claude Code and Codex an orchestrator-attested record comes from a recovery commit and keeps its current grading/u);
+});
+
 test("C34-DELTA: Re-Critic delta rounds (ordinal >= 2) scope AC_IDS to the correction diff, bind stripped dispatch records, and trigger zero contamination findings", () => {
   const deltaPreflight = {
     ...preflight(),

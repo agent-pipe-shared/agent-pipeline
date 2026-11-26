@@ -106,7 +106,9 @@ USAGE (Elephant)
    consume a narrative, continue the review, or issue a substantive pass/fail
    judgment.
 4. Standard level: dispatch as read-only session subagent (tools:
-   Read/Grep/Glob + git diff/log via Bash; no memory, no write tools). T1 uses
+   Read/Grep/Glob + git diff/log via Bash; no memory, no write tools).
+   In every case plain reads of repository files use Read, Grep and Glob, not composed Bash
+   (the closed shell grammar refuses composed reads and each refusal spends budget). T1 uses
    the same fresh session lane (route per MP-07: review tier; the higher-capability
    tier only for the one batched critical architecture/security Critic).
    `claude -p --bare` and corresponding runner-native launchers are optional
@@ -450,6 +452,8 @@ every claim in the report — then answer it from the artifacts, not from
 goodwill. Argue to learn, not to win.
 
 **Delta-round Re-Critic delta boundary (mandatory when `Re-critic (MP-07)` and `Review ordinal` >= 2 are present):** examine ONLY the enumerated correction commits (`FIRST_SHA^..LAST_SHA`), their fixes, and direct regressions in touched call paths. Read unchanged direct contracts only to understand the delta; do NOT reopen untouched cleared areas, do NOT run another whole-spec/current-artifact hunt, and do NOT flag "listed files untouched" outside this correction diff. When `DISPATCH_LIST_PATH` carries no stripped record on a Re-Critic delta round whose commits carry valid `Dispatch:` trailers and passing deterministic `EVIDENCE_PATHS` checks, grade `trajectory_verdict` as `consistent` (disclosing trailer-based authorship verification in `trajectory_evidence`), never `not verifiable` solely for absent stripped projections.
+
+**Orchestrator-attested record (any round):** on ANY round, when the runner has no host witness for a child's writes (Antigravity today), valid `Dispatch:` trailers plus an orchestrator-attested record grade `trajectory_verdict` as `consistent` with the attestation disclosed in `trajectory_evidence` (the record never claims a host observation). On Claude Code and Codex an orchestrator-attested record comes from a recovery commit and keeps its current grading (it still draws a warning).
 
 Hunt systematically, in this order:
 
