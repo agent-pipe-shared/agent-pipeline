@@ -29,6 +29,7 @@ const scriptPath = (name) => join(HERE, name);
 const SELF = fileURLToPath(import.meta.url);
 const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
+const SOURCE_READER_CHECKER = "harness/scripts/check-doc-reader-binding.mjs";
 const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
 
 export const PREPARE_DISPATCH_HELP = `Usage:
@@ -530,11 +531,22 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
     return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: "reader-review requires --feature and a 40-hex --candidate", repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
   }
   const runCmd = deps.runCommand ?? ((exe, argv) => spawnSync(exe, argv, { cwd: root, encoding: "utf8", maxBuffer: 1 << 22 }));
+  // C66: the candidate must name a real commit of --root; a mistyped or invented 40-hex id used to pass straight into the plan.
+  const known = runCmd("git", ["-C", root, "cat-file", "-e", `${candidate}^{commit}`]);
+  if (known?.status !== 0) {
+    return stopped("reader-review", "arguments", { code: "PREP-ARGUMENT", reason: `--candidate ${candidate} is not a commit of --root; pass the full id printed by git rev-parse HEAD`, repair: usageRepair("reader-review") }, "PREP-ARGUMENT");
+  }
   let resolvedRelChecker = checkerPath;
   if (resolvedRelChecker === null) {
     const listed = runCmd("git", ["-C", root, "ls-files"]);
     const matches = String(listed.stdout ?? "").split(/\r?\n/u).filter((line) => /(?:^|\/)check-doc-reader-binding\.mjs$/u.test(line));
-    resolvedRelChecker = matches.length === 1 ? matches[0] : null;
+    // C66: a source checkout may also track archived copies of the checker (evidence snapshots); the canonical
+    // harness/scripts path wins there, and any other ambiguity stops instead of silently degrading to the consumer plan.
+    if (matches.length === 1) resolvedRelChecker = matches[0];
+    else if (matches.includes(SOURCE_READER_CHECKER)) resolvedRelChecker = SOURCE_READER_CHECKER;
+    else if (matches.length > 1) {
+      return stopped("reader-review", "checker", { code: "PREP-READER-CHECKER-AMBIGUOUS", reason: `${matches.length} tracked check-doc-reader-binding.mjs files and none at ${SOURCE_READER_CHECKER}`, repair: "pass --checker <repo-relative path of the checker to use>" }, "PREP-READER-CHECKER-AMBIGUOUS");
+    }
   }
   const checker = resolvedRelChecker === null ? null : resolve(root, resolvedRelChecker);
   if (checker === null || !(deps.exists ?? existsSync)(checker)) {
