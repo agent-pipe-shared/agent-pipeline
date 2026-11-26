@@ -1,0 +1,505 @@
+diff --git a/plugins/pipeline-core/lib/critic-generic-batch.mjs b/plugins/pipeline-core/lib/critic-generic-batch.mjs
+index 590d5c405..9abfe1a98 100644
+--- a/plugins/pipeline-core/lib/critic-generic-batch.mjs
++++ b/plugins/pipeline-core/lib/critic-generic-batch.mjs
+@@ -15,6 +15,7 @@ import { canonicalJson, sha256, readConsumedSessionAdmission } from "./critic-pa
+ import { normalizePacketPath, inspectCandidatePacket, inspectClaimedCandidatePacket } from "./critic-packet-checkout.mjs";
+ import { readCriticCourseAdmission } from "./critic-course-admission.mjs";
+ import { receiptMatchesVerdict } from "./critic-round-pass.mjs";
++import { keptReturnsOfReleasedPackets } from "./critic-packet-release.mjs";
+ import { CORRECTION, DECLARATION, GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, HELD_LOCK_DETAIL, ID, LEGACY_CORRECTION_KEY, LOCK_OWNER_FILE, MAX_BATCH_DELTA_ORDINAL, MEMBER, OID, REGISTRATION, SHA, aclPlatform, assertNamespace, boundIndex, compare, directory, eq, exact, fail, genericCriticBatchIo, hostIdentity, indexPath, indexValue, invoke, lockOwnerRecord, logical, packetConsumed, packetDigest, paths, physicalStep, procStartTicks, readLockOwner, ref, registration, releaseActionsOf, reservationAt, reservationFile, reservations, shape, stableJson, unlocked, writeLockOwner } from "./critic-generic-batch-support.mjs";
+ 
+ export { GENERIC_CRITIC_BATCH_SCHEMA, GENERIC_CRITIC_BATCH_V2_SCHEMA, GENERIC_CRITIC_MEMBER_SCHEMA, GENERIC_CRITIC_RESERVATION_SCHEMA, GenericCriticBatchError, genericCriticBatchIo } from "./critic-generic-batch-support.mjs";
+@@ -661,12 +662,23 @@ function ownerReleaseActions(c, batchRefs) {
+   } catch { return []; }
+ }
+ 
++// C66 CD1 (2): the packets a batch released (the reservation file is renamed on release) and the usable Source returns those packets kept as lineage (their release audit names them).
++const releasedPacketIdsOf = dir => [...new Set(readdirSync(dir).map(name => /^released-([a-f0-9]{32})-.+-admission\.json$/u.exec(name)?.[1]).filter(Boolean))].sort();
++function keptReturnsOfBatches(c, batchRefs) {
++  try {
++    const ids = [];
++    for (const batchRef of new Map(batchRefs.map(b => [canonicalJson(b), b])).values()) ids.push(...releasedPacketIdsOf(registration(c, ref(batchRef)).dir));
++    return keptReturnsOfReleasedPackets({ controlRoot: c.controlRoot, packetIds: [...new Set(ids)] });
++  } catch { return []; }
++}
++const keptReturnsDetail = kept => `The review unit's logical work ids are owned by an earlier batch whose released round kept ${kept.length} usable Critic return(s) (packet ${[...new Set(kept.map(k => k.packetId))].join(", ")}, entries ${[...new Set(kept.map(k => k.entryId))].join(", ")}): they are lineage, not a free slot, and the batch is not retired silently. A new full round over this work discards them and is the Coordinator's explicit decision: say so with "confirmFullRound": true in the admit request. The read-only inspect-course-takeover verb lists the kept returns first; otherwise continue the earlier review as a delta round over the corrected paths once its round is registered.`;
++
+ function featureOwnership(c, courseKey, work) {
+   const hits = work.map(id => indexPath(c, "logical", id)).filter(p => existsSync(p)).map(p => stableJson(p));
+   const origin=indexPath(c,"origins",{kind:"feature-course",courseKey});
+   if (!hits.length) { if(existsSync(origin))fail("CGB-CONFLICT");return null; }
+   const batchRef = ref(hits[0].batchRef);
+-  const conflict = () => { const actions = ownerReleaseActions(c, hits.map(h => h.batchRef)); fail("CGB-CONFLICT", TAKEOVER_DETAIL + releaseActionsText(actions), actions.length > 0 ? actions : null); };
++  const conflict = () => { const actions = ownerReleaseActions(c, hits.map(h => h.batchRef)); const kept = keptReturnsOfBatches(c, hits.map(h => h.batchRef)); fail("CGB-CONFLICT", (kept.length > 0 ? keptReturnsDetail(kept) : TAKEOVER_DETAIL) + releaseActionsText(actions), actions.length > 0 ? actions : null); };
+   if (hits.length !== work.length || !hits.every(h => eq(h.batchRef, batchRef))) conflict();
+   const registered = registration(c, batchRef);
+   if (registered.value.schema !== GENERIC_CRITIC_BATCH_V2_SCHEMA
+@@ -704,7 +716,10 @@ function takeoverState(c, courseKey, work, courseHistoryRegistered, registeredRo
+   facts.allPacketsConsumed = rows.length > 0 && rows.every(x => packetConsumed(c, x.packetId));
+   facts.openPacketIds = rows.filter(x => !packetConsumed(c, x.packetId)).map(x => x.packetId);
+   // A packet release renames its reservation to released-<packetId>-<name>; those packets reviewed nothing the course keeps.
+-  facts.releasedPacketIds = [...new Set(readdirSync(r.dir).map(name => /^released-([a-f0-9]{32})-.+-admission\.json$/u.exec(name)?.[1]).filter(Boolean))].sort();
++  facts.releasedPacketIds = releasedPacketIdsOf(r.dir);
++  // C66 CD1 (2): usable returns a released packet kept stay named by the inspection and the supersede audit (only when there are any: the facts and their digest are unchanged otherwise).
++  const keptReturns = keptReturnsOfReleasedPackets({ controlRoot: c.controlRoot, packetIds: facts.releasedPacketIds });
++  if (keptReturns.length > 0) facts.keptReturns = keptReturns;
+   if (facts.originKind === "feature-course" && facts.originTargets[0].courseKey === courseKey) {
+     // Same course key: only the rounds above the registered lineage (the unregistrable tail) may be retired; without the count, nothing is.
+     if (registeredRounds === null) return done("CGB-TAKEOVER-COURSE");
+@@ -781,13 +796,13 @@ export function supersedeFeatureCourseTakeover(input) {
+             { from: `members/${x.memberSha256}.complete.json`, to: `members/${x.memberSha256}.complete.json` }]);
+           audit = { schema: "pipeline.critic-feature-course-takeover-audit.v1", digestSha256: input.digestSha256, courseKey: input.courseKey, reason: input.reason,
+             batchRef: state.facts.batchRef, registrationSchema: state.facts.registrationSchema, originKind: state.facts.originKind, logicalWorkIds: work, moves: [],
+-            scope: "round", tailOrdinals: state.facts.tailOrdinals, roundMoves, at: new Date().toISOString() };
++            scope: "round", tailOrdinals: state.facts.tailOrdinals, roundMoves, ...(state.facts.keptReturns === undefined ? {} : { keptReturns: state.facts.keptReturns }), at: new Date().toISOString() };
+           durable(auditPath, audit);
+         } else {
+         const moves = [...work.map(id => ({ kind: "logical", file: `${sha256Canonical(id)}.json` })), ...state.facts.originEntries.map(e => ({ kind: "origins", file: e.file }))];
+         audit = { schema: "pipeline.critic-feature-course-takeover-audit.v1", digestSha256: input.digestSha256, courseKey: input.courseKey, reason: input.reason,
+           batchRef: state.facts.batchRef, registrationSchema: state.facts.registrationSchema, originKind: state.facts.originKind, logicalWorkIds: work, moves,
+-          at: new Date().toISOString() };
++          ...(state.facts.keptReturns === undefined ? {} : { keptReturns: state.facts.keptReturns }), at: new Date().toISOString() };
+         durable(auditPath, audit);
+         }
+       }
+diff --git a/plugins/pipeline-core/lib/critic-generic-batch.test.mjs b/plugins/pipeline-core/lib/critic-generic-batch.test.mjs
+index 383b8bd02..aa0a2b659 100644
+--- a/plugins/pipeline-core/lib/critic-generic-batch.test.mjs
++++ b/plugins/pipeline-core/lib/critic-generic-batch.test.mjs
+@@ -792,8 +792,36 @@ test("the whole chain after a released round: the corrected candidate is refused
+     const again=reserveCourseRound(fx,courseInput,"f".repeat(32));
+     assert.equal(assertFeatureCriticReviewUnitOwnership({repoRoot:fx.root,courseKey:again.courseKey,logicalWorkIds:["AC-1","AC-2"]}).claimed,true);
+     cgr02Preflight();
++    cd1KeptConflict();
+   }finally{rmSync(fx.root,{recursive:true,force:true});}
+ });
++// C66 CD1 (2, AC-175 existing accepted criterion): a released round whose packet held a usable Source return is not "nothing to lose". The conflict repair names those returns and the explicit
++// full-round confirmation instead of inviting the supersede verb, and the read-only inspection lists them. (Run from inside an existing case: the case-id list of this suite is pinned by the harness.)
++function cd1KeptConflict(){
++  const fx=fixture({feature:true});try{
++    const c=reservedCourse(fx),packetId="e".repeat(32);
++    releaseCriticPacket({controlRoot:c.controlRoot,packetId,reason:"round lost"});
++    const auditPath=join(c.controlRoot,"released","audit.jsonl");
++    const audit=JSON.parse(readFileSync(auditPath,"utf8").trim().split("\n")[0]);
++    writeFileSync(auditPath,`${JSON.stringify({...audit,keptReturns:[{entryId:"a",verdictSha256:"a".repeat(64),pass:false,findingCount:1,severities:["major"]}]})}\n`);
++    writeFileSync(join(fx.root,"repair.txt"),"correction\n");
++    git(fx.root,["add","repair.txt"]);git(fx.root,["-c","user.name=Test","-c","user.email=test@example.invalid","commit","-qm","correction"]);
++    fx.candidate=git(fx.root,["rev-parse","HEAD"]);
++    const courseInput=registerCourseDiagnostic(fx,"-2");
++    const refused=readCriticCourseAdmission(courseInput);
++    assert.equal(refused.decision.code,"CGB-CONFLICT",JSON.stringify(refused.decision));
++    assert.doesNotMatch(refused.decision.reason,/supersede-course-takeover/u,"a kept return is never retired by the invited verb");
++    assert.match(refused.decision.reason,/usable Critic return/u);
++    assert.match(refused.decision.reason,/confirmFullRound/u);
++    assert.ok(refused.decision.reason.includes(packetId),refused.decision.reason);
++    mkdirSync(join(fx.root,"scratch"),{recursive:true});
++    writeFileSync(join(fx.root,"scratch/inspect.json"),JSON.stringify({schema:"pipeline.session-critic-course-takeover-inspect-request.v1",featureId:"course-feature"}));
++    const inspected=runSessionCriticFinalizerCli(["inspect-course-takeover","--root",fx.root,"--request","scratch/inspect.json"]);
++    assert.equal(inspected.exitCode,0,JSON.stringify(inspected.output));
++    assert.deepEqual(inspected.output.keptReturns.map(k=>k.packetId),[packetId]);
++    assert.equal(inspected.output.keptReturns[0].entryId,"a");
++  }finally{rmSync(fx.root,{recursive:true,force:true});}
++}
+ // CGR-02 (candidate 22): an old round that holds an unconsumed packet refuses the newer candidate, and the refusal hands over the release of each open packet as a ready, exact
+ // action with its cost, so the stale round is replaced without first being run to its end. (Run from inside two existing cases: the case-id list of this suite is pinned by the harness.)
+ // The preflight-side refusal of a newer candidate names the release of every open packet of the old round, and running that action lets the takeover verbs go on.
+diff --git a/plugins/pipeline-core/lib/critic-packet-release.mjs b/plugins/pipeline-core/lib/critic-packet-release.mjs
+index 5969fa1da..a388e28d5 100644
+--- a/plugins/pipeline-core/lib/critic-packet-release.mjs
++++ b/plugins/pipeline-core/lib/critic-packet-release.mjs
+@@ -12,6 +12,8 @@
+ import { appendFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import { hardenWindowsPrivateDirectory } from "./windows-private-state.mjs";
++import { readAdmittedSplit, readCriticSplitSourceReturns, settleSplitReturns } from "./critic-source-return.mjs";
++import { splitChildUnusable } from "./critic-split.mjs";
+ 
+ export const CRITIC_PACKET_RELEASE_AUDIT_SCHEMA = "pipeline.critic-packet-release-audit.v1";
+ export const CRITIC_PACKET_RELEASE_RESULT_SCHEMA = "pipeline.critic-packet-release.v1";
+@@ -33,6 +35,50 @@ function readJson(path, code) {
+   try { return JSON.parse(readFileSync(path, "utf8")); } catch { fail(code); }
+ }
+ 
++/**
++ * C66 CD1 (2): the usable child returns of a split packet, as `{ entryId, verdictSha256, pass, findingCount, severities }` (no finding text and no path: the returns themselves stay in the
++ * parked packet directory, this is the digest-bound index of them). Usable is the closed definition of `splitChildUnusable`, settled by the shared rule. Empty for a packet that holds none
++ * (an unsplit packet, no admission, no split). Never throws: what cannot be read keeps nothing, and a release is never blocked by it.
++ */
++function usableSplitReturns(root, packetId) {
++  try {
++    const dir = join(root, packetId);
++    const admission = JSON.parse(readFileSync(join(dir, "session-admission.json"), "utf8"));
++    const split = readAdmittedSplit(dir, admission?.splitSha256);
++    if (split === undefined || split === null) return [];
++    return settleSplitReturns(readCriticSplitSourceReturns({ controlRoot: root, packetId }), split)
++      .filter((record) => /^[a-f0-9]{64}$/u.test(record?.verdictSha256 ?? "") && splitChildUnusable(split, record.entryId, record.verdict) === null)
++      .map(({ entryId, verdictSha256, verdict }) => ({ entryId, verdictSha256, pass: verdict.pass, findingCount: verdict.findings.length, severities: verdict.findings.map(({ severity }) => severity) }));
++  } catch { return []; }
++}
++
++/**
++ * C66 CD1 (2): the usable returns a released packet kept, flattened to `{ packetId, ...return }`, for the packets of one spec (`specPath`) or the named `packetIds`. Read from the release audit
++ * (`released/audit.jsonl`); the spec of a packet is the one its parked `packet.json` binds. Never throws.
++ */
++export function keptReturnsOfReleasedPackets({ controlRoot, specPath = null, packetIds = null } = {}) {
++  try {
++    if (typeof controlRoot !== "string" || controlRoot === "") return [];
++    const releasedDir = join(resolve(controlRoot), "released");
++    const auditPath = join(releasedDir, "audit.jsonl");
++    if (!existsSync(auditPath)) return [];
++    const kept = [];
++    for (const line of readFileSync(auditPath, "utf8").split(/\r?\n/u)) {
++      let rec; try { rec = JSON.parse(line); } catch { continue; }
++      if (!PACKET_ID.test(rec?.packetId ?? "") || !Array.isArray(rec.keptReturns) || rec.keptReturns.length === 0) continue;
++      if (packetIds !== null && !packetIds.includes(rec.packetId)) continue;
++      if (specPath !== null) {
++        let packet = null;
++        try { packet = JSON.parse(readFileSync(join(releasedDir, rec.packetId, "packet.json"), "utf8")); } catch { continue; }
++        const bound = String(packet?.request?.specPath ?? packet?.specPath ?? packet?.references?.find?.((entry) => entry?.kind === "spec")?.path ?? "").replace(/\\/gu, "/");
++        if (bound !== specPath) continue;
++      }
++      for (const entry of rec.keptReturns) kept.push({ packetId: rec.packetId, ...entry });
++    }
++    return kept;
++  } catch { return []; }
++}
++
+ /** Release one prepared or claimed packet. Consumed (and any other) phases are refused typed. */
+ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new Date() } = {}) {
+   if (typeof controlRoot !== "string" || controlRoot.length === 0) fail("CPR-CONTROL-ROOT");
+@@ -58,6 +104,8 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
+     if (process.platform === "win32") hardenWindowsPrivateDirectory(releasedDir);
+   }
+   if (existsSync(parked)) fail("CPR-ALREADY-PARKED");
++  // C66 CD1 (2): usable child returns of the packet are kept as lineage: the audit names them (before the packet moves, like everything else here).
++  const keptReturns = usableSplitReturns(root, packetId);
+   // The audit record is durable before the packet moves; a crash in between leaves a retryable, never a silent, state.
+   const record = {
+     schema: CRITIC_PACKET_RELEASE_AUDIT_SCHEMA,
+@@ -66,6 +114,7 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
+     reason,
+     releasedAt: new Date(now).toISOString(),
+     actor: "session-critic-finalizer release",
++    ...(keptReturns.length === 0 ? {} : { keptReturns }),
+   };
+   appendFileSync(join(releasedDir, "audit.jsonl"), `${JSON.stringify(record)}\n`, { flag: "a", mode: 0o600 });
+   // Free the review-unit reservation held by this packet in the same step.
+@@ -86,7 +135,7 @@ export function releaseCriticPacket({ controlRoot, packetId, reason, now = new D
+     }
+   }
+   renameSync(packetDir, parked);
+-  return Object.freeze({ schema: CRITIC_PACKET_RELEASE_RESULT_SCHEMA, status: "released", packetId, phaseBefore: state.phase, reservationsFreed: freed });
++  return Object.freeze({ schema: CRITIC_PACKET_RELEASE_RESULT_SCHEMA, status: "released", packetId, phaseBefore: state.phase, reservationsFreed: freed, ...(keptReturns.length === 0 ? {} : { keptReturns: keptReturns.length }) });
+ }
+ 
+ /**
+diff --git a/plugins/pipeline-core/lib/critic-packet-release.test.mjs b/plugins/pipeline-core/lib/critic-packet-release.test.mjs
+index 164061321..272574e32 100644
+--- a/plugins/pipeline-core/lib/critic-packet-release.test.mjs
++++ b/plugins/pipeline-core/lib/critic-packet-release.test.mjs
+@@ -4,7 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+-import { listReleasedPacketsForFeature, releaseCriticPacket } from "./critic-packet-release.mjs";
++import { createHash } from "node:crypto";
++import { test as nodeTest } from "node:test";
++import { criticSplitDigest } from "./critic-split.mjs";
++import { keptReturnsOfReleasedPackets, listReleasedPacketsForFeature, releaseCriticPacket } from "./critic-packet-release.mjs";
+ 
+ const completionCaseIds = Object.freeze(["CPR001", "CPR002", "CPR003", "CPR004", "CPR005"]);
+ const completionCases = [];
+@@ -82,4 +85,47 @@ test("D60 (g) the audit record carries no absolute path", () => {
+     assert.deepEqual(listReleasedPacketsForFeature({ controlRoot: root, featureId: "other-feature" }), []);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C66 CD1 (2, AC-175 existing accepted criterion): releasing a packet that holds usable Source returns keeps them as lineage. These cases use the plain runner on purpose: the case-id list of
++// the registered cases above is pinned by the harness configuration.
++const SPEC = "specs/feat-alpha/spec.md";
++const cd1Entry = (id) => ({ id, moduleId: null, paths: [`src/${id}.mjs`], scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `Batch scope: ${id}` });
++const cd1Verdict = (id, over = {}) => ({ findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "consistent", trajectory_evidence: `scope:${id} checked`, briefing_violations: [], pass: true, ...over });
++function cd1SplitPacket(returns) {
++  const root = fixture();
++  const split = { schema: "pipeline.critic-review-split.v1", base: "1".repeat(40), candidate: "2".repeat(40), maxChangedFiles: 18, changedFileCount: 2, plan: { status: "none", path: null }, entries: [cd1Entry("a"), cd1Entry("b")] };
++  writeFileSync(join(root, ID, "packet.json"), JSON.stringify({ request: { specPath: SPEC }, candidate: { base: "1".repeat(40), commit: "2".repeat(40) } }));
++  // The stores the library reads are private files (mode 0600), as the packet writers create them.
++  writeFileSync(join(root, ID, "split.json"), JSON.stringify(split), { mode: 0o600 });
++  writeFileSync(join(root, ID, "session-admission.json"), JSON.stringify({ splitSha256: criticSplitDigest(split) }));
++  returns.forEach(({ entryId, verdict }, index) => {
++    const verdictSha256 = createHash("sha256").update(JSON.stringify(verdict)).digest("hex");
++    writeFileSync(join(root, ID, `source-return-${String(index).repeat(64)}.json`), JSON.stringify({ entryId, verdict, verdictSha256, splitSha256: criticSplitDigest(split), issuedAtMs: 1000 + index }), { mode: 0o600 });
++  });
++  return root;
++}
++
++nodeTest("C66 CD1 (2) the release of a split packet records every usable child return in its audit record; an unusable return and a packet without returns record none", () => {
++  const major = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
++  const root = cd1SplitPacket([{ entryId: "a", verdict: cd1Verdict("a", { pass: false, findings: [major] }) }, { entryId: "b", verdict: cd1Verdict("b", { findings: [major] }) }]);
++  try {
++    const out = releaseCriticPacket({ controlRoot: root, packetId: ID, reason: "round lost" });
++    assert.equal(out.status, "released");
++    assert.equal(out.keptReturns, 1, "entry b says pass true against its own major finding: unusable, not kept");
++    const record = JSON.parse(readFileSync(join(root, "released", "audit.jsonl"), "utf8").trim());
++    assert.deepEqual(record.keptReturns.map(({ entryId, pass, findingCount, severities }) => ({ entryId, pass, findingCount, severities })), [{ entryId: "a", pass: false, findingCount: 1, severities: ["major"] }]);
++    assert.match(record.keptReturns[0].verdictSha256, /^[a-f0-9]{64}$/u);
++    assert.doesNotMatch(JSON.stringify(record), /["':]\/[a-z]|[A-Za-z]:\\/u);
++    assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: root, specPath: SPEC }).map((kept) => kept.packetId), [ID]);
++    assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: root, specPath: "specs/other/spec.md" }), []);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++  const bare = fixture();
++  try {
++    const out = releaseCriticPacket({ controlRoot: bare, packetId: ID, reason: "failed earlier admit" });
++    assert.equal(Object.hasOwn(out, "keptReturns"), false, "the result shape of a packet without returns is unchanged");
++    assert.equal(Object.hasOwn(JSON.parse(readFileSync(join(bare, "released", "audit.jsonl"), "utf8").trim()), "keptReturns"), false);
++    assert.deepEqual(keptReturnsOfReleasedPackets({ controlRoot: bare, specPath: SPEC }), []);
++  } finally { rmSync(bare, { recursive: true, force: true }); }
++});
++
+ registerTestCaseCompletion({ cases: completionCases, fd: 3, maxBytes: 8192 });
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index 697bc21f2..3a49ee281 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -14,8 +14,10 @@
+  * for the children lives in lib/critic-source-return.mjs; the gate over it in scripts/session-critic-finalizer.mjs. The verdict schema gets no new field.
+  */
+ import { spawnSync } from "node:child_process";
+-import { readFileSync } from "node:fs";
++import { existsSync, readFileSync, readdirSync } from "node:fs";
++import { join, resolve } from "node:path";
+ import { deriveCriticCorrectionInputBindings } from "./critic-correction-input-bindings.mjs";
++import { extractFindingCitations } from "./critic-delta-confinement-core.mjs";
+ import { dispatchCheckpointThreshold, dispatchWorkingCap } from "./dispatch-budget-core.mjs";
+ import { sha256Canonical } from "./review-economy.mjs";
+ import { validateAgainstSchema } from "./schema-lite.mjs";
+@@ -284,6 +286,29 @@ function diffChangedLines(root, base, candidate, paths) {
+   return lines;
+ }
+ 
++/**
++ * C66 CD1 (4): the paths the findings of the consumed round whose candidate is `base` cite (the same lookup `deriveCriticDeltaTargets` makes, read-only and without importing its write API:
++ * this module is pinned write-free). Empty when there is no such round, no finding or git is unreadable.
++ */
++function priorFindingPaths(root, base) {
++  const cited = new Set();
++  try {
++    const common = gitLines(root, ["rev-parse", "--git-common-dir"])?.[0]?.trim();
++    if (common === undefined || common === "") return cited;
++    const store = join(resolve(root, common), "agent-pipeline", "critic-packets");
++    if (!existsSync(store)) return cited;
++    for (const name of readdirSync(store).sort()) {
++      if (!/^[a-f0-9]{32}$/u.test(name) || !existsSync(join(store, name, "result.json"))) continue;
++      const parsed = JSON.parse(readFileSync(join(store, name, "result.json"), "utf8"));
++      const body = parsed?.body ?? parsed;
++      if (body?.candidate?.commit !== base || !Array.isArray(body?.verdict?.findings)) continue;
++      for (const finding of body.verdict.findings) for (const { path } of extractFindingCitations(finding)) cited.add(path);
++      return cited;
++    }
++  } catch { /* an unreadable store narrows nothing */ }
++  return cited;
++}
++
+ /**
+  * The changed paths of a packet-ready exact-range result and the ones left once the bound exclusions are removed, or null (a review scope, no range, git unreadable).
+  * `remaining` is what a Critic is given as its path list and its diff command: no history path, prior review, verdict or receipt the bindings exclude (C28-CRITIC-TOIL).
+@@ -345,6 +370,12 @@ export function buildCriticSplit({ root, result }) {
+   if (isDelta) {
+     const effectiveFiles = reviewable.reduce((sum, path) => sum + ((lines.get(path) ?? 0) <= DELTA_MICRO_TOUCH_MAX_LINES ? DELTA_MICRO_TOUCH_FILE_WEIGHT : 1), 0);
+     if (effectiveFiles <= SPLIT_MAX_CHANGED_FILES && totalLines <= SPLIT_MAX_PART_LINES) return null;
++    // C66 CD1 (4): the reviewer count follows the diff. A correction confined to the paths the prior round's findings cite needs one Critic over it, however many modules those paths belong to;
++    // the file-count bound of one Critic still applies (a larger set is cut as before).
++    if (reviewable.length <= SPLIT_MAX_CHANGED_FILES) {
++      const cited = priorFindingPaths(root, base);
++      if (cited.size > 0 && reviewable.every((path) => cited.has(path))) return null;
++    }
+   }
+   // C37-ENFORCE-PARALLEL-FULL-SPLIT: on Full Round 1 (`!isDelta`), do NOT bypass splitting when `remaining.length <= 18`
+   // if `totalLines > SPLIT_MAX_PART_LINES` (3,000 LOC) AND either an approved multi-module plan spans >= 2 groups or
+@@ -473,8 +504,19 @@ function childFormProblem(entry, verdict) {
+     }
+     return unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} says pass true against its own ${contradiction}`, `resume that Critic and have it return its verdict again with pass false or without that entry, then pass the new return verbatim; a hand-edited file matches no Source return; where that Critic cannot be resumed, ${splitFreshCriticRoute(entry.id)} (its return replaces this one)`);
+   }
++  // C66 CD1 (3): a child that failed ONLY because no stripped authorship projection was among its evidence judged nothing about the code: the briefing is the defect, so it is the same repairable
++  // packet-level case as a briefing violation (same cause, so the merge script names no resume), not a lost round. A finding of severity blocker or major keeps the child a FAIL.
++  if (projectionOnlyUnverifiable(verdict)) return { ...unusableFail(entry, "CSM-CHILD-INVALID", `the child verdict of entry ${entry.id} is not verifiable only because the stripped authorship projections were absent from its evidence`, `the briefing handed no stripped dispatch record; ${splitRerunRoute(entry.id)} (its return replaces this one); a FAIL verdict is never relabelled`), cause: "briefing-violation" };
+   return null;
+ }
++const PROJECTION_TOPIC = /\b(?:stripped|authorship|dispatch[ _-]?list)\b/iu;
++const ABSENCE = /\b(?:absent|missing|none|without|never|no stripped|not (?:among|present|provided|available|verifiable|verified|run|produced|in))\b/iu;
++/** True only when EVERY clause of the evidence that reports something absent or unverifiable names the stripped projection: another missing artifact keeps the child a FAIL. */
++function projectionOnlyUnverifiable(verdict) {
++  const absent = verdict.trajectory_evidence.split(/[.;\n]/u).filter((clause) => ABSENCE.test(clause));
++  return verdict.pass === false && verdict.trajectory_verdict === "not verifiable" && verdict.briefing_violations.length === 0
++    && verdict.findings.every(({ severity }) => severity === "minor") && absent.length > 0 && absent.every((clause) => PROJECTION_TOPIC.test(clause));
++}
+ function childScopeProblem(split, entry, verdict) {
+   const others = split.entries.filter((other) => other.id !== entry.id);
+   for (const finding of verdict.findings) {
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index bdc86edbd..3b8b18942 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -362,3 +362,69 @@ test("C37-ENFORCE-SURGICAL-CRITIC-DELTA: 28 micro-touched files on Round >= 2 st
+     rmSync(root, { recursive: true, force: true });
+   }
+ });
++
++// C66 CD1 (AC-175, existing accepted criterion; PO decision 2026-11-25: one full Critic, then delta rounds over corrected areas only). Criterion-bound cases written before the code.
++const cd1Entry = (id, paths) => ({ id, moduleId: null, paths, scopeMarker: `scope:${id}`, reviewerInput: {}, batchScopeLine: `Batch scope: ${id}` });
++const cd1Split = () => ({ schema: splitLib.CRITIC_SPLIT_SCHEMA, base: "1".repeat(40), candidate: "2".repeat(40), maxChangedFiles: 18, changedFileCount: 2, plan: { status: "none", path: null }, entries: [cd1Entry("a", ["src/a.mjs"]), cd1Entry("b", ["src/b.mjs"])] });
++const cd1Verdict = (id, over = {}) => ({ findings: [], deliberately_not_flagged: ["checked"], trajectory_verdict: "consistent", trajectory_evidence: `scope:${id} checked`, briefing_violations: [], pass: true, ...over });
++const NO_PROJECTION = "scope:a the stripped authorship projection is absent from the evidence paths, so authorship is not verifiable";
++
++test("C66 CD1 (3) a child judged not verifiable only because the stripped authorship projections were absent is CSM-CHILD-INVALID (a same-packet rerun repairs it), not a lost round", () => {
++  const split = cd1Split();
++  const projectionOnly = cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: NO_PROJECTION });
++  assert.equal(splitLib.splitChildUnusable(split, "a", projectionOnly), "CSM-CHILD-INVALID");
++  const merged = splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: projectionOnly }, { entryId: "b", verdict: cd1Verdict("b") }]);
++  assert.equal(merged.ok, false);
++  assert.equal(merged.code, "CSM-CHILD-INVALID");
++  assert.equal(merged.entryId, "a");
++  // The briefing is the defect (it handed no stripped projection), so the merge script's existing briefing-defect branch applies: no resume hint, the rerun route only.
++  assert.equal(merged.cause, "briefing-violation");
++  assert.ok(merged.message.includes(splitLib.splitRerunRoute("a")), merged.message);
++  // A rerun of that entry in the same packet replaces the unusable return (the WP-7 route); the round then merges.
++  const rerun = cd1Verdict("a", { trajectory_evidence: "scope:a checked, authorship verified from the Dispatch trailers" });
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: rerun }, { entryId: "b", verdict: cd1Verdict("b") }]).ok, true);
++});
++
++test("C66 CD1 (3) a FAIL child stays FAIL: a real finding, a different trajectory cause or a plain consistent verdict is never reclassified", () => {
++  const split = cd1Split();
++  const major = { gap: "g", risk: "r", severity: "major", evidence: "src/a.mjs:1", spec_ref: "AC-1" };
++  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, findings: [major], trajectory_verdict: "not verifiable", trajectory_evidence: NO_PROJECTION })), null);
++  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: "scope:a the targeted log was never produced" })), null);
++  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, findings: [major] })), null);
++  // Another missing artifact beside the projection keeps the child a FAIL: the projection is not the only reason.
++  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: `${NO_PROJECTION}; the verify log is missing` })), null);
++  assert.equal(splitLib.splitChildUnusable(split, "a", cd1Verdict("a", { pass: false, trajectory_verdict: "not verifiable", trajectory_evidence: "scope:a authorship verified from the Dispatch trailers; the verify log is missing" })), null);
++  assert.equal(splitLib.mergeSplitVerdicts(split, [{ entryId: "a", verdict: cd1Verdict("a", { pass: false, findings: [major] }) }, { entryId: "b", verdict: cd1Verdict("b") }]).verdict.pass, false);
++});
++
++function cd1PriorResult(root, base, evidences) {
++  const common = git(root, ["rev-parse", "--git-common-dir"]);
++  const dir = join(root, common, "agent-pipeline", "critic-packets", "d".repeat(32));
++  mkdirSync(dir, { recursive: true });
++  writeFileSync(join(dir, "result.json"), JSON.stringify({ candidate: { commit: base }, verdict: { findings: evidences.map((evidence) => ({ severity: "major", gap: "g", risk: "r", evidence, spec_ref: "AC-1" })) } }));
++}
++
++test("C66 CD1 (4) a delta whose every changed path lies inside the prior round's finding set is one Critic entry, not a module split", () => {
++  const fx = rangeFixture(many(15, 300));
++  try {
++    const delta = { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } };
++    const paths = Object.keys(fx.files);
++    assert.ok(buildCriticSplit({ root: fx.root, result: delta }) !== null, "SETUP: this delta is above the no-split thresholds, so it would split");
++    cd1PriorResult(fx.root, fx.result.base.commit, paths.slice(0, 5).map((path) => `${path}:3`));
++    assert.ok(buildCriticSplit({ root: fx.root, result: delta }) !== null, "a prior finding set that covers only part of the changed paths still splits");
++    cd1PriorResult(fx.root, fx.result.base.commit, paths.map((path) => `${path}:3`));
++    assert.equal(buildCriticSplit({ root: fx.root, result: delta }), null, "every changed path is inside the prior finding set: one Critic");
++    assert.ok(buildCriticSplit({ root: fx.root, result: fx.result }) !== null, "a full round is never narrowed by a prior finding set");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C66 CD1 (4) the one-entry delta keeps the one-Critic file bound: more changed paths than a Critic reads are still cut, even inside the prior finding set", () => {
++  const fx = rangeFixture(many(SPLIT_MAX_CHANGED_FILES + 2, 300));
++  try {
++    const delta = { ...fx.result, coordinatorOnly: { courseAdmission: { round: 2, mode: "delta" } } };
++    cd1PriorResult(fx.root, fx.result.base.commit, Object.keys(fx.files).map((path) => `${path}:3`));
++    const split = buildCriticSplit({ root: fx.root, result: delta });
++    assert.ok(split !== null && split.entries.length >= 2);
++    assert.ok(split.entries.every((entry) => entry.paths.length <= SPLIT_MAX_CHANGED_FILES));
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 14d43a925..309839b9d 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -12,7 +12,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+ import { isSafeTaskId } from "../lib/dispatch-record.mjs";
+ import { isSuccessfulSpawn } from "../lib/successful-spawn.mjs";
+ import { republishGenericCriticBatchIndex, inspectGenericCriticBatchRecovery, recoverGenericCriticBatchEmptyStore, inspectFeatureCourseTakeover, supersedeFeatureCourseTakeover } from "../lib/critic-generic-batch.mjs";
+-import { admittedPacketForRange, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
++import { admittedPacketForRange, keptReturnsOfReleasedPackets, releaseCriticPacket } from "../lib/critic-packet-release.mjs";
+ import { readAdmittedSplit } from "../lib/critic-source-return.mjs";
+ import { admittedSplitCoverageProblem, buildCriticSplit, criticSplitDigest, isDeltaCriticResult } from "../lib/critic-split.mjs";
+ import { deriveCriticDeltaTargets, readPacketDeltaScope, writePacketDeltaScope, constrainDeltaVerdictToDiffHunks } from "../lib/critic-delta-targets.mjs";
+@@ -38,7 +38,9 @@ function validateCliRequest(value) {
+   const version3 =value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA;
+   const version2 = value?.schema === SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA;
+   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
+-  if (!exact(value, hasSignedImportAnchor ? [...REQUEST_KEYS, "signedQualityImportAnchor"] : REQUEST_KEYS) || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
++  // C66 CD1 (2): the optional Coordinator yes to a new FULL round after a released round that kept usable returns (admit only; a boolean).
++  const hasConfirmFullRound = record(value) && Object.hasOwn(value, "confirmFullRound");
++  if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
+     || !isSafeTaskId(value.taskId) || !SAFE_ID.test(value.projectId ?? "")
+     || !SAFE_ID.test(value.sessionId ?? "") || !PACKET_ID.test(value.packetId ?? "")
+     || !["T0", "T1", "T2", "T3"].includes(value.trigger)
+@@ -229,6 +231,15 @@ export function admitSessionCriticReview(options, deps = {}) {
+   // (never a correction-diff delta round or a re-admission whose preflight/split changed after a briefing/exclusion fix).
+   const isCorrectionDiff = Number.isSafeInteger(preflight?.course?.round) && preflight.course.round > 1 && preflight.course.fallbackFull !== true;
+   const splitSha256 = split === null ? null : criticSplitDigest(split);
++  // C66 CD1 (2): a released packet of this spec that held usable Source returns kept them as lineage. A new FULL round over the spec would discard them silently, so it needs the explicit yes
++  // (`confirmFullRound: true` in the admit request); a correction-diff round continues the course and is never gated here.
++  if (!isCorrectionDiff && options.confirmFullRound !== true) {
++    const kept = keptReturnsOfReleasedPackets({ controlRoot, specPath: preflight.spec?.path ?? null });
++    if (kept.length > 0) {
++      const packets = [...new Set(kept.map(({ packetId: id }) => id))];
++      fail("SCF-PARTIAL-ROUND-FULL-REPEAT", `released packet ${packets.join(", ")} kept ${kept.length} usable Critic return(s) (entries ${[...new Set(kept.map(({ entryId }) => entryId))].join(", ")}) of this spec; a new full round would discard them. Repair: continue that review as a delta round over the corrected paths (register-feature-package.mjs --add-delta-request) when its round is registered, or, when a full round is meant, say so with "confirmFullRound": true in this admit request`);
++    }
++  }
+   const prior = admittedPacketForRange({
+     controlRoot,
+     base: candidateFor(preflight).base,
+@@ -798,6 +809,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
+       trigger: request.trigger,
+       route: request.route,
+       ...(request.signedQualityImportAnchor === undefined ? {} : { signedQualityImportAnchor: request.signedQualityImportAnchor }),
++      ...(request.confirmFullRound === undefined ? {} : { confirmFullRound: request.confirmFullRound }),
+       ...(request.event === null ? {} : {
+         eventOutPath: request.event.eventOutPath,
+         featureId: request.event.featureId ?? { state: "not-applicable" },
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 3165a7d50..36b99979b 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -1005,6 +1005,11 @@ test("closed CLI admits before verdict and finalizes only that durable packet",
+     assert.equal(admission.exitCode, 0);
+     assert.equal(admission.output.schema, "pipeline.session-critic-prelaunch-admission.v1");
+     assert.equal(admission.output.packetId, "6".repeat(32));
++    // C66 CD1 (2): the request may carry the Coordinator's explicit yes to a new full round (a boolean only).
++    assert.equal(runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", writeScratchRequest(fx, "confirm-true.json", cliBatchRequest(fx, { confirmFullRound: true }))]).exitCode, 0);
++    const notBoolean = runSessionCriticFinalizerCli(["admit", "--root", fx.root, "--request", writeScratchRequest(fx, "confirm-text.json", cliBatchRequest(fx, { confirmFullRound: "yes" }))]);
++    assert.equal(notBoolean.exitCode, 2);
++    assert.equal(notBoolean.output.code, "SCF-REQUEST");
+     writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict())}\n`);
+     const result = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", requestPath],
+       { readOriginalSourceReturnFn: originStub() });
+@@ -1821,6 +1826,14 @@ test("C33A PR-2 a second packet over a range an open or released admitted packet
+     assert.equal(existsSync(join(controlRoot, second)), false, "the refusal writes no packet");
+     assert.equal(releaseCriticPacket({ controlRoot, packetId: fx.request.packetId, reason: "test release without verdict" }).status, "released");
+     assert.equal(refusedCode(), "SCF-RANGE-ALREADY-ADMITTED", "a round released without a verdict is not replaced by a second full round");
++    // C66 CD1 (2): a released packet that held a usable Source return keeps it as lineage (the release audit names it); a new FULL round for the same spec then needs the explicit confirmation.
++    const auditPath = join(controlRoot, "released", "audit.jsonl");
++    const audit = JSON.parse(readFileSync(auditPath, "utf8").trim().split("\n")[0]);
++    writeFileSync(auditPath, `${JSON.stringify({ ...audit, keptReturns: [{ entryId: "a", verdictSha256: "a".repeat(64), pass: false, findingCount: 1, severities: ["major"] }] })}\n`);
++    const refusal = (extra) => { try { admitSessionCriticReview({ ...fx.request, packetId: second, ...extra }); return null; } catch (error) { return error; } };
++    assert.equal(refusal({})?.code, "SCF-PARTIAL-ROUND-FULL-REPEAT", "a usable return of a released round is never discarded by a silent second full round");
++    assert.equal(refusal({ confirmFullRound: true })?.code, "SCF-RANGE-ALREADY-ADMITTED", "the confirmation lifts only this gate; every other admission check still applies");
++    assert.equal(existsSync(join(controlRoot, second)), false, "neither refusal writes a packet");
+     // C50: a released packet whose preflightSha256/splitSha256 changed (e.g. after an exclusion fix) or a correction-diff delta round is not deadlocked.
+     const { admittedPacketForRange } = await import("../lib/critic-packet-release.mjs");
+     const releasedDir = join(controlRoot, "released", fx.request.packetId);
+diff --git a/plugins/pipeline-core/skills/critic-review/SKILL.md b/plugins/pipeline-core/skills/critic-review/SKILL.md
+index f454e824c..1051f848a 100644
+--- a/plugins/pipeline-core/skills/critic-review/SKILL.md
++++ b/plugins/pipeline-core/skills/critic-review/SKILL.md
+@@ -115,6 +115,8 @@ refusal before a packet is reserved. Order:
+ 7. Commit the manifest and the request file the verb names.
+ 8. Rerun `critic-dispatch-preflight.mjs` for round 2 with the arguments the verb prints.
+ 
++A delta round is reached after a finalized round (its lineage registered in step 3); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
++
+ Request files for the takeover verbs are regular `.json` files in the repository scratch:
+ inspect `{"schema":"pipeline.session-critic-course-takeover-inspect-request.v1","featureId":"<feature>"}`;
+ supersede adds `"digestSha256"` and `"reason"` and uses the `...-supersede-request.v1` schema.
