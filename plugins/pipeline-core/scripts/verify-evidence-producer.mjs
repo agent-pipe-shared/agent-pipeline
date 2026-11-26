@@ -83,9 +83,10 @@ import { VERIFY_EVIDENCE_DEFAULT_PATH } from "../lib/verify-evidence-path.mjs";
 import { loadResidualAcceptanceDepsForPacket } from "../lib/critic-verify-readiness.mjs";
 import { inspectConsumedCriticEvidenceCarryForward, readBoundConsumedCriticReceipt,
   readCriticVerifyLifecycle, recordCriticVerifyLifecycle } from "../lib/critic-verify-lifecycle.mjs";
-import { ensureVerifyRunRecordsDirectory, runVerifyJournal, sealVerifyCleanupRegistration, verifySuiteArtifactName, verifyWindowsRegisterCommon } from "./verify-journal.mjs";
+import { compileVerifySuites, ensureVerifyRunRecordsDirectory, loadVerifyResumeArtifacts, runVerifyJournal, sealVerifyCleanupRegistration, verifySuiteArtifactName, verifyWindowsRegisterCommon } from "./verify-journal.mjs";
+import { MAX_LOG_BYTES, readPrivateBytes } from "./verify-journal-cli-support.mjs";
 import { defaultProcessStartIdentity, registerVerifyRunRecord, settleVerifyRunRecord } from "../lib/verify-run-record.mjs";
-import { createPublicVerifyRunEvidence } from "../lib/verify-resume.mjs";
+import { createPublicVerifyRunEvidence, digestJson, planVerifyResume } from "../lib/verify-resume.mjs";
 import { planVerifySelection } from "../lib/verify-selection.mjs";
 import { assertConsumerVerifyAdapter, consumerVerifyPolicy, CONSUMER_VERIFY_DISPATCHER, prepareConsumerVerify, readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
 import { assessPushHookBackstop as realAssessPushHookBackstop } from "./check-clone-provisioning.mjs";
@@ -428,6 +429,92 @@ function invalidatePriorOutputs(root, targets) {
 }
 
 /**
+ * C66 TF3B (ADR-0122 Decision 3, AC-175): the registration, the selection and the suites a Verify run builds, moved out of `produceVerifyEvidence` byte for byte so that the Verify run and the
+ * Critic diagnostic's receipt finder (`findReusableProductReceipt`) can never disagree about what a receipt is compared with. `reuseProductSuite` is the opt-in decided by the caller.
+ */
+export function planVerifyRegistration({ root, mode, base, commit, configuration, file, attempt, reuseProductSuite }) {
+  const standardSuites = [
+    { name: "baseline-calibration", file, args: [CONSUMER_VERIFY_DISPATCHER, "calibration"] },
+    // Manifest semantics include time and external policy data: always recheck.
+    { name: "baseline-manifest", file, args: [CONSUMER_VERIFY_DISPATCHER, "manifest", attempt] },
+    { name: "baseline-repository", file, args: [CONSUMER_VERIFY_DISPATCHER, "repository-baseline"] },
+    { name: "baseline-verify-contract", file, args: [CONSUMER_VERIFY_DISPATCHER, "contract"] },
+    // G20-36: the implemented modules are measured against the architecture map in the normal delivery path (not applicable without a map).
+    // The dispatcher is the measurement module itself (a URL, not an import edge), so the kernel closure of consumer-verify-check.mjs is unchanged.
+    { name: "baseline-architecture", file, args: [new URL("./architecture-boundary-check.mjs", import.meta.url).href, "architecture"] },
+    // G20-25: the configured security scanners run in the normal delivery path (not applicable when the project configures no gate).
+    // The attempt token makes the scan always re-run: a cached result for an unchanged tree would hide a scanner that is now missing.
+    // Its own dispatcher (scripts/security-close-check.mjs), never a branch of the kernel file consumer-verify-check.mjs (GMWKC01).
+    { name: "baseline-security", file, args: [SECURITY_CLOSE_DISPATCHER, "security", attempt] },
+  ];
+  // C31-M7: the reserved id `browser-smoke` runs behind the browser preflight in its own dispatcher; every other id keeps the consumer dispatcher.
+  const configuredSuite = (entry) => ({ name: `project-${entry.id}`, file, args: entry.id === BROWSER_SMOKE_ID ? [BROWSER_SMOKE_DISPATCHER, BROWSER_SMOKE_ID] : [CONSUMER_VERIFY_DISPATCHER, "configured-command", entry.id], dependsOn: standardSuites.map((suite) => suite.name) });
+  const configuredBaselineSuites = configuration.baseline.map(configuredSuite);
+  const configuredAreaSuites = configuration.areas.flatMap((area) => area.commands.map(configuredSuite));
+  // C66 WP-9 (S6 change B, S7 change C; PO decision 1 of 2026-11-25). Step 0 (resume-plan.json of a second run on an unchanged candidate) named the drift: the whole-project suite carried the per-call `attempt`
+  // token in its arguments (`suite-arguments` is part of its receipt identity, so declared-input-drift every time), and it depends on the two suites that must always be rechecked (manifest, security), which
+  // invalidate it as dependency-invalidated even without the token. Only a caller that opts in (the close and the Critic-bound candidate Verify) and a mode that is not release gets a stable identity: the arguments
+  // bind the exact verify command, and the suite waits only for the baseline suites that can be reused. Everything else keeps the old behavior; --no-reuse (reuseReceipts false) still reruns everything.
+  const alwaysRechecked = new Set(["baseline-manifest", "baseline-security"]);
+  const fullSuite = configuration.fullCommand === null ? null : { name: "configured-verify", file, args: [CONSUMER_VERIFY_DISPATCHER, "product", reuseProductSuite ? `command-${createHash("sha256").update(configuration.fullCommand).digest("hex")}` : attempt], dependsOn: standardSuites.filter((suite) => !reuseProductSuite || !alwaysRechecked.has(suite.name)).map((suite) => suite.name) };
+  const selectionInput = selectionInputs(root, mode, base, commit);
+  const baselineIds = [...standardSuites, ...configuredBaselineSuites].map((suite) => suite.name);
+  let registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites];
+  let areas = configuration.areas.map((area) => ({ id: area.id, paths: area.paths, suites: area.commands.map((entry) => `project-${entry.id}`) }));
+  if (mode === "release") {
+    registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites, fullSuite];
+    areas = [{ id: "whole-project", paths: ["**"], suites: registry.map((suite) => suite.name) }];
+  } else if (areas.length === 0) {
+    if (fullSuite !== null) registry.push(fullSuite);
+    areas = [{ id: "whole-project", paths: ["**"], suites: registry.map((suite) => suite.name) }];
+  }
+  let selection = planVerifySelection({ mode, baseCommit: selectionInput.baseCommit, candidateCommit: commit, changedPaths: selectionInput.changedPaths, registeredSuiteIds: registry.map((suite) => suite.name), policy: { schema: "pipeline.verify-selection.v1", baseline: baselineIds, areas }, forceFullReason: selectionInput.forceFullReason });
+  if (selection.execution === "full" && fullSuite !== null && !registry.some((suite) => suite.name === fullSuite.name)) {
+    const fallbackReason = selection.fallbackReason;
+    registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites, fullSuite];
+    selection = planVerifySelection({ mode, baseCommit: selectionInput.baseCommit, candidateCommit: commit, changedPaths: selectionInput.changedPaths, registeredSuiteIds: registry.map((suite) => suite.name), policy: { schema: "pipeline.verify-selection.v1", baseline: baselineIds, areas }, forceFullReason: fallbackReason });
+  }
+  const selected = new Set(selection.selectedSuiteIds);
+  const suites = registry.filter((suite) => selected.has(suite.name));
+  return { standardSuites, fullSuite, selection, suites };
+}
+
+/** The policy inputs a Verify run hands to the journal: the consumer policy plus the digest of the selection it ran. Used by the run itself and by the receipt finder. */
+export function verifyRunPolicyInputs(policyInputs, selection) { return { ...policyInputs, selectionSha256: selection.selectionSha256 }; }
+/** Restates the one policy line of `runVerifyJournal` (verify-journal.mjs); the producer test pins it against the policySha256 a real run recorded. */
+export function verifyRunPolicySha256(policyInputs) { return digestJson({ schema: "pipeline.verify-policy.v1", maxLogBytes: MAX_LOG_BYTES, policyInputs }); }
+
+/**
+ * C66 TF3B (ADR-0122 Decision 3, AC-175): the whole-project receipt a Critic diagnostic may be derived from. It is the `configured-verify` receipt of a `--reuse-product` candidate-mode Verify (the close's
+ * and the Critic-bound candidate Verify's call shape: base from the default) of EXACTLY this commit, tree and verify command, found by the one drift rule (`planVerifyResume`) over the registration and
+ * policy a Verify run builds (`planVerifyRegistration`, `verifyRunPolicySha256`) and the one receipt reader (`loadVerifyResumeArtifacts`). The calibrated verify command must equal the diagnostic
+ * argv joined by single spaces, without normalisation. Returns { receipt, logBytes, receiptSha256 } for a passing receipt with an untruncated log whose hash matches, otherwise null; never throws and
+ * writes nothing.
+ */
+export function findReusableProductReceipt({ root, commit, tree, command }) {
+  try {
+    if (typeof root !== "string" || !Array.isArray(command) || command.length === 0 || command.some((part) => typeof part !== "string")) return null;
+    const repo = resolve(root);
+    if (git(repo, ["rev-parse", "HEAD"]) !== commit || git(repo, ["rev-parse", "HEAD^{tree}"]) !== tree) return null;
+    const configuration = readConsumerVerifyConfiguration(repo);
+    if (configuration.fullCommand === null || configuration.fullCommand !== command.join(" ")) return null;
+    const planned = planVerifyRegistration({ root: repo, mode: "candidate", base: null, commit, configuration, file: assertConsumerVerifyAdapter(repo), attempt: "0".repeat(32), reuseProductSuite: true });
+    const name = planned.fullSuite.name;
+    const wanted = new Set([name, ...planned.fullSuite.dependsOn]);
+    const registrations = compileVerifySuites({ repoRoot: repo, suites: planned.suites.filter((suite) => wanted.has(suite.name)), candidateTree: tree });
+    const runsRoot = join(resolve(repo, git(repo, ["rev-parse", "--git-common-dir"])), "agent-pipeline", "verify", "runs");
+    const runId = "diagnostic-receipt-lookup";
+    const prior = loadVerifyResumeArtifacts({ runsRoot, currentRunId: runId, suites: registrations });
+    const plan = planVerifyResume({ runId, candidate: { commit, tree }, suites: registrations, receipts: prior.receipts, logs: prior.logs, policySha256: verifyRunPolicySha256(verifyRunPolicyInputs(consumerVerifyPolicy(repo), planned.selection)), allowCrossCandidateReuse: false, reuseReceipts: true });
+    const receipt = prior.receipts[name];
+    if (!plan.reusable.includes(name) || receipt?.exitCode !== 0 || receipt.log?.truncated !== false || receipt.candidate?.commit !== commit || receipt.candidate?.tree !== tree) return null;
+    const logBytes = readPrivateBytes(join(runsRoot, receipt.runId, ...receipt.log.path.split("/")));
+    if (logBytes === null || logBytes.length !== receipt.log.byteLength || createHash("sha256").update(logBytes).digest("hex") !== receipt.log.fileSha256) return null;
+    return { receipt, logBytes, receiptSha256: receipt.receiptSha256 };
+  } catch { return null; }
+}
+
+/**
  * Run the project's configured verify command and, only on an honest pass,
  * write `pipeline.verify-evidence.v0` bound to the exact commit and tree that
  * was verified. Never creates history, never invents a command.
@@ -523,50 +610,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   file ??= assertConsumerVerifyAdapter(root);
   policyInputs ??= consumerVerifyPolicy(root);
   const attempt = randomBytes(16).toString("hex");
-  const standardSuites = [
-    { name: "baseline-calibration", file, args: [CONSUMER_VERIFY_DISPATCHER, "calibration"] },
-    // Manifest semantics include time and external policy data: always recheck.
-    { name: "baseline-manifest", file, args: [CONSUMER_VERIFY_DISPATCHER, "manifest", attempt] },
-    { name: "baseline-repository", file, args: [CONSUMER_VERIFY_DISPATCHER, "repository-baseline"] },
-    { name: "baseline-verify-contract", file, args: [CONSUMER_VERIFY_DISPATCHER, "contract"] },
-    // G20-36: the implemented modules are measured against the architecture map in the normal delivery path (not applicable without a map).
-    // The dispatcher is the measurement module itself (a URL, not an import edge), so the kernel closure of consumer-verify-check.mjs is unchanged.
-    { name: "baseline-architecture", file, args: [new URL("./architecture-boundary-check.mjs", import.meta.url).href, "architecture"] },
-    // G20-25: the configured security scanners run in the normal delivery path (not applicable when the project configures no gate).
-    // The attempt token makes the scan always re-run: a cached result for an unchanged tree would hide a scanner that is now missing.
-    // Its own dispatcher (scripts/security-close-check.mjs), never a branch of the kernel file consumer-verify-check.mjs (GMWKC01).
-    { name: "baseline-security", file, args: [SECURITY_CLOSE_DISPATCHER, "security", attempt] },
-  ];
-  // C31-M7: the reserved id `browser-smoke` runs behind the browser preflight in its own dispatcher; every other id keeps the consumer dispatcher.
-  const configuredSuite = (entry) => ({ name: `project-${entry.id}`, file, args: entry.id === BROWSER_SMOKE_ID ? [BROWSER_SMOKE_DISPATCHER, BROWSER_SMOKE_ID] : [CONSUMER_VERIFY_DISPATCHER, "configured-command", entry.id], dependsOn: standardSuites.map((suite) => suite.name) });
-  const configuredBaselineSuites = configuration.baseline.map(configuredSuite);
-  const configuredAreaSuites = configuration.areas.flatMap((area) => area.commands.map(configuredSuite));
-  // C66 WP-9 (S6 change B, S7 change C; PO decision 1 of 2026-11-25). Step 0 (resume-plan.json of a second run on an unchanged candidate) named the drift: the whole-project suite carried the per-call `attempt`
-  // token in its arguments (`suite-arguments` is part of its receipt identity, so declared-input-drift every time), and it depends on the two suites that must always be rechecked (manifest, security), which
-  // invalidate it as dependency-invalidated even without the token. Only a caller that opts in (the close and the Critic-bound candidate Verify) and a mode that is not release gets a stable identity: the arguments
-  // bind the exact verify command, and the suite waits only for the baseline suites that can be reused. Everything else keeps the old behavior; --no-reuse (reuseReceipts false) still reruns everything.
-  const reuseProductSuite = reuseProduct === true && reuseReceipts === true && mode !== "release";
-  const alwaysRechecked = new Set(["baseline-manifest", "baseline-security"]);
-  const fullSuite = command === null ? null : { name: "configured-verify", file, args: [CONSUMER_VERIFY_DISPATCHER, "product", reuseProductSuite ? `command-${createHash("sha256").update(command).digest("hex")}` : attempt], dependsOn: standardSuites.filter((suite) => !reuseProductSuite || !alwaysRechecked.has(suite.name)).map((suite) => suite.name) };
-  const selectionInput = selectionInputs(root, mode, base, started.commit);
-  const baselineIds = [...standardSuites, ...configuredBaselineSuites].map((suite) => suite.name);
-  let registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites];
-  let areas = configuration.areas.map((area) => ({ id: area.id, paths: area.paths, suites: area.commands.map((entry) => `project-${entry.id}`) }));
-  if (mode === "release") {
-    registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites, fullSuite];
-    areas = [{ id: "whole-project", paths: ["**"], suites: registry.map((suite) => suite.name) }];
-  } else if (areas.length === 0) {
-    if (fullSuite !== null) registry.push(fullSuite);
-    areas = [{ id: "whole-project", paths: ["**"], suites: registry.map((suite) => suite.name) }];
-  }
-  let selection = planVerifySelection({ mode, baseCommit: selectionInput.baseCommit, candidateCommit: started.commit, changedPaths: selectionInput.changedPaths, registeredSuiteIds: registry.map((suite) => suite.name), policy: { schema: "pipeline.verify-selection.v1", baseline: baselineIds, areas }, forceFullReason: selectionInput.forceFullReason });
-  if (selection.execution === "full" && fullSuite !== null && !registry.some((suite) => suite.name === fullSuite.name)) {
-    const fallbackReason = selection.fallbackReason;
-    registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites, fullSuite];
-    selection = planVerifySelection({ mode, baseCommit: selectionInput.baseCommit, candidateCommit: started.commit, changedPaths: selectionInput.changedPaths, registeredSuiteIds: registry.map((suite) => suite.name), policy: { schema: "pipeline.verify-selection.v1", baseline: baselineIds, areas }, forceFullReason: fallbackReason });
-  }
-  const selected = new Set(selection.selectedSuiteIds);
-  const suites = registry.filter((suite) => selected.has(suite.name));
+  const { selection, suites } = planVerifyRegistration({ root, mode, base, commit: started.commit, configuration, file, attempt, reuseProductSuite: reuseProduct === true && reuseReceipts === true && mode !== "release" });
   // ALFRED-RDY-20261005 (PO decision "Readiness root fix", 2026-10-05): this producer is a tool run,
   // not a session. It records its cleanup duty in a private Verify run record (PID + process start
   // evidence) instead of starting a session descriptor and a cleanup manifest, so a killed run can
@@ -578,7 +622,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
       repoRoot: root,
       gitCommonDir: resolve(root, git(root, ["rev-parse", "--git-common-dir"])),
       candidate: { commit: started.commit, tree: started.tree },
-      suites, policyInputs: { ...policyInputs, selectionSha256: selection.selectionSha256 }, allowCrossCandidateReuse: selection.execution === "impacted", reuseReceipts,
+      suites, policyInputs: verifyRunPolicyInputs(policyInputs, selection), allowCrossCandidateReuse: selection.execution === "impacted", reuseReceipts,
       registerRun({ runId, runPath }) {
         // runPath is <git-common-dir>/agent-pipeline/verify/runs/<runId>
         const gitCommonDir = dirname(dirname(dirname(dirname(runPath))));

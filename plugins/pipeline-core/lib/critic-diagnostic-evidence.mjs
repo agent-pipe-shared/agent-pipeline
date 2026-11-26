@@ -93,22 +93,37 @@ function evidenceOnlyFollowerIdentity(identity, candidate, { root, followerRoot,
   } catch { return false; }
   return followerClassifier({ repoRoot: where, featureId, candidateCommit: candidate.commit, headCommit: identity[1] }).ok === true;
 }
-function validateCaptureHeader(text, label, exitCode, candidate, followerContext) {
+/**
+ * C66 TF3B (ADR-0122 Decision 3): the two assurance labels. A captured log is process output the producer observed; a derived log is built from a Verify receipt of the same commit, tree and command and is
+ * never process output. The header form decides, and the JSON label must say the same: the derived header is valid only with the derived label, the old header only with the captured one.
+ */
+export const CAPTURED_ASSURANCE = "captured-process-output-not-host-attested";
+export const DERIVED_ASSURANCE = "verify-receipt-derived";
+function validateCaptureHeader(text, label, exitCode, candidate, followerContext, assurance) {
   const prefix = /^command: ([^\r\n]+)\nlabel: ([a-z0-9][a-z0-9-]{0,63})\nexitCode: (0|[1-9][0-9]*)\n/u.exec(text);
   if (!prefix || prefix[2] !== label || Number(prefix[3]) !== exitCode) return false;
   let body = text.slice(prefix[0].length);
+  let derived = false;
   if (!body.startsWith("--- stdout ---\n")) {
     const identity = /^head: ([a-f0-9]{40})\ntree: ([a-f0-9]{40})\ndirty: (true|false)\n/u.exec(body);
     if (!identity || (identity[1] !== candidate.commit || identity[2] !== candidate.tree) && !evidenceOnlyFollowerIdentity(identity, candidate, followerContext)) return false;
     body = body.slice(identity[0].length);
+    const marker = /^assurance: verify-receipt-derived\nreceiptSha256: [a-f0-9]{64}\n/u.exec(body);
+    if (marker) {
+      // A derived log names exactly the candidate (no follower HEAD), a clean tree and exit code 0: only a passing receipt is ever derived from.
+      if (exitCode !== 0 || identity[1] !== candidate.commit || identity[2] !== candidate.tree || identity[3] !== "false") return false;
+      derived = true;
+      body = body.slice(marker[0].length);
+    }
   }
+  if ((assurance === DERIVED_ASSURANCE) !== derived) return false;
   if (!body.startsWith("--- stdout ---\n")) return false;
   const stderrMarker = "\n--- stderr ---\n";
   const separator = body.indexOf(stderrMarker, "--- stdout ---\n".length);
   return separator >= 0;
 }
 export function validateCriticDiagnostic(value, { root, candidate, spec = null, guardrails = null, readArtifact = path => readDiagnosticArtifact(root, path), exactCaptureHead = false, followerRoot } = {}) {
-  if (!exact(value, ["schema", "producer", "assurance", "candidate", "spec", "guardrails", "fullVerify", "targeted", "pending"]) || value.schema !== CRITIC_DIAGNOSTIC_SCHEMA || value.producer !== "critic-diagnostic-evidence" || value.assurance !== "captured-process-output-not-host-attested" || !exact(value.candidate, ["commit", "tree"]) || !OID.test(value.candidate.commit) || !OID.test(value.candidate.tree) || value.candidate.commit !== candidate.commit || value.candidate.tree !== candidate.tree) fail("CDI-BINDING");
+  if (!exact(value, ["schema", "producer", "assurance", "candidate", "spec", "guardrails", "fullVerify", "targeted", "pending"]) || value.schema !== CRITIC_DIAGNOSTIC_SCHEMA || value.producer !== "critic-diagnostic-evidence" || ![CAPTURED_ASSURANCE, DERIVED_ASSURANCE].includes(value.assurance) || !exact(value.candidate, ["commit", "tree"]) || !OID.test(value.candidate.commit) || !OID.test(value.candidate.tree) || value.candidate.commit !== candidate.commit || value.candidate.tree !== candidate.tree) fail("CDI-BINDING");
   validateReference(value.spec);
   if (!Array.isArray(value.guardrails) || value.guardrails.length > 128 || new Set(value.guardrails.map(row => row?.path)).size !== value.guardrails.length) fail("CDI-GUARDRAILS");
   value.guardrails.forEach(validateReference);
@@ -130,7 +145,7 @@ export function validateCriticDiagnostic(value, { root, candidate, spec = null, 
   validateReference(t.log);
   const log = readArtifact(t.log.path);
   const logText = log.toString("utf8");
-  if (diagnosticDigest(log) !== t.log.sha256 || !validateCaptureHeader(logText, t.label, t.exitCode, candidate, { root, followerRoot, specPath: value.spec.path, exactCaptureHead })) fail("CDI-DIGEST");
+  if (diagnosticDigest(log) !== t.log.sha256 || !validateCaptureHeader(logText, t.label, t.exitCode, candidate, { root, followerRoot, specPath: value.spec.path, exactCaptureHead }, value.assurance)) fail("CDI-DIGEST");
   if (!Array.isArray(value.pending) || value.pending.some(id => typeof id !== "string" || !/^[a-z0-9][a-z0-9-]{0,63}$/u.test(id)) || new Set(value.pending).size !== value.pending.length || (value.fullVerify.status === "not-run" && !value.pending.includes("full-verify"))) fail("CDI-PENDING");
   return { kind: "critic-diagnostic", fullVerify: value.fullVerify.status, targeted: { status: t.status, exitCode: t.exitCode, log: t.log }, pending: value.pending };
 }

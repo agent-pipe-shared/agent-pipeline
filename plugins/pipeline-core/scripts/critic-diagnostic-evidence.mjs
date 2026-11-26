@@ -1,10 +1,22 @@
 #!/usr/bin/env node
 // SPDX-License-Identifier: SUL-1.0
+import { spawnSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { findReusableProductReceipt } from "./verify-evidence-producer.mjs";
 import { diagnosticEvidenceLocation, diagnosticPath, newDiagnosticPath } from "../lib/critic-diagnostic-evidence.mjs";
 import { produceCriticDiagnostic } from "../lib/critic-diagnostic-producer.mjs";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
+
+/**
+ * C66 TF3B (ADR-0122 Decision 3): before the suite is captured, ask the Verify producer for a receipt of this exact commit, tree and command (`findReusableProductReceipt`, the one finder; it never throws and
+ * writes nothing). A found receipt is handed to the lib producer as `derivedReceipt`, which re-checks it and then labels the result verify-receipt-derived; null leaves the capture exactly as it was.
+ */
+function findDerivedReceipt({ root, candidate = "HEAD", command }) {
+  const rev = (ref) => { const result = spawnSync("git", ["-C", root, "rev-parse", "--verify", ref], { encoding: "utf8", timeout: 10000 }); return result.status === 0 ? result.stdout.trim() : null; };
+  const commit = rev(`${candidate}^{commit}`), tree = rev(`${candidate}^{tree}`);
+  return commit === null || tree === null ? null : findReusableProductReceipt({ root, commit, tree, command });
+}
 
 export function runCriticDiagnosticCli(argv) {
   const split = argv.indexOf("--");
@@ -26,7 +38,7 @@ export function runCriticDiagnosticCli(argv) {
   diagnosticPath(out);
   if (diagnosticEvidenceLocation(out) === null || out === options.logPath) throw new Error("Diagnostic output must be a separate evidence path");
   const target = newDiagnosticPath(options.root, out);
-  const evidence = produceCriticDiagnostic(options);
+  const evidence = produceCriticDiagnostic({ ...options, derivedReceipt: findDerivedReceipt(options) });
   mkdirSync(dirname(target), { recursive: true });
   writeFileSync(target, JSON.stringify(evidence, null, 2) + "\n", { flag: "wx" });
   return { schema: "pipeline.critic-diagnostic-production.v1", path: out, fullVerify: evidence.fullVerify.status, targeted: evidence.targeted.status, releaseQualified: false };

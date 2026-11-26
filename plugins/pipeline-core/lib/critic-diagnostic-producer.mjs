@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: SUL-1.0
 import { spawnSync } from "node:child_process";
-import { captureEvidence } from "./capture-evidence-core.mjs";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { captureEvidence, findResidualHostPath, formatArtifact, redactResidualHostPaths, redactText } from "./capture-evidence-core.mjs";
+import { validateVerifySuiteReceipt } from "./verify-resume.mjs";
 import {
+  CAPTURED_ASSURANCE,
   CRITIC_DIAGNOSTIC_SCHEMA,
+  DERIVED_ASSURANCE,
   diagnosticDigest,
   diagnosticEvidenceLocation,
   diagnosticPath,
@@ -105,8 +111,42 @@ function followerRefusal(root, bound, head, specPath, guardrailPaths) {
   return null;
 }
 
-/** Execute, capture and bind an actual targeted run. No caller-supplied success flag. */
-export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [] }) {
+/**
+ * C66 TF3B (ADR-0122 Decision 3, AC-175): whether the receipt the caller found may stand in for the targeted run. Every condition is re-checked here whatever the finder did: a sealed, valid
+ * `configured-verify` receipt of exactly this candidate, passing, with an untruncated log whose bytes and hash are the receipt's own, and a 64-hex receipt digest. Anything else runs the suite.
+ */
+function derivableReceipt(derived, bound) {
+  try {
+    const { receipt, logBytes, receiptSha256 } = derived;
+    return validateVerifySuiteReceipt(receipt).ok === true && receipt.suite === "configured-verify" && receipt.exitCode === 0 && /^[a-f0-9]{64}$/u.test(receiptSha256) && receipt.receiptSha256 === receiptSha256
+      && receipt.candidate.commit === bound.commit && receipt.candidate.tree === bound.tree && receipt.log.truncated === false
+      && Buffer.isBuffer(logBytes) && logBytes.length === receipt.log.byteLength && diagnosticDigest(logBytes) === receipt.log.fileSha256;
+  } catch { return false; }
+}
+
+/**
+ * The derived log: the receipt's combined log redacted exactly as a capture redacts its output (repository root, home, host-path shapes, then the residual backstop), under the capture's identity lines, the
+ * two derived header lines and an explicit EMPTY stderr section: the receipt keeps one combined stream and a split is never invented. Written like the capture's log: never over an existing file.
+ */
+function writeDerivedLog({ root, logPath, command, label, bound, derived }) {
+  const home = homedir();
+  const quote = (token) => (/\s/u.test(token) ? JSON.stringify(token) : token);
+  const artifact = redactResidualHostPaths(formatArtifact({ command: redactText(command.map(quote).join(" "), root, home), label, exitCode: 0, stdout: redactText(derived.logBytes.toString("utf8"), root, home), stderr: "", identity: { head: bound.commit, tree: bound.tree, dirty: "false" } })
+    .replace("dirty: false\n--- stdout ---\n", () => `dirty: false\nassurance: ${DERIVED_ASSURANCE}\nreceiptSha256: ${derived.receiptSha256}\n--- stdout ---\n`));
+  const residual = findResidualHostPath(artifact);
+  if (residual) fail("CDI-DERIVED-HOST-PATH", `a surviving absolute host path (shape: ${residual.name}) was found in the derived log at character offset ${residual.offset}. No file was written.`);
+  const target = resolve(root, logPath);
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, artifact, { flag: "wx", mode: 0o600 });
+  return { exitCode: 0 };
+}
+
+/**
+ * Execute, capture and bind an actual targeted run. No caller-supplied success flag.
+ * `derivedReceipt` ({ receipt, logBytes, receiptSha256 }, found by the Verify producer's `findReusableProductReceipt`) lets the result be derived from a Verify receipt of this exact candidate and command
+ * instead of a second suite run; the assurance is then `verify-receipt-derived`. A receipt that does not pass `derivableReceipt`, or a HEAD that is not the candidate itself, runs the suite as before.
+ */
+export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = undefined, specPath, guardrailPaths = [], command, label = "targeted-check", logPath, fullVerifyPath = null, pending = [], derivedReceipt = null }) {
   const bound = candidateBinding(root, candidate);
   if (baseRef !== undefined) {
     let base;
@@ -124,7 +164,8 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
   if (fullVerifyPath !== null && diagnosticEvidenceLocation(fullVerifyPath) === null) fail("CDI-PATH", `--full-verify ${fullVerifyPath} must lie under evidence/ or specs/<feature-id>/evidence/; move the Verify evidence there, or drop the flag and declare the gap with --pending full-verify. Nothing was written.`);
   const spec = source(root, bound.commit, specPath);
   const guardrails = [...new Set(guardrailPaths)].sort().map(path => source(root, bound.commit, path));
-  const captured = captureEvidence({ command, label, out: logPath, cwd: root, repoRoot: root });
+  const derived = derivedReceipt !== null && head === bound.commit && derivableReceipt(derivedReceipt, bound);
+  const captured = derived ? writeDerivedLog({ root, logPath, command, label, bound, derived: derivedReceipt }) : captureEvidence({ command, label, out: logPath, cwd: root, repoRoot: root });
   if (git(root, ["rev-parse", "HEAD"]).trim() !== head || git(root, ["diff", "--name-only", head, "--"]).trim() !== "") dirtyCandidateRefusal(root, bound, true);
   const fullVerify = { status: "not-run", evidence: null };
   if (fullVerifyPath !== null) {
@@ -133,7 +174,7 @@ export function produceCriticDiagnostic({ root, candidate = "HEAD", baseRef = un
     if (observed.execution !== "full") fail("CDI-FULL-VERIFY", fullVerifyExecutionRefusal(observed));
     fullVerify.status = observed.status; fullVerify.evidence = { path: fullVerifyPath, sha256: diagnosticDigest(bytes) };
   }
-  const value = { schema: CRITIC_DIAGNOSTIC_SCHEMA, producer: "critic-diagnostic-evidence", assurance: "captured-process-output-not-host-attested", candidate: bound, spec, guardrails, fullVerify, targeted: { label, status: captured.exitCode === 0 ? "passed" : "failed", exitCode: captured.exitCode, log: { path: logPath, sha256: diagnosticDigest(readDiagnosticArtifact(root, logPath)) } }, pending: [...new Set([...pending, ...(fullVerify.status === "not-run" ? ["full-verify"] : [])])].sort() };
+  const value = { schema: CRITIC_DIAGNOSTIC_SCHEMA, producer: "critic-diagnostic-evidence", assurance: derived ? DERIVED_ASSURANCE : CAPTURED_ASSURANCE, candidate: bound, spec, guardrails, fullVerify, targeted: { label, status: captured.exitCode === 0 ? "passed" : "failed", exitCode: captured.exitCode, log: { path: logPath, sha256: diagnosticDigest(readDiagnosticArtifact(root, logPath)) } }, pending: [...new Set([...pending, ...(fullVerify.status === "not-run" ? ["full-verify"] : [])])].sort() };
   validateCriticDiagnostic(value, { root, candidate: bound, spec, guardrails });
   return value;
 }

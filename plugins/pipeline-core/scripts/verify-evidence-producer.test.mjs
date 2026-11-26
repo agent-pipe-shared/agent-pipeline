@@ -1516,3 +1516,108 @@ test("candidate npm preparation uses the existing closed Windows shim vector out
   assert.equal(install.options.windowsVerbatimArguments, true);
   assert.throws(() => planCommitNpmInvocation(["a&b"], options), error => error.code === "CAPTURE-EVIDENCE-WINDOWS-NPM-ARGUMENT-UNSUPPORTED");
 });
+
+// C66 TF3B (ADR-0122 Decision 3, AC-175): one shared receipt finder. The Critic diagnostic is derived from the whole-project receipt of a --reuse-product Verify of the SAME commit, tree and exact command;
+// the drift rules stay where they are (planVerifyResume), the finder only builds the same registration and policy a candidate-mode Verify builds. Anything else is null and the diagnostic runs its suite.
+import * as tf3bProducer from "./verify-evidence-producer.mjs";
+import { compileVerifySuites } from "./verify-journal.mjs";
+import { consumerVerifyPolicy, readConsumerVerifyConfiguration } from "../lib/consumer-verify.mjs";
+import { sealVerifySuiteReceipt } from "../lib/verify-resume.mjs";
+const TF3B_COMMAND = "node --version";
+const tf3bSha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+const tf3bRunDir = (root, result) => join(root, ".git/agent-pipeline/verify/runs", result.evidence.verifyRun.runId);
+const tf3bArtifact = (runDir, folder, extension) => join(runDir, folder, `${verifySuiteArtifactName("configured-verify")}.${extension}`);
+const tf3bFind = (root, extra = {}) => tf3bProducer.findReusableProductReceipt({ root, commit: git(root, ["rev-parse", "HEAD"]), tree: git(root, ["rev-parse", "HEAD^{tree}"]), command: ["node", "--version"], ...extra });
+const tf3bCommit = (root, message, extra = []) => git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", ...extra, "-qm", message]);
+
+test("C66 TF3B (f) the extracted registration and policy digest are byte-identical to what a real Verify run recorded", async () => {
+  await withFixture(TF3B_COMMAND, async (root) => {
+    const result = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    const manifest = JSON.parse(readFileSync(join(tf3bRunDir(root, result), "manifest.json"), "utf8"));
+    const commit = git(root, ["rev-parse", "HEAD"]), tree = git(root, ["rev-parse", "HEAD^{tree}"]);
+    const planned = tf3bProducer.planVerifyRegistration({ root, mode: "candidate", base: null, commit, configuration: readConsumerVerifyConfiguration(root), file: assertConsumerVerifyAdapter(root), attempt: "0".repeat(32), reuseProductSuite: true });
+    const compiled = compileVerifySuites({ repoRoot: root, suites: planned.suites, candidateTree: tree });
+    assert.deepEqual(manifest.suites.map((suite) => suite.id).sort(), compiled.map((suite) => suite.id).sort(), "the same registered suites");
+    // the two always-rechecked suites carry the per-call attempt token in their arguments; every other registration is attempt-independent and must match the recorded one exactly
+    for (const suite of compiled.filter((entry) => !["baseline-manifest", "baseline-security"].includes(entry.id))) assert.deepEqual(manifest.suites.find((entry) => entry.id === suite.id), suite, suite.id);
+    assert.equal(planned.fullSuite.args[2], `command-${tf3bSha(TF3B_COMMAND)}`);
+    const policy = tf3bProducer.verifyRunPolicySha256(tf3bProducer.verifyRunPolicyInputs(consumerVerifyPolicy(root), planned.selection));
+    assert.equal(manifest.policySha256, policy, "the policy digest the run recorded");
+    assert.equal(result.evidence.verifyRun.policySha256, policy);
+  });
+});
+
+test("C66 TF3B (g) after a --reuse-product Verify the finder returns that run's whole-project receipt and its intact log; it compares the command exactly and never throws", async () => {
+  await withFixture(TF3B_COMMAND, async (root) => {
+    assert.equal(tf3bFind(root), null, "no receipt yet");
+    const result = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    const found = tf3bFind(root);
+    assert.ok(found, "a receipt of the same commit, tree and command is found");
+    assert.equal(found.receipt.suite, "configured-verify");
+    assert.equal(found.receipt.exitCode, 0);
+    assert.equal(found.receipt.runId, result.evidence.verifyRun.runId);
+    assert.equal(tf3bSha(found.logBytes), found.receipt.log.fileSha256);
+    assert.equal(found.receiptSha256, found.receipt.receiptSha256);
+    assert.match(found.receiptSha256, /^[a-f0-9]{64}$/u);
+    for (const command of [["node", "--version", "x"], ["node"], ["node", "--versio"], ["node", " --version"], ["node", "", "--version"], [], "node --version", null]) assert.equal(tf3bFind(root, { command }), null, JSON.stringify(command));
+    const outside = mkdtempSync(join(tmpdir(), "tf3b-not-a-repository-"));
+    try { assert.equal(tf3bFind(root, { root: outside }), null, "a root that is no repository"); assert.equal(tf3bFind(root, { root: undefined }), null, "a missing root"); } finally { rmSync(outside, { recursive: true, force: true }); }
+  });
+});
+
+test("C66 TF3B (h) every drift is null: a plain Verify, another commit with the same tree, another tree, a failed receipt, an altered log, a truncated log", async () => {
+  await withFixture(TF3B_COMMAND, async (root) => {
+    await produceVerifyEvidence({ rootDir: root });
+    assert.equal(tf3bFind(root), null, "a Verify without the opt-in leaves a per-call argument, so no reusable receipt");
+  });
+  await withFixture(TF3B_COMMAND, async (root) => {
+    await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    const old = { commit: git(root, ["rev-parse", "HEAD"]), tree: git(root, ["rev-parse", "HEAD^{tree}"]) };
+    assert.ok(tf3bFind(root));
+    tf3bCommit(root, "same tree, other commit", ["--allow-empty"]);
+    assert.equal(git(root, ["rev-parse", "HEAD^{tree}"]), old.tree, "premise: the tree is unchanged");
+    assert.equal(tf3bFind(root), null, "another commit with the same tree");
+    assert.equal(tf3bFind(root, old), null, "the earlier commit is no longer the checked-out candidate");
+    writeFileSync(join(root, "README.md"), "another tree\n");
+    git(root, ["add", "README.md"]);
+    tf3bCommit(root, "another tree");
+    assert.equal(tf3bFind(root), null, "another tree");
+  });
+  await withFixture("node --no-such-flag-tf3b", async (root) => {
+    await assert.rejects(() => produceVerifyEvidence({ rootDir: root, reuseProduct: true }), /VEP-VERIFY-FAILED|Required consumer Verify/u);
+    assert.equal(tf3bFind(root, { command: ["node", "--no-such-flag-tf3b"] }), null, "a failed receipt is never reused");
+  });
+  await withFixture(TF3B_COMMAND, async (root) => {
+    const result = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    const runDir = tf3bRunDir(root, result);
+    const receiptPath = tf3bArtifact(runDir, "receipts", "json");
+    const original = readFileSync(receiptPath, "utf8"), log = readFileSync(tf3bArtifact(runDir, "logs", "log"));
+    assert.ok(tf3bFind(root), "premise: reusable before the tampering");
+    const { schema: omittedSchema, receiptSha256: omittedDigest, ...body } = JSON.parse(original);
+    writeFileSync(receiptPath, `${JSON.stringify(sealVerifySuiteReceipt({ ...body, log: { ...body.log, truncated: true } }))}\n`);
+    assert.equal(tf3bFind(root), null, "a truncated log");
+    writeFileSync(receiptPath, original);
+    assert.ok(tf3bFind(root), "premise: reusable again");
+    writeFileSync(tf3bArtifact(runDir, "logs", "log"), Buffer.concat([log, Buffer.from("altered\n")]));
+    assert.equal(tf3bFind(root), null, "an altered log");
+  });
+});
+
+test("C66 TF3B (i) the diagnostic CLI derives from the receipt of a same-command Verify and runs the command as before for any other command", async () => {
+  await withFixture(TF3B_COMMAND, async (root) => {
+    await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    const found = tf3bFind(root);
+    const script = fileURLToPath(new URL("./critic-diagnostic-evidence.mjs", import.meta.url));
+    const cli = (name, command) => spawnSync(process.execPath, [script, "--root", root, "--spec", "README.md", "--log", `evidence/${name}.log`, "--out", `evidence/${name}.json`, "--", ...command], { encoding: "utf8" });
+    const derived = cli("derived", ["node", "--version"]);
+    assert.equal(derived.status, 0, derived.stderr);
+    const value = JSON.parse(readFileSync(join(root, "evidence/derived.json"), "utf8"));
+    assert.equal(value.assurance, "verify-receipt-derived");
+    assert.ok(readFileSync(join(root, value.targeted.log.path), "utf8").includes(`assurance: verify-receipt-derived\nreceiptSha256: ${found.receiptSha256}\n`));
+    const other = cli("other", ["node", "-e", "process.exit(0)"]);
+    assert.equal(other.status, 0, other.stderr);
+    const captured = JSON.parse(readFileSync(join(root, "evidence/other.json"), "utf8"));
+    assert.equal(captured.assurance, "captured-process-output-not-host-attested");
+    assert.ok(!readFileSync(join(root, captured.targeted.log.path), "utf8").includes("receiptSha256:"));
+  });
+});

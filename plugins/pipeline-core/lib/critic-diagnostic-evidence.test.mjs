@@ -660,3 +660,144 @@ test("C30J-J5 (d) every exact-HEAD check keeps its exact HEAD: a capture made at
     assert.deepEqual(Object.keys(courseAdmission.EVIDENCE_ONLY_PROFILES), J5_PROFILES, "a package candidate or a Verify result has no profile: those checks stay bound to the exact commit");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+// C66 TF3B (ADR-0122 Decision 3, AC-175): the diagnostic may be derived from a Verify receipt of the same commit, tree and command. It is then labelled verify-receipt-derived and never captured process
+// output; the suite does not run. Any drift runs the diagnostic suite as before. The finder (scripts/verify-evidence-producer.mjs) hands the receipt in as `derivedReceipt`; the lib only trusts it after its own checks.
+import { sealVerifySuiteReceipt } from "./verify-resume.mjs";
+const TF3B_CAPTURED = "captured-process-output-not-host-attested", TF3B_DERIVED = "verify-receipt-derived";
+const tf3bSha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+function tf3bReceipt(f, { log = "receipt line one\nreceipt line two", exitCode = 0, truncated = false, candidate = f.candidate } = {}) {
+  const bytes = Buffer.from(log);
+  const receipt = sealVerifySuiteReceipt({ runId: "verify-1-aaaa", candidate, suite: "configured-verify", implementationSha256: "1".repeat(64),
+    inputs: { files: [{ path: "adapter.mjs", fileSha256: "2".repeat(64) }], nonFiles: [{ kind: "declared-tree:root", path: null, sha256: "3".repeat(64) }] },
+    environmentContractSha256: "4".repeat(64), policySha256: "5".repeat(64), status: "completed", exitCode,
+    log: { path: "logs/configured-verify.log", fileSha256: tf3bSha(bytes), byteLength: bytes.length, truncated },
+    startedAt: "2026-11-26T10:00:00.000Z", completedAt: "2026-11-26T10:00:01.000Z", caseCompletion: null });
+  return { receipt, logBytes: bytes, receiptSha256: receipt.receiptSha256 };
+}
+// The suite command writes a marker file OUTSIDE the repository: its existence is the proof that the suite ran.
+function tf3bOptions(f, logPath, extra = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "critic-tf3b-marker-")), marker = join(dir, "ran");
+  return { dir, marker, options: { root: f.root, specPath: "spec.md", guardrailPaths: ["guard.md"], logPath, command: [process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(marker)}, "ran")`], ...extra } };
+}
+const tf3bLog = (f, value) => readFileSync(join(f.root, value.targeted.log.path), "utf8");
+let tf3bVariant = 0;
+// A variant of a produced value: the transformed log is written next to the original (never over it) and the value points at it with the matching digest.
+function tf3bRewrite(f, value, transform, patch = {}) {
+  const text = transform(readFileSync(join(f.root, value.targeted.log.path), "utf8")), path = `${value.targeted.log.path}.variant-${tf3bVariant += 1}`;
+  writeFileSync(join(f.root, path), text);
+  return { ...value, ...patch, targeted: { ...value.targeted, ...(patch.targeted ?? {}), log: { path, sha256: tf3bSha(text) } } };
+}
+test("C66 TF3B (a) a same-candidate Verify receipt derives the diagnostic: the suite command does not run, the log and the JSON carry the derived label, the JSON key set stays closed", () => {
+  const f = fixture(), t = tf3bOptions(f, "evidence/derived-a.log");
+  try {
+    const input = tf3bReceipt(f);
+    const value = produceCriticDiagnostic({ ...t.options, derivedReceipt: input });
+    assert.equal(existsSync(t.marker), false, "the suite command did not run");
+    assert.equal(value.assurance, TF3B_DERIVED);
+    assert.deepEqual(Object.keys(value).sort(), ["assurance", "candidate", "fullVerify", "guardrails", "pending", "producer", "schema", "spec", "targeted"], "receiptSha256 lives in the log header only");
+    assert.equal(value.targeted.status, "passed"); assert.equal(value.targeted.exitCode, 0);
+    const text = tf3bLog(f, value);
+    assert.match(text, /^command: [^\n]+\nlabel: targeted-check\nexitCode: 0\n/u);
+    assert.ok(text.includes(`exitCode: 0\nhead: ${f.candidate.commit}\ntree: ${f.candidate.tree}\ndirty: false\nassurance: ${TF3B_DERIVED}\nreceiptSha256: ${input.receiptSha256}\n--- stdout ---\nreceipt line one\nreceipt line two\n--- stderr ---\n`), text);
+    assert.ok(text.endsWith("\n--- stderr ---\n"), "an explicit empty stderr section: the receipt has only the combined stream");
+    assert.equal(validateCriticDiagnostic(value, f).targeted.status, "passed");
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(t.dir, { recursive: true, force: true }); }
+});
+test("C66 TF3B (b) the validator accepts the derived header only with the derived label and the old header only with the captured label, and a derived log needs exit code 0 and the exact candidate", () => {
+  const f = fixture(), t = tf3bOptions(f, "evidence/derived-b.log"), c = tf3bOptions(f, "evidence/captured-b.log");
+  try {
+    const derived = produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f) });
+    const captured = produceCriticDiagnostic(c.options);
+    assert.equal(captured.assurance, TF3B_CAPTURED);
+    assert.equal(validateCriticDiagnostic(captured, f).targeted.status, "passed");
+    assert.throws(() => validateCriticDiagnostic({ ...derived, assurance: TF3B_CAPTURED }, f), /CDI-/u, "a derived log under the captured label");
+    assert.throws(() => validateCriticDiagnostic({ ...captured, assurance: TF3B_DERIVED }, f), /CDI-/u, "a captured log under the derived label");
+    assert.throws(() => validateCriticDiagnostic({ ...derived, assurance: "something-else" }, f), /CDI-/u);
+    const drop = tf3bRewrite(f, derived, (text) => text.replace(/assurance: [^\n]+\nreceiptSha256: [a-f0-9]{64}\n/u, ""));
+    assert.throws(() => validateCriticDiagnostic(drop, f), /CDI-/u, "the derived label without the derived header lines");
+    const shortHash = tf3bRewrite(f, derived, (text) => text.replace(/receiptSha256: ([a-f0-9]{63})[a-f0-9]\n/u, "receiptSha256: $1\n"));
+    assert.throws(() => validateCriticDiagnostic(shortHash, f), /CDI-/u, "a receipt digest that is not 64 hex");
+    const failed = tf3bRewrite(f, derived, (text) => text.replace("exitCode: 0\n", "exitCode: 1\n"), { targeted: { exitCode: 1, status: "failed" } });
+    assert.throws(() => validateCriticDiagnostic(failed, f), /CDI-/u, "a derived log must carry exit code 0");
+    const other = tf3bRewrite(f, derived, (text) => text.replace(`head: ${f.candidate.commit}`, `head: ${"a".repeat(40)}`));
+    assert.throws(() => validateCriticDiagnostic(other, f), /CDI-/u, "a derived log names the candidate itself, never another HEAD");
+    const dirty = tf3bRewrite(f, derived, (text) => text.replace("dirty: false", "dirty: true"));
+    assert.throws(() => validateCriticDiagnostic(dirty, f), /CDI-/u, "a derived log is of a clean candidate");
+    assert.equal(validateCriticDiagnostic(derived, f).targeted.status, "passed", "the untouched derived value still validates");
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(t.dir, { recursive: true, force: true }); rmSync(c.dir, { recursive: true, force: true }); }
+});
+test("C66 TF3B (c) every fallback runs the suite as before and labels the result captured: no receipt, another commit or tree, a failed receipt, a truncated or an altered log", () => {
+  const f = fixture();
+  const good = tf3bReceipt(f);
+  const cases = [
+    ["no receipt", null],
+    ["another candidate tree", tf3bReceipt(f, { candidate: { commit: f.candidate.commit, tree: "b".repeat(40) } })],
+    ["another candidate commit", tf3bReceipt(f, { candidate: { commit: "c".repeat(40), tree: f.candidate.tree } })],
+    ["a failed receipt", tf3bReceipt(f, { exitCode: 1 })],
+    ["a truncated log", tf3bReceipt(f, { truncated: true })],
+    ["an altered log", { ...good, logBytes: Buffer.from("tampered after the receipt") }],
+    ["a receipt whose digest does not match its body", { ...good, receiptSha256: "d".repeat(64), receipt: { ...good.receipt, receiptSha256: "d".repeat(64) } }],
+    ["a malformed input", { receipt: null, logBytes: null, receiptSha256: "nope" }],
+  ];
+  try {
+    for (const [name, derivedReceipt] of cases) {
+      const t = tf3bOptions(f, `evidence/fallback-${tf3bSha(name).slice(0, 8)}.log`);
+      try {
+        const value = produceCriticDiagnostic({ ...t.options, derivedReceipt });
+        assert.equal(existsSync(t.marker), true, `${name}: the suite ran`);
+        assert.equal(value.assurance, TF3B_CAPTURED, name);
+        assert.ok(!tf3bLog(f, value).includes("receiptSha256:"), `${name}: no derived header`);
+        assert.equal(validateCriticDiagnostic(value, f).targeted.status, "passed", name);
+      } finally { rmSync(t.dir, { recursive: true, force: true }); }
+    }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+test("C66 TF3B (d) a derived log is redacted like a capture: the repository root and any host path in the receipt log never reach the file", () => {
+  const f = fixture(), t = tf3bOptions(f, "evidence/derived-d.log");
+  try {
+    const value = produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f, { log: `at ${f.root}/src/x.mjs\nsee /home/someone/private/y.mjs and C:\\Users\\someone\\z.txt\nfile:///mnt/c/Users/someone/q` }) });
+    const text = tf3bLog(f, value);
+    assert.ok(!text.includes(f.root), "the repository root is redacted");
+    assert.ok(text.includes("<repo-root>/src/x.mjs"));
+    assert.ok(!text.includes("/home/someone") && !text.includes("C:\\Users\\someone") && !text.includes("/mnt/c/Users/someone"), text);
+    assert.ok(text.includes("<host-path>"));
+    assert.equal(validateCriticDiagnostic(value, f).targeted.status, "passed");
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(t.dir, { recursive: true, force: true }); }
+});
+test("C66 TF3B (e) the dirty, follower and no-overwrite guards stand in front of the derived branch", () => {
+  const f = fixture(), t = tf3bOptions(f, "evidence/derived-e.log");
+  try {
+    writeFileSync(join(f.root, "spec.md"), "dirty");
+    assert.throws(() => produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f) }), /CDI-DIRTY-CANDIDATE/u);
+    assert.equal(existsSync(join(f.root, "evidence/derived-e.log")), false, "nothing was written");
+    git(f.root, ["checkout", "--", "spec.md"]);
+    produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f) });
+    const before = readFileSync(join(f.root, "evidence/derived-e.log"), "utf8");
+    assert.throws(() => produceCriticDiagnostic({ ...t.options, derivedReceipt: tf3bReceipt(f) }), /CDI-OUTPUT-EXISTS/u);
+    assert.equal(readFileSync(join(f.root, "evidence/derived-e.log"), "utf8"), before, "the first log is never overwritten");
+  } finally { rmSync(f.root, { recursive: true, force: true }); rmSync(t.dir, { recursive: true, force: true }); }
+  const g = followerFixture(), u = tf3bOptions(g, `specs/${FEATURE}/evidence/derived-e2.log`, { specPath: `specs/${FEATURE}/spec.md`, candidate: g.candidate.commit });
+  try {
+    evidenceFollower(g, "one");
+    const value = produceCriticDiagnostic({ ...u.options, derivedReceipt: tf3bReceipt(g) });
+    assert.equal(existsSync(u.marker), true, "HEAD behind an evidence-only follower is no exact candidate: the suite ran");
+    assert.equal(value.assurance, TF3B_CAPTURED);
+  } finally { rmSync(g.root, { recursive: true, force: true }); rmSync(u.dir, { recursive: true, force: true }); }
+});
+test("C66 TF3B (f) a derived log never admits an evidence-only follower HEAD, although the same header under the captured label does (C30J-J5 (d) shape)", () => {
+  const f = followerFixture();
+  try {
+    const head = evidenceFollower(f, "tf3b-follower");
+    const headTree = git(f.root, ["rev-parse", `${head}^{tree}`]);
+    const header = `command: node check\nlabel: targeted-check\nexitCode: 0\nhead: ${head}\ntree: ${headTree}\ndirty: false\n`;
+    const make = (derived) => {
+      const log = `${header}${derived ? `assurance: ${TF3B_DERIVED}\nreceiptSha256: ${"a".repeat(64)}\n` : ""}--- stdout ---\nok\n--- stderr ---\n`;
+      return { log, value: { schema: "pipeline.critic-diagnostic-evidence.v1", producer: "critic-diagnostic-evidence", assurance: derived ? TF3B_DERIVED : TF3B_CAPTURED, candidate: f.candidate,
+        spec: { path: `specs/${FEATURE}/spec.md`, sha256: diagnosticDigestOf("Frozen specification\n") }, guardrails: [{ path: "guard.md", sha256: diagnosticDigestOf("Frozen guardrail\n") }], fullVerify: { status: "not-run", evidence: null },
+        targeted: { label: "targeted-check", status: "passed", exitCode: 0, log: { path: `specs/${FEATURE}/evidence/follower.log`, sha256: diagnosticDigestOf(log) } }, pending: ["full-verify"] } };
+    };
+    const run = ({ log, value }) => refusal(() => validateCriticDiagnostic(value, { root: f.root, candidate: f.candidate, readArtifact: () => Buffer.from(log) })) ?? "accepted";
+    assert.equal(run(make(false)), "accepted", "premise: the captured label admits the evidence-only follower HEAD");
+    assert.equal(run(make(true))?.code, "CDI-DIGEST", "the derived label names the candidate itself");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
