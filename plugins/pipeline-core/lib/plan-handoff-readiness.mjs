@@ -36,7 +36,7 @@ import { inspectSpecJourneys, JOURNEY_REPAIR } from './spec-journey-coverage.mjs
 
 export const PLAN_HANDOFF_CODES = Object.freeze([
   'PLR-NO-GOVERNANCE', 'PLR-HANDOFF-READY', 'PLR-HANDOFF-NO-CRITERION', 'PLR-HANDOFF-NO-JOURNEY', 'PLR-HANDOFF-SPEC-UNREADABLE',
-  'PLR-HANDOFF-CRITERION-UNSUPPORTED', 'PLR-HANDOFF-CHECK-UNADMITTED', 'PLR-HANDOFF-CHECK-NOT-TRACKABLE', 'PLR-HANDOFF-CHECK-UNREGISTERED', 'PLR-HANDOFF-UNAVAILABLE',
+  'PLR-HANDOFF-CRITERION-UNSUPPORTED', 'PLR-HANDOFF-CHECK-UNADMITTED', 'PLR-HANDOFF-CHECK-NOT-TRACKABLE', 'PLR-HANDOFF-CHECK-UNREGISTERED', 'PLR-HANDOFF-PLACEHOLDER', 'PLR-HANDOFF-UNAVAILABLE',
 ]);
 
 const SHA = /^[a-f0-9]{64}$/u;
@@ -75,6 +75,26 @@ function readSpec(root, specPath, expectedSha256) {
   } catch { return null; }
 }
 
+// The shipped spec template's own marker form: two opening braces, upper-case identifier, two closing braces.
+const TEMPLATE_MARKER = /\{\{[A-Z0-9_]+\}\}/gu;
+
+/** Markers in prose, outside fenced blocks and single-line inline code spans, as {text, line} in source order. */
+function unfilledTemplateMarkers(source) {
+  const found = [];
+  let fence = null;
+  source.split(/\r?\n/u).forEach((line, index) => {
+    const opening = /^ {0,3}(`{3,}|~{3,})/u.exec(line);
+    if (fence !== null) {
+      if (opening && opening[1][0] === fence[0] && opening[1].length >= fence.length && /^ {0,3}[`~]+\s*$/u.test(line)) fence = null;
+      return;
+    }
+    if (opening) { fence = opening[1]; return; }
+    const prose = line.replace(/(`+)[^`]*?\1/gu, '');
+    for (const match of prose.matchAll(TEMPLATE_MARKER)) found.push({ text: match[0], line: index + 1 });
+  });
+  return found;
+}
+
 /** 'present' | 'absent' for a deliverable path; null when the path can never be a delivered test file. */
 function checkState(root, path) {
   const parts = path.split('/');
@@ -102,6 +122,7 @@ const HANDOFF_REPAIRS = Object.freeze({
   'PLR-HANDOFF-CHECK-UNADMITTED': 'correct the named test path in the Spec to a normalized repository-relative .test.mjs/.test.cjs/.test.js path, or remove the mention if it is not a deliverable test of this project, commit it',
   'PLR-HANDOFF-CHECK-NOT-TRACKABLE': 'move the named test path to a location git does not ignore (`git check-ignore -v <path>` names the rule), or edit the Spec to name a trackable path, commit it',
   'PLR-HANDOFF-CHECK-UNREGISTERED': 'register the named command id in the project calibration under verifyImpact.baseline (or an area) as {"id": "<id>", "command": "<the real verify command>"} and commit it, or edit the Spec to name a registered command id or a .test file, commit it',
+  'PLR-HANDOFF-PLACEHOLDER': 'fill or delete each marker named above in the Spec (a marker meant as documentation goes inside a code span or fenced block), commit it',
   'PLR-HANDOFF-UNAVAILABLE': 'confirm `git --version` and `git status` succeed in the project root and the governance observation is readable, then retry; this check fails closed on any fault',
 });
 
@@ -146,6 +167,13 @@ export function inspectPlanDeliveryHandoff(input, deps = {}) {
     const spec = readSpec(root, specPath, input.expectedSpecSha256);
     if (spec === null) return refuse('PLR-HANDOFF-SPEC-UNREADABLE', 'the Spec is not a readable, unchanged, regular UTF-8 file at its recorded path and digest');
     const { bytes, source } = spec;
+
+    // C66 TE2 (T26): an unfilled template marker in prose reaches the PO as a plan. Fenced blocks and inline code spans are documentation.
+    const markers = unfilledTemplateMarkers(source);
+    if (markers.length > 0) {
+      const named = markers.slice(0, 20).map((marker) => `${marker.text} (line ${marker.line})`).join(', ');
+      return refuse('PLR-HANDOFF-PLACEHOLDER', `the Spec still carries ${markers.length} unfilled template marker${markers.length === 1 ? '' : 's'}: ${named}${markers.length > 20 ? `, and ${markers.length - 20} more` : ''}`);
+    }
 
     // Criterion rows: the host parser's own scan, each confirmed through the parser the delivery briefing will use.
     const featureId = specPath.split('/')[1];

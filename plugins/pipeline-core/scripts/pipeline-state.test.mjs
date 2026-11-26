@@ -3522,6 +3522,41 @@ handoffCase("R7 D195: a command:<id> token must be registered in the calibration
   });
 });
 
+handoffCase("R8 C66 TE2 (AC-175): an unfilled {{MARKER}} in Spec prose is refused with its line (PLR-HANDOFF-PLACEHOLDER); code spans and fences are documentation", () => {
+  withHandoffFixture({ specText: handoffSpec("Owner: {{OWNER_NAME}} and {{DUE_DATE_2}}.") }, (fixture) => {
+    const result = fixture.inspect();
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.code, "PLR-HANDOFF-PLACEHOLDER");
+    assert.ok(handoff.PLAN_HANDOFF_CODES.includes("PLR-HANDOFF-PLACEHOLDER"));
+    assert.match(result.message, /\{\{OWNER_NAME\}\} \(line 10\)/u);
+    assert.match(result.message, /\{\{DUE_DATE_2\}\} \(line 10\)/u);
+    assert.match(handoff.planHandoffRefusal("submit-plan", result), /fill or delete each marker.*run submit-plan again/su);
+  });
+  withHandoffFixture({ specText: handoffSpec("Write `{{OWNER_NAME}}` in the template.", "", "```", "{{FENCED_MARKER}}", "```", "", "~~~md", "{{TILDE_MARKER}}", "~~~", "", "Lowercase {{slug}} and {{ SPACED }} are not template identifiers.") }, (fixture) => {
+    const result = fixture.inspect();
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.equal(result.code, "PLR-HANDOFF-READY");
+  });
+  const many = Array.from({ length: 25 }, (_, index) => `{{M_${index}}}`).join("\n");
+  withHandoffFixture({ specText: handoffSpec(many) }, (fixture) => {
+    const result = fixture.inspect();
+    assert.equal(result.code, "PLR-HANDOFF-PLACEHOLDER");
+    assert.match(result.message, /25 unfilled/u);
+    assert.match(result.message, /\{\{M_19\}\} \(line 29\)/u);
+    assert.doesNotMatch(result.message, /M_20\}\}/u);
+  });
+});
+
+handoffCase("R9 C66 TE2: the shipped templates/spec.md itself is refused (proves the marker form matches)", () => {
+  const template = readFileSync(fileURLToPath(new URL("../../../templates/spec.md", import.meta.url)), "utf8");
+  withHandoffFixture({ specText: template }, (fixture) => {
+    const result = fixture.inspect();
+    assert.equal(result.ok, false, JSON.stringify(result));
+    assert.equal(result.code, "PLR-HANDOFF-PLACEHOLDER");
+    assert.match(result.message, /\{\{PLACEHOLDER\}\} \(line 23\)/u);
+  });
+});
+
 assert.deepEqual(handoffFailures, [], `AC-264 plan-readiness hand-off cases failed: ${handoffFailures.join(" | ")}`);
 console.log("AC-264 plan-readiness hand-off R1-R6 complete.");
 
