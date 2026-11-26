@@ -1,0 +1,28 @@
+{
+  "id": "C66-TF1C-PARTIAL-ROUTE-NAMES-ITS-FLAG",
+  "wave": "c66",
+  "slug": "tf1c-partial-route-names-its-flag",
+  "title": "C66 TF1C: every partial-round hint names the finalize input acceptPartial, so the route that critic-split-merge --partial starts can be finished from the message alone",
+  "goal": "Follow-up to TF1 and TF1B (in your clone; read c66-tf1b-partial-round-wiring.notes.md first). A split Critic round with a missing child can now finalize as a partly finalized round only when the finalize request carries `acceptPartial: true` (scripts/session-critic-finalizer.mjs about lines 44-45 and 456; cli-support splitOriginGate about lines 205-210). But no message tells the caller so: (a) scripts/critic-split-merge.mjs PARTIAL_ROUTE (about line 69) says 'merge only the usable children with --partial' and stops there; (b) session-critic-finalizer-cli-support.mjs splitChildMissingMessage (about line 168) names only the dispatch-missing-children route and the next-round route; (c) the critic-review SKILL text that describes the split merge (find the sentence about --partial or split merge under plugins/pipeline-core/skills/critic-review/) does not say it either. Build: (a) PARTIAL_ROUTE adds that the finalize request then carries acceptPartial: true; (b) splitChildMissingMessage's second line (the 'or:' alternatives, never the 200-character first line, whose cut rule is documented above the function) adds the partial route: critic-split-merge.mjs --partial, then finalize with acceptPartial: true, the round is never a pass; (c) the SKILL sentence says the same in one sentence. Also check the caller-authored fallback in splitOriginGate: when records.length === 0 it returns independence 'caller-authored-fallback' BEFORE the missing-child check, so a request with acceptPartial: true and no child return at all would bypass the 'at least one usable child' rule; make acceptPartial with zero usable returns refuse SCF-SPLIT-CHILD-MISSING with the same message (a partial round needs at least one usable child, TF1 rule). Cases (in the existing test files): each message names acceptPartial; the first line of splitChildMissingMessage is unchanged byte for byte for a fixture; acceptPartial with zero returns refuses; acceptPartial with one usable return still finalizes partly as TF1B pinned.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c66-tf1c",
+  "base": "d61d057d5d4ddec6a4d353b2f6542abbf7e93484",
+  "chain": { "checkClone": "scratch/agent-out/c66-tf1b", "on": "c66-tf1b" },
+  "write": ["plugins/pipeline-core/scripts/critic-split-merge.mjs", "plugins/pipeline-core/scripts/critic-split-merge.test.mjs", "plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs", "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs", "plugins/pipeline-core/skills/critic-review/SKILL.md"],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tf1b-partial-round-wiring.notes.md (in your clone)"
+  ],
+  "facts": [
+    "Your clone is c66-int plus TF1 and TF1B (HEAD d61d057d5); your patch is the delta on top of it.",
+    "PO tile (TF1): a split round may finalize partly; each entry without a usable return is recorded unreviewed and is reviewed in the next delta round; that round is never a pass.",
+    "If the SKILL file has a size or wording pin test, keep it green; if the sentence does not exist, add one sentence where the split merge is described.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-tf1c plugins/pipeline-core/scripts/critic-split-merge.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-tf1c plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs"
+  ],
+  "forbidden": ["No new test file other than the briefed check file.", "No change to the 200-character first line of splitChildMissingMessage."],
+  "stops": ["The zero-return fallback is relied on by another sanctioned route with acceptPartial: stop and name it."],
+  "estimatedToolCalls": 70
+}

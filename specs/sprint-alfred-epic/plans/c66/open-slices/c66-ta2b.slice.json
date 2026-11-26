@@ -1,0 +1,36 @@
+{
+  "id": "C66-TA2B-CODEX-READ-ONLY-RULES",
+  "wave": "c66",
+  "slug": "ta2b-codex-read-only-rules",
+  "title": "C66 TA2B: Codex onboarding ships a Pipeline-owned rules file that admits read-only Pipeline script verbs without escalation",
+  "goal": "Successor of C66-TA2 (stopped before any edit because the repository recorded no Codex rules format; the coordinator now supplies a version-pinned source in facts). ADR-0125 (PO tile T4): in the Codex greenfield run 255 automatic reviewer checks (about 22.6 million tokens, about 13 minutes and one 8-minute stall) came from Pipeline scripts that only read state but ran as escalated commands. Onboarding writes no Codex rules today: .codex/config.toml is a preserve-only target (plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json about lines 41-46, ownedKeys []), four .codex/agents/*.toml come from codexCustomAgentSeed (lib/runtime-projection-v3.mjs about line 62), and lib/codex-host-layout.mjs about line 82 accepts the .codex top level only as [agents, config.toml]. Build: (1) record the format source in the notes and in a code comment beside the generator (the facts below, with their URLs); (2) find the exact argv a Codex session uses to call Pipeline scripts (the Codex hook descriptor and the skills' command shapes; whether the plugin root reaches Codex as an absolute path or another form) and decide the rule placement from it: a project rules file under .codex/rules/ that is Pipeline-owned and seeded by the runtime projection when the patterns need no machine-specific path; if a pattern must carry an absolute machine path, the file must not be a tracked project file (choose a machine-local, ignored location the projection already uses for machine state, or stop, see stops); (3) the file holds one prefix_rule per CLOSED read-only verb (pipeline-start-preflight, pipeline-state status/inspect, resume-hint inspect, wait-host-commit, dispatch-briefing probe, session-authority-repair inspect, and any other verb you verify is read-only in its source), decision \"allow\", a justification naming the verb as read-only, and match/not_match examples that include the writing verb of the same script as not_match; pattern always ends at the verb so a writing verb is never admitted; (4) the host layout check admits the new path; (5) the onboarding baselines (lib/project-onboarding-v3-core.mjs about line 426, lib/runner-profile-migration-v3-support.mjs about lines 94, 106, 161) know the new target. Cases: the generated file's exact bytes for a fixture root; every listed verb present, no writing verb present, each writing verb appears as not_match; layout admits the path; migration baselines stay green. Behaviour on a real Codex host (trust of the project layer, `codex execpolicy check`) is unproven here: say so in the notes and give the exact `codex execpolicy check --pretty --rules <file> -- <command>` lines the PO can run.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c66-ta2",
+  "base": "0365fcbc6110643ed87ebb94623e2254299b4dec",
+  "chain": { "checkClone": "scratch/agent-out/c66-int", "on": "c66-int" },
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: Codex sandbox and onboarding projection boundary",
+  "write": ["plugins/pipeline-core/config/runtime-projection-v3-owned-keys.json", "plugins/pipeline-core/lib/runtime-projection-v3.mjs", "plugins/pipeline-core/lib/runtime-projection-v3.test.mjs", "plugins/pipeline-core/lib/codex-host-layout.mjs", "plugins/pipeline-core/lib/project-onboarding-v3-core.mjs", "plugins/pipeline-core/lib/runner-profile-migration-v3-support.mjs", "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs"],
+  "context": [
+    "plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs (must stay green; read only)"
+  ],
+  "facts": [
+    "The clone is c66-int; the earlier TA2 dispatch made no edit in it. Your patch is the delta on top of it.",
+    "ADR-0125 reads: Codex onboarding ships a Pipeline-owned rules file that admits a fixed list of read-only Pipeline script verbs without escalation; every call that writes state, signs, commits or pushes stays escalated; the list is closed and names verbs, not whole scripts; the sandbox mode itself is unchanged.",
+    "Format source 1 (official, https://developers.openai.com/codex/rules, marked experimental): Codex reads rule files from a rules/ folder beside each active config layer, e.g. ~/.codex/rules/default.rules; project-local rules in <repo>/.codex/rules/ load only if the project's .codex layer is trusted; files use the .rules extension; test with `codex execpolicy check --pretty --rules <file> -- <command>`.",
+    "Format source 2 (version-pinned, https://github.com/openai/codex/blob/rust-v0.107.0/codex-rs/execpolicy/README.md): Starlark `prefix_rule(pattern, decision?, justification?, match?, not_match?)`; pattern is a list of tokens matched as an exact argv prefix; decision is one of allow, prompt, forbidden (default allow); justification is an optional human-readable rationale; match / not_match are example commands checked when the rules load; when several rules match, the strictest decision wins (forbidden over prompt over allow).",
+    "Admin-enforced requirement rules (config reference) may only prompt or forbid; this file is a project or machine rules file, not a requirements file.",
+    "This repository forbids machine-specific absolute paths in tracked files (CLAUDE.md hard rule); a consumer project's tracked files must not carry one either.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-ta2 plugins/pipeline-core/lib/runtime-projection-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-ta2 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-ta2 plugins/pipeline-core/lib/runner-profile-migration-v3.test.mjs"
+  ],
+  "forbidden": ["No new test file other than the briefed check file.", "No change to the sandbox mode, approval policy or any writing verb.", "No machine-specific absolute path in a tracked file."],
+  "stops": ["The argv Codex sees for a Pipeline script carries a machine-specific absolute path AND the projection has no machine-local, untracked location for a rules file: stop and report the argv shape and the candidate locations."],
+  "budgetRationale": "new owned projection target with argv research, closed verb list verified per script, layout and two onboarding baselines",
+  "estimatedToolCalls": 130
+}

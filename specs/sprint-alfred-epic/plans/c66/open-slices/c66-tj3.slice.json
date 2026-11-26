@@ -1,0 +1,28 @@
+{
+  "id": "C66-TJ3-PUSH-RECORD-CARRY-PROVENANCE",
+  "wave": "c66",
+  "slug": "tj3-push-record-carry-provenance",
+  "title": "C66 TJ3: the pre-push hook's push log keeps the reason and provenance of a product-set carry",
+  "goal": "Follow-up to TJ2 (in your clone; read its notes first: specs/sprint-alfred-epic/evidence/held-patches/c66-tj2-product-paths-follower-reuse.notes.md, line about 'Open item outside the write list'). TJ2 made a product-set-identical follower carry the Verify record with reason PRODUCT-SET-IDENTICAL and provenance {verifiedCommit, verifiedTree, followerCommit, productSetSha256} (and productPathsRefusal when the key was malformed). The generated pre-push hook source in plugins/pipeline-core/lib/pre-push-hook-install-core.mjs pushes a carried record into options.carried as {record, evidenceCommit, passedOverCommits} only (about line 452) and the push log entry (recordLog, about line 680) copies that list as carriedForward, so the reason and provenance never reach the push log an auditor reads. Build: the pushed object also carries `reason` (always, the decision's reason) and, when present on the decision, `provenance` and `productPathsRefusal`; the existing evidence-only carry keeps its exact current shape plus `reason` only. The hook source is a template string, so mind the escaping already used in that file. Cases in lib/push-gate-real-decision-carry.test.mjs: a real repository where a docs-only follower of a verified commit with declared productPaths is pushed through the generated hook and the push log entry's carriedForward[0] carries reason PRODUCT-SET-IDENTICAL and the provenance object with the four fields equal to the real commits/tree; an evidence-only carry's entry carries reason and no provenance key.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c66-tj3",
+  "base": "12f9ea7a278883ebc2aed014ba7e469fd71d551e",
+  "chain": { "checkClone": "scratch/agent-out/c66-tj", "on": "c66-tj2" },
+  "write": ["plugins/pipeline-core/lib/pre-push-hook-install-core.mjs", "plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs"],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tj2-product-paths-follower-reuse.notes.md (in your clone)",
+    "plugins/pipeline-core/lib/evidence-carry-forward.mjs (read only: the decision shape)"
+  ],
+  "facts": [
+    "Your clone is c66-int plus TJ2 (HEAD 12f9ea7a2); your patch is the delta on top of it.",
+    "The push log is append-only evidence: add fields, never rename or drop one.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-tj3 plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c66-tj3 plugins/pipeline-core/lib/evidence-carry-forward.test.mjs"
+  ],
+  "forbidden": ["No new test file other than the briefed check file.", "No change to the carry decision itself."],
+  "stops": ["The generated hook cannot see the decision's reason or provenance at that point: stop and name where the object is built."],
+  "estimatedToolCalls": 50
+}
