@@ -24,7 +24,7 @@ Package fields (JSON object, pipeline.dispatch-briefing-package.v1):
   required lists of strings: paths, context, targeted
   optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation, module, modulePlan, pinUpdateRule
   optional lists of strings: newFiles, forbidden, stops, facts
-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)
+  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)
 
 probe runs every dispatch-time check of that package in dry-run (package fields, binding refusals, plan approval, registry lock),
   writes no file, takes no lock, reserves no slice, and prints ALL failures at once as JSON, each with its repair; exit 0 when ready, 2 otherwise.
@@ -53,7 +53,8 @@ build reads one closed pipeline.dispatch-briefing-package.v1 JSON object.
   Optional strings: schema, modelWhy, broader, spec, criterion, budgetRationale, reconNote, runner, effortEscalation (MP-05|MP-07, as the flag), pinUpdateRule (one sentence: which pinned assertion of a write-scope file may be restated in place, and why; printed in the briefing's permission section).
   module + modulePlan (both or neither): the module id and the repository-relative PRD with the approved architecture design; the write scope is
     derived from the module cut (listed as the exact files the module owns today), a path of another module is refused (DBG-MODULE-SCOPE-CROSSES).
-  Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls.
+  Optional string arrays: newFiles (files the dispatch creates: exempt from the must-exist check AND added to the write scope), forbidden, stops, facts (coordinator facts rendered in section 1); optional positive integer: estimatedToolCalls; optional integer 1 to 3600: checkTimeoutSeconds (the --timeout the briefing prints in the bounded capture form of each check; absent: the CLI default of 600 s).
+  Package defects (unknown keys, schema, fields, missing paths) are reported together in one answer; the binding-stage checks run once the package is valid.
   Unknown keys are refused. --package is repository-relative. Only --out writes,
   to a repository-relative scratch/*.md file; without --out the text is returned as JSON.
 
@@ -82,9 +83,12 @@ const { functionalTaskRoutesForRunner, projectFunctionalTaskRoutes } = cliHelp ?
 export const {
   BRIEFING_BUILD_SCHEMA,
   BriefingPackageRefusal,
+  PACKAGE_SKELETON_SOURCES,
   RECON_NOTE_PREFIXES,
   assertPackagePathsExist,
   budgetDecision,
+  buildBriefingPackageSkeleton,
+  collectBriefingPackageProblems,
   isReconNotePath,
   packageAdvisories,
   renderGoldfishBriefing,

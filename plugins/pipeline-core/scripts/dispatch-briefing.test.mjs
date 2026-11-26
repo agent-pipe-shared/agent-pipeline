@@ -3529,3 +3529,161 @@ test("C55: build and probe auto-detect runner antigravity when runner is omitted
   assert.equal(builtClaude.ok, true, JSON.stringify(builtClaude));
   assert.equal(builtClaude.dispatchCall?.tool, "Agent");
 });
+
+// --- C66 WP-3 (AC-175; plan S1 change A text half, S8 changes A-C, F6): bounded check lines, one-pass package validation, package skeleton, one commit rule per runner ---
+
+const boundedFormLine = (text) => text.split("\n").find((line) => line.startsWith("  Bounded form:")) ?? "";
+
+test("C66 WP-3 (a): the targeted checks carry the bounded capture form with the 600 s CLI default, and checkTimeoutSeconds sets --timeout", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx, pkg, argv } = packageFixture();
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+  const block = built.text.slice(built.text.indexOf("- Targeted checks — Goldfish owner:"), built.text.indexOf("- Quick check: "));
+  for (const command of pkg.targeted) assert.ok(block.includes(`  - ${command}\n`), "each targeted line stays verbatim");
+  assert.match(block, /Record each printed GREEN line with its counts\./u);
+  const line = boundedFormLine(built.text);
+  assert.match(line, /capture-evidence\.mjs --out <evidence file> --label <label> -- <command> \[args\.\.\.\]/u);
+  assert.match(line, /600 s/u);
+  assert.match(line, /CAPTURE-TIMEOUT/u);
+  assert.match(line, /RED/u);
+  assert.equal(line.includes("--timeout"), false, "no --timeout flag while the package sets no bound");
+  const set = packageFixture({ checkTimeoutSeconds: 1200 });
+  const builtSet = runDispatchBriefing(set.argv, depsOf(set.fx));
+  assert.equal(builtSet.ok, true, JSON.stringify(builtSet).slice(0, 400));
+  const setLine = boundedFormLine(builtSet.text);
+  assert.match(setLine, /--label <label> --timeout 1200 -- <command>/u);
+  assert.match(setLine, /1200 s/u);
+  assert.equal(/600 s/u.test(setLine), false);
+});
+
+test("C66 WP-3 (a): checkTimeoutSeconds is one integer from 1 to 3600 and is a known, documented key", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { BRIEFING_PACKAGE_FIELDS_HELP } = await buildLib();
+  assert.match(BRIEFING_PACKAGE_FIELDS_HELP, /checkTimeoutSeconds/u);
+  for (const ok of [1, 3600]) {
+    const fixture = packageFixture({ checkTimeoutSeconds: ok });
+    assert.equal(runDispatchBriefing(fixture.argv, depsOf(fixture.fx)).ok, true, String(ok));
+  }
+  for (const bad of [0, -5, 3601, 1.5, "60", null, true]) {
+    const fixture = packageFixture({ checkTimeoutSeconds: bad });
+    const refused = runDispatchBriefing(fixture.argv, depsOf(fixture.fx));
+    assert.equal(refused.ok, false, JSON.stringify(bad));
+    assert.equal(refused.code, "DBG-PACKAGE-FIELD-TYPE", JSON.stringify(bad));
+    assert.match(refused.message, /"checkTimeoutSeconds".*repair: /u);
+  }
+});
+
+test("C66 WP-3 (b): an unknown key, a missing field and a missing path are one answer, the first code kept; single defects keep their code", async () => {
+  const { runDispatchBriefing } = await lib();
+  const bad = packageFixture({ cluster: "K13", goal: undefined, paths: [PATH_A, "plugins/x/new.mjs"] });
+  const refused = runDispatchBriefing(bad.argv, depsOf(bad.fx));
+  assert.equal(refused.ok, false);
+  assert.equal(refused.code, "DBG-PACKAGE-KEY-UNKNOWN");
+  assert.match(refused.message, /3 problems/u);
+  assert.match(refused.message, /cluster.*repair: /u);
+  assert.match(refused.message, /"goal".*repair: /u);
+  assert.match(refused.message, /plugins\/x\/new\.mjs.*repair: .*newFiles/u);
+  // a wrong schema value joins the same answer instead of stopping first
+  const schema = packageFixture({ schema: "pipeline.other.v9", goal: undefined });
+  const refusedSchema = runDispatchBriefing(schema.argv, depsOf(schema.fx));
+  assert.equal(refusedSchema.code, "DBG-PACKAGE-SCHEMA");
+  assert.match(refusedSchema.message, /2 problems/u);
+  assert.match(refusedSchema.message, /"goal"/u);
+  // the single-defect codes are unchanged
+  const single = (over) => { const fixture = packageFixture(over); return runDispatchBriefing(fixture.argv, depsOf(fixture.fx)); };
+  assert.equal(single({ cluster: "K13" }).code, "DBG-PACKAGE-KEY-UNKNOWN");
+  assert.equal(single({ schema: "pipeline.other.v9" }).code, "DBG-PACKAGE-SCHEMA");
+  assert.equal(single({ goal: undefined }).code, "DBG-PACKAGE-FIELD-MISSING");
+  assert.equal(single({ paths: [PATH_A, "plugins/x/new.mjs"] }).code, "DBG-PACKAGE-PATH-MISSING");
+});
+
+test("C66 WP-3 (b): checks that cannot run because a field is unusable are listed as not checked yet, never skipped silently", async () => {
+  const { runDispatchBriefing } = await lib();
+  const bad = packageFixture({ cluster: "K13", paths: undefined });
+  const refused = runDispatchBriefing(bad.argv, depsOf(bad.fx));
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /not checked yet: .*path existence/u);
+  assert.match(refused.message, /DBG-AC-ROW-MISSING/u, "the binding-stage checks are named as not checked yet");
+});
+
+test("C66 WP-3 (b): the probe lists every package defect as its own finding, the path one under package-paths", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { fx } = packageFixture({ cluster: "K13", goal: undefined, paths: [PATH_A, "plugins/x/new.mjs"] });
+  const result = runDispatchBriefing(probeArgvOf(fx), probeDepsOf(fx));
+  assert.equal(result.ready, false);
+  const own = result.findings.filter((finding) => finding.check === "package-fields" || finding.check === "package-paths");
+  assert.deepEqual(own.map((finding) => finding.code).sort(), ["DBG-PACKAGE-FIELD-MISSING", "DBG-PACKAGE-KEY-UNKNOWN", "DBG-PACKAGE-PATH-MISSING"]);
+  assert.equal(own.find((finding) => finding.code === "DBG-PACKAGE-PATH-MISSING").check, "package-paths");
+  for (const finding of own) assert.match(finding.repair, /repair: /u);
+});
+
+test("C66 WP-3 (c): the package skeleton derives what it can per source, marks the rest as fill slots, and refuses an unknown source with the list", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { buildBriefingPackageSkeleton, validateBriefingPackage, PACKAGE_SKELETON_SOURCES, BriefingPackageRefusal } = await buildLib();
+  assert.deepEqual([...PACKAGE_SKELETON_SOURCES], ["queue-row", "module-slice", "correction"]);
+  const row = { id: "ALF-T1", state: "ready", delivery: { itemId: "pipeline.sample-slug" }, writeScope: [CHECK, PATH_A] };
+  const fromRow = buildBriefingPackageSkeleton({ kind: "queue-row", row });
+  assert.equal(fromRow.package.id, "ALF-T1");
+  assert.equal(fromRow.package.item, "sample-slug");
+  assert.equal(fromRow.package.check, CHECK);
+  assert.deepEqual(fromRow.package.paths, [CHECK, PATH_A]);
+  assert.ok(fromRow.fillSlots.includes("goal") && fromRow.fillSlots.includes("modelId") && !fromRow.fillSlots.includes("check"), JSON.stringify(fromRow.fillSlots));
+  for (const slot of fromRow.fillSlots) assert.match(JSON.stringify(fromRow.package[slot]), /<FILL: /u, slot);
+  assert.doesNotThrow(() => validateBriefingPackage(fromRow.package), "the skeleton is a closed, shape-valid package");
+  // the module slice and the correction pass the same validation as written
+  const slice = buildBriefingPackageSkeleton({ kind: "module-slice", sliceId: "M-core", item: "sample-slug", module: "core", modulePlan: "specs/feat/prd.md" });
+  assert.equal(slice.package.module, "core");
+  assert.equal(slice.package.modulePlan, "specs/feat/prd.md");
+  assert.equal(Object.hasOwn(slice.package, "paths"), false, "a module slice derives its scope from the module cut");
+  assert.doesNotThrow(() => validateBriefingPackage(slice.package));
+  const correction = buildBriefingPackageSkeleton({ kind: "correction", id: "ALF-T1-c1", item: "sample-slug", findings: ["F-1", "F-2"], paths: [PATH_A], check: CHECK });
+  assert.match(correction.package.goal, /F-1, F-2/u);
+  assert.equal(correction.fillSlots.includes("goal"), false);
+  assert.doesNotThrow(() => validateBriefingPackage(correction.package));
+  // an unknown source is refused with the list of sources
+  for (const source of [{ kind: "cluster" }, null, "queue-row", {}]) {
+    assert.throws(() => buildBriefingPackageSkeleton(source), (error) => error instanceof BriefingPackageRefusal && error.code === "DBG-PACKAGE-SOURCE-UNKNOWN" && /queue-row, module-slice, correction/u.test(error.message) && /repair: /u.test(error.message), JSON.stringify(source));
+  }
+  assert.throws(() => buildBriefingPackageSkeleton({ kind: "queue-row", row: { id: "", delivery: {}, writeScope: [] } }), (error) => error.code === "DBG-PACKAGE-SOURCE-INVALID");
+  // journey: fill the slots with real values and the generator builds the briefing from it
+  const fixture = packageFixture();
+  const filled = { ...fromRow.package, spec: fixture.pkg.spec };
+  for (const slot of fromRow.fillSlots) filled[slot] = fixture.pkg[slot];
+  writeFileSync(join(fixture.fx.root, "scratch/pkg.json"), JSON.stringify(filled));
+  const built = runDispatchBriefing(fixture.argv, depsOf(fixture.fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 400));
+});
+
+test("C66 WP-3 (c): the generator-only refusal names the package writer as its repair", async () => {
+  const { generatedBriefingAdmission } = await buildLib();
+  const refused = generatedBriefingAdmission("A hand-written Goldfish briefing.", "node gen.mjs", { requireGenerated: true });
+  assert.equal(refused.code, "DBG-GENERATED-BRIEFING-REQUIRED");
+  assert.match(refused.message, /prepare-dispatch\.mjs package/u);
+});
+
+test("C66 WP-3 (e): the Antigravity branch-mode briefing states ONE commit rule: the directive appears once, says commit on the branch, and no line says the host commits", async () => {
+  const { runDispatchBriefing } = await lib();
+  const { NATIVE_GOLDFISH_HOST_DIRECTIVE: standard, NATIVE_GOLDFISH_BRANCH_DIRECTIVE } = await import("../lib/native-goldfish-host-return.mjs");
+  const route = await agyRouteOf("duty.implement");
+  const { fx, argv } = packageFixture({ modelId: route.nativeTier, runner: "antigravity", criterion: "AC-1" });
+  const built = runDispatchBriefing(argv, depsOf(fx));
+  assert.equal(built.ok, true, JSON.stringify(built).slice(0, 500));
+  assert.equal(built.text.split("NATIVE HOST-COMMIT RULE:").length, 2, "exactly one directive line");
+  assert.equal(built.text.split(NATIVE_GOLDFISH_BRANCH_DIRECTIVE).length, 2);
+  assert.equal(built.text.includes(standard), false);
+  assert.equal(/leave all changes uncommitted for the host/u.test(built.text), false);
+  assert.equal(/host-commit rule above does not apply/u.test(built.text), false);
+  assert.equal(built.text.includes('"nothing committed — host commits"'), false, "the report shape does not say the host commits either");
+  assert.match(built.text, /commits its owned files on its worktree branch with the briefed `Dispatch: ALF-T1 \(goldfish\)` trailer before reporting/u);
+  assert.match(built.text, /AGYI-NO-COMMITS/u);
+  const parsed = parseNativeGoldfishBriefing(built.text, { runners: ["claude", "codex", "antigravity"] });
+  assert.equal(parsed.ok, true, JSON.stringify(parsed));
+  // the Claude and Codex briefings keep the standard directive once and the host-commit line byte-identical
+  const claude = packageFixture({ criterion: "AC-1" });
+  const builtClaude = runDispatchBriefing(claude.argv, depsOf(claude.fx));
+  assert.equal(builtClaude.text.split(standard).length, 2);
+  assert.equal(builtClaude.text.split("NATIVE HOST-COMMIT RULE:").length, 2);
+  assert.equal(builtClaude.text.split(`\n${HOST_COMMIT_LINE}\n`).length, 2);
+  assert.equal(builtClaude.text.includes('"nothing committed — host commits"'), true);
+});

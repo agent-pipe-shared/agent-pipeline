@@ -410,6 +410,10 @@ Fixed BEFORE this run — they are the contract, not negotiable during the run.
   disk, and refuses to write anything at all (fail-closed) if a known host-path
   shape survives redaction. This matters most for RED evidence: a failing
   `node --test` run embeds the absolute path in its own `file://` stack traces.
+  Every capture is bounded: without `--timeout <seconds>` the run ends after 600 s
+  (the briefing's `checkTimeoutSeconds` sets `--timeout`, at most 3600), the whole
+  process tree is stopped, the partial output stays in the evidence file and one
+  line starting `CAPTURE-TIMEOUT` is printed.
 - Long-running suites/scans (>~60s) run in the FOREGROUND, in-turn — a backgrounded
   job has no guaranteed resumption inside a dispatch (field 6), and the budget is
   sized for the closing ceremony, not for polling (T86).

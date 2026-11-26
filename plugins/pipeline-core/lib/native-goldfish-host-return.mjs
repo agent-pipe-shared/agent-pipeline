@@ -17,6 +17,9 @@ export const NATIVE_GOLDFISH_BRIEFING_SCHEMA = "pipeline.native-goldfish-host-br
 export const NATIVE_GOLDFISH_ITEM_BRIEFING_SCHEMA = "pipeline.native-goldfish-host-briefing.v3";
 export const NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA = "pipeline.native-goldfish-host-briefing.v2";
 export const NATIVE_GOLDFISH_HOST_DIRECTIVE = "NATIVE HOST-COMMIT RULE: Do not run git add, git commit, or write a dispatch-record; return the exact JSON contract below and leave all changes uncommitted for the host.";
+/** C66 WP-3 (greenfield F6): an Antigravity branch-mode child commits on its own worktree branch, so the generic directive would contradict its briefing. The rule line starts with the same prefix and appears exactly once, in place of the generic one. */
+export const NATIVE_GOLDFISH_DIRECTIVE_PREFIX = "NATIVE HOST-COMMIT RULE:";
+export const NATIVE_GOLDFISH_BRANCH_DIRECTIVE = "NATIVE HOST-COMMIT RULE: This runner works in its own branch worktree, so the host does not commit for you: do not write a dispatch-record and do not push; commit your owned files on your worktree branch (explicit pathspec, never git add -A) and return the exact JSON contract below.";
 
 const SHA = /^[a-f0-9]{64}$/u;
 const OID = /^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u;
@@ -73,7 +76,7 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
   if (end < 0) return fail("NGHR-BRIEFING-MARKER");
   const trailing = prompt.slice(end + 4);
   if (/<!-- pipeline-native-goldfish-host-commit:v[123]/u.test(trailing)) return fail("NGHR-BRIEFING-MARKER");
-  if (prompt.split(NATIVE_GOLDFISH_HOST_DIRECTIVE).length !== 2) return fail("NGHR-BRIEFING-DIRECTIVE");
+  if (prompt.split(NATIVE_GOLDFISH_DIRECTIVE_PREFIX).length !== 2) return fail("NGHR-BRIEFING-DIRECTIVE");
   let binding;
   try { binding = parseStrictJson(prompt.slice(bodyStart, end)); } catch { return fail("NGHR-BRIEFING-JSON"); }
   const codexNative = version === 2 || version === 3 && binding.runner === "codex";
@@ -90,6 +93,8 @@ export function parseNativeGoldfishBriefing(prompt, { runners = ["claude", "code
     || binding.allowedPaths.length === 0 || binding.allowedPaths.length > 64
     || !binding.allowedPaths.every(normalizedPath)
     || new Set(binding.allowedPaths).size !== binding.allowedPaths.length) return fail("NGHR-BRIEFING-SHAPE");
+  // The one directive line must be the generic rule, or the branch rule when (and only when) the binding names the Antigravity runner.
+  if (!prompt.includes(NATIVE_GOLDFISH_HOST_DIRECTIVE) && !(binding.runner === "antigravity" && prompt.includes(NATIVE_GOLDFISH_BRANCH_DIRECTIVE))) return fail("NGHR-BRIEFING-DIRECTIVE");
   if(version === 3 && (!validateItemDeliveryBriefing(binding.itemDelivery).ok || !binding.allowedPaths.every(path=>binding.itemDelivery.checks.some(check=>check.dependencies.includes(path)))))return fail("NGHR-ITEM-DELIVERY-SHAPE");
   try {
     const required = binding.criticDecision?.schema === CRITIC_REQUIRED_SCHEMA;

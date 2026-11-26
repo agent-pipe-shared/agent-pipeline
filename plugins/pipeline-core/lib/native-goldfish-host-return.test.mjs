@@ -6,7 +6,7 @@ import { mkdtempSync, openSync, rmSync } from "node:fs";
 import { tmpdir, devNull } from "node:os";
 import { join } from "node:path";
 import { NATIVE_GOLDFISH_BRIEFING_SCHEMA, NATIVE_GOLDFISH_CODEX_BRIEFING_SCHEMA, NATIVE_GOLDFISH_RETURN_SCHEMA,
-  NATIVE_GOLDFISH_HOST_DIRECTIVE, observeClaudeGoldfishReturn, observeCodexGoldfishReturn, parseNativeGoldfishBriefing,
+  NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_DIRECTIVE_PREFIX, NATIVE_GOLDFISH_HOST_DIRECTIVE, observeClaudeGoldfishReturn, observeCodexGoldfishReturn, parseNativeGoldfishBriefing,
   validateNativeGoldfishFinal, validateItemDeliveryBriefing } from "./native-goldfish-host-return.mjs";
 
 const SHA = (text) => createHash("sha256").update(text).digest("hex");
@@ -269,6 +269,19 @@ const cases = [
     assert.equal(observeClaudeGoldfishReturn(input("claude-opus-5-5"), familyBinding("sonnet")).code, "NGHR-CLAUDE-RETURN-MODEL");
     assert.equal(observeClaudeGoldfishReturn(input("claude-sonnet-5-5", ["claude-sonnet-5-5", "claude-opus-5-5"]), familyBinding("sonnet")).code, "NGHR-CLAUDE-MODEL-SWITCH");
     assert.equal(observeClaudeGoldfishReturn(input("claude-sonnet-5-5"), familyBinding("no-family-model")).code, "NGHR-CLAUDE-RETURN-MODEL", "a value with no family has only the exact comparison");
+  }],
+  ["NGHR15 C66 WP-3 (F6): the branch directive is accepted once for the Antigravity runner only; two rule lines, none, a partial quote and the branch rule for another runner are refused", () => {
+    const agy = { ...binding, runner: "antigravity" };
+    const promptOf = (bound, ...rules) => `briefing\n<!-- pipeline-native-goldfish-host-commit:v1\n${JSON.stringify(bound)}\n-->\n${rules.join("\n")}\nrest`;
+    const options = { runners: ["claude", "codex", "antigravity"] };
+    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_BRANCH_DIRECTIVE), options).ok, true);
+    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_HOST_DIRECTIVE), options).ok, true);
+    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE), options).code, "NGHR-BRIEFING-DIRECTIVE");
+    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_BRANCH_DIRECTIVE), options).code, "NGHR-BRIEFING-DIRECTIVE");
+    assert.equal(parseNativeGoldfishBriefing(promptOf(agy), options).code, "NGHR-BRIEFING-DIRECTIVE");
+    assert.equal(parseNativeGoldfishBriefing(promptOf(agy, `${NATIVE_GOLDFISH_DIRECTIVE_PREFIX} commit whatever you like.`), options).code, "NGHR-BRIEFING-DIRECTIVE", "a rule line that is neither sentence");
+    assert.equal(parseNativeGoldfishBriefing(promptOf(binding, NATIVE_GOLDFISH_BRANCH_DIRECTIVE)).code, "NGHR-BRIEFING-DIRECTIVE", "the branch rule is not valid for a host-committed runner");
+    assert.equal(parseNativeGoldfishBriefing(promptOf(binding, NATIVE_GOLDFISH_HOST_DIRECTIVE)).ok, true);
   }],
 ];
 

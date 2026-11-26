@@ -16,7 +16,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
 import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
 import {
   GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
@@ -38,14 +38,17 @@ const OPTIONAL_STRINGS = Object.freeze(["schema", "modelWhy", "broader", "spec",
 export const RECON_NOTE_PREFIXES = Object.freeze(["scratch/", "specs/"]);
 const REQUIRED_LISTS = Object.freeze(["paths", "context", "targeted"]);
 const OPTIONAL_LISTS = Object.freeze(["newFiles", "forbidden", "stops", "facts"]);
-const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection"]);
+const KNOWN_KEYS = new Set([...REQUIRED_STRINGS, ...OPTIONAL_STRINGS, ...REQUIRED_LISTS, ...OPTIONAL_LISTS, "estimatedToolCalls", "visualCheck", "parallelCorrection", "checkTimeoutSeconds"]);
+// C66 WP-3 (plan S1 change A, interface frozen before Wave 1): the capture CLI's own default bound and the briefed cap of the package field.
+export const DEFAULT_CHECK_TIMEOUT_SECONDS = 600;
+export const CHECK_TIMEOUT_SECONDS_MAX = 3600;
 // C23 (Antigravity greenfield report: five attempts at the package fields): the help text is built from the lists the validator uses, so it cannot drift from them.
 export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIEFING_PACKAGE_SCHEMA}):
   required strings: ${REQUIRED_STRINGS.join(", ")}
   required lists of strings: ${REQUIRED_LISTS.join(", ")}
   optional strings: ${OPTIONAL_STRINGS.join(", ")}
   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
-  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean)`;
+  optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)`;
 // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
 const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
 const VISUAL_QUESTION_MAX = 300;
@@ -92,21 +95,38 @@ export function isReconNotePath(value) {
     && value.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git");
 }
 
-/** Closed schema: unknown keys, missing fields and wrongly typed fields are refusals, never ignored. */
-export function validateBriefingPackage(pkg) {
+// C66 WP-3 (S8 change A): the checks run in stages that each refused by itself, so a package written from memory met one stop per stage.
+// The checks below run as one pass. A check that cannot run because a field it reads is unusable is named "not checked yet", never skipped silently.
+const NOT_CHECKED_BINDING = "binding-stage checks (path form DBG-PATH-INVALID, acceptance row DBG-AC-ROW-MISSING, queue row, scope overlap) run once the package itself is valid";
+const NOT_CHECKED_PATHS = "path existence (needs usable \"paths\", \"targeted\" and \"check\")";
+
+/** The names of the package's files that do not exist; declared new files are exempt. Pure apart from `exists`. */
+function missingPackagePaths(pkg, exists) {
+  const declaredNew = new Set(pkg.newFiles ?? []);
+  return namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
+}
+const pathMissingMessage = (missing) => `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`;
+const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].every((list) => Array.isArray(list) && list.every(nonEmpty))
+  && (pkg.newFiles === undefined || (Array.isArray(pkg.newFiles) && pkg.newFiles.every(nonEmpty))) && (pkg.reconNote === undefined || typeof pkg.reconNote === "string");
+
+/**
+ * Closed schema, one pass: returns `{ problems, notChecked, pathsChecked }`. Every problem is `{ code, message, check }` (`check` names the
+ * stage a dry run reports it under). Throws only for a value that is not an object, since nothing else can be read from it. Path existence
+ * runs only when the caller passes `exists`.
+ */
+export function collectBriefingPackageProblems(pkg, { exists } = {}) {
   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) {
     refuse("DBG-PACKAGE-SHAPE", `a briefing package is one JSON object (${BRIEFING_PACKAGE_SCHEMA}); repair: write the package as a JSON object`);
   }
+  const problems = [];
+  const note = (code, message, check = "package-fields") => { problems.push({ code, message, check }); };
   const unknown = Object.keys(pkg).filter((key) => !KNOWN_KEYS.has(key)).sort();
   if (unknown.length > 0) {
-    refuse("DBG-PACKAGE-KEY-UNKNOWN", `unknown package keys ${unknown.join(", ")}; repair: remove them (known keys: ${[...KNOWN_KEYS].sort().join(", ")})`);
+    note("DBG-PACKAGE-KEY-UNKNOWN", `unknown package keys ${unknown.join(", ")}; repair: remove them (known keys: ${[...KNOWN_KEYS].sort().join(", ")})`);
   }
   if (pkg.schema !== undefined && pkg.schema !== BRIEFING_PACKAGE_SCHEMA) {
-    refuse("DBG-PACKAGE-SCHEMA", `package schema ${JSON.stringify(pkg.schema)} is not ${BRIEFING_PACKAGE_SCHEMA}; repair: set "schema" to ${BRIEFING_PACKAGE_SCHEMA} or omit it`);
+    note("DBG-PACKAGE-SCHEMA", `package schema ${JSON.stringify(pkg.schema)} is not ${BRIEFING_PACKAGE_SCHEMA}; repair: set "schema" to ${BRIEFING_PACKAGE_SCHEMA} or omit it`);
   }
-  // The field checks collect every problem, so one answer lists all repairs instead of one per round trip.
-  const problems = [];
-  const note = (code, message) => { problems.push({ code, message }); };
   for (const key of REQUIRED_STRINGS) {
     if (!nonEmpty(pkg[key])) note("DBG-PACKAGE-FIELD-MISSING", `package field "${key}" must be a non-empty string; repair: fill it in the package`);
   }
@@ -143,24 +163,96 @@ export function validateBriefingPackage(pkg) {
   if (pkg.parallelCorrection !== undefined && typeof pkg.parallelCorrection !== "boolean") {
     note("DBG-PACKAGE-FIELD-TYPE", `package field "parallelCorrection" must be a boolean when present; repair: set "parallelCorrection": true for a single-module parallel correction slice (ADR-0114), or omit it when one Correction Goldfish owns the batch`);
   }
+  if (pkg.checkTimeoutSeconds !== undefined && (!Number.isSafeInteger(pkg.checkTimeoutSeconds) || pkg.checkTimeoutSeconds < 1 || pkg.checkTimeoutSeconds > CHECK_TIMEOUT_SECONDS_MAX)) {
+    note("DBG-PACKAGE-FIELD-TYPE", `package field "checkTimeoutSeconds" must be an integer from 1 to ${CHECK_TIMEOUT_SECONDS_MAX} when present; repair: set the bound in seconds that the capture of each check may run, or omit it for the ${DEFAULT_CHECK_TIMEOUT_SECONDS} s default`);
+  }
   // C37-ENFORCE-AGY-PARITY: prevent test-light multi-feature / multi-file implementation bundles when `command:<id>` is used as the check:
   // any `goldfish-implementor` slice that bundles >=2 distinct `AC-*` criteria or >=2 code files under `command:<id>` MUST bind at least
   // one writable test file in `paths`, `newFiles`, or `check` so the implementor can actually author dedicated tests in its write scope.
   const distinctAcIds = [...new Set([...String(pkg.ac ?? "").matchAll(/\bAC-\d+\b/gu)].map((m) => m[0]))];
   const commandChecked = typeof pkg.check === "string" && pkg.check.startsWith("command:");
   const declaredWritePaths = [...(Array.isArray(pkg.paths) ? pkg.paths : []), ...(Array.isArray(pkg.newFiles) ? pkg.newFiles : []), ...(commandChecked || String(pkg.check ?? "").startsWith("document:") ? [] : [pkg.check])];
-  if (problems.length === 0 && pkg.agentType === "goldfish-implementor" && pkg.parallelCorrection !== true
+  if (!problems.some((problem) => problem.code.startsWith("DBG-PACKAGE-FIELD")) && pkg.agentType === "goldfish-implementor" && pkg.parallelCorrection !== true
     && distinctAcIds.length >= 1 && (distinctAcIds.length >= 2 || (commandChecked && declaredWritePaths.length >= 2))) {
     const TEST_FILE_PATTERN = /(?:^|[\\/])(?:tests?[\\/]|__tests__[\\/]|[\w.-]+(?:[-_.](?:test|spec))\.[A-Za-z0-9]+|test_[\w.-]+\.[A-Za-z0-9]+)/iu;
     if (!declaredWritePaths.some((entry) => typeof entry === "string" && TEST_FILE_PATTERN.test(entry))) {
-      refuse("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
+      note("DBG-AC-TEST-REQUIRED", `goldfish-implementor package targeting ${distinctAcIds.join(", ")} bundles multiple criteria or multiple files under ${pkg.check} without any writable test file in paths or newFiles; repair: include at least one test file (e.g. *.test.mjs, *.spec.ts, tests/*) in paths/newFiles so dedicated tests are authored in the slice's write scope`);
     }
   }
-  if (problems.length === 1) refuse(problems[0].code, problems[0].message);
-  if (problems.length > 1) {
-    refuse(problems[0].code, `the package has ${problems.length} field problems, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")}`);
+  const notChecked = [];
+  let pathsChecked = false;
+  if (typeof exists === "function") {
+    if (pathsUsable(pkg)) {
+      pathsChecked = true;
+      const missing = missingPackagePaths(pkg, exists);
+      if (missing.length > 0) note("DBG-PACKAGE-PATH-MISSING", pathMissingMessage(missing), "package-paths");
+    } else notChecked.push(NOT_CHECKED_PATHS);
   }
+  if (problems.length > 0) notChecked.push(NOT_CHECKED_BINDING);
+  return { problems, notChecked, pathsChecked };
+}
+
+/** One refusal for a collected problem list: the first code, every message; a single defect keeps its own message byte for byte. */
+function refuseCollected({ problems, notChecked, pathsChecked }) {
+  const error = new BriefingPackageRefusal(problems[0].code, problems.length === 1 ? problems[0].message
+    : `the package has ${problems.length} ${problems.every((problem) => problem.code.startsWith("DBG-PACKAGE-FIELD")) ? "field problems" : "problems"}, all listed here; ${problems.map((problem, index) => `(${index + 1}) ${problem.message}`).join(" ")} — not checked yet: ${notChecked.join("; ")}.`);
+  error.problems = problems;
+  error.pathsChecked = pathsChecked;
+  throw error;
+}
+
+/** Closed schema: unknown keys, missing fields and wrongly typed fields are refusals, never ignored; one answer lists them all. */
+export function validateBriefingPackage(pkg, options = {}) {
+  const collected = collectBriefingPackageProblems(pkg, options);
+  if (collected.problems.length > 0) refuseCollected(collected);
   return pkg;
+}
+
+// C66 WP-3 (plan S8 change B, the function; the `prepare-dispatch.mjs package` verb that calls it arrives with WP-10): a package a Goldfish
+// briefing can start from. It derives what the source holds (ids, item, scope, check, module reference), writes a fill-slot marker into every
+// field only a person can judge, and invents no key. The returned package passes `validateBriefingPackage` as written.
+export const PACKAGE_SKELETON_SOURCES = Object.freeze(["queue-row", "module-slice", "correction"]);
+const fillSlot = (name, hint) => `<FILL: ${name} - ${hint}>`;
+const FILL_STRINGS = Object.freeze({ agentType: "goldfish-implementor, goldfish-deep or goldfish-mechanic", modelId: "the configured model id of the tier", title: "one line", ac: "the acceptance criteria, e.g. AC-1, AC-2", goal: "the outcome in one paragraph" });
+const FILL_LISTS = Object.freeze({ context: "the files the Goldfish reads first", targeted: "the targeted check commands" });
+const TEST_FILE_SPELLING = /\.test\.(?:mjs|cjs|js)$/u;
+const skeletonInvalid = (message) => refuse("DBG-PACKAGE-SOURCE-INVALID", `${message}; repair: pass the fields the source kind needs (queue-row: row { id, delivery.itemId, writeScope }; module-slice: sliceId, item, module, modulePlan; correction: id, item, findings)`);
+
+export function buildBriefingPackageSkeleton(source) {
+  const kind = source !== null && typeof source === "object" ? source.kind : undefined;
+  if (!PACKAGE_SKELETON_SOURCES.includes(kind)) {
+    refuse("DBG-PACKAGE-SOURCE-UNKNOWN", `unknown package source ${JSON.stringify(kind ?? null)}; the sources are ${PACKAGE_SKELETON_SOURCES.join(", ")}; repair: name one of them as "kind"`);
+  }
+  const derived = { schema: BRIEFING_PACKAGE_SCHEMA };
+  if (kind === "queue-row") {
+    const row = source.row;
+    const itemId = row?.delivery?.itemId;
+    const scope = Array.isArray(row?.writeScope) ? row.writeScope.filter(nonEmpty) : [];
+    if (!nonEmpty(row?.id) || !nonEmpty(itemId) || scope.length === 0) skeletonInvalid("the queue row has no id, no delivery item or no write scope");
+    const check = scope.find((path) => TEST_FILE_SPELLING.test(path));
+    Object.assign(derived, { id: row.id, item: itemId.replace(/^pipeline\./u, ""), paths: scope, ...(check === undefined ? {} : { check }) });
+  } else if (kind === "module-slice") {
+    if (![source.sliceId, source.item, source.module, source.modulePlan].every(nonEmpty)) skeletonInvalid("the module slice has no sliceId, item, module or modulePlan");
+    Object.assign(derived, { id: source.sliceId, item: source.item, module: source.module, modulePlan: source.modulePlan });
+  } else {
+    const findings = Array.isArray(source.findings) ? source.findings.filter(nonEmpty) : [];
+    if (!nonEmpty(source.id) || !nonEmpty(source.item) || findings.length === 0) skeletonInvalid("the correction has no id, item or findings");
+    Object.assign(derived, {
+      id: source.id, item: source.item,
+      goal: `Correct the Critic findings ${findings.join(", ")} in the files of the write scope, each at its shared cause, and test every correction.`,
+      ...(Array.isArray(source.paths) && source.paths.every(nonEmpty) && source.paths.length > 0 ? { paths: source.paths } : {}),
+      ...(nonEmpty(source.check) ? { check: source.check } : {}),
+    });
+  }
+  const pkg = { ...derived };
+  const fillSlots = [];
+  for (const [name, hint] of Object.entries(FILL_STRINGS)) {
+    if (pkg[name] === undefined) { pkg[name] = fillSlot(name, hint); fillSlots.push(name); }
+  }
+  if (pkg.check === undefined) { pkg.check = fillSlot("check", "one .test.mjs file of the write scope"); fillSlots.push("check"); }
+  if (pkg.paths === undefined && pkg.module === undefined) { pkg.paths = [fillSlot("paths", "the exact files of the write scope")]; fillSlots.push("paths"); }
+  for (const [name, hint] of Object.entries(FILL_LISTS)) { pkg[name] = [fillSlot(name, hint)]; fillSlots.push(name); }
+  return { package: pkg, fillSlots };
 }
 
 // PF-65: a package naming more delivery files than this, with no coordinator facts, makes a bounded implementor spend its tool budget on orientation.
@@ -217,11 +309,8 @@ export function namedPackagePaths(pkg) {
 
 /** A named path must exist unless the package declares it new; a wrong briefed path costs a whole dispatch. */
 export function assertPackagePathsExist(root, pkg, exists = (rel) => existsSync(join(root, rel))) {
-  const declaredNew = new Set(pkg.newFiles ?? []);
-  const missing = namedPackagePaths(pkg).filter((rel) => !declaredNew.has(rel) && !exists(rel));
-  if (missing.length > 0) {
-    refuse("DBG-PACKAGE-PATH-MISSING", `the package names paths that do not exist: ${missing.join(", ")}; repair: correct each path, or list it in both "paths" and "newFiles" when the dispatch creates it ("paths" declares the non-empty write scope; "newFiles" exempts created files from this existence check and merges any extra created file into the write scope)`);
-  }
+  const missing = missingPackagePaths(pkg, exists);
+  if (missing.length > 0) refuse("DBG-PACKAGE-PATH-MISSING", pathMissingMessage(missing));
 }
 
 const BOUNDARY_POLICY_REL = "architecture/boundary-policy.json";
@@ -390,7 +479,7 @@ export function generatedBriefingAdmission(prompt, generatorCommand = "node <plu
   }
   const parsed = parseNativeGoldfishBriefing(prompt, { runners: DISPATCH_ADMISSION_BRIEFING_RUNNERS });
   if (!requireGenerated && (!parsed.ok || parsed.binding.itemDelivery === undefined)) return null;
-  return { code: "DBG-GENERATED-BRIEFING-REQUIRED", message: `a governed Goldfish item briefing must come from the briefing generator, not be assembled by hand; ${repair}` };
+  return { code: "DBG-GENERATED-BRIEFING-REQUIRED", message: `a governed Goldfish item briefing must come from the briefing generator, not be assembled by hand; ${repair}; to start the package, run \`node <plugin-root>/scripts/prepare-dispatch.mjs package\` (it writes a valid package and marks the fields you still fill in)` };
 }
 
 const factsBlock = (pkg) => (pkg.facts === undefined ? "" : `\n\nFacts established by the coordinator (do not re-derive):\n\n${pkg.facts.map((fact) => `- ${fact}`).join("\n")}`);
@@ -426,9 +515,22 @@ function redEvidenceScopeClause(pkg) {
 // C31-M4 (L7): an Antigravity child runs in its own branch worktree and commits there (agy-native-integrate refuses AGYI-NO-COMMITS otherwise);
 // the host-commit line stays byte-identical for every other runner.
 const HOST_COMMIT_LINE = "- No `git add`, no `git commit`, no dispatch record: the host commits (NATIVE HOST-COMMIT RULE).";
+// C66 WP-3 (greenfield F6): the generic directive says "leave all changes uncommitted for the host", which contradicts the line above for a
+// branch-mode child. One rule per runner: the Antigravity briefing prints the branch directive INSTEAD of the generic one (never both).
+const commitDirective = (runner) => (runner === "antigravity" ? NATIVE_GOLDFISH_BRANCH_DIRECTIVE : NATIVE_GOLDFISH_HOST_DIRECTIVE);
+const reportCommittedClause = (runner) => (runner === "antigravity" ? "the commit on your worktree branch" : "\"nothing committed — host commits\"");
+
+// C66 WP-3 (plan S1 change A, text half): the line that makes the bounded capture form the one a Goldfish copies. The `--timeout` flag
+// is printed only when the package sets `checkTimeoutSeconds`; otherwise the CLI's own default bound applies and is stated.
+export function boundedCaptureLine(pkg) {
+  const set = pkg?.checkTimeoutSeconds;
+  const bound = set ?? DEFAULT_CHECK_TIMEOUT_SECONDS;
+  return `  Bounded form: capture every check, and the RED run of the test-first step, with \`node <plugin-root>/scripts/capture-evidence.mjs --out <evidence file> --label <label>${set === undefined ? "" : ` --timeout ${set}`} -- <command> [args...]\`; each run is bounded to ${bound} s${set === undefined ? " (the CLI default)" : ""}: past it the whole process tree is ended, the partial output stays in the evidence file and one line starting \`CAPTURE-TIMEOUT\` is printed. Report that as a failed check; never wait past the bound.`;
+}
+
 function commitLine(pkg, dispatchId) {
   if (pkg?.runner !== "antigravity") return HOST_COMMIT_LINE;
-  return `- Own branch worktree (this runner): no dispatch record and no push; the host-commit rule above does not apply to you. The child commits its owned files on its worktree branch with the briefed \`Dispatch: ${dispatchId} (goldfish)\` trailer before reporting (plus \`AI-Assisted: true\`, by explicit pathspec, never \`git add -A\`); the orchestrator integrates that branch, and without a commit \`agy-native-integrate\` refuses with AGYI-NO-COMMITS.`;
+  return `- Own branch worktree (this runner): no dispatch record and no push; the commit rule above is the one that applies to you. The child commits its owned files on its worktree branch with the briefed \`Dispatch: ${dispatchId} (goldfish)\` trailer before reporting (plus \`AI-Assisted: true\`, by explicit pathspec, never \`git add -A\`); the orchestrator integrates that branch, and without a commit \`agy-native-integrate\` refuses with AGYI-NO-COMMITS.`;
 }
 
 // Candidate 19 (B1, role rule GF-10): one fixed paragraph, our own wording of the smallest-complete-change rule, for every dispatch that carries a
@@ -558,7 +660,7 @@ ${admittedShellShapesBlock()}
 
 ${generated.block}
 
-${NATIVE_GOLDFISH_HOST_DIRECTIVE}
+${commitDirective(pkg.runner)}
 
 **Final return contract (your final message is exactly this JSON object and nothing else, one text block):**
 
@@ -566,7 +668,7 @@ ${NATIVE_GOLDFISH_HOST_DIRECTIVE}
 {"schema":"pipeline.native-goldfish-host-return.v1","dispatchId":"${b.dispatchId}","candidateCommit":"${b.candidateCommit}","outcome":"succeeded","report":"<the report below as one string>","changedPaths":["<sorted repository-relative paths you changed, each in the write scope>"]}
 \`\`\`
 
-\`outcome\` is \`succeeded\` only when every targeted check below is green. At the budget checkpoint, at a stop condition, or whenever a targeted check is not green, the final message is still this same JSON object with \`outcome\` set to \`checkpoint\`: the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: "nothing committed — host commits"; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
+\`outcome\` is \`succeeded\` only when every targeted check below is green. At the budget checkpoint, at a stop condition, or whenever a targeted check is not green, the final message is still this same JSON object with \`outcome\` set to \`checkpoint\`: the \`report\` string carries the condensed report plus a continuation card (done, remaining, next step), and \`changedPaths\` lists the files you have changed so far, so the host keeps the reservation live and the work can be resumed (a checkpoint commits nothing). Never invent another \`outcome\` word. When no file at all has been changed (a stop condition met before any edit), it is still this same JSON object with \`outcome\` \`checkpoint\` and \`changedPaths\` \`[]\`; a plain-text stop report is never read by the host. \`changedPaths\` is sorted, has no duplicates, and lists only paths from the write scope. The \`report\` string holds the condensed report of the final-report section of \`templates/prompts/goldfish-task.md\` (committed: ${reportCommittedClause(pkg.runner)}; verified green with commands and counts; remains undone; recovery needs). It contains no absolute local path, no home directory, no account or session identifier.${testFirstEvidenceParagraph(pkg)}${smallestChangeParagraph(pkg)}
 
 ## Briefing ${b.dispatchId}: ${pkg.title}
 
@@ -586,6 +688,7 @@ ${arch === "" ? "" : `${arch}\n`}${bullets(pkg.context)}${reconContextLine(pkg)}
 - Targeted checks — Goldfish owner:
 ${pkg.targeted.map((command) => `  - ${command}`).join("\n")}
   Record each printed GREEN line with its counts.
+${boundedCaptureLine(pkg)}
 - Quick check: missing — unknown, no quick PASS.
 - Required broader checks: ${pkg.broader ?? "none named by this package"}.
 ${verify}${lineBoundCheck}

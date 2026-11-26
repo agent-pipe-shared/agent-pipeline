@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "n
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
-import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
 import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
 
 export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
@@ -204,7 +204,8 @@ export function buildDispatchBriefing(options, deps = {}) {
   if (!bytes) refuse("DBG-PACKAGE-UNREADABLE", `package ${options.package} is not a readable regular file under --root; repair: write the package there`);
   let pkg;
   try { pkg = JSON.parse(bytes.toString("utf8")); } catch { refuse("DBG-PACKAGE-UNREADABLE", `package ${options.package} is not valid JSON; repair: fix its JSON`); }
-  validateBriefingPackage(pkg);
+  // C66 WP-3 (S8 change A): key, schema, field and path-existence problems come back as one answer; the binding-stage checks run once the package is valid.
+  validateBriefingPackage(pkg, { exists: deps.pathExists ?? ((rel) => existsSync(resolve(root, rel))) });
   pkg = inferPackageRunner(pkg, deps);
   const moduleScope = resolveModulePackage(root, pkg, deps);
   pkg = moduleScope.pkg;
@@ -292,10 +293,20 @@ export function probeDispatchReadiness(options, deps = {}) {
     const message = String(error?.message ?? error);
     find(check, known ? error.code : "DBG-INTERNAL", message, repairOf(message));
   };
+  let pathsChecked = false;
   const fieldsOk = (() => {
     const bytes = readRepoFile(root, options.package);
     if (!bytes) { find("package-fields", "DBG-PACKAGE-UNREADABLE", `package ${options.package} is not a readable regular file under --root`, "repair: write the package there"); return null; }
-    try { return validateBriefingPackage(JSON.parse(bytes.toString("utf8"))); } catch (error) {
+    try {
+      const parsed = JSON.parse(bytes.toString("utf8"));
+      // C66 WP-3 (S8 change A): every package defect is its own finding. A path-only defect keeps the later stages running (the
+      // package-paths step below reports it beside the binding findings, as before); any other defect ends the package stages here.
+      const collected = collectBriefingPackageProblems(parsed, { exists: deps.pathExists ?? ((rel) => existsSync(resolve(root, rel))) });
+      if (collected.problems.every((problem) => problem.check === "package-paths")) return validateBriefingPackage(parsed);
+      for (const problem of collected.problems) find(problem.check, problem.code, problem.message, repairOf(problem.message));
+      pathsChecked = collected.pathsChecked;
+      return null;
+    } catch (error) {
       if (error instanceof SyntaxError) find("package-fields", "DBG-PACKAGE-UNREADABLE", `package ${options.package} is not valid JSON`, "repair: fix its JSON");
       else failWith("package-fields", error);
       return null;
@@ -312,7 +323,7 @@ export function probeDispatchReadiness(options, deps = {}) {
   if (pkg !== null) {
     try { const resolved = resolveModulePackage(root, pkg, deps); pkg = resolved.pkg; moduleWarnings = resolved.warnings; } catch (error) { failWith("module-scope", error); moduleRefused = true; }
   }
-  if (pkg === null || moduleRefused) skipped.push("package-paths", "calibration", "binding", "tool-budget", "render");
+  if (pkg === null || moduleRefused) skipped.push(...(pathsChecked ? [] : ["package-paths"]), "calibration", "binding", "tool-budget", "render");
   else {
     try { assertPackagePathsExist(root, pkg, deps.pathExists); } catch (error) { failWith("package-paths", error); }
     try { calibration = resolveBriefingCalibration(root, deps.calibration); } catch (error) { failWith("calibration", error); }
