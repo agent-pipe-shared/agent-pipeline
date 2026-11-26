@@ -11,7 +11,8 @@ import { spawnSync } from "node:child_process";
 export const REPO_ROOT_PLACEHOLDER = "<repo-root>";
 export const HOME_PLACEHOLDER = "<home>";
 export const HOST_PATH_PLACEHOLDER = "<host-path>";
-export const DEFAULT_CAPTURE_TIMEOUT_MS = 180_000;
+// No default bound here: a core call without timeoutMs stays unbounded. The Goldfish-facing CLI
+// (scripts/capture-evidence.mjs) applies its own 600 s default.
 
 /** Resolve the Git repository root for `cwd` via `git rev-parse --show-toplevel`. Throws --
  * never guesses -- when `cwd` is not inside a Git working tree. */
@@ -404,7 +405,7 @@ export function planEvidenceCommandLaunch(command, {
 export function spawnEvidenceCommand(command, {
   cwd = process.cwd(),
   maxBuffer = 64 * 1024 * 1024,
-  timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS,
+  timeoutMs,
   platform = process.platform,
   environment,
   lstatSyncFn = lstatSync,
@@ -422,10 +423,28 @@ export function spawnEvidenceCommand(command, {
   const childEnvironment = normalized ? Object.freeze({ ...(environment ?? process.env) }) : environment;
   const plan = planEvidenceCommandLaunch(command, { cwd, platform, environment: childEnvironment, lstatSyncFn });
   const options = { cwd, encoding: "utf8", maxBuffer };
-  if (timeoutMs !== undefined) { options.timeout = timeoutMs; options.killSignal = "SIGTERM"; }
+  if (timeoutMs !== undefined) {
+    options.timeout = timeoutMs;
+    options.killSignal = "SIGKILL";
+    // Own process group on POSIX so a timeout can end the whole tree, not just the direct child.
+    if (platform !== "win32") options.detached = true;
+  }
   if (childEnvironment !== undefined) options.env = childEnvironment;
   if (plan.windowsBatch) { options.shell = false; options.windowsVerbatimArguments = true; }
-  return spawnSyncFn(plan.executable, plan.args, options);
+  const result = spawnSyncFn(plan.executable, plan.args, options);
+  if (timeoutMs !== undefined && result?.error?.code === "ETIMEDOUT" && Number.isInteger(result.pid) && result.pid > 0) {
+    endProcessTree(result.pid, platform, spawnSyncFn);
+  }
+  return result;
+}
+
+/** Best-effort end of the timed-out child's whole tree: process group on POSIX, `taskkill /T /F` on
+ * Windows (not proven on a native Windows host by the portable tests). Never throws. */
+function endProcessTree(pid, platform, spawnSyncFn) {
+  try {
+    if (platform === "win32") spawnSyncFn("taskkill", ["/T", "/F", "/PID", String(pid)], { encoding: "utf8", windowsHide: true });
+    else process.kill(-pid, "SIGKILL");
+  } catch { /* the tree is already gone */ }
 }
 
 /**
@@ -442,7 +461,7 @@ export function captureEvidence({
   repoRoot,
   homeDir = homedir(),
   maxBuffer = 64 * 1024 * 1024,
-  timeoutMs = DEFAULT_CAPTURE_TIMEOUT_MS,
+  timeoutMs,
   format = "text",
 }) {
   if (!Array.isArray(command) || command.length === 0) {
@@ -456,10 +475,8 @@ export function captureEvidence({
   const startedCandidate = format === "json" ? cleanCandidateIdentity(cwd) : null;
   const identity = readHeadIdentity(cwd);
   const result = spawnEvidenceCommand(command, { cwd, maxBuffer, timeoutMs });
-  if (result.error) {
-    if (result.error.code === "ETIMEDOUT") {
-      throw new Error(`capture-evidence: the wrapped command timed out after ${Math.max(1, Math.round(timeoutMs / 1000))}s (ETIMEDOUT); pass --timeout <seconds> if a longer run is expected. No artifact was written.`);
-    }
+  const timedOut = result.error?.code === "ETIMEDOUT";
+  if (result.error && !timedOut) {
     // The wrapped command never produced a real exit code -- a spawn failure (e.g. ENOENT), or a
     // `maxBuffer` overflow (Node reports this as an ENOBUFS-shaped `error`, with `status: null`
     // and truncated/absent `stdout`/`stderr`). Writing an artifact in either case would report a
@@ -470,7 +487,10 @@ export function captureEvidence({
   }
   const exitCode = result.status === null ? 1 : result.status;
   const stdout = redactText(result.stdout ?? "", root, homeDir);
-  const stderr = redactText(result.stderr ?? "", root, homeDir);
+  const timeoutNote = timedOut
+    ? `\nCAPTURE-TIMEOUT: the command exceeded ${Math.max(1, Math.round(timeoutMs / 1000))}s and its process tree was ended; the output above is partial.`
+    : "";
+  const stderr = redactText(result.stderr ?? "", root, homeDir) + timeoutNote;
   const commandLine = redactText(command.map(quoteIfNeeded).join(" "), root, homeDir);
   const finishedCandidate = format === "json" ? cleanCandidateIdentity(cwd) : null;
   if (format === "json" && (startedCandidate.commit !== finishedCandidate.commit || startedCandidate.tree !== finishedCandidate.tree)) {
@@ -502,5 +522,5 @@ export function captureEvidence({
   const resolvedOut = resolve(cwd, out);
   publishCaptureArtifact(resolvedOut, artifactText, format);
 
-  return { exitCode, out: resolvedOut };
+  return timedOut ? { exitCode, out: resolvedOut, timedOut: true, timeoutMs } : { exitCode, out: resolvedOut };
 }

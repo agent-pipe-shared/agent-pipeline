@@ -62,7 +62,6 @@ export {
   REPO_ROOT_PLACEHOLDER,
   HOME_PLACEHOLDER,
   HOST_PATH_PLACEHOLDER,
-  DEFAULT_CAPTURE_TIMEOUT_MS,
   findRepoRoot,
   redactText,
   findResidualHostPath,
@@ -75,6 +74,14 @@ export {
   spawnEvidenceCommand,
   captureEvidence
 } from "../lib/capture-evidence-core.mjs";
+
+/** The CLI bound when --timeout is absent. The core (lib/capture-evidence-core.mjs) has no default. */
+export const DEFAULT_CAPTURE_TIMEOUT_MS = 600_000;
+const MAX_TIMEOUT_SECONDS = 14_400;
+
+export function resolveCliTimeoutMs(parsed) {
+  return parsed.timeoutMs ?? DEFAULT_CAPTURE_TIMEOUT_MS;
+}
 
 export function parseArgs(argv) {
   const sepIndex = argv.indexOf("--");
@@ -103,8 +110,8 @@ export function parseArgs(argv) {
     } else if (flags[i] === "--timeout") {
       const raw = flags[i + 1];
       const seconds = typeof raw === "string" && /^\d+$/u.test(raw) ? Number.parseInt(raw, 10) : NaN;
-      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > 3600) {
-        throw new Error("usage: capture-evidence.mjs --timeout must be an integer number of seconds between 1 and 3600");
+      if (!Number.isSafeInteger(seconds) || seconds < 1 || seconds > MAX_TIMEOUT_SECONDS) {
+        throw new Error(`usage: capture-evidence.mjs --timeout must be an integer number of seconds between 1 and ${MAX_TIMEOUT_SECONDS}`);
       }
       timeoutMs = seconds * 1000;
       i += 1;
@@ -189,8 +196,16 @@ function runCli() {
     return;
   }
   try {
-    const { exitCode, out } = captureEvidence({ ...parsed, cwd, repoRoot, homeDir });
+    const { exitCode, out, timedOut, timeoutMs } = captureEvidence({ ...parsed, timeoutMs: resolveCliTimeoutMs(parsed), cwd, repoRoot, homeDir });
     const safeOut = redactedOrNull(out, repoRoot, homeDir);
+    if (timedOut) {
+      const safeCommand = redactedOrNull(parsed.command.join(" "), repoRoot, homeDir) ?? "<command withheld: contains a host path>";
+      process.stderr.write(
+        `CAPTURE-TIMEOUT: \`${safeCommand}\` exceeded the ${Math.max(1, Math.round(timeoutMs / 1000))}s bound; process tree ended; partial evidence ${safeOut ?? "written (path withheld)"}\n`,
+      );
+      process.exitCode = 1;
+      return;
+    }
     if (safeOut === null) {
       process.stdout.write(
         `capture-evidence: wrote the artifact (wrapped exit code ${exitCode}); its path cannot be safely printed -- it contains an absolute host path outside the redaction boundary.\n`,

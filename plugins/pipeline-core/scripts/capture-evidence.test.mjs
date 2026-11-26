@@ -10,6 +10,9 @@ import { fileURLToPath } from "node:url";
 import { existsSync } from "node:fs";
 import {
   captureEvidence,
+  DEFAULT_CAPTURE_TIMEOUT_MS,
+  resolveCliTimeoutMs,
+  spawnEvidenceCommand,
   formatJsonArtifact,
   findRepoRoot,
   findResidualHostPath,
@@ -761,34 +764,97 @@ test("EVID-T / T60 characterisation pin (TR-I-T, GREEN today): one artifact head
   }
 });
 
-test("C55: captureEvidence enforces a bounded timeout and writes no artifact on ETIMEDOUT", () => {
+// C66 WP-2 (PO 2026-11-25): the CORE has no default bound; only the Goldfish-facing CLI applies 600 s.
+// A timed-out run is no longer "throw, write nothing": the artifact is written with the partial
+// output and the caller is told it timed out (AC-175: a fresh bounded attempt leaves evidence).
+test("C66 WP-2: captureEvidence on timeout writes the partial output and reports timedOut", () => {
   const workDir = mkdtempSync(join(tmpdir(), "capture-evidence-timeout-"));
   try {
     const outPath = join(workDir, "timed-out.txt");
-    assert.throws(
-      () =>
-        captureEvidence({
-          command: ["node", "-e", "setTimeout(() => {}, 10000);"],
-          label: "timeout-hang",
-          out: outPath,
-          repoRoot: syntheticRoot("repo"),
-          homeDir: syntheticRoot("home"),
-          timeoutMs: 150,
-        }),
-      /timed out.*ETIMEDOUT/u,
-    );
-    assert.throws(() => readFileSync(outPath, "utf8"), "a timed-out command must not write an artifact");
+    const result = captureEvidence({
+      command: ["node", "-e", "process.stdout.write('partial-line\\n'); setTimeout(() => {}, 10000);"],
+      label: "timeout-hang",
+      out: outPath,
+      repoRoot: syntheticRoot("repo"),
+      homeDir: syntheticRoot("home"),
+      timeoutMs: 1000,
+    });
+    assert.equal(result.timedOut, true);
+    assert.notEqual(result.exitCode, 0);
+    const artifact = readFileSync(outPath, "utf8");
+    assert.match(artifact, /partial-line/u);
+    assert.match(artifact, /CAPTURE-TIMEOUT/u);
   } finally {
     rmSync(workDir, { recursive: true, force: true });
   }
 });
 
-test("C55: parseArgs accepts --timeout <seconds> (1..3600) and rejects out-of-range values", () => {
+test("C66 WP-2: the core passes no timeout to the spawn when the caller gives none", () => {
+  let seen = null;
+  spawnEvidenceCommand(["node", "--version"], {
+    spawnSyncFn: (_exe, _args, options) => { seen = options; return { status: 0, stdout: "", stderr: "" }; },
+  });
+  assert.equal(seen.timeout, undefined, "no default bound in the core");
+});
+
+test("C66 WP-2: the CLI default is 600 s, an explicit --timeout wins, the accepted maximum is 14400 s", () => {
+  assert.equal(DEFAULT_CAPTURE_TIMEOUT_MS, 600_000);
+  assert.equal(resolveCliTimeoutMs(parseArgs(["--out", "e.txt", "--label", "r", "--", "node", "--version"])), 600_000);
+  assert.equal(resolveCliTimeoutMs(parseArgs(["--out", "e.txt", "--label", "r", "--timeout", "45", "--", "node", "--version"])), 45_000);
+  assert.equal(parseArgs(["--out", "e.txt", "--label", "r", "--timeout", "14400", "--", "node", "--version"]).timeoutMs, 14_400_000);
+  assert.throws(() => parseArgs(["--out", "e.txt", "--label", "r", "--timeout", "14401", "--", "node", "--version"]), /--timeout must be an integer/u);
+});
+
+test("C66 WP-2: the CLI exits non-zero with one CAPTURE-TIMEOUT line and keeps the partial artifact", () => {
+  const dir = makeTempRepo();
+  try {
+    const result = spawnSync(
+      process.execPath,
+      [CLI_PATH, "--out", "evidence.txt", "--label", "to", "--timeout", "1", "--", "node", "-e", "process.stdout.write('before-hang\\n'); setTimeout(() => {}, 20000);"],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.notEqual(result.status, 0);
+    const lines = result.stderr.split("\n").filter((line) => line !== "");
+    assert.equal(lines.length, 1, result.stderr);
+    assert.match(lines[0], /^CAPTURE-TIMEOUT/u);
+    assert.match(lines[0], /node/u);
+    assert.match(lines[0], /\b1s\b/u);
+    assert.match(readFileSync(join(dir, "evidence.txt"), "utf8"), /before-hang/u);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C66 WP-2: a timeout ends the whole process tree, not only the direct child", { skip: process.platform === "win32" }, async () => {
+  const dir = makeTempRepo();
+  try {
+    const grandchild = "require('fs').writeFileSync('gc.pid', String(process.pid)); setTimeout(() => {}, 60000);";
+    const parent = `require('child_process').spawn(process.execPath, ['-e', ${JSON.stringify(grandchild)}], { stdio: 'ignore' }); setTimeout(() => {}, 60000);`;
+    const result = spawnSync(
+      process.execPath,
+      [CLI_PATH, "--out", "evidence.txt", "--label", "tree", "--timeout", "2", "--", "node", "-e", parent],
+      { cwd: dir, encoding: "utf8" },
+    );
+    assert.notEqual(result.status, 0, result.stderr);
+    const pid = Number.parseInt(readFileSync(join(dir, "gc.pid"), "utf8"), 10);
+    let alive = true;
+    for (let i = 0; i < 20 && alive; i += 1) {
+      try { process.kill(pid, 0); await new Promise((r) => setTimeout(r, 100)); }
+      catch { alive = false; }
+    }
+    if (alive) { try { process.kill(pid, "SIGKILL"); } catch { /* already gone */ } }
+    assert.equal(alive, false, "the grandchild must be gone after the timeout");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("C55: parseArgs accepts --timeout <seconds> (1..14400) and rejects out-of-range values", () => {
   const parsed = parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--timeout", "45", "--", "node", "--version"]);
   assert.equal(parsed.timeoutMs, 45_000);
   const defaultParsed = parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--", "node", "--version"]);
   assert.equal(defaultParsed.timeoutMs, undefined);
-  for (const bad of ["0", "-5", "abc", "3601", "12.5"]) {
+  for (const bad of ["0", "-5", "abc", "14401", "12.5"]) {
     assert.throws(
       () => parseArgs(["--out", "scratch/ev.txt", "--label", "run", "--timeout", bad, "--", "node", "--version"]),
       /--timeout must be an integer/u,
