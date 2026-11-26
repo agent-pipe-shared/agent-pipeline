@@ -12,7 +12,7 @@
  */
 import { execFileSync, spawnSync } from "node:child_process";
 import { isInstalled, resolveGitleaksConfigPath } from "./gitleaks-core.mjs";
-import { evaluateEvidenceCarryForward } from "./evidence-carry-forward.mjs";
+import { evaluateEvidenceCarryForward, readProductPaths } from "./evidence-carry-forward.mjs";
 
 export const CARRY_FORWARD_SCAN_TIMEOUT_MS = 120000;
 
@@ -67,11 +67,16 @@ export function evidenceCarriedForward({ root, record, kind, candidateCommit, se
 
 function decide({ root, record, kind, candidateCommit, secretScan, evaluate }) {
   try {
-    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan });
-    if (decision?.carried !== true) return { carried: false, reason: typeof decision?.reason === "string" ? decision.reason : "NOT-CARRIED" };
+    // C66-TJ2: only a Verify record reuses by product set, and only when the calibration at the candidate commit declares a valid key. A malformed
+    // key behaves as undeclared and is reported in the decision (`productPathsRefusal`); readProductPaths never throws.
+    const declared = kind === "verify" ? readProductPaths(root, candidateCommit) : { status: "undeclared" };
+    const productPaths = declared.status === "declared" ? declared.paths : undefined;
+    const note = declared.status === "invalid" ? { productPathsRefusal: declared.code } : {};
+    const decision = evaluate({ root, evidenceCommit: record?.commit, candidateCommit, kind, secretScan, productPaths });
+    if (decision?.carried !== true) return { carried: false, reason: typeof decision?.reason === "string" ? decision.reason : "NOT-CARRIED", ...note };
     const evidenceTree = execFileSync("git", ["-C", root, "rev-parse", `${record.commit}^{tree}`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
     if (!/^[0-9a-f]{40}$/u.test(evidenceTree)) return { carried: false, reason: "CARRY-FORWARD-INPUT-INVALID" };
-    return { ...decision, evidenceTree };
+    return { ...decision, evidenceTree, ...note };
   } catch {
     return { carried: false, reason: "CARRY-FORWARD-INPUT-INVALID" };
   }

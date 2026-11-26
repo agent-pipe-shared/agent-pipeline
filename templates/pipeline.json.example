@@ -27,6 +27,8 @@
   "$claudeMdMaxLines": "Hard length gate for the project CLAUDE.md. Checked in close-block step 4.",
   "riskZones": ["app/api/**", "prisma/**", ".claude/**"],
   "$riskZones": "Paths whose diffs raise the risk class in triage (harness/review-protocol.md §2.1, Trigger decision table); .claude/** additionally marks guardrail surface.",
+  "productPaths": ["app/", "prisma/", "package.json", "pnpm-lock.yaml", "tsconfig.json"],
+  "$productPaths": "Optional; the product set (ADR-0122 Decision 2): 1 to 256 repository-relative entries, each a directory prefix ending in '/' or an exact file path (no absolute path, no '..', no backslash, no glob). A follower commit whose product set is byte-identical to the verified commit's (source, tests, configuration; NOT documentation, handover, backlog or evidence) reuses the Verify, and push-prepare prints the stored provenance {verifiedCommit, verifiedTree, followerCommit, productSetSha256}. Any calibration-file change in the passed-over commits ends the reuse. Absent, empty or malformed (reported) = unset: the exact-commit binding stays.",
   "handover": "docs/state.md",
   "$handover": "Optional; the project's single handover/state file. Default when absent: docs/state.md (docs/operating-model.md, The lifecycle, step 8 Close, convention).",
   "$driftThreshold": "Optional override of the bootstrap handover-drift check (session-bootstrap.md Step 4, #27). Default (used when this key is absent): warn when the repo's last commit is newer than the handover state AND the delta since then contains at least one non-docs commit.",

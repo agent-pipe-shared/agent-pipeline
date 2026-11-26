@@ -11,7 +11,7 @@
  * "validate-manifest" found ONLY forward-looking planning prose -- no prior manifest
  * reader/validator code anywhere to extend instead. Confirmed zero field overlap
  * with .claude/pipeline.json (project/verify/handover/autonomy/branchModel/verification/
- * wipLimit/worktree/claudeMdMaxLines/stakes/constraints/ritualExtensions -- calibration
+ * wipLimit/worktree/claudeMdMaxLines/stakes/constraints/ritualExtensions/productPaths -- calibration
  * concerns) vs. this manifest's fields (schema/phases/gates/security/modelRouting/
  * criticExport/profiles/governance/flags -- declarative pipeline-shape concerns): disjoint sets,
  * pipeline.json is untouched by this delivery.

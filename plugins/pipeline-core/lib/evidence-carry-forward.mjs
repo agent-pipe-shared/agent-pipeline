@@ -60,6 +60,73 @@ export function productTreeSha256(root, commit) {
   return createHash("sha256").update(kept.join("\n")).digest("hex");
 }
 
+// C66-TJ2 (ADR-0122 Decision 2): the product set is a calibration fact. The optional calibration key `productPaths` lists 1 to 256
+// repository-relative entries, each a directory prefix ending in "/" or an exact file path (no absolute path, no "..", no backslash, no glob).
+// A follower commit whose product set is byte-identical to the verified commit's reuses a Verify record; a project that leaves the key unset
+// (or malformed, which is reported) keeps the exact-commit binding.
+export const PRODUCT_PATHS_MAX = 256;
+export const PRODUCT_PATHS_REFUSALS = Object.freeze({
+  NOT_ARRAY: "PRODUCT-PATHS-NOT-ARRAY",
+  COUNT: "PRODUCT-PATHS-COUNT",
+  ENTRY: "PRODUCT-PATHS-ENTRY-INVALID",
+  CALIBRATION_UNPARSEABLE: "PRODUCT-PATHS-CALIBRATION-UNPARSEABLE",
+});
+/** The calibration files that declare productPaths (neutral location first, legacy second), as the calibration reader resolves them. */
+export const CALIBRATION_PATHS = Object.freeze(["project/pipeline.json", ".claude/pipeline.json"]);
+
+function validProductPathEntry(entry) {
+  if (typeof entry !== "string" || entry === "" || entry.startsWith("/") || /[\\*?[\]{}:\u0000-\u001f]/u.test(entry)) return false;
+  return (entry.endsWith("/") ? entry.slice(0, -1) : entry).split("/").every((part) => part !== "" && part !== "." && part !== "..");
+}
+
+/** The one validating reader of a `productPaths` value: the frozen set, "undeclared" (absent or empty) or a typed refusal code. Never throws. */
+export function validateProductPaths(value) {
+  if (value === undefined) return { status: "undeclared" };
+  if (!Array.isArray(value)) return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.NOT_ARRAY };
+  if (value.length === 0) return { status: "undeclared" };
+  if (value.length > PRODUCT_PATHS_MAX) return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.COUNT };
+  if (!value.every(validProductPathEntry)) return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.ENTRY };
+  return { status: "declared", paths: Object.freeze([...new Set(value)].sort()) };
+}
+
+/** `productPaths` as the calibration file of `commit` declares it (committed bytes, never the working tree). Never throws; an unreadable repository is undeclared. */
+export function readProductPaths(root, commit) {
+  try {
+    requireCommit("commit", commit);
+    for (const path of CALIBRATION_PATHS) {
+      let bytes;
+      try { bytes = git(root, ["show", `${commit}:${path}`]); } catch { continue; }
+      let parsed;
+      try { parsed = JSON.parse(bytes); } catch { return { status: "invalid", code: PRODUCT_PATHS_REFUSALS.CALIBRATION_UNPARSEABLE }; }
+      return validateProductPaths(parsed?.productPaths);
+    }
+    return { status: "undeclared" };
+  } catch {
+    return { status: "undeclared" };
+  }
+}
+
+function inProductSet(path, productPaths) {
+  return productPaths.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+}
+
+/** Digest of the tree entries of `commit` under the declared entries: sha256 of the sorted `mode type oid path` lines (same style as productTreeSha256). */
+function productSet(root, commit, productPaths) {
+  requireCommit("commit", commit);
+  const kept = [];
+  for (const entry of git(root, ["ls-tree", "-r", "-z", "--full-tree", commit]).split("\0").filter(Boolean)) {
+    const tab = entry.indexOf("\t");
+    const path = entry.slice(tab + 1);
+    if (inProductSet(path, productPaths)) kept.push(`${entry.slice(0, tab)} ${path}`);
+  }
+  kept.sort();
+  return { count: kept.length, sha256: createHash("sha256").update(kept.join("\n")).digest("hex") };
+}
+
+export function productSetSha256(root, commit, productPaths) {
+  return productSet(root, commit, productPaths).sha256;
+}
+
 /**
  * @param {object} input
  * @param {string} input.root repository root
@@ -67,9 +134,10 @@ export function productTreeSha256(root, commit) {
  * @param {string} input.candidateCommit the full commit id the record would be carried to
  * @param {"verify"|"security"} input.kind
  * @param {(files: string[], context: {root: string, commit: string, evidenceCommit: string}) => {status: "clean"|"finding"|"unavailable"}} [input.secretScan] required for kind "security"
- * @returns {{carried: boolean, reason: string, ...}} `carried: true` only when every changed path lies in the evidence set (and, for security, the scan is clean)
+ * @param {readonly string[]} [input.productPaths] the validated calibration product set; only a Verify record uses it
+ * @returns {{carried: boolean, reason: string, ...}} `carried: true` only when every changed path lies in the evidence set (and, for security, the scan is clean), or (Verify, productPaths declared) the product set is byte-identical
  */
-export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan } = {}) {
+export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCommit, kind, secretScan, productPaths } = {}) {
   if (kind !== "verify" && kind !== "security") throw new Error('kind must be "verify" or "security"');
   requireCommit("evidenceCommit", evidenceCommit);
   requireCommit("candidateCommit", candidateCommit);
@@ -81,7 +149,19 @@ export function evaluateEvidenceCarryForward({ root, evidenceCommit, candidateCo
   const passedOverCommits = git(root, ["rev-list", "--reverse", `${evidenceCommit}..${candidateCommit}`]).split("\n").filter(Boolean);
   const changedPaths = [...new Set(git(root, ["diff", "--name-only", "-z", "--no-renames", evidenceCommit, candidateCommit]).split("\0").filter(Boolean))].sort();
   const productPath = changedPaths.find((path) => !isEvidencePath(path));
-  if (productPath !== undefined) return result(false, "PRODUCT-PATH-CHANGED", { path: productPath });
+  if (productPath !== undefined) {
+    if (kind !== "verify" || !Array.isArray(productPaths) || productPaths.length === 0) return result(false, "PRODUCT-PATH-CHANGED", { path: productPath });
+    // A calibration change in ANY passed-over commit (even one reverted before the follower) can change what the product set means.
+    if (git(root, ["rev-list", "--full-history", `${evidenceCommit}..${candidateCommit}`, "--", ...CALIBRATION_PATHS]).trim() !== "") return result(false, "CALIBRATION-CHANGED");
+    const followerSet = productSet(root, candidateCommit, productPaths);
+    if (followerSet.count === 0) return result(false, "PRODUCT-SET-EMPTY");
+    if (productSet(root, evidenceCommit, productPaths).sha256 !== followerSet.sha256) {
+      const changed = changedPaths.find((path) => inProductSet(path, productPaths));
+      return changed === undefined ? result(false, "PRODUCT-TREE-CHANGED") : result(false, "PRODUCT-PATH-CHANGED", { path: changed });
+    }
+    const provenance = { verifiedCommit: evidenceCommit, verifiedTree: git(root, ["rev-parse", `${evidenceCommit}^{tree}`]).trim(), followerCommit: candidateCommit, productSetSha256: followerSet.sha256 };
+    return result(true, "PRODUCT-SET-IDENTICAL", { passedOverCommits, changedPaths, provenance });
+  }
   const before = productTreeSha256(root, evidenceCommit);
   const after = productTreeSha256(root, candidateCommit);
   if (before !== after) return result(false, "PRODUCT-TREE-CHANGED");

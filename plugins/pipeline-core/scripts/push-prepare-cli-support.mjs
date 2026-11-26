@@ -205,6 +205,8 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
   // evidence set, the unchanged product tree, the ancestor check and (for Security) a clean secret scan of the passed-over commits all
   // hold. The readback names the passed-over commits so a reader can re-check them.
   let passedOver = [];
+  let provenance = null;
+  let productPathsRefusal = null;
   const promoted = () => {
     if (id !== "verify-evidence" && id !== "security-evidence") return false;
     if (promotedByEnvelope()) {
@@ -214,9 +216,15 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
     const carried = (deps.evidenceCarriedForward ?? evidenceCarriedForward)({
       root: dir, record: data, kind: id === "verify-evidence" ? "verify" : "security", candidateCommit: headCommit,
     });
+    if (typeof carried.productPathsRefusal === "string") productPathsRefusal = carried.productPathsRefusal;
     if (carried.carried === true) {
       promotedFrom = data.commit;
       promotedVia = "evidence-only carry-forward";
+      // C66-TJ2: a Verify record reused because the declared product set is byte-identical; the stored provenance is printed.
+      if (carried.reason === "PRODUCT-SET-IDENTICAL") {
+        promotedVia = "product-set carry-forward";
+        provenance = carried.provenance ?? null;
+      }
       passedOver = Array.isArray(carried.passedOverCommits) ? carried.passedOverCommits : [];
       return true;
     }
@@ -228,11 +236,12 @@ export function checkEvidenceFreshness(id, relPath, dir, headCommit, deps = {}) 
   });
   if (code === EVIDENCE_FRESHNESS_CODES.MISSING) return { id, ok: false, code, message: `${relPath} is missing or unreadable.`, remedy, remedyPlan };
   if (code === EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO) return { id, ok: false, code, message: `${relPath}: exitCode=${JSON.stringify(data.exitCode)} (expected 0).`, remedy, remedyPlan };
-  if (code === EVIDENCE_FRESHNESS_CODES.STALE_COMMIT) return { id, ok: false, code, message: `${relPath}: commit=${JSON.stringify(data.commit)} is stale (HEAD is ${JSON.stringify(headCommit)}).`, remedy, remedyPlan };
+  if (code === EVIDENCE_FRESHNESS_CODES.STALE_COMMIT) return { id, ok: false, code, message: `${relPath}: commit=${JSON.stringify(data.commit)} is stale (HEAD is ${JSON.stringify(headCommit)}).${productPathsRefusal === null ? "" : ` productPaths ignored: ${productPathsRefusal}.`}`, remedy, remedyPlan };
   if (code === EVIDENCE_FRESHNESS_CODES.NOT_PUSH_BOUNDARY) return { id, ok: false, code, message: `${relPath}: Verify evidence was not produced for the push boundary.`, remedy: `${remedy} --mode push`, remedyPlan };
   if (promotedFrom !== null) {
     const passed = passedOver.length > 0 ? `; passed over ${passedOver.map((commit) => String(commit).slice(0, 8)).join(", ")}` : "";
-    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}).` };
+    const stored = provenance === null ? "" : `; provenance ${JSON.stringify(provenance)}`;
+    return { id, ok: true, message: `${relPath} is fresh and green at HEAD (promoted from ${promotedFrom.slice(0, 8)} via ${promotedVia}${passed}${stored}).`, ...(provenance === null ? {} : { provenance }) };
   }
   return { id, ok: true, message: `${relPath} is fresh and green at HEAD.` };
 }

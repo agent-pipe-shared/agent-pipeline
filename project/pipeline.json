@@ -27,5 +27,40 @@
       "displayLabel": "Human"
     }
   },
-  "pipelineUpdateChannel": "alpha"
+  "pipelineUpdateChannel": "alpha",
+  "productPaths": [
+    ".agents/",
+    ".claude-plugin/",
+    ".claude/",
+    ".codex/",
+    ".env.example",
+    ".gitattributes",
+    ".github/",
+    ".gitignore",
+    ".gitleaks.toml",
+    ".gitleaksignore",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "CODEOWNERS",
+    "GEMINI.md",
+    "VERSION",
+    "architecture/",
+    "governance/",
+    "guardrails/",
+    "harness/",
+    "install-agy.mjs",
+    "pipeline.user.schema.json",
+    "pipeline.user.yaml",
+    "plugins/",
+    "policies/",
+    "project/",
+    "roles/",
+    "schemas/",
+    "scripts/",
+    "setup.mjs",
+    "setup.test.mjs",
+    "templates/",
+    "third-party-licenses.json"
+  ],
+  "$productPaths": "The product set (ADR-0122 Decision 2): what ships or configures this repository. A follower commit whose product set is byte-identical to the verified commit's reuses the Verify (push-prepare prints the stored provenance); docs/, backlog/, specs/, evidence/, telemetry/, scratch/ and the other top-level Markdown files are outside it. Changing this file ends any reuse across the change."
 }

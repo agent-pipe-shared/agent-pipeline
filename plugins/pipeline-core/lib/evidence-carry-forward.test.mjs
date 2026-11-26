@@ -10,6 +10,7 @@ import { randomBytes } from "node:crypto";
 
 import { CARRY_FORWARD_SCHEMA, EVIDENCE_PATH_PATTERNS, evaluateEvidenceCarryForward, isEvidencePath, productTreeSha256 } from "./evidence-carry-forward.mjs";
 import { evidenceCarriedForward, gitleaksRangeSecretScan } from "./evidence-carry-forward-reader.mjs";
+import * as ecf from "./evidence-carry-forward.mjs";
 import { isInstalled as isGitleaksInstalled } from "../scripts/security-adapters/gitleaks.mjs";
 
 const scratchRoots = [];
@@ -215,4 +216,160 @@ test("ECF11: with the real gitleaks, a clean range is clean and a planted token 
   const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "security", candidateCommit: leakyHead });
   assert.equal(decision.carried, false);
   assert.equal(decision.reason, "SECRET-SCAN-FINDING");
+});
+
+// C66-TJ2 (ADR-0122 Decision 2): a calibration key `productPaths` declares the product set; a follower commit whose product set is
+// byte-identical to the verified commit reuses the Verify, with a stored provenance. Undeclared keeps the exact-commit binding.
+const NO_KEY = Symbol("no productPaths key");
+function declaredRepo(productPaths = ["src/", "package.json"]) {
+  const root = fixture();
+  const calibration = productPaths === NO_KEY ? { project: "fixture" } : { project: "fixture", productPaths };
+  const base = commit(root, {
+    "project/pipeline.json": `${JSON.stringify(calibration)}\n`,
+    "src/app.mjs": "export const a = 1;\n",
+    "package.json": "{}\n",
+    "docs/state.md": "state\n",
+    "specs/f/evidence/verify.json": "{}\n",
+  }, "base");
+  return { root, base };
+}
+
+test("ECF12: productPaths is validated by one reader that returns a frozen set or a typed refusal and never throws", () => {
+  const ok = ecf.validateProductPaths(["src/", "package.json", "src/"]);
+  assert.equal(ok.status, "declared");
+  assert.deepEqual(ok.paths, ["package.json", "src/"]);
+  assert.ok(Object.isFrozen(ok.paths));
+  assert.deepEqual(ecf.validateProductPaths(undefined), { status: "undeclared" });
+  assert.deepEqual(ecf.validateProductPaths([]), { status: "undeclared" });
+  const codes = ecf.PRODUCT_PATHS_REFUSALS;
+  assert.deepEqual(ecf.validateProductPaths("src/"), { status: "invalid", code: codes.NOT_ARRAY });
+  assert.deepEqual(ecf.validateProductPaths({}), { status: "invalid", code: codes.NOT_ARRAY });
+  assert.deepEqual(ecf.validateProductPaths(Array.from({ length: 257 }, (_, i) => `d${i}/`)), { status: "invalid", code: codes.COUNT });
+  assert.equal(ecf.validateProductPaths(Array.from({ length: 256 }, (_, i) => `d${i}/`)).status, "declared");
+  for (const bad of ["", "/abs/", "a/../b", "../a", "a\\b", "src/*", "src/**/x.mjs", "a?b", "a[b]", "{a,b}/", "./src/", "a//b", "a/./b", 7, null, "a\u0000b"]) {
+    assert.deepEqual(ecf.validateProductPaths(["src/", bad]), { status: "invalid", code: codes.ENTRY }, JSON.stringify(bad));
+  }
+  assert.ok(Object.isFrozen(codes));
+});
+
+test("ECF13: the calibration is read from the commit itself; absent, unparseable and malformed keys are reported without throwing", () => {
+  const { root, base } = declaredRepo();
+  assert.deepEqual(ecf.readProductPaths(root, base), { status: "declared", paths: ["package.json", "src/"] });
+  const undeclared = declaredRepo(NO_KEY);
+  assert.deepEqual(ecf.readProductPaths(undeclared.root, undeclared.base), { status: "undeclared" });
+  const malformed = declaredRepo(["src/*"]);
+  assert.deepEqual(ecf.readProductPaths(malformed.root, malformed.base), { status: "invalid", code: ecf.PRODUCT_PATHS_REFUSALS.ENTRY });
+  const noFile = baseRepo();
+  assert.deepEqual(ecf.readProductPaths(noFile.root, noFile.base), { status: "undeclared" });
+  const broken = fixture();
+  const brokenCommit = commit(broken, { "project/pipeline.json": "{not json" }, "broken calibration");
+  assert.deepEqual(ecf.readProductPaths(broken, brokenCommit), { status: "invalid", code: ecf.PRODUCT_PATHS_REFUSALS.CALIBRATION_UNPARSEABLE });
+  assert.deepEqual(ecf.readProductPaths(join(broken, "missing"), brokenCommit), { status: "undeclared" }, "an unreadable repository is undeclared, not a throw");
+});
+
+test("ECF14: the product set digest covers only the declared entries and changes with any of their bytes", () => {
+  const { root, base } = declaredRepo();
+  const docs = commit(root, { "docs/state.md": "changed\n", "docs/new.md": "n\n" }, "docs");
+  const product = commit(root, { "src/app.mjs": "export const a = 2;\n" }, "product");
+  const paths = ["package.json", "src/"];
+  const digest = ecf.productSetSha256(root, base, paths);
+  assert.match(digest, /^[0-9a-f]{64}$/u);
+  assert.equal(ecf.productSetSha256(root, docs, paths), digest);
+  assert.notEqual(ecf.productSetSha256(root, product, paths), digest);
+  assert.notEqual(ecf.productSetSha256(root, base, ["src/"]), digest);
+  assert.equal(ecf.productSetSha256(root, base, ["src"]), ecf.productSetSha256(root, base, ["nothing/"]), "a file entry never matches a directory by prefix");
+});
+
+test("ECF15: declared productPaths + a documentation-only follower carries the Verify and stores the provenance", () => {
+  const { root, base } = declaredRepo();
+  const first = commit(root, { "docs/state.md": "handover\n", "backlog/item.md": "b\n" }, "handover");
+  const head = commit(root, { "specs/f/plan.md": "p\n", "specs/f/evidence/new.json": "{}\n" }, "docs and evidence");
+  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
+  assert.equal(decision.carried, true);
+  assert.equal(decision.reason, "PRODUCT-SET-IDENTICAL");
+  assert.deepEqual(decision.passedOverCommits, [first, head]);
+  assert.deepEqual(decision.provenance, {
+    verifiedCommit: base,
+    verifiedTree: git(root, "rev-parse", `${base}^{tree}`),
+    followerCommit: head,
+    productSetSha256: ecf.productSetSha256(root, base, ["package.json", "src/"]),
+  });
+  assert.equal(decision.evidenceTree, decision.provenance.verifiedTree);
+  const direct = evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify", productPaths: ["package.json", "src/"] });
+  assert.equal(direct.reason, "PRODUCT-SET-IDENTICAL");
+  assert.deepEqual(direct.provenance, decision.provenance);
+});
+
+test("ECF16: declared productPaths + the existing evidence-only carry stays exactly EVIDENCE-ONLY", () => {
+  const { root, base } = declaredRepo();
+  const head = commit(root, { "specs/f/evidence/new.json": "{}\n" }, "evidence");
+  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
+  assert.equal(decision.carried, true);
+  assert.equal(decision.reason, "EVIDENCE-ONLY");
+  assert.equal(decision.provenance, undefined);
+});
+
+test("ECF17: declared productPaths + one changed product file refuses with the existing product-changed code", () => {
+  for (const [files, path] of [[{ "src/app.mjs": "export const a = 2;\n" }, "src/app.mjs"], [{ "src/new.mjs": "x\n" }, "src/new.mjs"], [{ "package.json": "{\"x\":1}\n" }, "package.json"]]) {
+    const { root, base } = declaredRepo();
+    commit(root, { "docs/state.md": "d\n" }, "docs");
+    const head = commit(root, files, "product");
+    const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
+    assert.equal(decision.carried, false, path);
+    assert.equal(decision.reason, "PRODUCT-PATH-CHANGED", path);
+    const direct = evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: head, kind: "verify", productPaths: ["package.json", "src/"] });
+    assert.equal(direct.reason, "PRODUCT-PATH-CHANGED", path);
+    assert.equal(direct.path, path, "the decision names the changed product path");
+  }
+  const { root, base } = declaredRepo();
+  git(root, "rm", "-q", "src/app.mjs");
+  git(root, "commit", "-q", "-m", "delete product file");
+  const head = git(root, "rev-parse", "HEAD");
+  assert.equal(evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head }).reason, "PRODUCT-PATH-CHANGED");
+});
+
+test("ECF18: declared productPaths + a calibration change in any passed-over commit refuses, even when it is reverted", () => {
+  const { root, base } = declaredRepo();
+  const widened = commit(root, { "project/pipeline.json": `${JSON.stringify({ project: "fixture", productPaths: ["package.json"] })}\n` }, "narrow the product set");
+  const direct = evaluateEvidenceCarryForward({ root, evidenceCommit: base, candidateCommit: widened, kind: "verify", productPaths: ["package.json"] });
+  assert.equal(direct.carried, false);
+  assert.equal(direct.reason, "CALIBRATION-CHANGED");
+  const reverted = commit(root, { "project/pipeline.json": `${JSON.stringify({ project: "fixture", productPaths: ["src/", "package.json"] })}\n`, "docs/state.md": "handover\n" }, "revert calibration and update the handover");
+  assert.equal(git(root, "diff", "--name-only", base, reverted), "docs/state.md", "the range diff alone shows only the documentation change");
+  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: reverted });
+  assert.equal(decision.carried, false);
+  assert.equal(decision.reason, "CALIBRATION-CHANGED");
+});
+
+test("ECF19: an undeclared key keeps the exact-commit binding; a malformed key is reported and behaves as undeclared", () => {
+  const undeclared = declaredRepo(NO_KEY);
+  const head = commit(undeclared.root, { "docs/state.md": "d\n" }, "docs");
+  const decision = evidenceCarriedForward({ root: undeclared.root, record: { commit: undeclared.base }, kind: "verify", candidateCommit: head });
+  assert.equal(decision.carried, false);
+  assert.equal(decision.reason, "PRODUCT-PATH-CHANGED");
+  assert.deepEqual(decision, { carried: false, reason: "PRODUCT-PATH-CHANGED" }, "an undeclared key keeps today's refusal shape byte for byte");
+  const empty = declaredRepo([]);
+  const emptyHead = commit(empty.root, { "docs/state.md": "d\n" }, "docs");
+  assert.equal(evidenceCarriedForward({ root: empty.root, record: { commit: empty.base }, kind: "verify", candidateCommit: emptyHead }).carried, false);
+  for (const [value, code] of [["src/", ecf.PRODUCT_PATHS_REFUSALS.NOT_ARRAY], [["src/", "/etc/"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY], [["src/", "../x"], ecf.PRODUCT_PATHS_REFUSALS.ENTRY]]) {
+    const malformed = declaredRepo(value);
+    const malformedHead = commit(malformed.root, { "docs/state.md": "d\n" }, "docs");
+    const refused = evidenceCarriedForward({ root: malformed.root, record: { commit: malformed.base }, kind: "verify", candidateCommit: malformedHead });
+    assert.equal(refused.carried, false, JSON.stringify(value));
+    assert.equal(refused.reason, "PRODUCT-PATH-CHANGED");
+    assert.equal(refused.productPathsRefusal, code, JSON.stringify(value));
+  }
+});
+
+test("ECF20: a declared set that matches nothing, and a Security record, never take the product-set carry", () => {
+  const { root, base } = declaredRepo(["nothing/"]);
+  const head = commit(root, { "docs/state.md": "d\n" }, "docs");
+  const decision = evidenceCarriedForward({ root, record: { commit: base }, kind: "verify", candidateCommit: head });
+  assert.equal(decision.carried, false);
+  assert.equal(decision.reason, "PRODUCT-SET-EMPTY");
+  const declared = declaredRepo();
+  const docs = commit(declared.root, { "docs/state.md": "d\n" }, "docs");
+  const security = evidenceCarriedForward({ root: declared.root, record: { commit: declared.base }, kind: "security", candidateCommit: docs, secretScan: () => ({ status: "clean" }) });
+  assert.equal(security.carried, false);
+  assert.equal(security.reason, "PRODUCT-PATH-CHANGED");
 });

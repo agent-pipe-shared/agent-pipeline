@@ -261,6 +261,70 @@ test("checkEvidenceFreshness: stale commit with invalid promotion envelope -> ok
   assert.match(result.message, /stale/);
 });
 
+// C66-TJ2 (ADR-0122 Decision 2): the product-set carry of a Verify record, with its stored provenance, as push-prepare prints it.
+test("checkEvidenceFreshness (TJ2): a product-set carry names its provenance and keeps the evidence-only wording for the old carry", () => {
+  const provenance = { verifiedCommit: "a".repeat(40), verifiedTree: "b".repeat(40), followerCommit: "c".repeat(40), productSetSha256: "d".repeat(64) };
+  const run = (decision) => checkEvidenceFreshness("verify-evidence", "evidence/verify-latest.json", FIXTURE_DIR, "c".repeat(40), {
+    readFile: () => JSON.stringify(pushVerifyEvidence("a".repeat(40))),
+    promotionEnvelope: null,
+    validateReleasePromotionEnvelope: () => ({ ok: false, reason: "none" }),
+    evidenceCarriedForward: () => decision,
+  });
+  const productSet = run({ carried: true, reason: "PRODUCT-SET-IDENTICAL", passedOverCommits: ["c".repeat(40)], provenance });
+  assert.equal(productSet.ok, true);
+  assert.match(productSet.message, /via product-set carry-forward/u);
+  assert.match(productSet.message, new RegExp(`provenance ${JSON.stringify(provenance).replace(/[.*+?^${}()|[\]\\]/gu, "\\$&")}`, "u"));
+  assert.deepEqual(productSet.provenance, provenance);
+  const evidenceOnly = run({ carried: true, reason: "EVIDENCE-ONLY", passedOverCommits: ["c".repeat(40)] });
+  assert.equal(evidenceOnly.ok, true);
+  assert.match(evidenceOnly.message, /via evidence-only carry-forward/u);
+  assert.equal(evidenceOnly.provenance, undefined);
+  assert.doesNotMatch(evidenceOnly.message, /provenance/u);
+});
+
+test("checkEvidenceFreshness (TJ2): against a real repository a declared productPaths carries a docs follower; undeclared and malformed do not", () => {
+  const repo = mkdtempSync(join(SCRATCH, "push-prepare-tj2-"));
+  const git = (...args) => spawnSync("git", ["-C", repo, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).stdout.trim();
+  const commitFiles = (files, message) => {
+    for (const [path, content] of Object.entries(files)) {
+      mkdirSync(dirname(join(repo, path)), { recursive: true });
+      writeFileSync(join(repo, path), content);
+    }
+    git("add", "--all");
+    git("commit", "-q", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  try {
+    git("init", "-q");
+    const check = (base, head) => checkEvidenceFreshness("verify-evidence", "evidence/verify-latest.json", repo, head, {
+      readFile: () => JSON.stringify(pushVerifyEvidence(base)),
+      promotionEnvelope: null,
+      validateReleasePromotionEnvelope: () => ({ ok: false, reason: "none" }),
+    });
+    const calibration = (productPaths) => `${JSON.stringify({ project: "fixture", productPaths })}\n`;
+    const base = commitFiles({ "project/pipeline.json": calibration(["src/"]), "src/a.mjs": "a\n", "docs/state.md": "s\n" }, "base");
+    const head = commitFiles({ "docs/state.md": "handover\n" }, "handover");
+    const carried = check(base, head);
+    assert.equal(carried.ok, true, carried.message);
+    assert.match(carried.message, /via product-set carry-forward/u);
+    assert.equal(carried.provenance.verifiedCommit, base);
+    assert.equal(carried.provenance.followerCommit, head);
+    assert.equal(carried.provenance.verifiedTree, git("rev-parse", `${base}^{tree}`));
+    assert.match(carried.provenance.productSetSha256, /^[0-9a-f]{64}$/u);
+    const changed = commitFiles({ "src/a.mjs": "b\n" }, "product change");
+    const refused = check(base, changed);
+    assert.equal(refused.ok, false);
+    assert.match(refused.message, /stale/u);
+    const malformedBase = commitFiles({ "project/pipeline.json": calibration("src/*") }, "malformed key");
+    const malformedHead = commitFiles({ "docs/state.md": "again\n" }, "docs after malformed key");
+    const malformed = check(malformedBase, malformedHead);
+    assert.equal(malformed.ok, false);
+    assert.match(malformed.message, /productPaths ignored: PRODUCT-PATHS-NOT-ARRAY/u);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+});
+
 test("resolveEvidenceProjectDir: linked worktree reads Verify evidence from its primary checkout", () => {
   const primary = mkdtempSync(join(SCRATCH, "push-prepare-primary-"));
   const common = join(primary, ".git");
