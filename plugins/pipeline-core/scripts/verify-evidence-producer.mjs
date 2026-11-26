@@ -35,7 +35,7 @@
  * Usage:
  *   node verify-evidence-producer.mjs [--out <repo-relative path>] [--event-out <repo-relative path>] [--root <repo>]
  *   node verify-evidence-producer.mjs --prepare [--root <repo>]
- *   node verify-evidence-producer.mjs --root <repo> --mode <boundary> [--base <ref>] [--no-reuse]
+ *   node verify-evidence-producer.mjs --root <repo> --mode <boundary> [--base <ref>] [--no-reuse] [--reuse-product]
  *   node verify-evidence-producer.mjs --root <repo> --mode critic --base <ref> --commit <sha> --out <repo-relative path>
  *
  * `--commit <sha>` produces the evidence for that EARLIER local commit and its tree in a temporary
@@ -104,11 +104,12 @@ import {
 
 export const VERIFY_EVIDENCE_SCHEMA = "pipeline.verify-evidence.v0";
 const CLI_HELP = [
-  "Usage: verify-evidence-producer.mjs [--root <repo>] [--out <repo-relative path>] [--event-out <repo-relative path>] [--mode <work|critic|push|candidate|release>] [--base <ref>] [--commit <sha>] [--no-reuse] [--critic-packet-id <id> [--critic-evidence-feature-id <id>] | --critic-reverify-receipt-id <id>]",
+  "Usage: verify-evidence-producer.mjs [--root <repo>] [--out <repo-relative path>] [--event-out <repo-relative path>] [--mode <work|critic|push|candidate|release>] [--base <ref>] [--commit <sha>] [--no-reuse] [--reuse-product] [--critic-packet-id <id> [--critic-evidence-feature-id <id>] | --critic-reverify-receipt-id <id>]",
   "       verify-evidence-producer.mjs --prepare [--root <repo>]",
   "       verify-evidence-producer.mjs --help",
   "",
   "Runs the repository's configured Verify command and writes candidate-bound evidence.",
+  "--reuse-product (not in release mode, never with --no-reuse): the whole-project suite may be taken from a passing receipt of the same candidate commit and tree and the same verify command; without it that suite always runs.",
 ].join("\n");
 
 export class VerifyEvidenceError extends Error {
@@ -434,10 +435,10 @@ function invalidatePriorOutputs(root, targets) {
  * worktree and the shared checkout stays untouched (see
  * `produceVerifyEvidenceForCommit`).
  */
-export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath = VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath = null, mode = "candidate", base = null, reuseReceipts = true, criticPacketId = null, criticReverifyReceiptId = null, criticEvidenceFeatureId = null, commit = null, assessPushHookBackstop = realAssessPushHookBackstop, prepareDependencies = prepareCommitWorktreeDependencies }) {
+export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath = VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath = null, mode = "candidate", base = null, reuseReceipts = true, reuseProduct = false, criticPacketId = null, criticReverifyReceiptId = null, criticEvidenceFeatureId = null, commit = null, assessPushHookBackstop = realAssessPushHookBackstop, prepareDependencies = prepareCommitWorktreeDependencies }) {
   const root = resolve(rootDir);
   if (commit !== null) {
-    return await produceVerifyEvidenceForCommit({ root, commit, outPath, eventOutPath, mode, base, reuseReceipts, criticPacketId, criticReverifyReceiptId, criticEvidenceFeatureId, assessPushHookBackstop, prepareDependencies });
+    return await produceVerifyEvidenceForCommit({ root, commit, outPath, eventOutPath, mode, base, reuseReceipts, reuseProduct, criticPacketId, criticReverifyReceiptId, criticEvidenceFeatureId, assessPushHookBackstop, prepareDependencies });
   }
   if (criticEvidenceFeatureId !== null && (criticPacketId === null || !["candidate", "release"].includes(mode))) {
     fail("VEP-CRITIC-CARRY-INPUT", "Evidence-only carry-forward requires a Critic-bound candidate or release Verify.");
@@ -540,7 +541,13 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
   const configuredSuite = (entry) => ({ name: `project-${entry.id}`, file, args: entry.id === BROWSER_SMOKE_ID ? [BROWSER_SMOKE_DISPATCHER, BROWSER_SMOKE_ID] : [CONSUMER_VERIFY_DISPATCHER, "configured-command", entry.id], dependsOn: standardSuites.map((suite) => suite.name) });
   const configuredBaselineSuites = configuration.baseline.map(configuredSuite);
   const configuredAreaSuites = configuration.areas.flatMap((area) => area.commands.map(configuredSuite));
-  const fullSuite = command === null ? null : { name: "configured-verify", file, args: [CONSUMER_VERIFY_DISPATCHER, "product", attempt], dependsOn: standardSuites.map((suite) => suite.name) };
+  // C66 WP-9 (S6 change B, S7 change C; PO decision 1 of 2026-11-25). Step 0 (resume-plan.json of a second run on an unchanged candidate) named the drift: the whole-project suite carried the per-call `attempt`
+  // token in its arguments (`suite-arguments` is part of its receipt identity, so declared-input-drift every time), and it depends on the two suites that must always be rechecked (manifest, security), which
+  // invalidate it as dependency-invalidated even without the token. Only a caller that opts in (the close and the Critic-bound candidate Verify) and a mode that is not release gets a stable identity: the arguments
+  // bind the exact verify command, and the suite waits only for the baseline suites that can be reused. Everything else keeps the old behavior; --no-reuse (reuseReceipts false) still reruns everything.
+  const reuseProductSuite = reuseProduct === true && reuseReceipts === true && mode !== "release";
+  const alwaysRechecked = new Set(["baseline-manifest", "baseline-security"]);
+  const fullSuite = command === null ? null : { name: "configured-verify", file, args: [CONSUMER_VERIFY_DISPATCHER, "product", reuseProductSuite ? `command-${createHash("sha256").update(command).digest("hex")}` : attempt], dependsOn: standardSuites.filter((suite) => !reuseProductSuite || !alwaysRechecked.has(suite.name)).map((suite) => suite.name) };
   const selectionInput = selectionInputs(root, mode, base, started.commit);
   const baselineIds = [...standardSuites, ...configuredBaselineSuites].map((suite) => suite.name);
   let registry = [...standardSuites, ...configuredBaselineSuites, ...configuredAreaSuites];
@@ -710,6 +717,7 @@ function parseArgs(argv) {
     const flag = argv[index];
     if (flag === "--prepare") { value.prepare = true; continue; }
     if (flag === "--no-reuse") { value.reuseReceipts = false; continue; }
+    if (flag === "--reuse-product") { value.reuseProduct = true; continue; }
     if (!["--root", "--out", "--event-out", "--mode", "--base", "--commit", "--critic-packet-id", "--critic-reverify-receipt-id", "--critic-evidence-feature-id"].includes(flag)) fail("VEP-USAGE", `Unknown option: ${flag}`);
     const next = argv[++index];
     if (!flag?.startsWith("--") || next === undefined || next.startsWith("--")) {
@@ -719,7 +727,7 @@ function parseArgs(argv) {
   }
   const mode = value["--mode"] ?? "candidate";
   if (!["work", "critic", "push", "candidate", "release"].includes(mode)) fail("VEP-USAGE", `Unknown Verify mode: ${mode}`);
-  return { prepare: value.prepare === true, rootDir: value["--root"] ?? process.cwd(), outPath: value["--out"] ?? VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath: value["--event-out"] ?? null, mode, base: value["--base"] ?? null, commit: value["--commit"] ?? null, reuseReceipts: value.reuseReceipts !== false, criticPacketId: value["--critic-packet-id"] ?? null, criticReverifyReceiptId: value["--critic-reverify-receipt-id"] ?? null, criticEvidenceFeatureId: value["--critic-evidence-feature-id"] ?? null };
+  return { prepare: value.prepare === true, rootDir: value["--root"] ?? process.cwd(), outPath: value["--out"] ?? VERIFY_EVIDENCE_DEFAULT_PATH, eventOutPath: value["--event-out"] ?? null, mode, base: value["--base"] ?? null, commit: value["--commit"] ?? null, reuseReceipts: value.reuseReceipts !== false, reuseProduct: value.reuseProduct === true, criticPacketId: value["--critic-packet-id"] ?? null, criticReverifyReceiptId: value["--critic-reverify-receipt-id"] ?? null, criticEvidenceFeatureId: value["--critic-evidence-feature-id"] ?? null };
 }
 
 if (isDirectInvocation(import.meta.url)) {

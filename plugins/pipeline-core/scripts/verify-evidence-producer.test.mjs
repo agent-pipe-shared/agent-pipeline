@@ -860,6 +860,75 @@ test("real product assertions stay fresh while eligible baselines resume with du
   });
 });
 
+// C66 WP-9 (S6 change B, S7 change C; PO decision 1 of 2026-11-25). Step 0 read the second run's resume-plan.json of an UNCHANGED fixture candidate: without the opt-in below, the whole-project suite
+// is invalidated by its own per-call argument (declared-input-drift on `suite-arguments`), and so are the two suites that must always be rechecked (manifest, security).
+const planReasonOf = (root, result, suite) => JSON.parse(readFileSync(join(root, ".git/agent-pipeline/verify/runs", result.evidence.verifyRun.runId, "resume-plan.json"), "utf8")).reasons.find((entry) => entry.suite === suite)?.code ?? null;
+const reusedStepNames = (result) => result.evidence.steps.filter((step) => step.reused).map((step) => step.name);
+
+test("C66 WP-9 step 0: by default the second run of an unchanged candidate reruns the whole-project suite on its own per-call argument, and the always-recheck suites drift the same way", async () => {
+  await withFixture('node -e "process.exit(0)"', async (root) => {
+    await produceVerifyEvidence({ rootDir: root });
+    const second = await produceVerifyEvidence({ rootDir: root });
+    assert.equal(planReasonOf(root, second, "configured-verify"), "declared-input-drift");
+    assert.equal(planReasonOf(root, second, "baseline-manifest"), "declared-input-drift");
+    assert.equal(planReasonOf(root, second, "baseline-security"), "declared-input-drift");
+    assert.equal(planReasonOf(root, second, "baseline-calibration"), null);
+  });
+});
+
+test("C66 WP-9: with reuseProduct the second Verify of an unchanged candidate takes the whole-project suite from its receipt; manifest and security are still rechecked", async () => {
+  await withFixture('node -e "process.exit(0)"', async (root) => {
+    const first = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    assert.equal(first.evidence.steps.find((step) => step.name === "configured-verify").reused, false, "the first run has no receipt to take");
+    const second = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    assert.ok(reusedStepNames(second).includes("configured-verify"), `the product suite was reused: ${reusedStepNames(second)}`);
+    assert.equal(planReasonOf(root, second, "configured-verify"), null, "no drift reason is recorded for the reused suite");
+    for (const name of ["baseline-manifest", "baseline-security"]) assert.ok(!reusedStepNames(second).includes(name), `${name} is always rechecked`);
+    assert.equal(second.evidence.exitCode, 0);
+  });
+});
+
+test("C66 WP-9: the opt-in reuse never crosses a changed tree, a changed verify command, a plain call or --no-reuse, and a red product suite is never taken as a pass", async () => {
+  const command = 'node -e "require(\'assert\').equal(require(\'fs\').existsSync(\'.git/fail-product\'), false)"';
+  await withFixture(command, async (root) => {
+    await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    // a plain call (no opt-in) still reruns the product assertions, as before
+    const plain = await produceVerifyEvidence({ rootDir: root });
+    assert.ok(!reusedStepNames(plain).includes("configured-verify"), "a call without the opt-in reruns the product suite");
+    // --no-reuse wins over the opt-in
+    const fresh = await produceVerifyEvidence({ rootDir: root, reuseProduct: true, reuseReceipts: false });
+    assert.ok(fresh.evidence.steps.every((step) => step.reused === false));
+    // a changed tree (one new commit) is a new candidate
+    writeFileSync(join(root, "README.md"), "changed tree\n");
+    git(root, ["add", "README.md"]);
+    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "tree change"]);
+    const changedTree = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    assert.ok(!reusedStepNames(changedTree).includes("configured-verify"), "a changed tree reruns the product suite");
+    assert.notEqual(planReasonOf(root, changedTree, "configured-verify"), null);
+    // a changed verify command (committed calibration) is another candidate and another command: it reruns
+    const calibrationPath = join(root, ".claude", "pipeline.json");
+    const calibration = JSON.parse(readFileSync(calibrationPath, "utf8"));
+    writeFileSync(calibrationPath, `${JSON.stringify({ ...calibration, verify: `${command} && node -e "process.exit(0)"` }, null, 2)}\n`);
+    git(root, ["add", ".claude/pipeline.json"]);
+    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "command change"]);
+    const changedCommand = await produceVerifyEvidence({ rootDir: root, reuseProduct: true });
+    assert.ok(!reusedStepNames(changedCommand).includes("configured-verify"), "a changed verify command reruns the product suite");
+    // a red product suite is never reused as a pass: it fails on its own candidate, and fails again on the very same candidate
+    writeFileSync(calibrationPath, `${JSON.stringify({ ...calibration, verify: 'node -e "process.exit(1)"' }, null, 2)}\n`);
+    git(root, ["add", ".claude/pipeline.json"]);
+    git(root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "red command"]);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await assert.rejects(() => produceVerifyEvidence({ rootDir: root, reuseProduct: true }), /VEP-VERIFY-FAILED|Required consumer Verify/u, `attempt ${attempt}`);
+      assert.equal(existsSync(join(root, VERIFY_EVIDENCE_DEFAULT_PATH)), false);
+    }
+  });
+});
+
+test("C66 WP-9: the CLI takes --reuse-product, and the producer help names it", () => {
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL("./verify-evidence-producer.mjs", import.meta.url)), "--help"], { encoding: "utf8" });
+  assert.match(`${help.stdout}${help.stderr}`, /--reuse-product/u);
+});
+
 test("no-reuse re-executes eligible consumer receipts and marks public evidence", async () => {
   await withFixture('node -e "process.exit(0)"', async (root) => {
     await produceVerifyEvidence({ rootDir: root });

@@ -1420,7 +1420,8 @@ test("C33-ACC-S1: the stops of the existing flow keep their code, stage and exac
     const asked = oneShotClose(f.input, { runCommand: f.runner });
     assert.deepEqual({ status: asked.status, stage: asked.stage, code: asked.stop.code }, { status: "stopped", stage: "acceptance", code: "ONESHOT-ACCEPTANCE-REQUIRED" }, JSON.stringify(asked).slice(0, 400));
     assert.equal(asked.stop.reason, `Do you accept the feature package feature-abc at candidate ${head}? The candidate Verify has passed for this candidate. The performed close counts as the human acceptance of this feature package. Checks still open: any manual or real-device check of the product, which this close does not run. To accept, answer with one of these forms: ${CHAT_YES_TEXT}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`);
-    assert.equal(asked.stop.repair, `the candidate Verify passed and its evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and runs the Verify again on the same candidate (the producer may reuse the suite receipts of this candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
+    // C66 WP-9 (QG-04, restated in place: the stop text is the briefed S7 correction, it no longer promises a second Verify run; the rest of the text is byte-identical): the first call says its Verify ran, and the rerun text says what it keeps.
+    assert.equal(asked.stop.repair, `The candidate Verify ran: no-earlier-verify-evidence. The evidence is written but not committed (${VERIFY_PATH}; the feature package manifest moved to completed): do not commit it. The rerun below discards those uncommitted outputs (stage discard-own-leftovers) and keeps this passing Verify while the candidate commit, the tree, the Critic packet and the private Critic/Verify receipt are unchanged; any change runs the Verify again and names the reason (the producer may also reuse the suite receipts of the same candidate), so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`);
     assert.deepEqual(f.calls, BEFORE_THE_QUESTION); assert.equal(existsSync(join(f.root, ACCEPTANCE_FILE)), false); assert.equal(f.git("status", "--porcelain", "--untracked-files=all").trim(), `?? ${VERIFY_PATH}`);
     const callsAfterQuestion = f.calls.length;
     const notYes = oneShotClose({ ...f.input, humanAcceptance: "no, it crashes" }, { runCommand: f.runner });
@@ -1985,6 +1986,104 @@ test("C30G-E1: an acceptance recorded for the same candidate is not asked again 
     assert.equal(again.status, "commit-required", JSON.stringify(again).slice(0, 400)); assert.doesNotMatch(JSON.stringify(again), QUESTION);
     assert.equal(countOf(f.calls, "verify-evidence-producer.mjs"), before + 1, "the Verify ran before the (skipped) question");
     assert.ok(readFileSync(join(f.root, ACCEPTANCE_FILE), "utf8").includes("yes, I accept"));
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+// C66 WP-9 (S7 A to C; PO decision 1 of 2026-11-25): a close that already holds a passing candidate Verify of the SAME commit, tree and Critic packet, whose private Critic/Verify receipt still matches, keeps it
+// and says so in one line; any drift runs the Verify again and names the reason. The fixture's stand-in producer leaves a one-line receipt, so the reader below stands in for the real binding check
+// (identity, Critic packet, evidence digest), which critic-verify-lifecycle.test.mjs owns; a close without this injection reads the real one, which refuses the stand-in receipt (the cases above keep their counts).
+const receiptReader = (f, seen = []) => (input) => { seen.push(input); return { receipt: { critic: { packetId: f.packetId } } }; };
+const verifyRuns = (f) => countOf(f.calls, "verify-evidence-producer.mjs");
+
+test("C66 WP-9: the first stop, the started-note rerun and the proof rerun of one candidate run the candidate Verify once, and each later call says it reused it", () => {
+  const f = signatureFixture();
+  try {
+    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
+    const asked = oneShotClose(f.input, deps);
+    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 300)); assert.equal(verifyRuns(f), 1);
+    assert.deepEqual({ reused: asked.verify.reused, reason: asked.verify.reason }, { reused: false, reason: "no-earlier-verify-evidence" });
+    const bytes = readFileSync(join(f.root, VERIFY_PATH), "utf8");
+    const noted = oneShotClose({ ...f.input, startedNote: "opened it in a browser" }, deps);
+    assert.equal(noted.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(noted).slice(0, 300));
+    assert.equal(verifyRuns(f), 1, "the note rerun rewrites the request and stops; it does not verify again");
+    assert.equal(noted.verify.reused, true); assert.match(noted.stop.repair, /The candidate Verify of the earlier call was reused/u);
+    assert.notEqual(requestPathOf(noted.stop), requestPathOf(asked.stop), "the note changes the request, so a new request is printed");
+    assert.equal(readFileSync(join(f.root, VERIFY_PATH), "utf8"), bytes, "the kept evidence is byte-identical");
+    const signed = signAcceptance(f, requestPathOf(noted.stop));
+    const passed = oneShotClose({ ...f.input, startedNote: "opened it in a browser", acceptanceProof: signed.proofPath }, deps);
+    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 400));
+    assert.equal(verifyRuns(f), 1, "the call that carries the signed proof keeps the Verify of the same candidate");
+    assert.ok(passed.stages.includes("verify-candidate-reused") && !passed.stages.includes("verify-candidate"), JSON.stringify(passed.stages));
+    assert.equal(seen.length, 2, "each reuse asked the private receipt reader");
+    assert.deepEqual({ commit: seen[0].candidate.commit, evidencePath: seen[0].evidencePath }, { commit: headOf(f), evidencePath: VERIFY_PATH });
+    assert.deepEqual(forbidden(f.calls), []);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C66 WP-9: chat mode keeps the asking call's Verify for the rerun with the answer, and a rerun after another commit verifies again and names why", () => {
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const seen = []; const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: receiptReader(f, seen) };
+    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    const result = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps);
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400)); assert.equal(verifyRuns(f), 1);
+    assert.ok(result.stages.includes("discard-own-leftovers") && result.stages.includes("verify-candidate-reused"), JSON.stringify(result.stages));
+    // a new commit between the calls is another candidate: the earlier evidence is not reused
+    const g = oneShotFixture({ acceptance: false });
+    try {
+      const deps2 = { runCommand: g.runner, readCriticVerifyLifecycleFn: receiptReader(g) };
+      assert.equal(oneShotClose(g.input, deps2).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+      writeFileSync(join(g.root, "other.txt"), "x\n"); g.git("add", "--", "other.txt"); g.git("commit", "-q", "-m", "another commit", "--", "other.txt");
+      const again = oneShotClose(g.input, deps2);
+      assert.equal(again.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(again).slice(0, 300)); assert.equal(verifyRuns(g), 2, "the new candidate is verified");
+      assert.deepEqual({ reused: again.verify.reused, reason: again.verify.reason }, { reused: false, reason: "candidate-changed" });
+      assert.match(again.stop.repair, /The candidate Verify ran again: candidate-changed/u);
+    } finally { rmSync(g.root, { recursive: true, force: true }); }
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+test("C66 WP-9: evidence the private receipt does not vouch for, a failed earlier Verify and a tree with a foreign path are never kept", () => {
+  const stopped = (f, deps) => { const asked = oneShotClose(f.input, deps); assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED"); return asked; };
+  // the receipt reader refuses (a missing, unreadable or changed private receipt): the Verify runs as before and the reason is named
+  const f = oneShotFixture({ acceptance: false });
+  try {
+    const deps = { runCommand: f.runner, readCriticVerifyLifecycleFn: () => { const error = new Error("Verify evidence differs from the private lifecycle binding."); error.code = "CVL-VERIFY-DRIFT"; throw error; } };
+    stopped(f, deps);
+    const again = oneShotClose(f.input, deps);
+    assert.equal(verifyRuns(f), 2); assert.equal(again.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.deepEqual({ reused: again.verify.reused, reason: again.verify.reason }, { reused: false, reason: "private-receipt-mismatch" });
+    assert.match(again.stop.repair, /private-receipt-mismatch[\s\S]*CVL-VERIFY-DRIFT/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+  // an earlier Verify that did not pass is not a pass, whatever the receipt reader says
+  const g = oneShotFixture({ acceptance: false });
+  try {
+    const deps = { runCommand: g.runner, readCriticVerifyLifecycleFn: receiptReader(g) };
+    stopped(g, deps);
+    const evidence = JSON.parse(readFileSync(join(g.root, VERIFY_PATH), "utf8")); writeFileSync(join(g.root, VERIFY_PATH), `${JSON.stringify({ ...evidence, exitCode: 1 })}\n`);
+    const again = oneShotClose(g.input, deps);
+    assert.equal(verifyRuns(g), 2); assert.equal(again.verify.reason, "earlier-verify-not-passing");
+  } finally { rmSync(g.root, { recursive: true, force: true }); }
+  // a foreign dirty path: the rollback is skipped, the producer judges the tree dirty as it always did, and nothing is kept
+  const h = oneShotFixture({ acceptance: false });
+  try {
+    const deps = { runCommand: h.runner, readCriticVerifyLifecycleFn: receiptReader(h) };
+    stopped(h, deps);
+    writeFileSync(join(h.root, "foreign.txt"), "x\n");
+    const again = oneShotClose(h.input, deps);
+    assert.equal(verifyRuns(h), 2, "a tree with a foreign path is verified (and judged) again"); assert.deepEqual({ reused: again.verify.reused, reason: again.verify.reason }, { reused: false, reason: "tree-not-rolled-back" });
+  } finally { rmSync(h.root, { recursive: true, force: true }); }
+});
+
+test("C66 WP-9: a decline still discards the outputs and keeps nothing of the earlier Verify; the candidate Verify of the close carries --reuse-product", () => {
+  const f = oneShotFixture({ acceptance: false, continuity: true });
+  try {
+    const argvs = []; const runner = (executable, argv) => { if (argv[0]?.endsWith("verify-evidence-producer.mjs")) argvs.push(argv); return f.runner(executable, argv); };
+    const deps = { runCommand: runner, readCriticVerifyLifecycleFn: receiptReader(f) };
+    assert.equal(oneShotClose(f.input, deps).stop.code, "ONESHOT-ACCEPTANCE-REQUIRED");
+    assert.ok(argvs[0].includes("--reuse-product"), "the close's own producer call opts into the receipt of the whole-project suite");
+    const declined = oneShotClose({ ...f.input, humanDecline: GERMAN_BUG_REPORT }, deps);
+    assert.equal(declined.status, "declined", JSON.stringify(declined).slice(0, 400)); assert.equal(verifyRuns(f), 1, "a decline runs no Verify");
+    assert.equal(existsSync(join(f.root, VERIFY_PATH)), false, "the decline discards the outputs and does not put the kept evidence back");
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
