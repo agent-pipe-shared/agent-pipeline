@@ -127,6 +127,18 @@ For a criterion that deletes, replaces, imports or migrates stored data, also as
 whether its journeys name recoverability and unintended valid input (an empty,
 partial or older input that passes validation); a missing one is a question, not a block.
 
+Request coverage: in the full round, ask whether every clause of the original request
+(the intake or kickoff goal the package names) is covered by at
+least one acceptance criterion of the Spec; name each clause no criterion covers (for
+example a promise that nothing is lost, with no warning and no criterion for the data
+that can be lost). An uncovered request clause is a question, never a blocking finding.
+Say explicitly when every clause is covered, or when the package names no original request.
+
+Contradiction inside the Spec: in the full round, also ask whether two sections of the
+Spec contradict each other (a requirement, a limit, a state or a name stated two ways).
+Like a contradiction between documents, a contradiction inside the Spec is a blocking
+finding naming both sections.
+
 Data-loss and environment risk: in the full round, when the feature stores user state
 locally (browser storage, files, offline cache) or manages PINs, credentials, or
 financial records, raise one question if the Spec does not name what external event

@@ -4308,3 +4308,11 @@ console.log("C59 mini-profile signature approval flow complete.");
   } finally { rmSync(fixture.root, { recursive: true, force: true }); }
 }
 console.log("C63 WSL2 scopeKey, fallback, and closed-feature profile continuity complete.");
+// C66 TE1 (AC-175): the readiness reviewer checks request coverage and in-spec contradictions; coverage gaps are questions, contradictions block.
+{
+  const reviewer = readFileSync(fileURLToPath(new URL("../agents/readiness-reviewer.md", import.meta.url)), "utf8").replace(/\s+/gu, " ");
+  assert.match(reviewer, /Request coverage: in the full round[^.]*every clause of the original request/u, "reviewer must ask whether every request clause is covered by an acceptance criterion");
+  assert.match(reviewer, /An uncovered request clause is a question, never a blocking finding/u);
+  assert.match(reviewer, /Contradiction inside the Spec: .*two sections of the Spec contradict each other.*blocking finding/u);
+}
+console.log("C66 TE1 readiness reviewer request-coverage and in-spec contradiction questions complete.");
