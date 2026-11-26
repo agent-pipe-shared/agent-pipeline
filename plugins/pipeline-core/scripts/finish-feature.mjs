@@ -13,6 +13,7 @@ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-b
 import { FEATURE_ACCEPTANCE_CODES, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
 import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
 import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lapsed-findings.mjs";
 import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
 import { minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
 import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
@@ -353,7 +354,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       if (standing?.status === "failed" && !(deps.residualAcceptedFn ?? residualAcceptanceVerifiedForPacket)({ gitCommonDir: common(), projectDir: root, criticPacketId: packet })) {
         const storedResidual = loadResidualAcceptanceDepsForPacket({ gitCommonDir: common(), projectDir: root, criticPacketId: packet }) !== null;
         const signed = ` Under a signature gate that step also needs --proof-request, --proof-authority and --proof, which the PO's terminal prepares with node ${join(dirname(STATE_WRITER), "po-human-approval.mjs")} authorize-critical --kind accept-residual-critic-findings --critic-packet ${packet} and that command's usual flags.`;
-        const acceptance = standing.blockers > 0 ? "A blocker can never be accepted."
+        const acceptance = standing.earlierOpen?.some((finding) => finding?.state === UNREVIEWED_ENTRY_STATE) ? `This round left entries unreviewed, and a PO acceptance never covers unreviewed code: ${String(standing.earlierRepair).replaceAll("pipeline-state.mjs", STATE_WRITER)}` // C66 TF1B: no acceptance is offered for unreviewed code (the earlier-open check below stops the close either way)
+          : standing.blockers > 0 ? "A blocker can never be accepted."
           : standing.majors > 0 ? `A major can be accepted only when no commit can correct it (the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet} --reason-class uncorrectable-past-authorship); a major that a commit can correct has to be corrected.${signed}`
             : `Only minor findings are open, so the PO may instead accept them in the PO's own attended step: node ${STATE_WRITER} approve-residual-acceptance --by <name> --critic-packet ${packet}.${signed}`;
         const statusClause = storedResidual
@@ -366,7 +368,7 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, 
       // The same holds after a failed round the PO accepted for its own findings: an earlier finding it carried open is not part of that acceptance.
       const earlierOpen = standing?.status === "earlier-findings-open" ? standing.open : standing?.status === "failed" ? standing.earlierOpen : null;
       if (Array.isArray(earlierOpen) && earlierOpen.length > 0) {
-        const named = earlierOpen.map((finding) => `${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (raised in Critic round ${finding.originPacketId})` : ""}${finding.state === "still-open" ? ", still open" : ", marked fixed by a round that changed only the Spec text, evidence or administration"}`).join("; ");
+        const named = earlierOpen.map((finding) => finding.state === UNREVIEWED_ENTRY_STATE ? describeLapsedFinding(finding) : `${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (raised in Critic round ${finding.originPacketId})` : ""}${finding.state === "still-open" ? ", still open" : ", marked fixed by a round that changed only the Spec text, evidence or administration"}`).join("; ");
         return stopResult("critic-standing", "ONESHOT-CRITIC-EARLIER-FINDINGS-OPEN", `The bound Critic round ${packet} stands, but ${earlierOpen.length} blocker/major finding(s) of an earlier round were never corrected in a reviewed round: ${named}. A statement in chat is not an acceptance.`,
           `nothing was written; ${String(standing.repair ?? standing.earlierRepair ?? "correct the named findings through a dispatch and run a Critic delta round over the change").replaceAll("pipeline-state.mjs", STATE_WRITER)}; then run: ${rerunBase}${again === null ? "" : ` --resume-lifecycle-id ${again}`} --critic-packet-id <the new round's packet id, or ${packet} after a PO acceptance>.`);
       }

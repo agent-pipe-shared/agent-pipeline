@@ -1125,3 +1125,43 @@ console.log(`${n20Passed}/5 N20 checks passed.`);
   assert.equal(clearedFour.pendingTerminalAcceptance, undefined);
   console.log("PASS C29 L1 lapsed findings");
 }
+
+// C66 TF1B (AC-175, existing accepted criterion; PO decision 2026-11-25): a split round that finalized partly records its unreviewed entries; the course keeps the close refused (the lapsed-findings
+// reader answers `open`, which close-coordinator critic-standing turns into earlier-findings-open) until a LATER round that passed carries every path of the entry in its delta scope.
+{
+  const { readLapsedCriticFindings, lapsedFindingsRepair, describeLapsedFinding } = await import("./critic-lapsed-findings.mjs");
+  const feature = "feature-abc";
+  const [p1, p2, p3] = ["1", "2", "3"].map((char) => char.repeat(32));
+  const record = (reviewId, packetId, status = "findings", changedPaths = ["src/a.js"]) => ({ reviewId, request: { packetId }, verdict: { status }, diff: { changedPaths }, findings: [], candidate: { commit: O("1") } });
+  const entryC = { entryId: "c", paths: ["src/c.mjs", "src/c2.mjs"] };
+  // The per-packet state the reader takes: what the round recorded as unreviewed, the unreviewed paths its own delta scope carried, and whether it passed.
+  const states = (table) => ({ readRoundFn: ({ packetId }) => table[packetId] ?? { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false } });
+  const lapsed = (history, table, extra = {}) => readLapsedCriticFindings({ repoRoot: "/x", featureId: feature, candidateCommit: O("2"), gitCommonDir: "/x", resolveFn: () => ({ history }), dispositionedFn: () => [], ...states(table), ...extra });
+  const partial = { [p1]: { unreviewedEntries: [entryC], deltaUnreviewedPaths: [], passed: false } };
+  // The partial round alone: the entry is open, in the shape the close names.
+  const alone = lapsed([record("r1", p1)], partial);
+  assert.equal(alone.status, "open");
+  assert.deepEqual(alone.open.map((item) => [item.state, item.entryId, item.originPacketId, item.paths]), [["unreviewed-entry", "c", p1, entryC.paths]]);
+  assert.match(describeLapsedFinding(alone.open[0]), /unreviewed/u);
+  // A later round that passed and whose delta scope carries every path of the entry closes it.
+  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: ["src/c.mjs", "src/c2.mjs", "src/z.mjs"], passed: true } }).status, "clear");
+  // A later passing round that did not look at the entry, or at only part of it, does not.
+  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: true } }).status, "open", "a passing round that never saw the entry");
+  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: ["src/c.mjs"], passed: true } }).status, "open", "part of the entry's paths");
+  // A round that carried the entry but did not pass covers nothing yet; the entry closes with the first passing round at or after the round that carried it.
+  assert.equal(lapsed([record("r1", p1), record("r2", p2)], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: entryC.paths, passed: false } }).status, "open", "the covering round failed");
+  assert.equal(lapsed([record("r1", p1), record("r2", p2), record("r3", p3, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: entryC.paths, passed: false }, [p3]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: true } }).status, "clear", "reviewed in round 2, corrected and passed in round 3");
+  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings"), record("r3", p3, "no-findings")], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: true }, [p3]: { unreviewedEntries: [], deltaUnreviewedPaths: entryC.paths, passed: true } }).status, "clear", "a later round covered it");
+  // A PO residual acceptance of the partial round (ADR-0111) never covers an unreviewed entry.
+  assert.equal(lapsed([record("r1", p1)], partial, { latestAcceptedFn: () => true }).status, "open", "an accepted partial round still has its unreviewed entry");
+  assert.equal(lapsed([record("r1", p1), record("r2", p2)], { ...partial, [p2]: { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false } }, { latestAcceptedFn: () => true }).status, "open");
+  // A course without any unreviewed entry, an unreadable packet state and a record without a packet id read exactly as before.
+  assert.equal(lapsed([record("r1", p1), record("r2", p2, "no-findings")], {}).status, "clear");
+  assert.equal(lapsed([record("r1", p1)], {}, { readRoundFn: () => { throw new Error("unreadable"); } }).status, "clear");
+  assert.equal(lapsed([{ ...record("r1", p1), request: {} }], partial).status, "clear");
+  // The repair names the delta round and says what an acceptance does not cover; it offers no residual acceptance for the entry.
+  const repair = lapsedFindingsRepair({ open: alone.open });
+  assert.match(repair, /never reviewed/u); assert.match(repair, /delta round/u); assert.match(repair, /--add-delta-request/u); assert.match(repair, /entr(y|ies) c\b/u);
+  assert.doesNotMatch(repair, /approve-residual-acceptance --by <name> --critic-packet/u, "no acceptance command is offered for an unreviewed entry");
+  console.log("PASS C66 TF1B unreviewed entries keep the close refused");
+}

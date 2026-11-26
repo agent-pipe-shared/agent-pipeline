@@ -40,7 +40,9 @@ function validateCliRequest(value) {
   const hasSignedImportAnchor = record(value) && Object.hasOwn(value, "signedQualityImportAnchor");
   // C66 CD1 (2): the optional Coordinator yes to a new FULL round after a released round that kept usable returns (admit only; a boolean).
   const hasConfirmFullRound = record(value) && Object.hasOwn(value, "confirmFullRound");
-  if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
+  // C66 TF1B: the optional explicit opt-in to finalize a split round whose children partly returned (a boolean; the unreviewed entries are then recorded, never a pass).
+  const hasAcceptPartial = record(value) && Object.hasOwn(value, "acceptPartial");
+  if (!exact(value, [...REQUEST_KEYS, ...(hasSignedImportAnchor ? ["signedQualityImportAnchor"] : []), ...(hasConfirmFullRound ? ["confirmFullRound"] : []), ...(hasAcceptPartial ? ["acceptPartial"] : [])]) || (hasConfirmFullRound && typeof value.confirmFullRound !== "boolean") || (hasAcceptPartial && typeof value.acceptPartial !== "boolean") || ![SESSION_CRITIC_FINALIZE_REQUEST_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V2_SCHEMA, SESSION_CRITIC_FINALIZE_REQUEST_V3_SCHEMA].includes(value.schema)
     || !isSafeTaskId(value.taskId) || !SAFE_ID.test(value.projectId ?? "")
     || !SAFE_ID.test(value.sessionId ?? "") || !PACKET_ID.test(value.packetId ?? "")
     || !["T0", "T1", "T2", "T3"].includes(value.trigger)
@@ -301,10 +303,12 @@ export function admitSessionCriticReview(options, deps = {}) {
     admissionSha256: sha256(canonicalJson(admission.admission)) });
 }
 
-function buildResult({ packet, packetDigest, session, verdict, independence, splitSha256 = undefined, poException = undefined }) {
+function buildResult({ packet, packetDigest, session, verdict, independence, splitSha256 = undefined, unreviewedEntries = undefined, poException = undefined }) {
   const fallback = independence === "caller-authored-fallback";
   return Object.freeze({
     ...(splitSha256 === undefined ? {} : { splitSha256 }),
+    // C66 TF1B: the entries of a partly finalized split round that no usable child reviewed (validateResult accepts exactly this optional key).
+    ...(Array.isArray(unreviewedEntries) && unreviewedEntries.length > 0 ? { unreviewedEntries } : {}),
     schema: SESSION_CRITIC_RESULT_SCHEMA,
     packetId: packet.packetId,
     packetDigest,
@@ -449,7 +453,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
     const rebuilt = buildCriticSplit({ root, result: preflight });
     if (split === undefined || ((rebuilt === null || criticSplitDigest(rebuilt) !== admitted.admission.splitSha256)
       && admittedSplitCoverageProblem({ root, result: preflight, split }) !== null)) fail("SCF-PRELAUNCH-BINDING");
-    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
+    splitContext = { split, splitSha256: admitted.admission.splitSha256, verdict: effectiveVerdict, acceptPartial: options.acceptPartial === true, ...(exception?.request.scope.kind === "entries" ? { poExceptionEntries: exception.request.scope.entries } : {}) };
   }
   // C33A: a round exception has no Critic to attribute; an entries exception still gates every other entry's own return (splitOriginGate) and then carries the po-exception label.
   const independence = poRound ? Object.freeze({ independence: "po-exception", origin: "po-exception", nativeAttestation: false })
@@ -458,7 +462,7 @@ export function finalizeSessionCriticReview(options, deps = {}) {
       sessionId: id, verdictSha256: sha256(canonicalJson(assertVerdict(effectiveVerdict))) }, options, deps, controlRoot, splitContext);
   if (exception !== null && independence.independence !== "po-exception") fail("SCF-PO-EXCEPTION-SCOPE");
   const result = buildResult({ packet: prepared.packet, packetDigest: prepared.packetDigest, session: id, verdict: effectiveVerdict, independence: independence.independence,
-    splitSha256: splitContext?.splitSha256, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
+    splitSha256: splitContext?.splitSha256, unreviewedEntries: independence.unreviewedEntries, ...(exception === null ? {} : { poException: criticPoExceptionResultFields(exception) }) });
   validateResult(result, prepared.packet, prepared.packetDigest);
   const expectedReceipt = validateSessionCriticReceipt(receiptFor(result));
   const recorded = (deps.recordCandidateResultFn ?? recordCandidateResult)({ controlRoot: controlRootFor(root), packetId, result }, deps.packetDependencies);
@@ -810,6 +814,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
       route: request.route,
       ...(request.signedQualityImportAnchor === undefined ? {} : { signedQualityImportAnchor: request.signedQualityImportAnchor }),
       ...(request.confirmFullRound === undefined ? {} : { confirmFullRound: request.confirmFullRound }),
+      ...(request.acceptPartial === undefined ? {} : { acceptPartial: request.acceptPartial }),
       ...(request.event === null ? {} : {
         eventOutPath: request.event.eventOutPath,
         featureId: request.event.featureId ?? { state: "not-applicable" },

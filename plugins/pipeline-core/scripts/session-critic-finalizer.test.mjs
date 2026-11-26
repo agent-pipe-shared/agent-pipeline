@@ -3718,3 +3718,50 @@ test("C66 TF1 (1) the result and receipt carry the optional unreviewedEntries; a
   refusedReceipt({ unreviewedEntries: [{ entryId: "b", paths: ["src/b.mjs"] }, { entryId: "b", paths: ["src/c.mjs"] }] });
   refusedReceipt({ unreviewedEntries: [{ entryId: "b" }] });
 });
+
+// C66 TF1B (AC-175, existing accepted criterion; PO decision 2026-11-25): the finalize walk of a partly returned split round. Written before the finalizer edit.
+test("C66 TF1B (1) finalize takes a partly returned split round only when the request says acceptPartial: the receipt names the unreviewed entry, is no pass, and the next delta scope carries its paths", async () => {
+  const { runCriticSplitMergeCli } = await import("./critic-split-merge.mjs");
+  const { deriveCriticDeltaTargets, writePacketDeltaScope, readPacketDeltaScope } = await import("../lib/critic-delta-targets.mjs");
+  const fx = g2072Fixture();
+  try {
+    const admitted = g2072Admit(fx);
+    for (const id of ["api", "core"]) assert.match(g2072Hook(fx, criticReturn(g2072Child(id))).stderr, /Source return issued/u);
+    const shared = admitted.split.entries.find((entry) => entry.id === "shared");
+    const merged = runCriticSplitMergeCli(["--root", fx.root, "--packet", admitted.packetId, "--partial", "--out", "evidence/critic-verdict.json"]);
+    assert.equal(merged.exitCode, 0, merged.stderr);
+    assert.deepEqual(JSON.parse(merged.stdout).unreviewedEntries, [{ entryId: "shared", paths: shared.paths }]);
+    // The explicit opt-in: without the request key the missing child refuses exactly as before (J20, G20-72).
+    const refused = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]);
+    assert.equal(refused.exitCode, 2); assert.equal(refused.output.code, "SCF-SPLIT-CHILD-MISSING");
+    const plain = JSON.parse(readFileSync(join(fx.root, admitted.requestPath), "utf8"));
+    const notBoolean = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", writeScratchRequest(fx, "tf1b-text.json", { ...plain, acceptPartial: "yes" })]);
+    assert.equal(notBoolean.exitCode, 2); assert.equal(notBoolean.output.code, "SCF-REQUEST", "the key is a boolean");
+    const falseKey = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", writeScratchRequest(fx, "tf1b-false.json", { ...plain, acceptPartial: false })]);
+    assert.equal(falseKey.output.code, "SCF-SPLIT-CHILD-MISSING", "acceptPartial false is no opt-in");
+    const finalized = runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", writeScratchRequest(fx, "tf1b-partial.json", { ...plain, acceptPartial: true })]);
+    assert.equal(finalized.exitCode, 0, JSON.stringify(finalized.output));
+    assert.equal(finalized.output.independence, "source-issued-origin");
+    assert.equal(finalized.output.receipt.reviewPass, false, "a round with an unreviewed entry is never a pass");
+    assert.deepEqual(finalized.output.receipt.unreviewedEntries, [{ entryId: "shared", paths: shared.paths }]);
+    // The next round: a correction commit, then the delta scope of that round names the unreviewed paths (the same derivation admit runs).
+    writeFileSync(join(fx.root, "src", "core", "m0.mjs"), "export const m0 = 100;\n");
+    const correction = commit(fx.root, "correction after the partly finalized round");
+    const scope = deriveCriticDeltaTargets({ root: fx.root, base: fx.candidate, candidate: correction, round: 2, controlRoot: admitted.controlRoot });
+    const dir = join(fx.root, "scratch", "tf1b-delta-packet");
+    mkdirSync(dir, { recursive: true });
+    writePacketDeltaScope(dir, scope);
+    const onDisk = readPacketDeltaScope(dir);
+    assert.deepEqual(onDisk.unreviewedPaths, [...shared.paths].sort(), "delta-scope.json carries the unreviewed entry's paths");
+    assert.ok(shared.paths.every((path) => onDisk.changedPaths.includes(path)));
+    assert.equal(onDisk.parentPacketId, admitted.packetId);
+    // The two halves meet on the real packet: the course reader reads the partial round's consumed result, and a later passing round carrying that delta scope closes the entry.
+    const { readRoundUnreviewedState, openUnreviewedEntries } = await import("../lib/critic-lapsed-findings.mjs");
+    const round1 = { packetId: admitted.packetId, reviewId: "r1", ...readRoundUnreviewedState({ gitCommonDir: join(fx.root, ".git"), packetId: admitted.packetId }) };
+    assert.deepEqual([round1.unreviewedEntries, round1.deltaUnreviewedPaths, round1.passed], [[{ entryId: "shared", paths: shared.paths }], [], false]);
+    assert.deepEqual(openUnreviewedEntries([round1]).map((item) => item.entryId), ["shared"], "alone, the entry is open");
+    const later = (passed) => ({ packetId: "f".repeat(32), reviewId: "r2", unreviewedEntries: [], deltaUnreviewedPaths: onDisk.unreviewedPaths, passed });
+    assert.deepEqual(openUnreviewedEntries([round1, later(true)]), [], "a later passing round that carried the paths closes it");
+    assert.equal(openUnreviewedEntries([round1, later(false)]).length, 1, "a covering round that did not pass does not");
+  } finally { cleanup(fx); }
+});

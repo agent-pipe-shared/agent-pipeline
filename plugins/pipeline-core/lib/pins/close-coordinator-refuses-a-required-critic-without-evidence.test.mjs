@@ -1243,3 +1243,32 @@ test("(m) C35 P1-2: a post-review T1 dispatch touching docs/contracts/** is trea
     assertRefusedForMissingCritic(refused, { named: ["FN-POST-CONTRACT"], notNamed: ["TASK-ONE"] });
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
+
+// C66 TF1B (AC-175, existing accepted criterion; PO decision 2026-11-25): the reader behind `close-coordinator.mjs critic-standing` keeps the course open (status `open`, which critic-standing answers as
+// earlier-findings-open and the close refuses) while a round that finalized partly has an unreviewed entry no later passing round carried in its delta scope. Real course, real packets; the unreviewed
+// state of a round is injected because a real partly finalized split round needs the split fixture of the finalizer suite (see the held-patch notes).
+test("(n) C66 TF1B: an unreviewed entry of an earlier round keeps the course open for the close until a later passing round carries its paths; real packets read as before", async () => {
+  const { readLapsedCriticFindings } = await import("../critic-lapsed-findings.mjs");
+  const fx = w9Course({ label: "tf1b", rounds: W9_ROUNDS_LAST_PASSED(), slices: ["TASK-ONE"] });
+  try {
+    const { root } = fx;
+    const [p1, p2, p3] = [10, 11, 12].map(w9PacketIdOf);
+    assert.equal(fx.lastPacketId, p3);
+    const controlRoot = join(w9CommonDir(root), "agent-pipeline", "critic-packets");
+    assert.ok(existsSync(join(controlRoot, p2, "delta-scope.json")), "a delta round packet holds its delta-scope.json");
+    const read = (extra = {}) => readLapsedCriticFindings({ repoRoot: root, featureId: COURSE_FEATURE, candidateCommit: git(root, ["rev-parse", "HEAD"]), gitCommonDir: w9CommonDir(root), projectDir: root, boundPacketId: p3, ...extra });
+    const baseline = read();
+    assert.equal(baseline.status, "clear", JSON.stringify(baseline));
+    const entry = { entryId: "c", paths: ["src/c.mjs", "src/c2.mjs"] };
+    const none = { unreviewedEntries: [], deltaUnreviewedPaths: [], passed: false };
+    const table = (over) => ({ readRoundFn: ({ packetId }) => ({ ...none, ...(({ [p1]: { unreviewedEntries: [entry] }, [p3]: { passed: true }, ...over })[packetId] ?? {}) }) });
+    const open = read(table({}));
+    assert.equal(open.status, "open", JSON.stringify(open));
+    assert.deepEqual(open.open.map((item) => [item.state, item.entryId, item.originPacketId]), [["unreviewed-entry", "c", p1]]);
+    assert.equal(read(table({ [p3]: { passed: true, deltaUnreviewedPaths: entry.paths } })).status, "clear", "the passing round carried every path of the entry");
+    assert.equal(read(table({ [p3]: { passed: true, deltaUnreviewedPaths: ["src/c.mjs"] } })).status, "open", "only part of its paths");
+    assert.equal(read(table({ [p3]: { passed: false, deltaUnreviewedPaths: entry.paths }, [p2]: { passed: false } })).status, "open", "no later round passed");
+    // A PO residual acceptance of the last round (ADR-0111) does not cover an entry nobody reviewed.
+    assert.equal(read({ ...table({}), latestAcceptedFn: () => true }).status, "open");
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
