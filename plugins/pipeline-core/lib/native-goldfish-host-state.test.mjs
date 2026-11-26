@@ -2226,6 +2226,46 @@ const cases = [
     assert.match(section, /admission[^.]*baseline-dirty[^.]*sibling-commit exception[^.]*host[- ]commit route[^.]*not (?:of|part of) the clone-slice route/iu, "the premise correction sits in the Clone-slice route section");
   } },
 
+  // C66 TM2 (toil T34c, AC-175 closest accepted criterion): the stop's wait bounds are derived from the timeout the native host hook declares, in one definition,
+  // never copied as a second number; a stop that is handed a different timeout (an injected one, or none) derives its ceiling and per-wait bound from that.
+  { id: "NGHSM01", name: "C66 TM2: the stop-wait ceiling and the per-wait lock bound derive from the declared hook timeout (one definition, no copied 240 s / 90 s literal); a stop given its own timeout uses it, and without one only the per-wait bound applies", run: async () => {
+    const mod = await import("./native-goldfish-host-state.mjs");
+    const declared = mod.declaredStopTimeoutMs?.("claude", "SubagentStop");
+    assert.equal(typeof declared, "number", "the declared timeout reader is the one definition and is exported from the state module");
+    assert.equal(mod.NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS, declared - mod.HOST_STOP_RESERVE_MS, "the ceiling is the declared timeout minus the reserve");
+    const source = readFileSync(new URL("./native-goldfish-host-state-part-1.mjs", import.meta.url), "utf8");
+    assert.doesNotMatch(source, /\b(?:90_000|240_000|90000|240000)\b/u, "no literal copy of the numbers the declared timeout implies");
+    const realNow = Date.now, started = realNow(), own = mod.HOST_STOP_RESERVE_MS + 10_000;
+    try {
+      mod.withNativeStopReadMemo(() => {
+        const early = mod.nativeStopWaitBudgetMs();
+        assert.ok(early > 0 && early <= 10_000, `a stop given a timeout of reserve + 10 s has at most 10 s for its waits (${early} ms)`);
+        Date.now = () => started + 11_000;
+        assert.equal(mod.nativeStopWaitBudgetMs(), 0, "past that ceiling a wait gets nothing");
+      }, { timeoutMs: own });
+      Date.now = realNow;
+      const wide = mod.HOST_STOP_RESERVE_MS + 400_000;
+      mod.withNativeStopReadMemo(() => {
+        assert.equal(mod.nativeStopWaitBudgetMs(), Math.floor(wide * mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS / declared), "the per-wait bound scales with the declared timeout in the same proportion as for the registered one");
+      }, { timeoutMs: wide });
+      mod.withNativeStopReadMemo(() => {
+        assert.equal(mod.nativeStopWaitBudgetMs(), mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS, "a stop with no declared timeout keeps the per-wait bound and has no ceiling");
+        Date.now = () => started + 900_000;
+        assert.equal(mod.nativeStopWaitBudgetMs(), mod.NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS);
+      }, { timeoutMs: null });
+    } finally { Date.now = realNow; }
+  } },
+  { id: "NGHSM02", name: "C66 TM2: the stop's integration step takes no registry lock once the hook's deadline has passed: it returns the typed time-budget refusal without calling the integration, and before the deadline it runs as before", run: () => {
+    const calls = [], once = (args) => { calls.push(args); return { status: "integrated", code: "NGHS-ITEM-INTEGRATED" }; };
+    const late = integrateNativeGoldfishItemDelivery({ root: "r", pendingSha256: "p" }, { once, deadlineMs: 500, now: () => 1000 });
+    assert.equal(late.status, "refused");
+    assert.equal(late.code, "NGHS-STOP-TIME-BUDGET", JSON.stringify(late));
+    assert.deepEqual(calls, [], "no lock was taken");
+    const early = integrateNativeGoldfishItemDelivery({ root: "r", pendingSha256: "p" }, { once, deadlineMs: 5000, now: () => 1000 });
+    assert.equal(early.status, "integrated");
+    assert.equal(calls.length, 1);
+  } },
+
 ];
 
 /** G20-65 fixture: real commits of documents; the check is `{id, path, document, dependencies}` over them. */

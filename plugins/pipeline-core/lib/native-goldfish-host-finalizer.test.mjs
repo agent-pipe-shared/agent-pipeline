@@ -1123,7 +1123,9 @@ const cases = [
     }
   }, "claude", 1, "goldfish-implementor", { background: true }) },
   { id: "NGHF55", name: "C66 TM: at the commit stage a live holder is waited for within the time the hook has left, and refused typed beyond it (real lock file, derived bound)", run: () => {
-    for (const [label, holdMs, released] of [["released within the bound", 2500, true], ["held beyond the bound", 25_000, false]]) {
+    // C66 TM2: the writes after the commit are limited by the same hook budget, so the variant that must COMPLETE gets a budget that covers the fixture's whole post-commit phase
+    // (the item checks take several seconds on a loaded host; 8 s was only enough for the wait and the commit). The variant that must refuse at the commit stage keeps its 8 s.
+    for (const [label, holdMs, released, hookLeftMs] of [["released within the bound", 2500, true, 40_000], ["held beyond the bound", 25_000, false, 8000]]) {
       let startedMs = 0, lockPath, headBefore;
       itemFixture(({ root, finalized, git }) => {
         const elapsed = Date.now() - startedMs;
@@ -1140,7 +1142,7 @@ const cases = [
           rmSync(lockPath, { force: true });
         }
       }, { dependencies: ({ root, git }) => ({
-        hookTimeoutMs: HOST_STOP_RESERVE_MS + 8000,
+        hookTimeoutMs: HOST_STOP_RESERVE_MS + hookLeftMs,
         prepareTerminal: (request) => {
           const prepared = prepareNativeGoldfishAuthorityTerminal(request);
           headBefore = git("rev-parse", "HEAD"); lockPath = tmLockPath(root); startedMs = Date.now(); tmWriteLiveLock(root); tmReleaseLater(lockPath, holdMs);
@@ -1200,6 +1202,53 @@ const cases = [
     assert.equal(declaredStopTimeoutMs("claude", "NoSuchEvent"), null);
     assert.equal(declaredStopTimeoutMs("claude", "SubagentStop", { hooksDirectory: new URL("file:///nonexistent-hooks-directory/") }), null);
     assert.equal(hostCommitHoldBoundMs({ runner: "claude", timeoutMs: HOST_STOP_RESERVE_MS + 40_000 }), Math.floor(40_000 * HOST_COMMIT_BUDGET_SHARE));
+  } },
+  // NGHF60-NGHF62 -- C66 TM2 (toil T34c, AC-175). TM bounded the lock waits and the commit; the writes AFTER the commit (record, receipt, terminal release, item-check
+  // write) kept the plain per-wait bound, so a live holder met there was waited for past what the hook has left, and a lock acquired with nothing left was used
+  // all the same. Every post-commit acquisition now uses what the hook has left (declared timeout - reserve - elapsed), and with nothing left the callback refuses
+  // typed before it writes, so the boundary releases the lock in its normal path. The commit already exists then: the stop failure names the recovery that writes only the record.
+  { id: "NGHF60", name: "C66 TM2: a live holder met by the writes after the commit is waited for only as long as the hook has left, then the stop fails typed with the commit named and the holder's lock untouched", run: () => {
+    // The attempt-terminal association that follows the record write does not wait for a held lock (it fails at once, attempt-terminal-proof), so the holder must appear after it:
+    // the finalizer copies `dependencies.lockWait` exactly when it starts the terminal release (the first registry write that waits), which the getter below uses as its trigger.
+    let startedMs = 0, lockPath, recorded = false, planted = false;
+    itemFixture(({ root, finalized, git }) => {
+      const elapsed = Date.now() - startedMs;
+      assert.equal(planted, true, "the holder appeared at the terminal release");
+      assert.equal(finalized.code, "NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION", JSON.stringify(finalized));
+      assert.equal(finalized.stage, "authority-terminal-release");
+      assert.equal(finalized.causeCode, "SDC-LOCK-HELD");
+      assert.equal(finalized.commit, git("rev-parse", "HEAD"), "the host commit exists and is named");
+      assert.ok(elapsed < 25_000, `gave up at what the hook had left (12 s at most, less what the fixture used before), not at the plain per-wait bound or the holder's release at 40 s: ${elapsed} ms`);
+      assert.equal(existsSync(lockPath), true, "the live holder's lock is never touched");
+      rmSync(lockPath, { force: true });
+      const message = nativeGoldfishHookMessage(finalized, { root });
+      assert.match(message, /goldfish-host-commit-recover\.mjs' plan --root/u, "the repair names the recovery plan command");
+      assert.match(message, /host commit already exists[^.]*writes only the record/iu, "the recovery names that the commit exists");
+    }, { dependencies: ({ root }) => ({
+      hookTimeoutMs: HOST_STOP_RESERVE_MS + 12_000,
+      lockWait: { get plantHolderAtTerminalRelease() { if (recorded && !planted) { planted = true; lockPath = tmLockPath(root); startedMs = Date.now(); tmWriteLiveLock(root); tmReleaseLater(lockPath, 40_000); } return undefined; } },
+      writeRecord: (request) => { const written = writeHostObservedNativeGoldfishDispatchRecord(request); recorded = true; return written; } }) });
+  } },
+  { id: "NGHF61", name: "C66 TM2: a registry lock acquired when the hook has nothing left is released unused: the stop fails typed before any terminal write is made under it", run: () => {
+    itemFixture(({ root, finalized, git }) => {
+      assert.equal(finalized.code, "NGHF-AUTHORITY-TERMINAL-RELEASE-EXCEPTION", JSON.stringify(finalized));
+      assert.equal(finalized.causeCode, "NGHS-STOP-TIME-BUDGET", JSON.stringify(finalized));
+      assert.equal(finalized.commit, git("rev-parse", "HEAD"), "the host commit exists and is named");
+      assert.equal(existsSync(tmLockPath(root)), false, "the registry lock was released through the normal path");
+      const dir = join(root, ".git/agent-pipeline/run/native-goldfish-host-commit");
+      assert.deepEqual(readdirSync(dir).filter((name) => name.startsWith("authority-terminal-")), [], "nothing was written under the lock");
+      assert.match(nativeGoldfishHookMessage(finalized, { root }), /goldfish-host-commit-recover\.mjs' plan --root/u);
+    }, { dependencies: () => ({
+      hookTimeoutMs: HOST_STOP_RESERVE_MS + 10_000,
+      writeRecord: (request) => { const written = writeHostObservedNativeGoldfishDispatchRecord(request); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12_000); return written; } }) });
+  } },
+  { id: "NGHF62", name: "C66 TM2: with the time the hook declares still left, and with no declared timeout at all, the writes after the commit complete as before", run: () => {
+    for (const [label, hookTimeoutMs] of [["declared timeout, time left", undefined], ["no declared timeout", null]]) {
+      itemFixture(({ finalized, git }) => {
+        assert.equal(finalized.status, "authored-commit-recorded", `${label}: ${JSON.stringify(finalized)}`);
+        assert.equal(finalized.commit, git("rev-parse", "HEAD"));
+      }, { dependencies: () => (hookTimeoutMs === undefined ? {} : { hookTimeoutMs }) });
+    }
   } },
 ];
 

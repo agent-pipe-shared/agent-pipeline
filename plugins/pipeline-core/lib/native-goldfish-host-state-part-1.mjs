@@ -380,8 +380,38 @@ export function bindNativeCodexStart({ commonDir, input, nowEpochMs = Date.now()
 // A stop reads its pending state through the registry, whose lock a sibling hook of the same dispatch (the launching hook, a guard, another stop)
 // may still hold: one lock cycle takes 60 to 100 s on Windows. Answering "the pending state is missing" at the first held lock (live on Windows
 // with 19f: NGHF-PENDING-UNAVAILABLE, reason registry-lock-held) lost a Goldfish's delivery although the pending state existed. The read waits for
-// the lock, bounded well inside the 300 s stop hook budget; only a lock still held after that is reported, with the same reason as before.
-export const NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS = 90_000;
+// the lock, bounded well inside the stop hook budget; only a lock still held after that is reported, with the same reason as before.
+//
+// C66 TM2 (toil T34c): the time a stop has is the timeout its hook declares, read from the hook registration itself (hooks.json / codex-hooks.json), never copied
+// into a second number. Defined here (this module has no dependency on the finalizer) and re-exported by it. HOST_STOP_RESERVE_MS is kept back at the end for the
+// stop's own failure record and message. The per-wait bound is a share of the declared timeout (30 %: 90 s of 300 s, the bound the stop has always used per wait);
+// the ceiling all the waits of one stop share is what is left of the timeout after the reserve. A stop without a usable declaration has no ceiling and keeps the
+// per-wait bound of the registered SubagentStop hook; only when that registration cannot be read either, one wait is as short as retryWhileSessionAuthorityLockHeld's default.
+export const HOST_STOP_RESERVE_MS = 60_000;
+const STOP_LOCK_WAIT_PERCENT = 30;
+const UNDECLARED_STOP_LOCK_WAIT_MS = 10_000;
+const HOOK_FILE_OF_RUNNER = Object.freeze({ claude: "hooks.json", codex: "codex-hooks.json" });
+
+/** The timeout in ms the native host hook is registered with for `event` under `runner`, or null when it declares none or cannot be read. */
+export function declaredStopTimeoutMs(runner, event, { hooksDirectory = new URL("../hooks/", import.meta.url) } = {}) {
+  const file = HOOK_FILE_OF_RUNNER[runner];
+  if (!file || typeof event !== "string") return null;
+  try {
+    const config = JSON.parse(readFileSync(new URL(file, hooksDirectory), "utf8"));
+    const seconds = (Array.isArray(config?.hooks?.[event]) ? config.hooks[event] : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []))
+      .filter((hook) => String(hook?.command).includes("native-goldfish-host.mjs")).map((hook) => hook.timeout).filter((value) => Number.isSafeInteger(value) && value > 0);
+    return seconds.length > 0 ? Math.min(...seconds) * 1000 : null;
+  } catch { return null; }
+}
+
+const usableStopTimeout = (timeoutMs) => Number.isSafeInteger(timeoutMs) && timeoutMs > HOST_STOP_RESERVE_MS;
+/** The ceiling the waits of one stop share (declared timeout minus the reserve), or null without a usable declaration. */
+export const nativeStopCeilingMs = (timeoutMs) => (usableStopTimeout(timeoutMs) ? timeoutMs - HOST_STOP_RESERVE_MS : null);
+const shareOfStopTimeout = (timeoutMs) => (usableStopTimeout(timeoutMs) ? Math.floor(timeoutMs * STOP_LOCK_WAIT_PERCENT / 100) : null);
+const REGISTERED_STOP_TIMEOUT_MS = declaredStopTimeoutMs("claude", "SubagentStop");
+export const NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS = shareOfStopTimeout(REGISTERED_STOP_TIMEOUT_MS) ?? UNDECLARED_STOP_LOCK_WAIT_MS;
+/** The bound of one lock wait of a stop with this declared timeout; a stop without a usable one keeps the bound of the registered SubagentStop hook. */
+export const nativeStopLockWaitMs = (timeoutMs) => shareOfStopTimeout(timeoutMs) ?? NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS;
 
 /**
  * E5 (19g Windows measurement): the registry lock a stop met, as bounded facts that carry no path. `error.lock` (set by the registry's own
@@ -595,21 +625,28 @@ export function withStopReadScope({repository,generationOf=null,lockWait=null},c
 let stopReadMemo=null;
 
 // w237: the waits of one stop (the read, the terminal prepare, the commit, both completion writes) each used to get their own 90 s; with the reads no
-// longer waiting there are more of them after the read phase. They now share one ceiling inside the 300 s SubagentStop hook budget, counted from the
+// longer waiting there are more of them after the read phase. They now share one ceiling inside the SubagentStop hook budget, counted from the
 // start of the stop, so a stop that cannot complete still has time to report the holder and write its stop-failure record before the host ends it.
-export const NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS = 240_000;
+// C66 TM2: the ceiling and the per-wait bound derive from the declared timeout (above); a stop may be handed its own (`timeoutMs`, null = none declared).
+export const NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS = nativeStopCeilingMs(REGISTERED_STOP_TIMEOUT_MS);
 
-let stopWaitDeadlineMs=null;
+let stopWaitDeadlineMs=null,stopLockWaitMs=null;
 
 /** The budget one wait of the stop may use: the per-wait `requested` budget, cut to what is left of the stop's ceiling. Outside a stop it is `requested`. */
-export function nativeStopWaitBudgetMs(requested=NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS) {
+export function nativeStopWaitBudgetMs(requested=stopLockWaitMs??NATIVE_GOLDFISH_STOP_LOCK_WAIT_MS) {
   return stopWaitDeadlineMs===null?requested:Math.max(0,Math.min(requested,stopWaitDeadlineMs-Date.now()));
 }
 
-export function withNativeStopReadMemo(callback) {
+export function withNativeStopReadMemo(callback,{timeoutMs=REGISTERED_STOP_TIMEOUT_MS}={}) {
   if(stopReadMemo!==null)return callback();
-  stopReadMemo=new Map();stopWaitDeadlineMs=Date.now()+NATIVE_GOLDFISH_STOP_WAIT_CEILING_MS;
-  try{return callback();}finally{stopReadMemo=null;stopWaitDeadlineMs=null;}
+  const ceiling=nativeStopCeilingMs(timeoutMs);
+  stopReadMemo=new Map();stopWaitDeadlineMs=ceiling===null?null:Date.now()+ceiling;stopLockWaitMs=nativeStopLockWaitMs(timeoutMs);
+  try{return callback();}finally{stopReadMemo=null;stopWaitDeadlineMs=null;stopLockWaitMs=null;}
+}
+
+/** C66 TM2: the typed refusal of a write that finds the hook's time spent. It is raised inside the registry boundary before anything is written, so the boundary releases the lock in its normal path. */
+export function nativeStopTimeBudgetFault() {
+  return Object.assign(new Error('NGHS-STOP-TIME-BUDGET: the stop hook has no time left for this write; the host commit exists, the recovery plan writes only the lost record'),{code:'NGHS-STOP-TIME-BUDGET',reason:'stop-time-budget-exhausted'});
 }
 
 /** The registry half under the read scope, or null when the read scope could not answer (the caller then takes the exclusive boundary). */
