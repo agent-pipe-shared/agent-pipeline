@@ -65,7 +65,7 @@
     "specs/sprint-alfred-epic/plans/c68/agy-greenfield-report-2026-11-27.md and codex-greenfield-report-2026-11-27.md and claude-greenfield-report-2026-11-27.md (read only: rows A7, A17, X2, X4, R4, R14)"
   ],
   "facts": [
-    "Your clone starts at the repository HEAD (candidate 67F as applied, the landed C68 S7 and S1 held patches as evidence files only, plus docs-only commits). S1's patch is NOT in your clone; do not touch the call sites it changed beyond what an item needs.",
+    "Your clone starts at the repository HEAD plus the landed C68 S7 and S1 held patches applied and committed as the clone's base commit (candidate 67F as applied, plus docs-only commits). S1 changed hooks/antigravity-pretool-guard.mjs (private-root joins through the Git common directory); keep those changes and do not touch those call sites beyond what an item needs.",
     "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (guards and shell grammar; Windows and onboarding). The heavy suite scripts/pipeline-state.test.mjs belongs to you only; run it at most twice (after items 1 and 6).",
     "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
     "Near the 1000-line bound: scripts/pipeline-state.mjs 973, scripts/pipeline-state-c34-13.mjs 944, scripts/pipeline-state-c34-6.mjs 933, scripts/finish-feature.mjs 891. Put new code into the overflow files scripts/pipeline-state-c34-16.mjs (795 lines) or the new module lib/close-critic-disposition.mjs instead of growing a near-bound file; every production file stays at or below 1000 lines.",
