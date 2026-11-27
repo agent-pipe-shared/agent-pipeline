@@ -1,17 +1,18 @@
 diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
-index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999920d069d 100644
+index ac977914d4fea021a7b1aaffe9f7e25574634873..e3277eb62599922fdbcd070e9d019464e7b43589 100644
 --- a/harness/config/verify-case-completion-augmentations.v1.json
 +++ b/harness/config/verify-case-completion-augmentations.v1.json
-@@ -362,6 +362,8 @@
+@@ -362,6 +362,9 @@
            "NGHS34",
            "NGHS35",
            "NGHS36",
 +          "NGHS36TN1",
++          "NGHS36TN1E",
 +          "NGHS36TN2",
            "NGHS37",
            "NGHS37K",
            "NGHS38",
-@@ -769,7 +771,11 @@
+@@ -769,7 +772,11 @@
            "NGHF59",
            "NGHF60",
            "NGHF61",
@@ -24,7 +25,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        }
-@@ -1389,7 +1395,10 @@
+@@ -1389,7 +1396,10 @@
            "GDM04",
            "GDM05",
            "GDM06",
@@ -36,7 +37,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        }
-@@ -1513,7 +1522,11 @@
+@@ -1513,7 +1523,11 @@
            "SAS22",
            "SAS23",
            "SAS24",
@@ -49,7 +50,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        }
-@@ -2040,7 +2053,10 @@
+@@ -2040,7 +2054,10 @@
            "AHC20",
            "AHC21",
            "AHC22",
@@ -61,7 +62,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        },
-@@ -2143,7 +2159,9 @@
+@@ -2143,7 +2160,9 @@
            "SC25",
            "SC26",
            "SC27",
@@ -72,7 +73,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        },
-@@ -2762,7 +2780,8 @@
+@@ -2762,7 +2781,8 @@
            "NGHR12",
            "NGHR13",
            "NGHR14",
@@ -82,7 +83,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        },
-@@ -2923,7 +2942,8 @@
+@@ -2923,7 +2943,8 @@
            "PHS003",
            "PHS004",
            "PHS005",
@@ -92,7 +93,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        },
-@@ -3068,7 +3088,9 @@
+@@ -3068,7 +3089,9 @@
            "AHE15",
            "AHE16",
            "AHE17",
@@ -103,7 +104,7 @@ index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999
          ],
          "maxBytes": 65536
        },
-@@ -3577,6 +3599,24 @@
+@@ -3577,6 +3600,24 @@
          "maxBytes": 65536
        },
        "previousPolicySha256": "4a771abb13f324c301d1cfee630b2515e804271f8d33ec55463bc0a84773bd3b"
