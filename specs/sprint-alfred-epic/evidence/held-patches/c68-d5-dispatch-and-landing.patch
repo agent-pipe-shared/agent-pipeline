@@ -1,0 +1,1077 @@
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index 5ab533832..d3e5a0ab2 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -42,6 +42,7 @@ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
++import { readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { evaluateCodexWaitTimeout, evaluateGoldfishWaveGate, evaluateParallelWaveGate } from "../lib/parallel-wave-gate.mjs";
+ // Repository admission precedes hook input hardening and all governed effects.
+ 
+@@ -389,6 +390,18 @@ const PASSIVE_POLL_COMMAND_RE = /^(?:git\s+(?:status|diff|log)\b|ls\b|cat\b|sed\
+  * Breaks the 15-40s `wait_agent` -> `git status`/`cat`/`rg` busy-poll loop mechanically
+  * without blocking the worker itself or any `node` Pipeline dispatch/repair command.
+  */
++function childStopEnded(commonGitDir, dispatchId, createdAtMs) {
++  try {
++    if (readNativeGoldfishStopOutcome({ commonDir: commonGitDir, dispatchId, after: new Date(createdAtMs).toISOString() }) !== null) return true;
++    const diagnostics = join(commonGitDir, "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++    for (const name of readdirSync(diagnostics)) {
++      if (!/^stop-failure-.+\.json$/u.test(name)) continue;
++      try { if (JSON.parse(readFileSync(join(diagnostics, name), "utf8"))?.dispatchId === dispatchId) return true; } catch { /* unreadable record: not a signal */ }
++    }
++  } catch { /* no diagnostics directory or no outcome: the child has not ended */ }
++  return false;
++}
++
+ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName, command) {
+   if (toolName !== "Bash" || (typeof agentId === "string" && agentId !== "")) return null;
+   if (typeof sessionId !== "string" || sessionId === "") return null;
+@@ -420,14 +433,18 @@ function evaluateOrchestratorBusyPoll(projectRoot, sessionId, agentId, toolName,
+         const pendingBytes = readFileSync(pendingPath);
+         if (createHash("sha256").update(pendingBytes).digest("hex") !== assoc.pendingSha256) continue;
+         let dispatchId = assoc.agentId ?? "worker";
+-        let boundCandidate = null;
++        let boundCandidate = null, createdAtMs = 0;
+         try {
+           const parsedPending = JSON.parse(pendingBytes.toString("utf8"));
+           if (typeof parsedPending?.binding?.dispatchId === "string") dispatchId = parsedPending.binding.dispatchId;
+           if (typeof parsedPending?.binding?.candidateCommit === "string") boundCandidate = parsedPending.binding.candidateCommit;
++          if (Number.isSafeInteger(parsedPending?.createdAtMs) && parsedPending.createdAtMs > 0) createdAtMs = parsedPending.createdAtMs;
+         } catch { /* fallback to agentId */ }
+         // C42: a slice whose dispatch record already landed in evidence/ is settled, never live.
+         if (typeof dispatchId === "string" && existsSync(join(projectRoot, "evidence", `dispatch-record-${dispatchId}.json`))) continue;
++        // C68 D5 (X9): a child whose stop already ended (a recorded stop outcome, a checkpoint included, or a stop-failure record) executes nothing: it is not busy,
++        // whether or not the terminal marker or the dispatch record exists yet.
++        if (childStopEnded(commonGitDir, dispatchId, createdAtMs)) continue;
+         live.push({ pendingSha256: assoc.pendingSha256, dispatchId, boundCandidate });
+       } catch { /* ignore unreadable entry */ }
+     }
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index d522518e9..6ca82b279 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -23,6 +23,7 @@ import { planGovernanceScopeDecision, applyGovernanceScopeDecision, observeGover
+ import { externalPoSigningOnly } from "../lib/guard/po-commands.mjs";
+ import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
+ import { NATIVE_GOLDFISH_ALLOWED_ENTRY_RE } from "../lib/native-managed-authority-support.mjs";
++import { writeNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ 
+ const hookDir = dirname(fileURLToPath(import.meta.url));
+ const pluginRoot = join(hookDir, "..");
+@@ -47,7 +48,7 @@ process.once("exit", () => rmSync(testRuntimeBin, { recursive: true, force: true
+ const checkFilter = process.env.PIPELINE_CODEX_PRETOOL_TEST_FILTER ?? "";
+ const shardIndex = Number.parseInt(process.env.PIPELINE_CODEX_PRETOOL_TEST_SHARD ?? "", 10);
+ const shardCount = 3;
+-const totalChecks = 45;
++const totalChecks = 46; // C68 D5 added the X9 check
+ const shardResults = [];
+ const readyLifecycleEnvByRoot = new Map();
+ const readyLifecycleExternalParents = new Set();
+@@ -1743,6 +1744,54 @@ check("C38-EL01-CODEX-NATIVE-WORKER: bound Codex Native Host-Commit worker admit
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C68 D5 (X9): the busy test reads the child's own terminal state. A finished child (stop outcome recorded, a budget checkpoint included, or a stop-failure record) keeps
++// no block on the Orchestrator's reads, although neither the terminal marker nor the dispatch record exists yet.
++check("C68-D5-X9: a child whose stop already ended (stop outcome, checkpoint or stop failure) no longer blocks the Orchestrator's passive reads", () => {
++  const parent = "01990000-0000-7000-8000-000000000021", child = "01990000-0000-7000-8000-000000000022";
++  const live = (root, dispatchId) => {
++    const nativeDir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
++    mkdirSync(nativeDir, { recursive: true, mode: 0o700 });
++    const headCommit = spawnSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8", shell: false }).stdout.trim();
++    const pendingObj = { schema: "pipeline.native-goldfish-host-state.v3", runner: "codex", sessionId: parent, agentId: null, toolUseId: `prepared-codex-${dispatchId.length}${"3".repeat(63)}`,
++      binding: { dispatchId, candidateCommit: headCommit, allowedPaths: ["tools/build.mjs"] }, createdAtMs: Date.now() - 60_000 };
++    const pendingBytes = `${JSON.stringify(pendingObj, null, 2)}\n`;
++    const pendingFile = `pending-codex-${sha256(`${parent}\0${pendingObj.toolUseId}`)}.json`;
++    writeFileSync(join(nativeDir, pendingFile), pendingBytes, { mode: 0o600 });
++    writeFileSync(join(nativeDir, `agent-codex-${sha256(`${parent}\0${child}-${dispatchId}`)}.json`), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-agent-binding.v1", runner: "codex", sessionId: parent,
++      agentId: `${child}-${dispatchId}`, pendingFile, pendingSha256: sha256(pendingBytes), agentType: "worker", createdAtMs: Date.now() }, null, 2)}\n`, { mode: 0o600 });
++  };
++  const probe = (root) => { const result = run({ session_id: parent, tool_name: "Bash", tool_input: { command: "git status --short" } }, root); return result.status === 0 && result.stdout.trim() === "" ? {} : decision(result); };
++  const commonDir = (root) => join(root, ".git");
++  const cases = [
++    ["none", () => {}, true],
++    ["a recorded success stop outcome", (root, id) => writeNativeGoldfishStopOutcome({ commonDir: commonDir(root), dispatchId: id, result: { status: "authored-commit-recorded", code: "NGHF-OK", commit: null }, message: "" }), false],
++    ["a budget checkpoint outcome", (root, id) => writeNativeGoldfishStopOutcome({ commonDir: commonDir(root), dispatchId: id, result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT", commit: null }, message: "" }), false],
++    ["a stop-failure record of the dispatch", (root, id) => {
++      const directory = join(commonDir(root), "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++      mkdirSync(directory, { recursive: true, mode: 0o700 });
++      writeFileSync(join(directory, "stop-failure-0123456789abcdef0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: id, status: "recovery-required", code: "NGHF-X", observedAt: new Date().toISOString() })}\n`);
++    }, false],
++    ["a stop-failure record of ANOTHER dispatch", (root) => {
++      const directory = join(commonDir(root), "agent-pipeline", "run", "native-goldfish-host-diagnostics");
++      mkdirSync(directory, { recursive: true, mode: 0o700 });
++      writeFileSync(join(directory, "stop-failure-0123456789abcdef0123456789abcdef.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId: "OTHER", status: "recovery-required", code: "NGHF-X", observedAt: new Date().toISOString() })}\n`);
++    }, true],
++  ];
++  for (const [name, finish, stillBusy] of cases) {
++    const root = fixture();
++    try {
++      live(root, "D5-X9");
++      for (let i = 1; i <= 2; i += 1) assert.equal(probe(root).permissionDecision, undefined, `${name}: probe ${i} is admitted while the child runs`);
++      finish(root, "D5-X9");
++      const after = probe(root);
++      if (stillBusy) {
++        assert.equal(after.permissionDecision, "deny", name);
++        assert.match(after.permissionDecisionReason, /GUARD-ORCHESTRATOR-BUSY-POLL/u, name);
++      } else assert.equal(after.permissionDecision, undefined, `${name}: the finished child must not block the next read (${after.permissionDecisionReason ?? ""})`);
++    } finally { rmSync(root, { recursive: true, force: true }); }
++  }
++});
++
+ check("C41-ORCHESTRATOR-BUSY-POLL: limits Orchestrator passive working-tree polling while a bound Codex worker is live without blocking worker or post-stop reads", () => {
+   const root = readyLifecycleFixture("chat");
+   try {
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index 613645c6f..034853687 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
+ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { resolve } from "node:path";
+ import { CONSENT_LOCK_GIT_PATH, CONSENT_LOCK_SCHEMA } from "./onboarding-consent-marker.mjs";
++import { runningGoldfishDispatches, scopesTouch } from "./running-goldfish-scope.mjs";
+ 
+ export const NATIVE_CONCURRENT_HOST_COMMIT_BASELINE_SCHEMA="pipeline.native-goldfish-host-commit-baseline.v2";
+ export const AGY_HOST_COMMIT_BASELINE_SCHEMA = "pipeline.agy-host-commit-baseline.v1";
+@@ -75,6 +76,15 @@ function consentLockIsTransient(root) {
+       && Object.keys(value).sort().join("|") === "dev|ino|pid|root|schema";
+   } catch { return false; }
+ }
++/**
++ * C68 D5 (R2/X5): the scope entries that OTHER running, registered Goldfish dispatches reserve. The reader is the commit guard's
++ * (lib/running-goldfish-scope.mjs: a host-written pending state with no stop outcome, stop failure or dispatch record), never a claim of a child. A dispatch
++ * whose scope holds every one of this host commit's own allowed paths is this dispatch itself, not a sibling.
++ */
++function siblingReservations(root, allowedPaths) {
++  if (allowedPaths.length === 0) return [];
++  return runningGoldfishDispatches({ root }).filter((entry) => !allowedPaths.every((path) => entry.scope.includes(path))).flatMap((entry) => entry.scope);
++}
+ function paths(output) { return output === null ? null : output.split("\0").filter(Boolean).sort(); }
+ function same(left, right) { return JSON.stringify([...left].sort()) === JSON.stringify([...right].sort()); }
+ function physicalRoot(root) {
+@@ -145,7 +155,10 @@ function captureHostCommitBaseline({ root, candidateCommit, resultPath, generate
+   const transientLock = untracked.includes(CONSENT_LOCK_GIT_PATH) && consentLockIsTransient(physical);
+   const files = untrackedDigests(physical, untracked.filter(path=>outside(path) && !(transientLock && path === CONSENT_LOCK_GIT_PATH)));
+   if (files === null) return fail("AGY-HOST-BASELINE-UNSAFE");
+-  return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files, ...(generatedPaths === undefined ? {} : { generatedPaths: [...generatedPaths] }) } };
++  return { ok: true, code: "AGY-HOST-BASELINE-CAPTURED", baseline: { schema: AGY_HOST_COMMIT_BASELINE_SCHEMA, root: physical, candidateCommit, resultPath, untracked: files, ...(generatedPaths === undefined ? {} : { generatedPaths: [...generatedPaths] }),
++    // C68 D5 (R2/X5): the plain route opts in to the reserved scopes of running siblings; the item-governed route (`concurrent`) has its own foreign paths, and a baseline
++    // without the flag keeps the strict comparison (the examiner of the concurrent suites, NGHS17, relies on it).
++    ...(concurrent === null ? { siblingReservations: true } : {}) } };
+ }
+ 
+ export function captureAgyHostCommitBaseline(input={}){return captureHostCommitBaseline(input);}
+@@ -189,11 +202,15 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+     || !Array.isArray(allowedPaths) || !final.changedPaths.every(normalizedPath)
+     || !allowedPaths.every(normalizedPath) || new Set(final.changedPaths).size !== final.changedPaths.length
+     || new Set(allowedPaths).size !== allowedPaths.length
+-    || (baseline.generatedPaths !== undefined && !validGeneratedPaths(baseline.generatedPaths))) return fail("AGY-HOST-COMMIT-INPUT");
++    || (baseline.generatedPaths !== undefined && !validGeneratedPaths(baseline.generatedPaths))
++    || (baseline.siblingReservations !== undefined && baseline.siblingReservations !== true)) return fail("AGY-HOST-COMMIT-INPUT");
+   // C67 TC2 (ADR-0124): the baseline's declared generated paths are outside the comparison and never part of the admitted (staged, committed) set,
+   // unless the path is also an allowed path.
+   const generated = baseline.generatedPaths ?? [];
+   const isGenerated = (path) => declaredGenerated(path, generated, allowedPaths);
++  // C68 D5 (R2/X5): a path in the reserved scope of another running dispatch is that dispatch's, never this host commit's: it stays unstaged and uncommitted.
++  const siblingScopes = baseline.siblingReservations === true ? siblingReservations(baseline.root, allowedPaths) : [];
++  const ownedBySibling = (path) => !allowedPaths.includes(path) && siblingScopes.some((entry) => scopesTouch(entry, path));
+   const head = git(baseline.root, ["rev-parse", "--verify", "HEAD^{commit}"]);
+   const topLevel = git(baseline.root, ["rev-parse", "--show-toplevel"]);
+   const conflicts = git(baseline.root, ["ls-files", "-u", "-z"]);
+@@ -223,11 +240,11 @@ function assessHostCommit({ baseline, final, allowedPaths, evidencePaths = [] }
+   // C66 TK: the same for the transient consent lock (gone, or the writer's own descriptor), judged once for this assessment.
+   const lockTransient = consentLockIsTransient(baseline.root);
+   const unclaimedEvidence = (path) => (evidencePaths.includes(path) || (path === CONSENT_LOCK_GIT_PATH && lockTransient)) && !final.changedPaths.includes(path);
+-  const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path));
++  const kept = baseline.untracked.filter((entry) => !reclaimed.includes(entry.path) && !unclaimedEvidence(entry.path) && !ownedBySibling(entry.path));
+   const preserved = untrackedDigests(baseline.root, kept.map((entry) => entry.path));
+   if (preserved === null || !same(preserved.map((entry) => `${entry.path}:${entry.sha256}`), kept.map((entry) => `${entry.path}:${entry.sha256}`))) return fail("AGY-HOST-COMMIT-BASELINE-CHANGED");
+   const newUntracked = untracked.filter((path) => (reclaimed.includes(path) || !baseline.untracked.some((entry) => entry.path === path)) && path !== baseline.resultPath && !unclaimedEvidence(path));
+-  const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)).sort();
++  const actual = [...new Set([...tracked, ...newUntracked])].filter(path=>!concurrent?.foreignPaths.includes(path)&&!ownedBySibling(path)).sort();
+   if (!same(actual, final.changedPaths)) {
+     // pipeline.owned-gitignore-without-evidence-breaks-every-item-governed-host-commit: when the claim is exactly the actual change
+     // minus unignored Pipeline working files, say so; any other mismatch keeps its code.
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+index 87a2dbcde..10eca8bb8 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs
+@@ -460,7 +460,70 @@ test("AHC26 C67 TC2: a malformed generatedPaths value is refused at capture and
+   }
+ }));
+ 
+-assert.equal(cases.length, 26,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
++// C68 D5 (R2/X5): a host commit of dispatch A admits the files of another RUNNING registered dispatch B (reserved write scope read from the registered
++// pending state, never from a claim); they stay untracked and uncommitted. A path no running reservation owns still refuses.
++function registerRunning(context, dispatchId, allowedPaths, extra = {}) {
++  const directory = join(context.root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
++  mkdirSync(directory, { recursive: true });
++  writeFileSync(join(directory, `pending-${dispatchId}.json`), JSON.stringify({ runner: "claude", createdAtMs: Date.now(),
++    binding: { dispatchId, candidateCommit: context.candidateCommit, allowedPaths, ...extra } }));
++}
++const aClaim = { final: { changedPaths: ["src/one.mjs"] }, allowedPaths: ["src/one.mjs"] };
++
++test("AHC27 C68 D5 R2/X5: files in the reserved scope of another running registered dispatch are no extra path of this host commit; a stray file still is", () => fixture((context) => {
++  registerRunning(context, "D5-A", ["src/one.mjs"]);
++  registerRunning(context, "D5-B", ["src/b-early.mjs", "src/b-one.mjs", "specs/b/notes.md"]);
++  writeFileSync(join(context.root, "src", "b-early.mjs"), "b started before A launched\n");
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
++  mkdirSync(join(context.root, "specs", "b"), { recursive: true });
++  writeFileSync(join(context.root, "specs", "b", "notes.md"), "b notes\n");
++  const admitted = assessAgyHostCommit({ baseline, ...aClaim });
++  assert.equal(admitted.code, "AGY-HOST-COMMIT-ADMITTED", JSON.stringify(admitted));
++  assert.deepEqual(admitted.paths, ["src/one.mjs"], "B's files are never part of A's commit");
++  writeFileSync(join(context.root, "src", "b-early.mjs"), "b keeps writing the file that was present at A's launch\n");
++  assert.equal(assessAgyHostCommit({ baseline, ...aClaim }).code, "AGY-HOST-COMMIT-ADMITTED", "a sibling's baseline file that changes is not a changed baseline of A");
++  writeFileSync(join(context.root, "src", "stray.mjs"), "an Elephant file nobody reserved\n");
++  const refused = assessAgyHostCommit({ baseline, ...aClaim });
++  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH");
++  assert.deepEqual(refused.detail.extraPaths, ["src/stray.mjs"], "only the unreserved path is named");
++}));
++
++test("AHC28 C68 D5 R2/X5: only a RUNNING reservation protects a path (a stopped or recorded sibling does not), and an A scope that equals no sibling stays its own", () => fixture((context) => {
++  registerRunning(context, "D5-A", ["src/one.mjs"]);
++  registerRunning(context, "D5-B", ["src/b-one.mjs"]);
++  const baseline = capture(context);
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
++  assert.equal(assessAgyHostCommit({ baseline, ...aClaim }).code, "AGY-HOST-COMMIT-ADMITTED");
++  mkdirSync(join(context.root, "evidence"), { recursive: true });
++  writeFileSync(join(context.root, "evidence", "dispatch-record-D5-B.json"), "{}\n");
++  const settled = assessAgyHostCommit({ baseline, ...aClaim });
++  assert.equal(settled.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "B has a dispatch record: it no longer runs and owns nothing");
++  assert.deepEqual(settled.detail.extraPaths, ["evidence/dispatch-record-D5-B.json", "src/b-one.mjs"]);
++  rmSync(join(context.root, "evidence", "dispatch-record-D5-B.json"));
++  registerRunning(context, "D5-C", ["src/c-one.mjs"], { itemDelivery: { checks: [{ path: "src/c-check.test.mjs", dependencies: ["src/c-dep.mjs"] }] } });
++  writeFileSync(join(context.root, "src", "c-check.test.mjs"), "c check\n");
++  writeFileSync(join(context.root, "src", "c-dep.mjs"), "c dependency\n");
++  assert.equal(assessAgyHostCommit({ baseline, ...aClaim }).code, "AGY-HOST-COMMIT-ADMITTED", "a running sibling's briefed check and dependency files are part of its reservation");
++}));
++
++test("AHC29 C68 D5 R2/X5: the reservation read is an opt-in of the plain baseline; a baseline without the flag (and the item-governed route's) keeps the strict comparison, and a forged flag value is refused", () => fixture((context) => {
++  registerRunning(context, "D5-A", ["src/one.mjs"]);
++  registerRunning(context, "D5-B", ["src/b-one.mjs"]);
++  const baseline = capture(context);
++  assert.equal(baseline.siblingReservations, true, "the plain capture sets the opt-in");
++  writeFileSync(join(context.root, "src", "one.mjs"), "export const one = 2;\n");
++  writeFileSync(join(context.root, "src", "b-one.mjs"), "b work\n");
++  const { siblingReservations: _flag, ...strict } = baseline;
++  const refused = assessAgyHostCommit({ baseline: strict, ...aClaim });
++  assert.equal(refused.code, "AGY-HOST-COMMIT-PATH-MISMATCH", "without the opt-in the sibling's file is an extra path, as before");
++  assert.deepEqual(refused.detail.extraPaths, ["src/b-one.mjs"]);
++  for (const forged of [false, "true", 1, null]) assert.equal(assessAgyHostCommit({ baseline: { ...baseline, siblingReservations: forged }, ...aClaim }).code, "AGY-HOST-COMMIT-INPUT", JSON.stringify(forged));
++}));
++
++assert.equal(cases.length, 29,"the complete Agy Host Commit Admission corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+index 08a5b4d8a..6c3958c02 100644
+--- a/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/dispatch-briefing-build.mjs
+@@ -19,7 +19,7 @@ import { join } from "node:path";
+ import { DISPATCH_ADMISSION_BRIEFING_RUNNERS, GENERATED_PATHS_MAX, NATIVE_GOLDFISH_BRANCH_DIRECTIVE, NATIVE_GOLDFISH_HOST_DIRECTIVE, generatedPathCovers, isGeneratedPathList, parseNativeGoldfishBriefing } from "./native-goldfish-host-return.mjs";
+ import { resolveAuthorityArtifactPath } from "./project-authority.mjs";
+ import {
+-  GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
++  GRAMMAR_DENIAL_GUIDANCE, GRAMMAR_DENIAL_REMEDY, GRAMMAR_DENIAL_REMEDY_SHORT, READ_COMMAND_UNSUPPORTED_CODE, READ_COMMAND_UNSUPPORTED_GUIDANCE, READ_COMMAND_UNSUPPORTED_NOTE,
+   READ_SCOPE_DENIAL_CODE, READ_SCOPE_DENIAL_GUIDANCE, READ_SCOPE_DENIAL_REMEDY, READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE,
+ } from "./grammar-denials-core.mjs";
+ 
+@@ -58,6 +58,10 @@ export const BRIEFING_PACKAGE_FIELDS_HELP = `Package fields (JSON object, ${BRIE
+   optional lists of strings: ${OPTIONAL_LISTS.join(", ")}
+   optional: estimatedToolCalls (positive integer), visualCheck ({ question, evidencePath }), parallelCorrection (boolean), checkTimeoutSeconds (integer 1 to 3600; the bound of each captured check, default 600)
+   optional pair, together or not at all (ADR-0124): generatedPaths (1 to ${GENERATED_PATHS_MAX} repository-relative files or directory prefixes ending in "/", never in the write scope or a protected path) and buildLast ({ "goldfish": <argv string> } run by the Goldfish as its last step, or { "command": <argv string> } run by the coordinator after integration)`;
++/** C68 D5 (A1): the JSON skeleton of a briefing package, built from the same lists the validator uses (required fields only; `BRIEFING_PACKAGE_FIELDS_HELP` names the optional ones). */
++export function briefingPackageSkeleton() {
++  return { schema: BRIEFING_PACKAGE_SCHEMA, ...Object.fromEntries(REQUIRED_STRINGS.map((key) => [key, `<${key}>`])), ...Object.fromEntries(REQUIRED_LISTS.map((key) => [key, [`<${key} entry>`]])) };
++}
+ // C18-15 (AC-239): an optional visual check; a closed { question, evidencePath } object, rendered as a fixed block in field 3.
+ const VISUAL_CHECK_KEYS = Object.freeze(["evidencePath", "question"]);
+ const VISUAL_QUESTION_MAX = 300;
+@@ -123,7 +127,20 @@ const pathsUsable = (pkg) => nonEmpty(pkg.check) && [pkg.paths, pkg.targeted].ev
+  * stage a dry run reports it under). Throws only for a value that is not an object, since nothing else can be read from it. Path existence
+  * runs only when the caller passes `exists`.
+  */
+-export function collectBriefingPackageProblems(pkg, { exists } = {}) {
++const NODE_TEST_COMMAND = /^node(?:\.exe)?\s+--test(?:\s+(.*))?$/u;
++/** The first directory argument of a `node --test ...` command (a trailing separator, or the probe says so; a flag or a glob is never one), or null. */
++function nodeTestDirectoryArgument(command, isDirectory) {
++  const match = NODE_TEST_COMMAND.exec(String(command).trim());
++  if (match === null) return null;
++  for (const raw of (match[1] ?? "").split(/\s+/u).filter(Boolean)) {
++    const argument = raw.replace(/^["']|["']$/gu, "");
++    if (argument === "" || argument.startsWith("-") || /[*?{}[\]]/u.test(argument)) continue;
++    if (/[/\\]$/u.test(argument) || isDirectory(argument)) return argument;
++  }
++  return null;
++}
++
++export function collectBriefingPackageProblems(pkg, { exists, isDirectory: isDirectoryProbe } = {}) {
+   if (pkg === null || typeof pkg !== "object" || Array.isArray(pkg)) {
+     refuse("DBG-PACKAGE-SHAPE", `a briefing package is one JSON object (${BRIEFING_PACKAGE_SCHEMA}); repair: write the package as a JSON object`);
+   }
+@@ -166,6 +183,15 @@ export function collectBriefingPackageProblems(pkg, { exists } = {}) {
+         `package field "${key}" must be ${REQUIRED_LISTS.includes(key) ? "a non-empty" : "an"} array of non-empty strings; repair: fill it in the package`);
+     }
+   }
++  // C68 D5 (R13): set-phase --verify-command refuses `node --test <directory>` (Node 24: "Cannot find module"); a targeted check of that form is the same defect.
++  // `isDirectory` is the caller's probe; without one an existing path with no file extension counts as a directory, and a trailing separator always does.
++  const isDirectory = typeof isDirectoryProbe === "function" ? isDirectoryProbe : typeof exists === "function" ? (path) => exists(path) && !/\.[A-Za-z0-9]+$/u.test(path.split("/").pop()) : () => false;
++  for (const command of Array.isArray(pkg.targeted) ? pkg.targeted.filter(nonEmpty) : []) {
++    const directory = nodeTestDirectoryArgument(command, isDirectory);
++    if (directory !== null) {
++      note("DBG-CHECK-NODE-TEST-DIRECTORY", `targeted check "${command}" passes the directory ${directory} to \`node --test\`, which fails on Node 24 ("Cannot find module"); repair: use a glob or explicit test files instead, e.g. \`node --test "${directory.replace(/[/\\]+$/u, "")}/**/*.test.mjs"\``);
++    }
++  }
+   if (pkg.estimatedToolCalls !== undefined && (!Number.isSafeInteger(pkg.estimatedToolCalls) || pkg.estimatedToolCalls < 1)) {
+     note("DBG-PACKAGE-FIELD-TYPE", `package field "estimatedToolCalls" must be a positive integer when present; repair: give the estimated tool calls of the whole test-first cycle`);
+   }
+@@ -542,7 +568,7 @@ function testFirstEvidenceParagraphApplies(pkg) {
+ }
+ export function testFirstEvidenceParagraph(pkg) {
+   if (!testFirstEvidenceParagraphApplies(pkg)) return "";
+-  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
++  return `\n\nTest-first evidence in the return (optional, self-attested): add one more key to the JSON object, \`testFirst\`: \`{"red":[{"command":"<the RED command>","exitCode":<its non-zero exit code>,"evidencePath":"<repo-relative evidence file>"}],"greenCommand":"<the GREEN command>"}\`. Write the evidence file${redEvidencePath(pkg) === null ? "" : ` at \`${redEvidencePath(pkg)}\``} with the redacting evidence writer the template names, from the RED run you made before your first production edit: one RED artefact per slice, from a run that failed on a missing-behaviour assertion. A RED run that failed in the test harness (\`require\` in an ES module, a syntax error, a module that cannot be loaded) proves no missing behaviour: the host reads the file and records it as \`red-harness-error\`, not as test-first evidence. The host only checks that each evidence file exists, is a regular non-empty file inside the repository, and shows the result as \`testFirstEvidence\` (attested, unverifiable or absent) in the dispatch record; the flag is for the Critic and the close readback, never a gate, and the host never refuses a commit because of it. It is your own statement plus file existence: nobody observes the order of events.`;
+ }
+ 
+ // C31-M4 (L8): the briefing asks for test-first evidence but its write scope never named a file for it, so no RED evidence was written.
+@@ -609,6 +635,11 @@ export function admittedShellShapesBlock() {
+   return [
+     "**Admitted shell shapes (read from the guard's own grammar; the text its refusals print):**",
+     "",
++    // C68 D5 (A19): the short list the guard prints on a repeat refusal, up front. Inline Node code is refused; the guard's own remediation (grammarRemediation in
++    // lib/guard/shell-grammar.mjs, outside this layer) names the route this sentence states; the briefing suite pins the two together.
++    GRAMMAR_DENIAL_REMEDY_SHORT[2],
++    "Inline Node code (`node -e`, `node -p`) is refused: write the code to a file under `scratch/` with the Write tool, then run `node scratch/<name>.mjs` as its own tool call.",
++    "",
+     `- \`${READ_COMMAND_UNSUPPORTED_CODE}\`: ${READ_COMMAND_UNSUPPORTED_GUIDANCE} ${READ_COMMAND_UNSUPPORTED_NOTE}`,
+     ...Object.entries(GRAMMAR_DENIAL_GUIDANCE).map(([code, guidance]) => `- \`${code}\`: ${guidance}`),
+     "",
+diff --git a/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs b/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
+index d48190aeb..388eb1c1e 100644
+--- a/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
++++ b/plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs
+@@ -41,8 +41,8 @@ export function createGoldfishCommitCommandFlow({ taskId, type, scope, summary,
+   const subject = `${type}(${scope}): ${summary}`;
+   const trailers = `Dispatch: ${taskId} (goldfish)\nAI-Assisted: true`;
+   const message = `${subject}\n\n${bodyParagraphs.join("\n\n")}\n\n${trailers}\n`;
+-  if (commitTypeFindings(subject).findings.length > 0
+-    || finishedCommitMessageFindings(message, { requireMarker: true, requireDispatch: true }).findings.length > 0) {
++  const policy = finishedCommitMessageFindings(message, { requireMarker: true, requireDispatch: true });
++  if (commitTypeFindings(subject).findings.length > 0 || policy.findings.length > 0) {
+     return fail("GF-COMMAND-MESSAGE");
+   }
+   // K-32: a path with `[ ]` would be a glob for git; --literal-pathspecs stages and commits exactly the named files.
+@@ -59,6 +59,8 @@ export function createGoldfishCommitCommandFlow({ taskId, type, scope, summary,
+   return { ok: true, schema: GOLDFISH_COMMIT_COMMAND_FLOW_SCHEMA,
+     code: "GF-COMMAND-PREVIEW-ONLY", taskId, paths: normalized,
+     message, messagePath,
++    // C68 D5 (X8): the trailer set the policy accepted for this message, so the agent sees the checked result instead of meeting GIT-03-DISPATCH-MISSING at the commit.
++    messageCheck: { findings: policy.findings, trailers: policy.trailers.map(({ key, value }) => ({ key, value })) },
+     steps: [{ kind: "stage-exact-paths", ...stage, onIndexLock: { ...ON_INDEX_LOCK } },
+       { kind: "commit-exact-paths", ...commit, onIndexLock: { ...ON_INDEX_LOCK } }],
+     disclaimer: "Write `message` to `messagePath` with the Write tool first (this preview never writes it), then use each step's POSIX or PowerShell copyCommand for that shell, separately from the same repository root after reviewing the exact paths. The command field is POSIX only. This preview does not attest dispatch identity, stage files, commit, bypass hooks, or publish a dispatch record. A step refused because .git/index.lock exists gets exactly one retry with the identical step; if it persists, stop and report, and never delete the lock file yourself." };
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+index d539612d6..d277b5cfa 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs
+@@ -8,6 +8,8 @@ import { admissionProgress } from './admission-progress.mjs';
+ import { readNativeGoldfishHostObservation } from './native-goldfish-host-observation.mjs';
+ import { constants, lstatSync, openSync, fstatSync, readFileSync, closeSync, writeSync, fsyncSync, readdirSync } from 'node:fs';
+ import { spawnSync } from 'node:child_process';
++import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
++import { tmpdir } from "node:os";
+ import { parseStrictJson } from './governance-event.mjs';
+ /** Host-owned Claude/Codex Goldfish completion: validate, commit, receipt, then v4 record. */
+ import { realpathSync } from "node:fs";
+@@ -489,27 +491,82 @@ function observedNativeHostProgress({ state, observation }) {
+   ];
+ }
+ 
++// C68 D5 (A9): a gitleaks false positive surfaced only at the close gate (ONESHOT-VERIFY-RED), costing a ninth slice and a Critic round. The changed paths of the slice are scanned
++// at the hand-back with the same adapter the close gate uses (lib/gitleaks-core.mjs, run in a child process: the adapter is async, this hook is not) over a private copy of
++// ONLY those paths plus the project's .gitleaksignore, so the reviewed suppressions apply. A record and a named finding (rule, path, line), never a gate.
++const GITLEAKS_CORE_URL = new URL("./gitleaks-core.mjs", import.meta.url).href;
++const GITLEAKS_SCAN_CHILD = `import { run } from ${JSON.stringify(GITLEAKS_CORE_URL)};
++const result = await run({ rootDir: process.argv[1] });
++process.stdout.write(JSON.stringify({ status: result.status, findings: (result.findings ?? []).map(({ rule, path, line }) => ({ rule, path, line })) }));`;
++const GITLEAKS_SCAN_TIMEOUT_MS = 60_000, GITLEAKS_SCAN_MAX_FILE_BYTES = 2 * 1024 * 1024, GITLEAKS_FINDINGS_LISTED = 5;
++export function scanChangedPathsWithGitleaks({ root, paths, env = process.env, timeoutMs = GITLEAKS_SCAN_TIMEOUT_MS }) {
++  const directory = mkdtempSync(join(tmpdir(), "pipeline-slice-gitleaks-"));
++  try {
++    let copied = 0;
++    for (const relative of paths) {
++      let info;
++      try { info = lstatSync(join(root, relative)); } catch { continue; } // a deleted path has nothing to scan
++      if (!info.isFile() || info.isSymbolicLink() || info.size > GITLEAKS_SCAN_MAX_FILE_BYTES) continue;
++      mkdirSync(dirname(join(directory, relative)), { recursive: true });
++      copyFileSync(join(root, relative), join(directory, relative));
++      copied += 1;
++    }
++    if (existsSync(join(root, ".gitleaksignore"))) copyFileSync(join(root, ".gitleaksignore"), join(directory, ".gitleaksignore"));
++    if (copied === 0) return { status: "SKIPPED", findings: [] };
++    const ran = spawnSync(process.execPath, ["--input-type=module", "-e", GITLEAKS_SCAN_CHILD, directory], { encoding: "utf8", shell: false, timeout: timeoutMs, env, maxBuffer: 1 << 20 });
++    if (ran.error || ran.status !== 0) return { status: "ERROR", findings: [] };
++    const value = JSON.parse(ran.stdout);
++    return { status: String(value.status), findings: Array.isArray(value.findings) ? value.findings : [] };
++  } finally { rmSync(directory, { recursive: true, force: true }); }
++}
++function gitleaksReport(scan, root, paths, left) { // `left`: what the hook has left (null without a declared timeout); the scan takes at most a fifth of it
++  try {
++    const value = scan({ root, paths, timeoutMs: left === null ? GITLEAKS_SCAN_TIMEOUT_MS : Math.max(2_000, Math.min(GITLEAKS_SCAN_TIMEOUT_MS, Math.floor(left / 5))) });
++    const findings = (Array.isArray(value?.findings) ? value.findings : []).slice(0, GITLEAKS_FINDINGS_LISTED)
++      .map((finding) => ({ rule: String(finding?.rule ?? "unknown-rule"), path: String(finding?.path ?? ""), line: Number.isSafeInteger(finding?.line) ? finding.line : null }));
++    return { status: String(value?.status ?? "ERROR"), findings };
++  } catch { return { status: "ERROR", findings: [] }; }
++}
++const gitleaksNote = (report) => (report?.findings?.length > 0
++  ? ` gitleaks: ${report.findings.length} finding(s) in the slice's changed paths: ${report.findings.map((finding) => `${finding.rule} at ${finding.path}:${finding.line}`).join("; ")} (reported at the hand-back, never a gate; the close gate would refuse it).` : "");
++
+ // C18-19 (AC-239): a visible flag, never a gate. `attested` = every red evidencePath is a regular, non-empty, non-symlink file whose
+ // real location is inside the repository; `unverifiable` = a testFirst block was returned but a file is missing, empty or outside;
+ // `absent` = no block. It proves file existence only: neither the order of events nor the content is observed.
+-export function testFirstEvidenceStatus(root, testFirst) {
+-  if (testFirst === undefined || testFirst === null) return "absent";
++// C68 D5 (A21/X15): the same file says why the RED run failed. A harness failure (`require` in an ES module, a syntax error, a module that cannot be loaded) proves no missing
++// behaviour. `red-harness-error` is the status when at least one RED file shows one and no RED file shows an assertion failure about behaviour. Still a record, never a gate.
++const RED_HARNESS_ERROR = /\b(?:require|module|exports|__dirname|__filename) is not defined\b|\bSyntaxError\b|Cannot find module|ERR_MODULE_NOT_FOUND|ERR_REQUIRE_ESM|ERR_UNKNOWN_FILE_EXTENSION/u;
++const RED_BEHAVIOUR_ASSERTION = /\bAssertionError\b|ERR_ASSERTION|\bactual:|\bexpected:/u;
++const RED_EVIDENCE_READ_BYTES = 1 << 20;
++function redCause(path) {
++  let text;
++  try { text = readFileSync(path).subarray(0, RED_EVIDENCE_READ_BYTES).toString("utf8"); } catch { return "unclassified"; }
++  if (RED_BEHAVIOUR_ASSERTION.test(text)) return "behaviour-assertion";
++  return RED_HARNESS_ERROR.test(text) ? "harness-error" : "unclassified";
++}
++export function testFirstEvidenceDetail(root, testFirst) {
++  if (testFirst === undefined || testFirst === null) return { status: "absent", causes: [] };
+   try {
+     const realRoot = realpathSync(root);
++    const causes = [];
+     for (const entry of testFirst.red) {
+       const path = resolve(realRoot, entry.evidencePath);
+       const info = lstatSync(path);
+-      if (!info.isFile() || info.isSymbolicLink() || info.size === 0) return "unverifiable";
++      if (!info.isFile() || info.isSymbolicLink() || info.size === 0) return { status: "unverifiable", causes: [] };
+       const real = realpathSync(path);
+-      if (real !== join(realRoot, entry.evidencePath)) return "unverifiable";
++      if (real !== join(realRoot, entry.evidencePath)) return { status: "unverifiable", causes: [] };
++      causes.push(redCause(path));
+     }
+-    return "attested";
+-  } catch { return "unverifiable"; }
++    return { status: causes.includes("harness-error") && !causes.includes("behaviour-assertion") ? "red-harness-error" : "attested", causes };
++  } catch { return { status: "unverifiable", causes: [] }; }
+ }
+-const testFirstNote = (status) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
+-  : `testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed).`);
++export function testFirstEvidenceStatus(root, testFirst) { return testFirstEvidenceDetail(root, testFirst).status; }
++const testFirstNote = (status, causes = []) => (status === "absent" ? "testFirstEvidence: absent (the return carried no testFirst block)."
++  : `testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed).${status === "red-harness-error"
++    ? " The RED evidence shows a harness error (require in an ES module, a syntax error or a module that cannot be loaded), not a missing-behaviour assertion; it proves no missing behaviour. A record, never a gate."
++    : causes.includes("behaviour-assertion") ? " RED cause: behaviour-assertion." : ""}`);
+ 
+-function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent" }) {
++function draftRecord({ state, observation, commitReadback, testFirstEvidence = "absent", testFirstCauses = [], gitleaks = null }) {
+   const binding = state.binding;
+   const decision = validateCriticDecision(binding.criticDecision,
+     { required: binding.criticDecision.schema === CRITIC_REQUIRED_SCHEMA });
+@@ -523,7 +580,7 @@ function draftRecord({ state, observation, commitReadback, testFirstEvidence = "
+     dispatcher: "Elephant", candidateCommit: commitReadback.commit,
+     resultSha256: observation.final.reportSha256, outcome: "completed", commits: [commitReadback.commit],
+     log: observedNativeHostProgress({ state, observation }).map((entry) => entry.phase === "host-return-observed"
+-      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
++      ? { ...entry, note: `${entry.note} ${testFirstNote(testFirstEvidence, testFirstCauses)}${gitleaksNote(gitleaks)}${observation.resolvedModelDiffers ? ` resolvedModel: ${observation.resolvedModelDiffers} (the record names the configured ${binding.model}; the tool layer carries only the family alias).` : ""}` } : entry), report,
+     outcomeClassification: { schema: OUTCOME_CLASSIFICATION_SCHEMA, kind: "authored-commit" },
+     ...(decision.schema === CRITIC_REQUIRED_SCHEMA ? { criticRequired: decision } : { criticSkip: decision }),
+   };
+@@ -692,8 +749,9 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+     attempt = bindNativeGoldfishDispatchAttempt({ repoRoot: physical, runner, input: attemptInput,
+       expectedPendingSha256: observedAttempt.pendingSha256 });
+     postCommitStage = "record-draft";
+-    const testFirstEvidence = testFirstEvidenceStatus(physical, observation.final.testFirst);
+-    const drafted = (dependencies.draftRecord ?? draftRecord)({ state, observation, commitReadback: committed, testFirstEvidence });
++    const { status: testFirstEvidence, causes: testFirstCauses } = testFirstEvidenceDetail(physical, observation.final.testFirst);
++    const gitleaks = gitleaksReport(dependencies.gitleaksScan ?? scanChangedPathsWithGitleaks, physical, observation.final.changedPaths, hookLeftMs());
++    const drafted = (dependencies.draftRecord ?? draftRecord)({ state, observation, commitReadback: committed, testFirstEvidence, testFirstCauses, gitleaks });
+     if (!drafted.ok) return { ...fail(drafted.code), commit: committed.commit };
+     const recordBytes = nativeAuthoredRecordBytes(drafted.record);
+     postCommitStage = "observation-draft";
+@@ -720,7 +778,7 @@ function finalizeNativeGoldfishHostReturnInner({ runner, root, input } = {}, dep
+       postCommitStage = "checks-publication";
+       checks = publishNativeDispatchChecks({ physical, dispatchId: state.binding.dispatchId, commit: committed.commit, published, delivery: deliveryResult });
+     }
+-    return { attempt, terminalAssociation, testFirstEvidence, ...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
++    return { attempt, terminalAssociation, testFirstEvidence, gitleaks,...(deliveryResult?{delivery:deliveryResult}:{}), ...(checks?{checks}:{}), status: "authored-commit-recorded", code: "NGHF-AUTHORED-RECORD-VERIFIED",
+       commit: committed.commit, record: { target: published.target, sha256: published.sha256,
+         authorship: "host-observed-local" } };
+   } catch(error) { return { ...fail(`NGHF-${postCommitStage.toUpperCase()}-EXCEPTION`), causeCode:error?.code??null, causeMessage:error?.message??null, stage:postCommitStage, causeReason:causeReason(error), commit: committed.commit }; }
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index 5232b4d26..c0d51f8f8 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -204,7 +204,7 @@ function itemFixture(check, options = {}) {
+ 
+ // C18-19 (AC-239): the testFirst block of a return is self-attested; the host only checks that each evidence file exists
+ // (regular, non-empty, inside the repository) and shows a flag. The flag never refuses or delays the commit.
+-const testFirstCase = (id, name, { testFirst, plant, expected }) => ({ id, name, run: () => fixture(({ root, binding, dependencies, facts }) => {
++const testFirstCase = (id, name, { testFirst, plant, expected, note = null }) => ({ id, name, run: () => fixture(({ root, binding, dependencies, facts }) => {
+   if (plant !== null) writeFileSync(join(root, "evidence/red-run.txt"), plant);
+   const text = finalText(binding, testFirst === undefined ? {} : { testFirst });
+   const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude",
+@@ -217,7 +217,59 @@ const testFirstCase = (id, name, { testFirst, plant, expected }) => ({ id, name,
+   assert.equal(facts.publishedRecord.log.length, 2);
+   assert.match(facts.publishedRecord.log[1].note, new RegExp(`testFirstEvidence: ${expected}`, "u"));
+   if (expected !== "absent") assert.match(facts.publishedRecord.log[1].note, /self-attested/u);
++  if (note !== null) assert.match(facts.publishedRecord.log[1].note, note);
+ }) });
++// C68 D5 (A9): the secret scan runs over the slice's changed paths at the hand-back, so a gitleaks hit is named (rule, path, line) there instead of at the close gate
++// (ONESHOT-VERIFY-RED, a ninth slice and a Critic round). A record, never a gate: the commit lands in every case.
++const gitleaksCase = (id, name, { scan = undefined, prepare = () => ({ env: {}, cleanup() {} }), expect }) => ({ id, name, run: () => fixture(({ root, binding, dependencies, facts }) => {
++  const { env, cleanup } = prepare();
++  const text = finalText(binding, {});
++  const input = { hook_event_name: "PostToolUse", tool_name: "Agent", session_id: "session-claude",
++    tool_use_id: "tool-claude", tool_input: { subagent_type: binding.role, prompt: "marked" },
++    tool_response: { status: "completed", resolvedModel: binding.model, modelsUsed: [binding.model], content: [{ type: "text", text }] } };
++  const saved = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
++  Object.assign(process.env, env);
++  let result;
++  try { result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input }, scan === undefined ? dependencies : { ...dependencies, gitleaksScan: scan }); }
++  finally { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } cleanup(); }
++  assert.equal(result.status, "authored-commit-recorded", result.code);
++  assert.equal(facts.commits, 1, "the commit landed whatever the scan said");
++  expect({ result, note: facts.publishedRecord.log[1].note, root });
++}) });
++function fakeGitleaksBinary() {
++  const directory = mkdtempSync(join(tmpdir(), "nghf-gitleaks-"));
++  const file = join(directory, "gitleaks");
++  writeFileSync(file, `#!/usr/bin/env node
++import { readdirSync, statSync, writeFileSync } from "node:fs";
++import { join, relative } from "node:path";
++const args = process.argv.slice(2), source = args[args.indexOf("--source") + 1], report = args[args.indexOf("--report-path") + 1];
++const files = (dir) => readdirSync(dir).flatMap((name) => (statSync(join(dir, name)).isDirectory() ? files(join(dir, name)) : [join(dir, name)]));
++writeFileSync(report, JSON.stringify(files(source).filter((path) => !path.endsWith(".gitleaksignore")).map((path) => ({ RuleID: "generic-api-key", File: relative(source, path), StartLine: 2, StartColumn: 1, EndColumn: 9, Description: "fixture", Match: "m", Secret: "s", Fingerprint: relative(source, path) + ":generic-api-key:2" }))));
++`, { mode: 0o755 });
++  return { directory, file };
++}
++const GITLEAKS_CASES = [
++  gitleaksCase("NGHF-GL1", "C68 D5 A9: a gitleaks hit in a changed path is reported with rule, path and line at the hand-back, in the result and the record, and the commit still lands", {
++    scan: () => ({ status: "FINDINGS", findings: [{ rule: "generic-api-key", path: "src/change.mjs", line: 2 }] }),
++    expect: ({ result, note }) => {
++      assert.equal(result.gitleaks.status, "FINDINGS");
++      assert.deepEqual(result.gitleaks.findings, [{ rule: "generic-api-key", path: "src/change.mjs", line: 2 }]);
++      assert.match(note, /gitleaks: 1 finding\(s\) in the slice's changed paths: generic-api-key at src\/change\.mjs:2/u);
++    } }),
++  gitleaksCase("NGHF-GL2", "C68 D5 A9: a scan that throws or finds nothing never fails the hand-back and adds no finding text", {
++    scan: () => { throw new Error("scanner blew up"); },
++    expect: ({ result, note }) => { assert.equal(result.gitleaks.status, "ERROR"); assert.doesNotMatch(note, /finding\(s\)/u); } }),
++  gitleaksCase("NGHF-GL3", "C68 D5 A9: the default scan copies ONLY the changed paths into a private directory and runs the gitleaks adapter on it", (() => {
++    let fake;
++    return { prepare: () => { fake = fakeGitleaksBinary(); return { env: { PIPELINE_GITLEAKS_PATH: fake.file }, cleanup: () => rmSync(fake.directory, { recursive: true, force: true }) }; },
++      expect: ({ result }) => {
++        assert.equal(result.gitleaks.status, "FINDINGS", JSON.stringify(result.gitleaks));
++        assert.deepEqual(result.gitleaks.findings.map((finding) => finding.path), ["src/change.mjs"], "nothing but the changed path was scanned");
++        assert.equal(result.gitleaks.findings[0].rule, "generic-api-key");
++        assert.equal(result.gitleaks.findings[0].line, 2);
++      } };
++  })()),
++];
+ const TF_BLOCK = { red: [{ command: "node --test src/change.test.mjs", exitCode: 1, evidencePath: "evidence/red-run.txt" }], greenCommand: "node --test src/change.test.mjs" };
+ // C66 TM: a registry lock held by this very process (judged live), released by a second process after `ms`; the finalizer blocks synchronously, as a hook does.
+ const tmLockPath = (root) => join(root, ".git/agent-pipeline/session-authority/registry.lock");
+@@ -231,10 +283,20 @@ function tmReleaseLater(path, ms) {
+ }
+ 
+ const cases = [
++  ...GITLEAKS_CASES,
+   testFirstCase("NGHF-TF1", "AC-239: testFirst with an existing non-empty evidence file is recorded as attested", { testFirst: TF_BLOCK, plant: "FAIL 1 case\n", expected: "attested" }),
+   testFirstCase("NGHF-TF2", "AC-239: testFirst naming a missing evidence file is unverifiable and the commit still lands", { testFirst: TF_BLOCK, plant: null, expected: "unverifiable" }),
+   testFirstCase("NGHF-TF3", "AC-239: testFirst naming an empty evidence file is unverifiable and the commit still lands", { testFirst: TF_BLOCK, plant: "", expected: "unverifiable" }),
+   testFirstCase("NGHF-TF4", "AC-239: a return without testFirst is recorded as absent", { testFirst: undefined, plant: null, expected: "absent" }),
++  // C68 D5 (A21/X15): the record also says WHY the RED run failed. A RED that failed in the test harness (`require` in an ES module, a syntax error, a module that cannot
++  // be found) proves no missing behaviour and is recorded as red-harness-error, not as test-first evidence. It stays a record: the commit lands in every case.
++  testFirstCase("NGHF-TF5", "C68 D5 A21: a RED run that failed on `require` in an ES module is red-harness-error and the commit still lands", { testFirst: TF_BLOCK,
++    plant: "node:internal/modules/esm\nReferenceError: require is not defined in ES module scope, you can use import instead\n    at file:///x/src/change.test.mjs:1:1\n", expected: "red-harness-error", note: /not a missing-behaviour assertion/u }),
++  testFirstCase("NGHF-TF6", "C68 D5 A21: a RED run that failed on a syntax error or a missing module is red-harness-error", { testFirst: TF_BLOCK, plant: "SyntaxError: Unexpected token '}'\n", expected: "red-harness-error" }),
++  testFirstCase("NGHF-TF7", "C68 D5 A21: a RED run that failed on an assertion about behaviour stays attested and names the cause", { testFirst: TF_BLOCK,
++    plant: "not ok 1 - a case\n  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:\n  actual: undefined\n  expected: 'x'\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
++  testFirstCase("NGHF-TF8", "C68 D5 A21: output with both a harness line and a behaviour assertion is attested (a behaviour assertion was seen)", { testFirst: TF_BLOCK,
++    plant: "Error: Cannot find module 'x'\nAssertionError [ERR_ASSERTION]: expected 1\n", expected: "attested", note: /RED cause: behaviour-assertion/u }),
+   { id: "NGHF01", name: "Claude valid PostToolUse return commits and publishes a host-observed v4 record last", run: () => fixture(({ root, binding, dependencies, facts }) => {
+     const text = JSON.stringify({ schema: NATIVE_GOLDFISH_RETURN_SCHEMA, dispatchId: binding.dispatchId,
+       candidateCommit: binding.candidateCommit, outcome: "succeeded", report: "Implemented and verified; independent review pending.",
+diff --git a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+index 61f3e78ba..fee37a63d 100644
+--- a/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
++++ b/plugins/pipeline-core/scripts/dispatch-briefing.test.mjs
+@@ -1070,6 +1070,64 @@ test("C30J-J18 the generated briefing carries the admitted shell shapes once, ev
+   assert.match(first, /follow it: it carries the closed shell grammar/u, "the obligations sentence stays the first Read line");
+ });
+ 
++// C68 D5 (A19; subagents met the closed shell grammar 20x on Claude, 15x on Codex, and one Goldfish tried `node -e`): the block opens with the short list of
++// admitted shapes (read from the guard's exported short remediation) and says that inline Node code is refused and what to do instead.
++test("C68 D5 A19: the shapes block opens with the guard's short list of admitted shapes and says that node -e is refused, before the long refusal text", async () => {
++  const { runDispatchBriefing } = await lib();
++  const g = await guardGrammar();
++  const { grammarRemediation } = await import("../lib/guard/shell-grammar.mjs");
++  const { fx, argv } = packageFixture();
++  const { text } = runDispatchBriefing(argv, depsOf(fx));
++  const shortList = g.GRAMMAR_DENIAL_REMEDY_SHORT[2];
++  assert.match(shortList, /^Admitted shapes most often needed:/u, "the premise: the exported short remediation's third line is the short list");
++  assert.equal(text.split(shortList).length, 2, "the short list appears exactly once");
++  const inline = text.split("\n").find((line) => /`node -e`/u.test(line)) ?? "";
++  assert.match(inline, /refused/u);
++  assert.match(inline, /scratch\//u);
++  assert.ok(text.indexOf(SHAPES_HEADING) < text.indexOf(shortList) && text.indexOf(shortList) < text.indexOf(`\`${g.READ_COMMAND_UNSUPPORTED_CODE}\``), "the short list leads the block");
++  // The sentence about inline code is typed once in the builder (the guard exports it only inside grammarRemediation, outside this layer); the guard's own text pins it.
++  const guardText = grammarRemediation("node -e 'x'");
++  assert.match(guardText, /inline Node code stays refused/u);
++  assert.match(guardText, /Write the probe to a workspace scratch\//u);
++  assert.match(guardText, /then run node scratch\/[^ ]+ as a separate tool call/u);
++  assert.match(inline, /Write/u, "names the Write route");
++  assert.match(inline, /separate tool call|its own tool call/u);
++  const template = readFileSync(new URL("../templates/prompts/goldfish-task.md", import.meta.url), "utf8").replace(/\s+/gu, " ");
++  assert.match(template, /opens with that short list[^.]*node -e/u, "the template's usage note says what the block opens with");
++});
++
++test("C68 D5 A21/X15: the test-first paragraph asks for one RED artefact per slice from a RED run that failed on missing behaviour, and says a harness error is recorded as red-harness-error", async () => {
++  const { testFirstEvidenceParagraph } = await buildLib();
++  const text = testFirstEvidenceParagraph({ criterion: "AC-1", paths: ["plugins/x/y.mjs", "plugins/x/y.test.mjs"], check: "scripts/check.mjs" });
++  assert.match(text, /one RED artefact per slice/u);
++  assert.match(text, /missing behaviour/u);
++  assert.match(text, /`require` in an ES module/u);
++  assert.match(text, /red-harness-error/u);
++  assert.match(text, /never a gate/u, "it stays a record");
++});
++
++// C68 D5 (R13): `set-phase --verify-command` refuses `node --test <directory>` (Node 24 fails with "Cannot find module"), and a briefing DoD command with that form passed.
++// The same rule now applies to the package's targeted check commands.
++test("C68 D5 R13: a targeted check `node --test <directory>` is refused with DBG-CHECK-NODE-TEST-DIRECTORY, a file, a glob and several files are not", async () => {
++  const { validateBriefingPackage } = await buildLib();
++  const base = packageFixture().pkg;
++  const refuses = (targeted, options) => { try { validateBriefingPackage({ ...base, targeted }, options); return null; } catch (error) { return error; } };
++  for (const command of ["node --test plugins/x/lib/", "node --test plugins/x/lib\\", "node --test \"plugins/x/lib/\"", "node.exe --test 'tests/'"]) {
++    const error = refuses([command]);
++    assert.equal(error?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", command);
++    assert.match(error.message, /Node 24/u);
++    assert.match(error.message, /node --test "[^"]*\*\*\/\*\.test\.mjs"/u, "the repair names the glob form");
++    assert.match(error.message, /repair: /u);
++  }
++  const probe = { exists: () => true, isDirectory: (rel) => rel === "tests" };
++  assert.equal(refuses(["node --test tests"], probe)?.code, "DBG-CHECK-NODE-TEST-DIRECTORY", "an existing directory without a trailing slash, judged by the probe the caller supplies");
++  assert.equal(refuses(["node --test tests/a.test.mjs"], probe), null, "a file passes");
++  assert.equal(refuses(["node --test \"tests/**/*.test.mjs\""], probe), null, "a glob passes");
++  assert.equal(refuses(["node --test tests/a.test.mjs tests/b.test.mjs"]), null, "several files pass");
++  assert.equal(refuses(["node --test --test-timeout=600000 tests/a.test.mjs"]), null, "a flag before a file passes");
++  assert.equal(refuses(["node scripts/check.mjs"]), null, "another command is not judged");
++});
++
+ test("C30J-J18 two builds are byte-identical, the block is covered by the digest, and one changed block byte fails the verification", async () => {
+   const { runDispatchBriefing } = await lib();
+   const { verifyGeneratedBriefing } = await buildLib();
+diff --git a/plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs b/plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs
+index a3406fb06..4f413a1f6 100644
+--- a/plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs
+@@ -1,15 +1,30 @@
+ #!/usr/bin/env node
+ // SPDX-License-Identifier: SUL-1.0
+ /** Read-only CLI for the legacy Goldfish exact-path Git command preview. */
++import { readFileSync } from "node:fs";
+ import { fileURLToPath } from "node:url";
+ import { resolve } from "node:path";
+ import { createGoldfishCommitCommandFlow } from "../lib/goldfish-commit-command-flow.mjs";
++import { finishedCommitMessageFindings } from "../lib/commit-message-policy.mjs";
+ import { normalizeDispatchRecordPath } from "../lib/dispatch-record.mjs";
+ 
+-export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2)) {
+-  const single = new Set(["--task-id", "--type", "--scope", "--summary"]);
++/** C68 D5 (X8): the file the commit will read (-F) is checked here, read-only, before the commit command is handed out. */
++function checkMessageFile(result, file, root) {
++  const refuse = (code, extra = {}) => ({ ok: false, code, steps: [], ...extra });
++  if (file !== result.messagePath) return refuse("GF-COMMAND-MESSAGE-FILE-PATH", { hint: `--message-file must be exactly ${result.messagePath}, the file the commit step reads` });
++  let text;
++  try { text = readFileSync(resolve(root, file), "utf8"); } catch { return refuse("GF-COMMAND-MESSAGE-FILE-UNREADABLE", { hint: `write the printed message to ${file} with the Write tool, then run this command again with --message-file ${file}` }); }
++  const findings = finishedCommitMessageFindings(text, { requireMarker: true, requireDispatch: true }).findings;
++  if (findings.length > 0) return refuse("GF-COMMAND-MESSAGE-FILE-POLICY", { findings, hint: `${file} would be refused at the commit; replace its content with the printed message` });
++  if (text !== result.message) return refuse("GF-COMMAND-MESSAGE-FILE-DRIFT", { hint: `${file} passes the policy but differs from the printed message; replace its content with the printed message exactly` });
++  return { ...result, messageFile: { path: file, verified: true } };
++}
++
++export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2), { root = process.cwd() } = {}) {
++  const single = new Set(["--task-id", "--type", "--scope", "--summary", "--message-file"]);
+   const repeated = new Set(["--body", "--path"]);
+   const values = { bodyParagraphs: [], paths: [] };
++  let messageFile;
+   const seen = new Set();
+   for (let index = 0; index < argv.length; index += 2) {
+     const flag = argv[index];
+@@ -22,6 +37,7 @@ export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2)) {
+     else if (flag === "--task-id") values.taskId = value;
+     else if (flag === "--type") values.type = value;
+     else if (flag === "--scope") values.scope = value;
++    else if (flag === "--message-file") messageFile = value;
+     else values.summary = value;
+   }
+   // PRODSORT: the canonical order is fixed, so normalize it here instead of refusing.
+@@ -30,6 +46,7 @@ export function runGoldfishCommitCommandFlow(argv = process.argv.slice(2)) {
+     try { return normalizeDispatchRecordPath(path, "commit path"); } catch { return path; }
+   }).sort();
+   const result = createGoldfishCommitCommandFlow(values);
++  if (result.ok && messageFile !== undefined) return checkMessageFile(result, messageFile, root);
+   return !result.ok && result.code === "GF-COMMAND-INPUT" ? { ...result, hint: INPUT_HINT } : result;
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs b/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs
+index b22ee2fb8..c886ead11 100644
+--- a/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs
+@@ -95,6 +95,41 @@ test("CLI maps repeated body/path flags exactly and never executes Git", () => {
+     "GF-COMMAND-CLI-ARGUMENTS");
+ });
+ 
++// C68 D5 (X8): the first Goldfish commit was refused GIT-03-DISPATCH-MISSING because the message file the agent wrote by hand lacked the trailer block.
++// The producer checks the trailer set against the commit-message policy before it prints the commit command, and with --message-file it checks the file
++// the commit will read (-F), so the refusal arrives from a read-only producer instead of from the commit.
++test("C68 D5 X8: the producer reports the policy-checked trailer set it printed, and --message-file checks the written file against that policy before the commit command is handed out", () => {
++  const generated = createGoldfishCommitCommandFlow(input);
++  assert.deepEqual(generated.messageCheck.findings, []);
++  assert.deepEqual(generated.messageCheck.trailers.map((entry) => `${entry.key}: ${entry.value}`), ["Dispatch: GF-42 (goldfish)", "AI-Assisted: true"]);
++  const root = mkdtempSync(join(tmpdir(), "gf-flow-"));
++  try {
++    const args = ["--task-id", input.taskId, "--type", input.type, "--scope", input.scope, "--summary", input.summary,
++      ...input.bodyParagraphs.flatMap((body) => ["--body", body]), ...input.paths.flatMap((path) => ["--path", path])];
++    const missing = runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root });
++    assert.equal(missing.ok, false);
++    assert.equal(missing.code, "GF-COMMAND-MESSAGE-FILE-UNREADABLE");
++    assert.deepEqual(missing.steps, [], "no commit command is handed out while the file is missing");
++    mkdirSync(join(root, "scratch", "commit-msg"), { recursive: true });
++    const write = (text) => writeFileSync(join(root, generated.messagePath), text);
++    write(generated.message.replace("Dispatch: GF-42 (goldfish)\n", ""));
++    const noDispatch = runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root });
++    assert.equal(noDispatch.code, "GF-COMMAND-MESSAGE-FILE-POLICY");
++    assert.ok(noDispatch.findings.some((finding) => finding.code === "GIT-03-DISPATCH-MISSING"), JSON.stringify(noDispatch.findings));
++    assert.deepEqual(noDispatch.steps, []);
++    write(`${generated.message.trimEnd()}\nCo-Authored-By: Claude <noreply@anthropic.com>\n`);
++    assert.equal(runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root }).code, "GF-COMMAND-MESSAGE-FILE-POLICY");
++    write(`${generated.message.replace("handle a quoted value", "handle another value")}`);
++    assert.equal(runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root }).code, "GF-COMMAND-MESSAGE-FILE-DRIFT", "a policy-clean file that differs from the printed message is a drift, not a pass");
++    write(generated.message);
++    const checked = runGoldfishCommitCommandFlow([...args, "--message-file", generated.messagePath], { root });
++    assert.equal(checked.ok, true, JSON.stringify(checked));
++    assert.equal(checked.steps.length, 2);
++    assert.deepEqual(checked.messageFile, { path: generated.messagePath, verified: true });
++    assert.equal(runGoldfishCommitCommandFlow([...args, "--message-file", "scratch/commit-msg/other.txt"], { root }).code, "GF-COMMAND-MESSAGE-FILE-PATH");
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("ALF-C-I03 AC-137: the template states that --summary and --body are mandatory and omitting either gives GF-COMMAND-INPUT", () => {
+   const base = ["--task-id", input.taskId, "--type", input.type, "--scope", input.scope];
+   const pathArgs = input.paths.flatMap((path) => ["--path", path]);
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index 124458776..7a95a1617 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -122,10 +122,13 @@ function readAsideBinding(commonDir, dispatchId) {
+  * six hours with no stop outcome, stop failure or dispatch record). A child whose latest stop outcome is a budget checkpoint awaits a decision and
+  * executes nothing, so it does not count: two checkpointed slices must stay landable one after the other.
+  */
+-function otherRunningDispatches(root, commonDir, pendings, own) {
++function otherRunningDispatches(root, commonDir, pendings, own, ownScope = null) {
+   const ids = [];
+   for (const entry of runningGoldfishDispatches({ root })) {
+     if (entry.dispatchId === own) continue;
++    // C68 D5 (R2/X5): a running dispatch whose reserved scope (allowed, check and dependency paths) is disjoint from the landing's own paths does not block
++    // it: its own host commit accepts a HEAD advance that touches none of its paths. An unknown own scope keeps the refusal.
++    if (ownScope !== null && ownScope.length > 0 && !entry.scope.some((reserved) => ownScope.some((path) => scopesTouch(reserved, path)))) continue;
+     const createdAtMs = Math.max(...pendings.filter((p) => p.dispatchId === entry.dispatchId).map((p) => p.createdAtMs), 0);
+     const stopped = createdAtMs > 0 ? readNativeGoldfishStopOutcome({ commonDir, dispatchId: entry.dispatchId, after: new Date(createdAtMs).toISOString() }) : null;
+     if (stopped?.status !== "checkpoint-recorded") ids.push(entry.dispatchId);
+@@ -338,12 +341,12 @@ export function plan(options) {
+   // C33-FR1 (T17 (1), T23 (3)): this recovery is a commit, it moves HEAD, and a write Goldfish that still runs then fails its own host commit with
+   // native-concurrent-unowned-head. A landing that makes no commit (`landed`: already recovered, or only the record is left) disturbs nobody.
+   if (source && dispatchId && landed === null) {
+-    const running = otherRunningDispatches(root, commonDir, pendings, dispatchId);
++    const running = otherRunningDispatches(root, commonDir, pendings, dispatchId, [...allowed, ...paths]);
+     if (running.length > 0) {
+       const ids = running.join(", ");
+       const waits = running.map((id) => hostCommitWaitCommand({ root, dispatchId: id, after: new Date().toISOString() })
+         ?? `wait-host-commit.mjs --root <root> --dispatch ${id} --after <ISO time now>`).join(" ; ");
+-      refusals.push(refuse("GHCR-OTHER-GOLDFISH-RUNNING", `write dispatch ${ids} still runs (no stop outcome, no stop failure, no dispatch record yet): this recovery commits and moves HEAD, and a running dispatch then fails its own host commit with native-concurrent-unowned-head (rule: no recovery commit while another write Goldfish runs)`,
++      refusals.push(refuse("GHCR-OTHER-GOLDFISH-RUNNING", `write dispatch ${ids} still runs (no stop outcome, no stop failure, no dispatch record yet): this recovery commits and moves HEAD, and a running dispatch then fails its own host commit with native-concurrent-unowned-head (rule: no recovery commit while another write Goldfish runs on the same paths)`,
+         `wait for it to stop in this same turn: ${waits}; then plan again: ${commandLine("plan", root, options, dispatchId)}. A pending state that no stop ever ends leaves this reading after six hours`));
+     }
+   }
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index 846f0e5a8..48efac807 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -323,7 +323,7 @@ const addPending = (root, dispatchId, over = {}, state = {}) => {
+   mkdirSync(dir, { recursive: true });
+   writeFileSync(join(dir, `pending-claude-${dispatchId}.json`), `${JSON.stringify({
+     schema: "pipeline.native-goldfish-host-state.v1", runner: "claude", sessionId: `s-${dispatchId}`, toolUseId: `toolu_${dispatchId}`, createdAtMs: Date.now(),
+-    binding: { dispatchId, candidateCommit: git(root, "rev-parse", "HEAD"), allowedPaths: ["elsewhere/y.txt"], ...over }, ...state })}\n`);
++    binding: { dispatchId, candidateCommit: git(root, "rev-parse", "HEAD"), allowedPaths: ["allowed/x.txt"], ...over }, ...state })}\n`);
+ };
+ const diagnostics = (root) => join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-diagnostics");
+ 
+@@ -351,6 +351,32 @@ test("C33-FR1 T17 (1)/T23 (3): plan and apply refuse while another write Goldfis
+   } finally { cleanup(root); }
+ });
+ 
++// C68 D5 (R2/X5): the refusal exists because a landing moves HEAD under a running dispatch of the SAME files. A running dispatch with a disjoint reserved scope
++// does not block the landing (its own host commit accepts an ordinary disjoint HEAD advance); an overlapping scope still refuses.
++test("C68 D5 R2/X5: a landing is admitted while another dispatch runs with a disjoint reserved scope; an overlapping scope (or a briefed check path of it) still refuses", () => {
++  const { root, head } = fixture();
++  try {
++    addPending(root, OTHER, { allowedPaths: ["elsewhere/y.txt"] });
++    const plan = run(root, "plan", "--dispatch-id", DISPATCH);
++    assert.equal(plan.status, 0, JSON.stringify(plan.json));
++    assert.equal(plan.json.status, "ready");
++    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", plan.json.planSha256);
++    assert.equal(applied.status, 0, JSON.stringify(applied.json));
++    assert.equal(commitCount(root), 2, "the landing committed while the disjoint dispatch still runs");
++    assert.notEqual(git(root, "rev-parse", "HEAD"), head);
++  } finally { cleanup(root); }
++  for (const over of [{ allowedPaths: ["allowed/x.txt"] }, { allowedPaths: ["allowed"] },
++    { allowedPaths: ["elsewhere/y.txt"], itemDelivery: { checks: [{ path: "elsewhere/y.test.mjs", dependencies: ["allowed/new.txt"] }] } }]) {
++    const second = fixture();
++    try {
++      addPending(second.root, OTHER, over);
++      const refused = run(second.root, "plan", "--dispatch-id", DISPATCH);
++      assert.equal(refused.json.code, "GHCR-OTHER-GOLDFISH-RUNNING", JSON.stringify(over));
++      assert.equal(commitCount(second.root), 1);
++    } finally { cleanup(second.root); }
++  }
++});
++
+ test("C33-FR1: a plan that was ready when nothing ran is refused at apply, with its valid digest, once a sibling started; nothing is committed", () => {
+   const { root, head } = fixture();
+   try {
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index 25b40ad54..e4d42c5a6 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -22,6 +22,7 @@ import { writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import { deriveCriticDeltaTargets } from "../lib/critic-delta-targets.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { buildDesignReviewBriefing } from "../lib/design-review-briefing.mjs";
++import { BRIEFING_PACKAGE_FIELDS_HELP, briefingPackageSkeleton } from "../lib/dispatch-briefing-build.mjs";
+ 
+ export const DISPATCH_PREPARATION_SCHEMA = "pipeline.dispatch-preparation.v1";
+ const HERE = dirname(fileURLToPath(import.meta.url));
+@@ -35,21 +36,24 @@ const SOURCE_READER_CHECKER = ["harness", "scripts", "check-doc-reader-binding.m
+ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
+ 
+ export const PREPARE_DISPATCH_HELP = `Usage:
+-  node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--out scratch/<briefing>.md] [--no-goldfish-running]
++  node <plugin-root>/scripts/prepare-dispatch.mjs goldfish --root <root> --package <package.json> [--package <package.json>]... [--out scratch/<briefing>.md] [--no-goldfish-running]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic --root <root> --spec <path> --base <ref> --candidate <full commit id> [--guardrail <path>]... [--evidence <path>]...
+        [--task-id <id>] [--prior-critic <path>] [--delta-request <path>] [--correction-input-bindings <file>] [--registration-commit <full commit id>] [--successor-of <feature-id>] [--label <name> -- <check command> <args>]
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-fill --root <root> --briefing <path> --fill NAME=value [--fill NAME=value]...
+   node <plugin-root>/scripts/prepare-dispatch.mjs critic-pointer --root <root> --briefing <final path>
+   node <plugin-root>/scripts/prepare-dispatch.mjs design-review --root <root> --feature <id> --prd <path> --spec <path> [--companion <path>]... [--previous <receipt>] [--previous-commit <sha>] [--out scratch/<file>.md]
+   node <plugin-root>/scripts/prepare-dispatch.mjs reader-review --root <root> --feature <id> --candidate <full commit id> [--previous-round <id>] [--previous-commit <full commit id>]
++  node <plugin-root>/scripts/prepare-dispatch.mjs <verb> --print-template
+   node <plugin-root>/scripts/prepare-dispatch.mjs --help | -h
+ 
++--print-template prints the JSON skeleton of the verb's input (for goldfish: the package file; for the others: their flags) and runs nothing; --root is not needed.
+ Prints one JSON object of schema ${DISPATCH_PREPARATION_SCHEMA}: status "ready" (exit 0), "commit-required" or "stopped" (exit 2).
+ "next" names the call to make; "stop" keeps the failed step's own code and repair. This command starts no child and never commits, pushes, signs or approves.
+ 
+ goldfish: probes the package and reports ALL failures at once, builds the briefing, and on Codex also runs the native preparation.
+   The package fields are listed by: node <plugin-root>/scripts/dispatch-briefing.mjs --help
+-  --out defaults to scratch/<package name>.briefing.md. --no-goldfish-running says that no Goldfish is running: only then does a pending
++  Several --package files are prepared one after the other in ONE call (each through the full single-package path, so a second parallel call never meets the lock the first holds); the
++  output then carries "batch", one entry per package, and --out is refused. --out defaults to scratch/<package name>.briefing.md. --no-goldfish-running says that no Goldfish is running: only then does a pending
+   registry heal run, once. Without it, the heal command is returned in "beforeDispatch".
+ critic: with --label, runs the check command as Critic diagnostic evidence under the Spec's evidence directory, registers it and stops once with
+   "commit-required": commit exactly commitPaths in one evidence-only commit, then run the identical command again. Without --label, pass existing --evidence.
+@@ -74,7 +78,19 @@ function usageRepair(verb) {
+   if (at < 0) return `every verb and flag: ${HELP_COMMAND}`;
+   let end = at + 1;
+   while (lines[end]?.startsWith("       [")) end += 1;
+-  return `usage: ${lines.slice(at, end).map((line) => line.trim()).join(" ")} ; every verb and flag: ${HELP_COMMAND}`;
++  return `usage: ${lines.slice(at, end).map((line) => line.trim()).join(" ")} ; skeleton: prepare-dispatch.mjs ${verb} --print-template ; every verb and flag: ${HELP_COMMAND}`;
++}
++
++const TEMPLATE_SCHEMA = "pipeline.prepare-dispatch-template.v1";
++const REPEATED_FLAGS = { critic: { "--guardrail": ["<path>"], "--evidence": ["<path>"] }, "critic-fill": { "--fill": ["<NAME=value>"] }, "design-review": { "--companion": ["<path>"] }, goldfish: { "--package": ["<package.json>"] } };
++/** C68 D5 (A1): the JSON skeleton of one verb's input, without running anything. goldfish: the package file; every other verb: its flags with their value slots. */
++function printTemplate(verb) {
++  const flags = Object.fromEntries(Object.entries(SINGLE_FLAGS[verb]).map(([flag, key]) => [flag, `<${key}>`]));
++  const skeleton = verb === "goldfish" ? briefingPackageSkeleton() : { ...flags, ...(REPEATED_FLAGS[verb] ?? {}) };
++  const lines = PREPARE_DISPATCH_HELP.split("\n");
++  const at = lines.findIndex((line) => line.startsWith(`  node <plugin-root>/scripts/prepare-dispatch.mjs ${verb} `));
++  return outcome(verb, "ready", { template: { schema: TEMPLATE_SCHEMA, kind: verb === "goldfish" ? "package-file" : "flags", skeleton, usage: at < 0 ? null : lines[at].trim(),
++    notes: verb === "goldfish" ? [BRIEFING_PACKAGE_FIELDS_HELP, "write the object to a file under scratch/ and pass it as --package"] : ["replace each <slot> with a value; a flag that holds a list is repeated once per entry"] } });
+ }
+ 
+ const lastJson = (text) => {
+@@ -147,6 +163,22 @@ export function prepareGoldfishDispatch({ root, packagePath, out = null, noGoldf
+   return outcome(verb, "ready", { ...common, next: built.value.dispatchCall ?? null });
+ }
+ 
++/**
++ * C68 D5 (A3): several packages in one call. One process prepares them one after the other, each through the whole single-package path (probe, heal, build, the Codex
++ * preparation), so no package skips a check and no two preparations of this call ever meet each other's registry lock. Every package is attempted: the call reports all
++ * of them at once and is "ready" only when every one is.
++ */
++export function prepareGoldfishBatch({ root, packages, noGoldfishRunning = false }, deps = {}) {
++  const batch = packages.map((packagePath) => {
++    const { schema: _schema, verb: _verb, ...entry } = prepareGoldfishDispatch({ root, packagePath, noGoldfishRunning }, deps);
++    return { package: packagePath, ...entry };
++  });
++  const refused = batch.filter((entry) => entry.status !== "ready");
++  if (refused.length === 0) return outcome("goldfish", "ready", { batch });
++  return outcome("goldfish", "stopped", { stop: { step: "batch", code: "PREP-BATCH-PARTIAL", reason: `${refused.length} of ${batch.length} packages stopped (${refused.map((entry) => entry.package).join(", ")}); the others are prepared`,
++    repair: "fix the stopped packages named in batch[].stop and run the identical command again; a prepared briefing is rebuilt from its package and never edited" }, batch });
++}
++
+ const gitOutput = (run, argv) => { const result = run("git", argv); return result.status === 0 ? String(result.stdout ?? "").trim() : ""; };
+ const recordedDiagnosticCandidate = (path, read) => { try { return JSON.parse(read(path, "utf8"))?.candidate?.commit ?? null; } catch { return null; } };
+ 
+@@ -603,14 +635,18 @@ export function parsePrepareDispatchArgv(argv) {
+   if (!["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(verb)) return { error: `the verbs are goldfish, critic, critic-fill, critic-pointer, design-review and reader-review; got ${JSON.stringify(verb ?? null)}` };
+   const split = argv.indexOf("--");
+   const flags = split < 0 ? argv.slice(1) : argv.slice(1, split);
+-  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], command: split < 0 ? [] : argv.slice(split + 1) };
++  const options = { verb, guardrails: [], evidence: [], fills: [], companions: [], packages: [], command: split < 0 ? [] : argv.slice(split + 1) };
+   for (let index = 0; index < flags.length; index += 1) {
+     const flag = flags[index];
+     if (verb === "goldfish" && flag === "--no-goldfish-running") { options.noGoldfishRunning = true; continue; }
++    if (flag === "--print-template") { options.printTemplate = true; continue; }
+     const value = flags[index + 1];
+     if (value === undefined || value.startsWith("--")) return { error: `${flag} needs a value` };
+     index += 1;
+-    if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
++    if (verb === "goldfish" && flag === "--package") {
++      if (options.packages.includes(value)) return { error: `--package ${value} was given twice` };
++      options.packages.push(value);
++    } else if (verb === "critic" && flag === "--guardrail") options.guardrails.push(value);
+     else if (verb === "critic" && flag === "--evidence") options.evidence.push(value);
+     else if (verb === "critic-fill" && flag === "--fill") options.fills.push(value);
+     else if (verb === "design-review" && flag === "--companion") options.companions.push(value);
+@@ -621,6 +657,9 @@ export function parsePrepareDispatchArgv(argv) {
+       options[key] = value;
+     }
+   }
++  if (options.printTemplate === true) return { options: { ...options, ...(options.root === undefined ? {} : { root: resolve(options.root) }) } };
++  if (options.packages.length === 1) options.packagePath = options.packages[0];
++  if (options.packages.length > 1 && options.out !== undefined) return { error: "--out names one briefing and is refused with several --package files (each briefing defaults to scratch/<package name>.briefing.md)" };
+   if (options.root === undefined) return { error: "--root is required" };
+   return { options: { ...options, root: resolve(options.root) } };
+ }
+@@ -628,6 +667,8 @@ export function parsePrepareDispatchArgv(argv) {
+ export function runPrepareDispatch(argv, deps = {}) {
+   const parsed = parsePrepareDispatchArgv(argv);
+   if (parsed.error !== undefined) return stopped(["critic", "critic-fill", "critic-pointer", "design-review", "reader-review"].includes(argv[0]) ? argv[0] : "goldfish", "arguments", { code: "PREP-ARGUMENT", reason: parsed.error, repair: usageRepair(argv[0]) }, "PREP-ARGUMENT");
++  if (parsed.options.printTemplate === true) return printTemplate(parsed.options.verb);
++  if (parsed.options.packages.length > 1) return prepareGoldfishBatch(parsed.options, deps);
+   if (parsed.options.verb === "critic-fill") return prepareCriticFill(parsed.options, deps);
+   if (parsed.options.verb === "critic-pointer") return prepareCriticPointer(parsed.options, deps);
+   if (parsed.options.verb === "design-review") return prepareDesignReviewDispatch(parsed.options, deps);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+index 5481ba77d..95a6cacce 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.test.mjs
+@@ -853,3 +853,62 @@ test("C66-READER-PREP: an unknown candidate stops; archived checker copies never
+   assert.equal(ambiguous.status, "stopped", JSON.stringify(ambiguous));
+   assert.equal(ambiguous.stop.code, "PREP-READER-CHECKER-AMBIGUOUS");
+ });
++
++// C68 D5 (A3, A1): several packages in ONE call, prepared one after the other by the one process (so the parallel second call never meets the ruleset lock the first
++// holds), and the JSON skeleton of every verb on request.
++test("C68 D5 A3: several --package files are prepared in one call, in order, each through the full single-package path; one refusal does not hide the others", () => {
++  const steps = stub({ "dispatch-briefing.mjs probe": (count) => (count === 2 ? no({ ready: false, findings: [{ code: "B-BAD", message: "second", repair: "fix b" }], warnings: [] }) : ok(READY)), "dispatch-briefing.mjs build": ok(BUILT) });
++  const deps = { ...withRunner("claude"), runCommand: steps.runCommand };
++  const result = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json", "--package", "scratch/c.package.json"], deps);
++  assert.equal(result.verb, "goldfish");
++  assert.equal(result.status, "stopped", "any refused package makes the call stopped");
++  assert.deepEqual(result.batch.map((entry) => entry.status), ["ready", "stopped", "ready"]);
++  assert.deepEqual(result.batch.map((entry) => entry.package), ["scratch/a.package.json", "scratch/b.package.json", "scratch/c.package.json"]);
++  assert.equal(result.batch[0].briefing, "scratch/a.briefing.md");
++  assert.equal(result.batch[2].briefing, "scratch/c.briefing.md");
++  assert.equal(result.batch[1].stop.code, "B-BAD", "the failed step keeps its own code");
++  assert.deepEqual(steps.keys(), ["dispatch-briefing.mjs probe", "dispatch-briefing.mjs build", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs probe", "dispatch-briefing.mjs build"],
++    "strictly one package after the other; the refused package runs no build");
++  const allReady = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
++  const ready = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json"], { ...withRunner("claude"), runCommand: allReady.runCommand });
++  assert.equal(ready.status, "ready");
++  assert.equal(ready.batch.length, 2);
++});
++
++test("C68 D5 A3: the batch refuses --out, a repeated package and keeps the single form exactly as it was", () => {
++  const out = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/b.package.json", "--out", "scratch/x.md"], {});
++  assert.equal(out.status, "stopped");
++  assert.equal(out.stop.code, "PREP-ARGUMENT");
++  assert.match(out.stop.reason, /--out/u);
++  const twice = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json", "--package", "scratch/a.package.json"], {});
++  assert.equal(twice.stop.code, "PREP-ARGUMENT");
++  assert.match(twice.stop.reason, /twice|same/u);
++  const parsed = parsePrepareDispatchArgv(["goldfish", "--root", ROOT, "--package", "scratch/a.package.json"]);
++  assert.equal(parsed.options.packagePath, "scratch/a.package.json");
++  const steps = stub({ "dispatch-briefing.mjs probe": ok(READY), "dispatch-briefing.mjs build": ok(BUILT) });
++  const single = runPrepareDispatch(["goldfish", "--root", ROOT, "--package", "scratch/w1.json"], { ...withRunner("claude"), runCommand: steps.runCommand });
++  assert.equal(single.batch, undefined, "one package keeps the single-package output");
++  assert.equal(single.briefing, "scratch/w1.briefing.md");
++});
++
++test("C68 D5 A1: every verb prints its JSON skeleton with --print-template (no --root needed, nothing run), and every argument refusal names the flag", () => {
++  for (const verb of ["goldfish", "critic", "critic-fill", "critic-pointer", "design-review", "reader-review"]) {
++    const steps = stub({});
++    const result = runPrepareDispatch([verb, "--print-template"], { runCommand: steps.runCommand });
++    assert.equal(result.status, "ready", `${verb}: ${JSON.stringify(result)}`);
++    assert.equal(result.verb, verb);
++    assert.equal(result.template.schema, "pipeline.prepare-dispatch-template.v1");
++    assert.ok(result.template.skeleton !== null && typeof result.template.skeleton === "object", `${verb}: a JSON skeleton`);
++    assert.equal(steps.calls.length, 0, `${verb}: nothing is run`);
++  }
++  const goldfish = runPrepareDispatch(["goldfish", "--print-template"], {}).template.skeleton;
++  for (const key of ["id", "item", "agentType", "modelId", "check", "title", "ac", "goal", "paths", "context", "targeted"]) assert.ok(key in goldfish, `the package skeleton names ${key}`);
++  const critic = runPrepareDispatch(["critic", "--print-template"], {}).template.skeleton;
++  for (const flag of ["--root", "--spec", "--base", "--candidate"]) assert.ok(flag in critic, `the critic skeleton names ${flag}`);
++  for (const [verb, refusal] of [["goldfish", runPrepareDispatch(["goldfish"], {})], ["critic", runPrepareDispatch(["critic", "--root", ROOT, "--bogus", "x"], {})], ["critic-fill", runPrepareDispatch(["critic-fill", "--root"], {})]]) {
++    assert.equal(refusal.status, "stopped", verb);
++    assert.match(refusal.stop.repair, new RegExp(`${verb} --print-template`, "u"), `${verb}: the refusal names the flag`);
++    assert.ok(bytes(refusal.stop.repair) < REPAIR_LIMIT, `${verb}: the repair stays bounded`);
++  }
++  assert.match(PREPARE_DISPATCH_HELP, /--print-template/u);
++});
+diff --git a/plugins/pipeline-core/scripts/wait-host-commit.mjs b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+index 68aa85287..0847ffe62 100644
+--- a/plugins/pipeline-core/scripts/wait-host-commit.mjs
++++ b/plugins/pipeline-core/scripts/wait-host-commit.mjs
+@@ -88,8 +88,9 @@ function fromOutcome(outcome, waitedSeconds, root, difference = null) {
+       + `(3) the scope must change (a check it may not touch, a path it needs outside its scope): slice-queue.mjs cancel ${id} --started --reason "<why>" --class wrong-premise, `
+       + `then land any diff it left with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, then dispatch a successor briefing under a NEW id (the id binds the queue row); `
+       + `(4) the work is complete except an out-of-scope item: land it with goldfish-host-commit-recover.mjs plan/apply --dispatch-id ${id}, no cancel, and brief the out-of-scope item separately. `
+-      // C33-FR1 (T17 (2), T23 (2)): a landing moves HEAD, so apply refuses (GHCR-OTHER-GOLDFISH-RUNNING) while another write dispatch runs; wait for it first.
+-      + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch runs: wait for that dispatch to stop first.`;
++      // C33-FR1 (T17 (2), T23 (2)): a landing moves HEAD, so apply refuses (GHCR-OTHER-GOLDFISH-RUNNING) while another write dispatch runs on the same paths; wait for it first.
++      // C68 D5 (R2/X5): a running dispatch whose reserved write scope is disjoint from the landing's paths does not block it.
++      + `Landing a complete result, in this order: ${landingSteps(root, id)}. Apply refuses with GHCR-OTHER-GOLDFISH-RUNNING while another write dispatch with an overlapping write scope runs: wait for that dispatch to stop first. A running dispatch with a disjoint write scope does not block the landing.`;
+     return { exitCode: 0, result: { ...common, status: "checkpoint", nextAfter, message: `The child stopped at a budget checkpoint and nothing was committed. Follow the checkpoint route of its hand-back, in this same turn. If you continue this same child, wait for its next stop with --after ${nextAfter}. ${routes} ${outcome.message}`.trim() } };
+   }
+   if (difference !== null) {
+diff --git a/plugins/pipeline-core/templates/prompts/goldfish-task.md b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+index 8ff86b031..80de86e1f 100644
+--- a/plugins/pipeline-core/templates/prompts/goldfish-task.md
++++ b/plugins/pipeline-core/templates/prompts/goldfish-task.md
+@@ -28,7 +28,7 @@ USAGE (Elephant)
+    learned them by being refused, and each refusal cost a retry out of the
+    budget that is also the stop condition. Do not retype the rules here — the
+    copy drifts, which is the defect the generated file exists to remove.
+-   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing.
++   A repeat grammar refusal prints only a short list of admitted shapes; the complete list is the generated "Admitted shell shapes" block of the briefing, which opens with that short list and says that inline `node -e` code is refused (write a script file under scratch/ instead).
+ 1. **One briefing, one independently verifiable outcome — or one coherent
+    correction assignment for a frozen batch.** The item owner receives analysis,
+    test cases, implementation and targeted checks together. Do not split those
