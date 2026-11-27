@@ -297,10 +297,12 @@ approving human's terminal from the start (`po-approval-gate.mjs`, the
 agent-facing control plane, deliberately cannot reach it at all — same as
 `setup`/`approve`/`approve-critical`/`sign-intent`). The agent still
 constructs the exact command and computes `--subject-sha256`; the PO copies
-it, types `approve` at the confirmation prompt (which states the action kind,
-candidate commit/tree, subject digest, feature id and expiry, and explicitly
-what the approval does *not* cover, before asking for the passphrase — ADR-0061
-Decision 4), and enters the OpenSSL passphrase. That is the entire human part.
+it, reads the disclosure (which states the action kind, candidate commit/tree,
+subject digest, feature id and expiry, and explicitly what the approval does
+*not* cover, before asking for the passphrase — ADR-0061 Decision 4), and
+enters the OpenSSL passphrase. No typed `approve` is asked for: the passphrase
+of the protected key is the one human act (`docs/po-human-approval.md`). That is
+the entire human part.
 
 **This signing step needs a real, attended terminal window — never an
 in-session `!` route.** OpenSSL runs its own interactive passphrase prompt on
@@ -368,8 +370,8 @@ feature's `forCommit` must be an ancestor of the candidate. Anything missing, am
 before. With an active feature nothing changes.
 
 `authorize-critical` also accepts `--kind release-preflight` — the release
-gate's consent, produced by the identical three-act ceremony above (copy the
-command, type `approve`, enter the passphrase), never a fourth ritual. The
+gate's consent, produced by the identical ceremony above (copy the command,
+read the disclosure, enter the passphrase), never a further ritual. The
 only difference from the `push` example: this kind adds an additive,
 kind-agnostic `--subject <repo-relative path>` flag, so the confirmation
 decodes the release version, base commit, lifecycle feature/manifest and

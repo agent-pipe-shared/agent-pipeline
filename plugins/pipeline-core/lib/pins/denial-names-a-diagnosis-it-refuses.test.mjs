@@ -166,6 +166,8 @@ check('DND006', 'inventory: the denial texts that name a command are exactly the
   assert.deepEqual(namedCommandHits(), [
     'hooks/guard-git.mjs :: then run: node',
     'hooks/guard-push.mjs :: Run: node',
+    // Admitted (DND015): the post-compact stale-handover line names the exact no-argument `update-public-handover` verb.
+    'hooks/post-compact-reground.mjs :: Run `pipeline-state.mjs',
     'lib/guard/bootstrap-receipt.mjs :: Run exactly: node',
     'lib/guard/devplan-shell-lane.mjs :: run `node',
     'lib/guard/dispatch-record-lane.mjs :: use plugins/pipeline-core/scripts/capture-evidence.mjs',
@@ -261,6 +263,13 @@ check('DND014', 'G20-20: the session-authority diagnosis every SDC refusal names
     const command = `node "${script}" ${verb} --root ${root}${rest.length ? ` ${rest.join(' ')}` : ''}`;
     assert.equal(isSanctionedLifecycleCommand(command, root, {}), false, `mutating or malformed verb admitted: ${tail}`);
   }
+});
+
+check('DND015', 'post-compact reground: the stale-handover line names update-public-handover in exactly the no-argument shape the shell lane admits', () => {
+  const source = readFileSync(join(pluginDir, 'hooks', 'post-compact-reground.mjs'), 'utf8');
+  assert.ok(source.includes('Run `pipeline-state.mjs update-public-handover` to refresh it'), 'the stale-handover line no longer names the verb as pinned');
+  assert.equal(isSanctionedLifecycleCommand(`node "${script}" update-public-handover`, root, {}), true, 'the named verb is refused');
+  assert.equal(isSanctionedLifecycleCommand(`node "${script}" update-public-handover --extra`, root, {}), false, 'an argument widens the admitted shape');
 });
 
 registerTestCaseCompletion({ cases, fd: 3, maxBytes: 65536 });

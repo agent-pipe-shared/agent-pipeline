@@ -46,12 +46,11 @@ author question and the rule before consent exists (no deliverable file) are in
 Status `hook-provisioning-required` or `hook-refresh-required` (Elephant only)
 carries a mutating `nextAction`: execute it once as
 `references/onboarding-recovery.md` states; Goldfish and Critic never execute it.
-A soft `plugin-refresh-required` caused only by the version mismatch with stale
-hooks carries the same one refresh action: execute it once, rerun the preflight,
-then continue under the soft status (it stays soft; the reference states the case).
+A soft `plugin-refresh-required` caused only by a version mismatch with stale
+hooks carries the same one refresh action (the reference states that case).
 
-Status `windows-authority-unavailable` stops bootstrap. Present its closed
-causes using `references/onboarding-recovery.md`; never execute an ACL repair.
+Status `windows-authority-unavailable` stops bootstrap: present its closed
+causes per `references/onboarding-recovery.md`; never execute an ACL repair.
 
 Status `plugin-attestation-required` is a closed hard recovery, never the
 soft `plugin-refresh-required` advisory. For Codex, execute only the exact typed
@@ -210,8 +209,7 @@ line:
 
 A pristine project, a first `kickoff plan`, material design input, or a design
 package about to be created or promoted: load `references/kickoff-design.md`
-first (a fresh repository on an `intake-*`/`bootstrap-binding-required` status:
-`references/intake-generate-design.md`).
+first (an `intake-*` status: `references/intake-generate-design.md`).
 
 Three of its rules are stated here as well, because a session that never loads
 it is still bound by them. No artifact of a pristine project is written before

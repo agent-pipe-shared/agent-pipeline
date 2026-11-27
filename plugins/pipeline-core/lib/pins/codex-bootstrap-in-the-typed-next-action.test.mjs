@@ -124,6 +124,10 @@ test("refuted premise: the fresh-host bootstrap typed next action does not fold 
   assert.deepEqual(mentions, [
     "lib/guard-maintenance-window-kernel-paths-b.mjs",
     `scripts/${SCRIPT}`,
+    // The coordinator is part of the design-course producer route: it only reports the Codex readiness route as
+    // `route-available` in the design-course readback, never in the fresh-host bootstrap or preflight next action
+    // (the preflight assertion below still pins that).
+    "scripts/design-course-coordinator.mjs",
     "scripts/design-course-session.mjs",
   ], "only the script itself, its design-course producer route and the maintenance-window allowlist may name it");
   const preflight = readFileSync(join(PLUGIN_ROOT, "scripts", "pipeline-start-preflight.mjs"), "utf8");
