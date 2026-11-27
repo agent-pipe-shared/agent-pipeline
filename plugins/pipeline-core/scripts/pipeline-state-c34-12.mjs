@@ -44,7 +44,7 @@ import { PLAN_APPROVAL_BRIEFING_CHANGE_KINDS, criticalProofRefusalHint } from ".
 
 export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) {
   const kind = CRITIC_ACKNOWLEDGEMENT_KIND;
-  const refuse = (code) => { console.error(`Error: approve-critic-acknowledgement refused (${code}).${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.")}`); return 2; };
+  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-critic-acknowledgement refused (${code}).${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
   const configured = criticalProofWaiverFor(dir, kind);
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
@@ -92,7 +92,7 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) 
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code);
+  if (!verified.ok) return refuse(verified.code, "", verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
@@ -117,7 +117,7 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) 
  */
 export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
   const kind = SPEC_ADDENDUM_KIND;
-  const refuse = (code, detail = "") => { console.error(`Error: approve-spec-addendum refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.")}`); return 2; };
+  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-spec-addendum refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
   const configured = criticalProofWaiverFor(dir, kind);
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
@@ -161,7 +161,7 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code);
+  if (!verified.ok) return refuse(verified.code, "", verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
@@ -192,7 +192,7 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
  */
 export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps }) {
   const kind = GATE_CHANGE_ACKNOWLEDGEMENT_KIND;
-  const refuse = (code, detail = "") => { console.error(`Error: approve-gate-change-acknowledgement refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.")}`); return 2; };
+  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-gate-change-acknowledgement refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
   const configured = criticalProofWaiverFor(dir, kind);
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
@@ -234,7 +234,7 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code);
+  if (!verified.ok) return refuse(verified.code, "", verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
@@ -258,7 +258,7 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
  */
 export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
   const kind = MAINTENANCE_RED_ACKNOWLEDGEMENT_KIND;
-  const refuse = (code, detail = "") => { console.error(`Error: approve-maintenance-red-check refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.")}`); return 2; };
+  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-maintenance-red-check refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
   const configured = criticalProofWaiverFor(dir, kind);
   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
   const waived = configured.waived === true;
@@ -297,7 +297,7 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
   }
   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
-  if (!verified.ok) return refuse(verified.code);
+  if (!verified.ok) return refuse(verified.code, "", verified.cause);
   const priorConsumption = base.criticalProofConsumption;
   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)

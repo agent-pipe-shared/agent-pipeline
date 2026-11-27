@@ -739,7 +739,7 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
     flags, now: approvedAt, required: true,
   });
   if (!verified.ok) {
-    console.error(`Error: approve-residual-acceptance refused (${verified.code}).${criticalProofRefusalHint(verified.code)}`);
+    console.error(`Error: approve-residual-acceptance refused (${verified.code}).${criticalProofRefusalHint(verified.code, "", null, verified.cause)}`);
     return 2;
   }
   const priorConsumption = base.criticalProofConsumption;
@@ -796,7 +796,19 @@ export function runApproveResidualAcceptance({ dir, rest, base, now, gitCandidat
 // bridge for a runner that issues no Source return record; the close gate names this command as its one runnable repair. Recorded through the same
 // human-approval route as `feature-package-reconcile` (signature or chat per `gates.human_approval`), into the private approval store, never inferred.
 /** C21B: the cause and the next step behind the two proof refusals that otherwise leave an agent reading plugin source. Empty for every other code. */
-export function criticalProofRefusalHint(code, renewal = "", mirror = null) {
+const EXTERNAL_PATH_CAUSE_HINTS = {
+  "not-absolute": " Cause: not-absolute. A proof path is not an absolute path. Repair: pass each of the three paths exactly as the signing step printed it, as an absolute path.",
+  "inside-repository": " Cause: inside-repository. A proof path lies inside this repository (after symbolic links are resolved). Repair: pass the three files at the external paths the signing step printed, never a copy kept in the project.",
+  "unreadable": " Cause: unreadable. A proof path does not exist or cannot be resolved. Repair: wait until the signing step has written the file, or correct the path to the one it printed.",
+};
+
+/** C67 TB2: `cause` is the typed trigger the CRITICAL-PROOF-EXTERNAL-PATH refusal carried (`verified.cause`); it adds the one repair for that trigger. */
+export function criticalProofRefusalHint(code, renewal = "", mirror = null, cause = undefined) {
+  const base = criticalProofRefusalBase(code, renewal, mirror);
+  return code === "CRITICAL-PROOF-EXTERNAL-PATH" && typeof cause === "string" && Object.hasOwn(EXTERNAL_PATH_CAUSE_HINTS, cause) ? base + EXTERNAL_PATH_CAUSE_HINTS[cause] : base;
+}
+
+function criticalProofRefusalBase(code, renewal, mirror) {
   // Candidate 29 (Codex greenfield run 3, T3): a session mixed one external proof path with two scratch paths. For a kind that
   // admits the repository's scratch mirror (push, Critic acknowledgement, Spec addendum) the hint names both valid forms: all
   // three external paths, or exactly these three mirror paths -- never a mix.

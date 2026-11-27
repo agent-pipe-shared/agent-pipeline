@@ -172,7 +172,7 @@ export function runConfigureVerifyReplaceRoute({ dir, rest, base, now, deps }, i
     prepareCalibrationVerifyCommitTransition, sameJson, writeCalibrationVerifyCommand, completeCalibrationVerifyCommitTransition,
     printVerificationTierCommit } = internals;
   const kind = VERIFY_REPLACEMENT_KIND;
-  const refuse = (code, detail = "") => { console.error(`Error: configure-verify --replace refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.")}`); return 2; };
+  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: configure-verify --replace refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
   // The seam lets the signature leg run on an approved fixture whose plan was approved in chat mode (a later mode switch makes the
   // PO-gate authority stale, CVCT-AUTHORITY-STALE, by design). It can only force the strict proof path, never waive one; production
   // always reads the committed mode.
@@ -230,7 +230,7 @@ export function runConfigureVerifyReplaceRoute({ dir, rest, base, now, deps }, i
       return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
     }
     const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true, waiverFor });
-    if (!verified.ok) return refuse(verified.code);
+    if (!verified.ok) return refuse(verified.code, "", verified.cause);
     const priorConsumption = base.criticalProofConsumption;
     if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
     if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)

@@ -141,7 +141,8 @@ function approvePushAttempt(root, deps, pushTarget = { remote: "origin", destina
     "AC-6: after materializing, the artifact resolves -- the refusal is no longer the artifact-unavailable one");
   // Candidate 29 (Codex run 3, T3): for a push the refusal names both valid forms, the three external paths or exactly the
   // three scratch mirror paths of this repository, never a mix.
-  assert.ok(afterMaterialize.lines.some((line) => /CRITICAL-PROOF-EXTERNAL-PATH\); external proof was not consumed\. The three proof paths are one set, never mixed: either all three external paths .* or all three of this repository's scratch mirror, exactly: --proof-request \S*scratch\/\S+ --proof-authority \S*scratch\/\S+ --proof \S*scratch\/\S+\.$/u.test(line)),
+  assert.ok(afterMaterialize.lines.some((line) => /CRITICAL-PROOF-EXTERNAL-PATH\); external proof was not consumed\. The three proof paths are one set, never mixed: either all three external paths .* or all three of this repository's scratch mirror, exactly: --proof-request \S*scratch\/\S+ --proof-authority \S*scratch\/\S+ --proof \S*scratch\/\S+\. Cause: unreadable\. A proof path does not exist or cannot be resolved\. Repair: wait until the signing step has written the file, or correct the path to the one it printed\.$/u.test(line)),
+    // C67 TB2 restatement, same intent (the attempt carries no signed proof files yet, so the named trigger is unreadable): the refusal still ends in the scratch-mirror form, now followed by its typed cause and the one repair for it, so the end anchor moves behind that sentence.
     `a refused proof path names its cause and both valid forms: ${afterMaterialize.lines.join(" ")}`);
 
   // End-to-end: a real signed approval, over the artifact exactly as materialized.
@@ -3778,6 +3779,59 @@ c11Case("C21B approve-residual-acceptance names the cause of a proof path inside
     assert.equal(outcome.result, 2, outcome.lines.join(" "));
     assert.match(outcome.lines.join(" "), /CRITICAL-PROOF-EXTERNAL-PATH\)\. The three proof paths must be absolute/u);
   } finally { fx.cleanup(); }
+});
+
+// C67 TB2 (T24b, AC-175): CRITICAL-PROOF-EXTERNAL-PATH has three triggers; the refusal names the one that fired and the one repair for it.
+function c67ExternalPathRefusal(mutateFlags, { dirOf = (root) => root } = {}) {
+  const fx = c11Fixture({ findings: c11Minor });
+  const external = mktempProjectDir();
+  try {
+    const at = (name) => join(external, name);
+    const flags = mutateFlags({ root: fx.root, external, at });
+    const outcome = capturedStderr(() => run(["approve-residual-acceptance", "--by", "PO", "--critic-packet", fx.made.receipt.packetId, ...flags], { ...fx.deps, dir: dirOf(fx.root, external) }));
+    return { text: outcome.lines.join(" "), result: outcome.result };
+  } finally { rmSync(external, { recursive: true, force: true }); fx.cleanup(); }
+}
+const c67ProofFlags = (request, authority, proof) => ["--proof-request", request, "--proof-authority", authority, "--proof", proof];
+
+c11Case("C67 TB2 a relative proof path names the not-absolute cause and its repair", () => {
+  const { text, result } = c67ExternalPathRefusal(() => c67ProofFlags("request.json", "authority.json", "proof.json"));
+  assert.equal(result, 2, text);
+  assert.match(text, /approve-residual-acceptance refused \(CRITICAL-PROOF-EXTERNAL-PATH\)\. The three proof paths must be absolute/u);
+  assert.match(text, /Cause: not-absolute\. A proof path is not an absolute path\. Repair: pass each of the three paths exactly as the signing step printed it, as an absolute path\./u);
+});
+
+c11Case("C67 TB2 a proof path inside the repository names the inside-repository cause and its repair", () => {
+  const { text, result } = c67ExternalPathRefusal(({ root }) => { const inside = join(root, "scratch", "copy.json"); mkdirSync(join(root, "scratch"), { recursive: true }); writeFileSync(inside, "{}"); return c67ProofFlags(inside, inside, inside); });
+  assert.equal(result, 2, text);
+  assert.match(text, /Cause: inside-repository\. A proof path lies inside this repository \(after symbolic links are resolved\)\. Repair: pass the three files at the external paths the signing step printed, never a copy kept in the project\./u);
+  assert.doesNotMatch(text, /Cause: (not-absolute|unreadable)/u);
+});
+
+c11Case("C67 TB2 a proof path that does not exist names the unreadable cause and its repair", () => {
+  const { text, result } = c67ExternalPathRefusal(({ at }) => c67ProofFlags(at("request.json"), at("authority.json"), at("proof.json")));
+  assert.equal(result, 2, text);
+  assert.match(text, /Cause: unreadable\. A proof path does not exist or cannot be resolved\. Repair: wait until the signing step has written the file, or correct the path to the one it printed\./u);
+  assert.doesNotMatch(text, /Cause: (not-absolute|inside-repository)/u);
+});
+
+// The State authority refuses a symlinked repository root as a whole (WT-PATH-TYPE), so the physical comparison is proven on the proof-path side:
+// the root and the proof path are both resolved with realpathSync.native before they are compared.
+c11Case("C67 TB2 a proof path compares physically: a symlink outside that points into the repository is refused, a symlink inside that points outside is accepted", () => {
+  const refused = c67ExternalPathRefusal(({ root, at }) => {
+    mkdirSync(join(root, "scratch"), { recursive: true }); writeFileSync(join(root, "scratch", "p.json"), "{}");
+    symlinkSync(join(root, "scratch", "p.json"), at("p-link.json"));
+    return c67ProofFlags(at("p-link.json"), at("p-link.json"), at("p-link.json"));
+  });
+  assert.match(refused.text, /Cause: inside-repository\./u, `a symlink into the repository resolves to its physical location: ${refused.text}`);
+  const accepted = c67ExternalPathRefusal(({ root, at }) => {
+    for (const name of ["request.json", "authority.json", "proof.json"]) {
+      writeFileSync(at(name), "{}");
+      mkdirSync(join(root, "scratch"), { recursive: true }); symlinkSync(at(name), join(root, "scratch", `${name}.link`));
+    }
+    return c67ProofFlags(...["request.json", "authority.json", "proof.json"].map((name) => join(root, "scratch", `${name}.link`)));
+  });
+  assert.doesNotMatch(accepted.text, /CRITICAL-PROOF-EXTERNAL-PATH|Cause: /u, `a symlink inside the repository that points to an external file is external: ${accepted.text}`);
 });
 
 c11Case("C11-a chat mode records an attended residual acceptance and the lifecycle then qualifies the failed all-minor receipt", () => {

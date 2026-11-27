@@ -407,7 +407,7 @@ export function handleStateVerb_17(sCtx) {
         // Candidate 29 (Codex run 3, T3): name the one in-repository form a push admits, the exact scratch mirror.
         const mirrorCommon = defaultGitCommonDir(dir);
         const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, "push") : null;
-        console.error(`Error: approve-push refused (${verified.code}); external proof was not consumed.${criticalProofRefusalHint(verified.code, "", mirror)}`);
+        console.error(`Error: approve-push refused (${verified.code}); external proof was not consumed.${criticalProofRefusalHint(verified.code, "", mirror, verified.cause)}`);
         return 2;
       }
       const priorConsumption = base.criticalProofConsumption;

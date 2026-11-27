@@ -6381,6 +6381,9 @@ test("onboarding materializes project/critical-human-proof.json declaring push, 
           "a fresh signature-mode project must not be refused for an undeclared push policy");
         assert.match(String(attempted.stderr), /CRITICAL-PROOF-EXTERNAL-PATH/u,
           "the refusal must be the external-proof gate reached AFTER the policy-kind check, not the policy-kind refusal itself");
+        // C67 TB2 restatement, same intent: the relative proof paths above are the not-absolute trigger, and the refusal now names it with its repair.
+        assert.match(String(attempted.stderr), /Cause: not-absolute\. A proof path is not an absolute path\. Repair: pass each of the three paths exactly as the signing step printed it, as an absolute path\./u,
+          "the external-proof refusal names which of its three triggers fired and the one repair for it");
       } else {
         // Global `chat` stands the private-key proof down before `requiredKinds`
         // is even consulted, so this

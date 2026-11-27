@@ -685,11 +685,13 @@ export function externalPathIsOutsideRoot(rootPath, targetPath, platform = proce
 }
 
 function externalPublicJson(dir, value) {
-  if (typeof value !== "string" || !isAbsolute(value)) return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH" };
-  const root = realpathSync(resolve(dir));
+  // C67 TB2 (T24b): the refusal carries which of its three triggers fired (`cause`), so the hint can name the one repair that clears it.
+  if (typeof value !== "string" || !isAbsolute(value)) return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "not-absolute" };
+  // Both sides are compared physically (native realpath: symbolic links and short-form spellings resolve to the one real path).
+  const root = realpathSync.native(resolve(dir));
   let path;
-  try { path = realpathSync(value); } catch { return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH" }; }
-  if (!externalPathIsOutsideRoot(root, path)) return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH" };
+  try { path = realpathSync.native(value); } catch { return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "unreadable" }; }
+  if (!externalPathIsOutsideRoot(root, path)) return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-PATH", cause: "inside-repository" };
   try {
     const stat = lstatSync(path);
     if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.size > EXTERNAL_PUBLIC_ARTIFACT_MAX_BYTES) return { ok: false, code: "CRITICAL-PROOF-EXTERNAL-FILE" };
@@ -794,7 +796,10 @@ export function verifyCriticalHumanProof({ dir, state, kind, candidate, subject,
   const request = local?.request ?? externalPublicJson(dir, flags["proof-request"]);
   const authority = local?.authority ?? externalPublicJson(dir, flags["proof-authority"]);
   const proof = local?.proof ?? externalPublicJson(dir, flags["proof"]);
-  if (!request.ok || !authority.ok || !proof.ok) return { ok: false, code: request.code ?? authority.code ?? proof.code };
+  if (!request.ok || !authority.ok || !proof.ok) {
+    const failed = [request, authority, proof].find((entry) => !entry.ok);
+    return { ok: false, code: failed.code, ...(failed.cause === undefined ? {} : { cause: failed.cause }) };
+  }
   // When the project has committed a trust anchor, the external authority handed in here
   // must BE that key. Checked at approval time rather than only at consumption time:
   // otherwise the operator records a proof that looks accepted and then discovers at the
