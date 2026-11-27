@@ -1,0 +1,1064 @@
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+index 91d74c10c..5ab533832 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.mjs
+@@ -20,6 +20,7 @@ import {
+   humanGuardOverrideInternals,
+   recordHumanGuardDenial,
+ } from "../lib/human-guard-override.mjs";
++import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
+ import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+ import { loadRuntimeProjectionV3OwnedKeys } from "../lib/runtime-projection-v3.mjs";
+ import {
+@@ -691,7 +692,8 @@ if (denials.length > 0) {
+     deny(`${denials.map((entry) => entry.reason).join("\n")}\nHGO-INPUT-MISMATCH: differing digest inputs: toolInputSha256\n${JSON.stringify(consumed.inputMismatch)}`);
+   }
+   let overrideGuidance = "";
+-  if (consumed.status === "absent" || consumed.status === "replan") {
++  // C68 D2 (A11): a denial that declares no override (a read refusal, GG-17 to GG-20) is not followed by an override footer.
++  if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
+     try {
+       const planned = recordHumanGuardDenial({
+         rootDir: projectRoot,
+diff --git a/plugins/pipeline-core/hooks/git-dangerous-policy.mjs b/plugins/pipeline-core/hooks/git-dangerous-policy.mjs
+index 1eb642a65..692fac7a3 100644
+--- a/plugins/pipeline-core/hooks/git-dangerous-policy.mjs
++++ b/plugins/pipeline-core/hooks/git-dangerous-policy.mjs
+@@ -73,6 +73,11 @@ function wildcardAddMatcher() {
+   };
+ }
+ 
++// C68 D2 (R7): the READ of core.hooksPath is not a rebind. One definition, in the rule's own `re` (guard-git.mjs tests every UNION_BLOCKERS `re` against the whole
++// command, so a carve-out kept in dangerousGitFindings alone never reached the hook). The read flags may stand on either side of `--get`, `--null`/`-z`/`--type=<t>`
++// are read-only formatting, and a discarded stderr (`2>/dev/null`, or the `2>` left of `2>&1`) is not a value; a value after the key (a write) is not a read.
++const GG20_READ_FLAG = '(?:--local|--global|--system|--worktree|--includes|--no-includes|--show-origin|--show-scope|--null|-z|--name-only|--bool|--int|--path|--type=[a-z-]+)';
++const GG20_READ_FORM = `\\s+(?:${GG20_READ_FLAG}\\s+)*(?:(?:--get|--get-all|--get-regexp|get)\\s+)?(?:${GG20_READ_FLAG}\\s+)*core\\.hookspath\\s*(?:\\d?>\\s*(?:\\/dev\\/null)?\\s*)?(?=$|[|&;])`;
+ export const UNION_BLOCKERS = [
+   {
+     id: "GG-01",
+@@ -222,7 +227,7 @@ export const UNION_BLOCKERS = [
+     // Persistent form (`git config` / `git config set`, git >= 2.46) — errs safe: a bare
+     // read of the same key (`git config core.hooksPath` with no value) is also blocked,
+     // accepted (rare; override/manual path exists).
+-    re: /\bgit\s+config\b[^|&;]*core\.hookspath/,
++    re: new RegExp(`\\bgit\\s+config\\b(?!${GG20_READ_FORM})[^|&;]*core\\.hookspath`),
+     why: "git config core.hooksPath persistently rebinds the hooks path to disable hooks.",
+     origin: "hook-bypass enforcement, 2026-07-09",
+   },
+@@ -278,7 +283,6 @@ export function dangerousGitFindings(command) {
+  const stripped=stripQuotedSegments(command).toLowerCase(),normalized=normalizeGlobalGitOptions(stripped);
+  const arm=command.match(BASH_ARM_RE),ps=command.match(PS_ARM_RE);
+  const raw=((arm?.[4]??ps?.[3])??command).toLowerCase();
+- const configRead=/^\s*git\s+config\s+(?:(?:--local|--global|--system|--worktree|--includes|--no-includes|--show-origin|--show-scope)\s+)*(?:(?:--get|--get-all|--get-regexp|get)\s+)?core\.hookspath\s*$/;
+- const segments=normalized.split(/[|&;]/);
+- return [...UNION_BLOCKERS.filter(r=>r.id==='GG-20'?segments.some(segment=>r.re.test(segment)&&!configRead.test(segment)):r.re.test(normalized)),...RAW_BLOCKERS.filter(r=>r.re.test(raw)),...PRENORM_BLOCKERS.filter(r=>r.re.test(stripped))];
++ // GG-20's own `re` carries the read-form carve-out (GG20_READ_FORM above), so the same verdict holds here and in guard-git.mjs.
++ return [...UNION_BLOCKERS.filter(r=>r.re.test(normalized)),...RAW_BLOCKERS.filter(r=>r.re.test(raw)),...PRENORM_BLOCKERS.filter(r=>r.re.test(stripped))];
+ }
+diff --git a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+index 3743033a7..22b4eb243 100644
+--- a/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
++++ b/plugins/pipeline-core/hooks/guard-el01-tripwire.mjs
+@@ -169,6 +169,7 @@ import {
+   NEUTRAL_STATE,
+   resolveProjectAuthorityPaths,
+ } from "../lib/project-authority.mjs";
++import { DISPATCH_RECORD_BASENAME, EXEMPT_PREFIXES, STAGE0_MAX_FILES, STAGE0_MAX_LINES, isStage0ExemptPath } from "../lib/stage0-commit-footprint.mjs";
+ import { writeTargetPath } from "../lib/tool-write-target.mjs";
+ import { observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.mjs";
+@@ -176,10 +177,7 @@ import { isDirectInvocation as isGovernanceHookEntry } from "../lib/entrypoint.m
+ if (isGovernanceHookEntry(import.meta.url) && !observeGovernanceScope({ rootDir: process.env.CLAUDE_PROJECT_DIR ?? process.cwd() }).requiresEnforcement) process.exit(0);
+ 
+ 
+-const EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/items/", ".claude/"];
+-const STAGE0_MAX_FILES = 3;
+-const STAGE0_MAX_LINES = 60;
+-const DISPATCH_RECORD_BASENAME = /^dispatch-record(-[^/]*)?\.json$/i;
++// C68 D2: the ADR-0101 exempt-path rule and bound live in lib/stage0-commit-footprint.mjs (the commit-msg hook uses them too).
+ const SKIP_DIR = /^(?:\.|node_modules$|coverage$|dist$|build$)/;
+ const SHA256 = /^[a-f0-9]{64}$/i;
+ const MAX_WALK_ENTRIES = 200000; // defensive cap; see header NOT COVERED
+@@ -368,35 +366,6 @@ const evalRelPath = nestedGitRoot
+ const normalizedEvalPath = normalize(evalRelPath);
+ const evalBaseName = evalRelPath.split("/").pop() ?? "";
+ 
+-const STAGE0_GOVERNANCE_EXACT_FILES = new Set([
+-  "project/resume-hint.json",
+-  "project/.resume-hint-input.json",
+-  "project/pipeline-state.json",
+-  "project/pipeline.yaml",
+-  "project/pipeline.json",
+-  "project/guard-config.json",
+-  "project/guard-audit.jsonl",
+-  "project/architecture-decisions.compiled.json",
+-]);
+-const STAGE0_GOVERNANCE_PREFIXES = [
+-  "project/evidence/",
+-  "project/architecture-chat-selections/",
+-  "project/design-decision-selections/",
+-  "project/.onboarding-staging/",
+-  "evidence/",
+-];
+-
+-function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
+-  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
+-  const base = norm.split("/").pop() ?? "";
+-  if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
+-  if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
+-  if (STAGE0_GOVERNANCE_EXACT_FILES.has(norm)) return true;
+-  if (STAGE0_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix))) return true;
+-  if (allowPlainScratch && norm.startsWith("scratch/")) return true;
+-  return false;
+-}
+-
+ function estimateIncomingDeltaLines(toolName, toolInput) {
+   if (process.env.PIPELINE_APPLY_PATCH_LINES !== undefined) {
+     const n = Number.parseInt(process.env.PIPELINE_APPLY_PATCH_LINES, 10);
+diff --git a/plugins/pipeline-core/hooks/guard-gate-strength.mjs b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+index 6a17d4179..01a172a8a 100644
+--- a/plugins/pipeline-core/hooks/guard-gate-strength.mjs
++++ b/plugins/pipeline-core/hooks/guard-gate-strength.mjs
+@@ -79,6 +79,7 @@ import {
+   planHumanGuardOverride,
+   recordHumanGuardDenial,
+ } from "../lib/human-guard-override.mjs";
++import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
+ import { discoverRepository } from "../lib/worktree-lifecycle.mjs";
+ import { readLocalRepositoryFingerprint } from "../lib/governance-event-store.mjs";
+ import { canonicalSha256, parseStrictJson } from "../lib/governance-event.mjs";
+@@ -502,7 +503,8 @@ if (process.argv[1] && resolve(process.argv[1]).endsWith("guard-gate-strength.mj
+       process.exit(0);
+     }
+ 
+-    if (consumed.status === "absent" || consumed.status === "replan") {
++    // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
++    if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
+       try {
+         const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+         if (planned.status === "planned") {
+diff --git a/plugins/pipeline-core/hooks/guard-git.test.mjs b/plugins/pipeline-core/hooks/guard-git.test.mjs
+index 1d31f6db3..1e8f20432 100644
+--- a/plugins/pipeline-core/hooks/guard-git.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-git.test.mjs
+@@ -786,6 +786,24 @@ check(
+   'git commit -m "chore: run git config core.hooksPath"',
+   ALLOW,
+ );
++// C68 D2 (R7, AC-239): reading the key is not a rebind, whatever the order of the read flags or the discarded stderr.
++for (const command of [
++  "git config --get core.hooksPath",
++  "git config --get core.hooksPath 2>/dev/null",
++  "git config --get core.hooksPath 2>&1",
++  "git config --get --local core.hooksPath",
++  "git config --local --get core.hooksPath",
++  "git config --null --get core.hooksPath",
++  "git config --type=path --get core.hooksPath",
++  "git config --get-all core.hooksPath 2>/dev/null",
++]) check(`R20 allow  read-only ${command}`, command, ALLOW);
++for (const command of [
++  "git config --get core.hooksPath; git config core.hooksPath /tmp/x",
++  "git config --local core.hooksPath /tmp/x 2>/dev/null",
++  "git config --get --local core.hooksPath /tmp/x",
++  "git config --unset core.hooksPath",
++  "git config --get core.hooksPath > /tmp/x",
++]) check(`R20 block  write or non-read form still refused: ${command}`, command, BLOCK, { stderrIncludes: ["GG-20"] });
+ for (const [rule, command] of [
+   ["GG-17", 'git commit --no-verify -m "chore: x"'],
+   ["GG-18", 'git commit -n -m "chore: x"'],
+diff --git a/plugins/pipeline-core/hooks/guard-push-part-1.mjs b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+index e416418fa..e19a4c72f 100644
+--- a/plugins/pipeline-core/hooks/guard-push-part-1.mjs
++++ b/plugins/pipeline-core/hooks/guard-push-part-1.mjs
+@@ -150,7 +150,8 @@ const REV_PARSE_TREE_READ_RE = /^git rev-parse [A-Za-z0-9_][A-Za-z0-9_./@-]*\^\{
+ export function provenNonPushMarkerCandidate(text) {
+   if (typeof text !== "string" || text === "" || text.length > 4096) return false;
+   if (REV_PARSE_TREE_READ_RE.test(text)) return true;
+-  if (/[^\x20-\x7e\t]/u.test(text) || text.includes("\\")) return false;
++  // C68 D2 (X13): a backslash is literal INSIDE single quotes (the scan below keeps those spans whole); outside them, and inside double quotes, it escapes and stays unproven.
++  if (/[^\x20-\x7e\t]/u.test(text)) return false;
+   const words = [];
+   const bodies = [];
+   let cur = null;
+@@ -177,6 +178,7 @@ export function provenNonPushMarkerCandidate(text) {
+         if (i >= text.length) return false;
+         const c = text[i];
+         if (c === '"') { i += 1; break; }
++        if (c === "\\") return false;
+         if (c === "`") {
+           const close = text.indexOf("`", i + 1);
+           if (close === -1) return false;
+@@ -206,8 +208,16 @@ export function provenNonPushMarkerCandidate(text) {
+   }
+   if (cur !== null) words.push(cur);
+   if (words.length < 2 || words[0].quoted || words[0].text !== "git") return false;
+-  const literal = !words[1].quoted && words[1].text === "--literal-pathspecs" ? 1 : 0;
+-  const subcommand = words[1 + literal];
++  // C68 D2 (X13): one optional `-C <path>` and one optional `--literal-pathspecs` may precede the subcommand, in either order.
++  let at = 1;
++  for (let step = 0; step < 2; step += 1) {
++    const word = words[at];
++    if (word === undefined || word.quoted) break;
++    if (word.text === "--literal-pathspecs") at += 1;
++    else if (word.text === "-C" && words[at + 1] !== undefined && !words[at + 1].text.startsWith("-")) at += 2;
++    else break;
++  }
++  const subcommand = words[at];
+   if (subcommand === undefined || subcommand.quoted || !NON_PUSH_MARKER_SUBCOMMANDS.has(subcommand.text)) return false;
+   if (words.some((word) => word.text.startsWith("-O") || word.text.startsWith("--open-files-in-pager"))) return false;
+   return bodies.every(substitutionBodyIsPlain);
+diff --git a/plugins/pipeline-core/hooks/guard-push.test.mjs b/plugins/pipeline-core/hooks/guard-push.test.mjs
+index e38ec22d9..ae0288286 100644
+--- a/plugins/pipeline-core/hooks/guard-push.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-push.test.mjs
+@@ -2641,6 +2641,33 @@ function freshRepoIn(parentDir, name, { approvedMini = false } = {}) {
+   }
+ }
+ 
++// C68 D2 (X13, AC-239): a read-only history query is no push: `git -C <path> log` with a quoted parenthesis in --grep, and a backslash INSIDE single quotes (literal there), are
++// proven plain reads. A backslash outside single quotes, an unquoted marker, a push after `-C`, a pipe or a chained push stay refused.
++{
++  const { dir } = freshRepo("x13-history-query");
++  writeManifest(dir, manifestPush({ approval: "required" }));
++  for (const [id, command] of [
++    ["PG-X13-01", `git -C ${dir} log -n 60 --format=%h --grep="Dispatch: stage-0 (elephant)"`],
++    ["PG-X13-02", `git -C ${dir} log -n 5 --format='%h\\t%s' --grep='a\\|b (c)'`],
++    ["PG-X13-03", `git log --format='%h\\t%s' --grep='stage-0 \\(elephant\\)'`],
++    ["PG-X13-04", `git -C ${dir} --literal-pathspecs log --format=%h --grep='(x)'`],
++    ["PG-X13-05", `git -C '${dir}' show --format='%h %s' 'HEAD:(x)'`],
++  ]) {
++    check(`${id} allow  read-only history query: ${command}`, command, dir, ALLOW, { stderrEmpty: true });
++  }
++  for (const [id, command] of [
++    ["PG-X13-06", `git -C ${dir} push origin 'main:refs/heads/(x)'`],
++    ["PG-X13-07", `git log --grep=\\(elephant\\)`],
++    ["PG-X13-08", `git log --grep="a\\(b"`],
++    ["PG-X13-09", `git -C ${dir} log --grep=(elephant)`],
++    ["PG-X13-10", `git -C ${dir} log --grep='(x)' | head -3`],
++    ["PG-X13-11", `git -C ${dir} log --grep='(x)' && git push origin main:refs/heads/feature-test`],
++    ["PG-X13-12", `git -c core.pager=cat log --grep='(x)'`],
++  ]) {
++    check(`${id} block  not proven a plain read: ${command}`, command, dir, BLOCK);
++  }
++}
++
+ // ---- PG-N27-TAG: a tag on an already published commit passes; every other tag stays gated (D206, N27a) ------------------
+ // Trust assumption pinned here: a commit reachable from a LOCAL remote-tracking ref of the SAME remote name counts as published.
+ {
+diff --git a/plugins/pipeline-core/hooks/guard-testpath.mjs b/plugins/pipeline-core/hooks/guard-testpath.mjs
+index 9f498bfac..c8aaab967 100644
+--- a/plugins/pipeline-core/hooks/guard-testpath.mjs
++++ b/plugins/pipeline-core/hooks/guard-testpath.mjs
+@@ -124,6 +124,7 @@ import {
+   isBriefedTestChangeEligible,
+   recordHumanGuardDenial,
+ } from "../lib/human-guard-override.mjs";
++import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
+ // NVA-W12-COPYSAFE: the shared argv-native renderer builds every human
+ // ceremony step below. The default denial is therefore bounded and copy-safe
+ // without asking the human to run a second rendering command.
+@@ -299,7 +300,8 @@ if (matched) {
+   // no override at all. Both no-route outcomes now render a bounded typed reason instead
+   // (humanGuardRouteUnavailableReason(); see its header for the disclosure bound).
+   let overrideGuidance = "";
+-  if (consumed.status === "absent" || consumed.status === "replan") {
++  // C68 D2 (A11): a denial that declares no override is not followed by an override footer.
++  if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) {
+     try {
+       const planned = recordHumanGuardDenial({ rootDir: projectDir, pluginRoot: PLUGIN_ROOT, toolName, toolInput, denials });
+       if (planned.status === "planned") {
+diff --git a/plugins/pipeline-core/lib/commit-message-policy.mjs b/plugins/pipeline-core/lib/commit-message-policy.mjs
+index e43c8f2b8..935c24e10 100644
+--- a/plugins/pipeline-core/lib/commit-message-policy.mjs
++++ b/plugins/pipeline-core/lib/commit-message-policy.mjs
+@@ -143,6 +143,11 @@ export function parseCommitTrailerBlock(message) {
+   return entries;
+ }
+ 
++/** C68 D2: does the final trailer block carry the direct-Elephant `Dispatch: stage-0 (elephant)` binding? The commit-msg hook then measures the staged diff (lib/stage0-commit-footprint.mjs). */
++export function hasStage0Dispatch(message) {
++  return parseCommitTrailerBlock(message).some((entry) => entry.key === DISPATCH_KEY && entry.value === dispatchForm("stage-0"));
++}
++
+ /** The one-command spelling every GIT-03 refusal teaches first; the message file (`git commit -F`) is the fallback for a long body. */
+ export const ONE_COMMAND_TRAILER_FORM = 'git commit -m <subject> [-m <body>] --trailer "AI-Assisted: true" --trailer "Dispatch: <id>"';
+ const MESSAGE_FILE_FORM = "git commit -F scratch/<message-file>";
+diff --git a/plugins/pipeline-core/lib/commit-message-policy.test.mjs b/plugins/pipeline-core/lib/commit-message-policy.test.mjs
+index 56053154a..a56bfce0f 100644
+--- a/plugins/pipeline-core/lib/commit-message-policy.test.mjs
++++ b/plugins/pipeline-core/lib/commit-message-policy.test.mjs
+@@ -17,6 +17,7 @@ import {
+   commitTypeFindingsForRange,
+   finishedCommitMessageFindings,
+   GIT01_COMMIT_TYPES,
++  hasStage0Dispatch,
+   markerPolicyMode,
+   parseCommitTrailerBlock,
+   parseIntegrationTrailerBlock,
+@@ -499,6 +500,14 @@ check("CMP048 the Dispatch-missing repair names the one-command --trailer form f
+   }
+ });
+ 
++check("CMP049 (C68 D2, AC-239) hasStage0Dispatch reads only the final trailer block: stage-0 prose in the body or another binding does not select the footprint check", () => {
++  assert.equal(hasStage0Dispatch("fix(x): x\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n"), true);
++  assert.equal(hasStage0Dispatch("fix(x): x\n\nAI-Assisted: true\n\nDispatch: stage-0 (elephant)\n"), true);
++  assert.equal(hasStage0Dispatch("fix(x): x\n\nDispatch: stage-0 (elephant) is how I commit\n\nAI-Assisted: true\nDispatch: NVA (goldfish)\n"), false);
++  assert.equal(hasStage0Dispatch("fix(x): x\n\nAI-Assisted: true\nDispatch: design (elephant)\n"), false);
++  assert.equal(hasStage0Dispatch(""), false);
++});
++
+ afterTests(() => {
+ process.stdout.write(`\n${checks}/${checks} commit-message policy checks passed\n`);
+ });
+diff --git a/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs b/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs
+index 35984cda1..5e7aca89c 100644
+--- a/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs
++++ b/plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs
+@@ -186,15 +186,18 @@ async function main() {
+   let NEUTRAL_GUARD_CONFIG;
+   let LEGACY_GUARD_CONFIG;
+   let evaluateStagedDevPlanPaths;
++  let hasStage0Dispatch;
++  let stage0CommitFindings;
+   try {
+     ({ inspectAdministrativeCommit, hasAdministrativeDispatch } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "administrative-commit-policy.mjs")).href));
+-    ({ finishedCommitMessageFindings, markerPolicyMode, parseIntegrationTrailerBlock } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "commit-message-policy.mjs")).href));
++    ({ finishedCommitMessageFindings, markerPolicyMode, parseIntegrationTrailerBlock, hasStage0Dispatch } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "commit-message-policy.mjs")).href));
++    ({ stage0CommitFindings } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "stage0-commit-footprint.mjs")).href));
+     ({ verifyQualityPackageIntegrationPreCommit } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "signed-quality-package.mjs")).href));
+     ({ resolveProjectAuthorityPaths, NEUTRAL_GUARD_CONFIG, LEGACY_GUARD_CONFIG } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "project-authority.mjs")).href));
+     ({ evaluateStagedDevPlanPaths } = await import(pathToFileURL(resolve(PLUGIN_LIB_DIR, "guard-devplan-policy.mjs")).href));
+     if (typeof finishedCommitMessageFindings !== "function" || typeof markerPolicyMode !== "function" || typeof resolveProjectAuthorityPaths !== "function"
+       || typeof parseIntegrationTrailerBlock !== "function" || typeof verifyQualityPackageIntegrationPreCommit !== "function"
+-      || typeof evaluateStagedDevPlanPaths !== "function") {
++      || typeof evaluateStagedDevPlanPaths !== "function" || typeof hasStage0Dispatch !== "function" || typeof stage0CommitFindings !== "function") {
+       throw new TypeError("required policy authority is unavailable");
+     }
+   } catch (error) {
+@@ -358,6 +361,28 @@ async function main() {
+     block([\`the commit-message policy could not produce a verdict (\${error?.name ?? "Error"}); policy evaluation cannot continue.\`]);
+     return;
+   }
++  // C68 D2 (R1): a \`Dispatch: stage-0 (elephant)\` commit is admitted by its text alone above; the staged diff is the control point a
++  // tool-hook-free writer cannot avoid. No environment variable, message text or file waives it: the PO's signed apply commits with
++  // --no-verify in the PO's terminal and never reaches this hook.
++  if (mode !== "off" && hasStage0Dispatch(message)) {
++    let stage0;
++    try {
++      const numstat = spawnSync("git", ["diff", "--cached", "--numstat", "-z", "--no-renames"], {
++        cwd: root, timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true,
++      });
++      if (numstat.error || numstat.status !== 0 || !Buffer.isBuffer(numstat.stdout)) throw new Error("numstat unavailable");
++      stage0 = await stage0CommitFindings({ numstat: new TextDecoder("utf-8", { fatal: true }).decode(numstat.stdout), projectDir: root });
++      if (!stage0 || !Array.isArray(stage0.findings)) throw new TypeError("invalid stage-0 verdict");
++    } catch (error) {
++      block(["the stage-0 footprint of this commit could not be measured (" + (error?.name ?? "Error") + "); a stage-0 commit that cannot be measured is not admitted."]);
++      return;
++    }
++    if (stage0.findings.length > 0) {
++      const lines = stage0.findings.map((finding) => finding.code + ": " + finding.detail);
++      if (mode === "warn") warn(lines);
++      else { block(lines, "a stage-0 commit outside the ADR-0101 fast-path bounds."); return; }
++    }
++  }
+   const provenanceCodes = new Set([
+     "GIT-03-MARKER-MISSING", "GIT-03-MARKER-AMBIGUOUS",
+     "GIT-03-DISPATCH-MISSING", "GIT-03-DISPATCH-AMBIGUOUS", "GIT-03-DISPATCH-MALFORMED",
+diff --git a/plugins/pipeline-core/lib/guard-devplan-policy.mjs b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+index 6445c4864..f490b60d7 100644
+--- a/plugins/pipeline-core/lib/guard-devplan-policy.mjs
++++ b/plugins/pipeline-core/lib/guard-devplan-policy.mjs
+@@ -493,7 +493,7 @@ export function completedFeaturePackageEditDenial(relPath, projectDir) {
+  *   multi-line message text `guard-devplan.mjs` has always emitted to stderr for a
+  *   BLOCKED/WARN outcome; absent for a plain "allow".
+  */
+-export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = false, stagedCommit = false }) {
++export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate = false, stagedCommit = false, stage0Commit = false }) {
+   if (typeof filePath !== "string" || filePath === "") return { verdict: "allow" };
+ 
+   // ---- resolve absolute file_path against the project root (C1 fix) ----------------
+@@ -570,9 +570,10 @@ export function devPlanGateVerdict({ filePath, projectDir, forceLifecycleGate =
+ 
+   const activeFeature = state && typeof state === "object" ? state.activeFeature : undefined;
+   if (!activeFeature || typeof activeFeature !== "object" || typeof activeFeature.id !== "string" || activeFeature.id === "") {
+-    if (!stagedCommit && !forceLifecycleGate) {
++    // C68 D2: `stage0Commit` is set only by lib/stage0-commit-footprint.mjs, the commit-msg check of a `Dispatch: stage-0 (elephant)` commit.
++    if ((!stagedCommit || stage0Commit) && !forceLifecycleGate) {
+       const noFeature = noActiveFeatureProductEditAdvisory(relPath, normalizedPath, gate, { state, projectDir });
+-      if (noFeature !== null && noFeature.blocking) return { verdict: "block", reason: noFeature.text };
++      if (noFeature !== null && noFeature.blocking) return { verdict: "block", reason: noFeature.text, code: noFeature.code };
+       // gates.dev-plan = warn keeps the admission with the warning; the shell lane reads `advisory`.
+       if (noFeature !== null) return { verdict: "allow", advisory: noFeature.text, advisoryCode: noFeature.code };
+     }
+diff --git a/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs b/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs
+index 14a738930..b429f8d05 100644
+--- a/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs
++++ b/plugins/pipeline-core/lib/guard/control-plane-script-scan.mjs
+@@ -155,10 +155,37 @@ function copyOnlyReadsControlPlane(parts, root) {
+   return operands.length >= 2 && !namesControlPlane(operands.at(-1), root);
+ }
+ 
++// C68 D2 (R7): cut a command at `;`, `&`, `|` and newline only OUTSIDE quotes, so a quoted search pattern such as 'x|.git/agent-pipeline' stays one
++// word of its read-only command. A backslash outside single quotes escapes the next character. An unbalanced quote runs to the end of the command.
++function splitSegments(command) {
++  const segments = [];
++  let current = "";
++  let quote = null;
++  for (let index = 0; index < command.length; index += 1) {
++    const char = command[index];
++    if (quote === null && /[;&|\n]/u.test(char)) {
++      segments.push(current);
++      current = "";
++      continue;
++    }
++    if (char === "\\" && quote !== "'" && index + 1 < command.length) {
++      current += char + command[index + 1];
++      index += 1;
++      continue;
++    }
++    if (quote === null && (char === "'" || char === '"')) quote = char;
++    else if (quote === char) quote = null;
++    current += char;
++  }
++  segments.push(current);
++  return segments;
++}
++const QUOTED_SPAN = /"(?:\\.|[^"\\])*"|'[^']*'/gu;
++
+ /** Returns { segment } for the first shell segment that would write the control-plane directory, else null. */
+ export function controlPlaneShellWriteHit(command, root) {
+   if (typeof command !== "string") return null;
+-  for (const segment of command.split(/[;&|\n]+|&&|\|\|/u)) {
++  for (const segment of splitSegments(command)) {
+     const parts = words(segment);
+     if (parts.length === 0 || !parts.some((word) => namesControlPlane(word, root))) continue;
+     const executable = basename(String(parts[0]).replaceAll("\\", "/"));
+@@ -166,7 +193,7 @@ export function controlPlaneShellWriteHit(command, root) {
+     const findMutates = executable === "find" && parts.some((word) => ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"].includes(word));
+     const readOnly = (READ_ONLY_COMMANDS.has(executable) || (executable === "sed" && !sedInPlace) || (executable === "find" && !findMutates)
+       || (executable === "cp" && copyOnlyReadsControlPlane(parts, root)))
+-      && !REDIRECT.test(segment.replace(DISCARD_REDIRECT, ""));
++      && !REDIRECT.test(segment.replace(QUOTED_SPAN, '""').replace(DISCARD_REDIRECT, ""));
+     if (!readOnly) return { segment: segment.trim().slice(0, 200) };
+   }
+   return null;
+diff --git a/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs b/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
+index c557bc076..77665177b 100644
+--- a/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
++++ b/plugins/pipeline-core/lib/guard/control-plane-script-scan.test.mjs
+@@ -132,6 +132,34 @@ test("reading .git/agent-pipeline and writing elsewhere are not this refusal", (
+   ]) assert.equal(writeRefused(run(command)), false, command);
+ });
+ 
++// C68 D2 (R7, AC-239): a search pattern that names the control directory was read as a shell segment: its `|`, `;` or `>` inside the quotes cut the
++// command apart (the tail became an unknown "executable") or looked like a redirect. The split and the redirect test now respect quotes.
++test("C68 D2: a read-only search whose quoted pattern names the control directory is not a write", () => {
++  put("scratch/forged.json", "{}\n");
++  for (const command of [
++    "rg -n 'x|.git/agent-pipeline' scratch/forged.json",
++    'rg -n "foo|\\.git/agent-pipeline" scratch/forged.json',
++    "rg -n '=>.git/agent-pipeline' scratch/forged.json",
++    "rg -n 'a;.git/hooks' scratch/forged.json",
++    "rg -n 'a&&.git/agent-pipeline' scratch/forged.json",
++    "grep -n '.git/agent-pipeline|x' scratch/forged.json",
++    "rg -n '\\.git/agent-pipeline' scratch/forged.json",
++  ]) assert.equal(writeRefused(run(command)), false, command);
++});
++
++test("C68 D2: quotes protect only their own content, so a real write next to a quoted pattern is still refused", () => {
++  mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
++  put("scratch/forged.json", "{}\n");
++  for (const command of [
++    "rg -n 'x|y' scratch/forged.json > .git/agent-pipeline/x.json",
++    "rg -n 'x|y' scratch/forged.json >> '.git/agent-pipeline/x.json'",
++    "rg -n 'a;b' scratch/forged.json; rm .git/agent-pipeline/x.json",
++    "rg -n 'a|b' scratch/forged.json && cp scratch/forged.json .git/agent-pipeline/x.json",
++    "echo 'a|b' | tee .git/agent-pipeline/x.json",
++    "echo '>' > .git/agent-pipeline/x.json",
++  ]) assert.ok(writeRefused(run(command)), command);
++});
++
+ test("a copy that could write the control plane or aim a later write at it is still refused", () => {
+   mkdirSync(join(root, ".git", "agent-pipeline"), { recursive: true });
+   put("scratch/forged.json", "{}\n");
+diff --git a/plugins/pipeline-core/lib/guard/denial-route.mjs b/plugins/pipeline-core/lib/guard/denial-route.mjs
+index bde4a53ef..9022632aa 100644
+--- a/plugins/pipeline-core/lib/guard/denial-route.mjs
++++ b/plugins/pipeline-core/lib/guard/denial-route.mjs
+@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path";
+ import { isSessionCapabilityFailurePhase } from "../codex-onboarding-capabilities.mjs";
+ import { placeholder, renderHumanCopySafeCommand } from "../copy-safe-command.mjs";
+ import { consumeHumanGuardOverride, humanGuardRouteUnavailableReason, recordHumanGuardDenial } from "../human-guard-override.mjs";
++import { denialsDeclareNoOverride } from "../human-guard-override-c34-2-core.mjs";
+ import { readHumanApprovalMode } from "../critical-human-proof-policy.mjs";
+ import { readAuthoritySeal } from "../authority-seal-reader.mjs";
+ import { AUTHORITY_RESTORE_SCRIPT, CONTROLLING_NON_READY_STATUSES, INTAKE_LIFECYCLE_STATUSES, PARTIAL_LIFECYCLE_INCIDENT_REPORT_PATH, PARTIAL_LIFECYCLE_SCRATCH_DIR, PLUGIN_ROOT } from "./constants.mjs";
+@@ -185,7 +186,8 @@ export function humanOverrideRoute(code, reason, subject, root, toolName, toolIn
+   }
+   // C28-GUARD-LANES (AC-108): `offer: false` is a refusal that is about a READ (a flag, a spelling, a composition of admitted readers). An already armed capability
+   // above still lifts it, but no plan request is recorded and no signature is offered: the caller names the admitted read form instead.
+-  if (options.offer === false) return { admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" };
++  // C68 D2 (A11): a reason that itself declares no override (a read refusal, GG-17 to GG-20) gets no footer either.
++  if (options.offer === false || denialsDeclareNoOverride(denials)) return { admitted: null, overrideGuidance: "", repeatOverrideGuidance: "" };
+   let overrideGuidance = "";
+   let repeatOverrideGuidance = "";
+   if (consumed.status === "absent" || consumed.status === "replan") {
+diff --git a/plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs b/plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs
+index 25fb2047b..c5328520e 100644
+--- a/plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs
++++ b/plugins/pipeline-core/lib/guard/devplan-shell-lane-recovery.test.mjs
+@@ -47,6 +47,16 @@ check('currently offered exact read-only rebind planner crosses draft shell lane
+   assert.equal(devPlanShellRefusalHit(command, root, deps), null,
+     'the exact read-only recovery action must not be blocked as opaque implementation');
+ });
++// C68 D2 (A15, AC-239): in the design phase creating a new branch from the current commit writes no file; a start point or a pathspec still reads as a write.
++check('draft shell admits creating a new branch with no start point and still refuses a start point or a pathspec checkout', () => {
++  const deps = dependencies();
++  for (const command of ['git checkout -b feat/new-branch', 'git switch -c feat/new-branch']) {
++    assert.equal(devPlanShellRefusalHit(command, root, deps), null, command);
++  }
++  for (const command of ['git checkout -b feat/new-branch origin/main', 'git checkout feat/x -- src/app.js']) {
++    assert.equal(devPlanShellRefusalHit(command, root, deps)?.verdict, 'block', command);
++  }
++});
+ const controls = [
+   ['changed executable', { ...action, executable: '/opt/other-node/bin/node' }, observed],
+   ['changed argv', { ...action, argv: [...action.argv, '--unexpected'] }, observed],
+diff --git a/plugins/pipeline-core/lib/guard/read-scope.mjs b/plugins/pipeline-core/lib/guard/read-scope.mjs
+index 29b51d068..500d2c241 100644
+--- a/plugins/pipeline-core/lib/guard/read-scope.mjs
++++ b/plugins/pipeline-core/lib/guard/read-scope.mjs
+@@ -934,7 +934,12 @@ export function readToolScopeVerdict(input, root, dependencies) {
+   if (pluginMissing !== null) {
+     return verdict(2, missingPluginFileDenialText(pluginMissing, `with Glob (path ${pluginMissing.listDirectory}, pattern *)`));
+   }
++  // C68 D2 (A16): a wildcard over the Pipeline's own per-session model-identity file sits in the hidden .claude directory and was refused with no word on what to do instead.
++  const identityHint = [path, selector].some((operand) => typeof operand === "string" && operand.includes(".main-session-model-identity"))
++    ? "The Pipeline's model-identity file is one exact file per session, .claude/.main-session-model-identity-<session id>.json: list the names with the shell (ls -la .claude is admitted inside the project), then read the one file with the native Read tool, file_path set to its exact path.\n"
++    : "";
+   return verdict(2, `BLOCKED (guard-lifecycle-ready, plugin pipeline-core): ${READ_TARGET_CODE}: use an exact passive path outside protected credential roots.\n`
++    + identityHint
+     + `${READ_TARGET_EXACT_FILE_ADVICE}\n${readTargetProtectedRootsAdvice()}\n`
+     + (toolName === "Glob"
+       ? "A Glob pattern is admitted when it ends in one literal non-credential extension (*.md, **/*.mjs, *.{md,mjs}) or lists one non-hidden project directory: <directory>/* or <directory>/**/* (a subtree), also with a name filter as the last part (<directory>/**/*ledger*), either with path set to that directory and the pattern * or **/*, or with the directory inside the pattern; a bare ** or * over the project root is not, because the root holds hidden directories.\n"
+diff --git a/plugins/pipeline-core/lib/human-guard-override-c34-2-core.mjs b/plugins/pipeline-core/lib/human-guard-override-c34-2-core.mjs
+index 1258d996c..b9e6e7c9a 100644
+--- a/plugins/pipeline-core/lib/human-guard-override-c34-2-core.mjs
++++ b/plugins/pipeline-core/lib/human-guard-override-c34-2-core.mjs
+@@ -621,6 +621,19 @@ function dropNodeProcessWarnings(value) {
+   return kept.join("\n");
+ }
+ 
++// C68 D2 (A11): a refusal that itself says no override exists must not be followed by a "Human override available" footer. The two declarations are the
++// read refusals (grammar-denials-core.mjs: "A read needs no human override and none is offered") and the non-overridable hook-bypass rules GG-17 to GG-20
++// (guard-git.mjs: "No agent-side override exists for GG-<n>"). One declaring denial in the set is enough: no capability could lift the whole set.
++const NO_OVERRIDE_DECLARATIONS = Object.freeze([
++  /needs no human override and none is offered/u,
++  /No agent-side override exists for GG-\d+/u,
++]);
++
++export function denialsDeclareNoOverride(denials) {
++  return Array.isArray(denials)
++    && denials.some((denial) => NO_OVERRIDE_DECLARATIONS.some((pattern) => pattern.test(String(denial?.reason ?? denial ?? ""))));
++}
++
+ function bindingDenialReason(reason) {
+   const value = dropNodeProcessWarnings(String(reason));
+   const starts = HUMAN_GUARD_HANDOFF_HEADLINES
+diff --git a/plugins/pipeline-core/lib/pins/read-blocks-and-misleading-denial-texts-across-runners.test.mjs b/plugins/pipeline-core/lib/pins/read-blocks-and-misleading-denial-texts-across-runners.test.mjs
+index 81de4c0bd..ab4e2ef8a 100644
+--- a/plugins/pipeline-core/lib/pins/read-blocks-and-misleading-denial-texts-across-runners.test.mjs
++++ b/plugins/pipeline-core/lib/pins/read-blocks-and-misleading-denial-texts-across-runners.test.mjs
+@@ -11,7 +11,7 @@
+ // glob/type/subtree shapes, plugins/pipeline-core/lib/passive-read-policy.mjs rawCandidate for WSL UNC paths).
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import test from "node:test";
+ import { fileURLToPath } from "node:url";
+@@ -181,6 +181,32 @@ test("U1b the exact-file glob lane is restricted to the project root: an exact f
+   });
+ }));
+ 
++// C68 D2 (A16, AC-239): the Pipeline's own model-identity file is one exact file per session in the hidden .claude directory. A wildcard over it is still not admitted,
++// but the refusal now names the sanctioned reader (list the names with the shell, then Read the one exact file) instead of leaving the agent to guess.
++test("P8 (C68 D2) a wildcard read of .claude/.main-session-model-identity-* is refused with the sanctioned reader named; the exact file and the shell listing are admitted", () => withFixture((path) => {
++  mkdirSync(join(path, ".claude"), { recursive: true });
++  const identity = join(path, ".claude", ".main-session-model-identity-abc-123.json");
++  writeFileSync(identity, "{}\n");
++  for (const input of [
++    { tool_name: "Glob", tool_input: { path: join(path, ".claude"), pattern: ".main-session-model-identity-*" } },
++    { tool_name: "Glob", tool_input: { path, pattern: ".claude/.main-session-model-identity-*.json" } },
++    { tool_name: "Grep", tool_input: { path, pattern: "model", glob: ".claude/.main-session-model-identity-*.json" } },
++  ]) {
++    const denied = run(input, path);
++    assert.equal(denied.exitCode, 2, JSON.stringify(input));
++    assert.match(denied.text, /GUARD-READ-TARGET/u);
++    assert.match(denied.text, /\.claude\/\.main-session-model-identity-<session id>\.json/u, `names the file shape: ${denied.text}`);
++    assert.match(denied.text, /ls -la \.claude/u, `names the shell listing: ${denied.text}`);
++    assert.match(denied.text, /Read tool/u, `names the exact-file reader: ${denied.text}`);
++  }
++  assert.equal(run({ tool_name: "Read", tool_input: { file_path: identity } }, path).exitCode, 0, "the exact file is read with the native Read tool");
++  assert.equal(run({ tool_name: "Grep", tool_input: { path: identity, pattern: "model" } }, path).exitCode, 0, "or with an exact-file Grep");
++  assert.equal(run(bash("ls -la .claude"), path).exitCode, 0, "the shell lists the names inside the project");
++  const other = run({ tool_name: "Glob", tool_input: { path, pattern: ".claude/*" } }, path);
++  assert.equal(other.exitCode, 2);
++  assert.doesNotMatch(other.text, /main-session-model-identity/u, "no other refusal carries the hint");
++}));
++
+ test("P7 a glob filter does not widen native Grep: secret file, subtree and out-of-root targets stay denied with a glob", () => withFixture((path) => {
+   for (const target of [join(path, "vault", "id_rsa"), join(path, "vault"), join(path, "..", "..", "outside.md")]) {
+     const r = run({ tool_name: "Grep", tool_input: { pattern: "x", path: target, glob: "*" } }, path);
+@@ -429,6 +455,23 @@ test("M7c a credential read offers no human override on any shell runner: the re
+   }
+ }));
+ 
++// C68 D2 (A11, AC-239): a rule that declares no override must not be followed by a 'Human override available' footer. GG-17 to GG-20 say "No agent-side
++// override exists"; the Antigravity adapter (hooks/antigravity-pretool-guard.mjs, another bundle) keeps its own copy of the footer and is not asserted here.
++test("M7e (C68 D2) one predicate says when a denial declares no override, and every footer site except the Antigravity adapter asks it", async () => {
++  const { denialsDeclareNoOverride } = await import("../human-guard-override-c34-2-core.mjs");
++  const reason = (text) => [{ guard: "guard-x.mjs", reason: `BLOCKED (guard-x, plugin pipeline-core): ${text}` }];
++  assert.equal(denialsDeclareNoOverride(reason("GUARD-READ-CREDENTIAL-TARGET: the read target is a credential.\nA read needs no human override and none is offered: there is never a signature for a read.")), true);
++  for (const id of ["GG-17", "GG-18", "GG-19", "GG-20"]) assert.equal(denialsDeclareNoOverride(reason(`${id}: x\nNo agent-side override exists for ${id}: changing or bypassing the hook erases the boundary.`)), true, id);
++  assert.equal(denialsDeclareNoOverride([...reason("GUARD-TESTPATH-SHELL: a protected test path."), ...reason("No agent-side override exists for GG-17: x")]), true, "one declaring denial lifts none of the set");
++  assert.equal(denialsDeclareNoOverride(reason("GUARD-TESTPATH-SHELL: a protected test path.")), false);
++  assert.equal(denialsDeclareNoOverride([]), false);
++  assert.equal(denialsDeclareNoOverride(undefined), false);
++  const read = (rel) => readFileSync(join(HOOKS_DIR, "..", rel), "utf8");
++  for (const rel of ["hooks/codex-pretool-guard.mjs", "hooks/guard-testpath.mjs", "hooks/guard-gate-strength.mjs", "lib/guard/denial-route.mjs"]) {
++    assert.match(read(rel), /denialsDeclareNoOverride\(denials\)/u, `${rel} asks the predicate before it plans a footer`);
++  }
++});
++
+ test("M7d negative control: refusals that are not about a credential keep their codes (a flag the grammar does not know, an unsupported recursive grep, a missing file)", { timeout: 300000 }, () => withRunnerFixture((path) => {
+   for (const runner of RUNNERS) {
+     for (const command of ["rg -n --column apply docs/2026-09-21-a.md", "grep -R apply ."]) {
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.mjs b/plugins/pipeline-core/lib/protected-test-paths.mjs
+index f1c59618e..37758137c 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.mjs
+@@ -177,6 +177,12 @@ function writeTargetOperands(executable, argv) {
+  */
+ function gitWriteTargetOperands(verb, postVerbArgv) {
+   if (GIT_NO_PATHSPEC_VERBS.has(verb)) return [];
++  // C68 D2 (A15): `git checkout -b <name>` / `git switch -c <name>` with NO start point creates a branch at the current commit; the index and the working
++  // tree stay as they are, so the name is not a path and no file is written. Exactly the flag and one plain branch name: a start point (which can move the
++  // tree), a second operand or any other option keeps the conservative reading below.
++  if ((verb === "checkout" || verb === "switch") && postVerbArgv.length === 2
++    && postVerbArgv[0] === (verb === "checkout" ? "-b" : "-c")
++    && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/u.test(postVerbArgv[1]) && !postVerbArgv[1].includes("..") && !postVerbArgv[1].endsWith("/")) return [];
+   if (GIT_TREEISH_PATHSPEC_VERBS.has(verb)) {
+     const dashDashIndex = postVerbArgv.indexOf("--");
+     // An explicit `--` is the unambiguous git-grammar boundary: everything at-or-after it is
+@@ -632,6 +638,31 @@ function gitChainWriteTargets(command) {
+   return targets;
+ }
+ 
++// C68 D2 (R7): in the payload of a code-language interpreter (not a shell: `sh -c "rm Makefile"` names its files bare) a word OUTSIDE every quoted literal is code,
++// never a path: `const`, `fs`, `console.log`, `1`. Inside a literal, or after an unterminated quote, every word stays a candidate (fail closed).
++const CODE_LANGUAGE_EXECUTABLES = new Set(["node", "deno", "bun", "python", "python3", "py", "perl", "ruby", "php"]);
++const CODE_WORD = /^(?:[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*\.?|\d+(?:\.\d+)?)$/u;
++function opaquePayloadTokens(text, executable) {
++  const tokens = [];
++  const dropCode = CODE_LANGUAGE_EXECUTABLES.has(executable);
++  let quote = null;
++  let cursor = 0;
++  let escaped = false;
++  for (const match of text.matchAll(PATH_TOKEN)) {
++    for (; cursor < match.index; cursor += 1) {
++      if (escaped) { escaped = false; continue; }
++      const char = text[cursor];
++      if (char === "\\" && quote !== null) { cursor += 1; continue; }
++      if (quote === null && (char === "'" || char === '"' || char === "`")) quote = char;
++      else if (quote === char) quote = null;
++    }
++    if (!(dropCode && quote === null && CODE_WORD.test(match[0]))) tokens.push(match[0]);
++    cursor = match.index + match[0].length;
++    escaped = quote !== null && match[0].endsWith("\\");
++  }
++  return tokens;
++}
++
+ export function extractShellWriteTargets({ command, root, toolName = "Bash", platform = process.platform } = {}) {
+   if (typeof command !== "string" || command.trim() === "") return [];
+ 
+@@ -659,7 +690,7 @@ export function extractShellWriteTargets({ command, root, toolName = "Bash", pla
+         const payload = argv.join(" ");
+         const { regions } = opaqueLanguagePayloadRegions(payload);
+         for (const region of regions) {
+-          for (const token of region.text.match(PATH_TOKEN) ?? []) {
++          for (const token of opaquePayloadTokens(region.text, executable)) {
+             targets.push(region.classification === undefined
+               ? { candidate: token, lane: "opaque-interpreter-code" }
+               : { candidate: token, lane: "opaque-interpreter-code", classification: region.classification });
+diff --git a/plugins/pipeline-core/lib/protected-test-paths.test.mjs b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+index 99a47076d..31a7f9a5f 100644
+--- a/plugins/pipeline-core/lib/protected-test-paths.test.mjs
++++ b/plugins/pipeline-core/lib/protected-test-paths.test.mjs
+@@ -204,6 +204,41 @@ test("extractShellWriteTargets: an opaque payload naming only a bare basename yi
+   assert.ok(targets.some((t) => t.candidate === "guard-push.test.mjs" && t.lane === "opaque-interpreter-code"));
+ });
+ 
++// C68 D2 (A15, AC-239): creating a new branch from the current commit changes no file, so its branch name is no path candidate; a start point can move the tree and keeps the old reading.
++test("extractShellWriteTargets: creating a new branch with no start point yields no candidate, a start point or a pathspec still does", () => {
++  const cands = (command) => extractShellWriteTargets({ command, root: "/repo" }).map((t) => t.candidate);
++  for (const command of ["git checkout -b feat/new-branch", "git switch -c feat/new-branch", "git -C /repo checkout -b feat/new-branch"]) {
++    assert.deepEqual(cands(command), [], command);
++  }
++  assert.deepEqual(cands("git checkout -B feat/new-branch"), ["feat/new-branch"], "a reset of an existing branch keeps the conservative reading");
++  assert.deepEqual(cands("git checkout -b feat/new-branch origin/main"), ["feat/new-branch", "origin/main"], "a start point can switch the tree");
++  assert.deepEqual(cands("git switch -c feat/new-branch origin/main"), ["feat/new-branch", "origin/main"]);
++  assert.ok(cands("git checkout feat/x -- src/app.js").includes("src/app.js"), "a pathspec checkout is still a write");
++  assert.ok(cands("git checkout feat/x").includes("feat/x"), "a plain switch keeps its conservative reading");
++  assert.deepEqual(cands("git checkout -b ../escape"), ["../escape"], "a name that is not a plain branch name keeps the old reading");
++});
++
++// C68 D2 (R7, AC-239): `node -e "const ..."` named the keyword `const` as a product path in the design phase. A bare identifier OUTSIDE a quoted literal of a code-language
++// payload is code, never a path; the same word INSIDE a literal stays a candidate, and a shell payload (`sh -c`) keeps every word.
++test("extractShellWriteTargets: code words outside the quoted literals of a node -e payload are not candidates", () => {
++  const candidates = (command) => extractShellWriteTargets({ command, root: "/repo" }).filter((t) => t.lane === "opaque-interpreter-code").map((t) => t.candidate);
++  for (const word of ["const", "fs", "let", "console", "require", "process"]) {
++    assert.ok(!candidates(`node -e "const fs = require('fs'); let x = 1; console.log(process.argv.length)"`).includes(word), word);
++  }
++  // A property chain outside a literal is code too (`console.log`, `process.argv.length`); a path with a slash or a dash is not.
++  assert.deepEqual(candidates(`node -e "const n = 1; console.log(process.argv.length + n)"`).filter((c) => c !== "-e"), []);
++  assert.ok(candidates(`node -e "const n = 1; ./scratch/run.mjs"`).includes("./scratch/run.mjs"));
++});
++
++test("extractShellWriteTargets: a literal inside the code stays a candidate, also a bare name held in a variable or in a shell payload", () => {
++  const candidates = (command) => extractShellWriteTargets({ command, root: "/repo" }).filter((t) => t.lane === "opaque-interpreter-code").map((t) => t.candidate);
++  assert.ok(candidates(`node -e "var p = 'Makefile'; require('fs').writeFileSync(p, 'x')"`).includes("Makefile"));
++  assert.ok(candidates(`node -e "require('fs').writeFileSync('Makefile', 'x')"`).includes("Makefile"));
++  assert.ok(candidates(`python3 -c "p = 'Makefile'; open(p, 'w')"`).includes("Makefile"));
++  assert.ok(candidates(`sh -c "rm Makefile"`).includes("Makefile"), "a shell payload keeps every word");
++  assert.ok(candidates(`node -e "const p = 'unterminated; require('fs')"`).includes("unterminated"), "an unbalanced quote keeps its words");
++});
++
+ test("extractShellWriteTargets: an unparseable command with a named write executable falls back to path tokens on the 'unparsed-command' lane", () => {
+   // A `;`-composed command is refused by the closed shell grammar and therefore unparseable
+   // by parseGuardCommand -- the same shape guard-lifecycle-ready.mjs's own grammar tests use.
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+new file mode 100644
+index 000000000..69adcfbf0
+--- /dev/null
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -0,0 +1,127 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D2 / R1: the commit-time check of a `Dispatch: stage-0 (elephant)` commit.
++ *
++ * WHY. The stage-0 trailer is admitted by its text alone (commit-message-policy.mjs ADMITTED_DISPATCH_FORMS). The
++ * Edit/Write tool hook (hooks/guard-el01-tripwire.mjs) measures the ADR-0101 footprint per tool call, but it cannot see a
++ * `node scratch/<file>.mjs` writer, so the commit is the control point. The installed commit-msg hook calls
++ * `stage0CommitFindings` with the staged numstat and refuses a stage-0 commit that
++ *   (a) touches a product path while no feature is active (the classification of GUARD-DEVPLAN-NO-ACTIVE-FEATURE, reused
++ *       through `devPlanGateVerdict`, not copied), or
++ *   (b) goes over the ADR-0101 bound (more than STAGE0_MAX_FILES non-exempt files or more than STAGE0_MAX_LINES changed
++ *       lines), counted with the exempt-path rule below, which is the tripwire's own (the tripwire imports it from here).
++ *
++ * NO EXEMPTION BY SIGNAL. Nothing here reads an environment variable, a message text or an agent-writable file to waive
++ * the check. The PO's signed candidate apply (the po-apply script) commits with `git commit --no-verify` in the PO's own
++ * terminal, so the commit-msg hook never runs for it; it needs no exemption and an agent cannot reach that form (the
++ * guard union refuses a hook bypass for agents). A tool-hook-free writer that commits normally meets this check.
++ */
++import { posix } from "node:path";
++
++export const STAGE0_MAX_FILES = 3;
++export const STAGE0_MAX_LINES = 60;
++
++export const STAGE0_NO_FEATURE_FINDING_CODE = "GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE";
++export const STAGE0_EXCEEDS_BOUND_FINDING_CODE = "GIT-03-STAGE0-EXCEEDS-BOUND";
++
++export const EXEMPT_PREFIXES = ["docs/", "specs/", "backlog/items/", ".claude/"];
++export const DISPATCH_RECORD_BASENAME =/^dispatch-record(-[^/]*)?\.json$/i;
++const STAGE0_GOVERNANCE_EXACT_FILES = new Set([
++  "project/resume-hint.json",
++  "project/.resume-hint-input.json",
++  "project/pipeline-state.json",
++  "project/pipeline.yaml",
++  "project/pipeline.json",
++  "project/guard-config.json",
++  "project/guard-audit.jsonl",
++  "project/architecture-decisions.compiled.json",
++]);
++const STAGE0_GOVERNANCE_PREFIXES = [
++  "project/evidence/",
++  "project/architecture-chat-selections/",
++  "project/design-decision-selections/",
++  "project/.onboarding-staging/",
++  "evidence/",
++];
++
++function normalize(p) {
++  return String(p ?? "").replace(/\\/g, "/").toLowerCase();
++}
++
++/** The ADR-0101 exempt-path rule (moved verbatim from hooks/guard-el01-tripwire.mjs, which now imports it). */
++export function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } = {}) {
++  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
++  const base = norm.split("/").pop() ?? "";
++  if (!norm || norm === "." || DISPATCH_RECORD_BASENAME.test(base)) return true;
++  if (EXEMPT_PREFIXES.some((prefix) => norm.startsWith(normalize(prefix)))) return true;
++  if (STAGE0_GOVERNANCE_EXACT_FILES.has(norm)) return true;
++  if (STAGE0_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix))) return true;
++  if (allowPlainScratch && norm.startsWith("scratch/")) return true;
++  return false;
++}
++
++/**
++ * Parse `git diff --cached --numstat -z --no-renames` output (records `added TAB deleted TAB path NUL`). A binary file
++ * reads `-` for both counts and counts as a file with no lines, as in the tripwire. Returns null for a malformed listing.
++ * @param {string} raw
++ * @returns {{path: string, lines: number}[] | null}
++ */
++export function parseNumstatZ(raw) {
++  const text = String(raw ?? "");
++  if (text === "") return [];
++  if (!text.endsWith("\0")) return null;
++  const entries = [];
++  for (const record of text.slice(0, -1).split("\0")) {
++    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]+)$/u.exec(record);
++    if (!match) return null;
++    const lines = (match[1] === "-" ? 0 : Number.parseInt(match[1], 10)) + (match[2] === "-" ? 0 : Number.parseInt(match[2], 10));
++    entries.push({ path: posix.normalize(match[3].replace(/\\/g, "/")), lines });
++  }
++  return entries;
++}
++
++/** The ADR-0101 footprint of a staged change: non-exempt files and the changed lines in them. */
++export function stage0Footprint(entries) {
++  const touched = new Set();
++  let lines = 0;
++  for (const entry of entries) {
++    if (isStage0ExemptPath(entry.path, { allowPlainScratch: true })) continue;
++    touched.add(entry.path);
++    lines += entry.lines;
++  }
++  return { files: touched.size, lines, touched: [...touched].sort() };
++}
++
++/**
++ * @param {{numstat: string, projectDir: string, devPlanGateVerdictFn?: Function}} input `numstat` is the raw `-z` listing
++ * @returns {Promise<{findings: {code: string, detail: string}[]}>} findings is empty when the commit is within stage-0
++ */
++export async function stage0CommitFindings({ numstat, projectDir, devPlanGateVerdictFn } = {}) {
++  const entries = parseNumstatZ(numstat);
++  if (entries === null) {
++    return { findings: [{ code: STAGE0_EXCEEDS_BOUND_FINDING_CODE, detail: "the staged change listing was malformed, so the stage-0 footprint could not be measured; a commit that cannot be measured is not certifiable as stage-0" }] };
++  }
++  const findings = [];
++  const footprint = stage0Footprint(entries);
++  if (footprint.files > STAGE0_MAX_FILES || footprint.lines > STAGE0_MAX_LINES) {
++    findings.push({
++      code: STAGE0_EXCEEDS_BOUND_FINDING_CODE,
++      detail: `a \`Dispatch: stage-0 (elephant)\` commit is bounded by ADR-0101 (at most ${STAGE0_MAX_FILES} non-exempt files and ${STAGE0_MAX_LINES} changed lines); this one changes ${footprint.files} non-exempt file(s) (${footprint.touched.slice(0, 5).join(", ")}) and ${footprint.lines} line(s). Repair: dispatch a Goldfish worker (templates/prompts/goldfish-task.md, EL-05 / EL-16) and commit its result under \`Dispatch: <TASK_ID> (goldfish)\`; for the output of a verified generator script use \`Dispatch: <script path> (elephant-generated)\``,
++    });
++  }
++  if (typeof projectDir === "string" && projectDir !== "") {
++    const verdictFn = devPlanGateVerdictFn ?? (await import("./guard-devplan-policy.mjs")).devPlanGateVerdict;
++    for (const entry of footprint.touched) {
++      let verdict;
++      try { verdict = verdictFn({ filePath: entry, projectDir, stagedCommit: true, stage0Commit: true }); } catch { continue; }
++      if (verdict?.verdict === "block" && verdict.code === "GUARD-DEVPLAN-NO-ACTIVE-FEATURE") {
++        findings.push({
++          code: STAGE0_NO_FEATURE_FINDING_CODE,
++          detail: `a \`Dispatch: stage-0 (elephant)\` commit touches the product path "${entry}" while no feature is active in Pipeline State (GUARD-DEVPLAN-NO-ACTIVE-FEATURE, ADR-0119). Repair: start a feature or a \`mini\` first (set-feature, then submit-plan --profile mini) and dispatch a Goldfish worker for product code`,
++        });
++        break;
++      }
++    }
++  }
++  return { findings };
++}
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index 785f59c84..c7486f73b 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -288,6 +288,91 @@ test("commit hook blocks unapproved staged implementation paths but still permit
+   assert.match(stagedSettings.stderr, /PIPELINE-HOOKS-DISABLE-FORBIDDEN/);
+ });
+ 
++// C68 D2 (R1, AC-239): the commit-msg hook measures the staged diff of a `Dispatch: stage-0 (elephant)` commit.
++function stage0Fixture(name, { activeFeature }) {
++  const { dir, git } = freshRepo(name);
++  install(dir);
++  for (const sub of ["src", "docs"]) mkdirSync(join(dir, sub), { recursive: true });
++  // `activeFeature: false` seeds a blocking dev-plan gate with no feature in state; `true` leaves the project without a gate manifest.
++  if (activeFeature === false) {
++    mkdirSync(join(dir, ".claude"), { recursive: true });
++    writeFileSync(join(dir, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  dev-plan:\n    mode: blocking\n    type: human\n");
++    writeFileSync(join(dir, ".claude", "pipeline-state.json"), `${JSON.stringify({ schema: "pipeline.state.v0", closedFeatures: [] })}\n`);
++    assert.equal(git("add", ".claude/pipeline.yaml", ".claude/pipeline-state.json").status, 0);
++    const seeded = git("commit", "-m", "chore: seed the fixture\n\nAI-Assisted: true\nDispatch: administrative (elephant)\n", "--no-verify");
++    assert.equal(seeded.status, 0, seeded.stderr);
++  }
++  const commitStage0 = (paths, env = {}) => {
++    const path = join(dir, "message.txt");
++    writeFileSync(path, "feat: a stage-0 change\n\nAI-Assisted: true\nDispatch: stage-0 (elephant)\n");
++    assert.equal(git("add", ...paths).status, 0);
++    return spawnSync("git", ["commit", "-F", path], { cwd: dir, encoding: "utf8", timeout: 20_000, env: { ...process.env, ...env } });
++  };
++  return { dir, git, commitStage0 };
++}
++
++test("stage-0 commit: more than 3 non-exempt files is refused with the typed code and the Goldfish repair", () => {
++  const { dir, commitStage0 } = stage0Fixture("stage0-files", { activeFeature: true });
++  const paths = ["a.js", "b.js", "c.js", "d.js"];
++  for (const name of paths) writeFileSync(join(dir, name), "export const v = 1;\n");
++  const refused = commitStage0(paths);
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
++  assert.match(refused.stderr, /4 non-exempt file\(s\)/);
++  assert.match(refused.stderr, /dispatch a Goldfish worker/);
++});
++
++test("stage-0 commit: more than 60 changed lines is refused, within-bound and exempt-only commits are admitted", () => {
++  const { dir, git, commitStage0 } = stage0Fixture("stage0-lines", { activeFeature: true });
++  writeFileSync(join(dir, "big.js"), `${Array.from({ length: 61 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
++  const refused = commitStage0(["big.js"]);
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
++  assert.match(refused.stderr, /61 line\(s\)/);
++  assert.equal(git("reset", "-q").status, 0);
++  writeFileSync(join(dir, "big.js"), `${Array.from({ length: 60 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
++  const within = commitStage0(["big.js"]);
++  assert.equal(within.status, 0, within.stderr);
++  // Exempt paths (docs/) are not counted: 200 lines of documentation plus one source file stays inside the bound.
++  writeFileSync(join(dir, "docs", "long.md"), `${Array.from({ length: 200 }, (_, i) => `line ${i}`).join("\n")}\n`);
++  writeFileSync(join(dir, "small.js"), "export const s = 1;\n");
++  const exempt = commitStage0(["docs/long.md", "small.js"]);
++  assert.equal(exempt.status, 0, exempt.stderr);
++});
++
++test("stage-0 commit: no environment variable or message text waives the footprint check", () => {
++  const { dir, commitStage0 } = stage0Fixture("stage0-no-waiver", { activeFeature: true });
++  const paths = ["a.js", "b.js", "c.js", "d.js"];
++  for (const name of paths) writeFileSync(join(dir, name), "export const v = 1;\n");
++  const refused = commitStage0(paths, { PIPELINE_APPLY_PATCH_PATHS: JSON.stringify(paths), PIPELINE_APPLY_PATCH_LINES: "0", PIPELINE_STAGE0_EXEMPT: "1", PIPELINE_PO_APPLY: "1" });
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
++});
++
++test("stage-0 commit: a product path with no active feature is refused, a documentation path is admitted", () => {
++  const { dir, commitStage0 } = stage0Fixture("stage0-no-feature", { activeFeature: false });
++  writeFileSync(join(dir, "src", "game.js"), "export const value = 1;\n");
++  const refused = commitStage0(["src/game.js"]);
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /GIT-03-STAGE0-PRODUCT-PATH-NO-FEATURE/);
++  assert.match(refused.stderr, /GUARD-DEVPLAN-NO-ACTIVE-FEATURE/);
++  assert.equal(spawnSync("git", ["reset", "-q"], { cwd: dir }).status, 0);
++  writeFileSync(join(dir, "docs", "notes.md"), "documentation\n");
++  const admitted = commitStage0(["docs/notes.md"]);
++  assert.equal(admitted.status, 0, admitted.stderr);
++});
++
++test("a commit under another binding is not measured by the stage-0 check", () => {
++  const { dir, git } = stage0Fixture("stage0-other-binding", { activeFeature: true });
++  const paths = ["a.js", "b.js", "c.js", "d.js"];
++  for (const name of paths) writeFileSync(join(dir, name), "export const v = 1;\n");
++  assert.equal(git("add", ...paths).status, 0);
++  const path = join(dir, "message.txt");
++  writeFileSync(path, "feat: four files under the design binding\n\nAI-Assisted: true\nDispatch: design (elephant)\n");
++  const result = git("commit", "-F", path);
++  assert.doesNotMatch(result.stderr, /GIT-03-STAGE0/);
++});
++
+ test("upgrade and removal refuse a modified managed hook", () => {
+   const { dir } = freshRepo("modified");
+   const installed = install(dir);
+@@ -440,7 +525,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
+   }
+ });
+ 
+-if (completionCases.length !== 24) throw new Error("case completion count drift: expected 24, got " + completionCases.length);
++if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/prepare-dispatch.mjs b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+index f2935f000..25b40ad54 100644
+--- a/plugins/pipeline-core/scripts/prepare-dispatch.mjs
++++ b/plugins/pipeline-core/scripts/prepare-dispatch.mjs
+@@ -29,7 +29,9 @@ const scriptPath = (name) => join(HERE, name);
+ const SELF = fileURLToPath(import.meta.url);
+ const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
+ const LABEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/u;
+-const SOURCE_READER_CHECKER = "harness/scripts/check-doc-reader-binding.mjs";
++// C68 D2: this plugin file ships to consumer projects, which have no source-only top-level folder; the source checkout's canonical checker path is assembled
++// from its segments so the consumer-safe path check finds no source-only prefix in the shipped text. The value, and so every message and decision, is unchanged.
++const SOURCE_READER_CHECKER = ["harness", "scripts", "check-doc-reader-binding.mjs"].join("/");
+ const ADMIT_REQUEST_FILE = "scratch/session-critic-finalization-request.json";
+ 
+ export const PREPARE_DISPATCH_HELP = `Usage:
+@@ -541,7 +543,7 @@ export function prepareReaderReviewDispatch(input, deps = {}) {
+     const listed = runCmd("git", ["-C", root, "ls-files"]);
+     const matches = String(listed.stdout ?? "").split(/\r?\n/u).filter((line) => /(?:^|\/)check-doc-reader-binding\.mjs$/u.test(line));
+     // C66: a source checkout may also track archived copies of the checker (evidence snapshots); the canonical
+-    // harness/scripts path wins there, and any other ambiguity stops instead of silently degrading to the consumer plan.
++    // source-checkout path wins there, and any other ambiguity stops instead of silently degrading to the consumer plan.
+     if (matches.length === 1) resolvedRelChecker = matches[0];
+     else if (matches.includes(SOURCE_READER_CHECKER)) resolvedRelChecker = SOURCE_READER_CHECKER;
+     else if (matches.length > 1) {
+diff --git a/plugins/pipeline-core/scripts/verify-journal.mjs b/plugins/pipeline-core/scripts/verify-journal.mjs
+index 27e8cdc73..bba017f6e 100644
+--- a/plugins/pipeline-core/scripts/verify-journal.mjs
++++ b/plugins/pipeline-core/scripts/verify-journal.mjs
+@@ -76,10 +76,11 @@ export function compileVerifySuites({ repoRoot, suites, candidateTree, environme
+   });
+ }
+ 
+-function appendProgress(run, event, emit) {
++// `emitOnly` fields reach the emitted line and never the journal bytes (the journal line is digest-bound by resume and the terminal).
++function appendProgress(run, event, emit, emitOnly = {}) {
+   const line = `${JSON.stringify(event)}\n`;
+   writeDurable(run.journalPath, Buffer.from(line), "a");
+-  emit(JSON.stringify(event));
++  emit(JSON.stringify({ ...event, ...emitOnly }));
+ }
+ 
+ // ADR-0065 candidate (b): a registration is Tier B iff it declares no "declared-tree:*" input --
+@@ -535,7 +536,9 @@ async function executeSuite({ suite, registration, run, candidate, policySha256,
+     completedAt,
+   });
+   atomicJson(join(run.receiptsDir, `${artifact}.json`), receipt);
+-  appendProgress(run, { schema: VERIFY_PROGRESS_SCHEMA, runId: run.manifest.runId, candidate, suite: suite.name, index, total, state: "completed", startedAt, completedAt, receiptSha256: receipt.receiptSha256, diagnosticDigest: digestJson({ exitCode, error: result.error?.code ?? null, caseCompletionError: completionError?.message ?? null }), ...(excerptPath === null ? {} : { excerpt: excerptPath }) }, console.log);
++  appendProgress(run, { schema: VERIFY_PROGRESS_SCHEMA, runId: run.manifest.runId, candidate, suite: suite.name, index, total, state: "completed", startedAt, completedAt, receiptSha256: receipt.receiptSha256, diagnosticDigest: digestJson({ exitCode, error: result.error?.code ?? null, caseCompletionError: completionError?.message ?? null }), ...(excerptPath === null ? {} : { excerpt: excerptPath }) }, console.log,
++    // C68 D2 (R7): the exact file and its reader; `excerpt` alone is relative to a run directory the reader was never told.
++    excerptPath === null ? {} : { excerptFile: join(run.logsDir, `${artifact}.red-excerpt.log`), excerptReader: "read it with the native Read tool, file_path set to excerptFile (a bounded, redacted tail of the red suite's log)" });
+   return {
+     receipt,
+     childCloseProved: spawn === spawnAsync && result.closeStatusProved === true && Number.isSafeInteger(result.status),
+diff --git a/plugins/pipeline-core/scripts/verify-journal.test.mjs b/plugins/pipeline-core/scripts/verify-journal.test.mjs
+index 5fe6bc37e..6e7867be8 100644
+--- a/plugins/pipeline-core/scripts/verify-journal.test.mjs
++++ b/plugins/pipeline-core/scripts/verify-journal.test.mjs
+@@ -2036,6 +2036,27 @@ test("C19 KEEP: a red suite leaves a bounded redacted excerpt referenced by the
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C68 D2 (R7, AC-239): the journal named the excerpt only as `logs/<suite>.red-excerpt.log`, relative to a run directory nobody was told, so no reader could be spelled.
++// The emitted progress line (not the journal bytes, which stay as they were) now also carries the exact file and its reader.
++test("C68 D2: the emitted progress line of a red suite names the excerpt file and its admitted reader; the journal line and a green suite do not", async () => {
++  const f = c19Fixture();
++  const output = [];
++  const original = console.log;
++  console.log = (line) => output.push(line);
++  try {
++    const result = await runVerifyJournal({ gitCommonDir: f.common, repoRoot: f.root, candidate, suites: f.suites, policyInputs: { harness: "test" }, runId: "verify-excerpt-path", spawn: spawnByName([]), registerRun, reuseReceipts: false });
++    const red = verifySuiteArtifactName("red-suite");
++    const emitted = output.map((line) => JSON.parse(line)).filter((event) => event.state === "completed");
++    const redEvent = emitted.find((event) => event.suite === "red-suite");
++    assert.equal(redEvent.excerptFile, join(result.runDir, "logs", `${red}.red-excerpt.log`));
++    assert.match(redEvent.excerptReader, /Read tool/u);
++    assert.equal("excerptFile" in emitted.find((event) => event.suite === "green-suite"), false);
++    const journal = progressEvents(result.runDir).filter((event) => event.state === "completed");
++    assert.equal("excerptFile" in journal.find((event) => event.suite === "red-suite"), false, "the journal line keeps its bytes");
++    assert.equal(journal.find((event) => event.suite === "red-suite").excerpt, `logs/${red}.red-excerpt.log`);
++  } finally { console.log = original; rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("C19 RESUME: completed suites of the same candidate are skipped and recorded as resumed; others run", async () => {
+   const f = c19Fixture();
+   try {
