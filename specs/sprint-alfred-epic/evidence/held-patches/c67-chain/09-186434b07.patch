@@ -1,0 +1,59 @@
+diff --git a/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs b/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs
+index daf8d21ba8928ea45ce7e4c8959b1fe75f1de240..fd1130e7905315a44cca47233e50830088a90b14 100644
+--- a/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs
++++ b/plugins/pipeline-core/lib/pre-push-hook-install-core.mjs
+@@ -449,7 +449,12 @@ export function checkEvidenceFreshness(projectRoot, relPath, sourceCommit, optio
+   if (codes.includes(SHARED.EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO)) failures.push(\`\${relPath}: exitCode=\${JSON.stringify(data?.exitCode)} (expected 0).\${SHARED.freshnessCodeSuffix(SHARED.EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO)}\`);
+   if (codes.includes(SHARED.EVIDENCE_FRESHNESS_CODES.STALE_COMMIT)) failures.push(\`\${relPath}: commit=\${JSON.stringify(data?.commit)} is stale (pushed source commit: \${sourceCommit}).\${SHARED.freshnessCodeSuffix(SHARED.EVIDENCE_FRESHNESS_CODES.STALE_COMMIT, carryRefusal)}\`);
+   if (carried !== null && Array.isArray(options.carried)) {
+-    options.carried.push({ record: relPath, evidenceCommit: data.commit, passedOverCommits: carried.passedOverCommits ?? [] });
++    // Additive: the decision's reason always, its provenance and malformed-productPaths note only when the decision carries them.
++    options.carried.push({
++      record: relPath, evidenceCommit: data.commit, passedOverCommits: carried.passedOverCommits ?? [], reason: carried.reason,
++      ...(carried.provenance !== undefined ? { provenance: carried.provenance } : {}),
++      ...(carried.productPathsRefusal !== undefined ? { productPathsRefusal: carried.productPathsRefusal } : {}),
++    });
+   }
+   return failures;
+ }
+diff --git a/plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs b/plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs
+index d85b93353eb3ba818c2f9657664876ec2ce283f7..c9c357e189f5c1141214c7518be2d44814d89b31 100644
+--- a/plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs
++++ b/plugins/pipeline-core/lib/push-gate-real-decision-carry.test.mjs
+@@ -261,3 +261,36 @@ test("RDC7 the push-prepare readback names the passed-over commits", () => {
+     if (previous === undefined) delete process.env.PIPELINE_GITLEAKS_PATH; else process.env.PIPELINE_GITLEAKS_PATH = previous;
+   }
+ });
++
++// C67-TJ3: the push log keeps the reason and the provenance of a carry (additive fields; the log is append-only evidence).
++test("RDC8 the hook log of a product-set carry keeps the reason and the provenance equal to the real commits and tree", () => {
++  const repo = buildRepo("hook-log-product-set");
++  commitFile(repo, "src/app.mjs", "export const a = 1;\n", "feat: product file");
++  const verified = commitFile(repo, "project/pipeline.json", `${JSON.stringify({ project: "fixture", productPaths: ["src/"] })}\n`, "chore: declare the product set");
++  bindEvidence(repo, verified);
++  // Only a Verify record reuses by product set (ADR-0122), so this case configures the push gate alone.
++  writeFileSync(join(repo.dir, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: standing-approved\n");
++  const follower = commitFile(repo, "docs/notes.md", "notes\n", "docs: follower");
++  const outcome = runHook(repo, "clean");
++  assert.equal(outcome.code, 0, outcome.stderr);
++  const entry = hookLog(repo).at(-1);
++  assert.equal(entry.verdict, "allowed");
++  const verify = entry.carriedForward.find((row) => row.record === VERIFY_PATH);
++  assert.equal(verify.reason, "PRODUCT-SET-IDENTICAL");
++  assert.deepEqual(Object.keys(verify.provenance).sort(), ["followerCommit", "productSetSha256", "verifiedCommit", "verifiedTree"]);
++  assert.equal(verify.provenance.verifiedCommit, verified);
++  assert.equal(verify.provenance.followerCommit, follower);
++  assert.equal(verify.provenance.verifiedTree, repo.git("rev-parse", `${verified}^{tree}`));
++  assert.match(verify.provenance.productSetSha256, /^[0-9a-f]{64}$/);
++  assert.equal(Object.hasOwn(verify, "productPathsRefusal"), false);
++});
++
++test("RDC9 the hook log of an evidence-only carry keeps the reason and has no provenance key", () => {
++  const repo = buildRepo("hook-log-evidence-only");
++  addEvidenceOnlyCommits(repo);
++  assert.equal(runHook(repo, "clean").code, 0);
++  const verify = hookLog(repo).at(-1).carriedForward.find((row) => row.record === VERIFY_PATH);
++  assert.equal(verify.reason, "EVIDENCE-ONLY");
++  assert.equal(Object.hasOwn(verify, "provenance"), false);
++  assert.equal(Object.hasOwn(verify, "productPathsRefusal"), false);
++});

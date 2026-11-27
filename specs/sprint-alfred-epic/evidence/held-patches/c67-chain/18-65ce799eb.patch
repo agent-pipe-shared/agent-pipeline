@@ -1,0 +1,130 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index ac977914d4fea021a7b1aaffe9f7e25574634873..aff111470d5789b21a75fe7c719aa999920d069d 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -362,6 +362,8 @@
+           "NGHS34",
+           "NGHS35",
+           "NGHS36",
++          "NGHS36TN1",
++          "NGHS36TN2",
+           "NGHS37",
+           "NGHS37K",
+           "NGHS38",
+@@ -769,7 +771,11 @@
+           "NGHF59",
+           "NGHF60",
+           "NGHF61",
+-          "NGHF62"
++          "NGHF62",
++          "NGHF63",
++          "NGHF64",
++          "NGHF65",
++          "NGHF66"
+         ],
+         "maxBytes": 65536
+       }
+@@ -1389,7 +1395,10 @@
+           "GDM04",
+           "GDM05",
+           "GDM06",
+-          "GDM07"
++          "GDM07",
++          "GDM08",
++          "GDM09",
++          "GDM10"
+         ],
+         "maxBytes": 65536
+       }
+@@ -1513,7 +1522,11 @@
+           "SAS22",
+           "SAS23",
+           "SAS24",
+-          "SAS25"
++          "SAS25",
++          "SAS26",
++          "SAS26TN1",
++          "SAS26TN2",
++          "SAS27"
+         ],
+         "maxBytes": 65536
+       }
+@@ -2040,7 +2053,10 @@
+           "AHC20",
+           "AHC21",
+           "AHC22",
+-          "AHC23"
++          "AHC23",
++          "AHC24",
++          "AHC25",
++          "AHC26"
+         ],
+         "maxBytes": 65536
+       },
+@@ -2143,7 +2159,9 @@
+           "SC25",
+           "SC26",
+           "SC27",
+-          "SC28"
++          "SC28",
++          "SC29",
++          "SC30"
+         ],
+         "maxBytes": 65536
+       },
+@@ -2762,7 +2780,8 @@
+           "NGHR12",
+           "NGHR13",
+           "NGHR14",
+-          "NGHR15"
++          "NGHR15",
++          "NGHR16"
+         ],
+         "maxBytes": 65536
+       },
+@@ -2923,7 +2942,8 @@
+           "PHS003",
+           "PHS004",
+           "PHS005",
+-          "PHS006"
++          "PHS006",
++          "PHS007"
+         ],
+         "maxBytes": 65536
+       },
+@@ -3068,7 +3088,9 @@
+           "AHE15",
+           "AHE16",
+           "AHE17",
+-          "AHE18"
++          "AHE18",
++          "AHE19",
++          "AHE20"
+         ],
+         "maxBytes": 65536
+       },
+@@ -3577,6 +3599,24 @@
+         "maxBytes": 65536
+       },
+       "previousPolicySha256": "4a771abb13f324c301d1cfee630b2515e804271f8d33ec55463bc0a84773bd3b"
++    },
++    {
++      "name": "claude-task-output-scope-posttool-tests",
++      "file": "plugins/pipeline-core/hooks/claude-task-output-scope-posttool.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "CTPH001",
++          "CTPH002",
++          "CTPH003",
++          "CTPH004",
++          "CTPH005",
++          "CTPH006",
++          "CTPH007"
++        ],
++        "maxBytes": 65536
++      },
++      "previousPolicySha256": "2ce1b55880eaf4cb13732aa79e1802d3c48b10b347ecc549119ff1915cdbfc76"
+     }
+   ]
+ }

@@ -1,0 +1,99 @@
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.mjs b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+index d21faa7a442dcdf0f58f5854558cae317562804c..91f3c2549dbe61587d87adb7c28c45440728fb4c 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.mjs
+@@ -66,7 +66,7 @@ function problemText(problems) {
+  */
+ const MISSING_CHILD_ROUTE_TAIL = " Where the repair does not apply (or on a runner without the budget guard), the route that runs everywhere is to start a fresh Critic for each missing entry with its unchanged briefing and merge again; approve-critic-acknowledgement does not close a partial round, it applies only when the packet holds no Source return at all";
+ // C66 TF1 (2): the alternative to another Critic run for an entry that has no usable return: merge the usable children (the finalizer takes that round as round 1; every entry without a usable return is recorded as unreviewed and enters the next delta round).
+-const PARTIAL_ROUTE = " Or merge only the usable children with --partial: each entry without a usable return is recorded as unreviewed and is reviewed in the next delta round; that round is never a pass.";
++const PARTIAL_ROUTE = " Or merge only the usable children with --partial: each entry without a usable return is recorded as unreviewed and is reviewed in the next delta round; that round is never a pass. The finalize request then carries acceptPartial: true.";
+ const FREE_TEXT_REFUSED =". A returned Critic cannot be sent a correction in free text (DISPATCH-BUDGET-CRITIC-RESUME-NOT-GENERATED: the budget guard refuses every message to a Critic that is not generated).";
+ 
+ /**
+diff --git a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+index 10b06d6affe7ae33de75e29df6a9cd85c0851392..4507a7d8a3a6552b57173b7702e2cbdfcef568fb 100644
+--- a/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-split-merge.test.mjs
+@@ -226,3 +226,13 @@ test("C66-TF1 --partial merges the usable children, lists the unreviewed entries
+     assert.equal(full.verdict.pass, true);
+   });
+ });
++
++// C67 TF1C (AC-175, existing accepted criterion): the --partial route names the finalize input that finishes it.
++test("C67-TF1C the refusal that offers --partial also says the finalize request then carries acceptPartial: true", () => {
++  withRoot((root, write) => {
++    const core = write("core.json", t29Usable("core"));
++    const plain = refusal(runCriticSplitMergeCli(["--root", root, "--split", "scratch/split.json", "--child", `core=${core}`]));
++    assert.equal(plain.code, "CSM-CHILD-MISSING");
++    assert.match(plain.message, /--partial[^]*acceptPartial: true/u);
++  });
++});
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+index bc8ffb4fb2d5261ed77bbaa79eea29616a22992e..91dd74ec23aae632f5226987cd3992d56b6ee413 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer-cli-support.mjs
+@@ -174,7 +174,7 @@ export function splitChildMissingMessage(ids) {
+   while (shown > 1 && ids.slice(0, shown).join(", ").length + moreText().length > room) shown -= 1;
+   const names = `${ids.slice(0, shown).join(", ")}${moreText()}`;
+   // One id longer than the room is clipped, so that the step after it is never the part the CLI cut removes.
+-  return `${head}${names.length > room ? `${names.slice(0, room - 3)}...` : names}${tail}\nor: ${SPLIT_NEXT_ROUND_REPAIR}`;
++  return `${head}${names.length > room ? `${names.slice(0, room - 3)}...` : names}${tail}\nor: ${SPLIT_NEXT_ROUND_REPAIR}; or, when at least one entry has a usable return, merge only those with critic-split-merge.mjs --partial and finalize with acceptPartial: true (the round is never a pass)`;
+ }
+ 
+ function splitOriginGate(query, context, deps, controlRoot) {
+@@ -183,6 +183,10 @@ function splitOriginGate(query, context, deps, controlRoot) {
+   // CGR-09: a resumed child (same recorded child identity) that returned again is a resumption; only its latest return stands. Anything else stays a duplicate below.
+   // C33-T29: the same shared rule as the merge script: a fresh Critic's later return also replaces earlier UNUSABLE returns of its entry (never a usable one).
+   records = settleSplitReturns(records, context.split);
++  // C67 TF1C: acceptPartial with no usable return at all is no partial round (TF1: at least one usable child); it must not slip through the fallback below.
++  if (records.length === 0 && context.acceptPartial === true) {
++    fail("SCF-SPLIT-CHILD-MISSING", splitChildMissingMessage(context.split.entries.filter((entry) => !(context.poExceptionEntries ?? []).includes(entry.id)).map((entry) => entry.id)));
++  }
+   if (records.length === 0) return Object.freeze({ independence: "caller-authored-fallback", origin: "caller-authored", nativeAttestation: false });
+   const now = (deps.originNowMsFn ?? Date.now)();
+   const byEntry = new Map();
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index a7eb81a4607b0022f7bcc5b565e2cdd2e16888a6..f5301d7fc1c801ecabaef8203cfc6830082330a2 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -3765,3 +3765,26 @@ test("C66 TF1B (1) finalize takes a partly returned split round only when the re
+     assert.equal(openUnreviewedEntries([round1, later(false)]).length, 1, "a covering round that did not pass does not");
+   } finally { cleanup(fx); }
+ });
++
++// C67 TF1C (AC-175, existing accepted criterion): every partial-round hint names the finalize input acceptPartial; a partial round with no usable return at all is refused. Written before the edit.
++test("C67 TF1C (1) the SCF-SPLIT-CHILD-MISSING message names the partial route and its acceptPartial input on the second line, and its first line is unchanged", async () => {
++  const { splitChildMissingMessage } = await import("./session-critic-finalizer.mjs");
++  const [first, ...rest] = splitChildMissingMessage(["group-1", "group-2"]).split("\n");
++  assert.equal(first, "no Source return for split entry group-1, group-2; repair: dispatch ONLY those Critics (split.entries of critic-dispatch-preflight.mjs), then critic-split-merge.mjs --packet <id>, finalize");
++  const second = rest.join("\n");
++  assert.match(second, /critic-split-merge\.mjs --partial/u);
++  assert.match(second, /acceptPartial: true/u);
++  assert.match(second, /never a pass/u);
++  assert.doesNotMatch(first, /acceptPartial/u, "the 200-character first line is not touched");
++});
++
++test("C67 TF1C (2) acceptPartial with no usable Source return at all refuses SCF-SPLIT-CHILD-MISSING with the same message; one usable return still finalizes partly; no acceptPartial keeps the caller-authored fallback", async () => {
++  const { split, verdict, record, gate } = await tf1Gate();
++  const { splitChildMissingMessage } = await import("./session-critic-finalizer.mjs");
++  const ids = split.entries.map((entry) => entry.id);
++  assert.throws(() => gate([], [], { extra: { acceptPartial: true }, verdict: verdict("a") }), (error) => tf1Code("SCF-SPLIT-CHILD-MISSING")(error) && error.message.includes(splitChildMissingMessage(ids).split("\n")[0]));
++  assert.equal(gate([], [], { verdict: verdict("a") }).independence, "caller-authored-fallback", "without acceptPartial the fallback is unchanged");
++  const accepted = gate([record("a", verdict("a"))], [{ entryId: "a", verdict: verdict("a") }], { extra: { acceptPartial: true } });
++  assert.equal(accepted.independence, "source-issued-origin");
++  assert.equal(accepted.unreviewedEntries.length, 2);
++});
+diff --git a/plugins/pipeline-core/skills/critic-review/SKILL.md b/plugins/pipeline-core/skills/critic-review/SKILL.md
+index f99b9089da66630060b8f15dd1156bb8f65fe7ff..4388fe8b5af9332db03190a57c8d2320fff33bc2 100644
+--- a/plugins/pipeline-core/skills/critic-review/SKILL.md
++++ b/plugins/pipeline-core/skills/critic-review/SKILL.md
+@@ -115,7 +115,7 @@ refusal before a packet is reserved. Order:
+ 7. Commit the manifest and the request file the verb names.
+ 8. Rerun `critic-dispatch-preflight.mjs` for round 2 with the arguments the verb prints.
+ 
+-A delta round is reached after a finalized or partly finalized round (its lineage registered in step 3; a split round whose usable child returns were merged with `critic-split-merge.mjs --partial` lists its unreviewed entries, and the next delta round reviews them against the full round-1 range); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
++A delta round is reached after a finalized or partly finalized round (its lineage registered in step 3; a split round whose usable child returns were merged with `critic-split-merge.mjs --partial` (the finalize request then carries `"acceptPartial": true`) lists its unreviewed entries, and the next delta round reviews them against the full round-1 range); a round released with usable Source returns keeps them as lineage (the release audit names them), so a new FULL round for that spec is admitted only with `"confirmFullRound": true` in the admit request, and a delta round whose changed paths all lie inside the prior round's finding set is one Critic entry, not a module split.
+ 
+ Request files for the takeover verbs are regular `.json` files in the repository scratch:
+ inspect `{"schema":"pipeline.session-critic-course-takeover-inspect-request.v1","featureId":"<feature>"}`;

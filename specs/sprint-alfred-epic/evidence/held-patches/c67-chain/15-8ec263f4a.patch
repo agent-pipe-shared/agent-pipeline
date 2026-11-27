@@ -1,0 +1,341 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+index 552fbdc23e3e88c0219ca922c4cd5fe72f3e00a1..9f67184001d1ca9a48862cc41de5c9ce3f5a36cb 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs
+@@ -4,6 +4,7 @@
+ import { nativeManagedDigest, nativeManagedFault, nativeManagedCurrentOwner, readNativeManagedInventory } from "./native-managed-authority-support.mjs";
+ import { withSessionAuthorityBoundary, refreshSourceOwnedDispatchAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, healSessionAuthorityDrift } from "./session-authority-registry.mjs";
+ import { planSettledPending } from "./settled-pending-plan.mjs";
++import { retireDispatchMember } from "./routine-repair.mjs";
+ import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
+ import { mkdirSync, realpathSync, renameSync } from "node:fs";
+ import { dirname, join, resolve } from "node:path";
+@@ -36,8 +37,10 @@ export function cancelUnstartedGovernedItemSlice({root,sliceId,reason,started=fa
+     const governed=resolveGovernedItemQueue({root:physical});
+     if(governed.status!=='required')return governed.status==='refused'?governed:{status:'refused',code:'SQ-ITEM-CANCEL-NO-COURSE',reason:'no governed item queue exists for the approved feature'};
+     const repository=inspectSignedDescriptorCustodyRepository(physical),location=sliceQueueLocation({root:physical,planDir:dirname(governed.path)});
+-    return retryWhileSessionAuthorityLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{
+-      entered.value=true;
++    // C67-TN1B: the native dispatches whose reservation this cancel settled; each one's armed registry member is retired AFTER the boundary below closed.
++    const settledDispatches=new Map();
++    const result=retryWhileSessionAuthorityLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{
++      entered.value=true;settledDispatches.clear();
+       // D51 (3): no bound session is required. Cancelling only releases (nothing of the slice is
+       // delivered), and neither the agent's shell nor the PO's terminal ever carries a session binding.
+       const source=readSliceQueueSource(location,{maxBytes:SLICE_QUEUE_MAX_BYTES}),raw=parseStrictJson(source.bytes.toString('utf8'));
+@@ -60,6 +63,7 @@ export function cancelUnstartedGovernedItemSlice({root,sliceId,reason,started=fa
+         raw.slices.push(orphanRow);
+         if(!validateSliceQueue(raw).ok)throw nativeManagedFault('item-course-orphan-row-invalid');
+         writeGovernedQueue(location,source,raw);
++        if(typeof state.binding?.dispatchId==='string')settledDispatches.set(state.binding.dispatchId,[named.relativePath]);
+         return {status:'cancelled',code:'SQ-ITEM-CANCELLED',sliceId,cancelClass:classVerdict.cancelClass,released:[],queuePath:governed.path,started:true,orphan:true,
+           note:'the queue had no row for this started slice; it was re-created as cancelled from the dispatch state on the caller\'s word that no Goldfish runs for it, so its reservation no longer blocks and its write scope is no longer protected'};
+       }
+@@ -79,9 +83,22 @@ export function cancelUnstartedGovernedItemSlice({root,sliceId,reason,started=fa
+       for(const other of raw.slices)if((other.dependsOn??[]).includes(sliceId)){other.dependsOn=other.dependsOn.filter(id=>id!==sliceId);released.push(other.id);}
+       if(!validateSliceQueue(raw).ok)throw nativeManagedFault('item-course-cancelled-queue-invalid');
+       writeGovernedQueue(location,source,raw);
++      for(const entry of native)if(entry.relativePath.startsWith('pending-')&&entry.value?.delivery?.sliceId===sliceId&&typeof entry.value.binding?.dispatchId==='string')settledDispatches.set(entry.value.binding.dispatchId,[...(settledDispatches.get(entry.value.binding.dispatchId)??[]),entry.relativePath]);
+       return {status:'cancelled',code:'SQ-ITEM-CANCELLED',sliceId,cancelClass:classVerdict.cancelClass,released,queuePath:governed.path,
+         ...(hasNativeState||hasAgyState?{started:true,note:'a started slice was cancelled on the caller\'s word that no Goldfish runs for it; its reservation no longer blocks and its write scope is no longer protected'}:{})};
+     }));
++    // C67-TN1B (toil T37): the cancel settled the reservation, so the member that stayed armed is retired for THAT dispatch only (the TN2 settled-member retire, in a fresh
++    // process after the boundary closed). Best effort: a refusal is reported here and the cancel stands. An AGY reservation (hasAgyState) names no native member.
++    if(result?.status==='cancelled'&&settledDispatches.size){
++      const outcomes=[...settledDispatches].map(([dispatchId,names])=>{
++        const outcome=retireDispatchMember({root:physical,dispatchId,reason:`slice-queue cancel --started of ${sliceId}: ${reason.trim()}`.slice(0,500)});
++        // The retire moved those pending states aside in another process; this process's owner forgets them, as it does when its own integration step retires one.
++        if(outcome.status==='retired'){const owner=nativeAuthorityOwner(repository);for(const name of names)owner.operations.delete(name);}
++        return outcome;
++      });
++      result.memberRetire=outcomes.find(outcome=>outcome.status!=='retired')??outcomes[0];
++    }
++    return result;
+   }catch(error){return {status:'refused',code:error.code??'SQ-ITEM-CANCEL-UNAVAILABLE',reason:error.reason??error.message,...(typeof error.repair==='string'?{repair:error.repair}:{})};}
+ }
+ 
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+index c3f7afedf31d5e21e28f144946a60869fe39e1a6..4a649920e61af7d14ae70229acb24497cee35b79 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs
+@@ -1319,6 +1319,55 @@ const cases = [
+     assert.equal(heals().every(name=>!JSON.parse(readFileSync(join(abandoned,name,'heal.json'),'utf8')).healed.some(row=>row.producerId==='native-goldfish')),true);
+   })},
+ 
++  // C67-TN1B (AC-175, toil T37): the terminal routes of a native Goldfish dispatch retire that dispatch's armed registry member through the settled-member retire, in the same call.
++  { id: "NGHS36TN1", name: "C67-TN1B cancel --started retires the armed member of THAT dispatch in the same call (pending state retained aside); a refused cancel, a repeat and another settled dispatch's member change nothing", run: () => fixture(({ root }) => {
++    const { repository } = d177Setup(root);
++    const sar = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
++    const members = () => { const record = JSON.parse(readFileSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"), "utf8")); return record.members.map((entry) => JSON.parse(readFileSync(join(repository.commonDir, String(entry.memberRef.path).replace(/^\.git\//u, "")), "utf8"))); };
++    const phases = () => members().map((member) => member.phase).sort();
++    const pendingDir = join(repository.commonDir, "agent-pipeline/run/native-goldfish-host-commit"), abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
++    const slicesIn = (dir) => readdirSync(dir).filter((name) => name.startsWith("pending-")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")).delivery.sliceId).sort();
++    assert.deepEqual(phases(), ["armed", "armed"]);
++    // RIGHT is settled in the queue but its member was never retired (the state the verb exists for): the cancel of LEFT must not touch it.
++    const governed = resolveGovernedItemQueue({ root }), raw = JSON.parse(readFileSync(governed.workingPath, "utf8")), right = raw.slices.find((row) => row.id === "RIGHT");
++    right.state = "cancelled"; right.holdReason = "fixture: settled elsewhere"; right.cancelClass = "budget"; writeFileSync(governed.workingPath, `${JSON.stringify(raw, null, 2)}\n`);
++    // A cancel that is refused (no --started) retires nothing, and says nothing about a member.
++    const refused = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "not yet", cancelClass: "budget" });
++    assert.equal(refused.code, "SQ-ITEM-CANCEL-STARTED"); assert.equal(refused.memberRetire, undefined); assert.deepEqual(phases(), ["armed", "armed"]);
++    const cancelled = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "its Goldfish stopped", started: true, cancelClass: "budget" });
++    assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled)); assert.equal(cancelled.memberRetire?.status, "retired", JSON.stringify(cancelled));
++    assert.deepEqual(phases(), ["armed", "released"], "only the member of the cancelled dispatch is released");
++    assert.deepEqual(slicesIn(pendingDir), ["RIGHT"], "LEFT's pending state left the live namespace");
++    const asides = readdirSync(abandoned).filter((name) => name.endsWith("-settled-pending"));
++    assert.equal(asides.length, 1); assert.deepEqual(slicesIn(join(abandoned, asides[0])), ["LEFT"], "and is retained aside, never deleted");
++    // A repeat is a no-op: nothing armed, nothing retired, no refusal.
++    const again = sar("retire-settled-members", "--root", root, "--reason", "again", "--dispatch-id", "LEFT");
++    assert.equal(again.code, 0, JSON.stringify(again.result)); assert.equal(again.result.status, "nothing-to-retire"); assert.deepEqual(phases(), ["armed", "released"]);
++    // The selector works both ways: RIGHT's own dispatch retires RIGHT's member and nothing else.
++    const mine = sar("retire-settled-members", "--root", root, "--reason", "settled elsewhere", "--dispatch-id", "RIGHT");
++    assert.equal(mine.result.status, "members-retired", JSON.stringify(mine.result)); assert.deepEqual(mine.result.retired.map((row) => row.dispatchId), ["RIGHT"]); assert.deepEqual(phases(), ["released", "released"]);
++  }) },
++  // C67-TN1B: the recovery route (goldfish-host-commit-recover apply) retires the member of the dispatch it just landed.
++  { id: "NGHS36TN2", name: "C67-TN1B goldfish-host-commit-recover plan names the member retire and apply releases the landed dispatch's armed member after the commit (pending state retained aside); the commit stands", run: () => fixture(({ root }) => {
++    const { original, repository, runtime } = d177Setup(root, false);
++    const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator); assert.equal(left.prepared.ok, true, JSON.stringify(left.prepared));
++    const members = () => { const record = JSON.parse(readFileSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"), "utf8")); return record.members.map((entry) => JSON.parse(readFileSync(join(repository.commonDir, String(entry.memberRef.path).replace(/^\.git\//u, "")), "utf8")).phase); };
++    assert.deepEqual(members(), ["armed"]);
++    const recover = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/goldfish-host-commit-recover.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, json: JSON.parse(run.stdout) }; };
++    writeFileSync(join(root, "src/change.mjs"), "export const value='recovered';\n");
++    const planned = recover("plan", "--root", root, "--dispatch-id", "LEFT");
++    assert.equal(planned.json.status, "ready", JSON.stringify(planned.json)); assert.match(String(planned.json.memberRetire), /retire-settled-members/u);
++    assert.deepEqual(members(), ["armed"], "plan is read-only");
++    const applied = recover("apply", ...planned.json.next.slice(3));
++    assert.equal(applied.code, 0, JSON.stringify(applied.json)); assert.equal(applied.json.status, "committed", JSON.stringify(applied.json)); assert.equal(applied.json.memberRetire?.status, "retired", JSON.stringify(applied.json));
++    assert.deepEqual(members(), ["released"]);
++    assert.match(spawnSync("git", ["-C", root, "log", "-1", "--format=%B"], { encoding: "utf8" }).stdout, /Dispatch: LEFT \(goldfish\)/u, "the commit stands");
++    const abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
++    assert.equal(readdirSync(abandoned).filter((name) => name.endsWith("-settled-pending")).length, 1);
++    // A repeat with the explicit binding (the pending state is retained aside now) is a no-op: already recovered, nothing armed, no refusal.
++    const repeated = recover("apply", "--root", root, "--dispatch-id", "LEFT", "--allowed-path", "src/change.mjs", "--expect-sha256", "0".repeat(64));
++    assert.notEqual(repeated.json.memberRetire?.status, "refused"); assert.deepEqual(members(), ["released"]);
++  }) },
+   { id: "NGHS37", name: "a refused dispatch leaves no member and no queue row and names its dirty paths; a slice integrated by its Dispatch commit or cancelled with --started stops holding its item; cancel needs no bound session (PF-55, D51)", run: () => fixture(({ root }) => {
+     const controller=createGovernanceScopeController({hostStateRoot:join(root,'fixture-host')});const plan=controller.planDecision({rootDir:root,decision:'enroll',by:'fixture explicit course'});assert.equal(controller.applyDecision(plan,{activate:true,planSha256:plan.planSha256}).state,'active');
+     const original=prepareApprovedItemCourseFixture({root});
+diff --git a/plugins/pipeline-core/lib/routine-repair.mjs b/plugins/pipeline-core/lib/routine-repair.mjs
+index 97942c8d8f7757a3ea02df22b443a132b990ae14..f945b41efb3346e14dc44261ea32697e4ae555c3 100644
+--- a/plugins/pipeline-core/lib/routine-repair.mjs
++++ b/plugins/pipeline-core/lib/routine-repair.mjs
+@@ -247,6 +247,29 @@ export function planSettledMembers({ members, reservations, liveness } = {}) {
+   return { retire, kept };
+ }
+ 
++/**
++ * C67-TN1B (toil T37): the single-dispatch entry the terminal routes of a native Goldfish dispatch (cancel --started, take-over, the recovery commit) call right
++ * after they settled its reservation: it runs the TN2 settled-member retire for THAT dispatch only (`retire-settled-members --dispatch-id`), in a fresh process
++ * (this process's native authority owner remembers the pending states it scanned and would refuse the registry once one moved aside) and after the route's own
++ * registry boundary closed. Best effort, never throws and never undoes the route: the result is `{status: retired | nothing-to-retire | kept | refused, reason?}`.
++ * A repeat finds nothing armed and is `nothing-to-retire`. `spawn(script, args, cwd)` is the one test seam.
++ */
++export function retireDispatchMember({ root, dispatchId, reason, spawn = boundedSpawn } = {}) {
++  try {
++    if (typeof root !== "string" || typeof dispatchId !== "string" || !validRoutineReason(reason)) return { status: "refused", reason: "the member retire needs a root, a dispatch id and one line of reason" };
++    const run = spawn(SAR, ["retire-settled-members", "--root", root, "--reason", reason.trim(), "--dispatch-id", dispatchId], root);
++    const json = parseJson(run.stdout);
++    const kept = Array.isArray(json?.keptMembers) ? json.keptMembers : [];
++    if (json?.status === "members-retired") return { status: "retired", retired: (Array.isArray(json.retired) ? json.retired : []).map((row) => row.memberId) };
++    if (json?.status === "nothing-to-retire") return kept.length ? { status: "kept", reason: String(kept[0].reason).slice(0, 240) } : { status: "nothing-to-retire" };
++    return { status: "refused", reason: short(json?.reason ?? (run.stderr || "the retire reported nothing readable")), ...(typeof json?.code === "string" ? { code: json.code } : {}) };
++  } catch (error) { return { status: "refused", reason: short(error) }; }
++}
++function boundedSpawn(script, args, cwd) {
++  const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", shell: false, maxBuffer: 1 << 26, timeout: 120_000 });
++  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
++}
++
+ /**
+  * C67-TN2 (toil T37), pure: the dispatch records with NO owner claim (`no-owner-claim`, judged unjudgeable for ever, counted as running by
+  * `proveNothingInFlight`) whose reservation is settled. A record of an open, unreadable or unknown reservation is kept.
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index 5718c6bed8261032cb69c4bfe4a472c6ba45a256..a8b72c329d58df46026d2463bf8d72d66824ea85 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -33,6 +33,7 @@ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-
+ import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
+ import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
+ import { integratedResultCovers } from "./agy-native-integrate.mjs";
++import { retireDispatchMember } from "../lib/routine-repair.mjs";
+ 
+ export const PLAN_SCHEMA = "pipeline.goldfish-host-commit-recover-plan.v1";
+ const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u;
+@@ -396,7 +397,8 @@ export function plan(options) {
+     result.recordNote = "no dispatch record is written; add --briefing <file> --handback <file> to also write the typed orchestrator-attested record (not host-observed evidence)";
+   }
+   if (result.status === "ready") {
+-    result.messagePath = `scratch/commit-msg/${dispatchId}.txt`;
++    result.memberRetire = `apply also retires the armed registry member of this dispatch once the commit settled its reservation (session-authority-repair.mjs retire-settled-members --dispatch-id ${dispatchId}); a refusal is reported as memberRetire and never undoes the commit`;
++    result.messagePath =`scratch/commit-msg/${dispatchId}.txt`;
+     const sealed = recordOnly ? [] : paths;
+     result.planSha256 = sha(JSON.stringify({ dispatchId, head: headSha, paths: sealed, stopFailure, message: buildMessage({ dispatchId, stopFailure }),
+       ...(recordOnly ? { landed } : {}),
+@@ -450,7 +452,14 @@ function clearHints(planned) {
+   try { clearNativeGoldfishStopFailures({ commonDir: resolveGitCommonDir(planned.root), dispatchId: planned.dispatchId }); } catch { /* a stale hint is never worth failing a recovery */ }
+ }
+ 
++/** C67-TN1B (toil T37): the dispatch's own commit exists, so its reservation is settled by commit; the member it left armed is retired for THAT dispatch only
++ * (best effort, reported as `memberRetire`; the commit and the record stand whatever it answers). */
+ function landRecord(planned, commit, committedResult) {
++  const landed = landRecordOnly(planned, commit, committedResult);
++  return { ...landed, memberRetire: retireDispatchMember({ root: planned.root, dispatchId: planned.dispatchId, reason: `goldfish-host-commit-recover apply landed ${commit}: its reservation is settled by that commit` }) };
++}
++
++function landRecordOnly(planned, commit, committedResult) {
+   if (!planned.record) { clearHints(planned); return committedResult; }
+ 
+   // Record route: the commit exists now, so the typed record is written for exactly that commit by the one writer that
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index 446c10c888f4be0e5f61ebce833a6736395d1a1c..d2d1fe6340d7427167724294126c61b9e0bdc3ea 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -107,6 +107,18 @@ test("apply: exactly one commit, three trailers last, pointer to the stop failur
+   } finally { cleanup(root); }
+ });
+ 
++test("C67-TN1B: plan names the registry member retire, and apply reports it beside the commit (a repository without a registry retires nothing and the commit stands)", () => {
++  const { root } = fixture();
++  try {
++    const planned = run(root, "plan").json;
++    assert.match(String(planned.memberRetire), /retire-settled-members --dispatch-id/u);
++    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", planned.next[planned.next.indexOf("--expect-sha256") + 1]);
++    assert.equal(applied.status, 0, applied.stderr + JSON.stringify(applied.json));
++    assert.equal(applied.json.status, "committed"); assert.equal(commitCount(root), 2, "the commit stands");
++    assert.equal(applied.json.memberRetire?.status, "nothing-to-retire", JSON.stringify(applied.json.memberRetire));
++  } finally { cleanup(root); }
++});
++
+ test("K-32: a framework route folder ([...slug], (group)) lands literally; a sibling a glob would match is not committed", () => {
+   const root = realpathSync(mkdtempSync(join(tmpdir(), "ghcr-k32-")));
+   try {
+diff --git a/plugins/pipeline-core/scripts/session-authority-repair.mjs b/plugins/pipeline-core/scripts/session-authority-repair.mjs
+index 05c8f5cd745c17d30c37d28ced67564e7a578060..23daac7d30f8cc26ae4641ca5fbf6763d641025a 100644
+--- a/plugins/pipeline-core/scripts/session-authority-repair.mjs
++++ b/plugins/pipeline-core/scripts/session-authority-repair.mjs
+@@ -48,6 +48,8 @@
+ //               integrated, integrated by commit or cancelled, read from the pending states and the queue; a dispatch record judged alive vetoes). Under the
+ //               registry lock the member is released (its prior record retained in a `-settled-members` aside) after its pending state moved to a retained
+ //               `-settled-pending` aside; a member the producer still refuses gets its pending state back. Every other member is untouched. Needs --reason.
++//               C67-TN1B: `--dispatch-id <id>` limits it to the members of that one dispatch (its reservation rows name them by binding digest); the terminal routes
++//               (slice-queue cancel --started, take-over, goldfish-host-commit-recover apply) run exactly that right after they settled the reservation.
+ //
+ // Prints one JSON result. Exit 0: inspected | healed | moved-aside | nothing-to-retire | taken-over | nothing-to-take-over | members-retired. Exit 2: refused (typed SAR-* code).
+ import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+@@ -89,7 +91,7 @@ export function sessionAuthorityRepairCommand(root, verb = "inspect") {
+ 
+ // Each verb's own assertion flag and value flags (FB3-PF-55: release-lock, wait).
+ const ASSERTION = { "move-aside": "no-goldfish-running", "retire-orphan": "no-goldfish-running", "release-lock": "no-pipeline-running", "take-over": "no-other-session-running" };
+-const VALUES = { inspect: ["root"], "inspect-aside": ["root", "aside"], heal: ["root"], "move-aside": ["root", "reason"], "retire-orphan": ["root", "reason"], "release-lock": ["root", "reason"], wait: ["root", "timeout"], "take-over": ["root", "from", "reason", "class"], "retire-settled-members": ["root", "reason"] };
++const VALUES = { inspect: ["root"], "inspect-aside": ["root", "aside"], heal: ["root"], "move-aside": ["root", "reason"], "retire-orphan": ["root", "reason"], "release-lock": ["root", "reason"], wait: ["root", "timeout"], "take-over": ["root", "from", "reason", "class"], "retire-settled-members": ["root", "reason", "dispatch-id"] };
+ const validReason = (reason) => typeof reason === "string" && reason.trim() !== "" && reason.length <= 500 && !/[\u0000-\u001f\u007f]/u.test(reason);
+ const validAside = (name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) && !name.includes("..");
+ const validSession = (session) => typeof session === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session);
+@@ -113,6 +115,7 @@ function parse(argv) {
+   if (verb === "retire-orphan" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
+     return { error: "retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"" };
+   if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: "retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)" };
++  if (verb === "retire-settled-members" && flags["dispatch-id"] !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(flags["dispatch-id"])) return { error: "--dispatch-id needs one dispatch id (a safe token: letters, digits, . _ -)" };
+   if (verb === "release-lock" && (flags["no-pipeline-running"] !== true || !validReason(flags.reason)))
+     return { error: "release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"" };
+   if (verb === "take-over" && (flags["no-other-session-running"] !== true || !validSession(flags.from) || !validReason(flags.reason)))
+@@ -395,7 +398,7 @@ function takeOver(repository, root, from, reason, cancelClass) {
+   const cancelled = [], refused = [];
+   for (const sliceId of slices) {
+     const result = cancelUnstartedGovernedItemSlice({ root, sliceId, reason: `take-over from session ${from}: ${reason}`, started: true, cancelClass });
+-    (result.status === "cancelled" ? cancelled : refused).push({ sliceId, code: result.code, ...(result.reason ? { reason: result.reason } : {}), ...(result.status === "cancelled" ? { cancelClass: result.cancelClass } : {}) });
++    (result.status === "cancelled" ? cancelled : refused).push({ sliceId, code: result.code, ...(result.reason ? { reason: result.reason } : {}), ...(result.status === "cancelled" ? { cancelClass: result.cancelClass } : {}), ...(result.memberRetire ? { memberRetire: result.memberRetire } : {}) });
+   }
+   const dir = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-take-over`);
+   mkdirSync(dir, { recursive: true, mode: 0o700 });
+@@ -420,12 +423,15 @@ function nativeInFlightMembers(repository) {
+  * aside (the producer's own reconcile closes over the smaller namespace only without it), then the member is released under the registry lock; a member the
+  * producer refuses to release gets its pending state back. Nothing is deleted.
+  */
+-function retireSettledMembers(repository, root, reason) {
++function retireSettledMembers(repository, root, reason, dispatchId = null) {
+   const before = new Set(markers(repository));
+   let liveness = null;
+   try { liveness = readDispatchRecordLiveness(root).records; } catch { liveness = null; }
+   const reservations = reservationReport(repository, root);
+-  const plan = planSettledMembers({ members: nativeInFlightMembers(repository), reservations, liveness });
++  // C67-TN1B: with --dispatch-id only the members of THAT dispatch are considered (selected by their binding digest through its reservation rows), before anything moves.
++  const named = (member) => reservations.some((row) => row.bindingSha256 === member.bindingSha256 && (row.dispatchId === dispatchId || row.sliceId === dispatchId));
++  const members = nativeInFlightMembers(repository).filter((member) => dispatchId === null || named(member));
++  const plan = planSettledMembers({ members, reservations, liveness });
+   if (!plan.retire.length) return { status: "nothing-to-retire", retired: [], keptMembers: plan.kept };
+   const pendingDir = join(repository.commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
+   const aside = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-settled-pending`);
+@@ -516,7 +522,7 @@ export function runSessionAuthorityRepair(argv, out = (text) => process.stdout.w
+     return emit({ ...taken, retained: markers(repository).filter((name) => !before.has(name)), ...inspect(repository, root, { scratch }) }, taken.status === "refused" ? 2 : 0);
+   }
+   if (parsed.verb === "retire-settled-members") {
+-    try { return emit(retireSettledMembers(repository, root, parsed.flags.reason.trim()), 0); }
++    try { return emit(retireSettledMembers(repository, root, parsed.flags.reason.trim(), parsed.flags["dispatch-id"] ?? null), 0); }
+     catch (error) { return emit(error?.code === "SDC-LOCK-HELD" ? lockRefusal(error, root) : { status: "refused", code: "SAR-UNAVAILABLE", reason: short(error) }, 2); }
+   }
+   // C33-T22: both verbs that move the registry aside look BEFORE they move. A held binding refuses (nothing moves); retire-orphan with no orphan changes nothing.
+diff --git a/plugins/pipeline-core/scripts/session-authority-repair.test.mjs b/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
+index 2eac553952a0dac7dc34bb023b50d749ae21ba43..c0df91f8c45299a948abf8ece34134d101731848 100644
+--- a/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
++++ b/plugins/pipeline-core/scripts/session-authority-repair.test.mjs
+@@ -88,6 +88,14 @@ function governedRow(root, sliceId) {
+   // `workingPath`; `path` stays the tracked handover copy, which a dispatch no longer writes.
+   return JSON.parse(readFileSync(governed.workingPath, "utf8")).slices.find((row) => row.id === sliceId);
+ }
++// C67-TN1B: settles a slice in the governed queue file the way a cancel does, without the cancel route (which retires the member as well).
++function settleInQueue(root, sliceId) {
++  const governed = resolveGovernedItemQueue({ root });
++  assert.equal(governed.status, "required", JSON.stringify(governed));
++  const raw = JSON.parse(readFileSync(governed.workingPath, "utf8")), row = raw.slices.find((entry) => entry.id === sliceId);
++  row.state = "cancelled"; row.holdReason = "fixture: settled without a route"; row.cancelClass = "budget";
++  writeFileSync(governed.workingPath, `${JSON.stringify(raw, null, 2)}\n`);
++}
+ function repair(...argv) {
+   let text = "";
+   const code = runSessionAuthorityRepair(argv, (chunk) => { text += chunk; });
+@@ -1027,7 +1035,8 @@ const cases = [
+   { id: "SAS26", name: "C67-TN2 retire-settled-members retires the armed member of a cancelled dispatch (pending state retained aside) and keeps the member of an open one; the registry still reads and a second run finds nothing", run: () => fixture(({ root }) => {
+     const { repository, dispatch } = course(root);
+     assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
+-    assert.equal(cancelUnstartedGovernedItemSlice({ root, sliceId: "ITEM-AC-1", reason: "its Goldfish stopped", started: true, cancelClass: "budget" }).status, "cancelled");
++    // C67-TN1B: the cancel route now retires the member itself, so this case settles the reservation in the queue file only (the state a member is left in by a route that retires nothing).
++    settleInQueue(root, "ITEM-AC-1");
+     assert.equal(dispatch("ITEM-AC-2", "DELIVER-AC-2", "native-tool-two").ok, true);
+     // The repair runs in its own process: this one's native authority owner still remembers the pending state it scanned, and refuses a registry without it.
+     const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
+@@ -1043,6 +1052,35 @@ const cases = [
+     assert.ok(done.result.retained.some((name) => name.endsWith("-settled-members")) && readdirSync(join(abandoned, done.result.retained.find((name) => name.endsWith("-settled-pending")))).some((name) => name.startsWith("pending-")), JSON.stringify(done.result.retained));
+     assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "again").result.status, "nothing-to-retire");
+   }) },
++  { id: "SAS26TN1", name: "C67-TN1B retire-settled-members --dispatch-id retires only the named dispatch's settled member, a dispatch that names no member changes nothing, and take-over retires the members of the slices it cancels", run: () => fixture(({ root }) => {
++    const { repository, dispatch } = course(root);
++    const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
++    const inFlight = () => fresh("inspect", "--root", root).result.registry.producers.find((row) => row.producerId === "native-goldfish").inFlight;
++    assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
++    settleInQueue(root, "ITEM-AC-1");
++    assert.equal(dispatch("ITEM-AC-2", "DELIVER-AC-2", "native-tool-two").ok, true);
++    settleInQueue(root, "ITEM-AC-2");
++    assert.equal(inFlight(), 2);
++    assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "x", "--dispatch-id", "../x").result.code, "SAR-ARGS", "the selector is one safe token");
++    const unknown = fresh("retire-settled-members", "--root", root, "--reason", "none", "--dispatch-id", "DELIVER-NONE");
++    assert.equal(unknown.result.status, "nothing-to-retire", JSON.stringify(unknown.result)); assert.equal(inFlight(), 2);
++    const one = fresh("retire-settled-members", "--root", root, "--reason", "the first dispatch is settled", "--dispatch-id", "DELIVER-AC-2");
++    assert.equal(one.result.status, "members-retired", JSON.stringify(one.result)); assert.deepEqual(one.result.retired.map((row) => row.dispatchId), ["DELIVER-AC-2"]);
++    assert.equal(inFlight(), 1, "the other settled dispatch's member stays armed");
++    assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "again", "--dispatch-id", "DELIVER-AC-2").result.status, "nothing-to-retire");
++    assert.deepEqual(fresh("retire-settled-members", "--root", root, "--reason", "the rest").result.retired.map((row) => row.dispatchId), ["DELIVER-AC-1"]);
++    assert.equal(readdirSync(join(repository.commonDir, "agent-pipeline/session-authority-abandoned")).filter((name) => name.endsWith("-settled-pending")).length, 2);
++  }) },
++  { id: "SAS26TN2", name: "C67-TN1B take-over (cancels the started slices of a session through the ordinary started cancel) leaves their members released and names the retire per slice", run: () => fixture(({ root }) => {
++    const { dispatch } = course(root);
++    const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
++    assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
++    const native = () => fresh("inspect", "--root", root).result.registry.producers.find((row) => row.producerId === "native-goldfish");
++    assert.equal(native().inFlight, 1);
++    const taken = fresh("take-over", "--root", root, "--from", "native-session-one", "--no-other-session-running", "--reason", "that session ended", "--class", "budget");
++    assert.equal(taken.result.status, "taken-over", JSON.stringify(taken.result)); assert.equal(taken.result.cancelled[0].memberRetire?.status, "retired", JSON.stringify(taken.result));
++    assert.equal(native().inFlight, 0);
++  }) },
+   { id: "SAS27", name: "C67-TN2 (T31) SAR-BINDING-HELD names the digest the release needs and the read-only command that prints it", run: () => fixture(({ root }) => {
+     const { repository } = course(root);
+     assert.equal(initializeSessionAuthorityRegistry({ repository }, createSessionAuthorityParticipantPorts({ repository })).status, "initialized");

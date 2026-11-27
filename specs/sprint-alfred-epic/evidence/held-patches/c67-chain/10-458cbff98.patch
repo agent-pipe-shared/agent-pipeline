@@ -1,0 +1,113 @@
+diff --git a/plugins/pipeline-core/scripts/slice-queue.mjs b/plugins/pipeline-core/scripts/slice-queue.mjs
+index 50b3a5d259c5a1a1595d12ad2f32866bac900192..b167945ab698b0c01edbdfa6ca1e3d34953291b8 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.mjs
+@@ -445,7 +445,7 @@ function verbWave({ flags }) {
+     reason: empty ? { code: "SQW-NO-READY", text: `no ready slice (${status.counts.live} live, ${status.counts.blocked} waiting on a dependency or a live scope, ${status.counts.held} held, ${status.counts.done} done)` } : null,
+     instruction: empty
+       ? "Nothing is ready: dispatch nothing now and read `reason` and `waiting` for what the queue waits on."
+-      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
++      : "Dispatch every slice of `wave` now, one Agent call each (one write dispatch per message), all in the same turn; after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave; call `wave` again only to recover the full picture; serializing a member needs `slice-queue.mjs defer <id> --reason \"<why>\"`.",
+     counts: status.counts,
+     warnings: status.warnings,
+   };
+@@ -595,7 +595,20 @@ function verbFinish({ positional, flags }) {
+   if (!FANOUT_FINISH_HOWS.includes(how) || how === "reap") throw usage(`finish: --how must be one of ${FANOUT_FINISH_HOWS.filter((item) => item !== "reap").join("|")} (use the reap verb for reap)`);
+   const target = ledgerTarget(flags, { required: true, verb: "finish" });
+   knownSlice(flags, positional[0]);
+-  return { sliceId: positional[0], event: ledgerAppend(target, { type: "finish", sliceId: positional[0], how }, nowMs(flags)) };
++  const event = ledgerAppend(target, { type: "finish", sliceId: positional[0], how }, nowMs(flags));
++  return { sliceId: positional[0], event, nowReady: nowReadyAfter(flags, positional[0]) };
++}
++
++// C67-T27: the slices that are ready now AND wait on the finished slice -- the ones its finish released.
++function nowReadyAfter(flags, finishedId) {
++  const loaded = loadRaw(resolve(flags.queue));
++  if (loaded.status !== "valid") throw invalidQueue(loaded);
++  const { status } = deriveStatus(flags, loaded);
++  const summaries = new Map(status.slices.map((entry) => [entry.id, entry]));
++  const stored = new Map(loaded.raw.slices.map((entry) => [entry.id, entry]));
++  const rows = status.ready.filter((id) => stored.get(id).dependsOn?.includes(finishedId))
++    .map((id) => ({ ...summaries.get(id), writeScope: stored.get(id).writeScope, protected: summaries.get(id).protected === true, briefingRef: summaries.get(id).briefingRef ?? null }));
++  return rows.length === 0 ? [] : planWave(rows, {}).wave;
+ }
+ 
+ const MINUTE_MS = 60_000;
+diff --git a/plugins/pipeline-core/scripts/slice-queue.test.mjs b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+index 35050c6df5e1f65504921cd1903e5d357138a544..6a2cd5e6c6c1eb5c2629beb79277d54d98793268 100644
+--- a/plugins/pipeline-core/scripts/slice-queue.test.mjs
++++ b/plugins/pipeline-core/scripts/slice-queue.test.mjs
+@@ -252,6 +252,37 @@ check("finish: writes a finish event with the chosen --how (default elephant); a
+   assert.deepEqual(readEvents(join(dir, "git-common"), "claude", "sess-1").events.map((event) => event.how), ["elephant", "notification"]);
+ });
+ 
++// C67-T27 (AC-175): a finish hands out the slices whose last unmet dependency it was, without waiting for the rest of the wave.
++const landRecord = (dir, id) => {
++  mkdirSync(join(dir, "evidence"), { recursive: true });
++  writeFileSync(join(dir, "evidence", `dispatch-record-${id}.json`), `${JSON.stringify({ taskId: id, outcome: "completed" })}\n`);
++};
++const finishWith = (dir, id) => {
++  landRecord(dir, id);
++  const result = cli(dir, ["finish", id, "--queue", REL, "--now", NOW, ...ledgerArgs(dir)]);
++  assert.equal(result.status, 0, result.stdout + result.stderr);
++  return result.json;
++};
++
++check("finish: chain A->B with an independent C -- finishing A returns nowReady [B] with the dispatch hint while C still runs; finishing C returns []", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"], { dependsOn: ["A"], tier: "mechanic" }), slice("C", ["c.mjs"])]);
++  appendEvent(join(dir, "git-common"), "claude", "sess-1", { type: "launch", sliceId: "C", agentType: "goldfish-implementor", model: "m", writeScopeHash: "c".repeat(64), commitMode: "diff-only", at: "2026-10-05T10:00:00.000Z" });
++  const first = finishWith(dir, "A");
++  assert.deepEqual(first.nowReady.map((member) => member.id), ["B"]);
++  assert.equal(first.nowReady[0].agentType, "goldfish-mechanic");
++  assert.deepEqual(first.nowReady[0].writeScope, ["b.mjs"]);
++  assert.match(first.nowReady[0].probe, /dispatch-briefing\.mjs probe/u);
++  assert.deepEqual(finishWith(dir, "C").nowReady, []);
++});
++
++check("finish: a slice with two dependencies is in nowReady only on the finish of the second", () => {
++  const dir = sandbox();
++  writeQueue(dir, [slice("A", ["a.mjs"]), slice("C", ["c.mjs"]), slice("D", ["d.mjs"], { dependsOn: ["A", "C"] })]);
++  assert.deepEqual(finishWith(dir, "A").nowReady, []);
++  assert.deepEqual(finishWith(dir, "C").nowReady.map((member) => member.id), ["D"]);
++});
++
+ check("report: summarises the queue and the session ledger as JSON", () => {
+   const dir = sandbox();
+   writeQueue(dir, [slice("A", ["a.mjs"]), slice("B", ["b.mjs"])]);
+@@ -384,6 +415,8 @@ check("wave: two independent ready slices come back as ONE wave with the probe c
+   assert.equal(b.probe, a.probe);
+   assert.equal(b.briefingRef, null);
+   assert.match(result.json.instruction, /Dispatch every slice of `wave` now, one Agent call each/u);
++  assert.match(result.json.instruction, /after each `finish`, dispatch the slices in its `nowReady` at once, without waiting for the rest of the wave/u);
++  assert.match(result.json.instruction, /call `wave` again only to recover the full picture/u);
+   assert.match(result.json.instruction, /same turn/u);
+   assert.match(result.json.instruction, /defer <id> --reason/u);
+ });
+@@ -484,7 +517,7 @@ check("usage: the verb list, the script header and the help text of the usage er
+   assert.match(header, /pipeline\.slice-queue-wave\.v1/u);
+ });
+ 
+-assert.equal(cases.length, 28, "the complete CLI corpus must be registered before execution begins");
++assert.equal(cases.length, 30, "the complete CLI corpus must be registered before execution begins");
+ process.on("exit", () => {
+   for (const dir of sandboxes) rmSync(dir, { recursive: true, force: true });
+ });
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+index 23cc3fe1de6f1bc824b40f1ef07b3066a8f1f507..08ae71e39841dc9efaeb2a21f2565295be3384de 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/workflow-dispatch.md
+@@ -30,7 +30,12 @@ queue, `node <plugin-root>/scripts/slice-queue.mjs wave --queue <path>` (read-on
+ it) returns the wave: the ready slices with disjoint write scopes, each with its tier, agent type
+ and the `dispatch-briefing.mjs probe` command to run (fill in the slice's package), plus `serialized` (ready slices that must wait,
+ each with its reason code) and `waiting` (blocked by a dependency or a live slice). Dispatch every
+-slice of `wave` in the same turn, one Agent call per message.
++slice of `wave` now, one Agent call per message. There is no wave barrier: each slice is handed out as
++soon as its own dependencies landed. After each `slice-queue.mjs finish`, dispatch the slices in that
++result's `nowReady` (those whose last unmet dependency was the finished slice, each with the same
++dispatch hint as a `wave` member) at once, without waiting for the rest of the wave. Call `wave` again
++only to recover the full picture. The limits below stay: one write dispatch per message, and never two
++heavy suites at once.
+ 
+ **One writer per message.** A write dispatch is one Agent call per message. Fan-out means several
+ messages in the same turn, each carrying one Agent call, never several Agent calls in one message.

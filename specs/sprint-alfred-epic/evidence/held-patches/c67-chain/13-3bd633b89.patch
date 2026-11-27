@@ -1,0 +1,250 @@
+diff --git a/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs b/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs
+index 60426ac2f80a1d62cb3043c2253448431e605e97..aaef805926c3b29a2a5fc4ab6864cc9881e79019 100644
+--- a/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs
++++ b/plugins/pipeline-core/lib/critic-accepted-contract-core.mjs
+@@ -108,8 +108,9 @@ export function verifyAcceptedDeliveryContract({envelope,observations} = {}) {
+       || !['signature','chat'].includes(mode.mode)) return no('CAC-MODE-UNAVAILABLE');
+     // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
+     const sealPlanSha256 = envelope.request.binding?.sealPlanSha256;
++    const criticFallbackAck = envelope.request.binding?.criticFallbackAck;
+     const bound = verifyDesignApprovalRequest({request:envelope.request,featureId:envelope.featureId,receipts:observations.receipts,currentSources:observations.currentSources,
+-      ...(sealPlanSha256 === undefined ? {} : {sealPlanSha256})});
++      ...(sealPlanSha256 === undefined ? {} : {sealPlanSha256}),...(criticFallbackAck === undefined ? {} : {criticFallbackAck})});
+     if (!bound.ok) return no('CAC-SOURCE-BINDING-MISMATCH');
+     const approval = envelope.approval.designApproval;
+     let signer = null;
+diff --git a/plugins/pipeline-core/lib/design-approval-binding.test.mjs b/plugins/pipeline-core/lib/design-approval-binding.test.mjs
+index aefa45fb25883c7a15dd6bf27285b238877c257a..61391d6909b8baa6007ec54bc3e17a45e4a0ba89 100644
+--- a/plugins/pipeline-core/lib/design-approval-binding.test.mjs
++++ b/plugins/pipeline-core/lib/design-approval-binding.test.mjs
+@@ -1277,3 +1277,74 @@ test("TF2-8: the close takes the design-signed acknowledgement after the separat
+   assert.match(source, /criticFallbackAckAtClose\(\{[^}]*runner:[^}]*packet\?\.route\?\.runner/u, "the runner comes from the consumed packet's own route, never from the calling session");
+   assert.match(source, /design signature/u, "the refusal names the design signature when its route differs");
+ });
++
++// ---------------------------------------------------------------------------
++// C67 TF2W (AC-175, ADR-0123): the wiring TF2 left out. present-plan probes the Critic route and binds the fallback acknowledgement into the design approval
++// ONLY when the probe shows the fallback is needed; the verify callers pass the request's acknowledgement on; the signing description names it. Written from
++// the criterion before the code.
++// ---------------------------------------------------------------------------
++
++import * as presentationCore from "../scripts/pipeline-state-c34-13.mjs";
++
++const C67_RECEIPT = "/probe/codex-sandbox-receipt.json";
++const c67ReceiptText = (fields) => JSON.stringify({ schema: "pipeline.codex-sandbox-preflight.v1", eligibility: "intermediate", terminalCode: "ok", ...fields });
++const c67Source = (relative) => readFileSync(new URL(relative, import.meta.url), "utf8");
++const c67Ack = (deps) => presentationCore.criticFallbackAckForPresentation(deps);
++const c67Codex = (fields) => ({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => c67ReceiptText(fields) });
++
++test("C67-1: the presentation adds the acknowledgement only when the probe shows the fallback is needed; unknown, sandboxed and native add nothing", () => {
++  assert.equal(typeof presentationCore.criticFallbackAckForPresentation, "function");
++  const needed = c67Ack(c67Codex({ eligibility: "none" }));
++  assert.deepStrictEqual(Object.keys(needed), ["criticFallbackAck"]);
++  assert.equal(needed.criticFallbackAck.route, "codex:caller-authored-fallback");
++  assert.match(needed.criticFallbackAck.probeSha256, /^[a-f0-9]{64}$/u);
++  assert.deepStrictEqual(c67Ack(c67Codex({ terminalCode: "child-stdio-error" })).criticFallbackAck?.route, "codex:caller-authored-fallback", "a terminal code other than ok is evidence too");
++  assert.deepStrictEqual(c67Ack(c67Codex({})), {}, "a usable sandbox needs no fallback");
++  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" } }), {}, "no receipt path: the probe answers unknown and nothing is added");
++  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => { throw new Error("EACCES"); } }), {}, "an unreadable receipt decides nothing");
++  assert.deepStrictEqual(c67Ack({ env: { CLAUDECODE: "1" } }), {}, "a native Claude route");
++  assert.deepStrictEqual(c67Ack({ env: { ANTIGRAVITY_AGENT: "1" } }), {}, "a native Antigravity route");
++  assert.deepStrictEqual(c67Ack({ env: {} }), {}, "an unknown runner");
++  for (const input of [undefined, null, 7, "x", [], { env: null }]) assert.deepStrictEqual(c67Ack(input), {}, `never throws on ${JSON.stringify(input)}`);
++});
++
++test("C67-2: a binding built with an unknown or native probe is byte-identical to before; one built with the needed acknowledgement verifies and is described", () => {
++  const scenario = passScenario();
++  const plain = create(scenario, c67Ack({ env: { CLAUDECODE: "1" } }));
++  assert.equal(plain.ok, true);
++  assert.equal(plain.bindingSha256, TF2_PASS_BINDING_SHA256, "a native route leaves the signed bytes unchanged");
++  assert.equal(create(scenario, c67Ack({ env: { CODEX_SESSION_ID: "s" } })).bindingSha256, TF2_PASS_BINDING_SHA256, "an unknown probe leaves the signed bytes unchanged");
++  const made = create(scenario, c67Ack(c67Codex({ eligibility: "none" })));
++  assert.equal(made.ok, true, JSON.stringify(made));
++  assert.notEqual(made.bindingSha256, TF2_PASS_BINDING_SHA256);
++  const request = mustRequest(made).request;
++  // What every verify caller derives from the request itself:
++  const carried = request.binding.criticFallbackAck === undefined ? {} : { criticFallbackAck: request.binding.criticFallbackAck };
++  assert.equal(verify(request, scenario, carried).ok, true, "the request verifies when the caller passes the acknowledgement on");
++  assertRefusal(verify(request, scenario), "DAB-BINDING-DRIFT", [], "without the pass-through the request is refused, which is the defect the callers fix");
++  const lines = bindingModule.describeCriticFallbackAck(request.binding);
++  assert.equal(lines.length, 1);
++  assert.match(lines[0], /codex:caller-authored-fallback/u);
++});
++
++test("C67-3: every verify caller passes the request's acknowledgement into verifyDesignApprovalRequest, as it does the seal plan digest", () => {
++  const callers = [
++    ["./pipeline-state-plan-approval-core.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,400}criticFallbackAck/u],
++    ["../scripts/po-human-approval.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,600}criticFallbackAck/u],
++    ["./design-decision-bindings.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,400}criticFallbackAck/u],
++    ["./critic-accepted-contract-core.mjs", /verifyDesignApprovalRequest\(\{[\s\S]{0,400}criticFallbackAck/u],
++  ];
++  for (const [path, pattern] of callers) assert.match(c67Source(path), pattern, `${path} passes criticFallbackAck on`);
++});
++
++test("C67-4: both presentation builders ask the same helper for the acknowledgement next to the binding they create; the Critic preflight is unchanged", () => {
++  const present = c67Source("../scripts/pipeline-state-c34-13.mjs");
++  const at = present.indexOf("createDesignApprovalBinding({");
++  assert.ok(at > 0);
++  assert.match(present.slice(at, at + 700), /criticFallbackAckForPresentation\(/u, "present-plan");
++  const legacy = c67Source("../scripts/pipeline-state.mjs");
++  const legacyAt = legacy.indexOf("createDesignApprovalBinding({");
++  assert.ok(legacyAt > 0);
++  assert.match(legacy.slice(legacyAt, legacyAt + 400), /criticFallbackAckForPresentation\(/u, "the legacy builder");
++  assert.equal(/criticFallbackAck|probeCriticRoute/u.test(c67Source("../scripts/critic-dispatch-preflight.mjs")), false, "the preflight import closure stays read-only");
++});
+diff --git a/plugins/pipeline-core/lib/design-decision-bindings.mjs b/plugins/pipeline-core/lib/design-decision-bindings.mjs
+index 184fdb0a991a1ee277ae523afeed9ba415138f44..71ebb1f58000edadb57d35765d6877d0f504d4a9 100644
+--- a/plugins/pipeline-core/lib/design-decision-bindings.mjs
++++ b/plugins/pipeline-core/lib/design-decision-bindings.mjs
+@@ -328,7 +328,8 @@ function verifyBasis(root, requestFile, approval, receiptFiles) {
+   requireValue(receiptFiles.length === receipts.length, 'DDB-REVIEW-RECEIPT-DRIFT');
+   // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
+   const checked = verifyDesignApprovalRequest({ request, featureId: request.binding.featureId, receipts, currentSources: request.binding.sources,
+-    ...(request.binding.sealPlanSha256 === undefined ? {} : { sealPlanSha256: request.binding.sealPlanSha256 }) });
++    ...(request.binding.sealPlanSha256 === undefined ? {} : { sealPlanSha256: request.binding.sealPlanSha256 }),
++    ...(request.binding.criticFallbackAck === undefined ? {} : { criticFallbackAck: request.binding.criticFallbackAck }) });
+   requireValue(checked.ok && checked.bindingSha256 === approval.bindingSha256
+     && checked.intentSha256 === approval.intentSha256, 'DDB-REQUEST-BINDING');
+   candidateProvenance(root, checked.candidate, request.binding.sources);
+diff --git a/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs b/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
+index dfc1354b5c9cc1578af82a5c9eadb85e396651a6..02a7798f3bdfba9a8e37dd39bd5746b869c772c9 100644
+--- a/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
++++ b/plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs
+@@ -205,7 +205,9 @@ export function observeDesignApprovalRequest({ dir, presentation, submission, de
+   // The seal plan digest of a draft package travels inside the binding the PO signs; a package without one verifies exactly as before.
+   const presentedSealPlan = presentation.designApprovalBinding?.sealPlanSha256;
+   const checked = verifyDesignApprovalRequest({ request, featureId: submission.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
+-    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }) });
++    ...(presentedSealPlan === undefined ? {} : { sealPlanSha256: presentedSealPlan }),
++    // C67 TF2W: the acknowledgement the presentation bound travels inside the binding the PO signs; a binding without one verifies as before.
++    ...(presentation.designApprovalBinding?.criticFallbackAck === undefined ? {} : { criticFallbackAck: presentation.designApprovalBinding.criticFallbackAck }) });
+   if (!checked.ok) return checked;
+   if (canonicalDesignApproval(request.binding) !== canonicalDesignApproval(presentation.designApprovalBinding)
+     || canonicalDesignApproval(checked.candidate) !== canonicalDesignApproval(designWorkflowGitCandidate(dir, deps))) return { ok: false, code: "DAB-CANDIDATE-DRIFT" };
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index b29f0e489beffbd894f793e4353aa002f4f27369..4d7e0056093746a0b435fb6a98adcf14fd2bb628 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -7,6 +7,7 @@ import { featureIdProblem } from "../lib/feature-id.mjs";
+ import { dirname, join, resolve, sep } from "node:path";
+ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+ import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
++import { criticRunnerFromEnv, probeCriticRoute } from "../lib/critic-route-assurance.mjs";
+ import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
+ import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
+ import { commandText as proofCommandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
+@@ -787,6 +788,21 @@ export function handleStateVerb_7(sCtx) {
+     // rather than a hash of rendered bytes or a passive side-effect flag.
+ }
+ 
++/**
++ * C67 TF2W (ADR-0123, AC-175): the Critic fallback acknowledgement a presented design binding carries, as the optional `createDesignApprovalBinding` input.
++ * The route is probed for the runner of this session (read-only; Codex reads the sandbox receipt the caller names, no child process). `{ criticFallbackAck }`
++ * only when the probe shows the fallback will be needed; `{}` for a native or sandboxed route and whenever nothing decides, so those bindings stay byte-identical.
++ * No file fixes where the host's sandbox receipt lives, so production passes none (`criticReceiptPath` is an injection seam) and a Codex probe answers unknown.
++ * It lives here, not in lib/pipeline-state-plan-approval-core.mjs: that module is in the guard kernel's import closure (GMWKC01), this script is not. Never throws.
++ */
++export function criticFallbackAckForPresentation(deps) {
++  try {
++    const { env, criticReceiptPath, criticReceiptReadText } = deps !== null && typeof deps === "object" ? deps : {};
++    const probed = probeCriticRoute({ runner: criticRunnerFromEnv(env ?? process.env), receiptPath: criticReceiptPath, readText: criticReceiptReadText });
++    return probed.criticFallbackAck === null ? {} : { criticFallbackAck: probed.criticFallbackAck };
++  } catch { return {}; }
++}
++
+ export function handleStateVerb_8(sCtx) {
+   const { argv, deps, dir, now, gitHead, gitCandidate, poGateAuthority, sub, rest, flags, existing, base } = sCtx;
+   {
+@@ -824,7 +840,9 @@ export function handleStateVerb_8(sCtx) {
+         if (entry.result.status !== "ready") { console.error(renderImplementationEntryGate({ verb: "present-plan", result: entry.result })); return 2; }
+         const { inputs, sealGate } = entry;
+         const binding = createDesignApprovalBinding({ featureId: submitted.featureId, receipts: inputs.receipts, currentSources: inputs.currentSources,
+-          ...(sealGate.draft ? { sealPlanSha256: sealGate.plan.planSha256 } : {}) });
++          ...(sealGate.draft ? { sealPlanSha256: sealGate.plan.planSha256 } : {}),
++          // C67 TF2W (ADR-0123): the Critic route probed before the design approval; only a needed fallback adds the acknowledgement the one signature covers.
++          ...criticFallbackAckForPresentation(deps) });
+         if (!binding.ok) { console.error(binding.code); return 2; }
+         const result = createDesignApprovalRequest({ binding: binding.binding, candidate: designWorkflowGitCandidate(dir, deps) });
+         if (!result.ok) { console.error(result.code); return 2; }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index d56e99afc76feba9f169824d68eb21a937125759..388386edf820a299af53080cf3379cb801a51c72 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -41,7 +41,7 @@ import { FEATURE_PACKAGE_READ_SUBCOMMANDS } from "./pipeline-state-c34-9.mjs";
+ import { FEATURE_PACKAGE_REBIND_MUTABLE_SUBCOMMAND, runFeaturePackageRebindMutableCommand, runPoAuthorityAcknowledgeCommand, runPoAuthorityDecisionCommand, runPoAuthorityRebindCommand } from "./pipeline-state-c34-10.mjs";
+ import { FEATURE_PACKAGE_WRITE_SUBCOMMANDS, runFeaturePackageReadCommand, runFeaturePackageWriteCommand } from "./pipeline-state-c34-11.mjs";
+ import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidenceRepinCommand, runClosedEvidenceRestoreCommand } from "./pipeline-state-c34-12.mjs";
+-import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
++import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
+ import { handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+ import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
+ import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37 } from "./pipeline-state-c34-16.mjs";
+@@ -857,7 +857,7 @@ function planStateCompanionEffects(frame, argv) {
+       if(!inputs.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-original-receipts");
+       const decisionDraft=inspectDesignDecisionBindingsDraft({rootDir:frame.repository.primaryRoot,sources:inputs.currentSources});
+       if(!decisionDraft.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-decision-binding");
+-      const binding=createDesignApprovalBinding({featureId:submitted.featureId,receipts:inputs.receipts,currentSources:inputs.currentSources});
++      const binding=createDesignApprovalBinding({featureId:submitted.featureId,receipts:inputs.receipts,currentSources:inputs.currentSources,...criticFallbackAckForPresentation({})});
+       if(!binding.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-original-binding");
+       const request=createDesignApprovalRequest({binding:binding.binding,candidate:designWorkflowGitCandidate(frame.repository.primaryRoot,{})});
+       if(!request.ok) stateAuthorityFailure("SDC-AUTHORITY-UNAVAILABLE","companion-presentation-original-request");
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.mjs b/plugins/pipeline-core/scripts/po-human-approval.mjs
+index 7e1f912ce6e77ec691b8f43e66fb0e0b575126cb..ddc852bdfa79fe9014b440a7a1e536433078caa8 100755
+--- a/plugins/pipeline-core/scripts/po-human-approval.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.mjs
+@@ -20,7 +20,7 @@ import { describeHumanGuardOverrideSelection, describeHumanGuardOverrideSignatur
+ import { GOVERNANCE_FORK_DISPOSITION_APPROVAL } from "../lib/governance-event-store.mjs";
+ import { PORTABLE_AGY_AUTHORSHIP_REQUEST_SCHEMA } from "../lib/portable-agy-authorship-export.mjs";
+ import { readCriticalHumanProofPolicy, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+-import { DESIGN_APPROVAL_REQUEST_SCHEMA, describeOpenReviewFindings, describeUnreviewedCorrections, validateDesignApprovalBinding, verifyDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
++import { DESIGN_APPROVAL_REQUEST_SCHEMA, describeCriticFallbackAck, describeOpenReviewFindings, describeUnreviewedCorrections, validateDesignApprovalBinding, verifyDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
+ import { summarizeDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+ import { parseStrictJson } from "../lib/governance-event.mjs";
+ import { isDirectInvocation } from "../lib/entrypoint.mjs";
+@@ -117,7 +117,9 @@ function observeDesignApprovalSigningRequest(record, intentSha256, repository) {
+     const checked = verifyDesignApprovalRequest({ request: physicalRequest, featureId: record.binding.featureId,
+       receipts: receipts.map(({ path, bytes }) => ({ path, bytes })), currentSources,
+       // Late binding step 4: the request of a draft package carries the digest of its prepared seal plan; the signature covers it.
+-      ...(physicalRequest.binding?.sealPlanSha256 === undefined ? {} : { sealPlanSha256: physicalRequest.binding.sealPlanSha256 }) });
++      ...(physicalRequest.binding?.sealPlanSha256 === undefined ? {} : { sealPlanSha256: physicalRequest.binding.sealPlanSha256 }),
++      // C67 TF2W: the Critic fallback acknowledgement the request carries is covered by the same signature.
++      ...(physicalRequest.binding?.criticFallbackAck === undefined ? {} : { criticFallbackAck: physicalRequest.binding.criticFallbackAck }) });
+     if (!checked.ok || checked.intentSha256 !== intentSha256) return null;
+     for (const [path, sha256] of facts) {
+       if (path === requestPath) continue;
+@@ -155,6 +157,8 @@ function observeDesignApprovalSigningRequest(record, intentSha256, repository) {
+       ...describeUnreviewedCorrections(physicalRequest.binding),
+       // C30-6: findings still open after the last allowed readiness round, stated from the signed binding.
+       ...describeOpenReviewFindings(physicalRequest.binding),
++      // C67 TF2W (ADR-0123): the Critic fallback the same signature also acknowledges, stated from the signed binding.
++      ...describeCriticFallbackAck(physicalRequest.binding),
+       "complete bounded design binding follows (current sources and actual receipt/report bytes validated):",
+       JSON.stringify(physicalRequest.binding, null, 2),
+       "this signs only the exact design decision digest; approve-plan must independently consume it. It is not push, release, publication or a guard override.",
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs
+index 39bcc36e13be78cb48460b118e77875ae34f8fce..56236c88ad0febc309d6d9d0490f7c0afd726161 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
+ import { registerTestCaseCompletion } from "../lib/test-case-completion.mjs";
+ import { compactSigningDisclosure, formatHumanApprovalCliResult } from "./po-human-approval.mjs";
+ 
+@@ -85,5 +86,14 @@ test("C18-11: a non-push critical result names the scratch mirror and the origin
+   assert.deepEqual(JSON.parse(formatHumanApprovalCliResult(push, { humanFacing: false })), push, "the push output is untouched");
+ });
+ 
+-if (cases.length !== 6) throw new Error("signing handoff case count drift");
++test("C67-5: the design signing description names the Critic fallback the one signature also acknowledges, stated before the binding it is read from", () => {
++  const source = readFileSync(new URL("./po-human-approval.mjs", import.meta.url), "utf8");
++  const statement = source.indexOf("...describeCriticFallbackAck(physicalRequest.binding)");
++  assert.ok(statement > 0, "the description spreads the one sentence read from the request's own binding");
++  assert.ok(statement > source.indexOf("...describeOpenReviewFindings(physicalRequest.binding)"), "after the other statements about the binding");
++  assert.ok(statement < source.indexOf("complete bounded design binding follows"), "before the complete binding is shown");
++  assert.match(source, /import \{[^}]*describeCriticFallbackAck[^}]*\} from "\.\.\/lib\/design-approval-binding\.mjs"/u);
++});
++
++if (cases.length !== 7) throw new Error("signing handoff case count drift");
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? "3"), maxBytes: 65536 });
