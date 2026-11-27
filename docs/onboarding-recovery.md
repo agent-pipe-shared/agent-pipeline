@@ -122,3 +122,26 @@ descriptor without a cleanup manifest may be included in the same plan only
 when it separately proves normally retirable; it never inherits the archive
 exception. The recovery never accepts a scratch file, generated output,
 implementation worktree, present path, or path-prefix guess.
+
+## Kickoff apply contract
+
+This belongs to the earlier compatibility route (the `kickoff-required` status of
+the [onboarding guide](v3-consumer-onboarding.md)), not to the V4 path: a
+repository already on the earlier kickoff sequence collects and validates the
+project goal, then runs a read-only kickoff plan. The goal is one argv element
+of 1–8192 bytes of NUL-free UTF-8 text:
+
+```sh
+node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff plan --root <project-root> --goal '<project goal>'
+```
+
+The returned plan contains the exact digest-bound apply `argv`; execute it
+without splitting or reinterpreting the goal:
+
+```sh
+node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff apply --root <project-root> --goal '<same validated project goal>' --plan-sha256 <digest-from-kickoff-plan> --activate
+```
+
+Apply verifies the goal and the plan digest again before writing. A matching
+completed replay writes nothing; a changed goal, digest, calibration or target
+fails closed.

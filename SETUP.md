@@ -127,7 +127,8 @@ for the Windows guarantee and the scoped POSIX comparison.
 
 **Consent comes first.** In a folder without Pipeline governance, the agent
 explains the proposed installation and asks for explicit consent. It stops before
-installing, invoking `pipeline-start`, or writing project files until you agree.
+installing, invoking `pipeline-start`, inspecting onboarding, initializing Git,
+or writing project files until you agree.
 The first onboarding question then also asks for the Advisor and Critic export
 consent (see [Advisor export consent](docs/v3-consumer-onboarding.md#advisor-export-consent)).
 
@@ -529,6 +530,7 @@ The installer refuses an unverifiable, Pipeline-shaped stale path instead of
 deleting an entry it cannot prove it owns; do not work around this by editing
 the registry by hand.
 
+<a id="agy-managed-plugin-directory"></a>
 **Agy's managed plugin directory and import manifest.** Besides the path
 registries (`.agents/plugins.json` and the global `plugins.json`), Agy keeps a
 managed copy of an imported plugin in its own config directory

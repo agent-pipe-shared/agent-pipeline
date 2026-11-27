@@ -35,10 +35,9 @@ the Antigravity section as a whole starts at the
 After installing, restart Antigravity fully and run `/pipeline-core:pipeline-start`
 as the first Pipeline action in a new session.
 
-Agy also keeps a managed plugin directory and an import manifest, which can
-hold a stale copy that shadows the registered plugin. Keep a single source and
-refresh with `node ".../plugins/pipeline-core/install-agy.mjs" --refresh`: it
-prints the plan and asks first (`--yes` only together with `--refresh`).
-Then restart Agy and read the session lock; `agy plugin list` and
-`plugins.json` are not proof of what is loaded. A global install is inert
-outside opted-in repositories, except the destructive-git protection.
+If Agy loads an older Pipeline than the one you installed, a stale managed copy
+may shadow the registered plugin: how to refresh it and how to check what is
+loaded is in
+[Agy's managed plugin directory](SETUP.md#agy-managed-plugin-directory) in
+Setup. A global install is inert outside opted-in repositories, except the
+destructive-git protection.

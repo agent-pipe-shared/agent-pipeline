@@ -49,13 +49,11 @@ classification and progression. Read the result as
 The installed integration exposes a session-entry hint where the runner host
 supports it; the three runner integrations do not have identical host hooks.
 The next three paragraphs describe the agent's behavior; the human only
-answers the consent question. In a folder without Pipeline governance, the first assistant
-response must briefly explain
-that Agent-Pipeline provides a structured, verifiable delivery workflow and ask
-whether the user wants to install it. It must then stop. Before an affirmative
-answer it does not invoke `pipeline-start`, inspect onboarding, initialize Git,
-or write project files. In an already governed project, `pipeline-start`
-remains mandatory before project work.
+answers the consent question. In a folder without Pipeline governance the agent
+first asks for consent and stops until you agree, as
+[SETUP step 0](../SETUP.md#0-bind-the-supported-runner-integration-and-fully-restart-its-host)
+describes. In an already governed project, `pipeline-start` remains mandatory
+before project work.
 
 Every `pipeline-start` begins by printing the manifest version and absolute
 plugin root that it actually loaded. A missing root, a deleted cache path, or a
@@ -91,7 +89,7 @@ over existing project files.
 | `intake-required` | Follow the returned consent/capture action to record the project brief and required local identity fields. | The private intake checkpoint contains consent and the captured material input; it is not yet a generated specification. |
 | `intake-design-questions-required` | Answer the one bundled question round, correct wrong answers before generation when needed, then run the returned read-only generation plan and its digest-bound apply. | The complete input is durable and staging generation is bound to its digest. |
 | `bootstrap-binding-required` | Review the generated PRD/Spec, add the requested acknowledgement, then run the returned bind plan/apply. | The generated package becomes the initial project authority only after its own validation and binding readback. |
-| `kickoff-required` | A repository on the earlier kickoff sequence: see [Kickoff apply contract](#kickoff-apply-contract). | See that section. |
+| `kickoff-required` | A repository on the earlier kickoff sequence: see [Kickoff apply contract](onboarding-recovery.md#kickoff-apply-contract). | See that section. |
 | `host-repository-init-required` | For a Codex host-managed root with valid continuity, follow the exact host-repository-init plan and confirmed action described below. It can follow either the fresh binding path or the earlier kickoff route; it is not a second kickoff. | The host initializes local Git without a commit. A fresh readback is still required, and dispatch remains blocked until the first commit. |
 | `continuity-damaged` | Stop the normal sequence: see [Recovery and exceptional migrations](#recovery-and-exceptional-migrations). | See that section. |
 | `ready` | No onboarding mutation. Continue through the intent-appropriate bootstrap/session/dispatch gate. | Repository capability, current source/runtime/readback, continuity, and every capability required by that intent passed together. |
@@ -210,28 +208,6 @@ node <plugin-root>/scripts/project-onboarding-v3.mjs intake-design-questions-rep
 The ordinary `intake-design-questions-apply` remains idempotent and refuses
 changed content. Replacement is refused after staging has been generated or
 bound; later corrections use the normal specification-amendment path.
-
-### Kickoff apply contract
-
-This belongs to the earlier compatibility route (the `kickoff-required` row
-above), not to the V4 path: a repository already on the earlier kickoff sequence
-collects and validates the project goal, then runs a read-only kickoff plan. The
-goal is one argv element of 1–8192 bytes of NUL-free UTF-8 text:
-
-```sh
-node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff plan --root <project-root> --goal '<project goal>'
-```
-
-The returned plan contains the exact digest-bound apply `argv`; execute it
-without splitting or reinterpreting the goal:
-
-```sh
-node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff apply --root <project-root> --goal '<same validated project goal>' --plan-sha256 <digest-from-kickoff-plan> --activate
-```
-
-Apply verifies the goal and the plan digest again before writing. A matching
-completed replay writes nothing; a changed goal, digest, calibration or target
-fails closed.
 
 ## Claude Code permission readback reference
 
