@@ -1,0 +1,38 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index e3277eb62599922fdbcd070e9d019464e7b43589..4d457ad8024dc517d5b1ef7c731a0247bc786b9a 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -3618,6 +3618,33 @@
+         "maxBytes": 65536
+       },
+       "previousPolicySha256": "2ce1b55880eaf4cb13732aa79e1802d3c48b10b347ecc549119ff1915cdbfc76"
++    },
++    {
++      "name": "installed-plugin-attestation-host-tests",
++      "file": "plugins/pipeline-core/scripts/installed-plugin-attestation-host.test.mjs",
++      "caseCompletion": {
++        "schema": "pipeline.verify-case-completion-policy.v1",
++        "caseIds": [
++          "IPH01",
++          "IPH02",
++          "IPH03",
++          "IPH04",
++          "IPH05",
++          "IPH06",
++          "IPH07",
++          "IPH08",
++          "IPH09",
++          "IPH10",
++          "IPH11",
++          "IPH12",
++          "IPH13",
++          "IPH14",
++          "IPH15",
++          "IPH16",
++          "IPH17"
++        ],
++        "maxBytes": 65536
++      }
+     }
+   ]
+ }
