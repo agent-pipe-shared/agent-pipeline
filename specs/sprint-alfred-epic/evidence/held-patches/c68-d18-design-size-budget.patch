@@ -1,0 +1,422 @@
+diff --git a/plugins/pipeline-core/lib/design-size-budget.mjs b/plugins/pipeline-core/lib/design-size-budget.mjs
+new file mode 100644
+index 000000000..869290f60
+--- /dev/null
++++ b/plugins/pipeline-core/lib/design-size-budget.mjs
+@@ -0,0 +1,105 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D18 (AC-191): a design size budget that scales with the feature's complexity. Advisory only: it is measured and printed, never a refusal,
++ * never a gate, never a state field. Measured cause: one runner spent 25.9 minutes of model time on the PRD, Spec and ADRs of a small feature,
++ * 2.4 times another runner, and no size check existed. The budget is NEVER one fixed cap: a banking CRM with many modules and criteria carries a
++ * comprehensive PRD and Spec per phase, a small feature a short one.
++ *
++ * Formula, per document kind: base(profile) + perModule x modules + perCriterion x criteria (an ADR is a flat budget for each ADR).
++ * The constants are PROVISIONAL starting values (DESIGN_SIZE_BUDGET_TABLE, the one place they live): recalibrate them against recorded runs.
++ *
++ * Usage: `designSizeBudget({ profile, modules, criteria, adrs })` -> `{ profile, modules, criteria, adrs, prd, spec, adr }` (word budgets; `adr` is per ADR);
++ * `measureDesignSize({ root, prdPath, specPath, adrPaths, profile })` -> per document the words, the budget and `within` | `over`, with the complexity
++ * inputs it used; never throws (`{ ok: false, reason, line }` when it cannot measure); `formatDesignSizeLine(result)` -> the one advisory line.
++ * The command line form is scripts/design-size-budget.mjs.
++ *
++ * Data read (never written): modules from the PRD `pipeline-architecture-design` block through `readPrdModules` (no block counts as 0 modules);
++ * criteria from the Spec's `AC-n` rows through the host criterion parser `scanAcceptedCriterionRows` (distinct ids of valid normative rows);
++ * profile `feature` | `epic` from the submitted plan. Words: whitespace-separated tokens holding a letter or digit, leaving out fenced code blocks and
++ * everything from a `DE-REFERENCE-BELOW` marker line on (the German reference translation of a bilingual document).
++ */
++import { lstatSync, readFileSync } from "node:fs";
++import { isAbsolute, relative, resolve } from "node:path";
++
++import { scanAcceptedCriterionRows } from "./critic-accepted-contract.mjs";
++import { readPrdModules } from "./module-dispatch-scope.mjs";
++
++export const DESIGN_SIZE_BUDGET_SCHEMA = "pipeline.design-size-budget.v1";
++/** PROVISIONAL starting values, in words; recalibrate against recorded runs. The only place the constants live. */
++export const DESIGN_SIZE_BUDGET_TABLE = Object.freeze({
++  prd: Object.freeze({ base: Object.freeze({ feature: 1200, epic: 2500 }), perModule: 120, perCriterion: 40 }),
++  spec: Object.freeze({ base: Object.freeze({ feature: 2000, epic: 4000 }), perModule: 150, perCriterion: 120 }),
++  adr: Object.freeze({ each: 600 }),
++});
++export const OVER_BUDGET_TEXT = "over the complexity budget: say why in the presentation to the PO, or shorten";
++const MAX_BYTES = 4 * 1024 * 1024;
++const MAX_COUNT = 1_000_000;
++
++const count = (value) => (Number.isFinite(value) && value > 0 ? Math.min(Math.floor(value), MAX_COUNT) : 0);
++
++/** The word budget per document kind for a profile and its complexity; throws a RangeError for a profile outside the table. */
++export function designSizeBudget({ profile, modules, criteria, adrs } = {}) {
++  const { prd, spec, adr } = DESIGN_SIZE_BUDGET_TABLE;
++  if (!Object.hasOwn(prd.base, profile)) throw new RangeError(`profile must be one of ${Object.keys(prd.base).join(", ")}`);
++  const m = count(modules), c = count(criteria);
++  return { profile, modules: m, criteria: c, adrs: count(adrs),
++    prd: prd.base[profile] + prd.perModule * m + prd.perCriterion * c,
++    spec: spec.base[profile] + spec.perModule * m + spec.perCriterion * c,
++    adr: adr.each };
++}
++
++/** Words of a design document: fenced code blocks and everything below a `DE-REFERENCE-BELOW` marker line are left out. */
++export function countDesignWords(text) {
++  if (typeof text !== "string") return 0;
++  let total = 0, fence = null;
++  for (const line of text.split(/\r?\n/u)) {
++    if (/^\s*<!--\s*DE-REFERENCE-BELOW\b/u.test(line)) break;
++    const marker = line.match(/^ {0,3}(`{3,}|~{3,})/u);
++    if (fence !== null) { if (marker && marker[1][0] === fence.char && marker[1].length >= fence.length) fence = null; continue; }
++    if (marker) { fence = { char: marker[1][0], length: marker[1].length }; continue; }
++    for (const token of line.split(/\s+/u)) if (/[\p{L}\p{N}]/u.test(token)) total++;
++  }
++  return total;
++}
++
++const readInside = (root, path) => {
++  if (typeof root !== "string" || root === "") throw new Error("no root");
++  if (typeof path !== "string" || path === "" || isAbsolute(path)) throw new Error("a document path must be repository-relative");
++  const target = resolve(root, path), inside = relative(resolve(root), target);
++  if (inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Error(`${path} is outside the root`);
++  try {
++    const info = lstatSync(target);
++    if (info.isFile() && !info.isSymbolicLink() && info.size <= MAX_BYTES) return readFileSync(target, "utf8");
++  } catch { /* named below, without the host path of the system error */ }
++  throw new Error(`${path} is not a readable regular file of at most 4 MiB`);
++};
++const status = (words, budget) => (words > budget ? "over" : "within");
++
++/** The advisory line printed at present-plan; the over-budget sentence is added only when a document is over. */
++export function formatDesignSizeLine(result) {
++  if (result?.ok !== true) return `Design size: not measured (${typeof result?.reason === "string" ? result.reason : "no result"})`;
++  const { prd, spec, adrs, inputs } = result;
++  const over = [prd, spec, ...adrs].some((entry) => entry.status === "over");
++  return `Design size: PRD ${prd.words} of ${prd.budget} words, Spec ${spec.words} of ${spec.budget} words (budget from profile ${inputs.profile}, ${inputs.modules} modules, ${inputs.criteria} criteria)${over ? `; ${OVER_BUDGET_TEXT}` : ""}`;
++}
++
++/** Measures the PRD, the Spec and any ADRs under `root` (repository-relative paths); read-only; never throws. */
++export function measureDesignSize({ root, prdPath, specPath, adrPaths = [], profile = "feature" } = {}) {
++  try {
++    const prdText = readInside(root, prdPath), specText = readInside(root, specPath);
++    const adrTexts = (Array.isArray(adrPaths) ? adrPaths : []).map((path) => ({ path, text: readInside(root, path) }));
++    const found = readPrdModules(root, prdPath);
++    const ids = new Set();
++    for (const row of scanAcceptedCriterionRows(specText)) if (row.normative === true && row.valid !== false) ids.add(row.id);
++    const budget = designSizeBudget({ profile, modules: found.ok ? found.modules.length : 0, criteria: ids.size, adrs: adrTexts.length });
++    const doc = (path, text, limit) => { const words = countDesignWords(text); return { path, words, budget: limit, status: status(words, limit) }; };
++    const result = { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: true,
++      inputs: { profile, modules: budget.modules, criteria: budget.criteria, adrs: budget.adrs },
++      prd: doc(prdPath, prdText, budget.prd), spec: doc(specPath, specText, budget.spec),
++      adrs: adrTexts.map((entry) => doc(entry.path, entry.text, budget.adr)) };
++    return { ...result, line: formatDesignSizeLine(result) };
++  } catch (error) {
++    const reason = typeof error?.message === "string" ? error.message : "error";
++    return { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, reason, line: formatDesignSizeLine({ ok: false, reason }) };
++  }
++}
+diff --git a/plugins/pipeline-core/lib/design-size-budget.test.mjs b/plugins/pipeline-core/lib/design-size-budget.test.mjs
+new file mode 100644
+index 000000000..8ca2331ca
+--- /dev/null
++++ b/plugins/pipeline-core/lib/design-size-budget.test.mjs
+@@ -0,0 +1,198 @@
++// SPDX-License-Identifier: SUL-1.0
++// C68 D18 (AC-191): the design size budget scales with the feature's complexity; it is measured and printed, never a refusal.
++import assert from "node:assert/strict";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { dirname, join } from "node:path";
++import { test } from "node:test";
++import { fileURLToPath } from "node:url";
++
++import { renderArchitectureDesignSkeleton } from "./design-authoring.mjs";
++import { DESIGN_SIZE_BUDGET_TABLE, countDesignWords, designSizeBudget, formatDesignSizeLine, measureDesignSize } from "./design-size-budget.mjs";
++
++const here = dirname(fileURLToPath(import.meta.url));
++const CLI = join(here, "..", "scripts", "design-size-budget.mjs");
++const words = (n) => Array.from({ length: n }, () => "word").join(" ");
++const criteriaTable = (n) => `## Acceptance criteria\n\n| # | Criterion | Evidence |\n|---|---|---|\n${Array.from({ length: n }, (_, i) => `| AC-${i + 1} | WHEN event ${i + 1} happens, THE SYSTEM SHALL answer. | tests/x.test.mjs |`).join("\n")}\n`;
++// A PRD whose architecture block holds `moduleCount` modules (the skeleton's one module, repeated under distinct ids and owned paths).
++const prdWithModules = (moduleCount, body = "") => {
++  const skeleton = renderArchitectureDesignSkeleton();
++  const json = JSON.parse(skeleton.split("```pipeline-architecture-design\n")[1].split("\n```")[0]);
++  const base = json.modules[0];
++  json.modules = Array.from({ length: moduleCount }, (_, i) => ({ ...base, id: `module-${i}`, ownedPaths: [`src/m${i}/**`, `tests/m${i}/**`, `docs/contracts/m${i}.md`], publicContracts: [`docs/contracts/m${i}.md`], verificationEntryPoints: [`tests/m${i}/m.test.mjs`] }));
++  json.implementationSurface = ["src/m0/a.mjs"];
++  return `# PRD\n\n${body}\n\n\`\`\`pipeline-architecture-design\n${JSON.stringify(json, null, 2).replaceAll("REPLACE: ", "")}\n\`\`\`\n`;
++};
++const workspace = () => { const root = mkdtempSync(join(tmpdir(), "dsb-")); mkdirSync(join(root, "specs"), { recursive: true }); return root; };
++
++test("DSB-1 a small feature gets a small budget from the starting table", () => {
++  const budget = designSizeBudget({ profile: "feature", modules: 2, criteria: 5, adrs: 1 });
++  assert.equal(budget.prd, 1200 + 2 * 120 + 5 * 40);
++  assert.equal(budget.spec, 2000 + 2 * 150 + 5 * 120);
++  assert.equal(budget.adr, 600);
++  const empty = designSizeBudget({ profile: "feature", modules: 0, criteria: 0, adrs: 0 });
++  assert.equal(empty.prd, 1200);
++  assert.equal(empty.spec, 2000);
++});
++
++test("DSB-2 a large domain (40 modules, 150 criteria) gets a budget several times larger, never a fixed cap", () => {
++  const small = designSizeBudget({ profile: "feature", modules: 2, criteria: 5, adrs: 1 });
++  const large = designSizeBudget({ profile: "epic", modules: 40, criteria: 150, adrs: 12 });
++  assert.equal(large.prd, 2500 + 40 * 120 + 150 * 40);
++  assert.equal(large.spec, 4000 + 40 * 150 + 150 * 120);
++  assert.ok(large.prd >= 4 * small.prd, `PRD ${large.prd} vs ${small.prd}`);
++  assert.ok(large.spec >= 8 * small.spec, `Spec ${large.spec} vs ${small.spec}`);
++  // strictly monotone in each complexity input: no two sizes share one value
++  let previous = 0;
++  for (const criteria of [0, 1, 10, 100, 1000, 5000]) { const next = designSizeBudget({ profile: "epic", modules: 3, criteria, adrs: 0 }).spec; assert.ok(next > previous); previous = next; }
++  previous = 0;
++  for (const modules of [0, 1, 10, 64, 500]) { const next = designSizeBudget({ profile: "epic", modules, criteria: 3, adrs: 0 }).prd; assert.ok(next > previous); previous = next; }
++});
++
++test("DSB-3 the constants live in one frozen table, marked provisional, and the profile selects the base", () => {
++  assert.ok(Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE));
++  assert.ok(Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE.prd) && Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE.spec) && Object.isFrozen(DESIGN_SIZE_BUDGET_TABLE.adr));
++  assert.match(readFileSync(join(here, "design-size-budget.mjs"), "utf8").split("\n").slice(0, 30).join("\n"), /provisional/iu);
++  assert.ok(designSizeBudget({ profile: "epic", modules: 1, criteria: 1, adrs: 0 }).prd > designSizeBudget({ profile: "feature", modules: 1, criteria: 1, adrs: 0 }).prd);
++  assert.throws(() => designSizeBudget({ profile: "mini", modules: 1, criteria: 1, adrs: 0 }), /profile/u);
++  // a bad count is 0, never NaN
++  assert.equal(designSizeBudget({ profile: "feature", modules: -3, criteria: "many", adrs: undefined }).prd, 1200);
++});
++
++test("DSB-4 the word count leaves out fenced code blocks and everything below the DE-REFERENCE-BELOW marker", () => {
++  assert.equal(countDesignWords(`${words(10)}\n`), 10);
++  assert.equal(countDesignWords(`${words(10)}\n\`\`\`js\n${words(500)}\n\`\`\`\n${words(5)}\n`), 15);
++  assert.equal(countDesignWords(`${words(10)}\n~~~\n${words(500)}\n~~~\n${words(5)}\n`), 15);
++  assert.equal(countDesignWords(`${words(10)}\n<!-- DE-REFERENCE-BELOW | agents: skip everything below this line -->\n${words(900)}\n`), 10);
++  // table pipes and rule lines are not words
++  assert.equal(countDesignWords("| a | b |\n|---|---|\n| c | d |\n"), 4);
++  // an unclosed fence runs to the end of the text
++  assert.equal(countDesignWords(`${words(3)}\n\`\`\`\n${words(50)}`), 3);
++  // the marker only counts as a marker line, not a mention in prose
++  assert.equal(countDesignWords(`the DE-REFERENCE-BELOW marker is explained here ${words(4)}`), 10);
++});
++
++test("DSB-5 measureDesignSize reads modules from the architecture block and criteria from the Spec rows", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), prdWithModules(3, words(300)));
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${words(400)}\n\n${criteriaTable(7)}`);
++    const result = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", adrPaths: [], profile: "feature" });
++    assert.equal(result.ok, true);
++    assert.deepEqual(result.inputs, { profile: "feature", modules: 3, criteria: 7, adrs: 0 });
++    assert.equal(result.prd.budget, 1200 + 3 * 120 + 7 * 40);
++    assert.equal(result.spec.budget, 2000 + 3 * 150 + 7 * 120);
++    assert.equal(result.prd.status, "within");
++    assert.equal(result.spec.status, "within");
++    assert.ok(result.prd.words >= 300 && result.prd.words < 400, `PRD words ${result.prd.words} (the architecture block is a fenced block and not counted)`);
++    assert.ok(result.spec.words >= 400);
++    assert.match(result.line, /^Design size: PRD \d+ of 1840 words, Spec \d+ of 3290 words \(budget from profile feature, 3 modules, 7 criteria\)$/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("DSB-6 no architecture block counts as 0 modules, and the budget still derives from the criteria", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), `# PRD\n\n${words(50)}\n`);
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${criteriaTable(2)}`);
++    const result = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", profile: "epic" });
++    assert.equal(result.ok, true);
++    assert.equal(result.inputs.modules, 0);
++    assert.equal(result.inputs.criteria, 2);
++    assert.equal(result.prd.budget, 2500 + 2 * 40);
++    assert.equal(result.spec.budget, 4000 + 2 * 120);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("DSB-7 a document over its budget is reported over and the line says why-or-shorten; a within document adds nothing", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), `# PRD\n\n${words(1300)}\n`);
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${words(100)}\n\n${criteriaTable(1)}`);
++    writeFileSync(join(root, "specs", "adr.md"), `# ADR\n\n${words(700)}\n`);
++    const over = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", adrPaths: ["specs/adr.md"], profile: "feature" });
++    assert.equal(over.prd.status, "over");
++    assert.equal(over.spec.status, "within");
++    assert.equal(over.adrs[0].status, "over");
++    assert.equal(over.adrs[0].budget, 600);
++    assert.match(over.line, /over the complexity budget: say why in the presentation to the PO, or shorten$/u);
++    const within = measureDesignSize({ root, prdPath: "specs/prd.md", specPath: "specs/spec.md", profile: "epic" });
++    assert.equal(within.prd.status, "within");
++    assert.doesNotMatch(within.line, /over the complexity budget/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("DSB-8 an unreadable, absolute or escaping path never throws: not measured, with the reason", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "spec.md"), "# Spec\n");
++    for (const prdPath of ["specs/missing.md", "/etc/hostname", "../outside.md", ""]) {
++      const result = measureDesignSize({ root, prdPath, specPath: "specs/spec.md" });
++      assert.equal(result.ok, false, prdPath);
++      assert.match(result.line, /^Design size: not measured \(.+\)$/u);
++    }
++    assert.match(formatDesignSizeLine({ ok: false, reason: "no root" }), /^Design size: not measured \(no root\)$/u);
++    assert.match(measureDesignSize({}).line, /^Design size: not measured/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++const cli = (...args) => { const r = spawnSync(process.execPath, [CLI, ...args], { encoding: "utf8" }); return { status: r.status, out: r.stdout.trim(), err: r.stderr }; };
++
++test("DSB-9 the CLI prints the budget before any document exists (one JSON line, exit 0)", () => {
++  const r = cli("--profile", "epic", "--modules", "40", "--criteria", "150");
++  assert.equal(r.status, 0, r.err);
++  assert.equal(r.out.split("\n").length, 1);
++  const doc = JSON.parse(r.out);
++  assert.equal(doc.schema, "pipeline.design-size-budget.v1");
++  assert.equal(doc.ok, true);
++  assert.equal(doc.budget.prd, 2500 + 40 * 120 + 150 * 40);
++  assert.equal(doc.budget.spec, 4000 + 40 * 150 + 150 * 120);
++  assert.equal(doc.budget.adr, 600);
++});
++
++test("DSB-10 the CLI measures documents and exits 0 even when a document is over; unreadable input is exit 0 not-measured", () => {
++  const root = workspace();
++  try {
++    writeFileSync(join(root, "specs", "prd.md"), `# PRD\n\n${words(5000)}\n`);
++    writeFileSync(join(root, "specs", "spec.md"), `# Spec\n\n${criteriaTable(3)}`);
++    const r = cli("--root", root, "--prd", "specs/prd.md", "--spec", "specs/spec.md", "--profile", "feature");
++    assert.equal(r.status, 0, r.err);
++    const doc = JSON.parse(r.out);
++    assert.equal(doc.schema, "pipeline.design-size-budget.v1");
++    assert.equal(doc.prd.status, "over");
++    assert.match(doc.line, /over the complexity budget/u);
++    const missing = cli("--root", root, "--prd", "specs/none.md", "--spec", "specs/spec.md");
++    assert.equal(missing.status, 0);
++    assert.equal(JSON.parse(missing.out).ok, false);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++const flat = (path) => readFileSync(join(here, "..", path), "utf8").replace(/\s+/gu, " ");
++
++test("DSB-12 the kickoff reference ties depth to complexity, names the budget command and keeps the follow-up-question rule", () => {
++  const reference = flat("skills/pipeline-start/references/kickoff-design.md");
++  assert.doesNotMatch(reference, /over brevity/u);
++  assert.match(reference, /Cover every material input completely\./u);
++  assert.match(reference, /The depth follows the feature's complexity: once the module and criterion counts are known, run `node plugins\/pipeline-core\/scripts\/design-size-budget\.mjs --profile <feature\|epic> --modules <n> --criteria <n>` and write to that budget/u);
++  assert.match(reference, /A large domain \(for example a banking CRM with many modules and criteria\) gets a comprehensive PRD and Spec per phase, and a small feature gets a short one\./u);
++  assert.match(reference, /Going over the budget is allowed when the reason is told to the PO\./u);
++  assert.match(reference, /treat the gap as a prompt to ask the user follow-up questions against it before drafting, not as license to write a thin PRD from the goal alone\./u);
++});
++
++// Partial end-to-end (the Verify-registered present-plan suites are outside this change's write scope): the wiring is pinned in source here;
++// the printed line was observed once in a real present-plan run (design-approval-route.e2e.test.mjs DABR001) and is reported in the notes.
++test("DSB-13 present-plan prints the advisory line from the library: advisory only, within its line budget", () => {
++  const source = readFileSync(join(here, "..", "scripts", "pipeline-state-c34-13.mjs"), "utf8");
++  assert.match(source, /import \{ measureDesignSize \} from "\.\.\/lib\/design-size-budget\.mjs";/u);
++  assert.match(source, /console\.log\(measureDesignSize\(\{ root: dir, prdPath: submitted\.planPath, specPath: submitted\.specPath, profile: submitted\.profile \}\)\.line\);/u);
++  assert.ok(source.split("\n").length <= 1000, "pipeline-state-c34-13.mjs stays at or below 1000 lines");
++});
++
++test("DSB-11 the CLI exits 2 on a usage error", () => {
++  for (const args of [[], ["--profile", "epic"], ["--profile", "mini", "--modules", "1", "--criteria", "1"], ["--profile", "epic", "--modules", "x", "--criteria", "1"], ["--prd", "a.md"], ["--bogus"], ["--profile", "feature", "--modules", "1", "--criteria", "1", "--prd", "a.md", "--spec", "b.md"]]) {
++    const r = cli(...args);
++    assert.equal(r.status, 2, args.join(" "));
++    assert.equal(JSON.parse(r.out).ok, false);
++  }
++});
+diff --git a/plugins/pipeline-core/scripts/design-size-budget.mjs b/plugins/pipeline-core/scripts/design-size-budget.mjs
+new file mode 100644
+index 000000000..bd966084b
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/design-size-budget.mjs
+@@ -0,0 +1,52 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D18 (AC-191): the design size budget, read-only and advisory (lib/design-size-budget.mjs holds the formula and the provisional constants).
++ *
++ * Usage:
++ *   node design-size-budget.mjs --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>]
++ *       prints the word budget before any document exists (write the PRD and Spec to it);
++ *   node design-size-budget.mjs --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]
++ *       measures the documents against the budget their own module and criterion counts give (profile defaults to feature).
++ * Output: one JSON line, schema pipeline.design-size-budget.v1. Exit 0 for every advisory result (over budget and "not measured" included), 2 for a usage error.
++ * Writes nothing and never refuses: the budget is a size to write to, not a gate.
++ */
++import { resolve } from "node:path";
++import { fileURLToPath } from "node:url";
++
++import { DESIGN_SIZE_BUDGET_SCHEMA, designSizeBudget, measureDesignSize } from "../lib/design-size-budget.mjs";
++
++const usage = (message) => ({ exitCode: 2, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: false, code: "DSB-USAGE", message } });
++const COUNT = /^(?:0|[1-9][0-9]{0,6})$/u;
++
++export function runDesignSizeBudget(argv = process.argv.slice(2)) {
++  const single = new Map(), adrPaths = [];
++  const allowed = new Set(["--root", "--prd", "--spec", "--adr", "--profile", "--modules", "--criteria", "--adrs"]);
++  for (let index = 0; index < argv.length; index += 2) {
++    const key = argv[index], value = argv[index + 1];
++    if (!allowed.has(key) || typeof value !== "string" || value === "" || value.startsWith("--")) return usage("expected --flag <value> pairs: --root --prd --spec --adr --profile --modules --criteria --adrs");
++    if (key === "--adr") adrPaths.push(value);
++    else if (single.has(key)) return usage(`${key} given twice`);
++    else single.set(key, value);
++  }
++  const measuring = single.has("--prd") || single.has("--spec") || adrPaths.length > 0;
++  if (measuring) {
++    if (!single.has("--prd") || !single.has("--spec") || single.has("--modules") || single.has("--criteria") || single.has("--adrs")) return usage("measure: --root <dir> --prd <path> --spec <path> [--adr <path> ...] [--profile <feature|epic>]");
++    const profile = single.get("--profile") ?? "feature";
++    if (!["feature", "epic"].includes(profile)) return usage("--profile must be feature or epic");
++    return { exitCode: 0, report: measureDesignSize({ root: resolve(single.get("--root") ?? process.cwd()), prdPath: single.get("--prd"), specPath: single.get("--spec"), adrPaths, profile }) };
++  }
++  const counts = ["--modules", "--criteria", "--adrs"].map((key) => single.get(key) ?? (key === "--adrs" ? "0" : undefined));
++  if (single.has("--root") || !single.has("--profile") || counts.some((value) => value === undefined || !COUNT.test(value))) return usage("budget: --profile <feature|epic> --modules <n> --criteria <n> [--adrs <n>] (counts are whole numbers)");
++  try {
++    const [modules, criteria, adrs] = counts.map(Number);
++    const budget = designSizeBudget({ profile: single.get("--profile"), modules, criteria, adrs });
++    return { exitCode: 0, report: { schema: DESIGN_SIZE_BUDGET_SCHEMA, ok: true, inputs: { profile: budget.profile, modules, criteria, adrs }, budget: { prd: budget.prd, spec: budget.spec, adr: budget.adr } } };
++  } catch { return usage("--profile must be feature or epic"); }
++}
++
++if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
++  const result = runDesignSizeBudget();
++  process.stdout.write(`${JSON.stringify(result.report)}\n`);
++  process.exitCode = result.exitCode;
++}
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index ebd000536..9b6baf7a4 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -3,6 +3,7 @@
+ 
+ import { lstatSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+ import { createHash } from "node:crypto";
++import { measureDesignSize } from "../lib/design-size-budget.mjs";
+ import { featureIdProblem } from "../lib/feature-id.mjs";
+ import { dirname, join, resolve, sep } from "node:path";
+ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+@@ -901,6 +902,9 @@ export function handleStateVerb_8(sCtx) {
+       psFacadeOps.syncNextActionDocs(dir, written.transition.state);
+       console.log(`Plan presentation recorded by "${by}" on ${presentedAt}; bound to submission ${submissionSha256.slice(0, 12)}....`);
+       if (approvalReview !== null) {
++        // C68 D18 (AC-191): one advisory line on design size against a budget scaled by profile, modules and criteria (lib/design-size-budget.mjs; read-only, never throws). It never refuses, never
++        // changes the exit code and writes no state; a document it cannot read prints `Design size: not measured (<reason>)`.
++        console.log(measureDesignSize({ root: dir, prdPath: submitted.planPath, specPath: submitted.specPath, profile: submitted.profile }).line);
+         // K128 (PO decision 2026-10-23, batch 12, row 41): a receipt produced on the typed fallback route is named here, so the
+         // presented plan never passes a single-review fallback off as an independent native review.
+         for (const entry of approvalReview.reviewReceipts) {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md b/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
+index 315c9995f..ce1596ad8 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
+@@ -279,11 +279,17 @@ standalone view; reload in the middle of adding; a second add after an error. As
+ still holds the entry, not only that the text shows it. | named suite |`; a criterion no user sees is tagged `[not user-facing: <reason>]`. The Spec's plan
+ is sliced vertical first: one thin
+ end-to-end path for the most important journey, then widened journey by journey,
+-never all of one horizontal layer before the next. Favor thorough, comprehensive coverage of the
+-material input over brevity — a short initial goal is not a reason for a
+-thin PRD/Spec. When the initial goal is short relative to that coverage
+-list, treat the gap as a prompt to ask the user follow-up questions against
+-it before drafting, not as license to write a thin PRD from the goal alone.
++never all of one horizontal layer before the next. Cover every material input
++completely. The depth follows the feature's complexity: once the module and
++criterion counts are known, run `node plugins/pipeline-core/scripts/design-size-budget.mjs
++--profile <feature|epic> --modules <n> --criteria <n>` and write to that budget;
++`present-plan` later prints the measured size against the same budget. A large
++domain (for example a banking CRM with many modules and criteria) gets a
++comprehensive PRD and Spec per phase, and a small feature gets a short one. Going
++over the budget is allowed when the reason is told to the PO. A short initial goal
++is not a reason for a thin PRD/Spec. When the initial goal is short relative to
++that coverage list, treat the gap as a prompt to ask the user follow-up questions
++against it before drafting, not as license to write a thin PRD from the goal alone.
+ If the input describes an ordered user flow,
+ state transition, branching, event handoff, or workflow,
+ include a valid Mermaid flow/sequence/state diagram wherever it materially
