@@ -1,0 +1,1734 @@
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index 35b83e24e..d08e4e72e 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -20,7 +20,7 @@ import { commandIsGitPush } from "../lib/git-cmd.mjs";
+ import { classifyGhCommand } from "../lib/gh-cmd.mjs";
+ import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+ import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+-import { issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
++import { extractCriticVerdict, issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+ import { isShippedPipelineAgentType } from "../lib/dispatch-policy.mjs";
+@@ -162,8 +162,15 @@ export function issueAntigravityCriticReturn(input, attributed, { nowMs = Date.n
+     if (input?.toolCall?.name !== "send_message" || attributed === null || typeof attributed !== "object") return { status: "not-applicable" };
+     if (!isCriticName(attributed.typeName) && !isCriticName(attributed.role)) return { status: "not-applicable" };
+     const args = decodeNativeInvokeArgs(input.toolCall.args ?? {});
+-    if (typeof args?.Recipient !== "string" || args.Recipient !== attributed.parentConversationId || typeof args.Message !== "string") return { status: "not-applicable" };
++    if (typeof args?.Message !== "string") return { status: "not-applicable" };
+     if (typeof input.artifactDirectoryPath !== "string" || basename(input.artifactDirectoryPath) !== attributed.childConversationId) return { status: "not-applicable" };
++    if (args.Recipient !== attributed.parentConversationId) {
++      // C68 D1 (A7): the child is bound by the parent id the HOST observed (its descriptor under the parent's brain directory), never by an id it types. A verdict sent to another Recipient (or none) is refused here with the
++      // observed id, so the child retries with the right one; before, the send went through unrecorded and the round finalized as caller-authored-fallback. Stateless: both firings of the hook for one call agree.
++      return typeof attributed.parentConversationId === "string" && attributed.parentConversationId !== "" && extractCriticVerdict(args.Message) !== null
++        ? { status: "recipient-mismatch", refuse: true, observedParent: attributed.parentConversationId, sentRecipient: typeof args.Recipient === "string" ? args.Recipient : null }
++        : { status: "not-applicable" };
++    }
+     // The packet lives in the repository's common git directory; every workspace of the child (its worktree, then the main repository) resolves to the same one.
+     const workspaces = (Array.isArray(input.workspacePaths) ? input.workspacePaths : []).filter((value) => typeof value === "string" && value.trim() !== "");
+     let commonDir = null;
+@@ -173,6 +180,9 @@ export function issueAntigravityCriticReturn(input, attributed, { nowMs = Date.n
+   } catch { return { status: "unavailable" }; }
+ }
+ 
++/** C68 D1 (A7): the refusal a Critic child gets when its verdict goes to a Recipient other than the parent the host observed; it names the observed id so the retry binds the round to the real parent. */
++export const criticReturnRecipientDenial = ({ observedParent, sentRecipient }) => `BLOCKED (Antigravity Critic return): CRITIC-RETURN-RECIPIENT-MISMATCH: your verdict was addressed to ${sentRecipient === null ? "no Recipient" : `the conversation ${sentRecipient}`}, but the host observed your parent conversation as ${observedParent}. Send the same message again with Recipient set to exactly ${observedParent}: a verdict sent anywhere else cannot be bound to its review packet, so the round would be recorded as authored by the calling agent. Nothing was recorded for this send.`;
++
+ /** C21B: the one refusal a Critic child gets when its message to the parent carries no verdict while its packet waits for one. */
+ export const CRITIC_VERDICT_REQUIRED_DENIAL = "BLOCKED (Antigravity Critic return): CRITIC-VERDICT-JSON-REQUIRED: this message to your parent carries no machine-readable verdict that holds together (pass may be true only when no finding is blocker or major, briefing_violations is empty and trajectory_verdict is consistent), so the review cannot be bound to its packet and the feature close would need a PO signature. Send the same report again and end it with one fenced json block holding exactly the keys findings, deliberately_not_flagged, trajectory_verdict, trajectory_evidence, briefing_violations and pass (each finding: gap, risk, severity blocker|major|minor, evidence, spec_ref; trajectory_verdict: consistent|inconsistent|not verifiable). If you cannot state a verdict, send your message unchanged: this refusal happens once.";
+ 
+@@ -248,6 +258,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   if (input?.toolCall?.name === "send_message") {
+     const criticReturn = issueAntigravityCriticReturn(input, nativeChild.attributed);
+     if (criticReturn.status !== "not-applicable") diagnostic("critic-source-return", { status: criticReturn.status, packetId: criticReturn.packetId });
++    if (criticReturn.status === "recipient-mismatch") deny(criticReturnRecipientDenial(criticReturn));
+     if (criticReturn.refuse === true) {
+       const detail = typeof criticReturn.problem === "string" && criticReturn.problem !== ""
+         ? ` Schema/validation detail: ${criticReturn.problem}.`
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 3f8723a81..e0636307b 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -2244,4 +2244,13 @@ check("C42-HARDENING: define_subagent enforces PascalCase Name/EnableWriteTools
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C68 D1 (A7; AC-264 is the closest existing accepted criterion): the verdict-send refusal for a Recipient that is not the host-observed parent is wired into the hook's send_message step and names the observed id.
++// The producer cases (statelessness, which sends are decided) are in scripts/session-critic-finalizer.test.mjs; this pins that the hook turns the typed status into the denial.
++check("C68-D1 A7: a recipient-mismatch status of the Critic return is denied with the typed denial that names the observed parent id", () => {
++  const source = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
++  assert.match(source, /criticReturn\.status === "recipient-mismatch"\) deny\(criticReturnRecipientDenial\(criticReturn\)\)/u);
++  assert.ok(source.indexOf('status === "recipient-mismatch") deny(') < source.indexOf("criticReturn.refuse === true"), "the mismatch is decided before the verdict-required refusal");
++  assert.match(source, /export const criticReturnRecipientDenial = .*CRITIC-RETURN-RECIPIENT-MISMATCH.*observedParent/u);
++});
++
+ console.log(`\nAll ${passed} antigravity-pretool-guard tests passed.`);
+diff --git a/plugins/pipeline-core/lib/close-acceptance-record.mjs b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+index 18c15852e..4ad0f6f11 100644
+--- a/plugins/pipeline-core/lib/close-acceptance-record.mjs
++++ b/plugins/pipeline-core/lib/close-acceptance-record.mjs
+@@ -12,6 +12,9 @@ import { createHash } from "node:crypto";
+ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+ import { dirname, resolve } from "node:path";
+ import { canonical, createPoApprovalIntent, verifyPoApprovalProof } from "./po-approval-proof.mjs";
++import { criticDispositionLines, criticDispositionSentence, isCriticDisposition, orderedCriticDisposition } from "./close-critic-disposition.mjs";
++import { readHumanApprovalMode } from "./critical-human-proof-policy-read.mjs";
++import { readCriticalHumanProofPolicy } from "./critical-human-proof-policy.mjs";
+ 
+ export const ACCEPTANCE_BEGIN = "<!-- close-acceptance:begin -->";
+ export const ACCEPTANCE_END = "<!-- close-acceptance:end -->";
+@@ -97,12 +100,14 @@ export function acceptanceYesAnswersText(form) {
+ }
+ 
+ /** The one sentence the agent asks the human in the chat, in the project's language (the form's language); it names the clear yes answers. */
+-export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false }) {
++export function acceptanceQuestion({ featureId, candidate, openChecks, form = ACCEPTANCE_YES_FORMS.en, verifyPassed = false, criticDisposition = null }) {
+   // C30G-E1: the question is asked after the candidate Verify, and says so (verifyPassed); a caller that did not run the Verify keeps the text as it was.
++  // C68 D1: a reduced-assurance Critic disposition is named in the question, so the answer accepts it knowingly; a full native Critic adds nothing.
++  const disposition = criticDispositionSentence(criticDisposition, formLanguage(form) === "de" ? "de" : "en");
+   if (formLanguage(form) === "de") {
+-    return `Nehmen Sie das Feature-Paket ${featureId} beim Kandidaten ${candidate} ab? ${verifyPassed ? "Der Kandidaten-Verify für diesen Kandidaten ist bestanden. " : ""}Der durchgeführte Close gilt als menschliche Abnahme dieses Feature-Pakets. Noch offene Prüfungen: ${openChecks.join("; ")}. Zur Abnahme antworten Sie mit einer dieser Formen: ${acceptanceYesAnswersText(form)}; steht eine dieser Formen als erster Satz, darf danach Ihr nächster Auftrag folgen (er wird festgehalten, nicht als Teil der Abnahme gelesen); jede andere Antwort ist keine Abnahme.`;
++    return `Nehmen Sie das Feature-Paket ${featureId} beim Kandidaten ${candidate} ab? ${verifyPassed ? "Der Kandidaten-Verify für diesen Kandidaten ist bestanden. " : ""}Der durchgeführte Close gilt als menschliche Abnahme dieses Feature-Pakets. ${disposition === "" ? "" : `${disposition} `}Noch offene Prüfungen: ${openChecks.join("; ")}. Zur Abnahme antworten Sie mit einer dieser Formen: ${acceptanceYesAnswersText(form)}; steht eine dieser Formen als erster Satz, darf danach Ihr nächster Auftrag folgen (er wird festgehalten, nicht als Teil der Abnahme gelesen); jede andere Antwort ist keine Abnahme.`;
+   }
+-  return `Do you accept the feature package ${featureId} at candidate ${candidate}? ${verifyPassed ? "The candidate Verify has passed for this candidate. " : ""}The performed close counts as the human acceptance of this feature package. Checks still open: ${openChecks.join("; ")}. To accept, answer with one of these forms: ${acceptanceYesAnswersText(form)}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`;
++  return `Do you accept the feature package ${featureId} at candidate ${candidate}? ${verifyPassed ? "The candidate Verify has passed for this candidate. " : ""}The performed close counts as the human acceptance of this feature package. ${disposition === "" ? "" : `${disposition} `}Checks still open: ${openChecks.join("; ")}. To accept, answer with one of these forms: ${acceptanceYesAnswersText(form)}; when one of them is the first sentence, your next request may follow it (it is recorded, not read as part of the acceptance); any other answer is not an acceptance.`;
+ }
+ 
+ export const DECLINE_BEGIN = "<!-- close-decline:begin -->";
+@@ -152,6 +157,8 @@ export const FEATURE_ACCEPTANCE_CODES = Object.freeze({ invalid: "ACCEPTANCE-PRO
+ const OID = /^[a-f0-9]{40,64}$/u;
+ const SHA = /^[a-f0-9]{64}$/u;
+ const REQUEST_KEYS = ["schema", "intentSha256", "approvalIntent", "featureId", "criticCourseKey", "openChecks", "startedNote", "candidate"];
++// C68 D1: a request whose Critic assurance is reduced carries ONE more key, the disposition; a request without it keeps exactly the keys and digest older plugins wrote.
++const REQUEST_KEYS_WITH_DISPOSITION = [...REQUEST_KEYS, "criticDisposition"];
+ const exact = (value, keys) => value !== null && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+ const validCandidate = (candidate) => exact(candidate, ["commit", "tree"]) && OID.test(candidate.commit) && OID.test(candidate.tree) && candidate.commit !== candidate.tree;
+ const validOpenChecks = (checks) => Array.isArray(checks) && checks.length >= 1 && checks.length <= 9 && checks.every((check) => typeof check === "string" && check !== "" && check.length <= 200 && check === check.replace(/\s+/gu, " ").trim());
+@@ -162,18 +169,20 @@ const validCourseKey = (key) => key === null || (typeof key === "string" && SHA.
+ const subjectSha256Of = (subject) => createHash("sha256").update(canonical({ schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, ...subject })).digest("hex");
+ 
+ /** The request the human signs; null when its inputs are not a feature id, a candidate, a Critic course key (or null), a list of open checks and (optionally) a safe note. */
+-export function createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote = null } = {}) {
++export function createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote = null, criticDisposition = null } = {}) {
+   const note = startedNote ?? null;
++  const disposition = criticDisposition ?? null;
+   if (typeof featureId !== "string" || !FEATURE.test(featureId) || !validCandidate(candidate) || !validCourseKey(criticCourseKey) || !validOpenChecks(openChecks) || !validNote(note)) return null;
+-  const subjectSha256 = subjectSha256Of({ featureId, criticCourseKey, openChecks, startedNote: note });
++  if (disposition !== null && !isCriticDisposition(disposition)) return null;
++  const subjectSha256 = subjectSha256Of({ featureId, criticCourseKey, openChecks, startedNote: note, ...(disposition === null ? {} : { criticDisposition: orderedCriticDisposition(disposition) }) });
+   const approvalIntent = createPoApprovalIntent({ kind: FEATURE_ACCEPTANCE_KIND, featureId, planSha256: subjectSha256, specSha256: subjectSha256, candidate: { commit: candidate.commit, tree: candidate.tree }, policyRevision: "feature-acceptance-1", subjectSha256, decision: "accept-feature" });
+-  return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree } };
++  return { schema: FEATURE_ACCEPTANCE_REQUEST_SCHEMA, intentSha256: approvalIntent.sha256, approvalIntent, featureId, criticCourseKey, openChecks: [...openChecks], startedNote: note, candidate: { commit: candidate.commit, tree: candidate.tree }, ...(disposition === null ? {} : { criticDisposition: orderedCriticDisposition(disposition) }) };
+ }
+ 
+ /** What the signer is shown, derived from the request alone and only when it re-derives to the digest being signed; null otherwise (the signature then refuses). */
+ export function describeFeatureAcceptanceRequest(record, intentSha256) {
+-  if (!exact(record, REQUEST_KEYS) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
+-  const rebuilt = createFeatureAcceptanceRequest({ featureId: record.featureId, candidate: record.candidate, criticCourseKey: record.criticCourseKey, openChecks: record.openChecks, startedNote: record.startedNote });
++  if (!(exact(record, REQUEST_KEYS) || exact(record, REQUEST_KEYS_WITH_DISPOSITION)) || record.schema !== FEATURE_ACCEPTANCE_REQUEST_SCHEMA || record.intentSha256 !== intentSha256) return null;
++  const rebuilt = createFeatureAcceptanceRequest({ featureId: record.featureId, candidate: record.candidate, criticCourseKey: record.criticCourseKey, openChecks: record.openChecks, startedNote: record.startedNote, criticDisposition: record.criticDisposition });
+   if (rebuilt === null || canonical(rebuilt) !== canonical(record)) return null;
+   return {
+     resolved: true,
+@@ -183,6 +192,7 @@ export function describeFeatureAcceptanceRequest(record, intentSha256) {
+       `candidate commit: ${record.candidate.commit}`,
+       `candidate tree: ${record.candidate.tree}`,
+       record.criticCourseKey === null ? "Critic course: not bound (no Critic course key was available at the close)" : `Critic course: ${record.criticCourseKey}`,
++      ...criticDispositionLines(record.criticDisposition),
+       "the close ran the candidate Verify before asking and it passed (a statement of the close; the proof does not bind the Verify result)",
+       ...record.openChecks.map((check) => `open check: ${check}`),
+       record.startedNote === null ? "how it was really started: no note was given" : `how it was really started (the agent's note): ${record.startedNote}`,
+@@ -195,8 +205,8 @@ export function describeFeatureAcceptanceRequest(record, intentSha256) {
+  * Verifies a detached proof for exactly this feature, candidate, Critic course, open checks and note. `trustAnchors` comes from the project's configured policy, never from the proof.
+  * Returns { verified: true, request, authority } with the record fields the close keeps, or { verified: false, code }.
+  */
+-export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCourseKey, openChecks, startedNote, proof, trustAnchors } = {}) {
+-  const request = createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote });
++export function verifyFeatureAcceptanceProof({ featureId, candidate, criticCourseKey, openChecks, startedNote, proof, trustAnchors, criticDisposition = null } = {}) {
++  const request = createFeatureAcceptanceRequest({ featureId, candidate, criticCourseKey, openChecks, startedNote, criticDisposition });
+   if (request === null || !exact(proof, ["schema", "intentSha256", "keyReference", "publicKey", "signatureBase64"])) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.invalid };
+   if (!Array.isArray(trustAnchors) || trustAnchors.length === 0) return { verified: false, code: FEATURE_ACCEPTANCE_CODES.noAnchor };
+   const anchor = trustAnchors.find((entry) => entry?.keyReference === proof.keyReference);
+@@ -222,10 +232,14 @@ function basisLineOf(basis, authority) {
+ const CHAT_RECORD_TYPE = "- Record type: an attribution record of the human's answer in the chat, not a signature and not proof; the performed close counts as the human acceptance of this feature package.";
+ const SIGNED_RECORD_TYPE = "- Record type: a signed acceptance by the PO's key; the proof and its request are kept in this feature's evidence folder; the performed close counts as the human acceptance of this feature package.";
+ 
+-export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority }) {
++// C68 D1: the Critic disposition the acceptance names, one line of its closed shape (absent for a full native Critic, so such a record stays byte-identical to what the close always wrote).
++const DISPOSITION_LINE = /^- Critic disposition: (\{.*\})\s*$/u;
++export function renderAcceptanceSection({ candidate, answer, openChecks, basis, authority, criticDisposition = null }) {
+   const basisLine = basisLineOf(basis, authority);
++  if (criticDisposition !== null && !isCriticDisposition(criticDisposition)) throw new TypeError("the acceptance record names a Critic disposition only in its closed shape");
+   return [ACCEPTANCE_BEGIN, "## Human acceptance of this feature package", "",
+-    `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
++    `- Candidate: \`${candidate}\``, `- Answer (literal): ${JSON.stringify(answer)}`, ...(basisLine === null ? [] : [basisLine]),
++    ...(criticDisposition === null ? [] : [`- Critic disposition: ${JSON.stringify(orderedCriticDisposition(criticDisposition))}`]), "- Open checks:", ...openChecks.map((check) => `  - ${check}`),
+     basisLine === null ? CHAT_RECORD_TYPE : SIGNED_RECORD_TYPE,
+     ACCEPTANCE_END].join("\n");
+ }
+@@ -242,7 +256,34 @@ export function parseAcceptanceRecord(text) {
+   const openChecks = checksAt < 0 ? [] : block.slice(checksAt + 1).filter((line) => /^ {2}- /u.test(line)).map((line) => line.slice(4).trim());
+   // `signature` only for a well-formed Basis line inside the managed section; every other record (chat, or written by an older plugin) is an attribution record.
+   const signedAt = block.map((line) => BASIS_LINE.exec(line)).find((match) => match !== null);
+-  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null };
++  let disposition = null;
++  for (const line of block) { const match = DISPOSITION_LINE.exec(line); if (match !== null) { try { const value = JSON.parse(match[1]); if (isCriticDisposition(value)) disposition = value; } catch { disposition = null; } } }
++  return { candidate: found[1], answer: literal, openChecks, basis: signedAt ? "signature" : "attribution", signature: signedAt ? { keyReference: signedAt[1], intent: signedAt[2], proof: signedAt[3] } : null, ...(disposition === null ? {} : { criticDisposition: disposition }) };
++}
++
++/**
++ * C68 D1: the Critic disposition the recorded acceptance of `featureId` names, and how it is vouched for, or null when there is no usable acceptance. A signed record counts only through its own
++ * evidence: the request and the proof kept in the feature's evidence folder must verify against the project's trust anchors, and the request is what names the disposition (`{ disposition, source: "signature" }`;
++ * disposition null when the signed request names none). An attribution record counts only in a project whose approval mode is chat (`{ disposition, source: "attribution" }`): in a signature project a record
++ * without a verified signature is never an acceptance, whatever it says.
++ */
++export function acceptedCriticDisposition({ root, featureId, readApprovalMode = (dir) => readHumanApprovalMode(dir, { legacyKind: "push" }) } = {}) {
++  const record = readAcceptanceRecord(root, featureId);
++  if (record === null) return null;
++  if (record.basis === "signature") {
++    if (record.signature === null) return null;
++    const read = (name) => { try { return JSON.parse(readFileSync(resolve(root, `specs/${featureId}/evidence/${name}`), "utf8")); } catch { return null; } };
++    const request = read("acceptance-signature-request.json"); const proof = read("acceptance-signature-proof.json");
++    if (request === null || proof === null || request.candidate === undefined) return null;
++    const policy = readCriticalHumanProofPolicy(root);
++    const trustAnchors = policy?.ok === true ? (policy.trustAnchors ?? (policy.trustAnchor ? [policy.trustAnchor] : [])) : [];
++    const verified = verifyFeatureAcceptanceProof({ featureId, candidate: request.candidate, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors });
++    if (verified.verified !== true || canonical(verified.request) !== canonical(request) || record.signature.intent !== verified.authority.intentSha256.slice(0, 16) || record.candidate !== request.candidate.commit) return null;
++    return { disposition: verified.request.criticDisposition ?? null, source: "signature" };
++  }
++  let mode = null;
++  try { mode = readApprovalMode(root)?.mode ?? null; } catch { mode = null; }
++  return mode === "chat" ? { disposition: record.criticDisposition ?? null, source: "attribution" } : null;
+ }
+ 
+ /** The text with the managed section replaced (or appended), in the line ending the text already uses; a missing text becomes a small document. */
+diff --git a/plugins/pipeline-core/lib/close-critic-disposition.mjs b/plugins/pipeline-core/lib/close-critic-disposition.mjs
+new file mode 100644
+index 000000000..dec7a9495
+--- /dev/null
++++ b/plugins/pipeline-core/lib/close-critic-disposition.mjs
+@@ -0,0 +1,59 @@
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md): at most two signatures close a feature, product acceptance and push. The
++ * Critic disposition of the close is therefore not asked as a signature of its own any more. When the consumed Critic round carries a reduced assurance
++ * (today: the verdict was authored by the calling agent, `caller-authored-fallback`), the product-acceptance request NAMES it, in the card the signer reads and in
++ * the signed binding: the Critic round (packet), the route, why the assurance is reduced, whether the review passed and how many findings are open.
++ * The close admits the disposition only when the verified acceptance names exactly the disposition recorded for the consumed round.
++ *
++ * A full native isolated Critic has no disposition (`null`): nothing is added to the request, so its digest is the one older plugins computed and an older
++ * signed acceptance keeps verifying. Pure functions only: the disposition of a consumed receipt is derived in `critic-acknowledgement.mjs` (`criticDispositionOf`),
++ * and the acceptance, with its signature, is read and verified in `close-acceptance-record.mjs` (`acceptedCriticDisposition`).
++ */
++import { canonical } from "./po-approval-proof.mjs";
++
++export const CRITIC_DISPOSITION_SCHEMA = "pipeline.close-critic-disposition.v1";
++export const CRITIC_DISPOSITION_ROUTES = Object.freeze(["native-isolated", "instruction-bound-fallback", "caller-authored"]);
++/** The closed list of reasons a Critic assurance is reduced, each with the plain sentence the signer reads. */
++export const CRITIC_DISPOSITION_REASONS = Object.freeze({
++  "no-source-return": "no host-issued Source return record exists for this round, so the verdict was authored by the calling agent and carries no independent-context attestation",
++  "instruction-only-protection": "the round ran protected by instruction only, without an attested read-only sandbox or an attested model identity",
++});
++const KEYS = Object.freeze(["schema", "packetId", "criticReceiptSha256", "route", "independence", "reason", "reviewPass", "openFindings"]);
++const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
++
++/** True for exactly the closed shape: these eight keys, a packet id, a receipt digest, a known route and reason, a boolean and a bounded count. */
++export function isCriticDisposition(value) {
++  return object(value) && Object.keys(value).length === KEYS.length && KEYS.every((key) => Object.hasOwn(value, key))
++    && value.schema === CRITIC_DISPOSITION_SCHEMA && typeof value.packetId === "string" && /^[a-f0-9]{32}$/u.test(value.packetId)
++    && typeof value.criticReceiptSha256 === "string" && /^[a-f0-9]{64}$/u.test(value.criticReceiptSha256)
++    && CRITIC_DISPOSITION_ROUTES.includes(value.route) && typeof value.independence === "string" && /^[a-z][a-z-]{0,63}$/u.test(value.independence)
++    && Object.hasOwn(CRITIC_DISPOSITION_REASONS, value.reason) && typeof value.reviewPass === "boolean"
++    && Number.isSafeInteger(value.openFindings) && value.openFindings >= 0 && value.openFindings <= 9999;
++}
++
++/** The disposition in the fixed key order of the closed shape (the order the stored acceptance record and the request print). */
++export function orderedCriticDisposition(value) { return Object.fromEntries(KEYS.map((key) => [key, value[key]])); }
++
++/** Two dispositions are the same when both are absent or both are valid and byte-equal in canonical form. A missing or malformed side never matches a present one. */
++export function sameCriticDisposition(a, b) {
++  const x = a ?? null; const y = b ?? null;
++  if (x === null || y === null) return x === y;
++  return isCriticDisposition(x) && isCriticDisposition(y) && canonical(x) === canonical(y);
++}
++
++/** The lines the signer reads in the signing terminal (empty for no disposition). */
++export function criticDispositionLines(value) {
++  if (!isCriticDisposition(value)) return [];
++  return [`Critic round: ${value.packetId}`, `Critic route: ${value.route} (independence ${value.independence})`, `Critic assurance is reduced because: ${CRITIC_DISPOSITION_REASONS[value.reason]}`,
++    `Critic review passed: ${value.reviewPass ? "yes" : "no"}`, `Critic open findings: ${value.openFindings}`, "signing this acceptance consciously accepts that Critic disposition; no separate acknowledgement is asked"];
++}
++
++/** One sentence naming the disposition, for the acceptance question and the purpose text; empty for no disposition. */
++export function criticDispositionSentence(value, language = "en") {
++  if (!isCriticDisposition(value)) return "";
++  if (language === "de") {
++    return `Damit nehmen Sie bewusst die verminderte Critic-Zusicherung an: Runde ${value.packetId}, Route ${value.route}, Grund: ${value.reason === "no-source-return" ? "kein vom Host ausgestellter Source-Return, das Urteil stammt vom aufrufenden Agenten" : "Schutz nur durch Anweisung, ohne bestätigte Sandbox oder Modellkennung"}, Review ${value.reviewPass ? "bestanden" : "nicht bestanden"}, ${value.openFindings} offene Befunde.`;
++  }
++  return `Doing so also consciously accepts the reduced Critic assurance: round ${value.packetId}, route ${value.route}, reason: ${CRITIC_DISPOSITION_REASONS[value.reason]}, review ${value.reviewPass ? "passed" : "did not pass"}, ${value.openFindings} open findings.`;
++}
+diff --git a/plugins/pipeline-core/lib/critic-acknowledgement.mjs b/plugins/pipeline-core/lib/critic-acknowledgement.mjs
+index 2fd970eac..9c794789f 100644
+--- a/plugins/pipeline-core/lib/critic-acknowledgement.mjs
++++ b/plugins/pipeline-core/lib/critic-acknowledgement.mjs
+@@ -8,9 +8,13 @@
+  * bound to exactly one consumed Critic packet and the candidate it reviewed. It is never generic and never inferred: another packet, another
+  * receipt or another candidate does not match. The close record keeps the label `caller-authored-fallback` together with this reference.
+  */
+-import { canonicalJson, sha256 } from "./critic-packet-preflight-read.mjs";
++import { join } from "node:path";
++import { canonicalJson, readConsumedCandidateReceipt, sha256 } from "./critic-packet-preflight-read.mjs";
+ import { readPrivateApprovals } from "./critical-action-authorization.mjs";
++import { CRITIC_DISPOSITION_SCHEMA, isCriticDisposition } from "./close-critic-disposition.mjs";
+ 
++// C68 D1 (PO decision 2026-11-27): no new acknowledgement of this kind is asked at the close; the acceptance signature names the Critic disposition instead
++// (lib/close-critic-disposition.mjs). An acknowledgement an older run recorded stays readable here and still admits the identical close.
+ export const CRITIC_ACKNOWLEDGEMENT_KIND = "acknowledge-caller-authored-critic";
+ const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+ 
+@@ -19,6 +23,24 @@ export function criticAcknowledgementSubject({ packetId, receipt }) {
+   return { packetId, criticReceiptSha256: sha256(canonicalJson(receipt)), independence: receipt?.independence ?? null };
+ }
+ 
++/**
++ * The Critic disposition of one consumed receipt: `null` for a verdict that is not reduced (a Source-issued verdict; a round skipped by a PO exception has its own approval),
++ * the closed object of lib/close-critic-disposition.mjs for a verdict authored by the calling agent. Everything in it can be re-derived from the consumed receipt by the
++ * acceptance request and by the close alike; stop-note text and timestamps are not part of it.
++ */
++export function criticDispositionOf({ packetId, receipt } = {}) {
++  if (receipt?.independence !== "caller-authored-fallback" || receipt?.poException !== undefined) return null;
++  const subject = criticAcknowledgementSubject({ packetId, receipt });
++  const value = { schema: CRITIC_DISPOSITION_SCHEMA, packetId, criticReceiptSha256: subject.criticReceiptSha256, route: "caller-authored", independence: "caller-authored-fallback",
++    reason: "no-source-return", reviewPass: receipt.reviewPass === true, openFindings: Number.isSafeInteger(receipt.findingCount) && receipt.findingCount >= 0 ? Math.min(receipt.findingCount, 9999) : 0 };
++  return isCriticDisposition(value) ? Object.freeze(value) : null;
++}
++
++/** The disposition of the consumed round `packetId` in the private Critic packet store under `common`; null when the receipt is unreadable or not reduced (the close keeps its own gate). */
++export function criticDispositionForPacket({ common, packetId } = {}) {
++  try { return criticDispositionOf({ packetId, receipt: readConsumedCandidateReceipt({ controlRoot: join(common, "agent-pipeline", "critic-packets"), packetId }).receipt }); } catch { return null; }
++}
++
+ /**
+  * The acknowledgement recorded for exactly this consumed receipt, as a bounded reference, or null. The record is read from the private
+  * approval store; its proof was verified and consumed when it was recorded.
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+index c8cd686a4..6be89e7b1 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.mjs
+@@ -14,6 +14,7 @@
+  * Localization follows the existing frame mechanism of the confirmation (`humanFacingLanguage`, `en` or `de`; anything else is English);
+  * names, paths, ids and hashes are data and are never translated.
+  */
++import { criticDispositionSentence } from "./close-critic-disposition.mjs";
+ 
+ /** The fixed line that ends the card, so a reader (and a test) can tell the card from the evidence lines that follow it. */
+ export const CARD_END_LINE = "-----";
+@@ -677,16 +678,20 @@ export function wrapSignaturePurposeLines(text, maxColumns = 72) {
+   return Object.freeze(out);
+ }
+ 
+-export function signatureHandoverPurpose({ kind, language = "en" } = {}) {
++// C68 D1: the acceptance request of a close whose Critic assurance is reduced names that disposition (round, route, reason, open findings) in this text and in its signed binding.
++export function signatureHandoverPurpose({ kind, language = "en", criticDisposition = null } = {}) {
+   if (!Object.hasOwn(HANDOVER_PURPOSES, kind)) return null;
+   const lang = language === "de" ? "de" : "en";
+   const entry = HANDOVER_PURPOSES[kind][lang];
+-  const text = `${entry.approves} ${entry.binds} ${entry.afterSigning} ${entry.withoutSigning}`;
++  const named = kind === "feature-acceptance" ? criticDispositionSentence(criticDisposition, lang) : "";
++  const approves = named === "" ? entry.approves : `${entry.approves} ${named}`;
++  const binds = named === "" ? entry.binds : `${entry.binds} ${lang === "de" ? "Bindet zusätzlich die genannte Critic-Zusicherung." : "Also binds the Critic disposition named above."}`;
++  const text = `${approves} ${binds} ${entry.afterSigning} ${entry.withoutSigning}`;
+   return Object.freeze({
+     kind,
+     language: lang,
+-    approves: entry.approves,
+-    binds: entry.binds,
++    approves,
++    binds,
+     afterSigning: entry.afterSigning,
+     withoutSigning: entry.withoutSigning,
+     text,
+diff --git a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+index bf871e2c4..17f39e9a6 100644
+--- a/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
++++ b/plugins/pipeline-core/lib/critical-action-approval-card.test.mjs
+@@ -376,6 +376,23 @@ test("C34-SIG: every signature kind carries a plain-language handover purpose in
+   }
+ });
+ 
++// C68 D1 (two signatures at the end; AC-264 is the closest existing accepted criterion, Spec unchanged): the acceptance purpose names a reduced-assurance Critic disposition; the other kinds and a full native Critic are unchanged.
++const D1_DISPOSITION = { schema: "pipeline.close-critic-disposition.v1", packetId: "1".repeat(32), criticReceiptSha256: "a".repeat(64), route: "caller-authored", independence: "caller-authored-fallback", reason: "no-source-return", reviewPass: true, openFindings: 2 };
++test("C68-D1 SIG: the feature-acceptance purpose names the Critic round, route, reason and open findings, in both languages, and only when a disposition is given", () => {
++  const plain = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en" });
++  assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language: "en", criticDisposition: null }), plain, "a full native Critic adds no text");
++  for (const language of ["en", "de"]) {
++    const named = cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language, criticDisposition: D1_DISPOSITION });
++    assert.notEqual(named.text, cardModule.signatureHandoverPurpose({ kind: "feature-acceptance", language }).text, language);
++    assert.match(named.text, /1{32}/u, `${language}: the round`);
++    assert.match(named.text, /caller-authored/u, `${language}: the route`);
++    assert.match(named.text, /\b2\b/u, `${language}: the open findings`);
++    assert.equal(named.lines.every((line) => line.length > 0 && line.length <= 72), true, `${language}: lines fit 72 columns`);
++    assert.doesNotMatch(named.text, /undefined|\bnull\b|NaN|<[a-z-]+>/u, `${language}: plain language`);
++  }
++  assert.deepEqual(cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en", criticDisposition: D1_DISPOSITION }), cardModule.signatureHandoverPurpose({ kind: "design-approval", language: "en" }), "no other kind carries a disposition");
++});
++
+ test("C34-SIG: every signing-command emitter in scripts/ and lib/ attaches or prints signaturePurpose / Purpose", async () => {
+   const { readdirSync } = await import("node:fs");
+   const { join } = await import("node:path");
+diff --git a/plugins/pipeline-core/lib/design-approval-binding.test.mjs b/plugins/pipeline-core/lib/design-approval-binding.test.mjs
+index 61391d690..17ec28cc9 100644
+--- a/plugins/pipeline-core/lib/design-approval-binding.test.mjs
++++ b/plugins/pipeline-core/lib/design-approval-binding.test.mjs
+@@ -1272,7 +1272,8 @@ test("TF2-8: the close takes the design-signed acknowledgement after the separat
+   const source = readFileSync(new URL("../scripts/close-coordinator-support.mjs", import.meta.url), "utf8");
+   const separate = source.indexOf("findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt })");
+   const design = source.indexOf("criticFallbackAckAtClose(");
+-  const refusal = source.indexOf('fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet');
++  // C68 D1 restatement: the refusal after the older-record admissions is now the typed CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED (the verified acceptance is admitted before it, see the C68-D1 cases in close-coordinator-audit-lifecycle.test.mjs); the order of the older admissions before it is unchanged.
++  const refusal = source.indexOf('fail("CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED", `the Critic verdict of packet');
+   assert.ok(separate > 0 && design > separate && refusal > design, "separate acknowledgement first, then the design signature, then the refusal");
+   assert.match(source, /criticFallbackAckAtClose\(\{[^}]*runner:[^}]*packet\?\.route\?\.runner/u, "the runner comes from the consumed packet's own route, never from the calling session");
+   assert.match(source, /design signature/u, "the refusal names the design signature when its route differs");
+@@ -1292,29 +1293,29 @@ const c67Source = (relative) => readFileSync(new URL(relative, import.meta.url),
+ const c67Ack = (deps) => presentationCore.criticFallbackAckForPresentation(deps);
+ const c67Codex = (fields) => ({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => c67ReceiptText(fields) });
+ 
+-test("C67-1: the presentation adds the acknowledgement only when the probe shows the fallback is needed; unknown, sandboxed and native add nothing", () => {
+-  assert.equal(typeof presentationCore.criticFallbackAckForPresentation, "function");
+-  const needed = c67Ack(c67Codex({ eligibility: "none" }));
+-  assert.deepStrictEqual(Object.keys(needed), ["criticFallbackAck"]);
+-  assert.equal(needed.criticFallbackAck.route, "codex:caller-authored-fallback");
+-  assert.match(needed.criticFallbackAck.probeSha256, /^[a-f0-9]{64}$/u);
+-  assert.deepStrictEqual(c67Ack(c67Codex({ terminalCode: "child-stdio-error" })).criticFallbackAck?.route, "codex:caller-authored-fallback", "a terminal code other than ok is evidence too");
+-  assert.deepStrictEqual(c67Ack(c67Codex({})), {}, "a usable sandbox needs no fallback");
+-  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" } }), {}, "no receipt path: the probe answers unknown and nothing is added");
+-  assert.deepStrictEqual(c67Ack({ env: { CODEX_SESSION_ID: "session" }, criticReceiptPath: C67_RECEIPT, criticReceiptReadText: () => { throw new Error("EACCES"); } }), {}, "an unreadable receipt decides nothing");
+-  assert.deepStrictEqual(c67Ack({ env: { CLAUDECODE: "1" } }), {}, "a native Claude route");
+-  assert.deepStrictEqual(c67Ack({ env: { ANTIGRAVITY_AGENT: "1" } }), {}, "a native Antigravity route");
+-  assert.deepStrictEqual(c67Ack({ env: {} }), {}, "an unknown runner");
+-  for (const input of [undefined, null, 7, "x", [], { env: null }]) assert.deepStrictEqual(c67Ack(input), {}, `never throws on ${JSON.stringify(input)}`);
+-});
+-
+-test("C67-2: a binding built with an unknown or native probe is byte-identical to before; one built with the needed acknowledgement verifies and is described", () => {
++// C68 D1 restatement (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md): ADR-0123 Decision 2 is no longer PRODUCED. The presentation helper adds nothing whatever the probe shows; the probe itself
++// (Decision 1) still reports the fallback as a status warning; a binding an older run signed with the key still verifies and is described (C67-2, restated to build the key from the probe directly).
++import { criticRunnerFromEnv as c68RunnerFromEnv, probeCriticRoute as c68Probe } from "./critic-route-assurance.mjs";
++const c68ProbeAck = (deps) => c68Probe({ runner: c68RunnerFromEnv(deps.env), receiptPath: deps.criticReceiptPath, readText: deps.criticReceiptReadText }).criticFallbackAck;
++
++test("C67-1 (restated, C68 D1): the presentation helper no longer adds an acknowledgement for any route; the probe still shows the fallback as a warning", () => {
++  assert.equal(typeof presentationCore.criticFallbackAckForPresentation, "function", "both builders still call one helper");
++  const needed = c67Codex({ eligibility: "none" });
++  assert.deepStrictEqual(c67Ack(needed), {}, "Decision 2 is not produced: a needed fallback adds nothing to the signed design binding");
++  assert.equal(c68ProbeAck(needed).route, "codex:caller-authored-fallback", "the probe (Decision 1) stays as the status warning");
++  assert.match(c68ProbeAck(needed).probeSha256, /^[a-f0-9]{64}$/u);
++  assert.equal(c68ProbeAck(c67Codex({ terminalCode: "child-stdio-error" })).route, "codex:caller-authored-fallback", "a terminal code other than ok is evidence too");
++  assert.equal(c68ProbeAck(c67Codex({})), null, "a usable sandbox needs no fallback");
++  for (const input of [undefined, null, 7, "x", [], { env: null }, c67Codex({}), { env: { CLAUDECODE: "1" } }, { env: { ANTIGRAVITY_AGENT: "1" } }, { env: {} }]) assert.deepStrictEqual(c67Ack(input), {}, `never produces and never throws on ${JSON.stringify(input)}`);
++});
++
++test("C67-2 (restated, C68 D1): a binding built without the key is byte-identical to before; one an older run built WITH the acknowledgement still verifies and is described", () => {
+   const scenario = passScenario();
+   const plain = create(scenario, c67Ack({ env: { CLAUDECODE: "1" } }));
+   assert.equal(plain.ok, true);
+   assert.equal(plain.bindingSha256, TF2_PASS_BINDING_SHA256, "a native route leaves the signed bytes unchanged");
+-  assert.equal(create(scenario, c67Ack({ env: { CODEX_SESSION_ID: "s" } })).bindingSha256, TF2_PASS_BINDING_SHA256, "an unknown probe leaves the signed bytes unchanged");
+-  const made = create(scenario, c67Ack(c67Codex({ eligibility: "none" })));
++  assert.equal(create(scenario, c67Ack(c67Codex({ eligibility: "none" }))).bindingSha256, TF2_PASS_BINDING_SHA256, "a needed fallback no longer changes the signed bytes either");
++  const made = create(scenario, { criticFallbackAck: c68ProbeAck(c67Codex({ eligibility: "none" })) });
+   assert.equal(made.ok, true, JSON.stringify(made));
+   assert.notEqual(made.bindingSha256, TF2_PASS_BINDING_SHA256);
+   const request = mustRequest(made).request;
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index a0b4ce033..a3b948374 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -167,6 +167,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+       kind: "command", ...wait, mutation: false, requiresConfirmation: false,
+       expected: { schema: PROOF_WAIT_SCHEMA, statuses: ["proof-present"] },
+     },
++    // C68 D1 (A17): all three runners saw the PO paste a proof that this wait had already collected. The PO has nothing to paste back: the proof file is the whole hand-over.
+     afterSigning: `Hand the PO the poNow sentence once, verbatim, as the last thing before the wait. `
+       // C33A (Claude greenfield 2026-11-21, again after P2-6): the agent started the wait first and then wrote "with the command above"; the PO
+       // never sees a tool result, so the command never reached them.
+@@ -176,7 +177,7 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+       // C67 TS2 (PO 2026-11-27, Claude Code: the signing output was still swallowed): the remote and desktop views fold the text that precedes a tool call together with it and
+       // reliably show only the final text of a turn, so the same sentence is written once more after the background call has started. The guard still wants the first copy before the wait.
+       + "Once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn: the remote and desktop views fold the text that precedes a tool call, so the PO reliably sees only the final text of a turn. This second copy is the only permitted repeat. "
+-      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically.`
++      + `The exit of the background call wakes you for your next turn, then read the next step from the same inspect readback. A runner without such a wake, or a refused background call, runs waitAction in the same turn directly after the sentence instead. Signing is a human step and can take many minutes: PROOF-WAIT-TIMEOUT only means the file is not there yet, so run waitAction again, silently: no status message and no repeated signing command between waits. ${PROOF_WAIT_GIVE_UP} The waited time (waitedSeconds, waitClass "${PROOF_WAIT_CLASS}") is PO wait, never active agent time. Tell the PO which command to run, never that it happens automatically. Nothing to paste back: the PO pastes no proof, no output and no confirmation; the proof file written at ${proofPath} is the whole hand-over and this wait collects it.`
+       + (subjectSha256 === null ? "" : ` The wait ends only for the expected subject ${subjectSha256}: an older signature's file at that path does not end it.`),
+   };
+ }
+@@ -257,7 +258,7 @@ export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DE
+   let last;
+   for (;;) {
+     last = observe(root, proof, subjectSha256);
+-    if (last.state === "present") return { status: "proof-present", proofPath: proof, ...waited() };
++    if (last.state === "present") return { status: "proof-present", proofPath: proof, ...waited(), pasteBack: false, next: "The proof is collected: there is nothing to paste back and the PO reports nothing. Run the recording step that the signing step printed, unchanged, now." };
+     if (now() >= deadline) break;
+     pause(Math.min(500, Math.max(1, deadline - now())));
+   }
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs b/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs
+index 3f77ceb81..915367aac 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-audit-lifecycle.test.mjs
+@@ -1,6 +1,6 @@
+ // SPDX-License-Identifier: SUL-1.0
+ import assert from "node:assert/strict";
+-import { createHash } from "node:crypto";
++import { createHash, generateKeyPairSync, sign as nodeSign } from "node:crypto";
+ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+ import { join } from "node:path";
+ import { spawnSync } from "node:child_process";
+@@ -13,6 +13,8 @@ import { registerGenericCriticBatch } from "../lib/critic-generic-batch.mjs";imp
+ import { admitSessionCriticReview, finalizeSessionCriticReview, runSessionCriticFinalizerCli } from "./session-critic-finalizer.mjs";
+ import { preflightCriticDispatchWithAdmitRequest } from "./critic-dispatch-preflight.mjs";
+ import { finishFeature } from "./finish-feature.mjs";
++import { assertCriticIndependenceForClose } from "./close-coordinator-support.mjs";
++import { createFeatureAcceptanceRequest, verifyFeatureAcceptanceProof, writeAcceptanceRecord } from "../lib/close-acceptance-record.mjs";
+ import { readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
+ import { CRITIC_ACKNOWLEDGEMENT_KIND, criticAcknowledgementSubject } from "../lib/critic-acknowledgement.mjs";
+ import { writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
+@@ -190,13 +192,14 @@ const auditReceipt = (f) => JSON.parse(readFileSync(join(f.root, ".git", "agent-
+ // D229 (2026-11-01), written from the decision before the implementation: a consumer without an organization
+ // policy names the shipped core baseline pack in its audit request and closes on the audit route.
+ // C19-D2b (PO 2026-11-03), written from the decision before the implementation (AC-108 closest accepted criterion).
+-test("D2b a caller-authored Critic verdict is refused CLOSE-CRITIC-CALLER-AUTHORED at rigor 1, naming the packet, the rigor and the repair", t => {
++test("D2b a caller-authored Critic verdict is refused at rigor 1, naming the packet, the rigor and the repair", t => {
+   const f = fixture(t, { origin: "fallback" });
+   const refused = planPrepared(f, 2);
+-  assert.equal(refused.code, "CLOSE-CRITIC-CALLER-AUTHORED");
+-  // Restated 2026-11-07 (G20-39, QG-04, same strictness): the old repair ("finalize WITHOUT the fallback") was not runnable, because finalizing
+-  // without the flag is exactly what produces the fallback label. The refusal now names the one runnable repair, the PO acknowledgement command.
+-  assert.match(refused.message ?? JSON.stringify(refused), new RegExp(`${"1".repeat(32)}[\\s\\S]*rigor 1[\\s\\S]*approve-critic-acknowledgement --by <name> --critic-packet ${"1".repeat(32)}`, "iu"));
++  // C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md, Decision 4): restated at equal strictness. The refusal stays a refusal at rigor 1 and names the packet and the rigor,
++  // but its code is now CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED and its repair is no separate acknowledgement signature: the acceptance request is re-rendered so that it names the disposition.
++  assert.equal(refused.code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED");
++  assert.match(refused.message ?? JSON.stringify(refused), new RegExp(`${"1".repeat(32)}[\\s\\S]*rigor 1[\\s\\S]*re-render the acceptance request`, "iu"));
++  assert.doesNotMatch(refused.message ?? JSON.stringify(refused), /approve-critic-acknowledgement --by/u, "no separate acknowledgement signature is asked any more");
+   assert.equal(existsSync(join(f.root, "audit-bundles")), false);
+ });
+ // G20-39 (AC-108): the acknowledgement is recorded the way the command records it (same private store, same record shape); the command itself is walked in close-path-e2e.
+@@ -209,7 +212,7 @@ function acknowledge(f, overrides = {}, packetId = "1".repeat(32)) {
+ }
+ test("G20-39 an acknowledged caller-authored Critic admits the identical close at rigor 1, and the receipt keeps the caller-authored label", t => {
+   const f = fixture(t, { origin: "fallback" });
+-  assert.equal(planPrepared(f, 2).code, "CLOSE-CRITIC-CALLER-AUTHORED");
++  assert.equal(planPrepared(f, 2).code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED"); // C68 D1: restated code; an acknowledgement recorded by an older run still admits the identical close below
+   acknowledge(f);
+   const plan = invoke(f.root, ["plan-transition", "--root", f.root, "--lifecycle", "close-audit", "--actor", "PO", "--phase", "feature-close-prepared", "--architecture-impact", "no-architecture-impact", "--continuity-close-request", "evidence/close-request.json", "--audit-request", "evidence/audit-request.json", "--critic-verify-lifecycle", f.lifecycle.receipt.id]);
+   invokeAction(f.root, plan.nextAction);
+@@ -224,9 +227,83 @@ test("G20-39 an acknowledgement for another packet, another receipt or another c
+   acknowledge(f, { forCommit: "d".repeat(40) });
+   acknowledge(f, { forTree: "c".repeat(40) });
+   const refused = planPrepared(f, 2);
+-  assert.equal(refused.code, "CLOSE-CRITIC-CALLER-AUTHORED");
++  assert.equal(refused.code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED"); // C68 D1: restated code, same strictness
+   assert.equal(existsSync(join(f.root, "audit-bundles")), false);
+ });
++
++// ---- C68 D1 (two signatures at the end; AC-264 is the closest existing accepted criterion, Spec unchanged): the close admits a caller-authored Critic only when the verified acceptance names exactly that disposition ----
++const D1_PACKET = "1".repeat(32);
++const D1_CHECKS = ["any manual or real-device check of the product, which this close does not run"];
++const d1Receipt = (f) => readConsumedCandidateReceipt({ controlRoot: join(f.root, ".git", "agent-pipeline", "critic-packets"), packetId: D1_PACKET }).receipt;
++const d1Gate = (f) => assertCriticIndependenceForClose({ root: f.root, common: join(f.root, ".git"), lifecycle: { receipt: { critic: { packetId: D1_PACKET } } } });
++const d1Refused = (f, code = "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED") => assert.throws(() => d1Gate(f), (error) => error?.code === code, `expected ${code}`);
++async function d1Disposition(f, overrides = {}) {
++  const { criticDispositionOf } = await import("../lib/critic-acknowledgement.mjs");
++  return { ...criticDispositionOf({ packetId: D1_PACKET, receipt: d1Receipt(f) }), ...overrides };
++}
++/** The acceptance the close reads: signed (a trusted fixture key, request and proof kept in the feature's evidence folder) or a chat attribution record, naming `disposition`. */
++function d1Accept(f, disposition, { chat = false, requestDisposition = disposition } = {}) {
++  const featureId = "audit-feature";
++  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
++  const pem = publicKey.export({ type: "spki", format: "pem" });
++  const anchor = { keyReference: "po-key", publicKeySha256: sha(pem) };
++  put(f.root, "project/critical-human-proof.json", JSON.stringify({ schema: "pipeline.critical-human-proof-policy.v3", requiredKinds: ["push"], waivedKinds: [], trustAnchors: [anchor] }));
++  put(f.root, "pipeline.user.yaml", `gates:\n  human_approval: ${chat ? "chat" : "signature"}\n`);
++  git(f.root, ["add", "project/critical-human-proof.json", "pipeline.user.yaml"]); git(f.root, ["commit", "-qm", "acceptance mode"]);
++  const base = { featureId, candidate: f.candidate, criticCourseKey: null, openChecks: D1_CHECKS, startedNote: null };
++  const request = createFeatureAcceptanceRequest({ ...base, criticDisposition: requestDisposition });
++  const proof = { schema: "pipeline.po-approval-proof.v1", intentSha256: request.approvalIntent.sha256, keyReference: "po-key", publicKey: pem, signatureBase64: nodeSign(null, Buffer.from(request.approvalIntent.sha256, "utf8"), privateKey).toString("base64") };
++  const verified = verifyFeatureAcceptanceProof({ ...base, criticDisposition: requestDisposition, proof, trustAnchors: [anchor] });
++  assert.equal(verified.verified, true, JSON.stringify(verified));
++  const record = chat ? { candidate: f.candidate.commit, answer: "yes, I accept", openChecks: D1_CHECKS, criticDisposition: disposition }
++    : { candidate: f.candidate.commit, answer: `accepted by signature (intent ${request.intentSha256.slice(0, 16)})`, openChecks: D1_CHECKS, basis: "signature", authority: verified.authority, criticDisposition: disposition };
++  writeAcceptanceRecord({ root: f.root, featureId, record });
++  if (!chat) { put(f.root, `specs/${featureId}/evidence/acceptance-signature-request.json`, JSON.stringify(request)); put(f.root, `specs/${featureId}/evidence/acceptance-signature-proof.json`, JSON.stringify(proof)); }
++}
++test("C68-D1 SIG: a signed acceptance that names exactly the recorded disposition admits a caller-authored Critic at rigor 1 with no acknowledgement", async t => {
++  const f = fixture(t, { origin: "fallback" });
++  d1Refused(f);
++  const disposition = await d1Disposition(f);
++  assert.deepEqual([disposition.route, disposition.independence, disposition.packetId], ["caller-authored", "caller-authored-fallback", D1_PACKET]);
++  d1Accept(f, disposition);
++  const admitted = d1Gate(f);
++  assert.equal(admitted.independence, "caller-authored-fallback"); assert.equal(admitted.acknowledgement, null, "no separate acknowledgement carries this close");
++  assert.deepEqual(admitted.disposition, disposition);
++});
++test("C68-D1 SIG: an acceptance that names no disposition, another round or a changed disposition leaves the close refused (an unnamed reduced-assurance Critic stays refused)", async t => {
++  for (const [label, disposition, accepted] of [["unnamed", null, null], ["another round", { packetId: "2".repeat(32) }, undefined], ["other open findings", { openFindings: 4 }, undefined], ["another route", { route: "instruction-bound-fallback" }, undefined]]) {
++    const f = fixture(t, { origin: "fallback" });
++    const actual = await d1Disposition(f);
++    d1Accept(f, accepted === null ? null : { ...actual, ...disposition });
++    assert.throws(() => d1Gate(f), (error) => error?.code === "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED" && /re-render the acceptance request/u.test(error.message), label);
++  }
++});
++test("C68-D1 SIG: the disposition counts only through the verified signature: a request changed after signing, an attribution record in a signature project and a missing proof are all refused", async t => {
++  const tampered = fixture(t, { origin: "fallback" });
++  const actual = await d1Disposition(tampered);
++  d1Accept(tampered, actual, { requestDisposition: null }); // the proof signed a request WITHOUT the disposition, while the record claims one
++  d1Refused(tampered);
++  const handEdited = fixture(t, { origin: "fallback" });
++  d1Accept(handEdited, actual, { chat: true }); handEdited.chat = true;
++  put(handEdited.root, "pipeline.user.yaml", "gates:\n  human_approval: signature\n"); git(handEdited.root, ["add", "pipeline.user.yaml"]); git(handEdited.root, ["commit", "-qm", "back to signature mode"]);
++  d1Refused(handEdited);
++  const noProof = fixture(t, { origin: "fallback" });
++  d1Accept(noProof, actual); rmSync(join(noProof.root, "specs/audit-feature/evidence/acceptance-signature-proof.json"));
++  d1Refused(noProof);
++});
++test("C68-D1 SIG: in chat mode the attributed acceptance record that names the disposition admits it; one that names another is refused", async t => {
++  const f = fixture(t, { origin: "fallback" });
++  const actual = await d1Disposition(f);
++  d1Accept(f, { ...actual, openFindings: 7 }, { chat: true });
++  d1Refused(f);
++  d1Accept(f, actual, { chat: true });
++  assert.deepEqual(d1Gate(f).disposition, actual);
++});
++test("C68-D1 SIG: a full native isolated Critic needs no disposition and no acceptance text", t => {
++  const f = fixture(t); // source-issued by default
++  assert.equal(d1Gate(f).independence, "source-issued-origin");
++  assert.equal(d1Gate(f).acknowledgement, null);
++});
+ test("D2b a Source-issued Critic verdict closes at rigor 1 and its consumed receipt says so", t => {
+   const f = prepare(t);
+   const { receipt } = readConsumedCandidateReceipt({ controlRoot: join(f.root, ".git", "agent-pipeline", "critic-packets"), packetId: "1".repeat(32) });
+diff --git a/plugins/pipeline-core/scripts/close-coordinator-support.mjs b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+index d0ea4eac5..c5d589c30 100644
+--- a/plugins/pipeline-core/scripts/close-coordinator-support.mjs
++++ b/plugins/pipeline-core/scripts/close-coordinator-support.mjs
+@@ -16,8 +16,10 @@ import { collectAuditIndex, readAuditIndexEvidence, writeAuditIndexEvidence } fr
+ import { walkDispatchRecords } from "./check-critic-skip-coverage.mjs";
+ import { criticDispositionAddendumPath } from "../lib/critic-disposition-addendum.mjs";
+ import { canonicalJson as criticPacketCanonicalJson, readConsumedCandidateReceipt } from "../lib/critic-packet-preflight-read.mjs";
+-import { findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
+-import { criticFallbackAckAtClose, criticFallbackAckOfBinding } from "../lib/design-approval-binding.mjs";
++import { criticDispositionOf, findCriticAcknowledgement } from "../lib/critic-acknowledgement.mjs";
++import { acceptedCriticDisposition } from "../lib/close-acceptance-record.mjs";
++import { sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
++import { criticFallbackAckAtClose } from "../lib/design-approval-binding.mjs";
+ import { CRITIC_PO_EXCEPTION_KIND, criticPoExceptionReportLines, requireCriticPoException } from "../lib/critic-po-exception.mjs";
+ import { readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
+ import { describeCriticStopNote, readCriticStopNote } from "../lib/critic-source-return.mjs";
+@@ -335,30 +337,34 @@ export function assertCriticIndependenceForClose({ root, common, lifecycle }) {
+   }
+   if (independence !== "caller-authored-fallback") return Object.freeze({ independence: independence ?? null, acknowledgement: null });
+   let rigor = null;
++  let featureId = null;
+   try {
+     const state = stateSnapshot(root).state;
++    featureId = state.activeFeature?.id ?? state.closedFeatures?.at(-1)?.id ?? null;
+     if (resolvePublicationReviewRequirement(state, { rootDir: root }).code === "REVIEW-LOW-RIGOR") rigor = 0;
+     else {
+-      const id = state.activeFeature?.id ?? state.closedFeatures?.at(-1)?.id;
+-      const value = readJsonFile(root, `specs/${id}/lifecycle.json`, "feature package").value?.feature?.rigor;
++      const value = readJsonFile(root, `specs/${featureId}/lifecycle.json`, "feature package").value?.feature?.rigor;
+       if (Number.isInteger(value) && value >= 0) rigor = value;
+     }
+   } catch { /* unreadable rigor refuses below */ }
+   const highRisk = walkDispatchRecords(root).records.some(({ record }) => record?.criticRequired?.trigger?.riskClass === "high" || record?.criticRequired?.trigger?.riskFlag === true);
+   if (rigor === 0 && !highRisk) return Object.freeze({ independence, acknowledgement: null });
+-  // G20-39: the one runnable bridge. A PO acknowledgement of exactly this packet, receipt and candidate (recorded through the human-approval
+-  // route) admits the identical close; the label stays caller-authored-fallback and travels with the acknowledgement reference.
++  // An acknowledgement an older run recorded (G20-39: a PO acknowledgement of exactly this packet, receipt and candidate) stays readable and still admits the identical close;
++  // the label stays caller-authored-fallback and travels with the acknowledgement reference. No new one is asked (C68 D1).
+   const acknowledgement = findCriticAcknowledgement({ gitCommonDir: common, packetId, receipt });
+   if (acknowledgement !== null) return Object.freeze({ independence, acknowledgement });
+-  // TF2 (ADR-0123): the one design signature may already carry that acknowledgement for the route probed before the approval. It is accepted only when the route
+-  // observed now (the consumed packet's runner and the receipt's label) is exactly the acknowledged one; otherwise the separate acknowledgement is asked as before.
++  // TF2 (ADR-0123 Decision 2, retired by C68 D1 and no longer produced): a design signature of an older run may still carry that acknowledgement; it counts only for the route observed now.
+   let planApproval = null;
+-  try { planApproval = stateSnapshot(root).state.planApproval ?? null; } catch { /* no readable approval: the separate acknowledgement is asked */ }
++  try { planApproval = stateSnapshot(root).state.planApproval ?? null; } catch { /* no readable approval: the acceptance must name the disposition */ }
+   const designAcknowledgement = criticFallbackAckAtClose({ planApproval, packetId, runner: packet?.route?.runner, independence });
+   if (designAcknowledgement !== null) return Object.freeze({ independence, acknowledgement: designAcknowledgement });
+-  const designRoute = criticFallbackAckOfBinding(planApproval?.designApprovalBinding)?.route;
+-  const routeNote = designRoute === undefined ? "" : ` the design signature acknowledged the route ${designRoute}, which is not the route observed at Critic time (${packet?.route?.runner}:${independence}), so it does not apply;`;
+-  fail("CLOSE-CRITIC-CALLER-AUTHORED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which satisfies the feature close only at rigor 0 and low risk; found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk;${routeNote}${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: record the PO acknowledgement of this caller-authored Critic for exactly this packet and its candidate with node ${STATE_WRITER} approve-critic-acknowledgement --by <name> --critic-packet ${packetId}, where <name> is the name the PO gives for this command (in signature mode that exact command prints the signing command for this packet, the wait for its proof and the follow-up command: hand the PO only the signing command, the PO reports nothing back, then run the wait and the follow-up yourself), then run the identical close command again; a runner whose Critic subagent stop issues the Source return record needs no acknowledgement`);
++  // C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md Decision 3 and 4): the PO's product acceptance names the Critic disposition; the close admits it only when the
++  // VERIFIED acceptance (a signature checked against the trust anchors, or an attribution record in a chat project) names exactly the disposition derived from the consumed round.
++  const disposition = criticDispositionOf({ packetId, receipt });
++  const accepted = featureId === null ? null : acceptedCriticDisposition({ root, featureId });
++  if (disposition !== null && accepted !== null && sameCriticDisposition(accepted.disposition, disposition)) return Object.freeze({ independence, acknowledgement: null, disposition, dispositionAcceptedBy: accepted.source });
++  const onRecord = accepted === null ? "no usable acceptance is on record yet" : accepted.disposition === null ? `the ${accepted.source === "signature" ? "signed" : "recorded"} acceptance names no Critic disposition` : `the ${accepted.source === "signature" ? "signed" : "recorded"} acceptance names a different Critic disposition (round ${accepted.disposition.packetId})`;
++  fail("CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED", `the Critic verdict of packet ${packetId} was authored by the calling agent (caller-authored fallback), which the feature close admits at rigor >= 1 or high risk only when the product acceptance names exactly this disposition (round, route, reason, open findings); found rigor ${rigor ?? "unreadable"} and ${highRisk ? "high" : "low"} risk; ${onRecord};${describeCriticStopNote(readCriticStopNote({ controlRoot: join(common, "agent-pipeline", "critic-packets") }))} repair: re-render the acceptance request, so that the signing card and the signed binding name this Critic disposition: run the identical finish-feature.mjs --one-shot close command again (a chat project records the disposition with the human's answer), have the PO sign the one request it prints, and run the identical close command once more; no separate acknowledgement is asked`);
+ }
+ 
+ export function startPlan(values) {
+diff --git a/plugins/pipeline-core/scripts/close-path-e2e.test.mjs b/plugins/pipeline-core/scripts/close-path-e2e.test.mjs
+index 235a943fb..8ccdfbc3f 100644
+--- a/plugins/pipeline-core/scripts/close-path-e2e.test.mjs
++++ b/plugins/pipeline-core/scripts/close-path-e2e.test.mjs
+@@ -683,13 +683,16 @@ async function walkTheClosePath({ identity, criticReturn, catalogue, oneShot = f
+         const closeArgs = ["plan-transition", "--root", fx.root, "--lifecycle", lifecycle, "--actor", "PO", "--phase", "feature-close-prepared", "--audit-request", "evidence/audit-request.json",
+           "--critic-verify-lifecycle", lifecycleIds[0], "--architecture-impact", "architecture-conforms", "--continuity-close-request", "evidence/close-request.json"];
+         const refusedClose = step(log, `${identity.runner}: close without the acknowledgement`, process.execPath, [script("close-coordinator.mjs"), ...closeArgs], { cwd: fx.root, expectedStatus: 2 });
+-        assert.equal(json(refusedClose).code, "CLOSE-CRITIC-CALLER-AUTHORED", refusedClose.stdout);
+-        assert.match(refusedClose.stdout, new RegExp(`approve-critic-acknowledgement --by <name> --critic-packet ${packetId}`, "u"));
++        // C68 D1 restatement (PO decision 2026-11-27, two signatures): the refusal is the typed CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED, whose repair re-renders the acceptance request instead of asking a separate acknowledgement. The
++        // bridge itself stays at equal strictness: an unnamed disposition is refused, an acknowledgement of another packet does not admit it, and an acknowledgement an older run recorded for THIS packet still admits (below).
++        assert.equal(json(refusedClose).code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED", refusedClose.stdout);
++        assert.match(refusedClose.stdout, /re-render the acceptance request/u);
++        assert.doesNotMatch(refusedClose.stdout, /approve-critic-acknowledgement --by/u, "the separate acknowledgement is no longer asked");
+         const wrongPacket = step(log, `${identity.runner}: acknowledgement of a packet that does not exist`, process.execPath,
+           [script("pipeline-state.mjs"), "approve-critic-acknowledgement", "--by", "Fixture PO", "--critic-packet", "2".repeat(32)], { cwd: fx.root, expectedStatus: 2 });
+         assert.match(wrongPacket.stderr, /refused/u);
+         const stillRefused = step(log, `${identity.runner}: close after an acknowledgement of another packet`, process.execPath, [script("close-coordinator.mjs"), ...closeArgs], { cwd: fx.root, expectedStatus: 2 });
+-        assert.equal(json(stillRefused).code, "CLOSE-CRITIC-CALLER-AUTHORED");
++        assert.equal(json(stillRefused).code, "CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED");
+         const acknowledged = step(log, `${identity.runner}: approve-critic-acknowledgement (the command the refusal named)`, process.execPath,
+           [script("pipeline-state.mjs"), "approve-critic-acknowledgement", "--by", "Fixture PO", "--critic-packet", packetId], { cwd: fx.root });
+         assert.match(acknowledged.stdout, /acknowledged/u);
+diff --git a/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs b/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
+index ad27a04f0..398240ff9 100644
+--- a/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
++++ b/plugins/pipeline-core/scripts/critical-action-signature-round-trip.test.mjs
+@@ -29,7 +29,7 @@
+ import assert from "node:assert/strict";
+ import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import test, { after } from "node:test";
+@@ -49,7 +49,9 @@ import { renderHumanCopySafeCommand } from "../lib/copy-safe-command.mjs";
+ import { GIT_NULL_DEVICE } from "../lib/git-null-device.mjs";
+ import { nativeContractFixtureParent, prepareApprovedItemCourseFixture } from "../lib/test-item-approved-course-fixture.mjs";
+ import { inspectCalibrationVerifyCommitTransition, inspectCurrentCalibrationVerifyReady } from "../lib/calibration-verify-commit-transition.mjs";
+-import { criticalApprovalStoreRoot } from "../lib/critical-action-authorization.mjs";
++import { criticalApprovalStoreRoot, readPrivateApprovals } from "../lib/critical-action-authorization.mjs";
++import { CRITIC_ACKNOWLEDGEMENT_KIND } from "../lib/critic-acknowledgement.mjs";
++import { MACHINE_PLANE_SCHEMA, writeMachinePlane } from "../lib/machine-plane.mjs";
+ import { buildVerifyReplacementSubject, runVerifyReplacementTestRun } from "../lib/verify-replacement.mjs";
+ 
+ /* ---------------------------------------------------------------------------------------------- *
+@@ -543,7 +545,10 @@ test("C22B consumer leg: acknowledge-caller-authored-critic -- the line approve-
+   assert.equal(acknowledged.code, 0, describeRun(acknowledged));
+   assert.match(acknowledged.stdout, /Caller-authored Critic acknowledged by "PO"/u);
+   const replay = runPipelineStateVerb(follow.slice(1), { dir: repoRoot, home, keys, dependencies: stateDependencies });
+-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
++  // C68 D1 (X4), restated at equal strictness: the same proof for the IDENTICAL request is the approval already recorded, so the re-call answers "already recorded" with exit 0, and it records nothing a second time
++  // (one stored approval before and after). A replay for any other request, or of a burned proof, stays refused (see the C68-D1 X4 case below).
++  assert.equal(replay.code, 0, describeRun(replay)); assert.match(replay.stdout, /already recorded/u);
++  assert.equal(readPrivateApprovals(join(repoRoot, ".git"), CRITIC_ACKNOWLEDGEMENT_KIND).length, 1, "the same proof is not consumed twice: still one stored approval");
+ });
+ 
+ test("ADR-0095 consumer leg: spec-addendum -- the line approve-spec-addendum prints is signed by the verb, the follow-up records it once and writes the committed approval record", () => {
+@@ -572,7 +577,9 @@ test("ADR-0095 consumer leg: spec-addendum -- the line approve-spec-addendum pri
+   assert.deepEqual(record.subject, fixture.subject);
+   assert.equal(record.candidate.commit, fixture.head.commit);
+   const replay = runPipelineStateVerb(follow.slice(1), { dir: fixture.root, home, keys, dependencies: fixture.readers });
+-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
++  // C68 D1 (X4), restated at equal strictness: already recorded, exit 0, nothing recorded or written a second time.
++  assert.equal(replay.code, 0, describeRun(replay)); assert.match(replay.stdout, /already recorded/u);
++  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), printed.signatureCommand.kind).length, 1, "the same proof is not consumed twice: still one stored approval");
+   // The registration step finds the private approval the verb stored (same store, same subject digest, commit, time and proof).
+   const registered = addSpecAddendum({ root: fixture.root, state: { activeFeature: { id: FEATURE_ID } }, approvalPath: recordPath });
+   assert.equal(registered.status, "spec-addendum-added", JSON.stringify(registered));
+@@ -607,7 +614,9 @@ test("ADR-0096 consumer leg: acknowledge-gate-definition-changes -- the line app
+   assert.equal(after.status, "proven", JSON.stringify(after.unproven));
+   assert.deepEqual([after.changes.at(-1).proof.kind, after.changes.at(-1).proof.label], ["po-acknowledgement", "acknowledged after the fact"]);
+   const replay = runPipelineStateVerb(follow.slice(1), { dir: fixture.root, home, keys });
+-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
++  // C68 D1 (X4), restated at equal strictness: already recorded, exit 0, nothing recorded a second time.
++  assert.equal(replay.code, 0, describeRun(replay)); assert.match(replay.stdout, /already recorded/u);
++  assert.equal(readPrivateApprovals(common, printed.signatureCommand.kind).length, 1, "the same proof is not consumed twice: still one stored approval");
+ });
+ 
+ test("ADR-0097 consumer leg: acknowledge-maintenance-red-check -- the line approve-maintenance-red-check prints is signed by the verb, the follow-up records it once, and the admission's proof reader then finds it", () => {
+@@ -643,7 +652,75 @@ test("ADR-0097 consumer leg: acknowledge-maintenance-red-check -- the line appro
+   assert.deepEqual([proof?.kind, proof?.mode, proof?.label], ["po-acknowledgement", "signature", "red before the feature acknowledged by the PO"]);
+   assert.equal(buildMaintenanceAcknowledgementSubjectAtHead({ root, commonDir: common }).code, "MRA-NOTHING-TO-ACKNOWLEDGE", "an acknowledged check is not listed again");
+   const replay = runPipelineStateVerb(printed.recordCommand.argv.slice(1), { dir: root, home, keys });
+-  assert.notEqual(replay.code, 0, "the same proof is not consumed twice");
++  // C68 D1 (X4): unchanged strictness. The maintenance verb answers a re-call BEFORE its proof gate (the builder lists nothing: every red check already has a proof, MRA-NOTHING-TO-ACKNOWLEDGE), so it never consumes a proof twice and stays a refusal.
++  assert.notEqual(replay.code, 0, "the same proof is not consumed twice"); assert.match(replay.stderr, /MRA-NOTHING-TO-ACKNOWLEDGE/u);
++  assert.equal(readPrivateApprovals(common, printed.signatureCommand.kind).length, 1, "still one stored approval");
++});
++
++// ---- C68 D1 (R4, X2, X4, R14; AC-264 is the closest existing accepted criterion, Spec unchanged) ----
++const d1StoreLabel = (home, label) => writeMachinePlane({ schema: MACHINE_PLANE_SCHEMA, poKeyDirectory: null, pushApprovalDefault: "signature", routing: null, language: null, session: null, usage: null, operatorLabel: label, updatedAt: new Date().toISOString() }, { homedirFn: () => home });
++test("C68-D1 R4: render-signing-request prints the signing command, purpose and wait of a pending Spec addendum without `approve` in the verb and without --by, records nothing, and matches what approve-spec-addendum prints", () => {
++  const fixture = specAddendumRepository();
++  const keys = keyDirectory();
++  const home = fixtureDir("home");
++  const before = readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").length;
++  const approve = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  const expected = JSON.parse(approve.lines.at(-1));
++  const verb = ["render-signing-request", "--kind", "spec-addendum", "--addendum", SPEC_ADDENDUM_PATH];
++  assert.ok(!verb.some((part) => /approve|--by/u.test(part)), "no approve and no --by in the call");
++  const render = runPipelineStateVerb(verb, { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(render.code, 0, describeRun(render));
++  const printed = JSON.parse(render.lines.at(-1));
++  assert.deepEqual([printed.status, printed.readOnly, printed.mutation], ["signature-required", true, false]);
++  const withoutExpiry = (argv) => argv.slice(0, argv.indexOf("--expires-at"));
++  assert.deepEqual(withoutExpiry(printed.signatureCommand.argv), withoutExpiry(expected.signatureCommand.argv), "the same signing command (the expiry is the clock of each call)");
++  assert.equal(typeof printed.poNow, "string"); assert.deepEqual(printed.waitAction.argv, expected.waitAction.argv, "the same agent-run wait");
++  assert.equal(printed.recordCommand.argv[printed.recordCommand.argv.indexOf("--by") + 1], "<the-name-the-PO-gives>", "no stored label: the agent asks the PO, it never invents one (EL-36)");
++  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").length, before, "nothing recorded");
++  const refused = runPipelineStateVerb(["render-signing-request", "--kind", "nope", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(refused.code, 2, describeRun(refused));
++});
++test("C68-D1 X2: the name the PO stored once for this machine stands in for --by on every approval verb; without a stored name the verb still refuses and never invents one", () => {
++  const fixture = specAddendumRepository();
++  const keys = keyDirectory();
++  const home = fixtureDir("home");
++  const noLabel = runPipelineStateVerb(["approve-spec-addendum", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(noLabel.code, 2, describeRun(noLabel)); assert.match(noLabel.stderr, /requires --by/u, "no stored name: asked as before");
++  d1StoreLabel(home, "Stored PO");
++  const first = runPipelineStateVerb(["approve-spec-addendum", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(first.code, 2, describeRun(first));
++  const printed = JSON.parse(first.lines.at(-1));
++  assert.equal(printed.recordCommand.argv[printed.recordCommand.argv.indexOf("--by") + 1], "Stored PO", "the record command carries the PO-supplied stored label");
++  const render = runPipelineStateVerb(["render-signing-request", "--kind", "spec-addendum", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(JSON.parse(render.lines.at(-1)).recordCommand.argv.at(JSON.parse(render.lines.at(-1)).recordCommand.argv.indexOf("--by") + 1), "Stored PO");
++  const signed = runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => fixture.head, ...fixture.readers } });
++  assert.equal(signed.code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
++  const recordedWithoutBy = runPipelineStateVerb(printed.recordCommand.argv.slice(1).filter((part, index, all) => part !== "--by" && all[index - 1] !== "--by"), { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(recordedWithoutBy.code, 0, describeRun(recordedWithoutBy));
++  assert.match(recordedWithoutBy.stdout, /approved by "Stored PO"/u);
++  assert.equal(readPrivateApprovals(join(fixture.root, ".git"), "spec-addendum").at(-1).approval.approvedBy, "Stored PO");
++  const explicit = runPipelineStateVerb(["approve-spec-addendum", "--by", "Typed PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(JSON.parse(explicit.lines.at(-1)).recordCommand.argv[JSON.parse(explicit.lines.at(-1)).recordCommand.argv.indexOf("--by") + 1], "Typed PO", "an explicit --by still wins");
++});
++test("C68-D1 X4: a re-call with a proof already consumed by the identical request answers already-recorded; a burned proof (consumed, no record) stays CRITICAL-PROOF-REPLAY", () => {
++  const fixture = specAddendumRepository();
++  const keys = keyDirectory();
++  const home = fixtureDir("home");
++  const first = runPipelineStateVerb(["approve-spec-addendum", "--by", "PO", "--addendum", SPEC_ADDENDUM_PATH], { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  const printed = JSON.parse(first.lines.at(-1));
++  assert.equal(runPrintedArgv({ argv: printed.signatureCommand.argv.slice(1), keys, home, dependencies: { observeCandidate: () => fixture.head, ...fixture.readers } }).code, "PO-HUMAN-CRITICAL-AUTHORIZATION-READY");
++  const follow = printed.recordCommand.argv.slice(1);
++  assert.equal(runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers }).code, 0);
++  const common = join(fixture.root, ".git");
++  const stored = readPrivateApprovals(common, "spec-addendum");
++  const again = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.equal(again.code, 0, describeRun(again)); assert.match(again.stdout, /already recorded/u);
++  assert.deepEqual(readPrivateApprovals(common, "spec-addendum"), stored, "no mutation: the stored approvals are byte-identical");
++  // A proof that was consumed WITHOUT a stored approval (a failed second step burned it) is a replay, never "recorded".
++  const approvalsDir = join(criticalApprovalStoreRoot(common), "approvals", "spec-addendum");
++  for (const name of readdirSync(approvalsDir)) rmSync(join(approvalsDir, name), { force: true });
++  const burned = runPipelineStateVerb(follow, { dir: fixture.root, home, keys, dependencies: fixture.readers });
++  assert.notEqual(burned.code, 0, describeRun(burned)); assert.match(burned.stderr, /CRITICAL-PROOF-REPLAY/u);
+ });
+ 
+ /** An approved, implementing consumer (the production plan writers) whose two calibration tiers carry the same configured command, committed. */
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index d7830581e..34e6a8090 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -10,6 +10,8 @@ import { humanCommandLine } from "../lib/human-command-render.mjs";
+ import { signatureHandoverPurpose } from "../lib/critical-action-approval-card.mjs";
+ import { armWriterCommitCapability, armWrittenSince, captureWorktree, formatWriterCommitNextStep, writerCommitSteps } from "../lib/writer-commit-capability.mjs";
+ import { ensurePrivateDirectory, writePrivateJsonAtomic } from "../lib/private-boundary.mjs";
++import { criticDispositionForPacket } from "../lib/critic-acknowledgement.mjs";
++import { criticDispositionSentence, sameCriticDisposition } from "../lib/close-critic-disposition.mjs";
+ import { FEATURE_ACCEPTANCE_CODES, STANDING_OPEN_CHECK, acceptanceQuestion, acceptanceTarget, acceptanceYesAnswersText, acceptanceYesForm, createFeatureAcceptanceRequest, isAcceptanceYes, openChecksOf, readAcceptanceRecord, verifyFeatureAcceptanceProof, writeAcceptanceRecord, writeDeclineRecord } from "../lib/close-acceptance-record.mjs";
+ import { readConsumedCandidateResult } from "../lib/critic-packet-preflight-read.mjs";
+ import { residualAcceptanceVerifiedForPacket } from "../lib/critic-verify-readiness.mjs";
+@@ -501,6 +503,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       // C29 (L1): an earlier major the PO accepted as uncorrectable stays uncorrected; the question names it, so the human accepts knowing it.
+       const earlierAccepted = (Array.isArray(standing?.settled) ? standing.settled : []).map((finding) => `earlier Critic ${finding.severity} ${finding.findingId}${finding.originPacketId ? ` (round ${finding.originPacketId})` : ""} is not corrected; the PO accepted it as uncorrectable`);
+       const askedChecks = openChecksOf([...earlierAccepted, ...(openChecks ?? [])]);
++      // C68 D1 (two signatures at the end): the Critic disposition of the bound round (null for a full native Critic) is named in the question or the signing card and bound into the signed request; the close admits a caller-authored Critic only on exactly it.
++      const criticDisposition = (deps.criticDispositionFn ?? ((id) => criticDispositionForPacket({ common: common(), packetId: id })))(packet) ?? null;
+       // C33-ACC-S3: a recorded acceptance of this candidate with basis signature counts only while its two evidence files still verify against the trust anchors and the recorded candidate (commit and tree). They are read HERE, with
+       // the record and before the rollback below deletes uncommitted own outputs, are carried inside `accepted` and written again with the record, so a rerun without --acceptance-proof still finds its acceptance.
+       const headTree = signatureMode ? rawGit(["rev-parse", "HEAD^{tree}"]) : null;
+@@ -508,8 +512,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       if (humanDecline === null && recorded !== null && recorded.candidate === candidateHead && recorded.basis === "signature" && recorded.signature !== null && headTree !== null) {
+         const request = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.request}`); const proof = readJsonFile(root, `${evidenceDir}/${SIGNATURE_EVIDENCE.proof}`);
+         if (request !== null && proof !== null) {
+-          const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, proof, trustAnchors: trustAnchorsOf(root) });
+-          if (verified.verified === true && JSON.stringify(verified.request) === JSON.stringify(request) && recorded.signature.keyReference === verified.authority.keyReference && recorded.signature.intent === verified.authority.intentSha256.slice(0, 16)
++          const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: request.criticCourseKey, openChecks: request.openChecks, startedNote: request.startedNote, criticDisposition: request.criticDisposition ?? null, proof, trustAnchors: trustAnchorsOf(root) });
++          if (verified.verified === true && sameCriticDisposition(request.criticDisposition ?? null, criticDisposition) && JSON.stringify(verified.request) === JSON.stringify(request) && recorded.signature.keyReference === verified.authority.keyReference && recorded.signature.intent === verified.authority.intentSha256.slice(0, 16)
+             && recorded.signature.proof === verified.authority.proofSha256.slice(0, 16) && JSON.stringify(recorded.openChecks) === JSON.stringify(request.openChecks)) recordedSigned = { request: verified.request, proof, authority: verified.authority };
+         }
+       }
+@@ -588,14 +592,15 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       }
+       // C30G-E1: the answer given on this call, or an acceptance recorded for this very candidate (read above, before the rollback removed its uncommitted file). The QUESTION is asked below, after the Verify.
+       // C33-ACC-S3: in signature mode only a verified signed record is reused (an attribution record, or a signed one whose evidence no longer verifies, asks again) and an answer in words records nothing.
+-      if (recorded !== null && recorded.candidate === candidateHead && recordedSigned !== null) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, basis: "signature", authority: recordedSigned.authority, signed: recordedSigned };
+-      else if (recorded !== null && recorded.candidate === candidateHead && !signatureMode) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks };
+-      else if (!signatureMode && humanAcceptance !== null) accepted = { candidate: candidateHead, answer: humanAcceptance, openChecks: askedChecks };
++      const withDisposition = criticDisposition === null ? {} : { criticDisposition };
++      if (recorded !== null && recorded.candidate === candidateHead && recordedSigned !== null) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, basis: "signature", authority: recordedSigned.authority, signed: recordedSigned, ...withDisposition };
++      else if (recorded !== null && recorded.candidate === candidateHead && !signatureMode && sameCriticDisposition(recorded.criticDisposition ?? null, criticDisposition)) accepted = { candidate: candidateHead, answer: recorded.answer, openChecks: recorded.openChecks, ...withDisposition };
++      else if (!signatureMode && humanAcceptance !== null) accepted = { candidate: candidateHead, answer: humanAcceptance, openChecks: askedChecks, ...withDisposition };
+       // The request the PO signs binds the feature, the candidate commit and tree, the exact open checks the PO is shown and the note. The Critic course key is NOT bound: `resolveRegisteredCriticCourseIdentity` needs a base commit, a
+       // registration commit and an accepted reference of the course, none of which this close holds (it holds only the packet id), so the request carries null ("not bound", the signer is told) and this never stops the close.
+       let signaturePending = null;
+       if (signatureMode && accepted === null) {
+-        const request = headTree === null ? null : createFeatureAcceptanceRequest({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote });
++        const request = headTree === null ? null : createFeatureAcceptanceRequest({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition });
+         if (request !== null) {
+           const requestPath = `scratch/acceptance-request-${request.intentSha256.slice(0, 16)}.json`; const proofPath = requestPath.replace("request", "proof");
+           signaturePending = { request, requestPath, proofPath, code: "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", refused: null };
+@@ -604,8 +609,8 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+             const proof = readJsonFile(root, proofPath);
+             if (proof === null) Object.assign(signaturePending, { code: FEATURE_ACCEPTANCE_CODES.unreadable, refused: `The proof file ${proofPath} could not be read as JSON.` });
+             else {
+-              const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, proof, trustAnchors: trustAnchorsOf(root) });
+-              if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof } };
++              const verified = verifyFeatureAcceptanceProof({ featureId, candidate: { commit: candidateHead, tree: headTree }, criticCourseKey: null, openChecks: askedChecks, startedNote, criticDisposition, proof, trustAnchors: trustAnchorsOf(root) });
++              if (verified.verified === true) accepted = { candidate: candidateHead, answer: `accepted by signature (intent ${verified.authority.intentSha256.slice(0, 16)})`, openChecks: askedChecks, basis: "signature", authority: verified.authority, signed: { request: verified.request, proof }, ...withDisposition };
+               else Object.assign(signaturePending, { code: verified.code, refused: `The signed proof was refused (${verified.code}).${verified.code === FEATURE_ACCEPTANCE_CODES.noAnchor ? ` The project's trust anchors (project/critical-human-proof.json) hold no key, so no signature can pass yet: the PO runs the one-time key setup first: node ${PO_HUMAN_APPROVAL} setup --repo-root ${root} --directory <an external directory outside the repository>.` : verified.code === FEATURE_ACCEPTANCE_CODES.untrusted ? ` The project's trust anchors (project/critical-human-proof.json) do not name the signing key. Normal case, the proof was signed from the wrong key directory: node ${PO_HUMAN_APPROVAL} set-po-key-directory --directory <directory that holds the anchored key> [--replace <current value>], then sign the request again and rerun the identical command with the new proof. Lost key or an intended key change: rotate the trust anchor in an attended terminal with node ${PO_HUMAN_APPROVAL} rotate-trust-anchor --repo-root ${root} --new-directory <new-key-dir> --reason "<reason>" (passing --directory <current-key-dir> to sign with the retiring key, or --lost-current-key --confirm-recovery when the old key is lost), then commit project/critical-human-proof.json and evidence/trust-anchor-rotations.ndjson.` : ""}` });
+             }
+           }
+@@ -659,15 +664,15 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+         writeRepoJson(root, requestPath, request);
+         const noteArg = startedNote === null ? "" : ` --started-note ${JSON.stringify(startedNote)}`;
+         const poCommand = poSignBlock("PO signs the feature acceptance", root, requestPath);
+-        const acceptancePurpose = signatureHandoverPurpose({ kind: "feature-acceptance", language: state.continuity?.runtime?.humanFacingLanguage });
++        const acceptancePurpose = signatureHandoverPurpose({ kind: "feature-acceptance", language: state.continuity?.runtime?.humanFacingLanguage, criticDisposition });
+         const awaitSignature = closeSignatureWait(root, proofPath, poCommand);
+         const lead = refused ?? (humanAcceptance === null ? "" : "The answer given with --human-acceptance was not recorded: in signature mode no sentence is an acceptance, only the PO's signature is. ");
+-        return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. Checks still open: ${askedChecks.join("; ")}.`,
++        return stopResult("acceptance", code, `${lead}Product acceptance of the feature package ${featureId} at candidate ${candidateHead} needs the PO's signature (this project's approval mode is signature). The candidate Verify has passed for this candidate. ${criticDispositionSentence(criticDisposition)}${criticDisposition === null ? "" : " "}Checks still open: ${askedChecks.join("; ")}.`,
+           `${refused === null ? "" : `${refused} `}${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it and do not change the tree. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. Tell the human in one line how you really started or opened the delivered result and what it showed (or that you could not and why); if you want that line in the signed card, rerun this command first with --started-note "<that one line>" (and --open-checks "<check; check>" for a check you know is missing), which prints a new request. The signature is the PO's, never the agent's: first state signaturePurpose to the PO, then hand the PO awaitSignature.poNow (containing the copy-safe sign-intent block in poCommand, never re-typed or joined into one line -- it signs the request ${requestPath}, shows the feature, the candidate, the open checks and the note, and writes the proof to ${proofPath}), start awaitSignature.waitAction (proof-wait.mjs --proof ${proofPath}, never asking the PO to report back), and once ${proofPath} is present rerun the identical command with the proof added: ${rerun(again)}${named}${noteArg} --acceptance-proof ${proofPath}. If the human does not accept, no signature is needed: rerun the identical command with ${rerun(again)}${named} --human-decline "<the human's literal answer>"; the feature then returns to a correction round without reopening the design. The signature names this candidate commit and tree: do not commit or change the tree between the signature and the rerun.`,
+           { acceptanceRequest: requestPath, poCommand, signaturePurpose: acceptancePurpose, awaitSignature, verify: verifyReport });
+       }
+       if (accepted === null) {
+-        return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true }),
++        return stopResult("acceptance", "ONESHOT-ACCEPTANCE-REQUIRED", acceptanceQuestion({ featureId, candidate: candidateHead, openChecks: askedChecks, form: yesForm, verifyPassed: true, criticDisposition }),
+           `${verifyStatement} The evidence is written but not committed (${verifyPath}; the feature package manifest moved to completed): do not commit it. ${RERUN_KEEPS_VERIFY} so leave the tree as it is. In the same message, say in one line how you really started or opened the delivered result and what it showed, whatever kind of result it is, or say plainly that you could not and why, and then also name it with --open-checks. Ask the human exactly this one sentence in the chat (reason above), then ${bothWays} If a check you know about is missing from the sentence (for example a real device check), first rerun with --open-checks "<check; check>" so the sentence names it, then ask. The answer is recorded in the feature's acceptance record as an attribution record; nothing is signed.`, { verify: verifyReport });
+       }
+       // C22 (CGR-06): after the Verify and the package moves, so the Verify ran on the tree the candidate names; the record then travels in the one close commit (specs/<feature>).
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index cab79768f..484cc9381 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -10,13 +10,13 @@ import { tmpdir } from "node:os";
+ import { dirname, join } from "node:path";
+ import { finishFeature, oneShotClose } from "./finish-feature.mjs";
+ import { gateChangeAcknowledgementRepair } from "../lib/gate-definition-changes.mjs";
+-import { canonical } from "../lib/po-approval-proof.mjs";
++import { canonical, createPoApprovalIntent } from "../lib/po-approval-proof.mjs";
+ import { readHumanApprovalMode } from "../lib/critical-human-proof-policy-read.mjs";
+ import { humanCommandLine } from "../lib/human-command-render.mjs";
+ import { renderPoTerminalCommand } from "../lib/copy-safe-command.mjs";
+ import { validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+ import { closeSbom } from "../lib/sbom-close.mjs";
+-import { applyAcceptanceSection, describeFeatureAcceptanceRequest, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
++import { applyAcceptanceSection, createFeatureAcceptanceRequest as d1CreateRequest, describeFeatureAcceptanceRequest, readAcceptanceRecord, renderAcceptanceSection } from "../lib/close-acceptance-record.mjs";
+ import { syncPublicCurrentState } from "./pipeline-state.mjs";
+ import { buildAuditBundle, planAuditBundle, verifyAuditBundleSync } from "../lib/audit-bundle.mjs";
+ import { prepareAuditProofFollowUp } from "../lib/audit-proof-collection.mjs";
+@@ -3099,3 +3099,88 @@ test("C66-CM F28: the close writes one backlog item per open minor into the one
+     assert.match(result.openMinors, /2 open/u);
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
++
++// ---- C68 D1 (two signatures at the end; AC-264 is the closest existing accepted criterion, Spec unchanged): the acceptance names a reduced-assurance Critic disposition, in its card and in its signed binding ----
++// Written from the PO decision (docs/adr/draft-two-signatures-at-the-end.md, Decision 3 and 4) before the producer existed. No separate acknowledgement signature is asked any more.
++const D1_DISPOSITION = Object.freeze({ schema: "pipeline.close-critic-disposition.v1", packetId: "1".repeat(32), criticReceiptSha256: "a".repeat(64), route: "caller-authored", independence: "caller-authored-fallback", reason: "no-source-return", reviewPass: true, openFindings: 0 });
++const D1_CANDIDATE = Object.freeze({ commit: "a".repeat(40), tree: "b".repeat(40) });
++const D1_REQUEST_BASE = Object.freeze({ featureId: "feature-abc", candidate: D1_CANDIDATE, criticCourseKey: null, openChecks: [STANDING_CHECK], startedNote: null });
++
++test("C68-D1 SIG: an acceptance request without a disposition keeps the keys and the subject digest it always had, so an older signed acceptance still verifies; a disposition adds one key and changes the digest", () => {
++  const plain = d1CreateRequest(D1_REQUEST_BASE);
++  assert.deepEqual(Object.keys(plain), ["schema", "intentSha256", "approvalIntent", "featureId", "criticCourseKey", "openChecks", "startedNote", "candidate"]);
++  const oldSubject = createHash("sha256").update(canonical({ schema: "pipeline.feature-acceptance-request.v1", featureId: "feature-abc", criticCourseKey: null, openChecks: [STANDING_CHECK], startedNote: null })).digest("hex");
++  const oldIntent = createPoApprovalIntent({ kind: "feature-acceptance", featureId: "feature-abc", planSha256: oldSubject, specSha256: oldSubject, candidate: D1_CANDIDATE, policyRevision: "feature-acceptance-1", subjectSha256: oldSubject, decision: "accept-feature" });
++  assert.equal(plain.intentSha256, oldIntent.sha256, "the intent digest of a request without a disposition is the one the earlier plugin computed");
++  assert.equal(d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: null }).intentSha256, plain.intentSha256, "an explicit null is the same request");
++  const named = d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: D1_DISPOSITION });
++  assert.deepEqual(named.criticDisposition, D1_DISPOSITION, "the binding carries the disposition");
++  assert.notEqual(named.intentSha256, plain.intentSha256, "the signature covers the disposition");
++  assert.equal(d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: { ...D1_DISPOSITION, route: "somewhere-else" } }), null, "a disposition outside the closed shape builds no request");
++  assert.equal(d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: { ...D1_DISPOSITION, extra: 1 } }), null);
++});
++
++test("C68-D1 SIG: the signer is shown the disposition (round, route, reason, open findings) and a request whose disposition was changed after it was written describes nothing", () => {
++  const named = d1CreateRequest({ ...D1_REQUEST_BASE, criticDisposition: D1_DISPOSITION });
++  const described = describeFeatureAcceptanceRequest(named, named.intentSha256);
++  assert.notEqual(described, null);
++  const text = described.lines.join("\n");
++  assert.match(text, /Critic round: 1{32}/u); assert.match(text, /Critic route: caller-authored/u); assert.match(text, /assurance is reduced because/u); assert.match(text, /open findings: 0/u);
++  assert.equal(describeFeatureAcceptanceRequest({ ...named, criticDisposition: { ...D1_DISPOSITION, openFindings: 3 } }, named.intentSha256), null, "a changed disposition no longer re-derives to the signed digest");
++  assert.equal(describeFeatureAcceptanceRequest({ ...named, criticDisposition: undefined }, named.intentSha256), null, "a dropped disposition no longer re-derives either");
++  assert.doesNotMatch(describeFeatureAcceptanceRequest(d1CreateRequest(D1_REQUEST_BASE), d1CreateRequest(D1_REQUEST_BASE).intentSha256).lines.join("\n"), /Critic route/u, "a full native Critic adds no text");
++});
++
++test("C68-D1 SIG: signature mode with a caller-authored Critic: the card and the request name the disposition, the signed record keeps it, a rerun finds the acceptance, and another disposition asks again", () => {
++  const f = signatureFixture();
++  try {
++    const deps = (disposition) => ({ runCommand: f.runner, criticDispositionFn: () => disposition });
++    const asked = oneShotClose(f.input, deps(D1_DISPOSITION));
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", JSON.stringify(asked).slice(0, 400));
++    const requestPath = requestPathOf(asked.stop);
++    const request = JSON.parse(readFileSync(join(f.root, requestPath), "utf8"));
++    assert.deepEqual(request.criticDisposition, D1_DISPOSITION, "the request file binds the disposition");
++    assert.match(asked.signaturePurpose.text, /caller-authored/u, "the purpose text names the route");
++    assert.match(asked.signaturePurpose.text, /1{32}/u, "the purpose text names the round");
++    assert.match(asked.signaturePurpose.text, /reduced/u);
++    assert.match(asked.stop.reason, /caller-authored/u, "the stop reason says what the signature accepts");
++    const signed = signAcceptance(f, requestPath);
++    const passed = oneShotClose({ ...f.input, acceptanceProof: signed.proofPath }, deps(D1_DISPOSITION));
++    assert.equal(passed.status, "commit-required", JSON.stringify(passed).slice(0, 500));
++    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").criticDisposition, D1_DISPOSITION, "the record keeps the disposition next to the acceptance");
++    assert.deepEqual(JSON.parse(readFileSync(join(f.root, SIG_REQUEST_EVIDENCE), "utf8")).criticDisposition, D1_DISPOSITION, "the tracked copy of the request binds it");
++    rewindClose(f);
++    const again = oneShotClose(f.input, deps(D1_DISPOSITION));
++    assert.equal(again.status, "commit-required", "the rerun finds the signed acceptance of this very disposition");
++    rewindClose(f, { onlyOwn: true });
++    const other = oneShotClose(f.input, deps({ ...D1_DISPOSITION, packetId: "2".repeat(32) }));
++    assert.equal(other.stop?.code, "ONESHOT-ACCEPTANCE-SIGNATURE-REQUIRED", "an acceptance of another Critic round does not cover this one: it asks again");
++    assert.notEqual(requestPathOf(other.stop), requestPath);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C68-D1 SIG: a full native isolated Critic adds nothing to the request or the card; the request is the one signed before", () => {
++  const f = signatureFixture();
++  try {
++    const asked = oneShotClose(f.input, { runCommand: f.runner, criticDispositionFn: () => null });
++    const request = JSON.parse(readFileSync(join(f.root, requestPathOf(asked.stop)), "utf8"));
++    assert.equal(Object.hasOwn(request, "criticDisposition"), false);
++    assert.doesNotMatch(asked.signaturePurpose.text, /caller-authored|reduced/u);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C68-D1 SIG: chat mode names the disposition in the question and records it with the answer; an answer recorded for another disposition asks again", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const deps = (disposition) => ({ runCommand: f.runner, criticDispositionFn: () => disposition });
++    const asked = oneShotClose(f.input, deps(D1_DISPOSITION));
++    assert.equal(asked.stop.code, "ONESHOT-ACCEPTANCE-REQUIRED", JSON.stringify(asked).slice(0, 300));
++    assert.match(asked.stop.reason, /caller-authored/u); assert.match(asked.stop.reason, /1{32}/u);
++    const accepted = oneShotClose({ ...f.input, humanAcceptance: "yes, I accept" }, deps(D1_DISPOSITION));
++    assert.equal(accepted.status, "commit-required", JSON.stringify(accepted).slice(0, 400));
++    assert.deepEqual(readAcceptanceRecord(f.root, "feature-abc").criticDisposition, D1_DISPOSITION);
++    rewindClose(f);
++    const other = oneShotClose(f.input, deps({ ...D1_DISPOSITION, openFindings: 2 }));
++    assert.equal(other.stop?.code, "ONESHOT-ACCEPTANCE-REQUIRED", "a record of another disposition is not this acceptance");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
+index baa6a98d5..8a841b4dd 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-1.mjs
+@@ -225,7 +225,7 @@ export const PIPELINE_STATE_COMMANDS = Object.freeze([
+   "inspect", "update-public-handover", "rebind-approval",
+   "set-feature", "submit-plan", "cancel-submitted-plan", "cancel-mixed-plan-state", "present-plan", "approve-plan", "reopen-design", "prepare-seal", "recapture-design-input", "seal-plan-approval",
+   "retire-enrollment", "activate-enrollment", "inspect-enrollment-retirement",
+-  "set-phase", "set-gate-estimate", "revoke-plan", "bind-plan-spec", "approve-push", "approve-residual-acceptance", "approve-critic-acknowledgement", "approve-spec-addendum", "approve-gate-change-acknowledgement", "approve-maintenance-red-check",
++  "set-phase", "set-gate-estimate", "revoke-plan", "bind-plan-spec", "approve-push", "approve-residual-acceptance", "approve-critic-acknowledgement", "approve-spec-addendum", "approve-gate-change-acknowledgement", "approve-maintenance-red-check", "render-signing-request",
+   "materialize-push-threat-model", "prepare-push-subject", "close-feature", "discard-feature", "approve-deploy",
+   "consume-deploy", "clear-deploy", "po-authority-rebind-plan", "po-authority-rebind-apply",
+   "po-authority-acknowledge-plan", "po-authority-acknowledge-apply",
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+index 52ff2e13d..cd5210b03 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs
+@@ -6,7 +6,8 @@ import { dirname, join, resolve } from "node:path";
+ import { awaitSignatureFields } from "../lib/signed-proof-wait.mjs";
+ import { fileURLToPath } from "node:url";
+ import { validateContinuityState } from "../lib/continuity-state.mjs";
+-import { AGENT_RESULT_ONLY_RECONCILE_BASIS, isCriticalProofConsumedPrivately, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
++import { AGENT_RESULT_ONLY_RECONCILE_BASIS, isCriticalProofConsumedPrivately, readPrivateApprovals, resolveCriticalApprovalCommonDir, writeCriticalApproval } from "../lib/critical-action-authorization.mjs";
++import { readMachineOperatorLabel } from "../lib/machine-plane.mjs";
+ import { runConfigureVerifyReplaceRoute } from "../lib/verify-replacement.mjs";
+ import { derivePlanLifecycle, sha256CanonicalJson } from "../lib/plan-spec-state-v2.mjs";
+ import { inventoryFeaturePackages, planFeaturePackageBootstrap, planFeaturePackageReconcile, planFeaturePackageTransition, reconcilePlanIsResultOnly, validateFeaturePackage } from "../lib/feature-package-topology.mjs";
+@@ -802,6 +803,54 @@ const EXTERNAL_PATH_CAUSE_HINTS = {
+   "unreadable": " Cause: unreadable. A proof path does not exist or cannot be resolved. Repair: wait until the signing step has written the file, or correct the path to the one it printed.",
+ };
+ 
++/**
++ * C68 D1 (X2; EL-36 stays intact): the label an approval verb records. The explicit `--by` wins; without it the name the PO recorded ONCE for this machine and user (`set-operator-label`, the machine plane)
++ * is used, so a later approval of the same signer never asks for the actor name again. Only that PO-supplied label is ever used: never Git's user.name and never a value the agent invented.
++ * Returns null when there is neither (the verb then refuses as before and the agent asks the PO).
++ */
++export function approverLabel(by, deps = {}) {
++  if (typeof by === "string" && !isBlank(by)) return by;
++  const stored = readMachineOperatorLabel({ homedirFn: deps.homedirFn });
++  return typeof stored === "string" && stored !== "" ? stored : null;
++}
++
++/** C68 D1 (X2): `parseExactFlags` needs every named flag present, so `--by` is named only when the caller passed it; without it the stored label (approverLabel) stands in, or the verb refuses as before. */
++export const flagNamesWithOptionalBy = (names, rest) => (rest.includes("--by") ? names : names.filter((name) => name !== "by"));
++
++/**
++ * C68 D1 (X4): the approval of `kind` already recorded under exactly this verified proof, or null. A re-call of a recording verb whose proof was consumed by that very approval (same kind, same request digest:
++ * the proof only verified for this request) answers "already recorded" and changes nothing. A proof that is consumed without such a record (a burned proof) or by another request stays a replay refusal.
++ */
++export function approvalRecordedUnderProof({ common, kind, proof }) {
++  if (typeof proof?.proofSha256 !== "string") return null;
++  return readPrivateApprovals(common, kind).find((envelope) => envelope?.approval?.criticalProof?.proofSha256 === proof.proofSha256) ?? null;
++}
++
++/**
++ * C68 D1 (R14/A7): after CRITICAL-ACTION-PROOF-EXPIRED the signature's four scratch mirrors (request, proof, authority, signer; one fixed name per repository and kind) are set aside, renamed with the suffix
++ * `.expired-<ms>` and never deleted, so the next wait cannot see the expired signature as the awaited proof (the Antigravity run signed twice because of it). Any other code moves nothing; returns the new paths.
++ */
++export function setAsideExpiredMirrors({ dir, kind, code, nowMs = Date.now() }) {
++  const moved = [];
++  if (code !== "CRITICAL-ACTION-PROOF-EXPIRED") return moved;
++  try {
++    const common = defaultGitCommonDir(dir);
++    const mirror = common.ok ? criticalScratchArtifactPaths(dir, common.path, kind) : null;
++    if (mirror === null) return moved;
++    for (const role of ["request", "proof", "authority", "signer"]) {
++      const path = mirror[role];
++      if (typeof path !== "string" || !existsSync(path)) continue;
++      try { renameSync(path, `${path}.expired-${nowMs}`); moved.push(`${path}.expired-${nowMs}`); } catch { /* a mirror that cannot be moved stays and the wait reports it stale */ }
++    }
++  } catch { /* nothing to set aside */ }
++  return moved;
++}
++
++/** The sentence a refusal appends after `setAsideExpiredMirrors` moved something (the set-aside runs here, in the one place every recording verb calls); empty when nothing moved. */
++export function expiredMirrorNote({ dir, kind, code }) {
++  return setAsideExpiredMirrors({ dir, kind, code }).length === 0 ? "" : "The expired signature's scratch mirrors were set aside (renamed *.expired-*, not deleted), so the next signing request and its wait start clean.";
++}
++
+ /** C67 TB2: `cause` is the typed trigger the CRITICAL-PROOF-EXTERNAL-PATH refusal carried (`verified.cause`); it adds the one repair for that trigger. */
+ export function criticalProofRefusalHint(code, renewal = "", mirror = null, cause = undefined) {
+   const base = criticalProofRefusalBase(code, renewal, mirror);
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+index 80dee6b61..3fce9b386 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs
+@@ -40,19 +40,20 @@ import { verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
+ import { committedGlobalChatHumanApproval, inspectSelectedPlanProfile, securityScannerEntryCheck } from "./pipeline-state-c34-5.mjs";
+ import { PO_ACK_APPLY_CONFIRMATION_TOKEN } from "./pipeline-state-c34-8.mjs";
+ import { PLAN_APPROVAL_BRIEFING_CHANGE_KEYS, PLAN_APPROVAL_BRIEFING_KEYS, PLAN_APPROVAL_BRIEFING_SCOPE_KEYS, checkPreparedSealPlan } from "./pipeline-state-c34-9.mjs";
+-import { PLAN_APPROVAL_BRIEFING_CHANGE_KINDS, criticalProofRefusalHint } from "./pipeline-state-c34-11.mjs";
++import { PLAN_APPROVAL_BRIEFING_CHANGE_KINDS, approvalRecordedUnderProof, approverLabel, criticalProofRefusalHint, expiredMirrorNote, flagNamesWithOptionalBy } from "./pipeline-state-c34-11.mjs";
+ 
+ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps }) {
+   const kind = CRITIC_ACKNOWLEDGEMENT_KIND;
+-  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-critic-acknowledgement refused (${code}).${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
++  const refuse = (code, detail = "", cause = undefined) => { console.error(`Error: approve-critic-acknowledgement refused (${code}).${detail ? ` ${detail}` : ""}${criticalProofRefusalHint(code, " When its window has passed, run this command again without the proof flags to get a fresh one.", null, cause)}`); return 2; };
+   const configured = criticalProofWaiverFor(dir, kind);
+   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
+   const waived = configured.waived === true;
+   // C21B: leaving all three proof flags out asks for the signing command, the same answer blank values get below; a partial set stays an error.
+   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
+-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by", "critic-packet"] : ["by", "critic-packet", "proof-request", "proof-authority", "proof"]));
++  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by", "critic-packet"] : ["by", "critic-packet", "proof-request", "proof-authority", "proof"], rest)));
+   const flags = parsed.value ?? {};
+-  if (!parsed.ok || isBlank(flags.by) || isBlank(flags["critic-packet"])) {
++  const by = approverLabel(flags.by, deps); // C68 D1 (X2)
++  if (!parsed.ok || by === null || isBlank(flags["critic-packet"])) {
+     console.error("Error: approve-critic-acknowledgement requires --by and --critic-packet and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
+     return 2;
+   }
+@@ -86,27 +87,33 @@ export function runApproveCriticAcknowledgement({ dir, rest, base, now, deps })
+       console.log(JSON.stringify({ schema: "pipeline.critic-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run acknowledgeCommand unchanged and the identical close command again")}` }),
+-        acknowledgeCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-critic-acknowledgement", "--by", flags.by, "--critic-packet", packetId, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
++        acknowledgeCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-critic-acknowledgement", "--by", by, "--critic-packet", packetId, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
+     } catch { /* the refusal below still names the missing flags */ }
+     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
+   }
+   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
+-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
++  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
+   const priorConsumption = base.criticalProofConsumption;
+   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
+   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
+-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
+-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, packetId, criticReceiptSha256: subject.criticReceiptSha256,
++    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
++    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
++    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
++    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
++    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
++    return 0;
++  }
++  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, packetId, criticReceiptSha256: subject.criticReceiptSha256,
+     independence: subject.independence, criticalProof: verified.proof };
+   if (waived) {
+     // Chat mode is always an attributed, unattested approval carrying the live waiver source (mirrors the reconcile and residual records).
+     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
+-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
++    approval.humanApproval = chatAttributionRecord({ kind, by });
+   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
+   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
+   if (!stored.ok) return refuse(stored.code);
+-  console.log(`Caller-authored Critic acknowledged by "${flags.by}" for packet ${packetId} and commit ${candidate.commit} (critic receipt ${subject.criticReceiptSha256}); run the identical close command again.`);
++  console.log(`Caller-authored Critic acknowledged by "${by}" for packet ${packetId} and commit ${candidate.commit} (critic receipt ${subject.criticReceiptSha256}); run the identical close command again.`);
+   return 0;
+ }
+ 
+@@ -122,9 +129,10 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
+   const waived = configured.waived === true;
+   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
+-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by", "addendum"] : ["by", "addendum", "proof-request", "proof-authority", "proof"]));
++  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by", "addendum"] : ["by", "addendum", "proof-request", "proof-authority", "proof"], rest)));
+   const flags = parsed.value ?? {};
+-  if (!parsed.ok || isBlank(flags.by) || isBlank(flags.addendum)) {
++  const by = approverLabel(flags.by, deps); // C68 D1 (X2)
++  if (!parsed.ok || by === null || isBlank(flags.addendum)) {
+     console.error("Error: approve-spec-addendum requires --by (the label the PO gave for this command) and --addendum specs/<feature>/spec-addendum-<NN>.md and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
+     return 2;
+   }
+@@ -155,30 +163,36 @@ export function runApproveSpecAddendum({ dir, rest, base, now, deps }) {
+       console.log(JSON.stringify({ schema: "pipeline.spec-addendum-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged")}` }),
+-        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-spec-addendum", "--by", flags.by, "--addendum", subject.addendumPath, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
++        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-spec-addendum", "--by", by, "--addendum", subject.addendumPath, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
+     } catch { /* the refusal below still names the missing flags */ }
+     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
+   }
+   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
+-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
++  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
+   const priorConsumption = base.criticalProofConsumption;
+   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
+   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
+-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
++    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
++    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
++    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
++    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
++    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
++    return 0;
++  }
+   const mode = verified.proof === null ? "chat-attributed-unattested" : "signature";
+-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, ...subject, subjectSha256, criticalProof: verified.proof };
++  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, ...subject, subjectSha256, criticalProof: verified.proof };
+   if (waived) {
+     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
+-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
++    approval.humanApproval = chatAttributionRecord({ kind, by });
+   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
+-  const bytes = specAddendumApprovalBytes({ subject, candidate, subjectSha256, approvedBy: flags.by, approvedAt, mode, proofSha256: verified.proof?.proofSha256 ?? null });
++  const bytes = specAddendumApprovalBytes({ subject, candidate, subjectSha256, approvedBy: by, approvedAt, mode, proofSha256: verified.proof?.proofSha256 ?? null });
+   const recordPath = specAddendumApprovalPath(featureId, bytes);
+   try { mkdirSync(join(root, dirname(recordPath)), { recursive: true }); writeFileSync(join(root, recordPath), bytes, { flag: "wx", mode: 0o644 }); }
+   catch (error) { return refuse("SPEC-ADDENDUM-RECORD-WRITE", `${recordPath} could not be created (${error?.code ?? "error"})`); }
+   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
+   if (!stored.ok) { try { unlinkSync(join(root, recordPath)); } catch { /* created above */ } return refuse(stored.code); }
+-  console.log(`Spec addendum ${subject.addendumPath} approved by "${flags.by}" (${mode}) at commit ${candidate.commit}. `
++  console.log(`Spec addendum ${subject.addendumPath} approved by "${by}" (${mode}) at commit ${candidate.commit}. `
+     + `Next: node ${join(dirname(fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url))), "./register-feature-package.mjs")} --root ${root} --add-spec-addendum ${recordPath}, `
+     + "commit the record, the addendum entry and the manifest together, then hand the correction to the Goldfish with the addendum in its context; the next Critic round is a delta round.");
+   return 0;
+@@ -197,9 +211,10 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
+   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
+   const waived = configured.waived === true;
+   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
+-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"]));
++  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"], rest)));
+   const flags = parsed.value ?? {};
+-  if (!parsed.ok || isBlank(flags.by)) {
++  const by = approverLabel(flags.by, deps); // C68 D1 (X2): the name the PO recorded once for this machine stands in for --by; never invented (EL-36)
++  if (!parsed.ok || by === null) {
+     console.error("Error: approve-gate-change-acknowledgement requires --by (the label the PO gave for this command) and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
+     return 2;
+   }
+@@ -228,26 +243,32 @@ export function runApproveGateChangeAcknowledgement({ dir, rest, base, now, deps
+       console.log(JSON.stringify({ schema: "pipeline.gate-change-acknowledgement-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and the identical close command again")}` }),
+-        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-gate-change-acknowledgement", "--by", flags.by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
++        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-gate-change-acknowledgement", "--by", by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
+     } catch { /* the refusal below still names the missing flags */ }
+     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
+   }
+   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
+-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
++  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
+   const priorConsumption = base.criticalProofConsumption;
+   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
+   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
+-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
+-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, rangeBase: subject.rangeBase,
++    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
++    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
++    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
++    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
++    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
++    return 0;
++  }
++  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, rangeBase: subject.rangeBase,
+     changesSha256: subject.changesSha256, changes: subject.changes, subjectSha256, label: "acknowledged after the fact", criticalProof: verified.proof };
+   if (waived) {
+     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
+-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
++    approval.humanApproval = chatAttributionRecord({ kind, by });
+   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
+   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
+   if (!stored.ok) return refuse(stored.code);
+-  console.log(`Gate-definition changes acknowledged by "${flags.by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.changes.length} change(s) of feature ${featureId} up to commit ${candidate.commit}; run the identical close command again.`);
++  console.log(`Gate-definition changes acknowledged by "${by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.changes.length} change(s) of feature ${featureId} up to commit ${candidate.commit}; run the identical close command again.`);
+   return 0;
+ }
+ 
+@@ -263,9 +284,10 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
+   if (configured.code !== null && configured.code !== undefined) return refuse(configured.code);
+   const waived = configured.waived === true;
+   const proofOmitted = !["--proof-request", "--proof-authority", "--proof"].some((flag) => rest.includes(flag));
+-  const parsed = parseExactFlags(rest, new Set(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"]));
++  const parsed = parseExactFlags(rest, new Set(flagNamesWithOptionalBy(waived || proofOmitted ? ["by"] : ["by", "proof-request", "proof-authority", "proof"], rest)));
+   const flags = parsed.value ?? {};
+-  if (!parsed.ok || isBlank(flags.by)) {
++  const by = approverLabel(flags.by, deps); // C68 D1 (X2): the name the PO recorded once for this machine stands in for --by; never invented (EL-36)
++  if (!parsed.ok || by === null) {
+     console.error("Error: approve-maintenance-red-check requires --by (the label the PO gave for this command) and, when critical proof is enabled, exactly --proof-request/--proof-authority/--proof.");
+     return 2;
+   }
+@@ -291,26 +313,32 @@ export function runApproveMaintenanceRedCheck({ dir, rest, base, now, deps }) {
+       console.log(JSON.stringify({ schema: "pipeline.maintenance-red-check-signing.v1", status: "signature-required", code: "CRITICAL-PROOF-FLAGS-PROOF-REQUIRED",
+         signatureCommand: { ...rendered, kind, subjectSha256, subject, candidate, expiresAt, requiresPoApproval: true, executionBoundary: "attended-external-terminal", executed: false },
+         ...(waiting === null ? {} : { ...waiting, afterSigning: `${waiting.afterSigning.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and generate the maintenance binding again")}` }),
+-        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-maintenance-red-check", "--by", flags.by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
++        recordCommand: { executable: process.execPath, argv: [fileURLToPath(new URL("./pipeline-state.mjs", import.meta.url)), "approve-maintenance-red-check", "--by", by, "--proof-request", mirror?.request ?? "<proof-request>", "--proof-authority", mirror?.authority ?? "<proof-authority>", "--proof", mirror?.proof ?? "<proof>"],
+           note: mirror === null ? "run after the PO signed; the three proof paths are printed by the signing step" : "run unchanged once the proof is there; the three paths are the repository mirror the signing step writes" } }));
+     } catch { /* the refusal below still names the missing flags */ }
+     return refuse("CRITICAL-PROOF-FLAGS-PROOF-REQUIRED");
+   }
+   const verified = verifyCriticalHumanProof({ dir, state: base, kind, candidate, subject, flags, now: approvedAt, required: true });
+-  if (!verified.ok) return refuse(verified.code, "", verified.cause);
++  if (!verified.ok) return refuse(verified.code, expiredMirrorNote({ dir, kind, code: verified.code }), verified.cause);
+   const priorConsumption = base.criticalProofConsumption;
+   if (priorConsumption !== undefined && (!Array.isArray(priorConsumption) || priorConsumption.some((entry) => !entry || typeof entry !== "object" || typeof entry.proofSha256 !== "string"))) return refuse("CRITICAL-PROOF-CONSUMPTION-INVALID");
+   if (verified.proof !== null && ((Array.isArray(priorConsumption) ? priorConsumption : []).some((entry) => entry.proofSha256 === verified.proof.proofSha256)
+-    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) return refuse("CRITICAL-PROOF-REPLAY");
+-  const approval = { approvedBy: flags.by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, approvalSha256: subject.approvalSha256,
++    || isCriticalProofConsumedPrivately(common, verified.proof.proofSha256))) {
++    // C68 D1 (X4): the same proof for the identical request is the approval already recorded: say so, exit 0, change nothing. A burned proof (consumed without a record) or any other request stays a replay refusal.
++    const already = approvalRecordedUnderProof({ common, kind, proof: verified.proof });
++    if (already === null) return refuse("CRITICAL-PROOF-REPLAY");
++    console.log(`${kind}: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" at ${already.approvedAt ?? already.approval?.approvedAt ?? "an earlier time"} under this very proof for this identical request); nothing was changed.`);
++    return 0;
++  }
++  const approval = { approvedBy: by, approvedAt, forCommit: candidate.commit, forTree: candidate.tree, featureId, approvalSha256: subject.approvalSha256,
+     checksSha256: subject.checksSha256, checks: subject.checks, subjectSha256, label: MAINTENANCE_ACK_LABEL, criticalProof: verified.proof };
+   if (waived) {
+     approval.criticalProofWaiver = { ...(verified.waived ?? {}), kind, mode: "chat-attributed-unattested" };
+-    approval.humanApproval = chatAttributionRecord({ kind, by: flags.by });
++    approval.humanApproval = chatAttributionRecord({ kind, by });
+   } else if (verified.waived !== undefined) approval.criticalProofWaiver = verified.waived;
+   const stored = writeCriticalApproval({ gitCommonDir: common, kind, approval, consumedAt: approvedAt });
+   if (!stored.ok) return refuse(stored.code);
+-  console.log(`Red maintenance check(s) acknowledged by "${flags.by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.checks.length} check(s) of feature ${featureId} at commit ${candidate.commit}; generate the maintenance binding again.`);
++  console.log(`Red maintenance check(s) acknowledged by "${by}" (${verified.proof === null ? "chat-attributed-unattested" : "signature"}) for ${subject.checks.length} check(s) of feature ${featureId} at commit ${candidate.commit}; generate the maintenance binding again.`);
+   return 0;
+ }
+ 
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+index 4d7e00560..e0bbc7e62 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs
+@@ -7,7 +7,6 @@ import { featureIdProblem } from "../lib/feature-id.mjs";
+ import { dirname, join, resolve, sep } from "node:path";
+ import { DESIGN_REVIEW_OBSERVATION_RUNNERS, isHostObservedDesignReview, parseDesignReviewReceipt } from "../lib/design-review-receipt.mjs";
+ import { createDesignApprovalBinding, createDesignApprovalRequest } from "../lib/design-approval-binding.mjs";
+-import { criticRunnerFromEnv, probeCriticRoute } from "../lib/critic-route-assurance.mjs";
+ import { inspectApprovedDesignDecisionBindings } from "../lib/design-decision-bindings.mjs";
+ import { entryGateRepair, renderImplementationEntryGate, runImplementationEntryGate } from "../lib/implementation-entry-gate.mjs";
+ import { commandText as proofCommandText, proofWaitCommand } from "../lib/signed-proof-wait.mjs";
+@@ -796,11 +795,10 @@ export function handleStateVerb_7(sCtx) {
+  * It lives here, not in lib/pipeline-state-plan-approval-core.mjs: that module is in the guard kernel's import closure (GMWKC01), this script is not. Never throws.
+  */
+ export function criticFallbackAckForPresentation(deps) {
+-  try {
+-    const { env, criticReceiptPath, criticReceiptReadText } = deps !== null && typeof deps === "object" ? deps : {};
+-    const probed = probeCriticRoute({ runner: criticRunnerFromEnv(env ?? process.env), receiptPath: criticReceiptPath, readText: criticReceiptReadText });
+-    return probed.criticFallbackAck === null ? {} : { criticFallbackAck: probed.criticFallbackAck };
+-  } catch { return {}; }
++  // C68 D1 (PO decision 2026-11-27, docs/adr/draft-two-signatures-at-the-end.md; ADR-0123 Decision 2 retired): the design signature no longer carries a Critic fallback acknowledgement, so no new binding gets the
++  // key. The product-acceptance request names the Critic disposition instead. The early route probe (`probeCriticRoute`, lib/critic-route-assurance.mjs, ADR-0123 Decision 1) stays as a status warning with no signature;
++  // a binding an older run signed still carries and verifies the key (lib/design-approval-binding.mjs). Both presentation builders keep asking this one helper, so a later producer needs no new call site.
++  return {};
+ }
+ 
+ export function handleStateVerb_8(sCtx) {
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+index 0410ad2f3..9db2fe6be 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs
+@@ -26,7 +26,7 @@ import { buildRequestedGovernanceGateAction, evaluateOptInDecisionReference, pub
+ import { LEGACY_V2_RECOVERY_PLAN_FLAGS, legacyV2RecoveryApplyAction, legacyV2RecoveryPlanRecord, verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
+ import { projectV1LegacyApprovalForSpecBind, resolvePushThreatModelArtifact } from "./pipeline-state-c34-5.mjs";
+ import { currentSealDocuments, printSealRefusal, removeSealPlanFile, writeSealPlanFile } from "./pipeline-state-c34-9.mjs";
+-import { criticalProofRefusalHint } from "./pipeline-state-c34-11.mjs";
++import { approvalRecordedUnderProof, approverLabel, criticalProofRefusalHint, expiredMirrorNote, flagNamesWithOptionalBy } from "./pipeline-state-c34-11.mjs";
+ import { runApproveGateChangeAcknowledgement, runApproveMaintenanceRedCheck } from "./pipeline-state-c34-12.mjs";
+ import { syncPublicCurrentState } from "./pipeline-state-c34-13.mjs";
+ 
+@@ -253,13 +253,13 @@ export function handleStateVerb_17(sCtx) {
+         ? ["by", "remote", "destination"]
+         : ["by", "remote", "destination", "proof-request", "proof-authority", "proof"];
+       const expectedFlags = new Set([
+-        ...pushBaseFlags,
++        ...flagNamesWithOptionalBy(pushBaseFlags, rest), // C68 D1 (X2): without --by the name the PO recorded once for this machine stands in (never invented, EL-36)
+         ...(decisionReferenceRequested ? ["decision-reference"] : []),
+         ...(actionEventRequested ? ["action-event-out"] : []),
+       ]);
+       const parsed = parseExactFlags(rest, expectedFlags);
+-      const by = parsed.value?.by;
+-      if (!parsed.ok || isBlank(by)) {
++      const by = approverLabel(parsed.value?.by, deps);
++      if (!parsed.ok || by === null) {
+         console.error(pushWaived
+           ? 'Error: approve-push requires --by, --remote and --destination (gates.push_approval is "chat"; no external proof is demanded).'
+           // NVA-R37-SIGWALKIT (backlog/items/2026-08-28-agents-talk-the-po-out-of-the-
+@@ -407,7 +407,9 @@ export function handleStateVerb_17(sCtx) {
+         // Candidate 29 (Codex run 3, T3): name the one in-repository form a push admits, the exact scratch mirror.
+         const mirrorCommon = defaultGitCommonDir(dir);
+         const mirror = mirrorCommon.ok ? criticalScratchArtifactPaths(dir, mirrorCommon.path, "push") : null;
+-        console.error(`Error: approve-push refused (${verified.code}); external proof was not consumed.${criticalProofRefusalHint(verified.code, "", mirror, verified.cause)}`);
++        // C68 D1 (R14/A7): an expired signature leaves its four fixed-name scratch mirrors behind, and the next wait would see them as the awaited proof: they are set aside first.
++        const aside = expiredMirrorNote({ dir, kind: "push", code: verified.code });
++        console.error(`Error: approve-push refused (${verified.code}); external proof was not consumed.${aside === "" ? "" : ` ${aside}`}${criticalProofRefusalHint(verified.code, "", mirror, verified.cause)}`);
+         return 2;
+       }
+       const priorConsumption = base.criticalProofConsumption;
+@@ -430,6 +432,12 @@ export function handleStateVerb_17(sCtx) {
+         return 2;
+       }
+       if (verified.proof !== null && isCriticalProofConsumedPrivately(approvalCommon, verified.proof.proofSha256)) {
++        // C68 D1 (X4): the same proof for the identical push request is the approval already recorded: say so, exit 0, change nothing. A burned proof or any other request stays a replay refusal.
++        const already = approvalRecordedUnderProof({ common: approvalCommon, kind: "push", proof: verified.proof });
++        if (already !== null && already.approval?.remote === remote && already.approval?.destination === destination && already.approval?.forCommit === head.commit) {
++          console.log(`push: already recorded (approved by "${already.approval?.approvedBy ?? "unknown"}" under this very proof for remote ${remote} and destination ${destination} at commit ${head.commit}); nothing was changed.`);
++          return 0;
++        }
+         console.error("Error: approve-push refused (CRITICAL-PROOF-REPLAY); external proof was already consumed.");
+         return 2;
+       }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs b/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
+index 65564f490..20e3425f7 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state-c34-16.mjs
+@@ -32,7 +32,8 @@ import { verifyCriticalHumanProof } from "./pipeline-state-c34-4.mjs";
+ import { inspectFeatureStatus, inspectPlanLifecycle, inspectPushApproval, mixedPlanRecoveryObservation } from "./pipeline-state-c34-5.mjs";
+ import { buildInspectNextAction } from "./pipeline-state-c34-6.mjs";
+ import { inspectSealSituation } from "./pipeline-state-c34-9.mjs";
+-import { summarizePhoenixEpicHistory } from "./pipeline-state-c34-12.mjs";
++import { runApproveSpecAddendum, summarizePhoenixEpicHistory } from "./pipeline-state-c34-12.mjs";
++import { approverLabel } from "./pipeline-state-c34-11.mjs";
+ import { retainOwnedLiveDiscardBinding } from "./pipeline-state-c34-13.mjs";
+ 
+ export function handleStateVerb_22(sCtx) {
+@@ -788,8 +789,42 @@ discard-feature --by "<your name>" --reason "<why this feature is being abandone
+   Human-terminal action: the PO supplies the name and reason and runs the command
+   in the project directory. Agents must not discard to escape an implementation block.
+   This records an abandoned feature; use close-feature when the result is complete.
+-  Signed-plan proof import remains agent work; it does not delegate discard.`);
++  Signed-plan proof import remains agent work; it does not delegate discard.
++
++render-signing-request --kind spec-addendum --addendum specs/<feature>/spec-addendum-<NN>.md
++  Read-only (C68 D1, R4): prints the signing command, its purpose and the wait of a pending
++  Spec-addendum approval, with no \`approve\` in the verb and no --by. It records nothing; the
++  recording step after the proof is approve-spec-addendum, as before. The design approval is
++  printed by inspect and the product acceptance by finish-feature.mjs, both read-only already.`);
+       return 0;
+     }
+ 
+ }
++
++/**
++ * C68 D1 (R4; EL-36 stays intact): the read-only render verb for a pending Spec-addendum approval. The runner's auto-mode classifier refused `approve-spec-addendum --by ...` ("Undermining Oversight"), so the PO had to run it
++ * by hand before the signing command appeared. This verb has no `approve` in its name and takes no --by (the push gate has had the same since C66); it prints exactly what `approve-spec-addendum` prints without a proof (the signing
++ * command, the purpose, the agent's own wait, the follow-up record command), writes nothing, and exits 0. The record command carries `--by` only as the label the PO stored once for this machine, else the placeholder the agent asks the PO for.
++ */
++export function handleStateVerb_38(sCtx) {
++  const { deps, dir, now, rest, base } = sCtx;
++  const refuse = (text) => { console.error(`Error: render-signing-request refused. ${text}`); return 2; };
++  const parsed = parseExactFlags(rest, new Set(["kind", "addendum"]));
++  if (!parsed.ok || parsed.value.kind !== "spec-addendum" || isBlank(parsed.value.addendum)) {
++    return refuse("It needs --kind spec-addendum and --addendum specs/<feature>/spec-addendum-<NN>.md (the design approval is printed by inspect and the product acceptance by finish-feature.mjs, both read-only already).");
++  }
++  const waiver = criticalProofWaiverFor(dir, "spec-addendum");
++  if (waiver.code !== null && waiver.code !== undefined) return refuse(`The approval mode could not be read (${waiver.code}).`);
++  if (waiver.waived === true) return refuse("This project clears a Spec addendum in chat mode: there is no signature to render. Record it with approve-spec-addendum and the label the PO gives.");
++  const label = approverLabel(undefined, deps) ?? "<the-name-the-PO-gives>";
++  const out = []; const err = [];
++  const original = { log: console.log, error: console.error };
++  console.log = (...args) => out.push(args.join(" ")); console.error = (...args) => err.push(args.join(" "));
++  try { runApproveSpecAddendum({ dir, rest: ["--by", label, "--addendum", parsed.value.addendum], base, now, deps }); }
++  finally { console.log = original.log; console.error = original.error; }
++  const printed = out.map((line) => { try { return JSON.parse(line); } catch { return null; } }).find((value) => value?.status === "signature-required");
++  if (printed === undefined) { for (const line of err) console.error(line); return 2; }
++  for (const line of err.filter((entry) => !/refused \(CRITICAL-PROOF-FLAGS-PROOF-REQUIRED\)/u.test(entry))) console.error(line);
++  console.log(JSON.stringify({ ...printed, readOnly: true, mutation: false, verb: "render-signing-request" }));
++  return 0;
++}
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.mjs b/plugins/pipeline-core/scripts/pipeline-state.mjs
+index 388386edf..d5fa549ea 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.mjs
+@@ -44,7 +44,7 @@ import { designApprovalRequestIsSuperseded, enrollmentJournal, runClosedEvidence
+ import { STATE_AUTHORITY_OWNER_CLAIM_WHY, WRITER_COMMIT_COMMANDS, authorityRefusalFrames, criticFallbackAckForPresentation, handleStateVerb_0, handleStateVerb_2, handleStateVerb_24, handleStateVerb_3, handleStateVerb_4, handleStateVerb_6, handleStateVerb_7, handleStateVerb_8, runEnrollmentRetirement, writeAuthorityTrace } from "./pipeline-state-c34-13.mjs";
+ import { handleStateVerb_10, handleStateVerb_11, handleStateVerb_12, handleStateVerb_25, handleStateVerb_26, handleStateVerb_5, handleStateVerb_9 } from "./pipeline-state-c34-14.mjs";
+ import { handleStateVerb_13, handleStateVerb_14, handleStateVerb_15, handleStateVerb_16, handleStateVerb_17, handleStateVerb_18, handleStateVerb_19, handleStateVerb_20, handleStateVerb_21, handleStateVerb_27, handleStateVerb_28, handleStateVerb_30, handleStateVerb_32 } from "./pipeline-state-c34-15.mjs";
+-import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37 } from "./pipeline-state-c34-16.mjs";
++import { handleStateVerb_22, handleStateVerb_23, handleStateVerb_29, handleStateVerb_31, handleStateVerb_33, handleStateVerb_34, handleStateVerb_37, handleStateVerb_38 } from "./pipeline-state-c34-16.mjs";
+ export { ARCHITECTURE_IMPACT_VALUES, RECOVERY_BRIDGE_DECISION_SCHEMA, RECOVERY_BRIDGE_ISSUANCE_CUTOFF, recoveryBridgeDecisionDigest, validateRecoveryBridgeDecision } from "./pipeline-state-c34-1.mjs";
+ export { statePhaseProjectionMarker } from "./pipeline-state-c34-2.mjs";
+ export { buildLateVerifyRecoveryAction, externalPathIsOutsideRoot } from "./pipeline-state-c34-4.mjs";
+@@ -604,6 +604,7 @@ function runStateSource(argv = process.argv.slice(2), deps = {}) {
+     case "update-public-handover": { return handleStateVerb_32(sCtx); }
+     case "inspect": { return handleStateVerb_33(sCtx); }
+     case "rebind-approval": { return handleStateVerb_34(sCtx); }
++    case "render-signing-request": { return handleStateVerb_38(sCtx); }
+     case "--help":
+     case "-h":
+     case "help": { return handleStateVerb_37(sCtx); }
+diff --git a/plugins/pipeline-core/scripts/pipeline-state.test.mjs b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+index 6e7a64b7e..27be0b0c0 100644
+--- a/plugins/pipeline-core/scripts/pipeline-state.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-state.test.mjs
+@@ -4109,12 +4109,16 @@ n26Test("N26-b every gate reader admits the approved push from the private store
+ n26Test("N26-c the same proof replayed is refused, and the replay entry lives outside the tracked state", () => {
+   const fx = n26Fixture();
+   assert.equal(capturedStderr(() => run(fx.pushArgv, fx.deps)).result, 0);
++  // C68 D1 (X4) restatement at equal strictness: the identical request under the already consumed proof answers "already recorded" (exit 0) and records nothing a second time; the proof is never consumed twice
++  // (one private consumption marker before and after). A replay for any other request, or of a proof consumed without a stored approval, stays CRITICAL-PROOF-REPLAY (round-trip suite, C68-D1 X4).
++  const consumedBefore = n26Authorization.readPrivateCriticalConsumption(fx.common).length;
+   const second = capturedStderr(() => run(fx.pushArgv, fx.deps));
+-  assert.equal(second.result, 2);
+-  assert.ok(second.lines.some((line) => line.includes("CRITICAL-PROOF-REPLAY")), second.lines.join(" "));
+-  // The PO's manual `git checkout -- <state file>` used to drop the replay entry with it; now it cannot.
++  assert.equal(second.result, 0, second.lines.join(" "));
++  assert.equal(n26Authorization.readPrivateCriticalConsumption(fx.common).length, consumedBefore, "the proof is not consumed a second time");
++  // The PO's manual `git checkout -- <state file>` used to drop the replay entry with it; now it cannot: the private record still answers, and nothing is written.
+   n26Git(fx.root, "checkout", "--", "project/pipeline-state.json");
+-  assert.equal(capturedStderr(() => run(fx.pushArgv, fx.deps)).result, 2, "a reset of the tracked file must not reopen the replay");
++  assert.equal(capturedStderr(() => run(fx.pushArgv, fx.deps)).result, 0, "a reset of the tracked file must not reopen the replay");
++  assert.equal(n26Authorization.readPrivateCriticalConsumption(fx.common).length, consumedBefore);
+   assert.equal(n26Git(fx.root, "status", "--porcelain"), "");
+ });
+ 
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index 57bd86fc4..6018d93f7 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -55,7 +55,7 @@ import { basename, dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import test, { after } from "node:test";
+ 
+-import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
++import { authorizeCriticalActionCommand, authorizeCriticalPushCommand, criticalScratchArtifactPaths, describeArchitectureInheritedSourcesRequest, keyDirectoryUnsetFinding, outside, parseHumanArgs as parseHumanArgsUnguarded, persistExplicitDirectoryIntoMachinePlane, poHumanApprovalSetupCommand, readPoHumanApprovalAuthority, resolvePoKeyDirectory, runForkDispositionApproval as runForkDispositionApprovalUnguarded, runHumanApproval as runHumanApprovalUnguarded } from "./po-human-approval.mjs";
+ import { organizationArchitectureConfigIntentSha256 } from "../lib/organization-architecture-source-store.mjs";
+ import { run as runApprovalGate } from "./po-approval-gate.mjs";
+ import { canonical, createPoApprovalIntent, PO_APPROVAL_PROOF_SCHEMA, verifyPoApprovalProof } from "../lib/po-approval-proof.mjs";
+@@ -7794,3 +7794,39 @@ test("ADR-0117 rotate-trust-anchor: human-only, rotates by current-anchor signat
+   }
+ });
+ 
++// ---- C68 D1 (R14 + A17; AC-264 is the closest existing accepted criterion, Spec unchanged): nothing to paste back, and the mirrors of an expired proof are set aside before the next wait ----
++test("C68-D1 A17: every after-signing text and the collected proof say plainly that the PO pastes nothing back", async () => {
++  const { awaitSignatureFields, waitForSignedProof } = await import("../lib/signed-proof-wait.mjs");
++  const fields = awaitSignatureFields({ root: tmpdir(), proofPath: "scratch/x-proof-1.json", signCommand: "node sign-this" });
++  assert.match(fields.poNow, /do not need to report back/u, "the sentence the PO is handed keeps its pinned wording (P2-6)");
++  assert.match(fields.afterSigning, /nothing to paste back/iu, "the agent's own after-signing instruction");
++  assert.equal(fields.reportBackRequired, false);
++  const present = waitForSignedProof({ root: tmpdir(), proof: "scratch/x-proof-1.json", timeoutSeconds: 1, observe: () => ({ state: "present" }) });
++  assert.equal(present.status, "proof-present");
++  assert.equal(present.pasteBack, false, "the collected proof carries the fact");
++  assert.match(present.next, /nothing to paste back/iu);
++});
++
++test("C68-D1 R14: after an expired proof the scratch mirrors of that request are set aside (renamed, never deleted), so the next wait cannot see the old signature; any other refusal leaves them alone", async () => {
++  const { setAsideExpiredMirrors } = await import("./pipeline-state-c34-11.mjs");
++  const { observeProofFile } = await import("../lib/signed-proof-wait.mjs");
++  const repo = mkdtempSync(join(tmpdir(), "c68-d1-expired-"));
++  try {
++    execFileSync("git", ["init", "-q", repo]);
++    mkdirSync(join(repo, "scratch"), { recursive: true });
++    const common = join(repo, ".git");
++    const mirror = criticalScratchArtifactPaths(repo, common, "push");
++    for (const role of ["request", "proof", "authority", "signer"]) writeFileSync(mirror[role], JSON.stringify({ schema: role === "proof" ? "pipeline.po-approval-proof.v1" : "x" }));
++    const proofRelative = `scratch/${basename(mirror.proof)}`;
++    assert.equal(observeProofFile(repo, proofRelative).state, "present", "before: the old signature is there");
++    assert.deepEqual(setAsideExpiredMirrors({ dir: repo, kind: "push", code: "CRITICAL-ACTION-REQUEST-MISMATCH" }), [], "another refusal moves nothing");
++    assert.equal(existsSync(mirror.proof), true);
++    const moved = setAsideExpiredMirrors({ dir: repo, kind: "push", code: "CRITICAL-ACTION-PROOF-EXPIRED" });
++    assert.equal(moved.length, 4, JSON.stringify(moved));
++    for (const role of ["request", "proof", "authority", "signer"]) assert.equal(existsSync(mirror[role]), false, `${role} mirror no longer sits at the fixed name`);
++    for (const path of moved) assert.equal(existsSync(path), true, "set aside, never deleted");
++    assert.equal(observeProofFile(repo, proofRelative).state, "absent", "after: the next wait starts from an empty path");
++    assert.deepEqual(setAsideExpiredMirrors({ dir: repo, kind: "push", code: "CRITICAL-ACTION-PROOF-EXPIRED" }), [], "nothing left to move: idempotent");
++  } finally { rmSync(repo, { recursive: true, force: true }); }
++});
++
+diff --git a/plugins/pipeline-core/scripts/push-init.mjs b/plugins/pipeline-core/scripts/push-init.mjs
+index 06fe3829d..704c1f384 100644
+--- a/plugins/pipeline-core/scripts/push-init.mjs
++++ b/plugins/pipeline-core/scripts/push-init.mjs
+@@ -710,7 +710,7 @@ function drivePushInitCore({
+     // CGF-07/22: a Codex and a Claude run each spent turn after turn re-checking a signature only the human can produce.
+     // Claude greenfield report: the design step sees its own signature arrive, the push made the PO paste the output back. The same bounded wait, when the proof lands where it can be watched.
+     ...(prepare.report.awaitSignature ? { awaitSignature: prepare.report.awaitSignature } : {}),
+-    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back. ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
++    humanGate: `Hand the signature command to the human once.${prepare.report.awaitSignature ? ` Order matters: first write awaitSignature.poNow, with its command lines, into your message text; only then start awaitSignature.waitAction, in the background (a wait started before the command is in your visible text is refused with GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN). Then run awaitSignature.waitAction as awaitSignature.afterSigning says: it returns by itself when the proof arrives or its window ends, and the human reports nothing back (nothing to paste back). ${PROOF_WAIT_GIVE_UP}` : " Then end the turn."} Nothing changes until the human answers: do not re-run this driver, poll the proof by hand or repeat the request. An automatic continuation gets one line saying the push waits for the signature. Commit nothing meanwhile, a new commit voids the prepared approval.`,
+     signatureCommand: {
+       executedByDriver: false,
+       ...(prepare.report.signaturePurpose ? { purpose: prepare.report.signaturePurpose } : {}),
+diff --git a/plugins/pipeline-core/scripts/push-init.test.mjs b/plugins/pipeline-core/scripts/push-init.test.mjs
+index 0a3fc72e8..73904b11a 100644
+--- a/plugins/pipeline-core/scripts/push-init.test.mjs
++++ b/plugins/pipeline-core/scripts/push-init.test.mjs
+@@ -694,6 +694,28 @@ test("drivePushInit: a proof that can be watched is handed over with its wait ac
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
+ 
++// C68 D1 (R14 + A17; AC-264 is the closest existing accepted criterion, Spec unchanged): the push step that prints the signing command also hands over the wait in the order the guard needs, and says plainly that nothing is pasted back.
++test("C68-D1 R14 drivePushInit: the signature stop names the order (command text first, then the background wait) and that the PO pastes nothing back", async () => {
++  const { pushPrepareReport: real } = await import("./push-prepare.mjs");
++  const { awaitSignatureFields } = await import("../lib/signed-proof-wait.mjs");
++  const root = freshFixtureRoot();
++  try {
++    const watched = drivePushInit({
++      rootDir: root, by: "tester", remote: "origin", destination: "refs/heads/main",
++      satisfiabilityDeps: satisfiabilityDepsAllGreen(), prepareDeps: prepareDepsAllGreen(),
++      pushPrepareReport: (...args) => { const prepared = real(...args); prepared.report.awaitSignature = awaitSignatureFields({ root, proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: "node sign-this" }); return prepared; },
++    });
++    assert.equal(watched.outcome, "signature-required", JSON.stringify(watched));
++    assert.match(watched.humanGate, /awaitSignature\.poNow[^.]*message text/u, "the command text comes first");
++    assert.match(watched.humanGate, /only then start awaitSignature\.waitAction, in the background/u, "then the wait, in the background");
++    assert.match(watched.humanGate, /run awaitSignature\.waitAction as awaitSignature\.afterSigning says/u, "the earlier wording stays");
++    assert.match(watched.humanGate, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "the refusal an out-of-order wait meets is named");
++    assert.match(watched.humanGate, /nothing to paste back/iu);
++    assert.match(watched.awaitSignature.afterSigning, /nothing to paste back/iu);
++    assert.doesNotMatch(watched.humanGate, /exactly once/u);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
+ test("drivePushInit: precondition failure remains precondition-unmet and has no chat or signature terminal output", () => {
+   const root = freshFixtureRoot();
+   try {
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index f5301d7fc..17e5b4924 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -2252,6 +2252,49 @@ test("G20-41 (b) a send_message that the runner-written facts do not identify as
+   } finally { for (const dir of [goldfishBrain, criticBrain, bareBrain]) rmSync(dir, { recursive: true, force: true }); cleanup(fx); }
+ });
+ 
++// C68 D1 (A7; AC-264 is the closest existing accepted criterion, Spec unchanged): a Critic child that sends its verdict to a Recipient other than the host-observed parent is refused AT THE SEND with a typed repair naming the observed id,
++// so the child retries with the right id; it is never silently recorded as a caller-authored round (the Antigravity greenfield of 2026-11-27: a mistyped parent id downgraded an isolated round 3).
++test("C68-D1 A7 a verdict sent to a Recipient that is not the host-observed parent is refused at the send with the observed id, statelessly, and issues no record; the retry with the observed id issues it", async () => {
++  const fx = fixture();
++  const brain = agyBrain();
++  const wrong = "00000000-0000-4000-8000-000000000000";
++  try {
++    const admitted = admitAntigravity(fx);
++    const target = join(admitted.controlRoot, admitted.packetId, SOURCE_RETURN_FILE);
++    const refused = await agyIssue(agySendMessage(fx, brain, { recipient: wrong }));
++    assert.deepEqual([refused.status, refused.refuse, refused.observedParent, refused.sentRecipient], ["recipient-mismatch", true, AGY_PARENT, wrong], JSON.stringify(refused));
++    assert.equal((await agyIssue(agySendMessage(fx, brain, { recipient: wrong }))).refuse, true, "the hook fires twice per call and both firings agree: the refusal keeps no state");
++    assert.equal(existsSync(target), false, "nothing is recorded for a refused send");
++    const missing = await agyIssue({ ...agySendMessage(fx, brain), toolCall: { name: "send_message", args: { Message: criticReturn() } } });
++    assert.deepEqual([missing.status, missing.refuse, missing.observedParent, missing.sentRecipient], ["recipient-mismatch", true, AGY_PARENT, null], "a missing Recipient is the same failure class");
++    const retried = await agyIssue(agySendMessage(fx, brain));
++    assert.equal(retried.status, "issued", JSON.stringify(retried));
++    writeFileSync(join(fx.root, "evidence", "critic-verdict.json"), `${JSON.stringify(verdict())}\n`);
++    assert.equal(runSessionCriticFinalizerCli(["finalize", "--root", fx.root, "--request", admitted.requestPath]).output.independence, "source-issued-origin", "the round stays isolated");
++  } finally { rmSync(brain, { recursive: true, force: true }); cleanup(fx); }
++});
++
++test("C68-D1 A7 the mismatch refusal needs the Critic child, its own artifact directory and a verdict: a message without a verdict, another child or another conversation stays a silent no-op", async () => {
++  const fx = fixture();
++  const goldfishBrain = agyBrain({ typeName: "goldfish-implementor", role: "implementer" });
++  const criticBrain = agyBrain();
++  const bareBrain = agyBrain({ withDescriptor: false });
++  const wrong = "00000000-0000-4000-8000-000000000000";
++  try {
++    admitAntigravity(fx);
++    for (const [label, input] of [["a message without a verdict", agySendMessage(fx, criticBrain, { recipient: wrong, message: "The review is finished; no verdict block." })],
++      ["a non-Critic child", agySendMessage(fx, goldfishBrain, { recipient: wrong })], ["no host descriptor", agySendMessage(fx, bareBrain, { recipient: wrong })],
++      ["an artifact directory of another conversation", agySendMessage(fx, criticBrain, { recipient: wrong, artifact: join(criticBrain, AGY_PARENT) })], ["another tool", agySendMessage(fx, criticBrain, { recipient: wrong, name: "view_file" })]]) {
++      const outcome = await agyIssue(input);
++      assert.notEqual(outcome.refuse, true, label); assert.notEqual(outcome.status, "recipient-mismatch", label);
++    }
++    const { criticReturnRecipientDenial } = await import("../hooks/antigravity-pretool-guard.mjs");
++    const text = criticReturnRecipientDenial({ observedParent: AGY_PARENT, sentRecipient: wrong });
++    assert.match(text, /CRITIC-RETURN-RECIPIENT-MISMATCH/u); assert.ok(text.includes(AGY_PARENT) && text.includes(wrong), "the denial names the observed parent id and the id that was sent");
++    assert.match(text, /send the same message again/iu);
++  } finally { for (const dir of [goldfishBrain, criticBrain, bareBrain]) rmSync(dir, { recursive: true, force: true }); cleanup(fx); }
++});
++
+ test("C21B a Critic child's message without a verdict is sent back once while its packet waits, the same hook step stays refused, a later step passes, and the corrected message still issues", async () => {
+   const fx = fixture();
+   const brain = agyBrain();
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-feature-close.md b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-feature-close.md
+index 5a96a535a..4887c256f 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/antigravity-feature-close.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/antigravity-feature-close.md
+@@ -14,6 +14,14 @@ adding `--critic-packet-id <32-hex>` when it asks for the packet and
+ rerun command. The explicit form below is for a close that already holds
+ those inputs.
+ 
++At most two signatures close a feature (C68): product acceptance and push. A Critic
++round that finalized as `caller-authored-fallback` is not a signature of its own; the
++acceptance request names it (round, route, reason, open findings) and signing that one
++request accepts it. A Critic child binds its verdict to the parent conversation id the
++host observed: a `send_message` verdict whose Recipient differs is refused with
++`CRITIC-RETURN-RECIPIENT-MISMATCH` and the observed id, so send the same message again
++with that exact Recipient; nothing is recorded for the refused send.
++
+ Before invocation, read back the active feature and its approved Result,
+ the exact Critic/Verify lifecycle receipt ID, the architecture-impact
+ disposition, and the repository-relative feature-close audit request. If the
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+index 98e8a987b..d2589034b 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/happy-path.md
+@@ -118,7 +118,7 @@ That paragraph is the chat mode. In signature mode (default unless `gates.human_
+    `--candidate`, `--spec`, `--guardrail` and `--evidence` (repository-relative paths for the last three); the refusal chain names the next missing input.
+ 2. `session-critic-finalizer.mjs admit --root "$PWD" --request scratch/session-critic-finalization-request.json`, then dispatch one fresh read-only Critic
+    (Antigravity: no external process; refs-only packets per `references/antigravity-native-dispatch.md`).
+-   Codex: both projected Critic roles, `critic` and `critic-high-risk` (a higher effort, from the `critic_high_risk` duty), carry a read-only sandbox a host may not be able to run. Run the preflight once on this machine (no model call): `node <plugin-root>/scripts/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute codex path> --receipt <absolute path of a new file under scratch/>`. Then `node <plugin-root>/scripts/codex-critic-launch-route.mjs --role critic --receipt <that path>` (`--role critic-high-risk` for a higher effort; the receipt is optional; it always exits 0) prints one JSON object. Call `spawn_agent` with exactly the `agentType` it prints: the role itself (sandboxed) or `default`. With `default`, set the model and `reasoning_effort` on the call, record the round as `caller-authored-fallback` (one human acknowledgement at the close) and name it in your final message as protected by instruction only. A sandboxed Critic that still fails on `EPERM` at run time is launched once more through `default`, labelled the same.
++   Codex: both projected Critic roles, `critic` and `critic-high-risk` (a higher effort, from the `critic_high_risk` duty), carry a read-only sandbox a host may not be able to run. Run the preflight once on this machine (no model call): `node <plugin-root>/scripts/codex-sandbox-preflight.mjs --run --kind intermediate --codex <absolute codex path> --receipt <absolute path of a new file under scratch/>`. Then `node <plugin-root>/scripts/codex-critic-launch-route.mjs --role critic --receipt <that path>` (`--role critic-high-risk` for a higher effort; the receipt is optional; it always exits 0) prints one JSON object. Call `spawn_agent` with exactly the `agentType` it prints: the role itself (sandboxed) or `default`. With `default`, set the model and `reasoning_effort` on the call, record the round as `caller-authored-fallback` (no separate acknowledgement at the close: the product-acceptance request names this disposition, and the PO's acceptance signature accepts it) and name it in your final message as protected by instruction only. A sandboxed Critic that still fails on `EPERM` at run time is launched once more through `default`, labelled the same.
+ 3. `session-critic-finalizer.mjs finalize --root "$PWD" --request scratch/session-critic-finalization-request.json`. The close later exports each round's verdict into the feature by itself; `... export --root "$PWD" --request scratch/session-critic-export-request.json` is only for publishing fuller notes.
+    `finalize --help` prints the closed request keys. A split review: `critic-split-merge.mjs --root <root> --packet <packetId>` once every child returned, before `finalize`.
+    A round with no blocker or major finding, a consistent trajectory and no briefing violation has passed, whatever the Critic set for `pass`. Its minors stay open and need no further round; name them in your report.
+@@ -132,7 +132,7 @@ Owner: `skills/close-feature/SKILL.md`. **The normal entry on every runner is on
+ 
+ `finish-feature.mjs --one-shot --by <name> --architecture-impact <impact> [--root <root>] [--critic-packet-id <32-hex>] [--resume-lifecycle-id <id>]`
+ 
+-It collects the close evidence itself, in this order: candidate Verify bound to the Critic packet, its registration, the package moves to `verifying` and `completed`, the audit request, the Continuity Result bootstrap where the feature needs one, and the coordinator phases. It stops before Verify when the Critic acknowledgement is missing, asks the acceptance question after the Verify passed, prints the one commit the close needs, and every stop names its code and the rerun command. The Critic addenda of the dispatch records are its job too: do not build them ahead (a `CRITIC-COVERAGE-PENDING` notice asks for nothing yet); it writes them and stops once with `CLOSE-CRITIC-ADDENDA-WRITTEN` and the commit. A rerun after a commit qualifies the new HEAD again.
++It collects the close evidence itself, in this order: candidate Verify bound to the Critic packet, its registration, the package moves to `verifying` and `completed`, the audit request, the Continuity Result bootstrap where the feature needs one, and the coordinator phases. At most two signatures close a feature, product acceptance and push (C68, `docs/adr/draft-two-signatures-at-the-end.md`): a Critic round recorded as `caller-authored-fallback` is never a signature of its own, because the acceptance request (the signing card and its signed binding) names the Critic round, route, reason and open findings, and the close admits it only when the verified acceptance names exactly that disposition (`CLOSE-CRITIC-DISPOSITION-NOT-ACCEPTED` otherwise: rerun the identical command, which re-renders the request). An acknowledgement an older run recorded still counts. The close asks the acceptance question after the Verify passed, prints the one commit the close needs, and every stop names its code and the rerun command. The Critic addenda of the dispatch records are its job too: do not build them ahead (a `CRITIC-COVERAGE-PENDING` notice asks for nothing yet); it writes them and stops once with `CLOSE-CRITIC-ADDENDA-WRITTEN` and the commit. A rerun after a commit qualifies the new HEAD again.
+ 
+ When the PRD's optional "User documentation" section names documents (ADR-0105), run `pipeline-core:reader-review` once on them before this command; resolve its findings or name them in your report. It is no gate: the close neither waits for it nor reads its result; a PRD without the section needs nothing.
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+index 98acece85..2db75880f 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/push-approval.md
+@@ -43,6 +43,17 @@ node "${PIPELINE_PLUGIN_ROOT}/scripts/push-init.mjs" --root <repo> --by <name> -
+ 
+ `--by` is an actor attribution, not a substitute for approval. Fill it only with
+ a value the PO supplied for this exact command, never with a name you inferred.
++The name the PO recorded once for this machine (`po-human-approval.mjs set-operator-label`)
++is PO-supplied: the recording verbs (`approve-push`, `approve-spec-addendum`,
++`approve-critic-acknowledgement`, `approve-gate-change-acknowledgement`,
++`approve-maintenance-red-check`) use it when `--by` is left out, so the actor name is not
++asked again. Every signing step waits for the proof itself (`proof-wait.mjs`, started after the
++signing command is in your message text): the PO has nothing to paste back. A re-call of a
++recording verb with the proof it already consumed for the identical request answers
++"already recorded" with exit 0 and changes nothing. After an expired proof the old scratch
++mirrors are set aside (renamed `*.expired-*`) before the next signing request.
++`pipeline-state.mjs render-signing-request --kind spec-addendum --addendum <path>` prints a
++pending Spec-addendum signing command read-only (no `approve`, no `--by`).
+ 
+ A calibration that still says `repositoryMode: local-only` on a project that now
+ has a remote is corrected with `node "${PIPELINE_PLUGIN_ROOT}/scripts/repository-mode-promote.mjs" --root <repo> --to remote-tracked`.
