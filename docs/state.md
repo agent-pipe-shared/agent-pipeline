@@ -45,7 +45,14 @@ is historical (superseded goals and counts).
 - **Register entry (PO tile, 2026-11-27):** D6 found that D2's commit-time stage-0 bound (ADR-0101) refuses a consumer's documented scaffold commit. Decision: the commit-time check alone exempts Pipeline-generated governance files (AGENTS.md, CLAUDE.md, GEMINI.md, `architecture/**`, `.gitignore`, `.gitattributes`). Product code stays bounded, and the Edit tripwire is unchanged. It is built in bundle D11 of wave 3, which runs with D8 and D9.
 - Wave 3 landed: D11 `bf8427b47`, D8 `4fc5eccad`, D9 `784152b14`.
 - **Register entry, refining the stage-0 tile above (PO tile, 2026-11-27):** the commit-time exemption covers exactly the onboarding scaffold set, read from the onboarding's own constants. A greenfield onboarding writes more than the first list held: `pipeline.user.yaml`, `project/consumer-verify.mjs`, `README.md`, `VERSION`, ... It is built in D12 with a real-onboarding pin.
-- Wave 4 runs in parallel: D10 (modules A and B, the C68 registrations, T7 finding 60), D12 (scaffold exemption, profile change after `reopen-design`), and D13 (`browser-verifier` and worktree rest, A11 Antigravity). GMWKC01 follows after wave 4.
+- Wave 4 ran D10, D12 and D13 in parallel. All three have landed: D12 `018042ec5`, D10 `78d1ae3fd`, D13 `029f3659c`.
+- Open from wave 4:
+  - Module split step A: the map matcher needs a last-segment wildcard first.
+  - The `browser-verifier` Codex agent is not built: no Codex sandbox limits writes to one path.
+  - F2(a) is partial.
+- The new contract-bypass ratchet is red on the integrated tree. Wave 4 added 8 edges: 1 production edge and 7 from test files.
+  - This waits on a PO tile: do test imports count, given ADR-0109? It comes together with the question of re-recording the baseline after the module split.
+- GMWKC01 and the module split follow in wave 5.
 - The chain export stays held until the PO's further reports are in.
 
 **C67E held chain (2026-11-27): applied by the PO (`a93c574ee`, derived `bd2992b0a`), stamped `0.7.0+<runner>.20261127110657.bd2992b` (`c49a0b44c`); install optional (PO):** `specs/sprint-alfred-epic/evidence/held-patches/c67e-chain/po-apply-0.7-candidate67e.sh`, one commit plus the derived-files commit. PO consumer report: `security-adapters/osv-scanner.mjs` spawned `scan source --format json` without `maxBuffer`, a report over 1 MiB died with ENOBUFS and the scan exited 2 (BLOCKING); now the same 64 MiB bound as semgrep (SEM-B) with pins OSV-B (a)/(b), both red without the fix ((b) reproduces the ENOBUFS). gitleaks writes its report to a file and is not affected. The derived-files commit also brings the Reader-input mirror back in line after the rotation `460fc51ec` (HEAD shows `reader-inputs` red until the apply). Rehearsal on `460fc51ec`: exit 0, registration 1237, case-completion 393, `post-sitting-checks` 9 of 10 (`consumer-safe-paths`), osv suite 13 of 13, security-scan suite and onboarding suite green in the clone. Not run: Full Verify, Critic (suspended). Each derived-files commit touches a Reader input and counts in the T7 correction batch (13 of 32 used before this chain).
