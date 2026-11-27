@@ -24,6 +24,20 @@ is historical (superseded goals and counts).
 
 **PO test result 2026-11-27 (Antigravity, Windows consumer, C67C installed):** three P0 (worktree `.git` pointer breaks the hard-enforcement observation; private-root ACL on every new worktree; MAX_PATH on `git worktree add`) and three P1 (mini in chat mode; stale Critic task id from a closed feature; Antigravity Critic envelope and split paths), checked against C67F in [the C68 findings file](../specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md); input to C68. PO tiles: all six in C68; the Pipeline hardens a worktree it created itself (ADR); `core.longpaths` set at onboarding on win32; mini gets a chat route and the profile change after `reopen-design` is allowed. Second report, same day: finding 7 (P0), Critic admit cannot find the course of an older, pushed feature whose history registers a legacy `candidate-evidence` path outside `evidence/` (`CCA-REGISTRATION-SHAPE` swallowed by the course reader); PO tile: also in C68, no hotfix.
 
+**C68 build and greenfield reports (2026-11-27, later):**
+- Slices landed: S7 (`a08fd2aef`) and S1 private root through the Git common directory (`f7614316c`, orchestrator-attested); S1b follow-ups listed in the S1 notes.
+- Greenfield reports of the three runners are recorded as C68 input:
+  - [Claude R1-R14](../specs/sprint-alfred-epic/plans/c68/claude-greenfield-report-2026-11-27.md)
+  - [Antigravity A1-A24](../specs/sprint-alfred-epic/plans/c68/agy-greenfield-report-2026-11-27.md)
+  - [Codex X1-X16](../specs/sprint-alfred-epic/plans/c68/codex-greenfield-report-2026-11-27.md)
+  - [Consumer VEP-DRIFT](../specs/sprint-alfred-epic/plans/c68/consumer-verify-drift-2026-11-27.md)
+- [Measured net time per phase](../specs/sprint-alfred-epic/plans/c68/runner-timing-2026-11-27.md): active Claude 270.5, Codex 150.1, Antigravity 243.5 min; 2.9x, 8x and 12.5x of the native runs (`scripts/runner-phase-timing.mjs`).
+- PO tiles:
+  - All new findings go into C68, bugs first. OS sandbox (A6), event stream (X6) and effort profile (X7) get an ADR draft only and are built in C69.
+  - A new `browser-verifier` role (ADR).
+  - **Two signatures at the end:** the Critic disposition is named in the acceptance signature, and the separate acknowledgement and ADR-0123's fold are superseded (register entry and ADR in C68). The root cause is fixed on top: the Antigravity child is bound by the host-observed id, and the Codex/WSL native Critic route is reproduced and fixed ([decision](../specs/sprint-alfred-epic/plans/c68/third-signature-at-close-2026-11-27.md)).
+- The chain export stays held until the PO's further reports are in.
+
 **C67E held chain (2026-11-27): applied by the PO (`a93c574ee`, derived `bd2992b0a`), stamped `0.7.0+<runner>.20261127110657.bd2992b` (`c49a0b44c`); install optional (PO):** `specs/sprint-alfred-epic/evidence/held-patches/c67e-chain/po-apply-0.7-candidate67e.sh`, one commit plus the derived-files commit. PO consumer report: `security-adapters/osv-scanner.mjs` spawned `scan source --format json` without `maxBuffer`, a report over 1 MiB died with ENOBUFS and the scan exited 2 (BLOCKING); now the same 64 MiB bound as semgrep (SEM-B) with pins OSV-B (a)/(b), both red without the fix ((b) reproduces the ENOBUFS). gitleaks writes its report to a file and is not affected. The derived-files commit also brings the Reader-input mirror back in line after the rotation `460fc51ec` (HEAD shows `reader-inputs` red until the apply). Rehearsal on `460fc51ec`: exit 0, registration 1237, case-completion 393, `post-sitting-checks` 9 of 10 (`consumer-safe-paths`), osv suite 13 of 13, security-scan suite and onboarding suite green in the clone. Not run: Full Verify, Critic (suspended). Each derived-files commit touches a Reader input and counts in the T7 correction batch (13 of 32 used before this chain).
 
 **0.7.0 release qualification, still open** (sequence: [C65 handover §4](../specs/sprint-alfred-epic/plans/c65/pc-transfer-handover-claude-code-2026-11-23.md)):

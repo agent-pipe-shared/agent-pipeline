@@ -52,6 +52,25 @@ Cross-references: `R` rows are in `claude-greenfield-report-2026-11-27.md`,
 | A23 | note | Vertical-slice gate not fired (a 3-wave plan instead); Advisor consented, never used. | the same on Claude and Codex: 3 of 3 runners | note; Claude report already lists both |
 | A24 | note | Positive: after "folge den empfehlungen" the run went 161.5 minutes on its own, with no needless question. The same "follow the recommendations" turn appears in all three runs. | see the Claude report (PO intervention 4): offer "accept all recommendations" as the default answer of the design question set | proposal |
 
+## PO decisions (tiles, 2026-11-27)
+
+1. **Scope:**
+   - All bugs, every P0 to P2 row and the small toil fixes of this file and
+     of the Codex file go into C68, together with VEP-DRIFT
+     (`consumer-verify-drift-2026-11-27.md`); bugs come first.
+   - Three large items get only an ADR draft and a backlog item in C68 and
+     are built in C69: the OS sandbox or Node `--permission` for
+     `stakes: critical` (A6), the cross-runner event stream (X6) and the
+     effort profile per risk (X7).
+2. **A5:** a new write-free role `browser-verifier` in the Verify phase on
+   all three runners. It opens the built product headless or over
+   `file://`, checks the console, the viewports and the core paths, and
+   writes its report as evidence; it writes no product file. A new role
+   needs an ADR (EL-04).
+3. **A7 and the separate Critic signature:** see the PO decision in
+   `third-signature-at-close-2026-11-27.md`. Two signatures at the end,
+   and the root cause of the missing isolation is fixed on top.
+
 Token note: pot (c), pure pipeline administration, is 70.5 % of cache-read
 (100.5 M), almost all in the long main session. Every refusal and retry
 re-reads that context. That is the cost lever behind A1, A2 and A3, more than

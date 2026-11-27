@@ -43,5 +43,11 @@ Cross-references: `R` rows are in `claude-greenfield-report-2026-11-27.md`,
 | X15 | P3 | Test first only partly met: the local RED failed in the test harness (`require` in ESM), not on missing behaviour; a RED against a missing skeleton proves no faulty behaviour. | A21: no slice-level semantic RED artefact on Antigravity either | plausible |
 | X16 | note | Onboarding spread over several PO turns plus a mandatory restart (H1). | measured: 18.7 gross, 3.8 active; Antigravity needs a restart too (A4) | note |
 
+PO decisions (tiles, 2026-11-27): the scope and the three large items
+deferred to C69 are recorded in `agy-greenfield-report-2026-11-27.md`.
+X1 and X2 are settled in `third-signature-at-close-2026-11-27.md`: two
+signatures at the end, and the Codex/WSL Critic route is reproduced and
+fixed so it runs isolated.
+
 Not proven here: the native comparison is a curated export, not raw data;
 the two runs differ in mechanics and in how sharp the Spec was.

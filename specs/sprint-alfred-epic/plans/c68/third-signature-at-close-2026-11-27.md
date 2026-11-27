@@ -66,3 +66,36 @@ doch jetzt schon zum 3. mal gemacht?!" and "das fühlt sich nicht sehr rund an".
 
 Not proven here: the end-to-end runs on the three runners; that needs the
 PO's next greenfield round.
+
+## PO decision (tile, 2026-11-27, after the Antigravity and Codex reports)
+
+Two signatures at the end: product acceptance and push. The PO's words:
+"wir machen eins aber ich will auch die root cause ontop fixen also warum
+sind die nicht isoliert machbar!?"
+
+1. **No separate Critic acknowledgement signature.** Until the close, a
+   reduced-assurance or caller-authored Critic disposition is agent and
+   runner business. The acceptance signing request names it explicitly in
+   its purpose text and in its binding: which round, which route, why
+   reduced, which findings are open. Signing the acceptance accepts it
+   consciously. ADR-0123's fold of the acknowledgement into the design
+   signature is superseded; its early route probe stays as a status
+   warning, with no signature. A new ADR and register entry are needed
+   (EL-04).
+2. **Fix the root cause on top: the Critic must run isolated, so that the
+   fallback stays the exception.**
+   - **Antigravity.** Rounds 1 and 2 ran isolated
+     (`source-issued-origin`). Round 3 was isolated in fact and was
+     downgraded only by the mistyped return id. Fix: bind the child by the
+     host-observed conversation id; a typed id that differs is refused
+     with a repair naming the observed id.
+   - **Codex on WSL.** The native isolated Critic route itself fails. In
+     C66 it showed a child stdio error. Today's run reports "functionally
+     read-only, model identity unknown, OS isolation not attested" (X1).
+     The cause is not traced yet. The C68 slice first reproduces the
+     native route on WSL, then fixes it, so that a Codex Critic is attested
+     read-only with a known model.
+   - **Start check.** The route is tried once at the start (X4). A failure
+     shows before implementation, not at the close.
+3. Unchanged: a Spec addendum and a guard override stay their own PO
+   approvals, because they are real content decisions.
