@@ -1,0 +1,50 @@
+{
+  "id": "C68-S7-COURSE-HISTORY-LEGACY-EVIDENCE",
+  "wave": "c68",
+  "slug": "s7-course-history-legacy-evidence",
+  "title": "C68 S7: the Critic course history passes over a legacy candidate-evidence entry outside evidence/ instead of failing, and the course reader names its refusal code",
+  "goal": "Consumer finding 7 (specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md, row 7, PO tile: in C68): `session-critic-finalizer.mjs admit` for a NEW feature reads every local untracked `evidence/dispatch-record-*.json` (check-critic-skip-coverage / evaluateReviewAdmission). One of them is the Critic addendum of an OLDER feature that is closed and already pushed; it names the last round of that feature's registered course, so `courseChainFinding` (lib/review-admission-read-support-1.mjs about lines 182-230) should cover it. It never does: `defaultReadCourseHistory` (same file, about lines 163-180) calls `resolveRetainedCriticCourseRecords`, which calls `retainedV2` (lib/critic-course-admission-support.mjs about lines 448-475); `retainedV2` walks EVERY historical revision of `specs/<feature>/lifecycle.json` and fails `CCA-REGISTRATION-SHAPE` on any `candidate-evidence` entry whose path does not start with `specs/<feature>/evidence/`. An earlier Pipeline version registered verify evidence directly under the package directory (`specs/<feature>/verify-candidate-<sha>.json`), and that commit is pushed, so it can never be rewritten; the registration route already refuses such new paths (lib/feature-package-registration.mjs about lines 457-460, FPR-VERIFY-PATH). The reader's `catch { continue; }` swallows the code and the admit then says only `the Critic packet is no round of a registered Critic course`, with no sanctioned route out. (1) REQUIRED in `retainedV2`: an entry of class `candidate-evidence` whose path lies outside `specs/<feature>/evidence/` is passed over (not registered, not counted, not read as lineage) when, and only when, it is otherwise well-formed (`goodEvidence`), its blob at that snapshot matches its digest, and the blob is NOT a lineage record (`lineageSchema`) and NOT a course alias (`pipeline.critic-course-alias.v1`); such an entry was never part of a course. An outside-path entry that IS a lineage or alias record, or that is malformed, or whose blob does not match, still fails closed with its current code. The pass-over applies in every snapshot INCLUDING the commit itself (the legacy entry may still be in the HEAD manifest), and `registeredArtifact` (about line 440) keeps refusing an outside path, because only lineage rows reach it. (2) REQUIRED in `defaultReadCourseHistory`: keep the `continue` (a feature without a course legitimately throws) but remember the refusal code of the feature whose history failed, and let `courseChainFinding`'s `notRound` text name it when no course was found (for example `... (the course history of feature <id> could not be read: <CODE>)`); never turn it into a hard failure. (3) Check every other caller of `retainedV2` (lib/critic-course-admission-support.mjs about line 101, lib/critic-course-admission.mjs about lines 528, 529 and 824) and state in the notes that the pass-over is correct for each (the base derivation, the alias history and the alias genesis only read lineage rows). Cases: (a) a fixture repository whose older feature registers a legacy outside-path verify file in an EARLY lifecycle.json revision and a registered course later, and a new feature's admit with an untracked addendum of the old feature naming its last round: the addendum is covered; this drives the whole admit path, not only `retainedV2`; (b) the same with the legacy entry still present in the HEAD manifest; (c) an outside-path entry whose blob is a lineage record still fails `CCA-REGISTRATION-SHAPE`; (d) a malformed or digest-mismatched outside-path entry still fails; (e) when no course is found, the refusal text names the swallowed code.",
+  "criterion": "AC-108",
+  "clone": "scratch/agent-out/c68-s7",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: Critic course admission and review-integrity history reader, fail-closed relaxation",
+  "write": [
+    "plugins/pipeline-core/lib/critic-course-admission-support.mjs",
+    "plugins/pipeline-core/lib/review-admission-read-support-1.mjs",
+    "plugins/pipeline-core/lib/critic-course-admission.test.mjs",
+    "plugins/pipeline-core/scripts/check-critic-skip-coverage.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md (read only: row 7 and PO decision 6)",
+    "plugins/pipeline-core/lib/feature-package-registration.mjs (read only: about lines 440-470, the registration refusal of outside paths)",
+    "plugins/pipeline-core/lib/critic-course-admission.mjs (read only: the other callers of retainedV2)",
+    "plugins/pipeline-core/lib/review-admission-read.mjs and plugins/pipeline-core/scripts/check-critic-skip-coverage.mjs (read only: how admit reaches the course chain)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD (candidate 67F as applied plus docs-only commits). The consumer repository is not available to you; build its state in a fixture repository with neutral names (feature ids like `old-feature` and `new-feature`); never use identifiers from the consumer report.",
+    "Add the new cases next to the existing course-chain (D217 / N35 B) cases in scripts/check-critic-skip-coverage.test.mjs and next to the retainedV2 cases in lib/critic-course-admission.test.mjs; these are large existing test files: add only the cases, do not restructure them.",
+    "The production files are review-integrity paths: add no new source file, no new import into a kernel file, and keep every production file at or below 1000 lines (review-admission-read-support-1.mjs is at 810 lines).",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s7 plugins/pipeline-core/lib/critic-course-admission.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s7 plugins/pipeline-core/scripts/check-critic-skip-coverage.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s7 plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s7 plugins/pipeline-core/lib/pins/close-coordinator-refuses-a-required-critic-without-evidence.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s7 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --full (must stay at its 3 base violations)"
+  ],
+  "forbidden": [
+    "Never pass over an outside-path entry whose blob is a lineage or course-alias record, or one that is malformed or digest-mismatched.",
+    "Never turn the course reader's caught failure into a hard failure for a feature that has no course.",
+    "No change to the registration route (feature-package-registration.mjs) or to the admit decision other than the reason text.",
+    "No new test file other than the briefed check file; no new source file."
+  ],
+  "stops": [
+    "The legacy entry cannot be told apart from a lineage record without reading a blob outside the snapshot: stop and report.",
+    "Another caller of retainedV2 needs the outside-path entry: stop and report which and why."
+  ],
+  "budgetRationale": "one fail-closed relaxation in a history walk, one reason text, fixture-repository cases in two suites",
+  "estimatedToolCalls": 90
+}
