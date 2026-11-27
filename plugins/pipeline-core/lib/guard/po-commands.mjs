@@ -266,7 +266,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
         + `cannot wait for ${target.proofPath} because the PO's signing command has not been printed in your visible assistant chat text yet.\n`
         + `Looked for (and re-read the transcript for about 600 ms): ${signingTokenLookedFor(target.proofPath)}.\n`
         + "The PO sees only your own chat message text, never tool outputs, JSON fields, thinking blocks, or background jobs.\n"
-        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true and end your turn without further text.\n",
+        + "Repair: print the complete poNow sentence INCLUDING the full copy-safe po-human-approval.mjs signing command block verbatim in your visible chat reply (never say 'run the command above'), then start proof-wait.mjs with run_in_background: true, then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn (that second copy is the only permitted repeat).\n",
     );
   }
   if (toolName === "Bash" && input?.tool_input?.run_in_background !== true) {
@@ -275,7 +275,7 @@ export function claudeProofWaitVisibilityRefusal({ input, command, root, toolNam
       "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-PROOF-WAIT-FOREGROUND: "
         + `proof-wait.mjs for ${target.proofPath} must run with run_in_background: true on Claude Code, not as a foreground Bash call.\n`
         + "A foreground wait blocks the UI behind a tool spinner for up to 570 seconds and hides or delays the signing prompt.\n"
-        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true (no repeated signing command) and end your turn without further text so the PO sees the command immediately and the background exit wakes your next turn.\n",
+        + "Repair: invoke the exact same proof-wait.mjs command with run_in_background: true (no repeated signing command between waits), then write the same poNow sentence, including its command lines, once more as the final text of the message with no tool call after it, and end your turn, so the PO sees the command as the final text and the background exit wakes your next turn.\n",
     );
   }
   return null;

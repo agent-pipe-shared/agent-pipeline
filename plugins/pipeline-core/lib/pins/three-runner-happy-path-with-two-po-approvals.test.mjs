@@ -908,9 +908,10 @@ test("C29-C9: the signature wait is silent and its time is PO wait: a timeout do
   const fields = awaitSignatureFields({ root: "/p", proofPath: proof });
   assert.match(fields.afterSigning, /silently: no status message and no repeated signing command between waits/u);
   assert.match(fields.afterSigning, /is PO wait, never active agent time/u);
-  // C33: the command must reach the PO before the wait starts: the sentence is the last text of the message and the wait runs as a background
+  // C33: the command must reach the PO before the wait starts: the sentence is the last text before the wait and the wait runs as a background
   // call whose exit wakes the next turn; a runner without that wake keeps the in-turn wait. The fragment the callers rewrite stays verbatim.
-  assert.match(fields.afterSigning, /make the sentence the last text of this message, start waitAction right after it as a background shell call[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
+  // C67 TS2 restated in place: the sentence is no longer the last text of the message, it is repeated once as the final text after the background start.
+  assert.match(fields.afterSigning, /make the sentence the last text before the wait and start waitAction right after it as a background shell call[\s\S]*once more as the final text of the message[\s\S]*then read the next step from the same inspect readback\. A runner without such a wake/u);
   // C32 (Codex greenfield report): one bounded rule for every gate. The silent repeat has a number of windows and then one line; the instruction,
   // the timeout repair and the push driver's humanGate all carry the same sentence, so they cannot disagree.
   assert.ok(PROOF_WAIT_MAX_WINDOWS >= 2 && PROOF_WAIT_MAX_WINDOWS <= 6);
@@ -940,6 +941,63 @@ test("C29-P2-6: every signing step carries one fixed 'Now from you' sentence nam
   assert.match(keyDirectory.poNow, new RegExp(`report back\\.\\n.*sign-intent --repo-root /p --intent-sha256 ${intent}$`, "u"), "a key-directory proof derives the sign-intent command");
   assert.match(passed.afterSigning, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u);
   assert.equal(passed.reportBackRequired, false);
+});
+
+// C67 TS2 (AC-175; PO 2026-11-27 on the installed 66x: in Claude Code the signing output is still swallowed). The remote and desktop views fold the
+// text that precedes a tool call together with it, and only the final text of a turn is reliably shown. The order stays text first (the guard refuses a
+// wait before the command is in an earlier assistant text), then the background wait, and then the SAME sentence once more as the final text of the
+// message, with no tool call after it. That second copy is the only permitted repeat.
+test("C67 TS2: the signing instruction keeps text first, names the background start, then asks for the one final repeat with no tool call after it", () => {
+  const fields = awaitSignatureFields({ root: "/p", proofPath: "scratch/critical-push-proof-0123456789ab.json", signCommand: { command: "node x.mjs authorize-critical" } });
+  const text = fields.afterSigning;
+  const at = (needle) => { const found = text.indexOf(needle); assert.notEqual(found, -1, `the instruction names: ${needle}`); return found; };
+  assert.match(text, /^Hand the PO the poNow sentence once, verbatim, as the last thing before the wait\./u, "the opening stays");
+  const order = at("Order: first that text, then the wait; never start waitAction before the command is in your message.");
+  const background = at("start waitAction right after it as a background shell call");
+  const repeat = at("once more as the final text of the message");
+  const fragment = at("then read the next step from the same inspect readback");
+  assert.ok(order < background && background < repeat && repeat < fragment, "text first, then the background start, then the final repeat, then the next-turn readback");
+  assert.match(text, /once that call has started, write the same poNow sentence, including its command lines, once more as the final text of the message, with no tool call after it, and end the turn/iu);
+  assert.match(text, /only permitted repeat/u, "the second copy is the one permitted repeat");
+  assert.match(text, /no repeated signing command between waits/u, "the silent-wait rule still holds for every later window");
+  assert.doesNotMatch(text, /end the turn without further text/u, "the old ending contradicts the final repeat");
+  assert.ok(text.includes(PROOF_WAIT_GIVE_UP), "the bounded wait stays");
+  // The two callers rewrite exactly that fragment, byte for byte.
+  assert.equal(text.replace("then read the next step from the same inspect readback", "then run recordCommand unchanged and commit the printed calibration files").includes("then run recordCommand unchanged"), true);
+});
+
+test("C67 TS2: both proof-wait refusals and the push-approval reference name the final repeat; the refusal codes are unchanged", async () => {
+  const { claudeProofWaitVisibilityRefusal } = await import("../guard/po-commands.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "c67-ts2-")));
+  acceptanceRoots.push(root);
+  mkdirSync(join(root, "scratch"), { recursive: true });
+  const transcriptPath = join(root, "claude-session.jsonl");
+  const proof = "scratch/design-approval-proof-0123456789ab.json";
+  const wait = `node "${PROOF_WAIT_SCRIPT}" --root "${root}" --proof ${proof} --timeout 570`;
+  const refusal = (background) => claudeProofWaitVisibilityRefusal({ input: { tool_name: "Bash", tool_input: { command: wait, run_in_background: background }, transcript_path: transcriptPath }, command: wait, root, toolName: "Bash", runner: "claude" });
+  const assistant = (text) => `${JSON.stringify({ type: "assistant", message: { role: "assistant", model: "claude-sonnet-4-6", content: [{ type: "text", text }] } })}\n`;
+  writeFileSync(transcriptPath, assistant("Now from you: run the signing command shown above."));
+  const notShown = refusal(true);
+  assert.match(notShown.stderr, /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u);
+  writeFileSync(transcriptPath, assistant("node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json"));
+  const foreground = refusal(false);
+  assert.match(foreground.stderr, /GUARD-PROOF-WAIT-FOREGROUND/u);
+  for (const stderr of [notShown.stderr, foreground.stderr]) {
+    assert.match(stderr, /once more as the final text/u, "the repair names the final repeat");
+    assert.doesNotMatch(stderr, /end your turn without further text/u, "the old ending contradicts the final repeat");
+  }
+  // The new turn shape stays admitted: text, background start, the same text again as the final text, a timeout, then the silent retried wait. After a
+  // proof-present the final repeat of that ceremony does not satisfy the next ceremony's wait.
+  const signing = "node /p/po-human-approval.mjs sign-intent --repo-root /p --request /p/scratch/design-approval-request-0123456789ab.json";
+  const toolResult = (content) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content }] } })}\n`;
+  const turn = assistant(signing) + toolResult("Command running in background with ID: b1") + assistant(signing);
+  writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "refused", code: "PROOF-WAIT-TIMEOUT", proofPath: proof })));
+  assert.equal(refusal(true), null, "the retried wait after the final repeat and a timeout is admitted");
+  writeFileSync(transcriptPath, turn + toolResult(JSON.stringify({ status: "proof-present", proofPath: proof })));
+  assert.match(refusal(true)?.stderr ?? "", /GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN/u, "a completed ceremony's final repeat does not admit the next wait");
+  const reference = readFileSync(join(PLUGIN, "skills", "pipeline-start", "references", "push-approval.md"), "utf8");
+  assert.match(reference, /once more as the final text/u, "push-approval.md names the final repeat");
+  assert.doesNotMatch(reference, /The sentence is the last text of your message and\s+the\s+wait is started right after it/u, "the old order is gone");
 });
 
 test("G20-76: the shell grammar admits the proof wait with --subject only as a 64 hex value after --timeout", async () => {
