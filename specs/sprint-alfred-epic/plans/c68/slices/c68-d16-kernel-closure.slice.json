@@ -1,0 +1,51 @@
+{
+  "id": "C68-D16-KERNEL-CLOSURE",
+  "wave": "c68",
+  "slug": "d16-kernel-closure",
+  "title": "C68 D16: the never-liftable kernel path list is transitively closed again over every import edge C68 added",
+  "goal": "GMWKC01 (plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs) fails on the integration base with 14 violations. Run it first with `node --test <the clone's copy of that file>`, which prints the full list, and quote the list in the notes.\nMeasured by the coordinator on the base:\n(a) nine first-party files that kernel files now import are not in NEVER_LIFTABLE_KERNEL_PATHS: lib/onboarding-scaffold-paths.mjs, lib/codex-custom-agents.mjs, lib/close-critic-disposition.mjs, scripts/commit-pipeline-owned.mjs, lib/security-triage-receipt.mjs, lib/running-goldfish-scope.mjs, lib/codex-critic-launch-route.mjs, scripts/architecture-boundary-check.mjs, lib/architecture-contract-bypass-ratchet.mjs;\n(b) lib/commit-msg-hook-install-core.mjs has 7 dynamic-import call sites but 6 declared DYNAMIC_IMPORT_EDGES (the stage0-commit-footprint edge, C68 D2/D11, is new);\n(c) scripts/architecture-boundary-check.mjs is reported as holding an unclassifiable dynamic import(). Line 725 is a template literal containing the text `import(s)`, which is probably a false positive of the scanner.\nFix each of them by its sanctioned route.\n- For (a), add each file to the kernel path tables (lib/guard-maintenance-window-kernel-paths-a.mjs or -b.mjs; follow how the tables split the entries). Then also add every first-party file THOSE files import, until the closure holds. Name every added path in the notes, with the importer that pulled it in.\n- For (b), declare the missing edge in DYNAMIC_IMPORT_EDGES exactly as the source spells it.\n- For (c), find out from the scanner whether `import(s)` inside a template literal is the cause. If it is, reword that message so it no longer contains the call shape, and keep the meaning and every pinned code. Never weaken the scanner and never add an exemption.\n- GMWKC03 requires that docs/guard-maintenance-window-threat-model.md, in its Protected-assets prose, lists every entry: add each new path there.\n- Then run the whole suite and every pin that reads the kernel tables.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c68-d16",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard kernel canon (never-liftable path list) and its threat-model doc",
+  "write": [
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "docs/guard-maintenance-window-threat-model.md"
+  ],
+  "context": [
+    "docs/adr/0058-guard-maintenance-window.md (read only)",
+    "plugins/pipeline-core/lib/pins/kernel-closure-check-masks-violations-after-the-first.test.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch (S7, S1, D1 to D6, D8 to D15) and the coordinator's integration commits.",
+    "No other bundle dispatch runs at the same time.",
+    "The kernel path list is canon: a path added to it can no longer be lifted by a maintenance window. Add only what the closure requires, and never remove an entry.",
+    "Every production file stays at or below 1000 lines (scripts/architecture-boundary-check.mjs is at 953).",
+    "The contract-bypass ratchet and the boundary check must stay green: run the clone's own architecture-boundary-check.mjs script with --root set to the clone after your last edit.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d16 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d16 plugins/pipeline-core/lib/guard-maintenance-window.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d16 plugins/pipeline-core/lib/pins/kernel-closure-check-masks-violations-after-the-first.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d16 plugins/pipeline-core/lib/pins/shell-grammar-file-is-a-kernel-path-without-capability-placement.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d16 plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs"
+  ],
+  "forbidden": [
+    "Never remove a kernel path, never add an exemption to the closure scanner, and never weaken the scanner's classification.",
+    "Never change a pinned refusal code of the boundary check."
+  ],
+  "stops": [
+    "Closing the list would pull in a file that must stay liftable (a configuration or state file, or a file the maintenance window is meant to change): stop and report the importer chain."
+  ],
+  "budgetRationale": "one closure repair over a measured list of 14 violations",
+  "estimatedToolCalls": 140
+}
