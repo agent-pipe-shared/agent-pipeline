@@ -1,0 +1,65 @@
+{
+  "id": "C68-S1-PRIVATE-ROOT-THROUGH-COMMON-DIR",
+  "wave": "c68",
+  "slug": "s1-private-root-through-common-dir",
+  "title": "C68 S1: every direct <root>/.git/agent-pipeline join resolves through the Git common directory, so a Git worktree (where .git is a pointer file) finds the private state; handover-rotate keeps the index section's non-table lines",
+  "goal": "Consumer finding 1 (specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md, row 1): in a Git worktree `.git` is a pointer FILE, so `join(root, '.git', 'agent-pipeline', ...)` fails with ENOTDIR or reads nothing. The Antigravity preflight then fails closed with `antigravity-hard-enforcement-not-observed` and the SessionStart hook reports no initialized control path; a `workspace: \"branch\"` Goldfish cannot start. (1) REQUIRED: replace every FILESYSTEM join of the private root from a working-tree root by a join from the Git common directory (`<commonDir>/agent-pipeline/...`). The Elephant's sweep of production code found these: lib/pipeline-start-preflight-hooks-core.mjs:120 (`observeAntigravityHardEnforcement` run dir), hooks/antigravity-pretool-guard.mjs:330 and :455 (bootstrap marker), hooks/antigravity-start-hint.mjs:152, lib/agy-start-hint.mjs:9 (the governed check: `existsSync(join(workspaceRoot, '.git/agent-pipeline'))` is false in a worktree), scripts/model-role-bootstrap.mjs:124, hooks/guard-dispatch.mjs:834 and :865 (`privateRoot` for the failure description), scripts/verify-evidence-producer.mjs:808 (same), scripts/check-private-identifiers.mjs:27, lib/onboarding-continuity-c34-9.mjs:93, scripts/handover-rotate.mjs:53, scripts/codex-host-repository-init.mjs:724. Re-run the sweep yourself (both spellings: separate path segments and one `.git/agent-pipeline` string inside a join or resolve) and handle every further filesystem join you find; a string that is only a logical, repository-relative ref (`.git/agent-pipeline/session-authority/...` compared with a recorded path), a message text or a comment stays as it is. Use the existing resolver the guard code already uses, `resolveGitCommonDir` from lib/guard-dispatch-budget-core.mjs (hooks re-export it from hooks/guard-dispatch-budget.mjs); do not add a new resolver and do not import lib/worktree-lifecycle-support.mjs into a hook or a kernel file. Where the common directory cannot be resolved, keep the current fail-closed or fail-open behaviour of that call site exactly (a guard that failed closed still fails closed; a best-effort hint stays silent). (2) REQUIRED, in the same file as one item of (1): `scripts/handover-rotate.mjs` `buildArchivedHistorySection` keeps only the table rows of the index section, so a non-table line under the table (the `**Release state:**` line of docs/state.md) was silently dropped from both files at the 2026-11-27 rotation; keep every non-table line of the index section in place (in the live file; in the archive only if it was in the rotated section), with a case. (3) Cases: a REAL `git init` repository plus `git worktree add` (no mocked `.git` file) in which (a) the Antigravity hard-enforcement observation finds the run dir that the primary checkout's private state holds, (b) the pretool guard reads the bootstrap marker from the worktree, (c) the start hint reports the worktree as governed, (d) one script-side reader (check-private-identifiers or model-role-bootstrap) resolves the same private root from the worktree as from the primary checkout; and the primary-checkout behaviour of every changed site stays as before (existing suites green).",
+  "criterion": "AC-108",
+  "clone": "scratch/agent-out/c68-s1",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard hooks and private-state custody paths across many call sites, kernel closure constraint",
+  "write": [
+    "plugins/pipeline-core/lib/pipeline-start-preflight-hooks-core.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs",
+    "plugins/pipeline-core/hooks/antigravity-start-hint.mjs",
+    "plugins/pipeline-core/lib/agy-start-hint.mjs",
+    "plugins/pipeline-core/scripts/model-role-bootstrap.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+    "plugins/pipeline-core/scripts/verify-evidence-producer.mjs",
+    "plugins/pipeline-core/scripts/check-private-identifiers.mjs",
+    "plugins/pipeline-core/lib/onboarding-continuity-c34-9.mjs",
+    "plugins/pipeline-core/scripts/handover-rotate.mjs",
+    "plugins/pipeline-core/scripts/codex-host-repository-init.mjs",
+    "plugins/pipeline-core/scripts/pipeline-start-preflight-antigravity-hard-enforcement.test.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs",
+    "plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs",
+    "plugins/pipeline-core/scripts/handover-rotate.test.mjs",
+    "plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md (read only: row 1 and PO decision 5)",
+    "plugins/pipeline-core/lib/guard-dispatch-budget-core.mjs and plugins/pipeline-core/hooks/guard-dispatch-budget.mjs (read only: resolveGitCommonDir)",
+    "plugins/pipeline-core/lib/guard/bootstrap-receipt.mjs (read only: an existing guard reader that already joins from the common directory)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only: the kernel closure rule; it is red with exactly 3 base violations today)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD (candidate 67F as applied, the landed C68 S7 held patch as evidence files only, plus docs-only commits). The consumer repository is not available; build worktree fixtures with neutral names.",
+    "A fixture worktree must come from a real `git worktree add` in a temporary repository; a hand-written `.git` pointer file does not count as the regression test.",
+    "If a call site that is not in the write scope needs the same change, do not edit it: list it in the notes with its line, and the Elephant will brief it separately.",
+    "The production files are guard and custody paths: add no new source file, add no import of lib/worktree-lifecycle-support.mjs into a hook or a kernel file, and keep every production file at or below 1000 lines.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/scripts/pipeline-start-preflight-antigravity-hard-enforcement.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/hooks/antigravity-start-hint.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/scripts/handover-rotate.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/scripts/model-role-bootstrap.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-s1 plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs --full (must stay at its 3 base violations)"
+  ],
+  "forbidden": [
+    "Never change a logical repository-relative ref string, a recorded path comparison, a message text or a comment into a filesystem join.",
+    "Never weaken a fail-closed call site into fail-open when the common directory is unresolvable.",
+    "No new resolver, no new source file, no new test file other than the briefed check file."
+  ],
+  "stops": [
+    "A changed call site would add a kernel closure violation that cannot be avoided with the existing resolver: stop and report the edge.",
+    "A call site's private root must stay per-worktree by design (not shared through the common directory): stop and report it with its reason."
+  ],
+  "budgetRationale": "about 13 call sites in 11 production files, one real-worktree fixture reused across five suites, one rotation fix",
+  "estimatedToolCalls": 140
+}
