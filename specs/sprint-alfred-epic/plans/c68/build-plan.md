@@ -1,0 +1,58 @@
+# C68 build plan: ten bundled dispatches plus Elephant stage-0 work
+
+PO direction (2026-11-27): a dispatch carries a lot of fixed overhead, so the
+remaining C68 scope goes into **about ten large dispatches**, bundled by code
+area. Small items are fixed directly by the Elephant (stage-0: at most 3
+files and 60 lines per commit), and so are the ADRs and plan documents.
+Already landed: S7 (`a08fd2aef`) and S1 (`f7614316c`).
+
+Row ids:
+- `R`: `claude-greenfield-report-2026-11-27.md`
+- `A`: `agy-greenfield-report-2026-11-27.md`
+- `X`: `codex-greenfield-report-2026-11-27.md`
+- `F1` to `F7`: `agy-windows-consumer-findings-2026-11-27.md`
+- `SIG`: `third-signature-at-close-2026-11-27.md`
+- `VEP`: `consumer-verify-drift-2026-11-27.md`
+
+## Dispatches
+
+| # | Bundle | Items | Wave |
+| --- | --- | --- | --- |
+| D1 | Close, signatures, PO acts | SIG (no separate Critic acknowledgement; the acceptance request names the Critic disposition in purpose and binding; ADR-0123 fold retired, the route probe stays a status warning); A7 (bind the Antigravity Critic child by the host-observed id, refuse a mistyped id with a repair); R4 (read-only render verb for the signing command, no `approve`, no `--by`); R14 (the driver starts proof-wait itself after printing, including the push); A17 (after signing: "nothing to paste back"); X2 (the actor label from the verified signer configuration, never asked again; one grouped flow for acceptance and push); X4 part (a re-call with a consumed proof answers done) | 1 |
+| D2 | Guards and shell grammar | R1 (the commit hook checks a stage-0 commit's diff: no product path without an active feature, at most 3 files and 60 lines); R7 (false alarms: `rg` naming the control directory, `git config --get`, `node -e "const"`, a sanctioned reader for the Verify red excerpt); A11 (no override footer under `override: none`); A15 (`GUARD-DEVPLAN-SHELL` on `git checkout -b`); A16 (`GUARD-READ-TARGET` on the main-session model identity file); X13 (push-guard false positive on `git log` with escapes); consumer-safe-paths red (`prepare-dispatch.mjs` names `harness/`) | 1 |
+| D3 | Windows and onboarding | F2 (harden the `project` folder of a Pipeline-registered Goldfish worktree; ADR by the Elephant); F3 (`core.longpaths` at onboarding on win32, preflight reports it); F4 (mini chat route; profile change after `reopen-design`); A4 (read-only ACL preflight, one bundled PO step with consent and restart); A12 (platform-neutral examples in the Windows templates); A20 (transient `WIN-AUTH-OPEN`); S1b (`onboarding-initial-answers-state.mjs:42`, `windows-authority-readiness.mjs:132-142`, `codex-critic-actual-fixture.mjs:229`, `guard-dispatch-budget.mjs:771`) | 1 |
+| D4 | Critic lane | R3/A2 (one delta-round driver after a correction: diagnosis, skeleton, registration, preflight; generates `changedBehaviorClaims` and `pathInvariantMap` from the diff and the Spec); F5 (candidate task ids limited to the active feature and the range); F6 (Antigravity envelope carries the stripped dispatch paths; the split leaves out root `evidence/dispatch-record-*`; an untracked `--evidence` path is refused early); S7b (v1 course reader, same legacy-entry rule as S7); A18 (briefing paths validated before the dispatch); X10 (no repeated finalize preflight) | 2 |
+| D5 | Dispatch and landing | R2/X5 (parallel Goldfish land on their own: shared evidence and state files leave the path comparison, or a landing queue; `GHCR-OTHER-GOLDFISH-RUNNING` no longer blocks a disjoint slice); A3 (batch `prepare-dispatch`, no ruleset lock across the batch); A1 (`--print-template` for every `prepare-dispatch` subcommand); X8 (Goldfish commit trailers pre-checked); X9 (`GUARD-ORCHESTRATOR-BUSY-POLL` clears when the child has finished); A19 (the Goldfish briefing names the closed shell grammar); A21/X15 (a RED artefact per slice in the hand-back); R13 (`set-phase` checks the briefing DoD commands too) | 2 |
+| D6 | Security, Verify and measurement | VEP (own security outputs exempt; the missing `/evidence/` ignore line named at bootstrap and close); A9 (gitleaks in slice Verify before Critic round 1); A14/X7 part (a medium DOM-sink semgrep finding needs a triage receipt); R11 (`gitleaks-repair-ignore` "unknown or duplicate selector"); R10 (`audit-index collect` after the close; push approval in the bundle); R9/A8 (usage ledger: a refused proof-wait opens no window; Antigravity background pairing and `PLANNER_RESPONSE.model`) | 2 |
+| D7 | Codex/WSL Critic isolation (root cause) | X1/SIG 2: reproduce the native isolated Critic route on WSL (child stdio error since C66), fix it so a Codex Critic is attested read-only with a known model; X4: the route is tried once at the start and a failure shows before implementation | 3 |
+| D8 | Design, intake and readiness | R5 (present-plan runs `architecture-boundary-check --preview-prd`, blocking); R6/A10/X11 (push threat model: its project questions in the design intake, a sanctioned writer, the remote calibrated at intake); X3 (readiness asks for blocked, corrupt and deliberately cleared storage and export); A24 ("accept all recommendations" as the default answer); R12 (README and backlog in the project language); A13 (`architecture-fitness --check` exits 0 with `pass-with-unavailable` on a greenfield) | 3 |
+| D9 | Roles: browser verifier and test-first marker | A5 (new write-free `browser-verifier` role on all three runners, registered in the dispatch guard; ADR by the Elephant); T20 (durable `testFirstBriefed` marker; close list and Critic rubric; no new gate) | 3 |
+| D10 | Architecture, last | modules A and B (split `pipeline-core-lib` in `architecture/map` by file-name pattern; per-module contract-bypass ratchet); GMWKC01 (kernel closure back to 0); T7 finding 60 in the generator | 4 |
+
+Waves run their dispatches in parallel, each in its own scratch clone of
+the same base (one Agent call per message, landing one after the other). A
+wave's dispatches touch disjoint files; where two bundles share a file, the
+later wave takes it.
+
+## Elephant stage-0 work (no dispatch)
+
+- ADRs and register entries:
+  - SIG (two signatures at the end, superseding ADR-0123's fold);
+  - A5 (browser-verifier role);
+  - F2 (worktree ACL hardening);
+  - TN1C (owner-less terminal advance);
+  - drafts for A6 (sandbox for `stakes: critical`), X6 (event stream) and X7 (effort profile per risk), built in C69.
+- Briefing and slice files, integration clone, chain export, rehearsal.
+- Small doc-only fixes found while scoping (fixed directly, listed in the chain notes).
+
+## Order and gate
+
+1. Waves 1 to 4.
+2. Integration clone with all held patches.
+3. Targeted suites per bundle, then `post-sitting-checks`.
+4. Chain export and rehearsal; then the PO apply, the stamp and the
+   install.
+5. Full Verify only after the PO confirms the install. Critic stays
+   suspended for Alfred.
+
+The export stays held until the PO's further reports are in.
