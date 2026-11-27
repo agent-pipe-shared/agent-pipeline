@@ -1,0 +1,937 @@
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs b/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
+index cc3c507e4..611a3ca4d 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs
+@@ -140,6 +140,20 @@ export const PROJECT_IGNORE_SEED = [
+ // literal array would.
+ export const REQUIRED_PROJECT_IGNORE_PATTERNS = PROJECT_IGNORE_SEED.split("\n").filter((line) => line.startsWith("/"));
+ 
++// C68 D6 (VEP-DRIFT): the one required line the Verify/security outputs depend on, as a typed finding instead of a line inside a longer ask. The
++// line is read from the seed (REQUIRED_PROJECT_IGNORE_PATTERNS), never restated; the same exact-trimmed-line reading as the gap ask
++// (`missingProjectIgnorePatterns`, project-onboarding-v3-c34-5.mjs). Pure: it reads text, it never writes the project's own file. `null` when the line is present.
++const EVIDENCE_IGNORE_LINE = REQUIRED_PROJECT_IGNORE_PATTERNS.find((line) => line === "/evidence/");
++export function projectEvidenceIgnoreFinding(gitignoreText) {
++  const present = new Set(String(gitignoreText ?? "").split(/\r?\n/u).map((line) => line.trim()));
++  if (present.has(EVIDENCE_IGNORE_LINE)) return null;
++  return Object.freeze({
++    code: "PROJECT-IGNORE-EVIDENCE-MISSING",
++    line: EVIDENCE_IGNORE_LINE,
++    notice: `This project's own .gitignore has no ${EVIDENCE_IGNORE_LINE} line, so the Verify and security evidence files the Pipeline writes into evidence/ show up as untracked paths. Add this exact line to the .gitignore yourself (the Pipeline never writes a file the project owns): ${EVIDENCE_IGNORE_LINE}`,
++  });
++}
++
+ // D47: digest-bound evidence bytes must survive a checkout with core.autocrlf=true.
+ // Same single-source rule as the ignore patterns: the required lines are derived from
+ // the seed. Seeded only for a project that owns no .gitattributes; an owned file is
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index c54122959..b0eb5ab3d 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -104,6 +104,8 @@ import { materializeArchitectureDesignFixture } from "./architecture-design-test
+ import { inspectArchitectureEntryReadiness } from "./architecture-entry-readiness.mjs";
+ import { createDesignReviewReceipt } from "./design-review-receipt.mjs";
+ import { createTestCaseCompletionRecorder } from "./test-case-completion.mjs";
++// C68 D6: loaded as a namespace so that a missing export fails only the one case that reads it, not every case of the suite.
++const c68D6Onboarding = await import("./project-onboarding-v3-c34-1.mjs");
+ 
+ // B8 producer-to-guard property: exercise the real guard against every direct
+ // session command action reached by this onboarding fixture corpus. The guard
+@@ -6207,6 +6209,8 @@ test("the fixture's own security-scan.mjs call graph, deployed with no repo root
+       ["./project-authority.mjs", ["plugins", "pipeline-core", "lib", "project-authority.mjs"]],
+       ["./project-authority-read.mjs", ["plugins", "pipeline-core", "lib", "project-authority-read.mjs"]],
+       ["./security-completeness-gate.mjs", ["plugins", "pipeline-core", "lib", "security-completeness-gate.mjs"]],
++      // QG-04 restatement (C68 D6, A14/X7): security-scan.mjs records the triage receipt through lib/security-triage-receipt.mjs, which the completeness gate also reads (node: imports only), so the import closure of this fixture grew by it.
++      ["./security-triage-receipt.mjs", ["plugins", "pipeline-core", "lib", "security-triage-receipt.mjs"]],
+       // QG-04 restatement (C19 D4b/E3): the completeness gate now takes the shared freshness verdict, so its local import closure grew by this module (no local imports of its own).
+       ["./evidence-freshness-codes.mjs", ["plugins", "pipeline-core", "lib", "evidence-freshness-codes.mjs"]],
+       // QG-04 restatement (C20 G20-25): the completeness gate and security-scan.mjs read the four close states from this module (no local imports of its own).
+@@ -6513,6 +6517,21 @@ test("onboarding seeds ignore rules for the paths it writes into, and never touc
+     assert.equal(readFileSync(join(owned, ".gitignore"), "utf8"), ownedBytes,
+       "the ask-step itself must never mutate the file it is asking about");
+ 
++    // C68 D6 (VEP-DRIFT): the missing /evidence/ line is also a typed finding with the exact line to add (the close names it from the same
++    // function); a present line (any surrounding whitespace, CRLF) is none, and a from-scratch seed never yields it.
++    const { projectEvidenceIgnoreFinding } = c68D6Onboarding;
++    assert.equal(typeof projectEvidenceIgnoreFinding, "function");
++    const evidenceFinding = projectEvidenceIgnoreFinding(ownedBytes);
++    assert.equal(evidenceFinding.code, "PROJECT-IGNORE-EVIDENCE-MISSING");
++    assert.equal(evidenceFinding.line, "/evidence/");
++    assert.ok(c68D6Onboarding.PROJECT_IGNORE_SEED.split("\n").includes(evidenceFinding.line), "the line is the seed's own line, not a second copy");
++    assert.match(evidenceFinding.notice, /\.gitignore/u);
++    assert.match(evidenceFinding.notice, /\/evidence\//u);
++    assert.equal(projectEvidenceIgnoreFinding("node_modules/\n  /evidence/  \n"), null);
++    assert.equal(projectEvidenceIgnoreFinding("node_modules/\r\n/evidence/\r\n"), null);
++    assert.equal(projectEvidenceIgnoreFinding(c68D6Onboarding.PROJECT_IGNORE_SEED), null);
++    assert.notEqual(projectEvidenceIgnoreFinding("evidence/\n"), null, "the anchored line is the required one");
++
+     // A project whose owned .gitignore already carries every required entry
+     // (just interleaved with its own rules, never in the exact seed layout)
+     // gets no ask at all -- the check is content-based, not byte-identity.
+diff --git a/plugins/pipeline-core/lib/security-completeness-gate.mjs b/plugins/pipeline-core/lib/security-completeness-gate.mjs
+index b8b78a358..855a41236 100644
+--- a/plugins/pipeline-core/lib/security-completeness-gate.mjs
++++ b/plugins/pipeline-core/lib/security-completeness-gate.mjs
+@@ -79,7 +79,9 @@
+  */
+ import { readFileSync } from "node:fs";
+ import { join } from "node:path";
++import { fileURLToPath } from "node:url";
+ 
++import { untriagedFindings } from "./security-triage-receipt.mjs";
+ import { evaluateAllCapabilities, aggregateVerdict, validateSecurityEvidenceV2 } from "./security-evidence-evaluator.mjs";
+ import { EVIDENCE_FRESHNESS_CODES, evidenceFreshnessFailureCodes, freshnessCodeSuffix } from "./evidence-freshness-codes.mjs";
+ import { isCriticalStakes, readCalibrationStakes, readScannerExceptions, scannerNotExecutedRefusal, securityScannerState } from "./security-close-status.mjs";
+@@ -332,3 +334,15 @@ export function checkSecurityCompleteness({
+   }
+   return failures;
+ }
++
++/**
++ * C68 D6 (A14/X7): the open items of the triage receipt rule (lib/security-triage-receipt.mjs). A medium semgrep finding of the DOM-injection-sink
++ * class stays below the block threshold -- this function never changes `checkSecurityCompleteness` or the threshold -- but each such finding needs
++ * a receipt (finding id, decision accepted-with-reason or fixed, the reason text) recorded by the sanctioned writer. Returns one sentence per
++ * untriaged finding, naming its id, its place and the exact recording command; empty when every such finding has a receipt (or the scan found none).
++ */
++export function securityTriageOpenItems({ projectDir }) {
++  const script = fileURLToPath(new URL("../scripts/security-scan.mjs", import.meta.url));
++  return untriagedFindings(projectDir).map((entry) =>
++    `Untriaged medium security finding ${entry.id} (${entry.rule} at ${entry.path ?? "?"}:${entry.line ?? "?"}) is below the block threshold but needs a triage receipt: node ${script} --root ${projectDir} --record-triage ${entry.id} --decision accepted-with-reason --reason "<why it is acceptable>" (use --decision fixed with the reason once the code is fixed), then commit project/security-triage-receipts.json`);
++}
+diff --git a/plugins/pipeline-core/lib/security-completeness-gate.test.mjs b/plugins/pipeline-core/lib/security-completeness-gate.test.mjs
+index 077710448..7198a853a 100644
+--- a/plugins/pipeline-core/lib/security-completeness-gate.test.mjs
++++ b/plugins/pipeline-core/lib/security-completeness-gate.test.mjs
+@@ -16,7 +16,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { test, after } from "node:test";
+-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
++import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ 
+@@ -265,6 +265,70 @@ test("resolveSecurityGateMode: an explicit gates.security.mode is honored unchan
+   assert.equal(resolveSecurityGateMode({ gates: { security: { mode: "blocking" } } }), "blocking");
+ });
+ 
++// C68 D6 (A14/X7): a medium DOM-injection-sink finding stays below the block threshold and needs a triage receipt (finding id, decision
++// accepted-with-reason or fixed, reason text) recorded by the sanctioned writer; an untriaged one is an open item, never a failure line.
++const DOM_RULE = "pipeline-default-dom-injection-sink";
++const domFinding = (overrides = {}) => ({ tool: "semgrep", severity: "medium", rule: DOM_RULE, path: "src/view.js", line: 12, msg: "innerHTML sink", ...overrides });
++function triageProject(findings) {
++  const dir = freshProjectDir();
++  dirsToClean.push(dir);
++  writeEvidence(dir, "evidence/security-latest.json", { schema: "pipeline.security-evidence.v1", findings, scanners: [] });
++  return dir;
++}
++
++test("C68 D6 TR-1 an untriaged medium DOM-sink finding is an open item naming its id, place and the sanctioned recording command; the check result is unchanged", async () => {
++  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
++  const { securityFindingId } = await import("./security-triage-receipt.mjs");
++  const dir = triageProject([domFinding(), domFinding({ rule: "pipeline-default-some-other-rule", line: 3 }), domFinding({ severity: "high", line: 99 })]);
++  const open = securityTriageOpenItems({ projectDir: dir });
++  assert.equal(open.length, 1, "one medium finding of the class; the other medium rule and the high finding are not the receipt class");
++  assert.ok(open[0].includes(securityFindingId(domFinding())), open[0]);
++  assert.ok(open[0].includes("src/view.js") && open[0].includes(DOM_RULE), open[0]);
++  assert.match(open[0], /security-scan\.mjs .*--record-triage sf-[0-9a-f]{16} --decision accepted-with-reason --reason "<why it is acceptable>"/u);
++  assert.ok(!open[0].includes("|"), "no bare pipe a shell would read as a pipeline when the command is pasted");
++  assert.match(open[0], /commit project\/security-triage-receipts\.json/u);
++  assert.deepEqual(securityTriageOpenItems({ projectDir: freshProjectDir() }), [], "no evidence, nothing to triage");
++});
++
++test("C68 D6 TR-2 the sanctioned writer records accepted-with-reason or fixed with the reason text; each closes only its own finding", async () => {
++  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
++  const { recordTriageReceipt, readTriageReceipts, securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH } = await import("./security-triage-receipt.mjs");
++  const dir = triageProject([domFinding(), domFinding({ line: 40 })]);
++  const first = recordTriageReceipt({ root: dir, findingId: securityFindingId(domFinding()), decision: "accepted-with-reason", reason: "the value is a constant from our own bundle" });
++  assert.equal(first.decision, "accepted-with-reason");
++  assert.equal(securityTriageOpenItems({ projectDir: dir }).length, 1, "the second finding (another line) is still untriaged");
++  recordTriageReceipt({ root: dir, findingId: securityFindingId(domFinding({ line: 40 })), decision: "fixed", reason: "replaced by textContent in the same change" });
++  assert.deepEqual(securityTriageOpenItems({ projectDir: dir }), []);
++  const stored = JSON.parse(readFileSync(join(dir, SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"));
++  assert.equal(stored.schema, "pipeline.security-triage-receipts.v1");
++  assert.deepEqual(stored.receipts.map((entry) => [entry.decision, entry.reason]), [["accepted-with-reason", "the value is a constant from our own bundle"], ["fixed", "replaced by textContent in the same change"]]);
++  assert.equal(readTriageReceipts(dir).receipts.length, 2);
++});
++
++test("C68 D6 TR-3 the writer refuses an unknown decision, an empty or oversized reason, a malformed or unknown finding id and writes nothing", async () => {
++  const { recordTriageReceipt, securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH } = await import("./security-triage-receipt.mjs");
++  const dir = triageProject([domFinding()]);
++  const id = securityFindingId(domFinding());
++  const refused = (input, code) => assert.throws(() => recordTriageReceipt({ root: dir, findingId: id, decision: "accepted-with-reason", reason: "why", ...input }), (error) => error.code === code, code);
++  refused({ decision: "ignore" }, "TRIAGE-DECISION");
++  refused({ reason: "   " }, "TRIAGE-REASON");
++  refused({ reason: "x".repeat(2001) }, "TRIAGE-REASON");
++  refused({ findingId: "not-an-id" }, "TRIAGE-FINDING-ID");
++  refused({ findingId: `sf-${"0".repeat(16)}` }, "TRIAGE-UNKNOWN-FINDING");
++  assert.throws(() => readFileSync(join(dir, SECURITY_TRIAGE_RECEIPTS_PATH), "utf8"), /ENOENT/u);
++});
++
++test("C68 D6 TR-4 a hand-written or malformed receipt file triages nothing: the finding stays an open item", async () => {
++  const { securityTriageOpenItems } = await import("./security-completeness-gate.mjs");
++  const { securityFindingId, SECURITY_TRIAGE_RECEIPTS_PATH } = await import("./security-triage-receipt.mjs");
++  const dir = triageProject([domFinding()]);
++  const id = securityFindingId(domFinding());
++  for (const body of ["not json", JSON.stringify({ schema: "other", receipts: [{ findingId: id, decision: "fixed", reason: "r" }] }), JSON.stringify({ schema: "pipeline.security-triage-receipts.v1", receipts: [{ findingId: id, decision: "ignore", reason: "r" }, { findingId: id, decision: "fixed", reason: " " }] })]) {
++    writeEvidence(dir, SECURITY_TRIAGE_RECEIPTS_PATH, body);
++    assert.equal(securityTriageOpenItems({ projectDir: dir }).length, 1, body);
++  }
++});
++
+ after(() => {
+   for (const dir of dirsToClean) {
+     try {
+diff --git a/plugins/pipeline-core/lib/security-triage-receipt.mjs b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+new file mode 100644
+index 000000000..7607afab7
+--- /dev/null
++++ b/plugins/pipeline-core/lib/security-triage-receipt.mjs
+@@ -0,0 +1,80 @@
++// SPDX-License-Identifier: SUL-1.0
++// C68 D6 (A14/X7): the triage receipt of a medium semgrep finding of the DOM-injection-sink class.
++//
++// Such a finding stays BELOW the block threshold (`security.block_on`, default critical and high: unchanged) and used to leave no record at all. A
++// receipt is an additional record, never a verdict: it names the finding (id), the decision (`accepted-with-reason` or `fixed`) and the reason text, and
++// it is written only by `recordTriageReceipt` (the sanctioned writer, reached through `security-scan.mjs --record-triage`). A finding without a valid
++// receipt is an open item that the close reports (security-completeness-gate.mjs `securityTriageOpenItems`). The file is the project's own record
++// under project/, not evidence the scan overwrites; the reader accepts only the closed shape this writer produces.
++import { createHash } from "node:crypto";
++import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
++import { dirname, join } from "node:path";
++
++export const SECURITY_TRIAGE_RECEIPTS_PATH = "project/security-triage-receipts.json";
++export const SECURITY_TRIAGE_RECEIPT_SCHEMA = "pipeline.security-triage-receipts.v1";
++export const TRIAGE_DECISIONS = Object.freeze(["accepted-with-reason", "fixed"]);
++/** The rule ids (shipped semgrep rules, `shippedRuleId` form) whose MEDIUM findings need a receipt. */
++export const TRIAGE_REQUIRED_RULES = Object.freeze(["pipeline-default-dom-injection-sink"]);
++const EVIDENCE_PATH = "evidence/security-latest.json";
++const ID_RE = /^sf-[0-9a-f]{16}$/u;
++const MAX_REASON = 2000;
++
++class TriageError extends Error {
++  constructor(code, message) { super(message); this.code = code; }
++}
++
++/** A stable id of one finding: its tool, rule, root-relative path and line (the evidence carries no id of its own). */
++export function securityFindingId(finding) {
++  const parts = [finding?.tool, finding?.rule, String(finding?.path ?? "").replaceAll("\\", "/"), finding?.line ?? ""].map(String);
++  return `sf-${createHash("sha256").update(parts.join("\0")).digest("hex").slice(0, 16)}`;
++}
++
++/** The findings of `findings` that need a receipt: a medium semgrep finding of a TRIAGE_REQUIRED_RULES rule. */
++export function triageRequiredFindings(findings) {
++  return (Array.isArray(findings) ? findings : []).filter((finding) => finding?.tool === "semgrep" && finding?.severity === "medium" && TRIAGE_REQUIRED_RULES.includes(finding?.rule));
++}
++
++function evidenceFindings(root) {
++  try {
++    const findings = JSON.parse(readFileSync(join(root, EVIDENCE_PATH), "utf8"))?.findings;
++    return Array.isArray(findings) ? findings : [];
++  } catch { return []; }
++}
++
++const validReceipt = (entry) => entry !== null && typeof entry === "object" && ID_RE.test(entry.findingId ?? "") && TRIAGE_DECISIONS.includes(entry.decision)
++  && typeof entry.reason === "string" && entry.reason.trim() !== "" && entry.reason.length <= MAX_REASON;
++
++/** The valid receipts of the project; anything outside the closed shape (unreadable, another schema, a bad entry) is dropped and counted in `dropped`. */
++export function readTriageReceipts(root) {
++  let document = null;
++  try { document = JSON.parse(readFileSync(join(root, SECURITY_TRIAGE_RECEIPTS_PATH), "utf8")); } catch { return { receipts: [], dropped: 0 }; }
++  if (document?.schema !== SECURITY_TRIAGE_RECEIPT_SCHEMA || !Array.isArray(document.receipts)) return { receipts: [], dropped: 0 };
++  const receipts = document.receipts.filter(validReceipt);
++  return { receipts, dropped: document.receipts.length - receipts.length };
++}
++
++/** The findings that need a receipt and have none. */
++export function untriagedFindings(root) {
++  const triaged = new Set(readTriageReceipts(root).receipts.map((entry) => entry.findingId));
++  return triageRequiredFindings(evidenceFindings(root)).map((finding) => ({ id: securityFindingId(finding), rule: finding.rule, path: finding.path ?? null, line: finding.line ?? null })).filter((entry) => !triaged.has(entry.id));
++}
++
++/**
++ * The sanctioned writer. Refuses (typed, nothing written) an unknown decision, an empty or oversized reason, a malformed id, or an id that is not
++ * a finding of the current scan evidence that needs a receipt. Appends to the project's receipt file by an atomic replace.
++ */
++export function recordTriageReceipt({ root, findingId, decision, reason, now = new Date() }) {
++  if (!TRIAGE_DECISIONS.includes(decision)) throw new TriageError("TRIAGE-DECISION", `The decision must be one of ${TRIAGE_DECISIONS.join(" or ")}, got: ${String(decision)}.`);
++  if (typeof reason !== "string" || reason.trim() === "" || reason.length > MAX_REASON) throw new TriageError("TRIAGE-REASON", `The reason text must be 1 to ${MAX_REASON} characters and not blank.`);
++  if (!ID_RE.test(findingId ?? "")) throw new TriageError("TRIAGE-FINDING-ID", "The finding id must look like sf-<16 hex digits>, as printed by the open item.");
++  const known = triageRequiredFindings(evidenceFindings(root)).map(securityFindingId);
++  if (!known.includes(findingId)) throw new TriageError("TRIAGE-UNKNOWN-FINDING", `${findingId} is not a finding of ${EVIDENCE_PATH} that needs a receipt (${known.length === 0 ? "none does" : `known: ${known.join(", ")}`}).`);
++  const receipt = { findingId, decision, reason: reason.trim(), recordedAt: now.toISOString() };
++  const path = join(root, SECURITY_TRIAGE_RECEIPTS_PATH);
++  mkdirSync(dirname(path), { recursive: true });
++  const document = { schema: SECURITY_TRIAGE_RECEIPT_SCHEMA, receipts: [...readTriageReceipts(root).receipts, receipt] };
++  const staged = `${path}.pending`;
++  writeFileSync(staged, `${JSON.stringify(document, null, 2)}\n`);
++  renameSync(staged, path);
++  return receipt;
++}
+diff --git a/plugins/pipeline-core/lib/usage-ledger-core.mjs b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+index 6026178e1..c5da4c3b6 100644
+--- a/plugins/pipeline-core/lib/usage-ledger-core.mjs
++++ b/plugins/pipeline-core/lib/usage-ledger-core.mjs
+@@ -231,7 +231,12 @@ function claudeTimelineEvents(records) {
+         events.push({ kind: "tool-result", group: calls.get(block.tool_use_id) ?? "tool:unknown", bytes: timelineResultBytes(block.content) });
+         const entry = info.get(block.tool_use_id);
+         if (entry?.child && !entry.background) events.push({ kind: "child-return", id: block.tool_use_id });
+-        if (entry?.waitCall && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "sig-window", from: entry.ms, to: ms, call: block.tool_use_id });
++        // C68 D6 (R9): a proof-wait the guard refused (an error result, or the guard's own denial text) waited on nobody: it opens no window, and a later proof-wait call
++        // no longer closes a window that started at the refused call (Claude overcounted 5551 s against about 25 minutes).
++        // Only the guard's own denial or a typed refusal counts: a wait that ran out its time exits non-zero too (an error result), and a human was waited on then.
++        const refused = entry?.waitCall && timelineRefusal(timelineResultText(block.content), true) !== null;
++        if (refused) openBackground.delete(block.tool_use_id);
++        else if (entry?.waitCall && !entry.background && entry.ms !== null && ms !== null && ms >= entry.ms) events.push({ kind: "sig-window", from: entry.ms, to: ms, call: block.tool_use_id });
+       }
+     }
+     if (record.type === "assistant") {
+@@ -353,18 +358,38 @@ function antigravityTimelineEvents(records) {
+ // as GENERIC (`content`, and `error` when it failed). Every record carries `created_at`. One refusal code per tool result at most.
+ export function antigravityStepTimelineEvents(records) {
+   const events = [];
++  // C68 D6 (R9/A8): a proof-wait is the interval from its call (the PLANNER_RESPONSE that made it) to its result, or, for a background start, to the
++  // `Task id "<id>" finished` system message that names the task id the start returned (the same pairing scripts/runner-phase-timing.mjs reads). The tool
++  // calls of one step are answered by the following results in order. A refused wait opens no window.
++  let pending = [];
++  const openBackground = new Map(); // task id -> start ms, until its finished message
+   for (const record of records) {
+     if (!isTimelineObject(record)) continue;
+     const ms = timelineMs(record.created_at);
+     if (record.type === "USER_INPUT" && record.source === "USER_EXPLICIT") {
+       events.push({ kind: "human", ms, chars: typeof record.content === "string" ? timelineChars(record.content) : null });
++    } else if (record.type === "SYSTEM_MESSAGE") {
++      const finished = typeof record.content === "string" ? /Task id \\?"([^"\\]+)\\?" finished/u.exec(record.content)?.[1] : undefined;
++      if (finished !== undefined && openBackground.has(finished)) {
++        if (ms !== null && ms >= openBackground.get(finished)) events.push({ kind: "sig-window", from: openBackground.get(finished), to: ms });
++        openBackground.delete(finished);
++      }
+     } else if (record.type === "PLANNER_RESPONSE") {
+       const usage = { input: timelineNumber(record.input_tokens), output: timelineNumber(record.output_tokens), cacheWrite: null, cacheRead: timelineNumber(record.cache_read_tokens) };
+-      events.push({ kind: "response", ms, listed: true, model: null, usage });
++      events.push({ kind: "response", ms, listed: true, model: typeof record.model === "string" && record.model !== "" ? record.model : null, usage });
++      pending = (Array.isArray(record.tool_calls) ? record.tool_calls : []).map((call) => ({ ms, waitCall: isTimelineObject(call) && isTimelineObject(call.args) && [call.args.CommandLine, call.args.command].some((command) => typeof command === "string" && PROOF_WAIT_RE.test(command)) }));
+     } else if (record.type === "GENERIC") {
++      const call = pending.shift();
+       const text = [record.error, record.content].filter((value) => typeof value === "string").join("\n");
++      let windowed = false;
++      if (call?.waitCall && call.ms !== null) {
++        const refused = timelineRefusal(text, true) !== null; // the guard's denial or a typed refusal; an ERROR status alone is also a timed-out wait
++        const taskId = /background task with task id: (\S+)/u.exec(text)?.[1];
++        if (!refused && taskId !== undefined) openBackground.set(taskId, call.ms);
++        else if (!refused && ms !== null && ms >= call.ms) { events.push({ kind: "sig-window", from: call.ms, to: ms }); windowed = true; }
++      }
+       const waitedMs = text === "" ? null : timelineProofWaitMs(text);
+-      if (waitedMs !== null) events.push({ kind: "po-wait", ms: waitedMs });
++      if (waitedMs !== null && !windowed) events.push({ kind: "po-wait", ms: waitedMs }); // the payload is only the fallback for a result whose call is not paired
+       const code = text === "" ? null : timelineRefusal(text, true);
+       // The transcript does not say which tool a GENERIC step answers (not measured), so its result cannot be grouped by script.
+       const bytes = [record.error, record.content].reduce((sum, value) => sum + (typeof value === "string" ? timelineBytes(value) : 0), 0);
+diff --git a/plugins/pipeline-core/scripts/audit-index.mjs b/plugins/pipeline-core/scripts/audit-index.mjs
+index e4057888f..99d8df441 100644
+--- a/plugins/pipeline-core/scripts/audit-index.mjs
++++ b/plugins/pipeline-core/scripts/audit-index.mjs
+@@ -158,10 +158,18 @@ export function collectAuditIndexInputs({ rootDir, featureId, state } = {}) {
+   const sources = [];
+   const gates = [];
+   const missing = [];
+-  const feature = isObject(state) ? state.activeFeature : null;
++  let feature = isObject(state) ? state.activeFeature : null;
++  // C68 D6 (R10): the close clears the active feature and its plan authority, so after the close the feature was never collectable. The LAST closed
++  // feature (its closedFeatures entry names the plan path) is collected from that entry and the files next to its plan; the approval digests the
++  // close cleared are not re-asserted (its plan and spec entries carry the file digests only).
++  let closed = false;
+   if (!isObject(feature) || feature.id !== featureId) {
+-    missing.push({ step: "feature", reason: "not-active" });
+-    return { sources, gates, missing };
++    const last = Array.isArray(state?.closedFeatures) ? state.closedFeatures.at(-1) : null;
++    if (isObject(last) && last.id === featureId && isRepoPath(last.planPath)) { feature = { id: last.id, planPath: last.planPath }; closed = true; }
++    else {
++      missing.push({ step: "feature", reason: "not-active" });
++      return { sources, gates, missing };
++    }
+   }
+   const addSource = (path, step) => {
+     if (isRepoPath(path)) sources.push(path);
+@@ -170,15 +178,19 @@ export function collectAuditIndexInputs({ rootDir, featureId, state } = {}) {
+   const approval = isObject(state.planApproval?.poGateAuthority) ? state.planApproval.poGateAuthority : null;
+   const authority = isObject(state.continuity?.authority) ? state.continuity.authority : {};
+   const planPath = feature.planPath;
+-  const specPath = approval?.specPath ?? authority.spec?.path;
+-  const resultPath = authority.result?.path ?? null;
++  const planDirectory = isRepoPath(planPath) && planPath.includes("/") ? `${planPath.slice(0, planPath.lastIndexOf("/"))}/` : "";
++  const siblingResult = closed && existsSync(join(rootDir, `${planDirectory}result.md`)) ? `${planDirectory}result.md` : null;
++  const specPath = closed ? `${planDirectory}spec.md` : approval?.specPath ?? authority.spec?.path;
++  const resultPath = closed ? siblingResult : authority.result?.path ?? null;
+ 
+   addSource(planPath, "source:prd");
+   addSource(specPath, "source:spec");
+   if (resultPath === null) missing.push({ step: "source:result", reason: "not-bound" });
+   else addSource(resultPath, "source:result");
+ 
+-  if (approval === null) missing.push({ step: "gate:plan-approval", reason: "missing" });
++  if (closed) {
++    gates.push({ id: "closed:plan", path: planPath }, { id: "closed:spec", path: specPath });
++  } else if (approval === null) missing.push({ step: "gate:plan-approval", reason: "missing" });
+   else {
+     if (isRepoPath(planPath)) gates.push({ id: "plan-approval:plan", path: planPath, expectedSha256: hex64(approval.planSha256) });
+     if (isRepoPath(specPath)) gates.push({ id: "plan-approval:spec", path: specPath, expectedSha256: hex64(approval.specSha256) });
+diff --git a/plugins/pipeline-core/scripts/audit-index.test.mjs b/plugins/pipeline-core/scripts/audit-index.test.mjs
+index 484b4966f..9f78de793 100644
+--- a/plugins/pipeline-core/scripts/audit-index.test.mjs
++++ b/plugins/pipeline-core/scripts/audit-index.test.mjs
+@@ -160,6 +160,37 @@ test("collect: a feature that is not the active one is a missing step, not a thr
+   assert.equal(index.complete, false);
+ });
+ 
++// C68 D6 (R10): after the close the feature is no longer active (the close clears the plan authority) and collect answered not-active for it.
++// The LAST closed feature is collected from its own closedFeatures entry (planPath, the sibling spec.md and result.md, the delivery course and the
++// package manifest next to them); any other closed or unknown feature stays not-active.
++const closedStateOf = (state, extra = {}) => ({ closedFeatures: [{ id: "older", planPath: "specs/older/plan.md", forCommit: COMMIT, closedAt: "2026-11-01T00:00:00Z" }, { id: "feat", planPath: state.activeFeature.planPath, forCommit: COMMIT, closedAt: "2026-11-02T00:00:00Z", ...extra }] });
++
++test("collect: the last closed feature is collected from its closedFeatures entry and is complete", () => {
++  const { root, state } = featureFixture();
++  const closed = closedStateOf(state);
++  const index = auditModule.collectAuditIndex({ rootDir: root, featureId: "feat", state: closed, commit: COMMIT });
++  assert.deepEqual(index.missingSteps, [], JSON.stringify(index.missingSteps));
++  assert.deepEqual(index.sources.map((s) => s.path), ["specs/feat/plan.md", "specs/feat/result.md", "specs/feat/slice-queue.json", "specs/feat/spec.md"]);
++  assert.deepEqual(index.gates.map((g) => g.id), ["closed:plan", "closed:spec", "critic:S1", "dispatch:S1", "dispatch:S2", "verify"]);
++  assert.equal(index.complete, true);
++});
++
++test("collect: a closed feature that is not the last closed one, or an unknown one, stays not-active; a missing sibling file is a named step", () => {
++  const { root, state } = featureFixture();
++  const closed = closedStateOf(state);
++  for (const featureId of ["older", "nobody"]) {
++    const index = auditModule.collectAuditIndex({ rootDir: root, featureId, state: closed, commit: COMMIT });
++    assert.ok(index.missingSteps.some((m) => m.step === "feature" && m.reason === "not-active"), featureId);
++  }
++  rmSync(join(root, "specs/feat/spec.md"));
++  rmSync(join(root, "specs/feat/result.md"));
++  const partial = auditModule.collectAuditIndex({ rootDir: root, featureId: "feat", state: closed, commit: COMMIT });
++  const steps = partial.missingSteps.map((m) => `${m.step}=${m.reason}`);
++  assert.ok(steps.includes("source:result=not-bound"), steps.join(","));
++  assert.equal(partial.complete, false);
++  assert.ok(partial.gates.some((g) => g.id === "closed:spec" && g.status === "missing"), "the absent spec is a missing gate, not a throw");
++});
++
+ test("collect: a recorded absolute or private-looking path never reaches the index, it becomes a missing step", () => {
+   const { root, state, put } = featureFixture();
+   put("evidence/dispatch-record-S1.json", JSON.stringify({ taskId: "S1", criticEvidence: { path: privateAbsolute("critic.json"), sha256: "a".repeat(64) } }));
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 34e6a8090..762da3bfe 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -19,6 +19,8 @@ import { UNREVIEWED_ENTRY_STATE, describeLapsedFinding } from "../lib/critic-lap
+ import { CLOSE_COMMIT_SPLIT_SCHEMA, describeCommitSplit, featureRangeCommitSplit } from "../lib/close-commit-split.mjs";
+ import { minorsFromOpenChecks, minorsFromVerdictFindings, openMinorsCloseLine, recordOpenMinors, summarizeOpenMinors, writeMinorBacklogItems } from "../lib/open-minors.mjs";
+ import { closeSecurityScope, closeSecurityCoverage, describeCloseSecurityScope, closeFollowUpSentence } from "../lib/security-close-status.mjs";
++import { projectEvidenceIgnoreFinding } from "../lib/project-onboarding-v3-c34-1.mjs";
++import { securityTriageOpenItems } from "../lib/security-completeness-gate.mjs";
+ import { declaredRepositoryMode } from "./repository-freshness.mjs";
+ import { exportCriticRoundFromJournal } from "./session-critic-finalizer.mjs";
+ import { FOLLOWUP_EVIDENCE } from "../lib/critical-action-authorization.mjs";
+@@ -165,6 +167,8 @@ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact,
+   }
+ }
+ 
++// C68 D6 (A20): the Verify producer failed with the transient Windows read code (a read of a private authority file refused to open for a moment), not with a red suite.
++const failedWithTransientWindowsOpen = (out) => out?.status !== 0 && /\bWIN-AUTH-OPEN\b/u.test(`${out?.stderr ?? ""}\n${out?.stdout ?? ""}`);
+ function stopResult(stage, code, reason, repair, extra = {}) { return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "stopped", stage, stop: Object.freeze({ code, reason: String(reason).slice(0, 1200), repair }), ...extra }); }
+ 
+ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact, criticPacketId = null, resumeLifecycleId = null, humanAcceptance = null, humanDecline = null, openChecks = null, sbomOverrideProof = null, acceptanceProof = null, startedNote = null } = {}, deps = {}) {
+@@ -625,14 +629,17 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+       const verifyStatement = verifyStatementOf(verifyReuse);
+       const verifyReport = { reused: verifyReuse.reused, reason: verifyReuse.reason, detail: verifyReuse.detail };
+       stages.push(verifyReuse.reused ? "verify-candidate-reused" : "verify-candidate"); if (verifyReuse.reused) writeFileSync(resolve(root, verifyPath), heldVerify.bytes);
+-      const verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"]);
++      const verifyArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--critic-packet-id", packet, "--critic-evidence-feature-id", featureId, "--out", verifyPath, "--reuse-product"];
++      let verify = verifyReuse.reused ? { status: 0 } : runner(process.execPath, verifyArgv);
++      // C68 D6 (A20): the transient Windows read code is told apart from a red suite: ONE bounded rerun, recorded; any other exit, or a second one, stays red at once.
++      if (!verifyReuse.reused && failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-rerun"); verifyReport.rerun = "WIN-AUTH-OPEN"; verify = runner(process.execPath, verifyArgv); }
+       if (verify?.status !== 0) {
+         // C30G-D2 (AC-108): the producer reports a dirty tree as status "dirty" (exit 1, no red suite). "Without committing" left a half-closed tree with no way on; the same ordered route as the signature stops names it.
+         let reportedDirty = false;
+         try { reportedDirty = JSON.parse(String(verify?.stdout ?? "")).status === "dirty"; } catch { reportedDirty = false; }
+         const route = reportedDirty ? cleanTreeRoute({ refuses: "the candidate Verify", then: `rerun the identical command: ${rerun(again)}` }) : null;
+         if (route !== null) return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", "The candidate Verify reported status dirty: it judges only a committed candidate, and the work tree holds uncommitted paths (no suite ran).", route);
+-        return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`);
++        return stopResult("verify-candidate", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names without committing, then rerun the identical command: ${rerun(again)}`, verifyReport.rerun === undefined ? {} : { verify: verifyReport }); // C68 D6: a stop after the one bounded rerun says so
+       }
+       stages.push("register-verify-evidence");
+       const register = runner(process.execPath, [REGISTER_PACKAGE, "--root", root, "--add-verify-evidence", verifyPath]);
+@@ -814,7 +821,9 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+   }
+   if (phase === "candidate-frozen") {
+     stages.push("verify-candidate-frozen");
+-    const verify = runner(process.execPath, [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--out", "evidence/verify-candidate.json"]);
++    const frozenArgv = [VERIFY_PRODUCER, "--root", root, "--mode", "candidate", "--out", "evidence/verify-candidate.json"];
++    let verify = runner(process.execPath, frozenArgv);
++    if (failedWithTransientWindowsOpen(verify)) { stages.push("verify-candidate-frozen-rerun"); verify = runner(process.execPath, frozenArgv); } // C68 D6 (A20): one bounded rerun, recorded
+     if (verify?.status !== 0) return stopResult("verify-candidate-frozen", "ONESHOT-VERIFY-RED", failedText(verify), `fix what the Verify output names and commit the fix (the freeze renews), then rerun the identical command: ${rerun(id)}`, { resumeLifecycleId: id, next: rerun(id) });
+     stages.push("security-scan");
+     const scan = runner(process.execPath, [SECURITY_SCAN, "--root", root]);
+@@ -862,11 +871,15 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+     let adrCoverage = null;
+     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
+     const stageZeroWithoutTest = stageZeroCommitsWithoutTest({ root, featureId: closedFeatureId, runner }); // C67-TD T11: a warning, never a refusal
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...pushEvidenceStep(closedFeatureId),
++    // C68 D6 (VEP-DRIFT): a project-owned .gitignore without /evidence/ is named with the exact line to add; no .gitignore at all (onboarding seeds one) or an unreadable one says nothing.
++    let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
++    // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
++    let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); } catch { securityTriageOpen = []; }
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index 484cc9381..ca4d27cf0 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -2993,6 +2993,77 @@ test("C55: detectMissingProjectAdrs and closed-local surface a non-blocking noti
+   } finally { rmSync(f.root, { recursive: true, force: true }); }
+ });
+ 
++// C68 D6 (A20 rest): a candidate Verify that failed with the transient Windows read code WIN-AUTH-OPEN is rerun once, bounded, and the rerun is recorded;
++// any other failure, and a second WIN-AUTH-OPEN, stay ONESHOT-VERIFY-RED at once.
++const producerCalls = (f, outputs) => {
++  let calls = 0;
++  const runner = (executable, argv) => {
++    if (argv[0]?.endsWith("verify-evidence-producer.mjs")) { calls += 1; if (calls <= outputs.length) return { status: 1, stdout: "", stderr: outputs[calls - 1] }; }
++    return f.runner(executable, argv);
++  };
++  return { runner, calls: () => calls };
++};
++const TRANSIENT_OPEN = "verify-evidence-producer: WIN-AUTH-OPEN: the private authority file could not be opened";
++
++test("C68 D6: a candidate Verify that failed once with WIN-AUTH-OPEN is rerun once and the rerun is recorded; the close goes on", () => {
++  const f = oneShotFixture({ acceptance: false });
++  try {
++    const flaky = producerCalls(f, [TRANSIENT_OPEN]);
++    const result = oneShotClose(f.input, { runCommand: flaky.runner });
++    assert.equal(flaky.calls(), 2, "one rerun");
++    assert.notEqual(result.stop?.code, "ONESHOT-VERIFY-RED", JSON.stringify(result).slice(0, 400));
++    assert.equal(result.verify?.rerun, "WIN-AUTH-OPEN", "the rerun is recorded in the Verify report the stop carries");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C68 D6: a second WIN-AUTH-OPEN, or any other failed exit, is ONESHOT-VERIFY-RED without another rerun", () => {
++  for (const outputs of [[TRANSIENT_OPEN, TRANSIENT_OPEN], ["verify-evidence-producer: VEP-VERIFY-FAILED: a suite is red"]]) {
++    const f = oneShotFixture({ acceptance: false });
++    try {
++      const flaky = producerCalls(f, outputs);
++      const stopped = oneShotClose(f.input, { runCommand: flaky.runner });
++      assert.equal(stopped.stop?.code, "ONESHOT-VERIFY-RED", JSON.stringify(stopped).slice(0, 300));
++      assert.equal(flaky.calls(), outputs.length === 2 ? 2 : 1, outputs[0]);
++      assert.equal(stopped.verify?.rerun, outputs.length === 2 ? "WIN-AUTH-OPEN" : undefined, "the stop after the rerun says the rerun happened; a plain red carries no rerun");
++    } finally { rmSync(f.root, { recursive: true, force: true }); }
++  }
++});
++
++test("C68 D6: a close in a project whose own .gitignore lacks /evidence/ names the line to add; the line, or no .gitignore at all, leaves it out", async () => {
++  const { f } = await closedLocalBundleFixture({ bundle: false });
++  try {
++    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).evidenceIgnoreGap, undefined, "no .gitignore: onboarding seeds one, nothing to name");
++    writeFileSync(join(f.root, ".gitignore"), "node_modules/\n");
++    const gap = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(gap.status, "closed-local");
++    assert.equal(gap.evidenceIgnoreGap?.code, "PROJECT-IGNORE-EVIDENCE-MISSING");
++    assert.equal(gap.evidenceIgnoreGap?.line, "/evidence/");
++    assert.match(gap.message, /\/evidence\//u);
++    assert.match(gap.message, /\.gitignore/u);
++    writeFileSync(join(f.root, ".gitignore"), "node_modules/\r\n/evidence/\r\n");
++    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).evidenceIgnoreGap, undefined, "the line is present (CRLF tolerated)");
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
++test("C68 D6: the close reports an untriaged medium DOM-sink finding as an open item with its id and recording command; a receipt, or no such finding, leaves it out", async () => {
++  const { securityFindingId, recordTriageReceipt } = await import("../lib/security-triage-receipt.mjs");
++  const { f } = await closedLocalBundleFixture({ bundle: false });
++  try {
++    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).securityTriageOpen, undefined, "no scan evidence: nothing to triage");
++    const finding = { tool: "semgrep", severity: "medium", rule: "pipeline-default-dom-injection-sink", path: "src/view.js", line: 12, msg: "innerHTML sink" };
++    mkdirSync(join(f.root, "evidence"), { recursive: true });
++    writeFileSync(join(f.root, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [finding], scanners: [] })}\n`);
++    const open = oneShotClose(f.resumed, { runCommand: f.runner });
++    assert.equal(open.status, "closed-local", "the open item never blocks the close");
++    assert.equal(open.securityTriageOpen.length, 1);
++    assert.ok(open.securityTriageOpen[0].includes(securityFindingId(finding)));
++    assert.match(open.message, /Untriaged medium security finding/u);
++    assert.match(open.message, /--record-triage/u);
++    recordTriageReceipt({ root: f.root, findingId: securityFindingId(finding), decision: "fixed", reason: "replaced by textContent" });
++    assert.equal(oneShotClose(f.resumed, { runCommand: f.runner }).securityTriageOpen, undefined);
++  } finally { rmSync(f.root, { recursive: true, force: true }); }
++});
++
+ test("C66-CM F17: a local-only close with no remote says no-remote-yet and what to do next; a remote or another mode leaves it out", () => {
+   const f = closedLocalFixture();
+   try {
+diff --git a/plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs b/plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs
+index 3b6dce949..da7ff9664 100644
+--- a/plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs
++++ b/plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs
+@@ -30,7 +30,35 @@ test("CLI with no arguments runs main and reports the missing flags", () => {
+   }
+ });
+ 
+-if (completionCases.length !== 1) throw new Error("case completion count drift: expected 1, got " + completionCases.length);
++// C68 D6 (R11): "unknown or duplicate selector" named neither the flag nor what is accepted, and the `--name=value` spelling was refused as unknown.
++// The selector forms the diagnostic prints (`--path`, `--rule`, `--column`, `--old-line`, `--line`, the two files) are all accepted, in either spelling.
++const cliRun = (args) => {
++  const cwd = mkdtempSync(join(tmpdir(), "glcli-sel-"));
++  try { return spawnSync(process.execPath, [SCRIPT, ...args], { cwd, encoding: "utf8" }); } finally { rmSync(cwd, { recursive: true, force: true }); }
++};
++
++test("C68 D6 an unknown selector is named with the accepted selectors, and a repeated one is named as a duplicate", () => {
++  const unknown = cliRun(["--selector", "x"]);
++  assert.equal(unknown.status, 1);
++  assert.match(unknown.stderr, /unknown selector --selector/u);
++  assert.match(unknown.stderr, /accepted: .*--path.*--rule.*--column.*--old-line.*--line/u);
++  const duplicate = cliRun(["--path", "a.js", "--path", "b.js"]);
++  assert.equal(duplicate.status, 1);
++  assert.match(duplicate.stderr, /duplicate selector --path/u);
++});
++
++test("C68 D6 the --name=value spelling of every selector is accepted and means the same as the two-token spelling", () => {
++  const spaced = cliRun(["--path", "src/game.js", "--rule", "generic-api-key", "--column", "8", "--old-line", "2"]);
++  const equals = cliRun(["--path=src/game.js", "--rule=generic-api-key", "--column=8", "--old-line=2"]);
++  assert.equal(equals.status, 1);
++  assert.equal(equals.stderr, spaced.stderr, "same missing-flag report in both spellings");
++  assert.match(equals.stderr, /missing required flag\(s\): --gate-file, --reviewed-value-file/u);
++  assert.match(cliRun(["--column=eight"]).stderr, /invalid positive integer selector/u);
++  assert.match(cliRun(["--path="]).stderr, /missing or invalid selector value/u);
++  assert.match(cliRun(["--recompute=yes"]).stderr, /unknown selector --recompute/u, "a boolean action takes no value");
++});
++
++if (completionCases.length !== 3) throw new Error("case completion count drift: expected 3, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs b/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs
+index 600cc8ee0..288ee86fb 100644
+--- a/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs
++++ b/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs
+@@ -285,9 +285,13 @@ export function parseArgv(argv) {
+       continue;
+     }
+     if (typeof token !== "string" || !token.startsWith("--")) throw new Error("unexpected positional argument");
+-    const key = token.slice(2);
+-    if (!values.has(key) || Object.hasOwn(args, key)) throw new Error("unknown or duplicate selector");
+-    const value = argv[++i];
++    // C68 D6 (R11): the refusal names the selector and what is accepted, and `--name=value` is the same selector as `--name value`.
++    const equals = token.indexOf("=");
++    const name = equals > 0 ? token.slice(0, equals) : token;
++    const key = name.slice(2);
++    if (!values.has(key)) throw new Error(`unknown selector ${name} (accepted: ${[...values].map((entry) => `--${entry}`).join(", ")}, and the actions --recompute, --prepare-gate, --approve-new)`);
++    if (Object.hasOwn(args, key)) throw new Error(`duplicate selector ${name}`);
++    const value = equals > 0 ? token.slice(equals + 1) : argv[++i];
+     if (typeof value !== "string" || value.length === 0 || value.startsWith("--") || /[\x00-\x1f\x7f]/u.test(value)) throw new Error("missing or invalid selector value");
+     if ((key === "column" || key === "old-line" || key === "line") && !/^[1-9][0-9]*$/u.test(value)) throw new Error("invalid positive integer selector");
+     args[key] = value;
+diff --git a/plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs b/plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs
+index 9cd0dd9fd..3c6b1ffdd 100644
+--- a/plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs
++++ b/plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs
+@@ -389,3 +389,17 @@ test("SEM-B (b): a real child writing a 3 MB JSON report through the default spa
+     rmSync(dir, { recursive: true, force: true });
+   }
+ });
++
++// C68 D6 (A14/X7): a medium finding of the DOM-injection-sink class stays below the block threshold (the threshold is untouched) and needs a triage receipt.
++test("C68 D6 a WARNING DOM-injection-sink result is a medium finding of the shipped rule and the one class that needs a triage receipt; the block threshold is untouched", async () => {
++  const { triageRequiredFindings } = await import("../../lib/security-triage-receipt.mjs");
++  const { resolveBlockOn } = await import("../security-scan-cli-support.mjs");
++  const dom = { ...semgrepResult("src/view.js"), check_id: "home.someone.plugins.pipeline-default-dom-injection-sink" };
++  const other = { ...semgrepResult("src/other.js"), check_id: "pipeline-default-some-other-rule" };
++  const result = await runFixture({ version: "1.172.0", results: [dom, other], errors: [], paths: { scanned: [] } });
++  assert.equal(result.status, "FINDINGS");
++  assert.deepEqual(result.findings.map((finding) => [finding.rule, finding.severity]), [["pipeline-default-dom-injection-sink", "medium"], ["pipeline-default-some-other-rule", "medium"]]);
++  assert.deepEqual(triageRequiredFindings(result.findings).map((finding) => finding.rule), ["pipeline-default-dom-injection-sink"]);
++  assert.deepEqual(triageRequiredFindings([{ ...result.findings[0], severity: "high" }, { ...result.findings[0], tool: "gitleaks" }]), [], "only a medium semgrep finding needs the receipt");
++  assert.deepEqual(resolveBlockOn(null), ["critical", "high"], "the block threshold does not change");
++});
+diff --git a/plugins/pipeline-core/scripts/security-scan.mjs b/plugins/pipeline-core/scripts/security-scan.mjs
+index e3cebc3b2..281771fd2 100644
+--- a/plugins/pipeline-core/scripts/security-scan.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.mjs
+@@ -9,6 +9,7 @@ import { fileURLToPath } from "node:url";
+ import { loadManifestSafe } from "../lib/manifest.mjs";
+ import { buildScannerDiagnostics, observeLocalRules } from "../lib/security-scanner-diagnostics.mjs";
+ import { publishScannerDiagnostics } from "../lib/security-scanner-diagnostics-publication.mjs";
++import { recordTriageReceipt } from "../lib/security-triage-receipt.mjs";
+ import { resolveProjectAuthorityPaths } from "../lib/project-authority.mjs";
+ import { resolveSecurityGateMode } from "../lib/security-completeness-gate.mjs";
+ import { deriveReportStatus, elementsOfCompletedScan, formatSecurityCloseStatus, isCriticalStakes, markNotRunScans, readCalibrationStakes, readScannerExceptions, securityCloseWarnings } from "../lib/security-close-status.mjs";
+@@ -782,10 +783,16 @@ function parseArgs(argv) {
+     } else if (a === "--remote") {
+       opts.remoteName = argv[++i];
+       if (!opts.remoteName || opts.remoteName.startsWith("-")) throw new Error("--remote requires a configured remote name");
++    } else if (a === "--record-triage" || a === "--decision" || a === "--reason") {
++      // C68 D6 (A14/X7): the sanctioned writer of a triage receipt (lib/security-triage-receipt.mjs); the value check is the writer's own, typed.
++      opts[a === "--record-triage" ? "recordTriage" : a.slice(2)] = argv[++i] ?? "";
+     } else {
+       throw new Error(`unknown argument: ${a}`);
+     }
+   }
++  if ((opts.recordTriage !== undefined) !== (opts.decision !== undefined) || (opts.recordTriage !== undefined) !== (opts.reason !== undefined)) {
++    throw new Error("--record-triage <finding-id> needs --decision accepted-with-reason|fixed and --reason <text>, all three together");
++  }
+   if (!Number.isFinite(opts.timeoutMs) || opts.timeoutMs <= 0) {
+     throw new Error(`--timeout-ms must be a positive number, got: ${opts.timeoutMs}`);
+   }
+@@ -794,6 +801,7 @@ function parseArgs(argv) {
+ 
+ export const SECURITY_SCAN_HELP = `Usage: security-scan.mjs [--root <dir>] [--timeout-ms <ms>] [--scan-mode snapshot|shared-tree] [--out-dir scratch/<dir>] [--remote <name>]
+        security-scan.mjs --close-postimages <feature-id> [--root <dir>] [--timeout-ms <ms>]
++       security-scan.mjs --record-triage <finding-id> --decision accepted-with-reason|fixed --reason <text> [--root <dir>]
+        security-scan.mjs --help | -h
+ 
+ Runs the configured security scanners (gitleaks, osv-scanner, semgrep, license-check, trivy) against a clean candidate snapshot
+@@ -823,6 +831,18 @@ export async function main(argv = process.argv.slice(2)) {
+     return;
+   }
+ 
++  if (opts.recordTriage !== undefined) {
++    // C68 D6 (A14/X7): records the triage receipt of one medium finding named by the current evidence; runs no scan and writes no evidence.
++    try {
++      process.stdout.write(`${JSON.stringify(recordTriageReceipt({ root: rootDir, findingId: opts.recordTriage, decision: opts.decision, reason: opts.reason }))}\n`);
++      process.exitCode = 0;
++    } catch (error) {
++      process.stderr.write(`error: ${error?.code ?? "TRIAGE-ERROR"}: ${error?.message ?? error}\n`);
++      process.exitCode = 2;
++    }
++    return;
++  }
++
+   if (opts.closePostimages !== undefined) {
+     // C29 (C2): one JSON line; exit 2 when the close must stop before its state transition, else 0. Writes no evidence file.
+     const scan = await scanClosePostimages({ rootDir, featureId: opts.closePostimages, timeoutMs: opts.timeoutMs });
+diff --git a/plugins/pipeline-core/scripts/security-scan.test.mjs b/plugins/pipeline-core/scripts/security-scan.test.mjs
+index 7d5dc5521..07f0ed7c7 100644
+--- a/plugins/pipeline-core/scripts/security-scan.test.mjs
++++ b/plugins/pipeline-core/scripts/security-scan.test.mjs
+@@ -2347,6 +2347,25 @@ security:
+   assertTrue("T23: the sentence names the skip", describeCloseSecurityScope(scope).includes("cap.secrets (skipped)"), describeCloseSecurityScope(scope));
+ }
+ 
++// ---- C68 D6 (A14/X7): the sanctioned writer of the triage receipt of a medium DOM-injection-sink finding -----------------------
++{
++  const rootDir = makeRootDir("triage-receipt-root");
++  const finding = { tool: "semgrep", severity: "medium", rule: "pipeline-default-dom-injection-sink", path: "src/view.js", line: 12, msg: "innerHTML sink" };
++  mkdirSync(join(rootDir, "evidence"), { recursive: true });
++  writeFileSync(join(rootDir, "evidence", "security-latest.json"), `${JSON.stringify({ schema: "pipeline.security-evidence.v1", findings: [finding], scanners: [] })}\n`);
++  const { securityFindingId } = await import("../lib/security-triage-receipt.mjs");
++  const id = securityFindingId(finding);
++  const cli = (args) => spawnSync(process.execPath, [SCRIPT, "--root", rootDir, ...args], { encoding: "utf8", shell: false });
++  const refused = cli(["--record-triage", id, "--decision", "ignore", "--reason", "why"]);
++  assertEqual("C68 D6: the triage writer refuses an unknown decision (exit 2, typed code, nothing written)", [refused.status, /TRIAGE-DECISION/u.test(refused.stderr), existsSync(join(rootDir, "project", "security-triage-receipts.json"))], [2, true, false]);
++  const recorded = cli(["--record-triage", id, "--decision", "accepted-with-reason", "--reason", "the value is a constant of our own bundle"]);
++  const parsed = (() => { try { return JSON.parse(recorded.stdout.trim()); } catch { return null; } })();
++  assertEqual("C68 D6: the triage writer records the receipt and runs no scan (exit 0, one JSON line, no new evidence)", [recorded.status, parsed?.findingId, parsed?.decision, existsSync(join(rootDir, "evidence", "security-latest.v2.json"))], [0, id, "accepted-with-reason", false]);
++  assertTrue("C68 D6: the usage text names the triage flags", scanModule.SECURITY_SCAN_HELP.includes("--record-triage"), scanModule.SECURITY_SCAN_HELP);
++  const half = cli(["--record-triage", id]);
++  assertEqual("C68 D6: --record-triage without a decision and a reason is a usage error (exit 1)", half.status, 1);
++}
++
+ // ---- Summary -------------------------------------------------------------------------------------
+ try {
+   rmSync(FIXTURE_ROOT, { recursive: true, force: true });
+diff --git a/plugins/pipeline-core/scripts/usage-ledger.test.mjs b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+index 7c2ad6a82..eca17381d 100644
+--- a/plugins/pipeline-core/scripts/usage-ledger.test.mjs
++++ b/plugins/pipeline-core/scripts/usage-ledger.test.mjs
+@@ -1092,6 +1092,91 @@ test("C66-WP1 (claude) a background proof-wait counts its full interval to the c
+   }
+ });
+ 
++// C68 D6 (R9/A8): a refused proof-wait waited on nobody; an Antigravity background proof-wait is paired with its completion message; the step
++// transcript names the model of each PLANNER_RESPONSE.
++test("C68 D6 (claude) a refused background proof-wait opens no signature-wait window, so a later proof-wait is not measured from it", () => {
++  const refusal = "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-FIXTURE-REFUSED: the command is outside the closed grammar";
++  const { dir, file } = timelineFile([
++    claudeUser("2026-08-19T10:00:00.000Z", "push please"),
++    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_refused", "Bash", { command: PW_CMD, run_in_background: true })),
++    claudeUser("2026-08-19T10:00:11.000Z", [toolResult("toolu_refused", refusal, { is_error: true })]),
++    claudeAssistant("2026-08-19T10:00:12.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
++    claudeCall("2026-08-19T10:25:00.000Z", "msg_3", toolUse("toolu_real", "Bash", { command: PW_CMD })),
++    claudeUser("2026-08-19T10:25:30.000Z", [toolResult("toolu_real", "proof present")]),
++    claudeAssistant("2026-08-19T10:26:00.000Z", "msg_4", { input_tokens: 1, output_tokens: 1 }),
++  ]);
++  try {
++    const data = timelineJson(file);
++    assert.equal(data.totals.signatureWaitMs, 30000, "only the real wait, not the 25 minutes after the refused call");
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++// A wait that ran out its time exits non-zero (proof-wait.mjs exits 2), so its result is an error result: the human was waited on, it still counts.
++test("C68 D6 (claude and antigravity) a proof-wait that timed out (an error result without a refusal) still counts as signature wait", () => {
++  const timedOut = JSON.stringify({ schema: "pipeline.signed-proof-wait.v1", status: "timeout", proofPath: "scratch/p.json", waitedSeconds: 120, waitClass: "po-wait" });
++  const claude = timelineFile([
++    claudeUser("2026-08-19T10:00:00.000Z", "push please"),
++    claudeCall("2026-08-19T10:00:10.000Z", "msg_1", toolUse("toolu_t", "Bash", { command: PW_CMD })),
++    claudeUser("2026-08-19T10:02:10.000Z", [toolResult("toolu_t", timedOut, { is_error: true })]),
++    claudeAssistant("2026-08-19T10:02:20.000Z", "msg_2", { input_tokens: 1, output_tokens: 1 }),
++  ]);
++  const agy = timelineFile([
++    agyStep(1, "2026-08-19T10:00:00Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "push please" }),
++    agyStep(2, "2026-08-19T10:00:10Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2, tool_calls: [{ name: "run_command", args: { CommandLine: PW_CMD } }] }),
++    agyStep(3, "2026-08-19T10:02:10Z", "GENERIC", { status: "ERROR", content: timedOut }),
++    agyStep(4, "2026-08-19T10:02:20Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
++  ]);
++  try {
++    assert.equal(timelineJson(claude.file).totals.signatureWaitMs, 120000);
++    assert.equal(timelineJson(agy.file).totals.signatureWaitMs, 120000);
++  } finally {
++    rmSync(claude.dir, { recursive: true, force: true });
++    rmSync(agy.dir, { recursive: true, force: true });
++  }
++});
++
++const agyWaitSteps = (extra = {}) => [
++  agyStep(1, "2026-08-19T10:00:00Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "push please" }),
++  agyStep(2, "2026-08-19T10:00:10Z", "PLANNER_RESPONSE", { model: "fixture-model-a", input_tokens: 5, cache_read_tokens: 1, output_tokens: 2, tool_calls: [{ name: "run_command", args: { CommandLine: PW_CMD } }] }),
++  agyStep(3, "2026-08-19T10:00:11Z", "GENERIC", { content: "Command is running in a background task with task id: bg9" }),
++  agyStep(4, "2026-08-19T10:00:12Z", "PLANNER_RESPONSE", { model: "fixture-model-b", input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
++  { step_index: 5, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-08-19T10:10:12Z", content: 'Task id "bg9" finished' },
++  agyStep(6, "2026-08-19T10:10:20Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
++  agyStep(7, "2026-08-19T10:11:20Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "thanks" }),
++  agyStep(8, "2026-08-19T10:11:30Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
++  ...(Array.isArray(extra) ? extra : []),
++];
++
++test("C68 D6 (antigravity) a background proof-wait is paired with its completion message: signature wait is no longer 0, and the model of each step is named", () => {
++  const { dir, file } = timelineFile(agyWaitSteps());
++  try {
++    const data = timelineJson(file);
++    assert.equal(data.totals.signatureWaitMs, 602000, "from the proof-wait call to the Task id finished message");
++    assert.deepEqual(data.responses.slice(0, 2).map((response) => response.model), ["fixture-model-a", "fixture-model-b"]);
++    assert.equal(data.responses[2].model, null, "a step without a model stays n/a");
++  } finally {
++    rmSync(dir, { recursive: true, force: true });
++  }
++});
++
++test("C68 D6 (antigravity) a refused proof-wait and a background wait that never finishes open no signature-wait window", () => {
++  const refusal = "BLOCKED (guard-lifecycle-ready, plugin pipeline-core): GUARD-FIXTURE-REFUSED: the command is outside the closed grammar";
++  const refused = timelineFile([
++    agyStep(1, "2026-08-19T10:00:00Z", "USER_INPUT", { source: "USER_EXPLICIT", content: "go" }),
++    agyStep(2, "2026-08-19T10:00:10Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2, tool_calls: [{ name: "run_command", args: { CommandLine: PW_CMD } }] }),
++    agyStep(3, "2026-08-19T10:00:11Z", "GENERIC", { status: "ERROR", content: "", error: refusal }),
++    { step_index: 4, source: "SYSTEM", type: "SYSTEM_MESSAGE", status: "DONE", created_at: "2026-08-19T10:25:00Z", content: 'Task id "bg9" finished' },
++    agyStep(5, "2026-08-19T10:26:00Z", "PLANNER_RESPONSE", { input_tokens: 5, cache_read_tokens: 1, output_tokens: 2 }),
++  ]);
++  try {
++    assert.equal(timelineJson(refused.file).totals.signatureWaitMs, 0);
++  } finally {
++    rmSync(refused.dir, { recursive: true, force: true });
++  }
++});
++
+ test("C66-WP1 (codex) a polled proof-wait with only the last payload counts from the first call to the last result", () => {
+   const rec = (timestamp, type, payload) => ({ timestamp, type, payload });
+   const call = (at, id) => rec(at, "response_item", { type: "function_call", name: "shell", call_id: id, arguments: JSON.stringify({ cmd: PW_CMD }) });
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+index ff6b56ca9..5c54e0cae 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.mjs
+@@ -199,6 +199,13 @@ function git(root, args, timeout = 10_000) {
+ // The governed slice queue a dispatch guard creates (lib/pipeline-owned-files.mjs names the same shape).
+ const SLICE_QUEUE_PATH = /^specs\/[A-Za-z0-9][A-Za-z0-9._-]*\/slice-queue\.json$/u;
+ const repoRelative = (root, path) => relative(root, path).split(sep).join("/");
++// C68 D6 (VEP-DRIFT): the files the baseline-security suite's scan writes into the repository (scripts/security-scan.mjs, delivery evidence;
++// the close reads the verdict). The run writes them itself, so they are its own outputs like the Verify targets: in a project whose own
++// .gitignore lacks /evidence/ they would otherwise make the candidate dirty. The first three are the named outputs; the fourth is the
++// diagnostics sidecar the same scan publishes on Linux (lib/security-scanner-diagnostics-publication.mjs), observed in the regression run.
++// Nothing else is exempt.
++const SECURITY_SCAN_OUTPUTS = ["evidence/security-latest.json", "evidence/security-latest.v2.json", "evidence/security-latest.v2.verdict.json", "evidence/security-latest.diagnostics.json"];
++const runOutputs = (root, target, canonicalTarget) => [target, canonicalTarget, ...SECURITY_SCAN_OUTPUTS.map((path) => resolve(root, path))];
+ /**
+  * "Clean iff no porcelain output", except for the files this run itself owns: the producer's own output
+  * target(s) (a failed or aborted attempt leaves them untracked, modified or deleted) and the dispatch
+@@ -555,7 +562,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
+     try { configuration = readConsumerVerifyConfiguration(root); }
+     catch (error) { fail("VEP-CALIBRATION", error.message); }
+     if (configuration.fullCommand === null) fail("VEP-NO-COMMAND", noVerifyCommandMessage(mode));
+-    started = candidateIdentity(root, [target, canonicalTarget]);
++    started = candidateIdentity(root, runOutputs(root, target, canonicalTarget));
+     startedAt = new Date().toISOString();
+     if (started.status !== "clean") fail("VEP-EVENT-SOURCE", "Action event output requires a clean exact candidate before source execution.");
+     file = assertConsumerVerifyAdapter(root);
+@@ -563,7 +570,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
+   }
+   // A release Verify-only rerun validates its prior public evidence before it
+   // is removed. Other modes retain the historic eager invalidation behavior.
+-  started ??= candidateIdentity(root, [target, canonicalTarget]);
++  started ??= candidateIdentity(root, runOutputs(root, target, canonicalTarget));
+   startedAt ??= new Date().toISOString();
+   if (configuration === undefined) {
+     try { configuration = readConsumerVerifyConfiguration(root); }
+@@ -583,7 +590,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
+   }
+   const { fullCommand: command, project, projectIdentity } = configuration;
+   if (command === null) fail("VEP-NO-COMMAND", noVerifyCommandMessage(mode));
+-  started ??= candidateIdentity(root, [target, canonicalTarget]);
++  started ??= candidateIdentity(root, runOutputs(root, target, canonicalTarget));
+   startedAt ??= new Date().toISOString();
+   const rigorObservations = readRigorVerifyObservation(root);
+ 
+@@ -667,7 +674,7 @@ export async function produceVerifyEvidence({ rootDir = process.cwd(), outPath =
+   if (JSON.stringify(identityReadback) !== JSON.stringify(projectIdentity)) fail("VEP-DRIFT", "Project calibration identity changed during Verify.");
+   if (JSON.stringify(consumerVerifyPolicy(root)) !== JSON.stringify(policyInputs)) fail("VEP-DRIFT", "Installed implementation or declared inputs changed during Verify.");
+ 
+-  const finished = candidateIdentity(root, [target, canonicalTarget]);
++  const finished = candidateIdentity(root, runOutputs(root, target, canonicalTarget));
+   if (finished.status !== "clean" || finished.commit !== started.commit || finished.tree !== started.tree) {
+     fail("VEP-DRIFT", "The candidate commit or tree changed while the verify command ran -- no evidence was written.");
+   }
+diff --git a/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs b/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
+index 10fc86fc5..d16292dce 100644
+--- a/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
++++ b/plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs
+@@ -1621,3 +1621,40 @@ test("C66 TF3B (i) the diagnostic CLI derives from the receipt of a same-command
+     assert.ok(!readFileSync(join(root, captured.targeted.log.path), "utf8").includes("receiptSha256:"));
+   });
+ });
++
++// C68 D6 (VEP-DRIFT, consumer report of 2026-11-27): the baseline-security suite writes evidence/security-latest*.json into the repository; in a
++// project whose own .gitignore lacks /evidence/ those three producer-written outputs made the candidate dirty. They join the producer's own outputs;
++// every other new path still makes the run dirty or drifted.
++const SECURITY_OUTPUTS = ["evidence/security-latest.json", "evidence/security-latest.v2.json", "evidence/security-latest.v2.verdict.json"];
++function withSecurityGateNoEvidenceIgnore(root) {
++  writeFileSync(join(root, ".gitignore"), "node_modules/\n");
++  writeFileSync(join(root, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  security:\n    mode: warn\n    type: automated\n");
++  commitAll(root, "security gate without an evidence ignore line");
++}
++
++test("C68 D6 VEP-DRIFT: a project .gitignore without /evidence/ runs baseline-security and the run stays free of drift, the three outputs untracked", async () => {
++  await withFixture('node -e "process.exit(0)"', async (root) => {
++    withSecurityGateNoEvidenceIgnore(root);
++    const result = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" });
++    assert.equal(result.status, "passed");
++    assert.ok(result.evidence.steps.some((step) => step.name === "baseline-security" && step.exitCode === 0), "baseline-security ran");
++    for (const path of SECURITY_OUTPUTS) assert.equal(existsSync(join(root, path)), true, `${path} was written by the run`);
++    assert.match(git(root, ["status", "--porcelain", "--untracked-files=all"]), /evidence\/security-latest\.json/u, "premise: the outputs are visible to git status");
++    // A leftover from the previous run is the producer's own file at the start check of the next run.
++    const second = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" });
++    assert.equal(second.status, "passed", "the first run's security outputs must not poison the second");
++  });
++});
++
++test("C68 D6 VEP-DRIFT: a foreign untracked file still makes the start dirty and a file written during the run still yields VEP-DRIFT", async () => {
++  await withFixture('node -e "process.exit(0)"', async (root) => {
++    withSecurityGateNoEvidenceIgnore(root);
++    writeFileSync(join(root, "evidence-notes.txt"), "foreign\n");
++    const dirty = await produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" });
++    assert.equal(dirty.status, "dirty", "a foreign file is not exempt");
++  });
++  await withFixture(`node -e "require('fs').writeFileSync('stray.txt','x')"`, async (root) => {
++    withSecurityGateNoEvidenceIgnore(root);
++    await assert.rejects(() => produceVerifyEvidence({ rootDir: root, mode: "candidate", outPath: "out/verify.json" }), (error) => error.code === "VEP-DRIFT");
++  });
++});
