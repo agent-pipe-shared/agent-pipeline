@@ -166,8 +166,18 @@ export function waitForHostCommit({ root, dispatch, after, timeoutSeconds = DEFA
       // A dispatch the host still records as running keeps the original sentence byte for byte: nothing is said about landing a live child's tree.
       const running = runningGoldfishDispatches({ root }).some((entry) => entry.dispatchId === dispatch);
       const base = "The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs.";
-      return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "still-waiting", code: "WHC-NO-STOP-OUTCOME-YET", dispatch, waitedSeconds: Math.round(elapsed / 1_000),
-        message: running ? base : `${base} The host's pending state records no running dispatch under this id (this reading is read-only and fails open), so if the child has ended without a host commit, the plan below is a read-only look at what would be landed. Recovery, in this order: ${landingSteps(root, dispatch)}.` } };
+      const text = running ? base : `${base} The host's pending state records no running dispatch under this id (this reading is read-only and fails open), so if the child has ended without a host commit, the plan below is a read-only look at what would be landed. Recovery, in this order: ${landingSteps(root, dispatch)}.`;
+      // C67 TO3: the record the --after filter hid. Without it the answer cannot tell "no new stop" from "a stop was dropped".
+      const latest = readNativeGoldfishStopOutcome({ commonDir, dispatchId: dispatch, after: new Date(0).toISOString() });
+      if (latest === null) return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "still-waiting", code: "WHC-NO-STOP-OUTCOME-YET", dispatch, waitedSeconds: Math.round(elapsed / 1_000), message: text } };
+      const observedMs = Date.parse(latest.observedAt);
+      const latestStop = { code: latest.code, status: latest.status, observedAt: latest.observedAt, ...(Number.isFinite(observedMs) ? { nextAfter: new Date(observedMs + 1).toISOString() } : {}), ...(typeof latest.commit === "string" ? { commit: latest.commit } : {}) };
+      const said = latest.status === "checkpoint-recorded"
+        ? `The latest recorded stop of this dispatch is a checkpoint at ${latest.observedAt}, before --after: no stop has followed it. If you continued the child after that stop, it has not stopped again yet, or the continuation did not resume it; a continuation does not start a turn on its own.`
+        : latest.status === "authored-commit-recorded"
+          ? `This dispatch already committed (${latest.commit}) at ${latest.observedAt}; a later stop is never committed twice. Land later work with goldfish-host-commit-recover.mjs or brief a successor.`
+          : `The latest recorded stop of this dispatch is ${latest.code} at ${latest.observedAt}.`;
+      return { exitCode: 0, result: { schema: RESULT_SCHEMA, status: "still-waiting", code: "WHC-NO-STOP-OUTCOME-YET", dispatch, waitedSeconds: Math.round(elapsed / 1_000), latestStop, message: `${text} ${said}` } };
     }
     pause(POLL_MS);
   }

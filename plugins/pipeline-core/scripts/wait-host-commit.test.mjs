@@ -120,6 +120,52 @@ test("a budget checkpoint is its own status and claims no commit", () => inside(
   assert.equal(next.result.status, "still-waiting");
 }));
 
+// C67 TO3 (AC-175 binding): a still-waiting answer names the dispatch's latest recorded stop even when it lies before --after, so "no new stop" is told from "a stop was dropped".
+const BASE_WAIT = "The stop has not finished yet. Run this identical command once more in this same turn. If it answers still-waiting again, check whether the child is still running; if it has ended, inspect the working tree and recover with scripts/goldfish-host-commit-recover.mjs.";
+const stillWaiting = (commonDir, after = "2026-11-10T09:00:00.000Z") => waitForHostCommit({ root: "unused", dispatch: "fix-1", after, timeoutSeconds: 3 }, { commonDir, ...clock() });
+
+test("C67 TO3 (a): a checkpoint before --after is named as the latest stop with its nextAfter, and the answer stays still-waiting", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "checkpoint-recorded", code: "NGHF-CHECKPOINT-RESERVATION-LIVE", commit: null }, message: "", now: at("2026-11-10T08:00:30.000Z") });
+  const { exitCode, result } = stillWaiting(commonDir);
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "still-waiting");
+  assert.equal(result.code, "WHC-NO-STOP-OUTCOME-YET");
+  assert.deepEqual(result.latestStop, { code: "NGHF-CHECKPOINT-RESERVATION-LIVE", status: "checkpoint-recorded", observedAt: "2026-11-10T08:00:30.000Z", nextAfter: "2026-11-10T08:00:30.001Z" });
+  assert.match(result.message, /The latest recorded stop of this dispatch is a checkpoint at 2026-11-10T08:00:30\.000Z, before --after: no stop has followed it\. If you continued the child after that stop, it has not stopped again yet, or the continuation did not resume it; a continuation does not start a turn on its own\./u);
+}));
+
+test("C67 TO3 (b): an already committed stop before --after is named with its commit and the later-work route", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
+  const { exitCode, result } = stillWaiting(commonDir);
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "still-waiting");
+  assert.deepEqual(result.latestStop, { code: "NGHF-AUTHORED-RECORD-VERIFIED", status: "authored-commit-recorded", observedAt: "2026-11-10T08:00:30.000Z", nextAfter: "2026-11-10T08:00:30.001Z", commit: "a".repeat(40) });
+  assert.match(result.message, new RegExp(`This dispatch already committed \\(${"a".repeat(40)}\\) at 2026-11-10T08:00:30\\.000Z; a later stop is never committed twice\\. Land later work with goldfish-host-commit-recover\\.mjs or brief a successor\\.`, "u"));
+}));
+
+test("C67 TO3 (c): any other earlier stop names only its code and observedAt", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "fix-1", result: { status: "recovery-required", code: "NGHF-COMMIT-EXCEPTION", commit: null }, message: "x", now: at("2026-11-10T08:00:30.000Z") });
+  const { exitCode, result } = stillWaiting(commonDir);
+  assert.equal(exitCode, 0);
+  assert.equal(result.status, "still-waiting");
+  assert.equal(result.latestStop.code, "NGHF-COMMIT-EXCEPTION");
+  assert.equal(result.latestStop.status, "recovery-required");
+  assert.equal(result.latestStop.commit, undefined);
+  assert.match(result.message, /The latest recorded stop of this dispatch is NGHF-COMMIT-EXCEPTION at 2026-11-10T08:00:30\.000Z\./u);
+  assert.doesNotMatch(result.message, /checkpoint at|already committed/u);
+}));
+
+test("C67 TO3: with no record at all, or only another dispatch's, the answer is byte-identical to before and carries no latestStop", () => inside((commonDir) => {
+  writeNativeGoldfishStopOutcome({ commonDir, dispatchId: "other", result: COMMITTED, message: "ok", now: at("2026-11-10T08:00:30.000Z") });
+  const { exitCode, result } = stillWaiting(commonDir);
+  assert.equal(exitCode, 0);
+  assert.equal(Object.hasOwn(result, "latestStop"), false);
+  assert.deepEqual(Object.keys(result), ["schema", "status", "code", "dispatch", "waitedSeconds", "message"]);
+  assert.ok(result.message.startsWith(`${BASE_WAIT} The host's pending state records no running dispatch under this id`));
+  assert.ok(result.message.endsWith("(only when no Goldfish runs; the registry is retained aside, nothing is deleted)."));
+  assert.doesNotMatch(result.message, /latest recorded stop/u);
+}));
+
 // C33-FR1 (AC-108; T17 (2)/(5), T23 (2)): the steps after a stop without a commit are always the same three, so the messages print them in order.
 const inOrder = (text, patterns) => { let from = 0; for (const pattern of patterns) { const at = text.slice(from).search(pattern); assert.notEqual(at, -1, `${pattern} missing or out of order in: ${text}`); from += at + 1; } };
 
