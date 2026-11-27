@@ -1,0 +1,14 @@
+diff --git a/harness/config/verify-case-completion-augmentations.v1.json b/harness/config/verify-case-completion-augmentations.v1.json
+index 4d457ad8024dc517d5b1ef7c731a0247bc786b9a..6a91ef359cf0a3b43181455b652da43645fb10bf 100644
+--- a/harness/config/verify-case-completion-augmentations.v1.json
++++ b/harness/config/verify-case-completion-augmentations.v1.json
+@@ -3644,7 +3644,8 @@
+           "IPH17"
+         ],
+         "maxBytes": 65536
+-      }
++      },
++      "previousPolicySha256": "451b7dae1fedc85904a2393096345f730d1231e72d2a25545733722baa465ad5"
+     }
+   ]
+ }

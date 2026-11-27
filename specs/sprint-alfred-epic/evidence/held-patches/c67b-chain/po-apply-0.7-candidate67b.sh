@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PO apply script for candidate 67b: 3 held patches exported from the build clone chain e06c654fe..a11db475e
+# PO apply script for candidate 67b: 4 held patches exported from the build clone chain e06c654fe..9335e6a00
 # by scripts/export-held-chain.mjs, each applied as one commit with its original subject, then the derived files in ONE follow-up commit.
 # Run from the repository root with a clean tree: bash <this script>
 # Idempotent: a patch whose exact subject is already in the history of HEAD is skipped. `git apply --index` stages exactly the
@@ -17,6 +17,7 @@ step() {
 step 01-283424dfe 'feat(install): the Codex install step writes a Pipeline-owned user-layer rules file for read-only Pipeline script verbs'
 step 02-6efe92b2f 'fix(install): the preflight rule justification names its own bootstrap records instead of one envelope file'
 step 03-a11db475e 'test(verify): C67B register the case ids IPH12 to IPH17 of the attestation host suite'
+step 04-9335e6a00 'test(verify): C67B bind the attestation host suite'"'"'s augmentation row to its previous inline policy'
 
 node scripts/refresh-derived-files.mjs || { echo "the derived-files refresh failed once (an intermittent suite; nothing was moved): running it once more"; node scripts/refresh-derived-files.mjs; }
 git add -A -- docs plugins/pipeline-core backlog harness/config
