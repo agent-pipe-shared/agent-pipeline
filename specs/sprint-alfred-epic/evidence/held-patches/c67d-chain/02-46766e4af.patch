@@ -1,0 +1,78 @@
+diff --git a/harness/scripts/check-reference-paths.mjs b/harness/scripts/check-reference-paths.mjs
+index 20208040b6fb5a6ff96594026aaf33f28cca4213..1f2aaafae70f8f10fdd5e67620b6d280d49b9e4d 100644
+--- a/harness/scripts/check-reference-paths.mjs
++++ b/harness/scripts/check-reference-paths.mjs
+@@ -137,6 +137,11 @@ export const ALLOWLIST = Object.freeze([
+     match: CONSUMER_VERIFY_ADAPTER_PATH,
+     reason: "The exported adapter path is the consumer-relative output of prepareConsumerVerify in this same module. The generator writes and subsequently byte-validates it in the consuming repository; no copy belongs in this author repository.",
+   },
++  {
++    file: "plugins/pipeline-core/lib/critic-evidence-carry.mjs",
++    match: CONSUMER_VERIFY_ADAPTER_PATH,
++    reason: "C67C-S3: the Critic carry admits a consumer close-attempt commit of exactly this generated adapter (bound by the digest of CONSUMER_VERIFY_ADAPTER). The kernel carry module may not import the write-capable lib/consumer-verify.mjs, so it names the consumer-relative path itself; critic-evidence-carry.test.mjs pins it equal to CONSUMER_VERIFY_ADAPTER_PATH. Not an author-repository script reference.",
++  },
+   {
+     file: "docs/doc-reconciliation.md",
+     match: "evidence/acceptance-evidence-map" +
+diff --git a/harness/scripts/check-reference-paths.test.mjs b/harness/scripts/check-reference-paths.test.mjs
+index 1f0860837e3a7e05df0b89eb70aed538f268698a..2cf6467ef3d1170bed895ba4b67ae8e5c3647fc4 100644
+--- a/harness/scripts/check-reference-paths.test.mjs
++++ b/harness/scripts/check-reference-paths.test.mjs
+@@ -124,9 +124,10 @@ test("the shipped ALLOWLIST has no unused entries against the real repository",
+   }
+ });
+ 
+-test("consumer adapter exceptions bind the actual generated artifact and exactly two live surfaces", () => {
++test("consumer adapter exceptions bind the actual generated artifact and exactly three live surfaces", () => {
+   const entries = ALLOWLIST.filter(({ match }) => match === CONSUMER_VERIFY_ADAPTER_PATH);
+-  assert.deepEqual(entries.map(({ file }) => file).sort(), ["docs/usage.md", "plugins/pipeline-core/lib/consumer-verify.mjs"]);
++  // C67C-S3 added the third surface: the Critic carry names the adapter it admits (pinned equal in critic-evidence-carry.test.mjs).
++  assert.deepEqual(entries.map(({ file }) => file).sort(), ["docs/usage.md", "plugins/pipeline-core/lib/consumer-verify.mjs", "plugins/pipeline-core/lib/critic-evidence-carry.mjs"]);
+   const consumer = mkdtempSync(join(FIXTURE_ROOT, "consumer-"));
+   try {
+     assert.deepEqual(prepareConsumerVerify({ rootDir: consumer }), { status: "prepared", path: CONSUMER_VERIFY_ADAPTER_PATH });
+@@ -138,7 +139,7 @@ test("consumer adapter exceptions bind the actual generated artifact and exactly
+     const missing = checkRepository(FIXTURE_ROOT, { scanPaths: ["docs/unrelated.md"], trackedPaths: [],
+       allowlist: entries, readText: () => `See ${CONSUMER_VERIFY_ADAPTER_PATH}` });
+     assert.ok(missing.findings.some((finding) => finding.startsWith("docs/unrelated.md:1: references")), "the consumer path is not globally exempt");
+-    assert.equal(missing.findings.filter((finding) => finding.startsWith("allowlist:")).length, 2, "both absent surfaces still expire as stale entries");
++    assert.equal(missing.findings.filter((finding) => finding.startsWith("allowlist:")).length, 3, "every absent surface still expires as a stale entry");
+     const wrongTarget = checkRepository(FIXTURE_ROOT, { scanPaths: ["docs/usage.md"], trackedPaths: [],
+       allowlist: entries, readText: () => "See project/missing-verify.mjs" });
+     assert.ok(wrongTarget.findings.some((finding) => finding.includes('references "project/missing-verify.mjs"')));
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index f0383e292fb152528c80489be96f27a28e5ffe10..5c8a050a2fe9655e41fca14e71cdc453a71e1107 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -201,6 +201,7 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
+ const CONSUMER_VERIFY_ADAPTER_PATH = "project/consumer-verify.mjs";
+ const PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256 = "8319618a9299814bc5797be8740fce05ac7c523e13b64d2f96ea52523acf97c3";
+ export const PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST = PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256;
++export const PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION = CONSUMER_VERIFY_ADAPTER_PATH;
+ 
+ function isPreparedConsumerVerifyAdapter(entry, ctx) {
+   if (ctx === null || entry.path !== CONSUMER_VERIFY_ADAPTER_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index a37f30d882f56ecc2fa4b29396a1d9f00ab8b9c6..7810644dee60362f63825841140797bd2fc0c157 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -10,9 +10,9 @@ import test from "node:test";
+ 
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+ import { createHash } from "node:crypto";
+-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST } from "./critic-evidence-carry.mjs";
++import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION } from "./critic-evidence-carry.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+-import { CONSUMER_VERIFY_ADAPTER } from "./consumer-verify.mjs";
++import { CONSUMER_VERIFY_ADAPTER, CONSUMER_VERIFY_ADAPTER_PATH } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+ import { isRecordOnlyPath } from "./record-only-paths.mjs";
+ 
+@@ -477,6 +477,7 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
+ test("C67C-S3: a close-attempt commit of dispatch records and pipeline state carries; the prepared adapter carries only with the producer's exact bytes", (t) => {
+   // The carry binds the adapter by digest; it must stay the digest of the producer's real output, so a changed generator turns this red.
+   assert.equal(PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, createHash("sha256").update(CONSUMER_VERIFY_ADAPTER, "utf8").digest("hex"));
++  assert.equal(PREPARED_CONSUMER_VERIFY_ADAPTER_LOCATION, CONSUMER_VERIFY_ADAPTER_PATH, "the carry admits the path the producer writes");
+   const r = repo(t);
+   r.write("src/game.cpp", "int main() { return 0; }\n");
+   r.write("project/pipeline-state.json", '{"phase":"implement"}\n');

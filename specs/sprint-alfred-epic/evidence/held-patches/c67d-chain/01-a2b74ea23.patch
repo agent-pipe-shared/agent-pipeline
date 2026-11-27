@@ -1,0 +1,18 @@
+diff --git a/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs b/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
+index c93b45d2c8bb63ff0dee7a5c97e1c702139ab3f3..7c0f6a92ec315098ebe0ec6ddfc89925eac28504 100644
+--- a/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
++++ b/plugins/pipeline-core/lib/pins/critic-course-consumer-chain-walk.test.mjs
+@@ -985,7 +985,12 @@ test("W9 SLICE 3 CHAIN: three rounds with NO bindings file and NO registration c
+       assert.match(step.registrationEcho, /^[a-f0-9]{40}$/u, "the registration commit the preflight derived is echoed");
+       assert.equal(step.registrationEcho, step.expectedRegistration, "the derived registration commit is the commit the registration verbs produced");
+     }
+-    assert.equal(r1.derivedEcho, null, "round 1 has no project-state or retained-result path: no bindings");
++    // C67C-S3: round 1's range holds the committed dispatch record, a retained prior result, so its bindings are derived (no file) and
++    // exclude it; before C67C-S3 the record was a source path and round 1 had no bindings at all.
++    assert.equal(r1.derivedEcho.path, null, "derived bindings have no file");
++    assert.deepEqual(Object.fromEntries(r1.derivedEcho.bindings.exclusions.map((entry) => [entry.path, entry.role])),
++      { "evidence/dispatch-record-TASK-ONE.json": "retained prior result" }, "the dispatch record is the only exclusion of round 1");
++    assert.ok(!r1.derivedEcho.bindings.sourcePaths.includes("evidence/dispatch-record-TASK-ONE.json"), "the dispatch record is never a source path");
+     for (const step of [r2, r3]) {
+       assert.equal(step.derivedEcho.path, null, "derived bindings have no file");
+       assert.equal(step.derivedEcho.digestSha256, step.bindings.digest, "the derived digest equals the digest the derive verb produces for the range");
