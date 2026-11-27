@@ -3017,6 +3017,71 @@ test("C66-CM F17: a local-only close with no remote says no-remote-yet and what 
   } finally { rmSync(f.root, { recursive: true, force: true }); }
 });
 
+// ---- C67-TD (T11, T22, T29) ----------------------------------------------------------------------------------------------------------------------
+function c67Repo() {
+  const root = mkdtempSync(join(tmpdir(), "c67-td-"));
+  const git = (...args) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" });
+  git("init", "-q");
+  const commit = (files, subject, trailer = null) => {
+    for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
+    git("add", "--", ...Object.keys(files));
+    git("commit", "-q", "-m", subject, ...(trailer === null ? [] : ["--trailer", "AI-Assisted: true", "--trailer", `Dispatch: ${trailer}`]));
+  };
+  const runner = (executable, args) => spawnSync(executable, args, { cwd: root, encoding: "utf8" });
+  return { root, git, commit, runner };
+}
+
+test("C67-TD T11: a stage-0 commit of the feature that adds or changes no test file is listed as a warning; a test, another trailer or an evidence-only commit is not", async () => {
+  const { stageZeroCommitsWithoutTest } = await import("../lib/finish-feature-close-messages.mjs");
+  const r = c67Repo();
+  try {
+    r.commit({ "specs/shop-demo/spec.md": "# spec\n" }, "docs: spec");
+    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner }), null, "no stage-0 commit: nothing to say");
+    r.commit({ "src/a.mjs": "export const a = 1;\n" }, "fix: a without a test", "stage-0 (elephant)");
+    r.commit({ "src/b.mjs": "export const b = 1;\n", "src/b.test.mjs": "// t\n" }, "fix: b with a test", "stage-0 (elephant)");
+    r.commit({ "src/c.mjs": "export const c = 1;\n" }, "feat: c by a dispatch", "T-1 (goldfish)");
+    r.commit({ "specs/shop-demo/evidence/x.json": "{}\n" }, "chore(close): evidence", "stage-0 (elephant)");
+    r.commit({ "src/d.mjs": "export const d = 1;\n", "tests/d-case.mjs": "// t\n" }, "fix: d with a test directory file", "stage-0 (elephant)");
+    const listed = stageZeroCommitsWithoutTest({ root: r.root, featureId: "shop-demo", runner: r.runner });
+    assert.equal(listed?.status, "listed", JSON.stringify(listed));
+    assert.deepEqual(listed.commits.map((entry) => entry.subject), ["fix: a without a test"]);
+    assert.match(listed.notice, /stage-0/u); assert.match(listed.notice, /no test/u); assert.match(listed.notice, /fix: a without a test/u);
+    assert.equal(stageZeroCommitsWithoutTest({ root: r.root, featureId: "unknown-feature", runner: r.runner }), null, "a feature the history does not know: nothing is claimed");
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("C67-TD T22: writeReleasedRoundsRecord returns the path it wrote, and null when no round was released", async () => {
+  const { writeReleasedRoundsRecord } = await import("../lib/finish-feature-close-messages.mjs");
+  const r = c67Repo();
+  const writeRepoJson = (root, path, value) => { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), `${JSON.stringify(value)}\n`); return path; };
+  try {
+    r.commit({ "a.txt": "a\n" }, "init");
+    assert.equal(writeReleasedRoundsRecord({ root: r.root, evidenceDir: "specs/shop-demo/evidence", featureId: "shop-demo", writeRepoJson }), null);
+    const packetId = "0123456789abcdef0123456789abcdef";
+    const released = join(r.root, ".git", "agent-pipeline", "critic-packets", "released");
+    mkdirSync(join(released, packetId), { recursive: true });
+    writeFileSync(join(released, "audit.jsonl"), `${JSON.stringify({ packetId, phaseBefore: "x", reason: "superseded", releasedAt: "2026-11-27T00:00:00Z" })}\n`);
+    writeFileSync(join(released, packetId, "packet.json"), JSON.stringify({ request: { specPath: "specs/shop-demo/spec.md" }, candidate: { commit: "a".repeat(40), base: null } }));
+    const path = writeReleasedRoundsRecord({ root: r.root, evidenceDir: "specs/shop-demo/evidence", featureId: "shop-demo", writeRepoJson });
+    assert.equal(path, "specs/shop-demo/evidence/critic/released-rounds.json");
+    assert.equal(JSON.parse(readFileSync(join(r.root, path), "utf8")).rounds[0].packetId, packetId);
+  } finally { rmSync(r.root, { recursive: true, force: true }); }
+});
+
+test("C67-TD T29: --open-checks survive the close as tracked backlog items in the one close commit and as open entries in the handover", () => {
+  const f = oneShotFixture(); mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/state.md"), "# State\n");
+  try {
+    const result = oneShotClose({ ...f.input, openChecks: ["real-device check of the tile grid"] }, { runCommand: f.runner });
+    assert.equal(result.status, "commit-required", JSON.stringify(result).slice(0, 400));
+    const items = result.commit.paths.filter((path) => path.startsWith("backlog/items/"));
+    assert.equal(items.length, 1, `one item for the named check (the standing check is not listed): ${result.commit.paths}`);
+    assert.match(items[0], /-open-minor-ochk-feature-abc-/u);
+    assert.ok(readFileSync(join(f.root, items[0]), "utf8").includes("real-device check of the tile grid"));
+    assert.match(readFileSync(join(f.root, "docs/state.md"), "utf8"), /OCHK-feature-abc-[a-f0-9]{8} \(feature feature-abc open check\): real-device check of the tile grid/u);
+    assert.match(result.openMinors, /1 open/u);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
 test("C66-CM F28: the close writes one backlog item per open minor into the one close commit (directory created), and keeps the handover section", () => {
   const verdict = { verdict: { findings: [{ severity: "minor", gap: "a small gap" }, { severity: "major", gap: "not a minor" }, { severity: "minor", gap: "another small gap" }] } };
   const f = oneShotFixture(); mkdirSync(join(f.root, "docs"), { recursive: true }); writeFileSync(join(f.root, "docs/state.md"), "# State\n");

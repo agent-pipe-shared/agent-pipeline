@@ -336,6 +336,21 @@ test("C28 the bundle carries the dispatch projection as one evidence item, verif
   const unreadable = planWith(fixture(), { candidate: CANDIDATE, evidence: { dispatchProjectionPath: "evidence/absent.json" } });
   assert.deepEqual(unreadable.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["dispatch-projection:gap:UNREADABLE"]);
 });
+// C67-TD T22: the released Critic rounds the close writes (evidence/critic/released-rounds.json) are carried by the bundle under their own item.
+test("C67-TD T22: the bundle carries released-rounds.json as critic-released-rounds, names it in the README, verifies, and codes an unreadable file as a gap", async () => {
+  const input = fixture();
+  mkdirSync(join(input.root, "evidence/critic"), { recursive: true });
+  writeFileSync(join(input.root, "evidence/critic/released-rounds.json"), `${JSON.stringify({ schema: "pipeline.critic-released-rounds.v1", featureId: "x", rounds: [] })}\n`);
+  const plan = planWith(input, { candidate: CANDIDATE, evidence: { releasedRoundsPath: "evidence/critic/released-rounds.json" } });
+  assert.deepEqual(plan.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["critic-released-rounds:carried:null"], "only the named item: no approval item is invented");
+  await buildAuditBundle({ repositoryRoot: input.root, outputPath: "bundle", plan });
+  const readme = readFileSync(join(input.root, "bundle", "README.md"), "utf8");
+  assert.match(readme, /critic-released-rounds: carried/u);
+  assert.doesNotMatch(readme, /## Human approval evidence/u, "a released-rounds item is no approval evidence");
+  assert.equal((await verifyAuditBundle({ bundleRoot: join(input.root, "bundle") })).status, "verified");
+  const absent = planWith(fixture(), { candidate: CANDIDATE, evidence: { releasedRoundsPath: "evidence/critic/absent.json" } });
+  assert.deepEqual(absent.evidence.items.map((entry) => `${entry.item}:${entry.status}:${entry.code}`), ["critic-released-rounds:gap:UNREADABLE"]);
+});
 // ADR-0096 (D248): the close's list of gate-definition changes is its own bundle section, carried only when every change is proven and the list ends at the candidate.
 function gateChangesBundle(input, record) {
   mkdirSync(join(input.root, "evidence"), { recursive: true }); writeFileSync(join(input.root, "evidence/gate-changes.json"), `${JSON.stringify(record)}\n`);

@@ -15,6 +15,7 @@
  * verdict; the close summary prints `openMinorsCloseLine(...)` (its value comes from `summarizeOpenMinors`).
  */
 import { lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { dirname, isAbsolute, join } from "node:path";
 
 export const OPEN_MINORS_HEADING = "## Open minor findings";
@@ -32,6 +33,22 @@ export function minorsFromVerdictFindings({ featureId, packetId, findings }) {
   return findings.flatMap((finding, index) => finding?.severity === "minor"
     ? [{ id: `CRF-${packetId}-${index + 1}`, status: "open", scope: oneLine(`feature ${featureId ?? "unknown"}`), summary: oneLine(finding.gap || finding.risk || "(no text)") }]
     : []);
+}
+
+/**
+ * C67-TD T29: the pending manual checks a close was given (`--open-checks`) as open entries, so they survive the close as tracked items and not only as a line.
+ * The id is `OCHK-<feature>-<first 8 hex of the sha256 of the whitespace-normalised text>`: stable across reruns, one entry per distinct text.
+ */
+export function minorsFromOpenChecks({ featureId, checks }) {
+  const slug = String(featureId ?? "unknown").toLowerCase().replace(/[^a-z0-9]+/gu, "-").replace(/^-|-$/gu, "").slice(0, 60) || "unknown";
+  const seen = new Map();
+  for (const check of Array.isArray(checks) ? checks : []) {
+    const text = String(check ?? "").replace(/\s+/gu, " ").trim();
+    if (text === "") continue;
+    const id = `OCHK-${slug}-${createHash("sha256").update(text).digest("hex").slice(0, 8)}`;
+    if (!seen.has(id)) seen.set(id, { id, status: "open", scope: oneLine(`feature ${featureId ?? "unknown"} open check`), summary: oneLine(text) });
+  }
+  return [...seen.values()];
 }
 
 function parseBlock(text) {
@@ -117,10 +134,11 @@ export function writeMinorBacklogItems({ root, entries, reportPath, created = ne
     const name = `${created}-open-minor-${slug}.md`;
     const title = oneLine(entry.summary) || "(no text)";
     const report = typeof reportPath === "string" && reportPath !== "" ? reportPath : "the Critic report of the closed round";
+    const isCheck = entry.id.startsWith("OCHK-"); // C67-TD T29: a pending manual check named at the close, not a Critic finding
     const text = `---\nschema: pipeline.backlog-item.v1\nid: pipeline.open-minor-${slug}\ntype: defect\nowner: pipeline\nstatus: open\ncreated: ${created}\n`
-      + `source: "minor Critic finding ${entry.id} left open by the close; report ${report}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
-      + `## Description\n\n${title}\n\n## Triggering situation\n\nMinor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}. The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
-      + `## Affected artifact\n\nSee the finding in ${report}.\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
+      + `source: "${isCheck ? `manual check ${entry.id} still pending at the close` : `minor Critic finding ${entry.id} left open by the close; report ${report}`}"\nsprint: none\ndone_when: manual\n---\n\n# ${title}\n\n`
+      + `## Description\n\n${title}\n\n## Triggering situation\n\n${isCheck ? `Manual check ${entry.id} (${entry.scope}) was named as still pending when the close ran.` : `Minor finding ${entry.id} (${entry.scope}) of the Critic round whose report is ${report}.`} The close left it open and also listed it under "${OPEN_MINORS_HEADING.slice(3)}" in the handover.\n\n`
+      + `## Affected artifact\n\n${isCheck ? "The delivered result of the closed feature." : `See the finding in ${report}.`}\n\n## Proposal\n\nNone yet.\n\n## Triage (filled in by the Elephant of the next Pipeline session)\n\n- **Decision:**\n- **Rationale:**\n- **Assignment (if accepted):**\n- **Date:**\n`;
     writeFileSync(join(dir, name), text, { encoding: "utf8", flag: "wx" });
     written.push(`backlog/items/${name}`);
   }

@@ -9,6 +9,7 @@ import { dirname, join, resolve } from "node:path";
 import { armWriterCommitCapability, writerCommitSteps } from "./writer-commit-capability.mjs";
 import { featureStatusVocabulary, readAcceptanceRecord } from "./close-acceptance-record.mjs";
 import { prepareCloseAuditFollowUp } from "./audit-proof-collection.mjs";
+import { featureRangeBase, isEvidencePath } from "./close-commit-split.mjs";
 
 // C30G-D2 (AC-108): ONE ordered route for every stop whose repair needs a CLEAN tree (a PO signature, an owned commit, a Verify of the committed candidate).
 // A person who followed the old text ("commit them or move them") was sent into a hand edit of evidence. Null on a clean tree, so the plain repair stays as it was.
@@ -78,14 +79,41 @@ export function readRepositoryModeFacts({ root, rawGit, declaredRepositoryModeFn
 }
 
 // C42 (Bank-Audit trail): export a sanitized index of released/superseded Critic packets for this feature so auditors see discarded rounds in the bundle's evidenceIndex.
+// C67-TD T22: returns the written path (the audit request names it so the bundle carries it) or null.
 export function writeReleasedRoundsRecord({ root, evidenceDir, featureId, writeRepoJson }) {
   try {
     const commonDir = resolveGitCommonDir(root);
     const releasedRounds = commonDir === null ? [] : listReleasedPacketsForFeature({ controlRoot: join(commonDir, "agent-pipeline", "critic-packets"), featureId });
     if (releasedRounds.length > 0) {
-      writeRepoJson(root, `${evidenceDir}/critic/released-rounds.json`, { schema: "pipeline.critic-released-rounds.v1", featureId, rounds: releasedRounds });
+      return writeRepoJson(root, `${evidenceDir}/critic/released-rounds.json`, { schema: "pipeline.critic-released-rounds.v1", featureId, rounds: releasedRounds });
     }
   } catch { /* non-fatal: never block close */ }
+  return null;
+}
+
+// C67-TD T11 (PO tile: a warning, no new gate): a stage-0 commit of the feature (trailer `Dispatch: stage-0 (elephant)`) that touches product paths but adds or changes no test file.
+// The close's own commits and evidence-only commits are not asked for a test. Null when nothing is listed or the range cannot be read.
+const TEST_PATH = /(?:^|\/)(?:tests?|__tests__)\/|[._-](?:test|spec)\.[A-Za-z]+$|(?:^|\/)test_[^/]*$/u;
+export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
+  try {
+    const git = (args) => runner("git", ["-c", "core.quotepath=off", ...args]);
+    const range = featureRangeBase({ rootDir: root, featureId, runGit: (args) => runner("git", args) });
+    if (range.status !== "found") return null;
+    const listing = git(["log", "--first-parent", "--format=%H%x09%s", "--grep=^Dispatch: stage-0 (elephant)$", range.base === null ? "HEAD" : `${range.base}..HEAD`]);
+    if (listing?.status !== 0) return null;
+    const commits = [];
+    for (const line of String(listing.stdout ?? "").split("\n")) {
+      const [commit, ...subject] = line.split("\t");
+      if (!/^[a-f0-9]{40,64}$/u.test(commit ?? "") || subject.join("\t").startsWith("chore(close):")) continue;
+      const shown = git(["show", "--no-renames", "--name-only", "--format=", commit]);
+      if (shown?.status !== 0) continue;
+      const paths = String(shown.stdout ?? "").split("\n").map((path) => path.trim()).filter((path) => path !== "");
+      if (paths.every((path) => isEvidencePath(path, featureId)) || paths.some((path) => TEST_PATH.test(path))) continue;
+      commits.push({ commit: commit.slice(0, 12), subject: subject.join("\t").slice(0, 120) });
+    }
+    if (commits.length === 0) return null;
+    return { status: "listed", commits, notice: `Warning: ${commits.length} stage-0 commit(s) of this feature change product files but add or change no test file: ${commits.slice(0, 8).map((entry) => `${entry.commit} ${entry.subject}`).join("; ")}${commits.length > 8 ? "; ..." : ""}. Nothing is refused; a stage-0 fix is meant to carry its test.` };
+  } catch { return null; }
 }
 
 // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the

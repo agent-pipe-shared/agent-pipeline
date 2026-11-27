@@ -83,6 +83,26 @@ test("record and summarize work on the real handover file and refuse a path that
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
+test("C67-TD T29: a pending manual check becomes a stable open entry and one backlog item that says it is a check, not a Critic finding; a rerun adds nothing", async () => {
+  const { minorsFromOpenChecks } = await import("./open-minors.mjs");
+  const root = mkdtempSync(join(tmpdir(), "open-checks-backlog-"));
+  try {
+    const entries = minorsFromOpenChecks({ featureId: "feat-a", checks: ["real-device check of the tile grid", "  real-device   check of the tile grid ", "second check"] });
+    assert.equal(entries.length, 2, "the same text twice is one entry");
+    assert.ok(entries.every((entry) => entry.status === "open" && /^OCHK-feat-a-[a-f0-9]{8}$/u.test(entry.id)), JSON.stringify(entries));
+    assert.deepEqual(minorsFromOpenChecks({ featureId: "feat-a", checks: ["second check", "real-device check of the tile grid"] }).map((entry) => entry.id).sort(), entries.map((entry) => entry.id).sort(), "ids depend on the text only");
+    assert.deepEqual(minorsFromOpenChecks({ featureId: "feat-a", checks: [] }), []);
+    const written = writeMinorBacklogItems({ root, entries, reportPath: null, created: "2026-11-27" });
+    assert.equal(written.length, 2);
+    const text = readFileSync(join(root, written[0]), "utf8");
+    assert.match(written[0], /-open-minor-ochk-feat-a-/u);
+    assert.match(text, /manual check/u);
+    assert.doesNotMatch(text, /Critic finding/u);
+    assert.deepEqual(writeMinorBacklogItems({ root, entries, reportPath: null, created: "2026-11-28" }), []);
+    assert.equal(upsertOpenMinors("# S\n", entries).includes(entries[0].id), true, "the handover block lists it");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
 test("C66-CM F28: every minor becomes one backlog item in the item shape; a project without backlog/ gets the directory; a second call writes nothing again", () => {
   const root = mkdtempSync(join(tmpdir(), "open-minors-backlog-"));
   try {
