@@ -1,0 +1,50 @@
+{
+  "id": "C67B-TA2B-CODEX-USER-LAYER-RULES",
+  "wave": "c67b",
+  "slug": "ta2b-codex-user-layer-rules",
+  "title": "C67B TA2B: the Codex install step writes a Pipeline-owned user-layer rules file that admits read-only Pipeline script verbs without escalation",
+  "goal": "Successor of C67-TA2B (not built: the rule patterns need the machine-local plugin root, which must not enter a tracked file). PO decision 2026-11-27 (tile TA2, option a): the rules live in the Codex USER layer, written by the Codex host-postinstall step at every Codex install. ADR-0125 (PO tile T4): in the Codex greenfield run 255 automatic reviewer checks (about 22.6 million tokens, about 13 minutes and one 8-minute stall) came from Pipeline scripts that only read state but ran as escalated commands. The Codex host-postinstall action is `node <installed plugin root>/scripts/installed-plugin-attestation-host.mjs write-local-from-codex-registry --version <v> [--source-plugin-root <abs>] --installed-plugin-root <abs>` (shape closed in lib/guard/command-catalogue.mjs isExactObservedInstalledPluginAttestationAction, about lines 686-740); its writer is writeCodexRegistryInstalledPluginReceipt in lib/installed-plugin-attestation-host-core.mjs (about line 336). Build: (1) after that writer has written its receipt successfully, it also writes exactly ONE Pipeline-owned file `<codex home>/rules/agent-pipeline.rules`, where <codex home> is $CODEX_HOME when set and non-empty, else `<home>/.codex`; it creates the rules directory if missing, writes atomically (temp file in the same directory, then rename), never reads, changes or deletes any other file in that directory, and rewrites the file on every run so a reinstall or a moved plugin root refreshes it; a failure to write the rules file is reported in the writer's result as a named, typed field (for example rulesFile: {status, path-free reason code}) and does NOT fail or roll back the receipt; (2) find the exact argv a Codex session uses to call a Pipeline script (the pipeline-start skill and references, the Codex hook descriptor, the guard's command shapes): whether the interpreter token is `node` or an absolute node path, and whether the script path is the installed plugin root joined with scripts/<name>.mjs; emit one prefix_rule per verb for each interpreter spelling you verify is used (no guessed spellings); the script token is the absolute installed plugin root passed to the writer; (3) the file holds one prefix_rule per CLOSED read-only verb (pipeline-start-preflight with no verb, pipeline-state status/inspect, resume-hint inspect, wait-host-commit, dispatch-briefing probe, session-authority-repair inspect, and any other verb you verify is read-only in its source), decision \"allow\", a justification naming the verb as read-only, and match/not_match examples that include the writing verb of the same script as not_match; a pattern always ends at the verb so a writing verb is never admitted; a header comment names the file as generated and Pipeline-owned and names both format sources below with their URLs; (4) a pure generator function (installed plugin root and interpreter spellings in, exact text out) next to the writer so the bytes are testable without a home directory. Cases (in the existing installed-plugin-attestation-host.test.mjs, using a temporary CODEX_HOME, never the real home): the generated text's exact bytes for a fixture root; every listed verb present, no writing verb present, each writing verb appears as not_match; CODEX_HOME wins over the home default; an existing foreign file in the rules directory is byte-unchanged; a second run rewrites the file for a new root; a rules write failure leaves the receipt written and names the failure. Behaviour on a real Codex host (`codex execpolicy check`, whether the user layer is read) is unproven here: say so in the notes and give the exact `codex execpolicy check --pretty --rules <file> -- <command>` lines the PO can run after install.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67b-ta2b",
+  "base": "2d712562999ec2781fd8543b95574cdfb7d67f39",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: Codex host install boundary and a write outside the repository",
+  "write": [
+    "plugins/pipeline-core/lib/installed-plugin-attestation-host-core.mjs",
+    "plugins/pipeline-core/scripts/installed-plugin-attestation-host.mjs",
+    "plugins/pipeline-core/scripts/installed-plugin-attestation-host.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/guard/command-catalogue.mjs (read only: the closed host-postinstall argv)",
+    "plugins/pipeline-core/skills/pipeline-start/SKILL.md (read only: how Codex calls Pipeline scripts)",
+    "docs/adr/0125-codex-onboarding-allows-read-only-pipeline-scripts.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at 2d7125629, the repository HEAD: candidate 67 as applied by the PO (not yet stamped or installed) plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "ADR-0125 reads: Codex onboarding ships a Pipeline-owned rules file that admits a fixed list of read-only Pipeline script verbs without escalation; every call that writes state, signs, commits or pushes stays escalated; the list is closed and names verbs, not whole scripts; the sandbox mode itself is unchanged.",
+    "Format source 1 (official, https://developers.openai.com/codex/rules, marked experimental): Codex reads rule files from a rules/ folder beside each active config layer, e.g. ~/.codex/rules/default.rules; files use the .rules extension; test with `codex execpolicy check --pretty --rules <file> -- <command>`.",
+    "Format source 2 (version-pinned, https://github.com/openai/codex/blob/rust-v0.107.0/codex-rs/execpolicy/README.md): Starlark `prefix_rule(pattern, decision?, justification?, match?, not_match?)`; pattern is a list of tokens matched as an exact argv prefix; decision is one of allow, prompt, forbidden (default allow); justification is an optional human-readable rationale; match / not_match are example commands checked when the rules load; when several rules match, the strictest decision wins (forbidden over prompt over allow).",
+    "The rules file lives outside every repository, so it may carry the machine's absolute installed plugin root; no tracked file and no test fixture may carry a real machine path (use a fixture root such as /fixture/plugins/pipeline-core).",
+    "The three write-scope files are kernel paths; adding code to existing files keeps the kernel closure (guard-maintenance-window-kernel-closure.test.mjs GMWKC01, 3 pre-existing violations) unchanged; do not add a new source file and do not import lib/routine-repair.mjs.",
+    "Keep every touched source file at or below 1000 lines (plugins/pipeline-core/scripts/architecture-boundary-check.mjs).",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67b-ta2b plugins/pipeline-core/scripts/installed-plugin-attestation-host.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67b-ta2b plugins/pipeline-core/scripts/installed-plugin-attestation-inline-action.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67b-ta2b plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file; no new source file.",
+    "No change to the sandbox mode, approval policy, the host-postinstall argv shape or any writing verb.",
+    "No read, write or delete of any file in the rules directory other than agent-pipeline.rules; never touch the real home directory in a test.",
+    "No machine-specific absolute path in a tracked file."
+  ],
+  "stops": [
+    "The argv Codex uses for a Pipeline script cannot be determined from the repository (no skill, reference or hook shows it): stop and report the candidate shapes you found.",
+    "Writing the rules file needs a change to the closed host-postinstall argv in lib/guard/command-catalogue.mjs: stop and report why."
+  ],
+  "budgetRationale": "argv research across skill, references and hook descriptor; closed verb list verified per script; writer extension with atomic write and typed failure; six new cases in one existing suite",
+  "estimatedToolCalls": 120
+}
