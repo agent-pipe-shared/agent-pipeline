@@ -1,0 +1,156 @@
+diff --git a/GEMINI.md b/GEMINI.md
+index 7570ce7f59e6ea50808e3ed51e4ecfde3aab9e91..82d9c94046a8621acfcf037cb4f41b5f95752c74 100644
+--- a/GEMINI.md
++++ b/GEMINI.md
+@@ -35,10 +35,9 @@ the Antigravity section as a whole starts at the
+ After installing, restart Antigravity fully and run `/pipeline-core:pipeline-start`
+ as the first Pipeline action in a new session.
+ 
+-Agy also keeps a managed plugin directory and an import manifest, which can
+-hold a stale copy that shadows the registered plugin. Keep a single source and
+-refresh with `node ".../plugins/pipeline-core/install-agy.mjs" --refresh`: it
+-prints the plan and asks first (`--yes` only together with `--refresh`).
+-Then restart Agy and read the session lock; `agy plugin list` and
+-`plugins.json` are not proof of what is loaded. A global install is inert
+-outside opted-in repositories, except the destructive-git protection.
++If Agy loads an older Pipeline than the one you installed, a stale managed copy
++may shadow the registered plugin: how to refresh it and how to check what is
++loaded is in
++[Agy's managed plugin directory](SETUP.md#agy-managed-plugin-directory) in
++Setup. A global install is inert outside opted-in repositories, except the
++destructive-git protection.
+diff --git a/SETUP.md b/SETUP.md
+index 0c0c78381060964ffed5d535292555eeb74502fe..9834bef02212a8304b0ae3d3e9e4a7973d079444 100644
+--- a/SETUP.md
++++ b/SETUP.md
+@@ -127,7 +127,8 @@ for the Windows guarantee and the scoped POSIX comparison.
+ 
+ **Consent comes first.** In a folder without Pipeline governance, the agent
+ explains the proposed installation and asks for explicit consent. It stops before
+-installing, invoking `pipeline-start`, or writing project files until you agree.
++installing, invoking `pipeline-start`, inspecting onboarding, initializing Git,
++or writing project files until you agree.
+ The first onboarding question then also asks for the Advisor and Critic export
+ consent (see [Advisor export consent](docs/v3-consumer-onboarding.md#advisor-export-consent)).
+ 
+@@ -529,6 +530,7 @@ The installer refuses an unverifiable, Pipeline-shaped stale path instead of
+ deleting an entry it cannot prove it owns; do not work around this by editing
+ the registry by hand.
+ 
++<a id="agy-managed-plugin-directory"></a>
+ **Agy's managed plugin directory and import manifest.** Besides the path
+ registries (`.agents/plugins.json` and the global `plugins.json`), Agy keeps a
+ managed copy of an imported plugin in its own config directory
+diff --git a/docs/onboarding-recovery.md b/docs/onboarding-recovery.md
+index 04abaf3f927e3fa96a73b8d7eb66becdfe1ad32e..fa1bd72504e6a66e563347f1f0fb2c211cbeb75c 100644
+--- a/docs/onboarding-recovery.md
++++ b/docs/onboarding-recovery.md
+@@ -122,3 +122,26 @@ descriptor without a cleanup manifest may be included in the same plan only
+ when it separately proves normally retirable; it never inherits the archive
+ exception. The recovery never accepts a scratch file, generated output,
+ implementation worktree, present path, or path-prefix guess.
++
++## Kickoff apply contract
++
++This belongs to the earlier compatibility route (the `kickoff-required` status of
++the [onboarding guide](v3-consumer-onboarding.md)), not to the V4 path: a
++repository already on the earlier kickoff sequence collects and validates the
++project goal, then runs a read-only kickoff plan. The goal is one argv element
++of 1–8192 bytes of NUL-free UTF-8 text:
++
++```sh
++node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff plan --root <project-root> --goal '<project goal>'
++```
++
++The returned plan contains the exact digest-bound apply `argv`; execute it
++without splitting or reinterpreting the goal:
++
++```sh
++node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff apply --root <project-root> --goal '<same validated project goal>' --plan-sha256 <digest-from-kickoff-plan> --activate
++```
++
++Apply verifies the goal and the plan digest again before writing. A matching
++completed replay writes nothing; a changed goal, digest, calibration or target
++fails closed.
+diff --git a/docs/v3-consumer-onboarding.md b/docs/v3-consumer-onboarding.md
+index a9af51034a3277eb085172c35f644a771abe1641..53a26e21cdd08572aba6e44c0d1ef3101d311d3f 100644
+--- a/docs/v3-consumer-onboarding.md
++++ b/docs/v3-consumer-onboarding.md
+@@ -49,13 +49,11 @@ classification and progression. Read the result as
+ The installed integration exposes a session-entry hint where the runner host
+ supports it; the three runner integrations do not have identical host hooks.
+ The next three paragraphs describe the agent's behavior; the human only
+-answers the consent question. In a folder without Pipeline governance, the first assistant
+-response must briefly explain
+-that Agent-Pipeline provides a structured, verifiable delivery workflow and ask
+-whether the user wants to install it. It must then stop. Before an affirmative
+-answer it does not invoke `pipeline-start`, inspect onboarding, initialize Git,
+-or write project files. In an already governed project, `pipeline-start`
+-remains mandatory before project work.
++answers the consent question. In a folder without Pipeline governance the agent
++first asks for consent and stops until you agree, as
++[SETUP step 0](../SETUP.md#0-bind-the-supported-runner-integration-and-fully-restart-its-host)
++describes. In an already governed project, `pipeline-start` remains mandatory
++before project work.
+ 
+ Every `pipeline-start` begins by printing the manifest version and absolute
+ plugin root that it actually loaded. A missing root, a deleted cache path, or a
+@@ -91,7 +89,7 @@ over existing project files.
+ | `intake-required` | Follow the returned consent/capture action to record the project brief and required local identity fields. | The private intake checkpoint contains consent and the captured material input; it is not yet a generated specification. |
+ | `intake-design-questions-required` | Answer the one bundled question round, correct wrong answers before generation when needed, then run the returned read-only generation plan and its digest-bound apply. | The complete input is durable and staging generation is bound to its digest. |
+ | `bootstrap-binding-required` | Review the generated PRD/Spec, add the requested acknowledgement, then run the returned bind plan/apply. | The generated package becomes the initial project authority only after its own validation and binding readback. |
+-| `kickoff-required` | A repository on the earlier kickoff sequence: see [Kickoff apply contract](#kickoff-apply-contract). | See that section. |
++| `kickoff-required` | A repository on the earlier kickoff sequence: see [Kickoff apply contract](onboarding-recovery.md#kickoff-apply-contract). | See that section. |
+ | `host-repository-init-required` | For a Codex host-managed root with valid continuity, follow the exact host-repository-init plan and confirmed action described below. It can follow either the fresh binding path or the earlier kickoff route; it is not a second kickoff. | The host initializes local Git without a commit. A fresh readback is still required, and dispatch remains blocked until the first commit. |
+ | `continuity-damaged` | Stop the normal sequence: see [Recovery and exceptional migrations](#recovery-and-exceptional-migrations). | See that section. |
+ | `ready` | No onboarding mutation. Continue through the intent-appropriate bootstrap/session/dispatch gate. | Repository capability, current source/runtime/readback, continuity, and every capability required by that intent passed together. |
+@@ -211,28 +209,6 @@ The ordinary `intake-design-questions-apply` remains idempotent and refuses
+ changed content. Replacement is refused after staging has been generated or
+ bound; later corrections use the normal specification-amendment path.
+ 
+-### Kickoff apply contract
+-
+-This belongs to the earlier compatibility route (the `kickoff-required` row
+-above), not to the V4 path: a repository already on the earlier kickoff sequence
+-collects and validates the project goal, then runs a read-only kickoff plan. The
+-goal is one argv element of 1–8192 bytes of NUL-free UTF-8 text:
+-
+-```sh
+-node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff plan --root <project-root> --goal '<project goal>'
+-```
+-
+-The returned plan contains the exact digest-bound apply `argv`; execute it
+-without splitting or reinterpreting the goal:
+-
+-```sh
+-node <plugin-root>/scripts/project-onboarding-v3.mjs kickoff apply --root <project-root> --goal '<same validated project goal>' --plan-sha256 <digest-from-kickoff-plan> --activate
+-```
+-
+-Apply verifies the goal and the plan digest again before writing. A matching
+-completed replay writes nothing; a changed goal, digest, calibration or target
+-fails closed.
+-
+ ## Claude Code permission readback reference
+ 
+ Claude Code's own command permission layer is separate from Pipeline guards.
+diff --git a/plugins/pipeline-core/lib/pins/agy-imported-plugin-snapshot-shadows-registered-plugin.test.mjs b/plugins/pipeline-core/lib/pins/agy-imported-plugin-snapshot-shadows-registered-plugin.test.mjs
+index 2910898156a35b057e5234be8d2ccf9c31a88a89..d668ba0beb6f0b6ee5fc513be412c0be34d78464 100644
+--- a/plugins/pipeline-core/lib/pins/agy-imported-plugin-snapshot-shadows-registered-plugin.test.mjs
++++ b/plugins/pipeline-core/lib/pins/agy-imported-plugin-snapshot-shadows-registered-plugin.test.mjs
+@@ -342,9 +342,14 @@ test("P6 every refused verdict carries a typed ATR-* reason, never the untyped f
+   }
+ });
+ 
+-// AC-110 (2) text pin: the four reader documents describe the managed directory, the refresh command and the proof boundary.
++// AC-110 (2) text pin: the reader documents describe the managed directory, the refresh command and the proof boundary.
++// Restated 2026-11-27 (reader course t7-release-070, finding 8, PO tile): GEMINI.md no longer repeats the procedure; it links
++// the one SETUP paragraph, so the full text pin covers the three documents that carry it and GEMINI.md is pinned to the link.
+ test("P7 docs describe the managed plugin directory, the refresh command, the restart-plus-lock proof and the non-proof surfaces", () => {
+-  for (const rel of ["SETUP.md", "GEMINI.md", "docs/runner-support.md", "plugins/pipeline-core/skills/pipeline-start/references/local-plugin-attestation.md"]) {
++  const gemini = readFileSync(join(repoRoot, "GEMINI.md"), "utf8");
++  assert.match(gemini, /\]\(SETUP\.md#agy-managed-plugin-directory\)/, "GEMINI.md links the SETUP managed-directory paragraph");
++  assert.match(readFileSync(join(repoRoot, "SETUP.md"), "utf8"), /<a id="agy-managed-plugin-directory"><\/a>\n\*\*Agy's managed plugin directory and import manifest\.\*\*/, "SETUP.md anchors the paragraph GEMINI.md links");
++  for (const rel of ["SETUP.md", "docs/runner-support.md", "plugins/pipeline-core/skills/pipeline-start/references/local-plugin-attestation.md"]) {
+     const text = readFileSync(join(repoRoot, rel), "utf8").replace(/\s+/g, " ");
+     assert.match(text, /managed plugin directory/, rel + " names the managed plugin directory");
+     assert.match(text, /import manifest/, rel + " names the import manifest");
