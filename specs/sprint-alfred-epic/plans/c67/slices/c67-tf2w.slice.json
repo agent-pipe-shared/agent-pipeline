@@ -1,0 +1,53 @@
+{
+  "id": "C67-TF2W-DESIGN-SIGNATURE-CARRIES-THE-ACK",
+  "wave": "c67",
+  "slug": "tf2w-design-signature-carries-the-ack",
+  "title": "C67 TF2W: present-plan probes the Critic route and binds the fallback acknowledgement into the design approval, the verify callers pass it, and the signing description names it",
+  "goal": "Wiring follow-up of C66 TF2 (row T5 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md; ADR-0123; read specs/sprint-alfred-epic/evidence/held-patches/c66-tf2-early-critic-route-and-ack.notes.md, section 'Not changed / not proven'). 66x ships the library only: `probeCriticRoute` (lib/critic-route-assurance.mjs), the optional binding key `criticFallbackAck` plus `describeCriticFallbackAck` and `criticFallbackAckOfBinding` (lib/design-approval-binding.mjs; DAB-BINDING-DRIFT raised about line 455; `describeCriticFallbackAck` about line 344) and `criticFallbackAckAtClose`. Nothing calls them, so no binding carries the field. Build: (1) present-plan (scripts/pipeline-state-c34-13.mjs about lines 826-828, where `createDesignApprovalBinding` is called next to `sealPlanSha256`) and the legacy builder (scripts/pipeline-state.mjs about line 860) call `probeCriticRoute` for the runner of the session and, only when it returns `criticFallbackAck` (fallbackNeeded true), pass it into the binding; `unknown` or false adds nothing, so every binding of a sandboxed or native route stays byte-identical. The receipt path: use the one the Critic preflight already uses if a file fixes it; otherwise pass none (the probe then answers unknown and nothing changes) and say so in the notes. (2) The verify callers pass the request's `criticFallbackAck` into `verifyDesignApprovalRequest`: lib/pipeline-state-plan-approval-core.mjs (about lines 206-208), scripts/po-human-approval.mjs (about lines 117-120), and check lib/design-decision-bindings.mjs (about line 330) and lib/critic-accepted-contract-core.mjs (about line 110) for the same need. (3) The signing description (scripts/po-human-approval.mjs about line 155) includes `describeCriticFallbackAck(physicalRequest.binding)` when the binding carries it, so the PO reads what the one design signature also acknowledges. Cases: a binding without the ack is byte-identical (existing literal-digest pin stays green); a present-plan with a probe that needs the fallback produces a binding with the ack, the request verifies (no DAB-BINDING-DRIFT), and the signing description names it; a probe of unknown adds nothing.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tf2w",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: design-approval binding and the PO signing description",
+  "write": [
+    "plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.mjs",
+    "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.mjs",
+    "plugins/pipeline-core/lib/design-decision-bindings.mjs",
+    "plugins/pipeline-core/lib/critic-accepted-contract-core.mjs",
+    "plugins/pipeline-core/lib/design-approval-binding.test.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tf2-early-critic-route-and-ack.notes.md",
+    "docs/adr/ (ADR-0123, read it)",
+    "plugins/pipeline-core/lib/critic-route-assurance.mjs (read only)",
+    "plugins/pipeline-core/lib/design-approval-binding.mjs (read only)",
+    "plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs (read only: its import closure rule)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed (it contains C66 TF2) plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "Parallel slices own other test files: TB2 owns scripts/pipeline-state.test.mjs, TI2 owns scripts/po-human-approval.test.mjs. Put your cases in design-approval-binding.test.mjs and po-human-approval.signing-handoff.test.mjs; do not edit pipeline-state.test.mjs or po-human-approval.test.mjs.",
+    "The Critic preflight's import closure must stay read-only (test D216A): do not import the binding module into critic-route-assurance.mjs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tf2w plugins/pipeline-core/lib/design-approval-binding.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tf2w plugins/pipeline-core/scripts/po-human-approval.signing-handoff.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tf2w plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tf2w plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tf2w plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to a binding of a route that needs no fallback.",
+    "No edit of pipeline-state.test.mjs or po-human-approval.test.mjs (run them only)."
+  ],
+  "stops": [
+    "present-plan has no access to the runner identity or to a receipt the probe can read without a new I/O path: stop and name what is missing.",
+    "A present-plan case can only be tested in pipeline-state.test.mjs: stop and name the case."
+  ],
+  "estimatedToolCalls": 120
+}

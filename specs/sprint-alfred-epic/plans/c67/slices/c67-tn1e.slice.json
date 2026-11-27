@@ -1,0 +1,50 @@
+{
+  "id": "C67-TN1E-MEMBER-RETIRE-IN-THE-CLI-CALLERS",
+  "wave": "c67",
+  "slug": "tn1e-member-retire-in-the-cli-callers",
+  "title": "C67 TN1E: the cancel route's member retire moves from the kernel file native-goldfish-host-state-part-3.mjs to its two CLI callers (slice-queue cancel, session-authority-repair take-over), so the kernel closure gains no violation",
+  "goal": "Follow-up of the delivered held patch c67-tn1b-terminal-routes-retire-the-member (read its notes). Measured on the applied C67 tree: plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs GMWKC01 rises from 3 violations on the base to 6; the three new ones are TN1B's: the kernel file lib/native-goldfish-host-state-part-3.mjs (registered in lib/guard-maintenance-window-kernel-paths-b.mjs line 524) imports ./routine-repair.mjs, which is deliberately NOT a kernel path (Candidate 33 comment in lib/guard-maintenance-window-kernel-paths-a.mjs about line 173), and routine-repair.mjs's two untraceable spawnSync sites follow. The predecessor C67-TN1D (cancelled, no diff) measured that `cancelUnstartedGovernedItemSlice` has two callers: scripts/slice-queue.mjs verbCancel (about line 549) and scripts/session-authority-repair.mjs takeOver (about line 400, relays result.memberRetire into its cancelled[] rows; case SAS26TN2 asserts memberRetire.status 'retired' and inFlight 0). Build: (1) remove the routine-repair import and the retire block from part-3 (about lines 7 and 90-100); let the cancelled result carry the settled dispatch ids (for example `settledDispatches`, from the existing settledDispatches map), node:-only code; (2) in both CLI callers call `retireDispatchMember` (import from ../lib/routine-repair.mjs) per settled id after the cancel, best effort, keeping the `memberRetire` field exactly where it is printed today (slice-queue cancel result; take-over cancelled[] rows); (3) the in-process owner-forget step TN1B added: keep it only if a case still needs it (NGHS37/NGHS37K cancel and dispatch again in one process); if the lib no longer moves anything aside it may be unnecessary, decide by running those cases. Cases: NGHS36TN1 (native-goldfish-host-state.test.mjs) asserts the retire through the CLI where the lib no longer retires, with its on-disk registry assertions unchanged; SAS26TN1/SAS26TN2 unchanged and green. Done when GMWKC01 shows exactly its 3 base violations (register-feature-package -> commit-pipeline-owned, critic-route-assurance -> codex-critic-launch-route, commit-pipeline-owned -> running-goldfish-scope) and every suite below is green.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tn1e",
+  "base": "c5521f9107334adfbb905ada001b77b2f6ccf310",
+  "chain": { "checkClone": "scratch/agent-out/c67-tn1b", "on": "c67-tn2-settled-members-and-records-retire and c67-tn1b-terminal-routes-retire-the-member" },
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: kernel-closure boundary of a host-state kernel file with two CLI callers",
+  "write": [
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.mjs",
+    "plugins/pipeline-core/scripts/session-authority-repair.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "plugins/pipeline-core/scripts/session-authority-repair.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-tn1b-terminal-routes-retire-the-member.notes.md",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs (read only)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-b.mjs (read only)",
+    "plugins/pipeline-core/lib/routine-repair.mjs (read only: retireDispatchMember)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-tn1e is a copy of scratch/agent-out/c67-tn1b at c5521f910 (390c4f822 plus TN2 and TN1B). There native-goldfish-host-state 96/96, slice-queue 28/28, goldfish-host-commit-recover 20/20, routine-repair 56/56, session-authority-repair 55/55 are green, and GMWKC01 reports 6 violations.",
+    "scripts/slice-queue.mjs and scripts/session-authority-repair.mjs are not kernel paths; session-authority-repair.mjs already imports ../lib/routine-repair.mjs.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1e plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1e plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1e plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1e plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1e plugins/pipeline-core/scripts/session-authority-repair.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No new kernel path registration, no edit of the kernel path lists, no exemption in the kernel-closure suite.",
+    "No dynamic or computed import used to hide the edge from the closure check.",
+    "Never undo a cancel because the retire failed; never retire another dispatch's member."
+  ],
+  "stops": [
+    "GMWKC01 stays above 3 after the move for a reason outside the write scope: stop and quote the remaining new violation."
+  ],
+  "estimatedToolCalls": 90
+}

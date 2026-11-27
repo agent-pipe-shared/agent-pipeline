@@ -1,0 +1,43 @@
+{
+  "id": "C67-TB2-EXTERNAL-PROOF-NAMES-ITS-CAUSE",
+  "wave": "c67",
+  "slug": "tb2-external-proof-names-its-cause",
+  "title": "C67 TB2: a CRITICAL-PROOF-EXTERNAL-PATH refusal names which of its three causes fired and the repair for that cause, and the root and proof paths are compared physically",
+  "goal": "Row T24b of specs/sprint-alfred-epic/plans/c66-toil-sweep.md, the undelivered item (b) of the C66 TB slice (read specs/sprint-alfred-epic/evidence/held-patches/c66-tb-refusals-name-their-repair.notes.md, section 'Not delivered'). `externalPublicJson` in plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs (about lines 687-692) refuses CRITICAL-PROOF-EXTERNAL-PATH for three different triggers with one message, and the hint `criticalProofRefusalHint(code, renewal, mirror)` (plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs about line 799) is called with only the code by scripts/pipeline-state-c34-12.mjs (about lines 47, 120, 195, 261), scripts/pipeline-state-c34-15.mjs (about line 410) and plugins/pipeline-core/lib/verify-replacement.mjs (about line 175); only c34-11 (about line 742) passes more. Build: the refusal carries a typed cause (for example `not-absolute`, `inside-repository`, `unreadable`, matching the three triggers as the code really has them) on the thrown error, every call site threads it into the hint (thread it as a property of the error object the call sites already catch; no module-level slot), and the hint names the cause and the one repair that clears it. Use `realpathSync.native` for the root and the proof path in that comparison (c34-4 about lines 689 and 691), so a symlinked or short-form path compares physically. Keep the fragment `then read the next step from the same inspect readback` byte-identical (c34-12 and verify-replacement rewrite exactly that fragment). Pins to restate IN PLACE with a written reason (never weakened): pipeline-state.test.mjs lines about 144, 3683, 3741, 3779 and 4176-4179 (the end-anchored `CRITICAL-PROOF-EXTERNAL-PATH\\); external proof was not consumed\\. ... \\.$` pattern and the three 'The three proof paths must be absolute' cases) and project-onboarding-v3.test.mjs about line 6372. Cases: one per cause through a real call site (the refusal names that cause and its repair), the symlinked-root case accepted, the existing message prefix unchanged.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tb2",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/scripts/pipeline-state-c34-4.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-11.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-12.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs",
+    "plugins/pipeline-core/lib/verify-replacement.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-tb-refusals-name-their-repair.notes.md",
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (row T24)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit (66x already contains the delivered parts of C66 TB). A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "pipeline-state.test.mjs registers one aggregate test; run it alone and read its failure output.",
+    "Parallel slices: TF2W edits pipeline-state-c34-13.mjs, pipeline-state.mjs, plan-approval-core and po-human-approval files; TI2 edits signed-proof-wait.mjs and register-feature-package. Do not edit those files.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tb2 plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tb2 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No module-level state slot for the cause.",
+    "No change to the refusal code CRITICAL-PROOF-EXTERNAL-PATH or to which inputs are refused."
+  ],
+  "stops": [
+    "A call site cannot reach the thrown error object (the cause is lost before the hint): stop and name the call site."
+  ],
+  "estimatedToolCalls": 90
+}

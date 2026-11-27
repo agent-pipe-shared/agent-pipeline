@@ -1,0 +1,45 @@
+{
+  "id": "C67-TI2-OPEN-DECISIONS-AND-COMMIT-NOTICE",
+  "wave": "c67",
+  "slug": "ti2-open-decisions-and-commit-notice",
+  "title": "C67 TI2: the proof-wait summary lists the other decisions open for the PO from the State, and register --commit gives the running-Goldfish scope notice",
+  "goal": "Follow-up of C66 TI (rows T10 and T1 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md; read specs/sprint-alfred-epic/evidence/held-patches/c66-ti-register-commit-and-proof-summary.notes.md, section 'Not changed / not proven'). (1) T10: `describeOpenForPo` (plugins/pipeline-core/lib/signed-proof-wait.mjs about lines 180-195) names only this wait's own deadline and says no other pending decision is read, because no reader exists. Add one read-only reader of the decisions open for the PO from the State the wait already has access to: at least a pending push challenge (`pendingPushChallenge` with `expiresAt`, lib/pipeline-state-authority-core.mjs about line 419) and a presented-but-unsigned design approval request (`planPresentation.designApprovalRequestPath` / `planApproval.designApprovalBinding`, see scripts/pipeline-state.mjs about lines 903-910), each with its expiry in local time first like the existing line; the reader never writes, never takes a lock that blocks a writer, and degrades to today's sentence (otherPendingRead false) when the State is unreadable. The summary then lists them (bounded, at most 5 entries) and sets otherPendingRead true. (2) T1: `register-feature-package.mjs --commit` (scripts/register-feature-package.mjs, `commitStagedPaths` about lines 179-182) commits without the running-Goldfish scope notice that scripts/commit-pipeline-owned.mjs makes; give it the same notice by reusing that script's check (import it, do not copy it), printed before the commit, never blocking it. Cases: the summary with no other pending decision (today's text, otherPendingRead false); with a pending push challenge and a design request (both listed, local time first); an unreadable State (today's text); `--commit` while a Goldfish dispatch with an overlapping scope is recorded running prints the notice and still commits; without one, no notice.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-ti2",
+  "base": "b9cc4e73c58577d68a83480ec43719e1bdb04869",
+  "chain": { "checkClone": "scratch/agent-out/c67-ts", "on": "c67-ts2-signing-command-ends-the-turn" },
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/lib/signed-proof-wait.mjs",
+    "plugins/pipeline-core/scripts/proof-wait.mjs",
+    "plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "plugins/pipeline-core/scripts/register-feature-package.mjs",
+    "plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs",
+    "plugins/pipeline-core/scripts/commit-pipeline-owned.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c66-ti-register-commit-and-proof-summary.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-ts2-signing-command-ends-the-turn.notes.md",
+    "plugins/pipeline-core/lib/pipeline-state-authority-core.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-ti2 is a copy of scratch/agent-out/c67-ts at b9cc4e73c: 390c4f822 plus the TS2 commits, which edit signed-proof-wait.mjs (afterSigning). Do not change the afterSigning text TS2 wrote.",
+    "On this machine po-human-approval.test.mjs is green at the base (253/253).",
+    "Parallel slices: TF2W edits scripts/po-human-approval.mjs and the design-approval files; TB2 edits pipeline-state-c34-* and pipeline-state.test.mjs. Do not edit those files.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ti2 plugins/pipeline-core/scripts/po-human-approval.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ti2 plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-ti2 plugins/pipeline-core/scripts/commit-pipeline-owned.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "The reader writes nothing and never refuses the wait.",
+    "The scope notice never blocks the commit."
+  ],
+  "stops": [
+    "The wait has no read path to the State without taking the State lock: stop and name the read it would need."
+  ],
+  "estimatedToolCalls": 100
+}

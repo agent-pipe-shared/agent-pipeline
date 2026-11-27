@@ -1,0 +1,55 @@
+{
+  "id": "C67-TC2-DECLARED-GENERATED-PATHS",
+  "wave": "c67",
+  "slug": "tc2-declared-generated-paths",
+  "title": "C67 TC2: a dispatch package may declare generated paths; a declared generated path is not a dirty baseline at dispatch start, and the briefing names one build-last step that regenerates it",
+  "goal": "Package TC (rows T17, T28) of specs/sprint-alfred-epic/plans/c66-toil-sweep.md and specs/sprint-alfred-epic/plans/c66/pc-transfer-handover-agy-2026-11-26.md row TC2; ADR-0124 (docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md, read it): in a greenfield run a shared generated build output serialised two corrections with disjoint write scopes, because the dirty output stopped the second dispatch with AGY-HOST-BASELINE-DIRTY (plugins/pipeline-core/lib/agy-host-commit-admission.mjs `captureHostCommitBaseline` about lines 112-125; the repair text is rewritten by `baselineFault` in plugins/pipeline-core/lib/native-goldfish-host-state.mjs about lines 800-807), and the orchestrating session rebuilt the output itself. Build ADR-0124 decisions 1 and 2. (1) A dispatch package may carry an optional `generatedPaths` array (repository-relative paths or directory prefixes ending in '/', at most 16, each normalized like allowedPaths, never overlapping the package's write scope or a protected path); the package validator (plugins/pipeline-core/lib/dispatch-briefing-build.mjs / scripts/dispatch-briefing-support-1.mjs, wherever the other optional package fields are checked) refuses a malformed value with a typed code and repair. The generated binding carries it into the v3 briefing marker as an OPTIONAL key (plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs `generateDispatchBinding`; plugins/pipeline-core/lib/native-goldfish-host-return.mjs `parseNativeGoldfishBriefing` accepts the key only when present and valid, a marker without it parses exactly as today). At dispatch start the native host baseline capture excludes tracked or untracked changes under a declared generated path from the dirty set and from the untracked digests (the same way `concurrent.foreignPaths` is excluded today), and the host commit never stages a declared generated path unless it is also in allowedPaths. (2) A package with generatedPaths must also name `buildLast`: either a Goldfish-owned step (the rendered briefing tells the Goldfish to run the named deterministic build command as its last step before the final report and to name its result) or `{\"command\": <argv string>}` for a deterministic build command the coordinator runs after integration; the validator refuses generatedPaths without buildLast. Render one field-3 DoD bullet naming the declared paths and the build-last step. ADR-0124 decision 3 (the orchestrating session builds no product output) is already enforced by ADR-0119; name that in the notes and change nothing for it. Cases: a package without the field builds byte-identical briefings and binding (existing pins stay green); a package with generatedPaths+buildLast renders the bullet and the marker key; generatedPaths without buildLast, overlapping the write scope, a protected path, or a malformed path each refuse with its code; the parser accepts a marker with a valid key and refuses an invalid one, and still parses every v1/v2/v3 marker without it; baseline capture with a dirty declared generated path (tracked and untracked) is captured, not AGY-HOST-BASELINE-DIRTY, while a dirty undeclared path still refuses and names its path.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tc2",
+  "base": "185e3da70084da2db54c9b92e027504b17bc6494",
+  "chain": { "checkClone": "scratch/agent-out/c67-to1w", "on": "c67-to1-budget-counts-the-checks and c67-to1w-start-budget-uses-the-floor" },
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host-commit baseline admission and briefing marker contract",
+  "write": [
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-return.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs"
+  ],
+  "context": [
+    "docs/adr/0124-declared-generated-output-is-not-a-dirty-baseline.md",
+    "docs/adr/0119-a-product-edit-with-no-active-feature-is-refused.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-to1-budget-counts-the-checks.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-to1w-start-budget-uses-the-floor.notes.md",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs (read only: where the briefing is parsed at admission)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-tc2 is a copy of scratch/agent-out/c67-to1w at 185e3da70: 390c4f822 plus the TO1 and TO1W commits (both edit dispatch-briefing-build.mjs, support-1, support-2, dispatch-briefing.mjs and dispatch-briefing.test.mjs). dispatch-briefing.test.mjs is green there (243/243).",
+    "The v3 marker parser checks an exact key set (native-goldfish-host-return.mjs about lines 43-46 and 86); an optional key needs an explicit allowance there, not a looser check.",
+    "Parallel slices: TN2 edits the session-authority registry, routine-repair and session-authority-repair files; TS2 edits signed-proof-wait, po-commands, the posttool hook and push/pipeline-state tests; T35 (held) edits hooks/guard-dispatch-host-support.mjs and dispatch-model-enforcement. Do not edit any of those files, nor native-goldfish-host-state.test.mjs (a later slice owns it).",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tc2 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tc2 plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tc2 plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the behaviour of a package or marker without generatedPaths.",
+    "No edit of a guard hook file; no exclusion of a path that is not declared."
+  ],
+  "stops": [
+    "The guard-dispatch admission refuses a marker carrying the optional key and only a guard hook edit would admit it: stop and name the exact change.",
+    "agy-host-commit-admission.test.mjs does not exist or cannot hold the baseline cases: stop and name the registered test file that covers captureHostCommitBaseline."
+  ],
+  "budgetRationale": "new optional package field through validator, binding, marker parser and host baseline; grant may be needed",
+  "estimatedToolCalls": 140
+}

@@ -1,0 +1,53 @@
+{
+  "id": "C67-TN1C-AGY-TERMINAL-ROUTES-RETIRE-THE-MEMBER",
+  "wave": "c67",
+  "slug": "tn1c-agy-terminal-routes-retire-the-member",
+  "title": "C67 TN1C: the Antigravity terminal routes (cancel --started, the recover/take-over landing) retire that dispatch's agy-family-dispatch registry member, like the native routes do after TN1B",
+  "goal": "The Antigravity leg TN1B left open (read specs/sprint-alfred-epic/evidence/held-patches/c67-tn1b-terminal-routes-retire-the-member.notes.md and c67-tn2-settled-members-and-records-retire.notes.md). Measured by TN1B: an Antigravity dispatch's member lives under producer `agy-family-dispatch` with journal state and no native pending-* file; the TN2 retire is native-goldfish only: `PRUNED_PRODUCERS = ['native-goldfish']` (lib/session-authority-registry-part-1.mjs about line 781), `retireSettledSessionAuthorityMembers` (lib/session-authority-registry-part-2.mjs about line 138) refuses any other producer with SDC-AUTHORITY-CAS / settled-members-producer, and `planSettledMembers` (lib/routine-repair.mjs about line 236) maps members through native pending states only. Build: (1) the settled retire admits the `agy-family-dispatch` producer, with that producer's own reconcile deciding as for native (a member its producer refuses stays armed and is reported in kept); (2) the planner maps an AGY member to its reservation row through the Antigravity journal (basis.itemDelivery.sliceId and the member binding), settled exactly when that row is integrated, integrated-by-commit or cancelled; nothing else changes for native members; (3) wire the two AGY terminal routes to the TN1B single-dispatch retire (`retireDispatchMember` in lib/routine-repair.mjs with the `--dispatch-id` selector TN1B added): the cancel --started AGY branch (`hasAgyState`, lib/native-goldfish-host-state-part-3.mjs) and scripts/agy-native-integrate.mjs `landWithAuthorship` (about line 332) after the landing commit exists; best effort, result `memberRetire`, never undoing the route. Cases: an AGY dispatch cancelled as started has its member released in the registry read back from disk; an AGY dispatch landed through landWithAuthorship likewise; another dispatch's member untouched; a repeat is a no-op; native cases of TN2/TN1B stay green. If the AGY journal carries no durable link from the member to its slice: stop (see stops).",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tn1c",
+  "base": "c5521f9107334adfbb905ada001b77b2f6ccf310",
+  "chain": { "checkClone": "scratch/agent-out/c67-tn1b", "on": "c67-tn2-settled-members-and-records-retire and c67-tn1b-terminal-routes-retire-the-member" },
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: session-authority registry producer admission for the Antigravity route",
+  "write": [
+    "plugins/pipeline-core/lib/session-authority-registry-part-1.mjs",
+    "plugins/pipeline-core/lib/session-authority-registry-part-2.mjs",
+    "plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs",
+    "plugins/pipeline-core/lib/routine-repair.mjs",
+    "plugins/pipeline-core/lib/routine-repair.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs",
+    "plugins/pipeline-core/scripts/agy-native-integrate.mjs",
+    "plugins/pipeline-core/lib/agy-item-delivery.test.mjs",
+    "plugins/pipeline-core/scripts/session-authority-repair.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-tn1b-terminal-routes-retire-the-member.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-tn2-settled-members-and-records-retire.notes.md",
+    "plugins/pipeline-core/lib/agy-session-dispatch.mjs (read only: the AGY producer and its journal)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-tn1c is a copy of scratch/agent-out/c67-tn1b at c5521f910 (390c4f822 plus TN2 and TN1B). There native-goldfish-host-state 96/96, goldfish-host-commit-recover 20/20, agy-item-delivery 6/6, routine-repair 56/56, session-authority-repair 55/55 are green.",
+    "Parallel slice TO2 edits native-goldfish-host-finalizer.mjs and wait-host-commit.mjs; do not edit those. Do not edit lib/native-goldfish-host-state.mjs or the agy-host-commit-* files (TC2/TC2W).",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1c plugins/pipeline-core/lib/agy-item-delivery.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1c plugins/pipeline-core/lib/session-authority-registry-leftover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1c plugins/pipeline-core/lib/routine-repair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1c plugins/pipeline-core/scripts/session-authority-repair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1c plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the registry file format; no admission of any producer other than agy-family-dispatch.",
+    "Never retire a member of another dispatch; never undo a cancel or a landed commit because the retire failed."
+  ],
+  "stops": [
+    "The Antigravity journal carries no durable link from a member to its slice or reservation: stop and name the missing field.",
+    "The agy-family-dispatch producer's reconcile refuses every release from a non-owning process: stop and quote the refusal."
+  ],
+  "budgetRationale": "registry producer admission plus two AGY routes with read-back cases; grant may be needed",
+  "estimatedToolCalls": 130
+}

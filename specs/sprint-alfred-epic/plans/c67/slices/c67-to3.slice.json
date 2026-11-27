@@ -1,0 +1,38 @@
+{
+  "id": "C67-TO3-WAITER-NAMES-THE-LATEST-STOP",
+  "wave": "c67",
+  "slug": "to3-waiter-names-the-latest-stop",
+  "title": "C67 TO3: when wait-host-commit finds no stop outcome after --after, it names the dispatch's latest recorded stop (code, observedAt, nextAfter, commit) so a coordinator can tell 'no new stop' from 'a stop was dropped'",
+  "goal": "Row T38 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md, last part. The predecessor C67-TO2 (cancelled wrong-premise) proved with four green cases (NGHF63-NGHF66, already committed in your clone as 5ebcb835f, keep them) that the finalizer never drops a stop after a granted continuation; the measured WHC-NO-STOP-OUTCOME-YET came from a coordinator that passed the nextAfter of the LAST recorded stop, after which the child never stopped again. The waiter's still-waiting answer cannot show that, because it says nothing about the record it filtered out. Build in plugins/pipeline-core/scripts/wait-host-commit.mjs, still-waiting branch (about lines 160-170): read the dispatch's latest stop outcome ignoring --after (reuse readNativeGoldfishStopOutcome; if it only filters by after, call it without after); when one exists, add a field `latestStop: {code, status, observedAt, nextAfter, commit}` (absent members omitted) and one sentence to the message: (a) latest status checkpoint-recorded: 'The latest recorded stop of this dispatch is a checkpoint at <observedAt>, before --after: no stop has followed it. If you continued the child after that stop, it has not stopped again yet, or the continuation did not resume it; a continuation does not start a turn on its own.'; (b) latest status authored-commit-recorded: 'This dispatch already committed (<commit>) at <observedAt>; a later stop is never committed twice. Land later work with goldfish-host-commit-recover.mjs or brief a successor.'; (c) any other status: name its code and observedAt only. Without any record the answer stays byte-identical to today. Exit code and status stay still-waiting; no wait-time change. Cases in plugins/pipeline-core/scripts/wait-host-commit.test.mjs: (a), (b), (c) and 'no record at all' byte-identical; the existing 21 cases green; the finalizer suite stays green with the four TO2 cases.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-to3",
+  "base": "5ebcb835ff45c66b7a6941d93125011f32bd84df",
+  "chain": { "checkClone": "scratch/agent-out/c67-to2", "on": "the TO2 pin commit 5ebcb835f (four finalizer cases, tests only), which the coordinator lands as its own held patch" },
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/scripts/wait-host-commit.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/native-goldfish-stop-outcome.mjs (read only: the record and its reader)",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs (read only: the TO2 cases NGHF63-NGHF66 and their to2Child helper)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-to3 is a copy of scratch/agent-out/c67-to2 at 5ebcb835f: 390c4f822 plus one TO2 commit that adds four cases to native-goldfish-host-finalizer.test.mjs (78/78 green there); wait-host-commit.test.mjs is 21/21 green there.",
+    "Parallel slice TN1C edits the session-authority registry, routine-repair, native-goldfish-host-state-part-3 and agy-native-integrate; do not edit those.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-to3 plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-to3 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the finalizer, the stop-outcome record format or the hook.",
+    "No change to the exit code, status or wait time of any answer."
+  ],
+  "stops": [
+    "The stop-outcome reader cannot return the latest record without a change to native-goldfish-stop-outcome.mjs: stop and name the exact change."
+  ],
+  "estimatedToolCalls": 45
+}

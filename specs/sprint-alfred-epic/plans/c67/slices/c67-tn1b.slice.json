@@ -1,0 +1,56 @@
+{
+  "id": "C67-TN1B-TERMINAL-ROUTES-RETIRE-THE-MEMBER",
+  "wave": "c67",
+  "slug": "tn1b-terminal-routes-retire-the-member",
+  "title": "C67 TN1B: the terminal routes of a native Goldfish dispatch (cancel --started, recover apply, the Antigravity cancel and recover) retire that dispatch's armed registry member through the TN2 settled-member retire, in the same call",
+  "goal": "Successor of C67-TN1 (cancelled wrong-premise: the existing release primitives cannot release a member while the admitting session is live, which is the normal case). Package TN of specs/sprint-alfred-epic/plans/c66-toil-sweep.md, build steps 1, 5 and 6 (row T37). TN2 (held patch c67-tn2-settled-members-and-records-retire, read its notes) delivered the primitive: `retireSettledSessionAuthorityMembers` (lib/session-authority-registry-part-2.mjs about line 138) plus `planSettledMembers` (lib/routine-repair.mjs about line 236) and the verb `session-authority-repair.mjs retire-settled-members` (scripts/session-authority-repair.mjs about line 446), which retires exactly the armed members whose reservation is integrated, integrated-by-commit or cancelled, moving the pending state aside first. Build: right after each terminal route has settled the reservation, run that retire for THAT dispatch only (select by its binding digest / dispatch id; never retire another dispatch's member), so the member no longer stays armed until the next heal: (a) `slice-queue.mjs cancel --started` (backend `cancelUnstartedGovernedItemSlice`, lib/native-goldfish-host-state-part-3.mjs about line 28, Claude/Codex branch and the AGY branch about lines 75-135); (b) scripts/goldfish-host-commit-recover.mjs `apply` after it landed the record (`landRecord` about line 453), and `plan` names that it will; (c) the Antigravity recover/take-over route in scripts/agy-native-integrate.mjs where the delivery is settled. Reuse the TN2 code path (export a single-dispatch entry from scripts/session-authority-repair.mjs or lib/routine-repair.mjs only if no existing export fits; never copy the planner). The retire is best-effort and never undoes the route: a retire refusal is reported in the route's result (`memberRetire: {status, reason}`), the queue cancel or the landed commit stands. A repeat call is a no-op (nothing armed, nothing retired, no refusal). A recorded terminal stop failure (lib/native-goldfish-host-finalizer.mjs about lines 301-330) whose reservation is NOT settled stays as today (the next heal handles it once settled); say so in the notes. Cases, one per route and runner where the route exists (claude; codex via --runner codex; antigravity): after the route the member is released in the registry read back from disk and the dispatch's pending state is retained aside; another dispatch's armed member stays armed; a repeat call is a no-op; a continuable checkpoint (no cancel) keeps the member armed. Fixture note from the predecessor: run the repair step in a fresh child process where the in-process native authority owner would remember the scanned pending state (TN2 notes, section Tests).",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-tn1b",
+  "base": "b493d5ea6c5219f2ca47b2ced327b5640127cdf6",
+  "chain": { "checkClone": "scratch/agent-out/c67-tn2", "on": "c67-tn2-settled-members-and-records-retire" },
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: session-authority registry and host-commit terminal routes on three runners",
+  "write": [
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-3.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "plugins/pipeline-core/scripts/agy-native-integrate.mjs",
+    "plugins/pipeline-core/lib/agy-item-delivery.test.mjs",
+    "plugins/pipeline-core/scripts/session-authority-repair.mjs",
+    "plugins/pipeline-core/lib/routine-repair.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-tn2-settled-members-and-records-retire.notes.md",
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (section Package TN)",
+    "plugins/pipeline-core/lib/agy-session-dispatch.mjs (read only)",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs (read only)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-tn1b is a copy of scratch/agent-out/c67-tn2 at b493d5ea6: 390c4f822 plus the TN2 commit. Its suites routine-repair (56/56), session-authority-repair (53/53) and session-authority-registry-leftover (9/9) are green there.",
+    "The predecessor C67-TN1 measured: releaseLostSessionAuthorityMember selects by session and refuses while that session's descriptor is live (SDC-DESCRIPTOR-CAS, lost-member-descriptor-live); releaseSessionAuthorityMember needs a terminal-observed member the native port cannot prove for these routes. Do not use either; use the TN2 settled retire.",
+    "The predecessor's RED case id NGHS36TN1 (native-goldfish-host-state.test.mjs) must sort between NGHS36 and NGHS37 (completion ids are ordered); its uncommitted clone work is not in your clone, start fresh.",
+    "Parallel slice TC2 edits lib/native-goldfish-host-state.mjs and lib/agy-host-commit-admission.mjs; do not edit those. Another slice (TO2) will later change the finalizer's handling of a second report after a granted continuation; do not edit the finalizer.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1b plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1b plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1b plugins/pipeline-core/lib/agy-item-delivery.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1b plugins/pipeline-core/scripts/slice-queue.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1b plugins/pipeline-core/lib/routine-repair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-tn1b plugins/pipeline-core/scripts/session-authority-repair.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the registry file format, the successful host-commit route or the finalizer.",
+    "Never retire a member of another dispatch; never undo a cancel or a landed commit because the retire failed."
+  ],
+  "stops": [
+    "A route cannot know its dispatch's binding digest at the point where it ends: stop and name where the binding is lost.",
+    "The TN2 retire refuses for a route's own just-settled dispatch in a way only a registry change would fix: stop and quote the refusal."
+  ],
+  "budgetRationale": "four routes on three runners with registry read-back cases; grant may be needed",
+  "estimatedToolCalls": 140
+}

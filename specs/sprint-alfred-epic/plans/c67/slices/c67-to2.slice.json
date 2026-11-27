@@ -1,0 +1,43 @@
+{
+  "id": "C67-TO2-SECOND-STOP-AFTER-CONTINUATION-IS-READ",
+  "wave": "c67",
+  "slug": "to2-second-stop-after-continuation-is-read",
+  "title": "C67 TO2: after a checkpoint and a granted continuation (SendMessage to the same child), the child's next stop is read and finalized like a first stop, and wait-host-commit reports its outcome",
+  "goal": "Row T38 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md, last part ('host accepts a report after a granted continuation'). MEASURED in this candidate's own build session (Claude, background dispatch): C67-T35 stopped with outcome checkpoint (wait-host-commit: NGHF-CHECKPOINT-RESERVATION-LIVE, nextAfter 2026-11-26T23:45:41.339Z); the coordinator continued the same child with SendMessage; the child stopped again with a valid final return contract (outcome checkpoint again); `wait-host-commit.mjs --dispatch C67-T35-READ-ONLY-FETCH-CARRIER --after 2026-11-26T23:45:41.339Z` answered WHC-NO-STOP-OUTCOME-YET after 101 s, i.e. the second stop left no outcome. A likely cause (verify it, do not assume it): the SubagentStop branch of the finalizer (plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs about line 603) returns NGHF-RECEIPT-EXISTS 'not-applicable' when `subagentStopAlreadyObserved` (about lines 94-106) finds any `observation-claude-*` receipt of the same dispatch, candidate and toolUseId, meaning 'the host already committed'; if the first (checkpoint) stop already wrote such a receipt, every later stop of the continued child is dropped silently, so neither a later success nor a later checkpoint is ever finalized or reported. Other candidates to rule out: `readSubagentStopPending` failing for a resumed child, or wait-host-commit (plugins/pipeline-core/scripts/wait-host-commit.mjs) reading only the first stop's outcome. Build: find the actual cause with a RED case that reproduces the sequence (launch, stop with checkpoint, continuation, second stop) and repair it at its shared cause so that: a second stop with outcome succeeded is finalized exactly like a first (host commit, record, release); a second checkpoint is recorded and reported like the first (reservation live, a fresh nextAfter); a replayed stop after a SUCCESS still never commits twice (the consume-once rule of the existing comment stays for committed dispatches); wait-host-commit with the nextAfter of the first stop reports the second stop's outcome. Cases for each of those, on the Claude SubagentStop route; Codex has its own SubagentStop branch: check whether the same drop exists there and cover it, or state why it cannot occur.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-to2",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host-commit consume-once rule and stop finalization",
+  "write": [
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c66-toil-sweep.md (row T38)",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.mjs (read only)",
+    "plugins/pipeline-core/hooks/native-goldfish-host.mjs (read only: how the SubagentStop hook calls the finalizer)"
+  ],
+  "facts": [
+    "Your clone starts at 390c4f822, the repository HEAD: candidate 66x as applied and installed plus one docs commit. A red in a suite you touch is caused by your change or is a load effect: rerun it alone before calling it pre-existing.",
+    "Parallel or landed slices own other host files: TC2/TC2W edit native-goldfish-host-state.mjs, agy-host-commit-admission.mjs and agy-host-commit-execution.mjs; TN1B edits native-goldfish-host-state-part-3.mjs, native-goldfish-host-state.test.mjs and the recover script. Do not edit any of those.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-to2 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-to2 plugins/pipeline-core/scripts/wait-host-commit.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "Never let a stop commit twice for a dispatch that already committed.",
+    "No change to the checkpoint semantics (nothing consumed, reservation live)."
+  ],
+  "stops": [
+    "The cause lies in a file outside the write scope (host state or the hook): stop and name the exact change.",
+    "wait-host-commit.test.mjs does not exist: name the registered test file that covers wait-host-commit and stop."
+  ],
+  "estimatedToolCalls": 110
+}

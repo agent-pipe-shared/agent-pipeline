@@ -1,0 +1,43 @@
+{
+  "id": "C67-DPS-DEVPLAN-POLICY-BELOW-THE-LINE-BOUND",
+  "wave": "c67",
+  "slug": "dps-devplan-policy-below-the-line-bound",
+  "title": "C67 DPS: plugins/pipeline-core/lib/guard-devplan-policy.mjs split below the 1000-line bound, no behaviour change",
+  "goal": "The architecture boundary check (plugins/pipeline-core/scripts/architecture-boundary-check.mjs --root .) reports one over-line-bound violation on the base: plugins/pipeline-core/lib/guard-devplan-policy.mjs has 1038 lines, bound 1000, no accepted exception. Move the self-contained rebase-authority section (the comment block before REBASE_AUTHORITY_SURFACE_SCHEMA, about line 880, through the end: REBASE_AUTHORITY_SURFACE_SCHEMA, resolveActiveRebaseAuthority, rebaseAuthoritySurface, rebaseAuthorityDisclosure, rebaseAuthorityAdmissionNotice and their private helpers) into a new file plugins/pipeline-core/lib/guard-devplan-rebase-authority.mjs, and re-export those names from guard-devplan-policy.mjs so every importer keeps working unchanged. guard-devplan-policy.mjs is a maintenance-window kernel path (plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs line 14): register the new file there next to it, as the earlier split of finish-feature (FFS) and the other kernel splits registered theirs; the architecture map owns lib files by pattern (architecture/map/pipeline-core-lib.md); edit it only if the boundary check reports the new file unowned. Behaviour byte-identical: no logic edit, no message text change. Done when the boundary check has no over-line-bound finding for this file and the guard suites below are green.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-dps",
+  "base": "390c4f8226769a89f4b28276ba9078d483b789d1",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: guard kernel file split with kernel-path registration",
+  "write": [
+    "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
+    "plugins/pipeline-core/lib/guard-devplan-rebase-authority.mjs",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs",
+    "architecture/map/pipeline-core-lib.md"
+  ],
+  "context": [
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs (read only)",
+    "plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs (read only; it is red on the base with 3 violations: GMWKC01, pre-existing, name whether your change alters that count)"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-dps starts at 390c4f822, the repository HEAD of the base. guard-devplan-policy.mjs has 1038 lines there.",
+    "The kernel-closure suite is red on the base (GMWKC01, 3 violations). Do not fix it; report its violation count before and after your change; your change must not raise it.",
+    "Write no RED evidence file in the real checkout."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-dps plugins/pipeline-core/lib/guard-devplan-policy.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-dps plugins/pipeline-core/hooks/guard-devplan.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-dps plugins/pipeline-core/lib/guard-maintenance-window-kernel-closure.test.mjs",
+    "node scratch/agent-out/c67-dps/plugins/pipeline-core/scripts/architecture-boundary-check.mjs --root scratch/agent-out/c67-dps"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No logic, export-name or message change; no exception entry in architecture/boundary-policy.json.",
+    "Do not edit any importer of guard-devplan-policy.mjs."
+  ],
+  "stops": [
+    "Registering a new kernel path needs a change outside the write scope (a signed kernel list, a protected manifest or a pin): stop and name the exact file and change."
+  ],
+  "estimatedToolCalls": 50
+}

@@ -1,0 +1,37 @@
+{
+  "id": "C67-TO1W-START-BUDGET-USES-THE-FLOOR",
+  "wave": "c67",
+  "slug": "to1w-start-budget-uses-the-floor",
+  "title": "C67 TO1W: the package build path passes the estimate floor into the start budget, so a package with several targeted checks and a low estimate starts with the floored budget",
+  "goal": "Wiring follow-up of the delivered held patch c67-to1-budget-counts-the-checks (T38 of specs/sprint-alfred-epic/plans/c66-toil-sweep.md; read specs/sprint-alfred-epic/evidence/held-patches/c67-to1-budget-counts-the-checks.notes.md). That patch added `estimateFloor(pkg)` (plugins/pipeline-core/lib/dispatch-briefing-build.mjs about line 262: 8 + 3 x distinct paths + 5 x targeted checks) and an optional 4th argument `floor` to `toolBudgetFor` (plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs; it takes max(estimate, floor) as the input), but the only caller, `generateDispatchBinding` in plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs (about line 500: `toolBudgetFor(agentType, maxTurns, options.estimatedToolCalls)`), never receives a floor: `packageBindingOptions` in plugins/pipeline-core/scripts/dispatch-briefing.mjs (about line 132) carries no targeted-check count. Build: `packageBindingOptions` adds `estimateFloor: estimateFloor(pkg)` (import it the way packageAdvisories reaches dispatch-briefing.mjs, re-exporting through support-1 if that is the existing route), and generateDispatchBinding passes `options.estimateFloor` as the 4th argument; a binding built without a package (no estimateFloor option) behaves exactly as today. Cases in plugins/pipeline-core/scripts/dispatch-briefing.test.mjs: a built package with 4 targeted checks, 3 paths and estimatedToolCalls 10 renders the field-6 tool budget derived from the floor (not from 10); the same package with a high estimate keeps the estimate-derived budget; a binding with no package floor is unchanged. Existing budget cases that change because their package now floors are restated in place with a written reason, never weakened.",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67-to1w",
+  "base": "8a799368e6e1c45dea7b31cf1c67f45f1d1cd0c7",
+  "chain": { "checkClone": "scratch/agent-out/c67-to1", "on": "c67-to1-budget-counts-the-checks" },
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/scripts/dispatch-briefing.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-to1-budget-counts-the-checks.notes.md",
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-to1-budget-counts-the-checks.patch"
+  ],
+  "facts": [
+    "Your clone scratch/agent-out/c67-to1w is a copy of scratch/agent-out/c67-to1 at 8a799368e (390c4f822 plus the TO1 commit). dispatch-briefing.test.mjs is green there (241/241).",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67-to1w plugins/pipeline-core/scripts/dispatch-briefing.test.mjs"
+  ],
+  "forbidden": [
+    "No new test file other than the briefed check file.",
+    "No change to the T16 bounds, MAX_GRANT or the floor formula itself."
+  ],
+  "stops": [
+    "Wiring the floor changes the budget of more than 10 existing cases: stop and list them instead of restating them."
+  ],
+  "estimatedToolCalls": 45
+}
