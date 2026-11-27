@@ -49,7 +49,7 @@
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs",
-    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/critic-delta-round.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 <the new delta-round driver test file, created by item 3 in the clone>",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs (heavy, at most twice)",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs (heavy, at most twice)"

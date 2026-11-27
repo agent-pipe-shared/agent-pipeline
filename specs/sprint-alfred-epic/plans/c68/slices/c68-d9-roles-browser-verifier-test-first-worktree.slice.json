@@ -60,7 +60,7 @@
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/lib/dispatch-policy.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
-    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 <the new worktree-hardening test file, created by item 3 in the clone>",
     "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs (heavy, at most twice)"
   ],
   "forbidden": [
