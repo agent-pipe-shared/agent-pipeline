@@ -1,0 +1,128 @@
+diff --git a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+index c9202c028..5232b4d26 100644
+--- a/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
++++ b/plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs
+@@ -6,7 +6,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
+ import { hostname } from "node:os";
+ import { observeLinuxProcess } from "./native-platform-process-observer.mjs";
+ import { appendGrant } from "./dispatch-budget-core.mjs";
+-import { existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { appendFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir, devNull } from "node:os";
+ import { join } from "node:path";
+ import { registerTestCaseCompletion } from "./test-case-completion.mjs";
+@@ -28,6 +28,8 @@ import { createControlledMethodRuntimeFixture } from "./session-requester-bridge
+ import { initializeSessionAuthorityRegistry } from "./session-authority-registry.mjs";
+ import { createSessionAuthorityParticipantPorts } from "./session-authority-observers.mjs";
+ import { commitAdmittedNativeGoldfishReturn } from "./agy-host-commit-execution.mjs";
++import { writeNativeGoldfishStopOutcome } from "./native-goldfish-stop-outcome.mjs";
++import { waitForHostCommit } from "../scripts/wait-host-commit.mjs";
+ 
+ // Controlled METHOD fixture: genuine Source requester/member custody, not provider-host proof.
+ function sourceRuntime(root) {
+@@ -116,6 +118,28 @@ const handbackWriteMeta = (ctx, agentType = "goldfish-implementor") => ctx.write
+ const refusalFiles = (commonDir) => diagEntries(commonDir).filter((name) => name.startsWith("handback-refusals-"));
+ const diagRecord = (dispatchId, toolUseId) => `${JSON.stringify({ schema: "pipeline.native-goldfish-host-stop-failure.v1", dispatchId, toolUseId,
+   status: "not-finalized", code: "NGHR-FINAL-JSON", commit: null, observedAt: "2026-10-27T00:00:00.000Z" })}\n`;
++// C67 TO2: a background child that stops, is continued by the coordinator's message and stops again. The coordinator message and the next handback are APPENDED to the
++// child's own transcript (as the live run's transcript shows), each stop runs the finalizer and records its outcome exactly as the hook's last step does, and the
++// waiter reads that record with the `nextAfter` the stop before it printed.
++const TO2_EPOCH = "1970-01-01T00:00:00.000Z";
++const TO2_COORDINATOR = { type: "user", isMeta: true, message: { role: "user", content: "The coordinator sent a message while you were working: continue.\n\nAddress this before completing your current task." } };
++function to2Child({ root, commonDir, binding, writeMeta, stopInput, dependencies }) {
++  writeMeta("agent-bg", { spawnDepth: 1, agentType: "goldfish-implementor", toolUseId: "tool-claude" });
++  const transcript = join(stopInput(binding, "x").transcript_path.slice(0, -".jsonl".length), "subagents", "agent-agent-bg.jsonl");
++  const append = (record) => appendFileSync(transcript, `${JSON.stringify(record)}\n`);
++  let stops = 0;
++  return {
++    stop(outcome, report) {
++      if (stops++ > 0) append(TO2_COORDINATOR);
++      append({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "SubagentHandback", input: { message: finalText(binding, { outcome, report }) } }] } });
++      const result = finalizeNativeGoldfishHostReturn({ runner: "claude", root, input: stopInput(binding, undefined) }, dependencies);
++      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
++      if (typeof result.stopDispatchId === "string") writeNativeGoldfishStopOutcome({ commonDir, dispatchId: result.stopDispatchId, result, message: nativeGoldfishHookMessage(result) });
++      return result;
++    },
++    wait(after) { let t = 0; return waitForHostCommit({ root, dispatch: binding.dispatchId, after, timeoutSeconds: 3 }, { commonDir, now: () => t, pause: (ms) => { t += ms; }, wallNow: () => 0 }); },
++  };
++}
+ function fixture(run, runner = "claude", adapterVersion = 1, agentName = "goldfish-implementor", options = {}) {
+   const root=fixtureRoot("native-goldfish-host-finalizer-"); const commonDir=join(root,".git");
+   const stopDir=fixtureRoot("native-goldfish-stop-hook-"); const background=options.background===true;
+@@ -1250,6 +1274,76 @@ const cases = [
+       }, { dependencies: () => (hookTimeoutMs === undefined ? {} : { hookTimeoutMs }) });
+     }
+   } },
++  // NGHF63-NGHF66 -- C67 TO2: after a checkpoint and a granted continuation (a message to the same child) the next stop is read and finalized like a first one.
++  { id: "NGHF63", name: "C67 TO2: a success after a checkpoint and a continuation is finalized like a first stop, and the waiter reports it with the first stop's nextAfter", run: () => fixture((ctx) => {
++    const { root, commonDir, binding, facts, git } = ctx, child = to2Child(ctx);
++    const first = child.stop("checkpoint", "Budget reached; continuation card follows.");
++    assert.equal(first.status, "checkpoint-recorded", `${first.code} ${JSON.stringify(first)}`);
++    const waited = child.wait(TO2_EPOCH).result;
++    assert.equal(waited.status, "checkpoint"); assert.equal(waited.dispatch, binding.dispatchId);
++    const second = child.stop("succeeded", "Implemented and verified after the continuation.");
++    assert.equal(second.status, "authored-commit-recorded", `${second.code} ${JSON.stringify(second)}`);
++    assert.equal(facts.commits, 1);
++    assert.equal(git("rev-parse", "HEAD"), second.commit);
++    assert.equal(privateEntries(commonDir, "observation-claude-").length, 1);
++    assert.equal(readdirSync(join(root, "evidence")).filter((name) => name.startsWith("dispatch-record-")).length, 1);
++    const reported = child.wait(waited.nextAfter);
++    assert.equal(reported.result.status, "committed", JSON.stringify(reported.result));
++    assert.equal(reported.result.commit, second.commit);
++    assert.equal(reported.exitCode, 0);
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
++  { id: "NGHF64", name: "C67 TO2: a second checkpoint after a continuation is recorded like the first: reservation live, nothing consumed, a fresh nextAfter, and a later success still completes", run: () => fixture((ctx) => {
++    const { commonDir, binding, facts } = ctx, child = to2Child(ctx);
++    const before = snapshot(commonDir);
++    const first = child.stop("checkpoint", "Budget reached; card one follows.");
++    assert.equal(first.status, "checkpoint-recorded", `${first.code} ${JSON.stringify(first)}`);
++    const waitedFirst = child.wait(TO2_EPOCH).result;
++    assert.equal(waitedFirst.status, "checkpoint");
++    const second = child.stop("checkpoint", "Still not complete; card two follows.");
++    assert.equal(second.status, "checkpoint-recorded", `${second.code} ${JSON.stringify(second)}`);
++    assert.equal(second.reservation, "live"); assert.equal(second.commit, null);
++    assert.equal(snapshot(commonDir), before, "a second checkpoint consumes and changes nothing");
++    assert.deepEqual(diagEntries(commonDir).filter((name) => name.startsWith("stop-failure-")), []);
++    const waitedSecond = child.wait(waitedFirst.nextAfter).result;
++    assert.equal(waitedSecond.status, "checkpoint", JSON.stringify(waitedSecond));
++    assert.ok(Date.parse(waitedSecond.nextAfter) > Date.parse(waitedFirst.nextAfter), "the second stop's record is newer than the first");
++    assert.equal(child.wait(waitedSecond.nextAfter).result.status, "still-waiting", "the second record answers no later wait");
++    const third = child.stop("succeeded", "Complete after two continuations.");
++    assert.equal(third.status, "authored-commit-recorded", `${third.code} ${JSON.stringify(third)}`);
++    assert.equal(facts.commits, 1);
++    assert.equal(child.wait(waitedSecond.nextAfter).result.status, "committed");
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
++  { id: "NGHF65", name: "C67 TO2: after a success a replayed stop, and a stop that follows a further message, never commit twice and never replace the committed outcome", run: () => fixture((ctx) => {
++    const { root, commonDir, binding, facts, git } = ctx, child = to2Child(ctx);
++    const first = child.stop("succeeded", "Implemented and verified.");
++    assert.equal(first.status, "authored-commit-recorded", `${first.code} ${JSON.stringify(first)}`);
++    for (const [outcome, report] of [["succeeded", "Implemented and verified."], ["checkpoint", "Another message arrived; card follows."], ["succeeded", "Done again after a message."]]) {
++      const replay = child.stop(outcome, report);
++      assert.equal(replay.status, "not-applicable", `${outcome}: ${replay.code}`);
++      assert.equal(replay.code, "NGHF-RECEIPT-EXISTS");
++    }
++    assert.equal(facts.commits, 1);
++    assert.equal(git("rev-parse", "HEAD"), first.commit);
++    assert.equal(privateEntries(commonDir, "observation-claude-").length, 1);
++    assert.equal(readdirSync(join(root, "evidence")).filter((name) => name.startsWith("dispatch-record-")).length, 1);
++    const reported = child.wait(TO2_EPOCH).result;
++    assert.equal(reported.status, "committed", JSON.stringify(reported)); assert.equal(reported.commit, first.commit);
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
++  { id: "NGHF66", name: "C67 TO2: through the real SubagentStop hook a checkpoint, a continuation and a second checkpoint leave a newer outcome record for the waiter", run: () => fixture((ctx) => {
++    const { root, commonDir, binding, writeMeta, stopInput } = ctx;
++    const wait = (after) => { let t = 0; return waitForHostCommit({ root, dispatch: binding.dispatchId, after, timeoutSeconds: 3 }, { commonDir, now: () => t, pause: (ms) => { t += ms; }, wallNow: () => 0 }).result; };
++    const first = spawnStopHook(ctx, { grants: 0 });
++    assert.equal(first.status, 0, first.stderr); assert.match(first.stderr, /NGHF-CHECKPOINT-RESERVATION-LIVE/u);
++    const waitedFirst = wait(TO2_EPOCH);
++    assert.equal(waitedFirst.status, "checkpoint", JSON.stringify(waitedFirst));
++    const transcript = join(stopInput(binding, "x").transcript_path.slice(0, -".jsonl".length), "subagents", "agent-agent-bg.jsonl");
++    appendFileSync(transcript, `${JSON.stringify(TO2_COORDINATOR)}\n${JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", name: "SubagentHandback", input: { message: finalText(binding, { outcome: "checkpoint", report: "Second checkpoint after the continuation." }) } }] } })}\n`);
++    const second = spawnStopHook(ctx, { grants: 0, plant: false });
++    assert.equal(second.status, 0, second.stderr); assert.match(second.stderr, /NGHF-CHECKPOINT-RESERVATION-LIVE/u);
++    const waitedSecond = wait(waitedFirst.nextAfter);
++    assert.equal(waitedSecond.status, "checkpoint", JSON.stringify(waitedSecond));
++    assert.ok(Date.parse(waitedSecond.nextAfter) > Date.parse(waitedFirst.nextAfter));
++  }, "claude", 1, "goldfish-implementor", { background: true }) },
+ ];
+ 
+ const fd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
