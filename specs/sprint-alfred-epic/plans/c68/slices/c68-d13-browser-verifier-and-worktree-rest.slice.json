@@ -1,0 +1,72 @@
+{
+  "id": "C68-D13-BROWSER-VERIFIER-AND-WORKTREE-REST",
+  "wave": "c68",
+  "slug": "d13-browser-verifier-and-worktree-rest",
+  "title": "C68 D13: the browser-verifier writes only its report at call time and has a Codex agent, the test-first marker reaches the close list, an Antigravity Goldfish worktree is recorded and hardened, and the Antigravity denial footer",
+  "goal": "Every item below finishes a part that bundle D9 left partial. Read specs/sprint-alfred-epic/evidence/held-patches/c68-d9-roles-browser-verifier-test-first-worktree.notes.md, section 'Partial parts, with the exact change each needs', FIRST. Work the items IN THIS ORDER. After every item whose cases are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases).\n(1) Per-call write confinement of browser-verifier. Mirror the Critic's confinement (hooks/guard-dispatch-budget.mjs with lib/guard-dispatch-budget-part-1.mjs: `isCriticAgentType`, `criticWriteConfined`, `writesOutsideCriticNotes`, keyed on the subagent PreToolUse payload's `agent_type`): a running browser-verifier may write only its briefed `Report path:`. On Antigravity, the pretool guard reads `attributed.typeName` from `evaluateNativeChildCall` (lib/agy-native-goldfish.mjs) the same way. Cases: a Write to the report path is admitted; a Write or Edit anywhere else is refused, on Claude and on Antigravity.\n(2) A Codex custom agent for browser-verifier. lib/runtime-projection-v3.mjs `CODEX_CUSTOM_AGENT_METADATA` has only implementor, critic and critic-high-risk, and `CODEX_FIXED_OWNED_VALUES` fixes `sandbox_mode: read-only`, which a role that writes its report cannot use. The file is at 988 lines: first move the Codex custom-agent table into a new lib module, then add the role with a sandbox that writes only the report path. If no Codex sandbox mode can confine writes to one path, keep the template's UNAVAILABLE statement, record the measured reason in the notes, and mark the item partial.\n(3) T20 close list. Find the close step that lists open items per dispatch record (start from scripts/finish-feature.mjs and lib/finish-feature-close-messages.mjs). It reads `log[].note` and names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`, as a warning line. No refusal.\n(4) F2(a), the worktree record. At the child's first call, the Antigravity pretool guard (hooks/antigravity-pretool-guard.mjs) sees `worktreeRoot` and `adminDir` (and so the branch) from `resolveNativeChildGovernance`, and the attribution `{parentConversationId, childConversationId, typeName, role, spawnStepIndex}`. The AGY journal basis is immutable (lib/agy-host-observed-store.mjs: bindingSha256 = hash(basis)). Add a separate post-create journal record kind that binds worktree path and branch to exactly one operation, written by the pretool guard once the host descriptor binds the child to one armed dispatch. When the parent holds several armed dispatches of the role and the descriptor does not decide which one, write nothing and report it. Then call `hardenGoldfishWorktree` (lib/windows-worktree-hardening.mjs, D9) at that point with that record. Off Windows it calls nothing. Never bind by branch name or HEAD alone.\n(5) A11 Antigravity footer (carried from bundle D2: read specs/sprint-alfred-epic/evidence/held-patches/c68-d2-guards-shell-grammar.notes.md for A11). hooks/antigravity-pretool-guard.mjs near :775 needs the same `denialsDeclareNoOverride` footer rule the Claude and Codex guards got in D2.",
+  "criterion": "AC-146",
+  "clone": "scratch/agent-out/c68-d13",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: per-call guard confinement on two runners and an authority journal record kind",
+  "write": [
+    "plugins/pipeline-core/hooks/guard-dispatch-budget.mjs",
+    "plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs",
+    "plugins/pipeline-core/lib/agy-native-goldfish.mjs",
+    "plugins/pipeline-core/lib/runtime-projection-v3.mjs",
+    "plugins/pipeline-core/lib/codex-custom-agents.mjs",
+    "plugins/pipeline-core/lib/runtime-projection-v3.test.mjs",
+    "plugins/pipeline-core/agents/browser-verifier.md",
+    "plugins/pipeline-core/templates/prompts/browser-verifier.md",
+    "templates/prompts/browser-verifier.md",
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/lib/finish-feature-close-messages.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/lib/agy-host-observed-store.mjs",
+    "plugins/pipeline-core/lib/agy-host-observed-store.test.mjs",
+    "plugins/pipeline-core/lib/windows-worktree-hardening.mjs",
+    "plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d9-roles-browser-verifier-test-first-worktree.notes.md (read only: partial parts and exact changes)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d2-guards-shell-grammar.notes.md (read only: A11)",
+    "docs/adr/draft-a-write-free-browser-verifier-role.md (read only)",
+    "docs/adr/draft-the-pipeline-hardens-its-own-goldfish-worktree.md (read only)",
+    "specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md (read only: finding 2)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, D1 to D6, D8, D9, D11), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (architecture modules; scaffold exemption and profile change). hooks/antigravity-pretool-guard.test.mjs and scripts/finish-feature.test.mjs are heavy and belong to you only for editing: run each at most twice. The pretool suite is red on the base because its readyLifecycleFixture commits pipeline.user.yaml under a stage-0 trailer; the parallel scaffold bundle fixes that in the hook. A case red only for GIT-03-STAGE0-EXCEEDS-BOUND is pre-existing: name it, and never change that fixture to pass.",
+    "Some test files named in the write scope may not exist yet; create them in the clone only when the item needs a new file.",
+    "New import edges into hooks change the kernel closure (GMWKC01), which is red on the base and repaired after this wave: list every new import edge in the notes, and do not edit the kernel path files.",
+    "Near the 1000-line bound: lib/runtime-projection-v3.mjs 988, hooks/antigravity-pretool-guard.mjs 933, scripts/finish-feature.mjs about 910, hooks/guard-dispatch-budget.mjs 855. Every production file stays at or below 1000 lines.",
+    "Nothing here runs on Windows: pin the hardening call with Windows-shaped paths and injected readers, and never claim a real Windows run.",
+    "A new source file may trip the architecture map or a capability inventory check; do not edit those registries: list the new file in the notes and the Elephant registers it.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d13 plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d13 plugins/pipeline-core/lib/runtime-projection-v3.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d13 <the worktree-hardening test file that bundle D9 added in the clone>",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d13 plugins/pipeline-core/lib/dispatch-policy.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d13 plugins/pipeline-core/scripts/finish-feature.test.mjs (heavy, at most twice)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d13 plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never admit a browser-verifier write outside its briefed report path.",
+    "Never report a browser check as passed on a runner without a headless browser.",
+    "Never add a refusal for the test-first marker.",
+    "Never bind a worktree to a dispatch by branch name or HEAD alone, and never harden a worktree that fails any of the four conditions.",
+    "Never change an existing journal record's basis; the worktree fact is a separate record."
+  ],
+  "stops": [
+    "The host descriptor cannot bind a child to one armed dispatch: stop item 4 after the journal record kind and report what the guard sees."
+  ],
+  "budgetRationale": "five items finishing D9's partial parts; the guard confinement first",
+  "estimatedToolCalls": 300
+}

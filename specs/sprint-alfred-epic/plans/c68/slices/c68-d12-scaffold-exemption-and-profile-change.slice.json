@@ -1,0 +1,60 @@
+{
+  "id": "C68-D12-SCAFFOLD-EXEMPTION-AND-PROFILE-CHANGE",
+  "wave": "c68",
+  "slug": "d12-scaffold-exemption-and-profile-change",
+  "title": "C68 D12: the stage-0 commit check exempts exactly the onboarding scaffold, read from one source, and a profile change after reopen-design is admitted",
+  "goal": "Work the items IN THIS ORDER. After every item whose cases are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases).\n(1) Scaffold exemption from one source (PO tile 2026-11-27, after D11; read specs/sprint-alfred-epic/evidence/held-patches/c68-d11-stage0-governance-and-critic-rest.notes.md first). D11 added `isStage0CommitExemptPath` (lib/stage0-commit-footprint.mjs) for AGENTS.md, CLAUDE.md, GEMINI.md, .gitignore and .gitattributes at the root and everything under architecture/. A fresh greenfield onboarding (lib/project-onboarding-v3.mjs:380-432, the `internal` target list) also writes, among others: pipeline.user.yaml (SOURCE), project/consumer-verify.mjs (CONSUMER_VERIFY_ADAPTER_PATH), CRITICAL_HUMAN_PROOF_POLICY_PATH, README.md, backlog/README.md, VERSION, third-party-licenses.json and the initial decision records. So the documented scaffold commit (skills/pipeline-start/references/kickoff-design.md) is still refused with GIT-03-STAGE0-EXCEEDS-BOUND. The fixtures hid this, because they commit with --no-verify. PO decision: the commit-time check exempts exactly the FIXED path set of the onboarding scaffold, read from the same constants the onboarding writes, so the two cannot drift. Move those path constants (or a pure function returning the fixed scaffold path set, with no file-system access) into a new small lib module, import it from both lib/project-onboarding-v3.mjs and lib/stage0-commit-footprint.mjs, and keep the onboarding bytes identical. Product code stays bounded at 3 files and 60 lines; the Edit tripwire and the shared `isStage0ExemptPath` stay unchanged. New pin: run a real greenfield onboarding apply in a temporary repository with the Pipeline's commit-msg hook installed, stage every target the apply reports, and commit them under `Dispatch: stage-0 (elephant)` WITHOUT --no-verify; the commit is admitted. A second commit that adds one product file over the bound is still refused. Then run hooks/antigravity-pretool-guard.test.mjs: its readyLifecycleFixture commits pipeline.user.yaml under a stage-0 trailer and was red for that reason (bundle D9). Do not edit that file: report its result.\n(2) F4 rest, the profile change after `reopen-design` (carried from D8: read specs/sprint-alfred-epic/evidence/held-patches/c68-d8-design-intake-readiness.notes.md section 'Item 1b' first; it holds the trace and the exact change). The refusal PO-ACK-CONTINUITY comes from `eligibleAcknowledgeContinuity` (scripts/pipeline-state-c34-9.mjs:715-730), called at scripts/pipeline-state-c34-10.mjs:87. Write the reopened-draft fixture with an edited PRD first, to prove which of the two candidate causes applies (RED). Then admit the profile change only on a State whose recorded `planInvalidation` binds the retained submission and approval, keeping every other condition named in the notes. Skip the second `reopenPlanDesign` (c34-10:145-148) when the State is already a reopened draft. Write no PRD or Spec digests into a draft authority (c34-10:130-131).",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c68-d12",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: commit-hook policy shared with onboarding, and the PO acknowledge continuity",
+  "write": [
+    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3.mjs",
+    "plugins/pipeline-core/lib/onboarding-scaffold-paths.mjs",
+    "plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-9.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-10.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d11-stage0-governance-and-critic-rest.notes.md (read only: the commit-time predicate and its open finding)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d8-design-intake-readiness.notes.md (read only: section Item 1b)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d9-roles-browser-verifier-test-first-worktree.notes.md (read only: the antigravity-pretool-guard red)",
+    "specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md (read only: finding 4)",
+    "docs/adr/0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, D1 to D6, D8, D9, D11), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (architecture modules; role and worktree rest). lib/project-onboarding-v3.test.mjs, scripts/pipeline-state.test.mjs and hooks/antigravity-pretool-guard.test.mjs are heavy and belong to you only for running (you never edit the pretool guard test): run each at most twice.",
+    "The register entry in docs/state.md is written by the Elephant; do not edit docs/state.md or an ADR.",
+    "A new import into lib/stage0-commit-footprint.mjs changes the import closure of the installed commit-msg hook; the kernel closure check (GMWKC01) is red on the base and is repaired after this wave: list every new import edge in the notes, and do not edit the kernel path files.",
+    "Near the 1000-line bound: scripts/pipeline-state-c34-6.mjs 933, scripts/pipeline-state-c34-10.mjs 908, scripts/pipeline-state-c34-9.mjs 844. Every production file stays at or below 1000 lines.",
+    "A new source file may trip the architecture map or a capability inventory check; do not edit those registries: list the new file in the notes and the Elephant registers it.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d12 plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d12 plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d12 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs (heavy, at most twice)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d12 plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs (heavy, at most twice, report only)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d12 plugins/pipeline-core/scripts/pipeline-state.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never exempt a path the onboarding does not write itself; the exempt scaffold set is read from the onboarding's own constants, never copied as a second list.",
+    "Never widen the shared isStage0ExemptPath or the Edit tripwire.",
+    "Never change the bytes the onboarding writes.",
+    "Never weaken PO-ACK-CONTINUITY for anything other than the profile change on a recorded plan invalidation."
+  ],
+  "stops": [
+    "The scaffold path set cannot be computed without file-system access or the onboarding inspection: stop item 1 and report which target depends on the inspection."
+  ],
+  "budgetRationale": "two items: the P0 scaffold commit with a real-onboarding pin first, then one continuity rule",
+  "estimatedToolCalls": 240
+}

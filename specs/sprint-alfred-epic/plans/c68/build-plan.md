@@ -80,6 +80,25 @@ Wave 3: D8, D9 and the new D11 run in parallel on `b145596d6`, so C68 has 10 bun
 - D11 is the stage-0 governance exemption, the gitleaks hint, the delta-round driver and X10.
 - Their write scopes share no path (63 paths).
 
+Wave 3 result (2026-11-27):
+- Landed: D11 by its own host commit (`bf8427b47`), D8 (`4fc5eccad`) and D9 (`784152b14`) through the recovery route.
+- The wave-4 integration clone `c68-int` is at `187382718` (S7, S1, D1 to D6, D8, D9, D11).
+
+Carried, with a PO tile 2026-11-27 on the first point:
+- D11 found that a fresh greenfield onboarding writes more files than its exemption list covers: `pipeline.user.yaml`, `project/consumer-verify.mjs`, the policy file, `README.md`, `backlog/README.md`, `VERSION`, `third-party-licenses.json`.
+  - PO decision: exempt exactly the onboarding scaffold set, read from the onboarding's own constants. A pin runs a real onboarding and commits without `--no-verify`.
+  - This goes to D12.
+- The D8 1b profile change after `reopen-design` goes to D12.
+- The D9 partials go to D13, together with the A11 Antigravity footer:
+  - the per-call write confinement of `browser-verifier`;
+  - its Codex agent;
+  - the T20 close list;
+  - the F2(a) worktree record and its caller.
+- D10 also takes the registrations of the wave 1 to 3 files, the root `goldfish-task.md` sync and the `SHIPPED_AGENTS` pin.
+- GMWKC01 moves after wave 4, because D12 and D13 add import edges.
+
+Wave 4: D10, D12 and D13 run in parallel on `187382718`. Their write scopes share no path (47 paths).
+
 Criteria:
 
 | Bundle | Criterion |

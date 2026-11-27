@@ -1,0 +1,68 @@
+{
+  "id": "C68-D10-ARCHITECTURE-MODULES-AND-REGISTRATIONS",
+  "wave": "c68",
+  "slug": "d10-architecture-modules-and-registrations",
+  "title": "C68 D10: pipeline-core-lib split into domain modules, a per-module contract-bypass ratchet, the C68 registrations, and the enforcement page names installed hook paths",
+  "goal": "Work the items IN THIS ORDER. After every item whose checks are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, checks).\n(1) Module boundaries, step A (docs/state.md, C67 tile list item 9; PO tile 2026-11-27 'A+B in C68'). Measured on an earlier base: the boundary check passes, but the module `pipeline-core-lib` holds 58.6 % of the hand-written source, and 3383 imports bypass module contracts (report-only). Split `pipeline-core-lib` into domain modules by file-name pattern in the architecture map. Do not move any file. The module definitions live in architecture/fitness-model.json and architecture/map/ (index.md, pipeline-core-lib.md, overview.html); find how a module is declared there and how scripts/architecture-boundary-check.mjs reads it. Every lib file lands in exactly one module; the boundary check still passes with 0 over-bound files.\n(2) Step B: a per-module contract-bypass count with a ratchet. The count per module is the existing `contractBypassReport` (scripts/architecture-boundary-check.mjs:395) grouped by module. Record a baseline, and fail when a module's count grows; it may shrink. Build it like the existing line-bound ratchet: find that ratchet first, reuse its baseline file shape and its check route, and keep scripts/architecture-boundary-check.mjs at or below 1000 lines (it is at 925) by putting new logic into a lib module. Cases: a growing count fails, a shrinking or equal count passes, the baseline is recorded by a sanctioned route and never edited by hand.\n(3) Registrations of the files C68 added in waves 1 to 3 (each bundle listed them in its notes under specs/sprint-alfred-epic/evidence/held-patches/c68-*.notes.md): lib/close-critic-disposition.mjs, lib/stage0-commit-footprint.mjs, lib/security-triage-receipt.mjs, scripts/critic-delta-round.mjs, lib/windows-worktree-hardening.mjs, agents/browser-verifier.md and templates/prompts/browser-verifier.md.\n  (a) Every one of them belongs to a module in the new map.\n  (b) The Verify registry harness/verify-suites.json registers the new test files critic-delta-round.test.mjs and windows-worktree-hardening.test.mjs, and the case count of the commit-msg-hook-install suite (32 cases; the registry lists CMI001 to CMI024).\n  (c) reader-inputs/product-capability-inventory.json names browser-verifier wherever it names readiness-reviewer as a shipped role.\n  (d) The closed SHIPPED_AGENTS list in lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs (near :566) includes browser-verifier.\n  (e) The repository-root templates/prompts/goldfish-task.md gets the one usage-note sentence bundle D5 added to the vendored copy, so the two copies are byte-identical again (pin lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs J4).\n(4) T7 finding 60 (specs/sprint-alfred-epic/evidence/reader-review/course-decision-2026-11-27.md, decision 1): the generated docs/enforcement.md links hook files under plugins/pipeline-core/hooks/, which a consumer does not have. Fix the generator harness/scripts/generate-enforcement-doc.mjs: hook paths become code text naming the installed plugin instead of repository links; the manifest hash table stays. Then regenerate docs/enforcement.md with the generator. Never hand-edit the generated page.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c68-d10",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: architecture model, a new ratchet and several registries",
+  "write": [
+    "architecture/fitness-model.json",
+    "architecture/baseline.json",
+    "architecture/map/index.md",
+    "architecture/map/pipeline-core-lib.md",
+    "architecture/map/pipeline-core.md",
+    "architecture/map/overview.html",
+    "scripts/architecture-boundary-check.mjs",
+    "scripts/architecture-boundary-check.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.mjs",
+    "plugins/pipeline-core/lib/architecture-contract-bypass-ratchet.test.mjs",
+    "harness/verify-suites.json",
+    "plugins/pipeline-core/reader-inputs/product-capability-inventory.json",
+    "plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs",
+    "templates/prompts/goldfish-task.md",
+    "harness/scripts/generate-enforcement-doc.mjs",
+    "docs/enforcement.md"
+  ],
+  "context": [
+    "docs/state.md (read only: C67 tile list item 9, module boundaries)",
+    "specs/sprint-alfred-epic/evidence/reader-review/course-decision-2026-11-27.md (read only: decision 1, finding 60)",
+    "specs/sprint-alfred-epic/evidence/held-patches/ (read only: the c68-*.notes.md files, for the new files each bundle created)",
+    "docs/adr/0107-layer-order-facade-policy-and-test-import-rule.md and docs/adr/0109-the-boundary-check-implements-the-test-import-rule.md (read only)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, D1 to D6, D8, D9, D11), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (scaffold exemption and profile change; browser-verifier and worktree rest). They may add new source files; you register only the files named in item 3.",
+    "Some paths in the write scope may not exist (for example a root-level scripts/architecture-boundary-check.mjs); find the real location of each file first and change only files that exist or that an item creates.",
+    "The kernel closure check (GMWKC01) is red on the base and is repaired after this wave; do not edit the kernel path files.",
+    "Every production file stays at or below 1000 lines.",
+    "docs/enforcement.md is a generated file that a Reader input mirrors; regenerate it only through its generator and name the regenerated file in the notes.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d10 plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d10 plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d10 harness/scripts/architecture-entry-required-source.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d10 plugins/pipeline-core/lib/pins/antigravity-global-refresh-recovers-and-installs-a-runner-view.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d10 plugins/pipeline-core/lib/pins/acceptance-criteria-are-examined-as-whole-user-journeys.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d10 harness/scripts/check-doc-contracts.test.mjs"
+  ],
+  "forbidden": [
+    "Never move or rename a source file for the module split.",
+    "Never raise a recorded contract-bypass baseline by hand; the ratchet only lets a count fall.",
+    "Never hand-edit docs/enforcement.md.",
+    "Never register a file that no C68 bundle created."
+  ],
+  "stops": [
+    "The map format cannot declare a module by file-name pattern without moving files: stop item 1 and report the format it needs."
+  ],
+  "budgetRationale": "four items: a map split and a ratchet first, then registrations and one generator fix",
+  "estimatedToolCalls": 260
+}
