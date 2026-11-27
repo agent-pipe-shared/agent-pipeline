@@ -1,0 +1,75 @@
+{
+  "id": "C68-D6-SECURITY-VERIFY-MEASUREMENT",
+  "wave": "c68",
+  "slug": "d6-security-verify-measurement",
+  "title": "C68 D6: Verify no longer reports drift on its own security outputs, a medium DOM-sink finding needs a triage receipt, gitleaks-repair-ignore selector, the audit bundle after the close, and the usage ledger's signature waits and Antigravity model",
+  "goal": "One bundle of security, Verify and measurement fixes. Work the items IN THIS ORDER; after every item whose cases are green run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases). (1) VEP-DRIFT (specs/sprint-alfred-epic/plans/c68/consumer-verify-drift-2026-11-27.md, read it first: cause, trigger and the fix outline): the `baseline-security` step runs scripts/security-close-check.mjs:35, which runs scripts/security-scan.mjs in snapshot mode and writes `evidence/security-latest.json`, `.v2.json` and `.v2.verdict.json` (:560-577); `candidateIdentity` of scripts/verify-evidence-producer.mjs:206-214 exempts only the producer targets, so in a project whose own `.gitignore` lacks `/evidence/` the run reports VEP-DRIFT on its own outputs. Fix: those three outputs join `ownOutputs` at the start and the finish of the producer (:557, :565, :585, :669); the onboarding inspection names the missing `/evidence/` ignore line of a project-owned `.gitignore` as a typed finding with the exact line to add (lib/project-onboarding-v3-c34-1.mjs:100-134 `PROJECT_IGNORE_SEED`, `REQUIRED_PROJECT_IGNORE_PATTERNS`), and the close names it too (scripts/finish-feature.mjs where it reads the verdict, :824/:851); a regression case with a project `.gitignore` without `/evidence/` that runs `baseline-security` and stays free of drift. (2) A14/X7 part: a medium semgrep finding of the DOM-injection-sink class (`pipeline-default-dom-injection-sink`, scripts/security-adapters/semgrep.mjs:112 maps WARNING to medium) stays below the block threshold with no record; the security completeness gate (lib/security-completeness-gate.mjs) requires a triage receipt for each such finding (finding id, decision accepted-with-reason or fixed, the reason text), recorded by a sanctioned writer, and reports an untriaged one as an open item at the close; the threshold itself does not change. (3) R11: `gitleaks-repair-ignore` stopped with 'unknown or duplicate selector' (scripts/gitleaks-repair-ignore.mjs:289,322) on a real hit: reproduce it with a fixture of two hits in one file and one hit on two lines, find the selector form the tool printed itself, and make the tool accept the selector it prints. (4) R10: after the close, `audit-index.mjs collect` answers `not-active` (scripts/audit-index.mjs:163) and the push approval is missing from the audit bundle because the bundle is built before the push (lib/audit-bundle.mjs): collect works for the last closed feature, and the push records an addendum to that feature's bundle bound to the pushed commit. (5) R9/A8: lib/usage-ledger-core.mjs: (a) a refused proof-wait opens no signature-wait window (:182-194; Claude overcounted 5551 s against about 25 minutes); (b) on Antigravity a background proof-wait is paired with its completion message (`Task id \"...\" finished`), so `signatureWaitMs` is no longer 0 (:542-553); (c) the Antigravity branch reads `PLANNER_RESPONSE.model` (:346-363). The read-only tool scripts/runner-phase-timing.mjs already does the pairing for (b): read it for the shapes, do not import it. (6) A20 rest, carried from D3 (read specs/sprint-alfred-epic/evidence/held-patches/c68-d3-windows-onboarding.notes.md): scripts/finish-feature.mjs:629-630 maps any non-zero exit of the Verify producer to ONESHOT-VERIFY-RED; when the producer failed with the transient Windows code WIN-AUTH-OPEN on a read, rerun the producer once (bounded) before reporting red, and record the rerun; any other exit stays red at once.",
+  "criterion": "AC-249",
+  "clone": "scratch/agent-out/c68-d6",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: Verify evidence identity and security gate records",
+  "write": [
+    "plugins/pipeline-core/scripts/verify-evidence-producer.mjs",
+    "plugins/pipeline-core/scripts/security-close-check.mjs",
+    "plugins/pipeline-core/scripts/security-scan.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3-c34-1.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.mjs",
+    "plugins/pipeline-core/scripts/security-adapters/semgrep.mjs",
+    "plugins/pipeline-core/lib/security-completeness-gate.mjs",
+    "plugins/pipeline-core/lib/security-triage-receipt.mjs",
+    "plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs",
+    "plugins/pipeline-core/scripts/audit-index.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.mjs",
+    "plugins/pipeline-core/lib/usage-ledger-core.mjs",
+    "plugins/pipeline-core/scripts/usage-ledger.mjs",
+    "plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs",
+    "plugins/pipeline-core/scripts/security-scan.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs",
+    "plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs",
+    "plugins/pipeline-core/lib/security-completeness-gate.test.mjs",
+    "plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs",
+    "plugins/pipeline-core/scripts/audit-index.test.mjs",
+    "plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "plugins/pipeline-core/scripts/usage-ledger.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/consumer-verify-drift-2026-11-27.md (read only: cause, trigger, fix)",
+    "specs/sprint-alfred-epic/plans/c68/bundle-file-map.md (read only: section D6)",
+    "specs/sprint-alfred-epic/plans/c68/claude-greenfield-report-2026-11-27.md, agy-greenfield-report-2026-11-27.md and codex-greenfield-report-2026-11-27.md (read only: rows R9, R10, R11, A8, A14, X7)",
+    "scripts/runner-phase-timing.mjs (read only: the Antigravity background pairing)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1 and wave 1: D1 close and signatures, D2 guards, D3 Windows and onboarding), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (Critic lane and Codex route; dispatch and landing). The heavy suites lib/project-onboarding-v3.test.mjs and scripts/security-scan.test.mjs belong to you only; run each at most twice.",
+    "A consumer project's name never appears in a case, a fixture or the notes; build neutral fixtures.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Near the 1000-line bound: scripts/finish-feature.mjs (check its size after wave 1), scripts/security-scan.mjs 880, lib/project-onboarding-v3-c34-1.mjs 846. Put new code into lib/security-triage-receipt.mjs or an existing smaller module; every production file stays at or below 1000 lines.",
+    "A new source file may trip the architecture map or a capability inventory check; do not edit those registries: list the new file in the notes and the Elephant registers it.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/verify-evidence-producer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/finish-feature.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/security-adapters/semgrep.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/lib/security-completeness-gate.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/audit-index.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/lib/audit-bundle.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/usage-ledger.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/scripts/security-scan.test.mjs (heavy, at most twice)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d6 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never exempt a file from the Verify drift check that the producer did not write itself; only the three named security outputs join ownOutputs.",
+    "Never lower or raise the semgrep block threshold; the triage receipt is an additional record.",
+    "Never write a consumer's .gitignore; the Pipeline names the missing line, the project owner adds it."
+  ],
+  "stops": [
+    "The push addendum to the audit bundle would need to rewrite a signed or hash-bound bundle file: stop item 4 and report the binding."
+  ],
+  "budgetRationale": "five items in about 13 production files; the consumer Verify drift first",
+  "estimatedToolCalls": 240
+}

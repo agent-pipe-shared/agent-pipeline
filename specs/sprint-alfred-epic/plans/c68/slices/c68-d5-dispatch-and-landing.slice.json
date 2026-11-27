@@ -1,0 +1,80 @@
+{
+  "id": "C68-D5-DISPATCH-AND-LANDING",
+  "wave": "c68",
+  "slug": "d5-dispatch-and-landing",
+  "title": "C68 D5: parallel Goldfish land on their own, batch dispatch preparation, prepare-dispatch templates, pre-checked commit trailers, the busy poll clears, the briefing names the shell grammar, a RED artefact per slice, gitleaks in the slice check, and set-phase checks briefing commands",
+  "goal": "One bundle of dispatch and landing fixes from the 2026-11-27 greenfield reports. Work the items IN THIS ORDER; after every item whose cases are green run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases). (1) R2/X5: parallel Goldfish in one checkout do not land on their own: each host commit compares every changed and untracked path with its own changedPaths and refuses `AGY-HOST-COMMIT-PATH-MISMATCH` on another running dispatch's files (lib/agy-host-commit-admission.mjs:240), and recovery refuses `GHCR-OTHER-GOLDFISH-RUNNING` while any write dispatch runs (scripts/goldfish-host-commit-recover.mjs:346). Make a host commit of dispatch A admit paths that are in the reserved write scope of another RUNNING registered dispatch B (they stay unstaged and uncommitted by A), while a path that belongs to no running reservation still refuses; recovery of a terminal dispatch is admitted while another dispatch runs when their scopes are disjoint (lib/native-goldfish-host-state-part-2.mjs:137, scripts/wait-host-commit.mjs:91-92, lib/native-goldfish-host-finalizer.mjs:260). Case: two registered dispatches with disjoint scopes, B still running, A lands with B's untracked files present and B's files stay untouched; a stray Elephant file still refuses. (2) A3: `prepare-dispatch goldfish` accepts several `--package` files in one call and prepares them under one hold of the ruleset lock instead of failing the parallel second call with `DBG-RULESET-LOCK-HELD` (scripts/dispatch-briefing-support-2.mjs:561-569, scripts/prepare-dispatch.mjs:113); the single-package form stays as it is. (3) A1: every `prepare-dispatch` subcommand prints its JSON package skeleton with `--print-template` (scripts/prepare-dispatch.mjs:113,183-187), and an argument refusal names that flag. (4) X8: the first Goldfish commit was refused `GIT-03-DISPATCH-MISSING`: the generated commit flow (lib/goldfish-commit-command-flow.mjs, scripts/goldfish-commit-command-flow.mjs) checks the trailer set against lib/commit-message-policy.mjs before it prints the commit command. (5) X9: `GUARD-ORCHESTRATOR-BUSY-POLL` (hooks/codex-pretool-guard.mjs:463) kept blocking after the child finished: the busy test reads the child's terminal state and clears. (6) A19: the Goldfish briefing (lib/dispatch-briefing-build.mjs:615,713; templates/prompts/goldfish-task.md:24) names the admitted shell shapes inline (it already prints the refusal text; add the short list of admitted shapes and that `node -e` is refused, read from the grammar source, not hand-written). (7) A21/X15: the hand-back carries one RED artefact per slice, written by the redacting evidence writer from the RED run before the first production edit; the host records `testFirstEvidence` as today (lib/dispatch-briefing-build.mjs:540-553, lib/native-goldfish-host-return.mjs:128-174, lib/native-goldfish-host-finalizer.mjs:495-526) and additionally records whether the RED run failed on a missing behaviour assertion or on a harness error (a RED that failed on `require` in ESM or a syntax error is recorded as `red-harness-error`, not as test-first evidence); it stays a record, never a gate. (8) A9 (agy report row A9): a gitleaks false positive surfaced only at the close (`ONESHOT-VERIFY-RED`, scripts/finish-feature.mjs:754,813), costing a ninth slice and a Critic round: run the gitleaks check over the slice's changed paths in the host finalizer checks (lib/native-goldfish-host-finalizer.mjs, reuse lib/gitleaks-core.mjs), so a hit is reported at the slice hand-back with the matched rule and line. (9) R13: `set-phase` refuses `node --test <directory>` (scripts/pipeline-state-c34-13.mjs:401) but a briefing DoD command with that form passed: apply the same rule to briefing check commands (scripts/dispatch-briefing-support-2.mjs:28-184, `DBG-CHECK-*`).",
+  "criterion": "AC-224",
+  "clone": "scratch/agent-out/c68-d5",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host-commit custody under concurrency and the dispatch guard",
+  "write": [
+    "plugins/pipeline-core/lib/agy-host-commit-admission.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state-part-2.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-1.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing-support-2.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.mjs",
+    "plugins/pipeline-core/lib/goldfish-commit-command-flow.mjs",
+    "plugins/pipeline-core/scripts/goldfish-commit-command-flow.mjs",
+    "plugins/pipeline-core/lib/commit-message-policy.mjs",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.mjs",
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
+    "plugins/pipeline-core/templates/prompts/goldfish-task.md",
+    "plugins/pipeline-core/lib/native-goldfish-host-return.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs",
+    "plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs",
+    "plugins/pipeline-core/lib/commit-message-policy.test.mjs",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/bundle-file-map.md (read only: section D5 and row A9 of D6)",
+    "specs/sprint-alfred-epic/plans/c68/claude-greenfield-report-2026-11-27.md, agy-greenfield-report-2026-11-27.md and codex-greenfield-report-2026-11-27.md (read only: rows R2, R13, A1, A3, A9, A19, A21, X5, X8, X9, X15)",
+    "templates/prompts/agent-obligations.md (read only: the generated grammar text)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1 and wave 1: D1 close and signatures, D2 guards, D3 Windows and onboarding), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (Critic lane and Codex route; security, Verify and measurement). The heavy suites scripts/pipeline-state.test.mjs, scripts/dispatch-briefing.test.mjs and lib/native-goldfish-host-state.test.mjs belong to you only; run each at most twice.",
+    "In this build's wave 1, three parallel Goldfish whose returns changed only their own untracked held-patch files all landed by their own host commits, with no path mismatch. So reproduce item 1 first with a case built from the report evidence (which paths were present when the refusal fired) and name the exact trigger in the notes before changing the admission; if it does not reproduce, record that with the cases and continue with item 2. Keep the refusal for a path that no running reservation owns: it is what catches an Elephant writing into the tree during a run.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Near the 1000-line bound: scripts/pipeline-state-c34-13.mjs (check its size after wave 1), hooks/codex-pretool-guard.mjs 886, scripts/dispatch-briefing-support-1.mjs 824. Every production file stays at or below 1000 lines; move code into a smaller existing module of the same area when one grows past it.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/lib/agy-host-commit-admission.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/scripts/wait-host-commit.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/scripts/prepare-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/scripts/goldfish-commit-command-flow.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/lib/commit-message-policy.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/lib/native-goldfish-host-return.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs (heavy, at most twice)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs (heavy, at most twice)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d5 plugins/pipeline-core/scripts/pipeline-state.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never admit a host commit path that no running registered reservation owns; never stage or commit another dispatch's files.",
+    "Never make the test-first record a gate; it stays a record shown to the Critic and the close.",
+    "Never let the batch preparation skip a per-package check the single form runs."
+  ],
+  "stops": [
+    "A running dispatch's reserved write scope cannot be read at host-commit time without trusting a file that dispatch wrote itself: stop item 1 and report what the host can observe."
+  ],
+  "budgetRationale": "nine items in about 16 production files; the concurrent landing fix first",
+  "estimatedToolCalls": 300
+}

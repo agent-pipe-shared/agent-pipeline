@@ -372,6 +372,7 @@
           "docs/adr/draft-authority-carry-forward-and-signed-reconcile-commit.md",
           "docs/adr/draft-b1-worker-pool-superseded-by-workflow-tool.md",
           "docs/adr/draft-claude-hook-session-owner.md",
+          "docs/adr/draft-codex-strong-sandbox-runtime.md",
           "docs/adr/draft-content-bound-review-before-full-verify.json",
           "docs/adr/draft-content-bound-review-before-full-verify.md",
           "docs/adr/draft-criterion-bound-regression-pins.md",
