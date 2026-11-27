@@ -1,0 +1,1291 @@
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.mjs b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+index b405ce4b5..e3db2c9f3 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.mjs
+@@ -13,6 +13,7 @@
+  * - Values only the dispatcher knows stay `<FILL NAME: hint>` and are listed, the same way the admit request lists its placeholders.
+  * - Antigravity gets the template's paths-only envelope with absolute paths (PO tile 2026-11-10), never the body.
+  */
++import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+ import { existsSync, readFileSync } from "node:fs";
+ import { isAbsolute, posix, relative, resolve } from "node:path";
+@@ -94,6 +95,37 @@ function reviewFacts(preflight, entry) {
+   };
+ }
+ 
++function gitLines(root, args) {
++  const run = spawnSync("git", ["-C", root, ...args], { encoding: "utf8", shell: false, timeout: 10_000, maxBuffer: 64 * 1024 * 1024, env: { LANG: "C", LC_ALL: "C", PATH: process.env.PATH ?? "" } });
++  return run.status === 0 && typeof run.stdout === "string" ? run.stdout.split("\0").filter(Boolean) : null;
++}
++
++/**
++ * C68 D4 (A18, F6): the paths a Critic briefing names are checked by machine before the dispatch. The Spec, the guardrails and the evidence paths must be files of the
++ * candidate commit; the paths the Critic is told to read (`reviewPaths` or a split entry's changed paths) must be changed in base..candidate. A typo or an untracked file otherwise
++ * fails late, in the subagent or as RDP-REQUIRED-PATH at the dispatch gate. Needs a repository root and readable Git; without either nothing is checked (the builder stays pure
++ * for callers that hold no repository). Refuses once with every offending path.
++ */
++function assertBriefingPathsResolve({ root, base, candidate, spec, guardrails, evidence, reviewed }) {
++  if (typeof root !== "string" || root === "") return;
++  const files = gitLines(root, ["ls-tree", "-r", "--name-only", "-z", candidate]);
++  if (files === null) return;
++  // The delta route registers its diagnostic evidence in an evidence-only commit after the candidate, and the dispatch gate binds required paths to HEAD: a path of HEAD is as good as one of the candidate.
++  const inCandidate = new Set([...files, ...(gitLines(root, ["ls-tree", "-r", "--name-only", "-z", "HEAD"]) ?? [])]);
++  const named = [["the Spec", [spec]], ["a guardrail", guardrails], ["an evidence path", evidence]];
++  const missing = named.flatMap(([label, paths]) => paths.filter((path) => !inCandidate.has(path)).map((path) => ({ label, path })));
++  const untracked = missing.filter(({ label, path }) => label === "an evidence path" && existsSync(resolve(root, path)));
++  if (untracked.length > 0) {
++    refuse("CBB-EVIDENCE-UNTRACKED", `the evidence path(s) ${untracked.map(({ path }) => path).join(", ")} exist on disk but are not committed in the candidate ${candidate.slice(0, 12)}, so the dispatch gate would refuse them late (RDP-REQUIRED-PATH). Repair: commit the file (evidence belongs under specs/<feature-id>/evidence/) and use that commit as the candidate, or drop it from --evidence`);
++  }
++  const changed = reviewed.length === 0 ? null : gitLines(root, ["diff", "--name-only", "--no-renames", "-z", base, candidate]);
++  const unchanged = changed === null ? [] : reviewed.filter((path) => !changed.includes(path)).map((path) => ({ label: "a reviewed path", path }));
++  const unknown = [...missing, ...unchanged];
++  if (unknown.length > 0) {
++    refuse("CBB-PATH-UNKNOWN", `the briefing names path(s) that are not in the candidate ${candidate.slice(0, 12)} (or, for a reviewed path, not changed in ${base.slice(0, 12)}..${candidate.slice(0, 12)}): ${unknown.map(({ label, path }) => `${path} (${label})`).join(", ")}. Repair: fix the typo in the argument that named it, or commit the file first and rebuild the briefing`);
++  }
++}
++
+ const ordinalOf = (preflight) => {
+   const round = preflight?.coordinatorOnly?.courseAdmission?.round;
+   return Number.isInteger(round) && round >= 2 ? round : null;
+@@ -119,8 +151,10 @@ export function renderCriticBriefings({ preflight, templateText, commits, bindin
+   const briefings = entries.map((entry) => {
+     const facts = reviewFacts(preflight, entry);
+     if (facts.candidate !== commits[commits.length - 1]) refuse("CBB-COMMITS", "the enumerated commits do not end at the reviewed candidate");
++    assertBriefingPathsResolve({ root, base: facts.base, candidate: facts.candidate, spec: facts.spec, guardrails: facts.guardrails, evidence: facts.evidence,
++      reviewed: entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) ? reviewPaths : []) });
+     const rendered = runner === "antigravity"
+-      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, trigger, root, entry, ordinal, reviewPaths })
++      ? renderEnvelope({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, trigger, root, entry, ordinal, reviewPaths })
+       : renderBody({ templateText, facts, commits, bindingsPath, deltaTargetsPath, strippedDispatchPaths, ordinal, promptLines, projectName, entry, runner, reviewPaths, root });
+     // C28-CRITIC-TOIL: a range whose preflight bound correction input bindings (retained results, state or history files are in it) never gets a briefing that says "not applicable":
+     // that Critic stops on missing bindings and a fresh one is spent. The caller derives them (prepare-dispatch.mjs does) or the briefing is refused here, after the template checks.
+@@ -256,12 +290,13 @@ export function fillCriticBriefing({ text, values }) {
+   return { text: final, body: verifyCriticBriefing(final).body, slots };
+ }
+ 
+-function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null }) {
++function renderEnvelope({ templateText, facts, commits, bindingsPath, trigger, root, entry, ordinal = null, reviewPaths = null, deltaTargetsPath = null, strippedDispatchPaths = [] }) {
+   if (typeof root !== "string" || !posix.isAbsolute(root.replace(/\\/gu, "/")) && !/^[A-Za-z]:[\\/]/u.test(root)) refuse("CBB-ROOT", "an Antigravity envelope needs the absolute repository root");
+   const abs = (path) => `${root.replace(/[\\/]+$/u, "")}/${path}`;
+   const paths = entry ? (entry.reviewerInput?.changedPaths ?? entry.paths ?? []) : (Array.isArray(reviewPaths) && reviewPaths.length > 0 ? reviewPaths : null);
+   const budgetCap = paths === null ? 30 : criticToolBudget(paths.length);
+-  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath])];
++  // C68 D4 (F6): the stripped dispatch projections travel as evidence rows too (the body names them in DISPATCH_LIST_PATH); the envelope dropped them before.
++  const extraEvidence = [...(bindingsPath === null ? [] : [bindingsPath]), ...(deltaTargetsPath === null ? [] : [deltaTargetsPath]), ...(Array.isArray(strippedDispatchPaths) ? strippedDispatchPaths : [])];
+   const placeholders = [];
+   const lines = [];
+   for (const line of criticTemplateEnvelope(templateText)) {
+diff --git a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+index 32d6c4a65..15c0dbe9c 100644
+--- a/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
++++ b/plugins/pipeline-core/lib/critic-briefing-build.test.mjs
+@@ -6,7 +6,8 @@
+  */
+ import { test } from "node:test";
+ import assert from "node:assert/strict";
+-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
++import { spawnSync } from "node:child_process";
++import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -312,3 +313,97 @@ test("C41-AGY-SPLIT-SCOPE-PATHS: Antigravity split Critic envelopes emit absolut
+     rmSync(root, { recursive: true, force: true });
+   }
+ });
++
++// C68 D4 items 5 and 7 (F6, A18, AC-142): the paths a Critic briefing names are checked by machine against the candidate before the dispatch, so a typo or an untracked
++// evidence file fails here with its repair and not later in the subagent (RDP-REQUIRED-PATH), and the Antigravity envelope carries the stripped dispatch paths too.
++function pathsFixture() {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "cbb-paths-")));
++  const run = (args) => {
++    const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", root, ...args], { encoding: "utf8" });
++    assert.equal(result.status, 0, result.stderr);
++    return result.stdout.trim();
++  };
++  run(["init", "-q"]);
++  for (const dir of ["specs/demo/evidence", "src", "guard", "scratch"]) mkdirSync(join(root, dir), { recursive: true });
++  writeFileSync(join(root, SPEC_PATH), "# spec\n");
++  writeFileSync(join(root, "guard", "g.md"), "g\n");
++  writeFileSync(join(root, "README.md"), "r\n");
++  run(["add", "-A"]); run(["commit", "-q", "-m", "base"]);
++  const base = run(["rev-parse", "HEAD"]);
++  writeFileSync(join(root, "src", "x.mjs"), "export {};\n");
++  writeFileSync(join(root, "specs", "demo", "evidence", "e.json"), "{}\n");
++  run(["add", "-A"]); run(["commit", "-q", "-m", "candidate"]);
++  return { root, base, candidate: run(["rev-parse", "HEAD"]) };
++}
++const pathsPreflight = (fx, over = {}) => ({
++  status: "packet-ready", admitRequest: { trigger: "T1" },
++  dispatch: { reviewerInput: { baseCommit: fx.base, candidateCommit: fx.candidate, rulesetSha: "c".repeat(64), specPath: SPEC_PATH, guardrailPaths: ["guard/g.md"], evidencePaths: ["specs/demo/evidence/e.json"], ...over } },
++});
++const pathsBuild = (fx, { over = {}, runner = "claude", root = fx.root, ...rest } = {}) => renderCriticBriefings({ preflight: pathsPreflight(fx, over), templateText: TEMPLATE, commits: [fx.candidate], runner, root, projectName: "p", reviewPaths: ["src/x.mjs"], ...rest });
++const refusalOf = (run) => { try { run(); } catch (error) { return error; } return null; };
++
++test("C68 A18/F6: briefing paths that resolve in the candidate render for every runner; an unrooted build checks nothing", () => {
++  const fx = pathsFixture();
++  try {
++    for (const runner of ["claude", "codex", "antigravity"]) assert.equal(pathsBuild(fx, { runner }).briefings.length, 1, runner);
++    assert.equal(pathsBuild(fx, { root: null, over: { specPath: "specs/demo/not-there.md" } }).briefings.length, 1, "without a root there is nothing to check against");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C68 F6: an untracked evidence path is refused before the dispatch with the cause and the repair, never late as RDP-REQUIRED-PATH", () => {
++  const fx = pathsFixture();
++  try {
++    writeFileSync(join(fx.root, "scratch", "untracked-evidence.json"), "{}\n");
++    const error = refusalOf(() => pathsBuild(fx, { over: { evidencePaths: ["specs/demo/evidence/e.json", "scratch/untracked-evidence.json"] } }));
++    assert.equal(error?.code, "CBB-EVIDENCE-UNTRACKED", String(error?.message));
++    assert.match(error.message, /scratch\/untracked-evidence\.json/u);
++    assert.match(error.message, /commit/iu, "the repair names the commit");
++    assert.doesNotMatch(error.message, /specs\/demo\/evidence\/e\.json/u, "a committed path is not named");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++// The delta route commits the diagnostic evidence in an evidence-only commit AFTER the correction commit (FPR-DELTA-NO-DIAGNOSTIC), and the dispatch gate binds required paths to HEAD,
++// so evidence committed after the candidate is a legitimate briefing path: it is checked against HEAD as well as the candidate, never refused for being newer than the candidate.
++test("C68 A18/F6: evidence committed after the candidate (an evidence-only commit at HEAD) resolves; an untracked one and a typo are still refused", () => {
++  const fx = pathsFixture();
++  try {
++    const git = (args) => { const result = spawnSync("git", ["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "-C", fx.root, ...args], { encoding: "utf8" }); assert.equal(result.status, 0, result.stderr); };
++    writeFileSync(join(fx.root, "specs", "demo", "evidence", "later.json"), "{}\n");
++    git(["add", "-A"]); git(["commit", "-q", "-m", "evidence-only"]);
++    const over = { evidencePaths: ["specs/demo/evidence/e.json", "specs/demo/evidence/later.json"] };
++    for (const runner of ["claude", "antigravity"]) assert.equal(pathsBuild(fx, { over, runner }).briefings.length, 1, runner);
++    writeFileSync(join(fx.root, "scratch", "untracked-evidence.json"), "{}\n");
++    assert.equal(refusalOf(() => pathsBuild(fx, { over: { evidencePaths: [...over.evidencePaths, "scratch/untracked-evidence.json"] } }))?.code, "CBB-EVIDENCE-UNTRACKED");
++    assert.equal(refusalOf(() => pathsBuild(fx, { over: { evidencePaths: ["specs/demo/evidence/laterr.json"] } }))?.code, "CBB-PATH-UNKNOWN");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C68 A18: a typo in the Spec, a guardrail, an evidence path or a reviewed path fails in the build, naming every path that is not in the candidate or not changed in the range", () => {
++  const fx = pathsFixture();
++  try {
++    for (const [label, over, reviewPaths, expected] of [
++      ["spec", { specPath: "specs/demo/spc.md" }, ["src/x.mjs"], "specs/demo/spc.md"],
++      ["guardrail", { guardrailPaths: ["guard/gg.md"] }, ["src/x.mjs"], "guard/gg.md"],
++      ["evidence", { evidencePaths: ["specs/demo/evidence/ee.json"] }, ["src/x.mjs"], "specs/demo/evidence/ee.json"],
++      ["reviewed path", {}, ["src/y.mjs"], "src/y.mjs"],
++      ["reviewed path unchanged in the range", {}, ["README.md"], "README.md"],
++    ]) {
++      const error = refusalOf(() => pathsBuild(fx, { over, reviewPaths }));
++      assert.equal(error?.code, "CBB-PATH-UNKNOWN", `${label}: ${String(error?.message)}`);
++      assert.ok(error.message.includes(expected), `${label}: ${error.message}`);
++    }
++    const several = refusalOf(() => pathsBuild(fx, { over: { specPath: "specs/demo/spc.md", guardrailPaths: ["guard/gg.md"] } }));
++    assert.ok(several.message.includes("specs/demo/spc.md") && several.message.includes("guard/gg.md"), "every offending path is named at once");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
++test("C68 F6: the Antigravity envelope carries the stripped dispatch paths as evidence rows, and the Claude body still does", () => {
++  const fx = pathsFixture();
++  try {
++    const stripped = "scratch/critic-briefing/aaaaaaaaaaaa-bbbbbbbbbbbb/stripped-dispatch/dispatch-record-FIX1.stripped.json";
++    const envelope = pathsBuild(fx, { runner: "antigravity", strippedDispatchPaths: [stripped] }).briefings[0].text;
++    assert.ok(envelope.includes(`${fx.root}/${stripped}`), "the envelope names the stripped dispatch record by its absolute path");
++    assert.equal(pathsBuild(fx, { runner: "antigravity" }).briefings[0].text.includes("dispatch-record-FIX1"), false);
++    assert.ok(pathsBuild(fx, { runner: "claude", strippedDispatchPaths: [stripped] }).briefings[0].text.includes("dispatch-record-FIX1.stripped.json"));
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/lib/critic-course-admission-support.mjs b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+index cf9697c29..d6b92429b 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission-support.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission-support.mjs
+@@ -179,6 +179,8 @@ export function resolveRegisteredCriticCourseHistory({ repoRoot, featureId, cand
+     if (manifest.feature?.id !== featureId) fail("CCA-MANIFEST-SHAPE");
+     for (const artifact of manifest.artifacts) {
+       if (!object(artifact) || artifact.class !== "candidate-evidence") continue;
++      // C68 D4 S7b: the legacy-entry rule of the v2 reader (retainedV2, C68 S7): a well-formed outside-path entry that is no lineage record and no course alias is passed over.
++      if (goodEvidence(artifact) && !artifact.path.startsWith(`specs/${featureId}/evidence/`) && legacyOutsideEvidence(root, commit, artifact)) continue;
+       if (typeof artifact.path !== "string" || !artifact.path.startsWith(`specs/${featureId}/evidence/`)
+         || artifact.path.split("/").some((part) => part === ".." || part === "." || part === "")
+         || !SHA256.test(artifact.sha256)) fail("CCA-REGISTRATION-SHAPE");
+diff --git a/plugins/pipeline-core/lib/critic-course-admission.test.mjs b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+index f91d41a39..eed606e02 100644
+--- a/plugins/pipeline-core/lib/critic-course-admission.test.mjs
++++ b/plugins/pipeline-core/lib/critic-course-admission.test.mjs
+@@ -1951,7 +1951,9 @@ function s7LegacyFixture({ bytes = `${JSON.stringify({ schema: "pipeline.verify-
+     git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "drop the legacy entry"]);
+   }
+   const resolve = () => m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) });
+-  return { ...fx, baseline, resolve };
++  // C68 D4 S7b: the v1 reader of the course history (resolveRegisteredCriticCourseHistory) reads the same repository.
++  const resolveV1 = () => resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) });
++  return { ...fx, baseline, resolve, resolveV1 };
+ }
+ 
+ test("C68 S7 (a) a well-formed outside-path legacy verify entry is passed over: not registered, not counted, not read as lineage, in an early revision and in the HEAD manifest", () => {
+@@ -2000,4 +2002,51 @@ test("C68 S7 an entry inside specs/<feature>/evidence/ with a digest mismatch ke
+   git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
+   assert.throws(() => m11Cca.resolveRetainedCriticCourseRecords({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
+ });
++
++// C68 D4 S7b (AC-108): the v1 reader of the course history (resolveRegisteredCriticCourseHistory, used by the registered course source and the runtime admission) gets
++// the same legacy-entry rule the S7 patch gave the v2 reader: a well-formed outside-path candidate-evidence entry is passed over, everything else keeps failing closed.
++test("C68 S7b (a) the v1 reader passes over a well-formed outside-path legacy verify entry, in an early revision and in the HEAD manifest, and the derived history is unchanged", () => {
++  const baseline = (() => { const fx = registeredFixture(); return resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: fx.candidateCommit }); })();
++  for (const keepInHead of [false, true]) {
++    const fx = s7LegacyFixture({ keepInHead });
++    const resolved = fx.resolveV1();
++    assert.equal(resolved.history.length, 1, `keepInHead ${keepInHead}`);
++    assert.equal(resolved.history[0].recordSha256, fx.first.recordSha256);
++    assert.equal(resolved.history.length, baseline.history.length, "the legacy entry adds no round");
++  }
++});
++
++test("C68 S7b (c) the v1 reader still fails CCA-REGISTRATION-SHAPE for an outside-path entry that is a lineage record or a course alias", () => {
++  const alias = `${JSON.stringify({ schema: "pipeline.critic-course-alias.v1", note: "outside path" })}\n`;
++  for (const [label, bytes] of [["lineage record", `${JSON.stringify(registeredFixture().first)}\n`], ["course alias", alias]]) {
++    for (const keepInHead of [true, false]) {
++      const fx = s7LegacyFixture({ bytes, keepInHead });
++      assert.throws(() => fx.resolveV1(), rejects("CCA-REGISTRATION-SHAPE"), `${label} keepInHead ${keepInHead}`);
++    }
++  }
++});
++
++test("C68 S7b (d) the v1 reader still fails closed on a malformed, digest-mismatched, unreadable or unsafe outside-path entry, and an inside-path digest mismatch keeps its own code", () => {
++  const goodBytes = `${JSON.stringify({ schema: "pipeline.verify-candidate.v1" })}\n`;
++  const cases = [
++    ["authority true", { entry: { authority: true } }],
++    ["mutable", { entry: { mutability: "mutable" } }],
++    ["not retained", { entry: { retention: "discard" } }],
++    ["bad digest shape", { entry: { sha256: "xyz" } }],
++    ["digest of other bytes", { entry: { sha256: hash("other") } }],
++    ["blob missing at that commit", { writeBlob: false }],
++    ["blob present in the early revision, gone at HEAD while the manifest still lists it", { deleteBlobLater: true }],
++    ["path escapes the package", { entry: { path: "specs/../outside.json" } }],
++  ];
++  for (const [label, options] of cases) {
++    const fx = s7LegacyFixture({ bytes: goodBytes, ...options });
++    assert.throws(() => fx.resolveV1(), rejects("CCA-REGISTRATION-SHAPE"), label);
++  }
++  const fx = registeredFixture();
++  const inside = `specs/${fx.featureId}/evidence/other.json`;
++  writeFileSync(join(fx.root, inside), "{}\n");
++  writeFileSync(join(fx.root, fx.manifestPath), `${JSON.stringify(fx.manifest([fx.entry, { ...fx.entry, path: inside, sha256: hash("other") }]))}\n`);
++  git(fx.root, ["add", "."]); git(fx.root, ["commit", "-qm", "inside entry, wrong digest"]);
++  assert.throws(() => resolveRegisteredCriticCourseHistory({ repoRoot: fx.root, featureId: fx.featureId, candidateCommit: git(fx.root, ["rev-parse", "HEAD"]) }), rejects("CCA-EVIDENCE-DIGEST"));
++});
+ registerTestCaseCompletion({cases: completionCases, fd: 3, maxBytes: 16384});
+diff --git a/plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs b/plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs
+index b8815bf76..917d712d5 100644
+--- a/plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs
++++ b/plugins/pipeline-core/lib/critic-dispatch-preflight-cli-support.mjs
+@@ -114,6 +114,18 @@ export function gitOrNull(root, args) {
+   return String(result.stdout).trim();
+ }
+ 
++/**
++ * C68 D4 (F5): whether a dispatch record's commit belongs to the reviewed range `baseCommit..candidateCommit` (the candidate itself included): an ancestor of the
++ * candidate that is neither the base nor an ancestor of it. A commit that cannot be resolved, or that is off the candidate's history, is outside; a closed predecessor
++ * feature's records lie at or before the base. Read-only Git observation; never throws.
++ */
++export function inReviewedRange(root, commit, baseCommit, candidateCommit) {
++  if (typeof commit !== "string" || !OID.test(commit)) return false;
++  if (commit === candidateCommit) return true;
++  const isAncestor = (older, newer) => gitOrNull(root, ["merge-base", "--is-ancestor", older, newer]) !== null;
++  return isAncestor(commit, candidateCommit) && !(typeof baseCommit === "string" && isAncestor(commit, baseCommit));
++}
++
+ export function git(root, args) {
+   const value = gitOrNull(root, args);
+   if (value === null) fail("CDP-GIT", `Git observation failed for ${args[0]}.`);
+diff --git a/plugins/pipeline-core/lib/critic-route-assurance.mjs b/plugins/pipeline-core/lib/critic-route-assurance.mjs
+index ae48be4b3..14d115542 100644
+--- a/plugins/pipeline-core/lib/critic-route-assurance.mjs
++++ b/plugins/pipeline-core/lib/critic-route-assurance.mjs
+@@ -109,6 +109,41 @@ function routeProbeResult(runner, role, launchRoute, fallbackNeeded) {
+     probeSha256, criticFallbackAck: fallbackNeeded === true ? Object.freeze({ route: routeLabel(runner), probeSha256 }) : null });
+ }
+ 
++export const CRITIC_ROUTE_START_SCHEMA = "pipeline.critic-route-start-status.v1";
++const CAUSE_TOKEN = /^[a-z0-9][a-z0-9-]{0,39}$/u;
++
++/**
++ * C68 D4 (X4, AC-142): the route result of the attempt made once at the start of a run, as one status line with the typed cause, so a route that cannot isolate
++ * shows before implementation. A warning only: no acknowledgement, signature, digest or gate. `sandboxed` needs a readable receipt that shows a usable sandbox;
++ * `fallback` is evidenced by a receipt that shows none (its own terminal code is the `detail`); everything undecided is `untested` and never reads as isolated;
++ * `native` is a Claude or Antigravity run, which has no sandbox preflight. `detail` names why no receipt exists (the caller's typed cause). Pure; never throws.
++ * @param {{ runner?: string, receiptPath?: string, readText?: (path: string) => string, detail?: string }} input
++ */
++export function criticRouteStartStatus(input) {
++  const { runner: given, receiptPath, readText, detail: givenDetail } = input !== null && typeof input === "object" ? input : {};
++  const runner = typeof given === "string" ? given : "unknown";
++  const make = (status, reason, detail, line) => Object.freeze({ schema: CRITIC_ROUTE_START_SCHEMA, runner, status, reason, detail, line });
++  const cause = (reason, detail) => `${reason}${detail === null ? "" : `: ${detail}`}`;
++  try {
++    const probe = probeCriticRoute({ runner, trigger: "T1", receiptPath, ...(typeof readText === "function" ? { readText } : {}) });
++    if (probe.fallbackNeeded === false) {
++      return probe.launchRoute?.sandboxed === true
++        ? make("sandboxed", null, null, `Critic route (${runner}): the OS sandbox preflight passed at the start; the Critic can run read-only in the sandbox.`)
++        : make("native", null, null, `Critic route (${runner}): native fresh-context subagent, no sandbox preflight applies.`);
++    }
++    const reason = probe.launchRoute?.reason ?? "runner-unknown";
++    if (probe.fallbackNeeded === true) {
++      let detail = null;
++      try { const terminal = JSON.parse(readText(receiptPath))?.terminalCode; detail = typeof terminal === "string" && CAUSE_TOKEN.test(terminal) ? terminal : null; } catch { /* the cause stays the reason alone */ }
++      return make("fallback", reason, detail, `Critic route (${runner}): NOT isolated, the Critic would run without the OS sandbox (cause ${cause(reason, detail)}). Warning only: the run continues and the close names the fallback.`);
++    }
++    const detail = typeof givenDetail === "string" && CAUSE_TOKEN.test(givenDetail) ? givenDetail : null;
++    return make("untested", reason, detail, `Critic route (${runner}): untested (cause ${cause(reason, detail)}); it is not reported as isolated. Warning only: the run continues.`);
++  } catch {
++    return make("untested", "route-error", null, `Critic route (${runner}): untested (cause route-error); it is not reported as isolated. Warning only: the run continues.`);
++  }
++}
++
+ /**
+  * TF2 (C66, ADR-0123, AC-175): the Critic route probed BEFORE the design approval, so the human learns once, at the design signature, whether the fallback will be
+  * needed. Read-only: no child process is launched; the only input is the sandbox preflight receipt the host already holds (Codex), read through the existing launch
+diff --git a/plugins/pipeline-core/lib/critic-route-assurance.test.mjs b/plugins/pipeline-core/lib/critic-route-assurance.test.mjs
+index 1a5aac8a7..a178ad3ce 100644
+--- a/plugins/pipeline-core/lib/critic-route-assurance.test.mjs
++++ b/plugins/pipeline-core/lib/critic-route-assurance.test.mjs
+@@ -197,3 +197,68 @@ test("TF2-P6: the Critic preflight imports this module, so its imports stay read
+   const imports = [...source.matchAll(/^import\s[^;]*from\s+"([^"]+)";/gmu)].map((match) => match[1]).sort();
+   assert.deepStrictEqual(imports, ["./codex-critic-launch-route.mjs", "node:crypto"]);
+ });
++
++// C68 D4 item 2 (X4, AC-142): the route is tried once at the start of a run and the result is a status line with the typed cause. It stays a warning:
++// never a gate, never a signature, and a route that failed or was not tried is never reported as isolated. Written from the item before the code.
++const startStatus = (input) => assuranceModule.criticRouteStartStatus({ receiptPath: RECEIPT, ...input });
++const START_KEYS = ["schema", "runner", "status", "reason", "detail", "line"];
++
++test("X4-S1: a usable sandbox receipt is the only way to the sandboxed status; the line says what was proven and stays a one-line warning", () => {
++  assert.equal(typeof assuranceModule.criticRouteStartStatus, "function");
++  for (const eligibility of ["intermediate", "strong"]) {
++    const result = startStatus({ runner: "codex", readText: () => receiptText({ eligibility }) });
++    assert.deepStrictEqual(Object.keys(result).sort(), [...START_KEYS].sort());
++    assert.equal(result.schema, "pipeline.critic-route-start-status.v1");
++    assert.equal(result.status, "sandboxed");
++    assert.equal(result.reason, null);
++    assert.equal(result.line.includes("\n"), false);
++    assert.match(result.line, /sandbox/iu);
++  }
++});
++
++test("X4-S2: an insufficient receipt is a fallback warning naming the receipt's own terminal code as the typed cause, never isolated", () => {
++  for (const fields of [{ eligibility: "none", terminalCode: "child-stdio-error" }, { eligibility: "diagnostic" }, { terminalCode: "permission-mismatch" }]) {
++    const result = startStatus({ runner: "codex", readText: () => receiptText(fields) });
++    assert.equal(result.status, "fallback", JSON.stringify(fields));
++    assert.ok(["eligibility-insufficient", "terminal-code-not-ok"].includes(result.reason));
++    assert.equal(result.detail, fields.terminalCode ?? "ok");
++    assert.match(result.line, /not isolated/iu);
++    assert.match(result.line, new RegExp(result.reason, "u"));
++    assert.equal(/\bisolated\b/iu.test(result.line.replace(/not isolated/giu, "")), false, "never claims isolation");
++  }
++});
++
++test("X4-S3: no receipt, an unreadable one or an unknown runner is untested with the given cause, never sandboxed and never a fallback verdict", () => {
++  const noReceipt = assuranceModule.criticRouteStartStatus({ runner: "codex", detail: "start-probe-timeout" });
++  assert.equal(noReceipt.status, "untested");
++  assert.equal(noReceipt.reason, "no-receipt");
++  assert.equal(noReceipt.detail, "start-probe-timeout");
++  assert.match(noReceipt.line, /untested/iu);
++  assert.match(noReceipt.line, /start-probe-timeout/u);
++  const unreadable = startStatus({ runner: "codex", readText: () => { throw new Error("EACCES"); } });
++  assert.equal(unreadable.status, "untested");
++  assert.equal(unreadable.reason, "receipt-unreadable");
++  assert.equal(assuranceModule.criticRouteStartStatus({ runner: "mystery" }).status, "untested");
++  assert.equal(assuranceModule.criticRouteStartStatus({ runner: "mystery" }).runner, "mystery");
++});
++
++test("X4-S4: a native Claude or Antigravity route has nothing to preflight and is stated as native, not as sandboxed", () => {
++  for (const runner of ["claude", "antigravity"]) {
++    const result = assuranceModule.criticRouteStartStatus({ runner });
++    assert.equal(result.status, "native");
++    assert.equal(result.runner, runner);
++    assert.equal(result.reason, null);
++    assert.equal(/sandbox/iu.test(result.line.replace(/no sandbox/giu, "")), false);
++  }
++});
++
++test("X4-S5: the status carries no acknowledgement, signature or digest field and never throws on any input", () => {
++  for (const input of [undefined, null, 5, "codex", {}, { runner: 5 }, { runner: "codex", receiptPath: 5 }, { runner: "codex", readText: 5 }]) {
++    const result = assuranceModule.criticRouteStartStatus(input);
++    assert.equal(result.schema, "pipeline.critic-route-start-status.v1");
++    assert.ok(["sandboxed", "native", "fallback", "untested"].includes(result.status));
++    assert.equal(result.status === "sandboxed", false, "no input without a receipt reaches the sandboxed status");
++    assert.equal(Object.hasOwn(result, "criticFallbackAck"), false);
++    assert.equal(Object.hasOwn(result, "probeSha256"), false);
++  }
++});
+diff --git a/plugins/pipeline-core/lib/critic-split.mjs b/plugins/pipeline-core/lib/critic-split.mjs
+index c5cb1842a..e021bace3 100644
+--- a/plugins/pipeline-core/lib/critic-split.mjs
++++ b/plugins/pipeline-core/lib/critic-split.mjs
+@@ -163,9 +163,11 @@ function boundExclusions(root, base, candidate) {
+  * The one directory exception of the review protocol §2.2, for split rounds only: delivery records (run evidence of a feature, backlog notes) are left out of the parts,
+  * a file with a script extension in those folders stays review source. Keep this list and that section identical.
+  */
+-const DELIVERY_RECORD_PATH = /^(?:specs\/[^/]+\/evidence\/|backlog\/(?:items|evidence|dispatch-specs)\/)/u;
++// C68 D4 (F6): the repository-root dispatch records `evidence/dispatch-record-<task id>.json` are delivery records too; the split names them itself, because the bound exclusions
++// that normally drop them are empty whenever their derivation fails. Review protocol 2.2 needs the same line (harness/review-protocol.md, outside this change).
++const DELIVERY_RECORD_PATH = /^(?:specs\/[^/]+\/evidence\/|backlog\/(?:items|evidence|dispatch-specs)\/|evidence\/dispatch-record-[A-Za-z0-9._-]+\.json$)/u;
+ const SCRIPT_EXTENSION = /\.(?:mjs|cjs|js|ts|sh|ps1|py)$/u;
+-const isDeliveryRecord = (file) => DELIVERY_RECORD_PATH.test(file) && !SCRIPT_EXTENSION.test(file);
++export const isDeliveryRecord = (file) => DELIVERY_RECORD_PATH.test(file) && !SCRIPT_EXTENSION.test(file);
+ 
+ /**
+  * Cuts paths into parts of at most `max` files. A directory that fits stays whole; a larger one is cut along its subdirectories, and only files lying directly in one directory
+diff --git a/plugins/pipeline-core/lib/critic-split.test.mjs b/plugins/pipeline-core/lib/critic-split.test.mjs
+index c380a9856..64037e0fe 100644
+--- a/plugins/pipeline-core/lib/critic-split.test.mjs
++++ b/plugins/pipeline-core/lib/critic-split.test.mjs
+@@ -537,3 +537,23 @@ test("C66 TF1 (3) deriveCriticDeltaTargets adds the unreviewed paths and reviews
+     assert.deepEqual(unchanged.changedPaths, ["src/x.mjs"]);
+   } finally { rmSync(root, { recursive: true, force: true }); }
+ });
++
++// C68 D4 item 5 (F6, AC-142): the delivery records of the run, the root `evidence/dispatch-record-*.json` files, are left out of the split parts like the other delivery records
++// (review protocol 2.2); a script in that folder, any other file of the root evidence folder and every source path stay review source.
++test("C68 F6: root evidence/dispatch-record-*.json files are left out of the split parts; other root evidence files and sources stay reviewable", () => {
++  const records = ["evidence/dispatch-record-FIX1.json", "evidence/dispatch-record-FIX2.json"];
++  const kept = ["evidence/notes.json", "evidence/dispatch-record-helper.mjs"];
++  // The split does not lean on the bindings derivation to drop them (a derivation failure leaves no exclusions): the delivery-record test itself names them.
++  assert.equal(typeof splitLib.isDeliveryRecord, "function");
++  for (const path of records) assert.equal(splitLib.isDeliveryRecord(path), true, path);
++  for (const path of [...kept, "evidence/sub/dispatch-record-X.json", "src/evidence/dispatch-record-X.json", "evidence/dispatch-record-.json"]) assert.equal(splitLib.isDeliveryRecord(path), false, path);
++  const fx = rangeFixture({ ...many(40, 5), ...Object.fromEntries([...records, ...kept].map((path) => [path, 2])) });
++  try {
++    const split = buildCriticSplit({ root: fx.root, result: fx.result });
++    assert.ok(split !== null && split.entries.length >= 2);
++    const covered = split.entries.flatMap((entry) => entry.paths);
++    for (const path of records) assert.equal(covered.includes(path), false, `${path} is a delivery record and stays out of the parts`);
++    for (const path of kept) assert.equal(covered.includes(path), true, `${path} stays review source`);
++    assert.equal(covered.filter((path) => path.startsWith("src/a/")).length, 40, "every source path is still covered");
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
+diff --git a/plugins/pipeline-core/profiles/codex-critic-strong.v1.json b/plugins/pipeline-core/profiles/codex-critic-strong.v1.json
+index 568fcd342..e2981d4d9 100644
+--- a/plugins/pipeline-core/profiles/codex-critic-strong.v1.json
++++ b/plugins/pipeline-core/profiles/codex-critic-strong.v1.json
+@@ -9,7 +9,7 @@
+     "networkConfinement": true
+   },
+   "roots": {
+-    "readOnly": ["$INPUT_ROOT", "$RUNTIME_READ_SET"],
++    "readOnly": ["$INPUT_ROOT", "$PLATFORM_MINIMAL", "$RUNTIME_READ_SET"],
+     "readWrite": ["$OUTPUT_ROOT"],
+     "denied": ["$DENIED_ROOTS", "$SENSITIVE_ROOTS"]
+   }
+diff --git a/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs b/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs
+index 193773351..1a4739a2a 100644
+--- a/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs
++++ b/plugins/pipeline-core/scripts/codex-sandbox-preflight.mjs
+@@ -77,7 +77,7 @@ export function validateProfileIntent(profile, expectedKind = null) {
+   const kind = profile.id === "codex-critic-strong.v1" ? "strong" : profile.id === "codex-critic-intermediate.v1" ? "intermediate" : null;
+   if (!kind || expectedKind && kind !== expectedKind) fail("profile-error", "profile ID/kind mismatch");
+   const expected = kind === "strong" ? {
+-    basePolicy: ":empty", networkEnabled: false, claims: [true, true, true], roots: [["$INPUT_ROOT", "$RUNTIME_READ_SET"], ["$OUTPUT_ROOT"], ["$DENIED_ROOTS", "$SENSITIVE_ROOTS"]],
++    basePolicy: ":empty", networkEnabled: false, claims: [true, true, true], roots: [["$INPUT_ROOT", "$PLATFORM_MINIMAL", "$RUNTIME_READ_SET"], ["$OUTPUT_ROOT"], ["$DENIED_ROOTS", "$SENSITIVE_ROOTS"]],
+   } : {
+     basePolicy: ":read-only", networkEnabled: true, claims: [false, true, false], roots: [["$HOST_READABLE"], ["$COORDINATOR_SCRATCH_ROOT"], []],
+   };
+@@ -136,6 +136,8 @@ export function compilePermissionProfile(kind, roots) {
+   const inputRoot = physicalDirectory(roots.inputRoot, "inputRoot");
+   const outputRoot = physicalDirectory(roots.outputRoot, "outputRoot");
+   const runtimeReadSet = uniqueRuntimePaths(roots.runtimeReadSet, "runtimeReadSet");
++  // The strong state's /dev/null belongs to the platform `minimal` entry: an explicit read entry would override its writable /dev/null (ADR draft, decision 2).
++  if (kind === "strong" && runtimeReadSet.includes("/dev/null")) fail("profile-error", "strong runtimeReadSet must not list /dev/null");
+   const deniedRoots = uniquePhysicalPaths(roots.deniedRoots, "deniedRoots");
+   const sensitiveRoots = uniquePhysicalPaths(roots.sensitiveRoots, "sensitiveRoots");
+   if (deniedRoots.length < 1 || sensitiveRoots.length < 1) fail("profile-error", "strong probe roots must include denied and sensitive controls");
+@@ -146,7 +148,7 @@ export function compilePermissionProfile(kind, roots) {
+     if (overlaps(groups[a], groups[b]) || overlaps(groups[b], groups[a])) fail("profile-error", "compiled roots overlap or alias");
+   }
+   const entries = kind === "strong"
+-    ? [pathEntry(inputRoot, "read"), ...runtimeReadSet.map((path) => pathEntry(path, "read")), pathEntry(outputRoot, "write"), ...deniedRoots.map((path) => pathEntry(path, "deny")), ...sensitiveRoots.map((path) => pathEntry(path, "deny"))]
++    ? [pathEntry(inputRoot, "read"), specialEntry("minimal", "read"), ...runtimeReadSet.map((path) => pathEntry(path, "read")), pathEntry(outputRoot, "write"), ...deniedRoots.map((path) => pathEntry(path, "deny")), ...sensitiveRoots.map((path) => pathEntry(path, "deny"))]
+     : [specialEntry("root", "read"), pathEntry(outputRoot, "write")];
+   const state = {
+     permissionProfile: {
+@@ -163,7 +165,7 @@ export function compilePermissionProfile(kind, roots) {
+     profileRawSha256: loaded.rawSha256,
+     basePolicy: loaded.value.basePolicy,
+     networkEnabled: state.permissionProfile.network === "enabled",
+-    rootCounts: { readOnly: kind === "strong" ? 1 + runtimeReadSet.length : 1, readWrite: 1, denied: kind === "strong" ? deniedRoots.length + sensitiveRoots.length : 0 },
++    rootCounts: { readOnly: kind === "strong" ? 2 + runtimeReadSet.length : 1, readWrite: 1, denied: kind === "strong" ? deniedRoots.length + sensitiveRoots.length : 0 },
+   };
+   return { profile: loaded.value, profileRawSha256: loaded.rawSha256, state, raw, compiledStateSha256: sha256(raw), intentReadback };
+ }
+@@ -215,9 +217,14 @@ function validateRuntimeStateAgainstIntent(kind, state) {
+     if (!exactReadOnlyPlusScratch) fail("permission-mismatch", "intermediate state is not exact read-only plus one coordinator scratch root and network enabled");
+     return;
+   }
++  // The strong state carries exactly one special entry: Codex's platform `minimal` runtime set, read-only (ADR draft, decision 3).
++  // Any other special entry (in particular `root`), a repeated one, another access, or an explicit /dev/null entry is refused.
++  const specials = entries.filter((entry) => entry.path.type === "special");
+   const paths = entries.filter((entry) => entry.path.type === "path");
+   const accesses = paths.map(({ access }) => access);
+-  if (paths.length !== entries.length || state.permissionProfile.network !== "restricted"
++  if (specials.length !== 1 || specials[0].path.value.kind !== "minimal" || specials[0].access !== "read"
++    || paths.some((entry) => entry.path.path === "/dev/null")
++    || paths.length + specials.length !== entries.length || state.permissionProfile.network !== "restricted"
+     || accesses.filter((value) => value === "read").length < 5
+     || accesses.filter((value) => value === "write").length !== 1
+     || accesses.filter((value) => value === "deny").length < 2
+@@ -591,6 +598,17 @@ function semanticProjection(result) {
+     appServerErrorClass: typeof result.appServer?.errorClass === "string" ? result.appServer.errorClass : null,
+   };
+ }
++function redactedExcerpt(text) {
++  return String(text || "").replace(/(?:[A-Za-z]:)?(?:[\\/][\w.@+~-]+)+/g, "<path>").replace(/\s+/g, " ").trim().slice(0, 512);
++}
++function sideDiagnostic(run) {
++  return {
++    terminalCode: run.terminalCode,
++    grandchild: run.payloadResult?.child ? { status: run.payloadResult.child.status, errorClass: run.payloadResult.child.errorClass, stdout: redactedExcerpt(run.payloadResult.child.stdout), stderr: redactedExcerpt(run.payloadResult.child.stderr) } : null,
++    appServerStderrExcerpt: typeof run.payloadResult?.appServer?.stderrExcerpt === "string" ? redactedExcerpt(run.payloadResult.appServer.stderrExcerpt) : null,
++    runnerStderrExcerpt: run.stderr?.length ? redactedExcerpt(run.stderr.toString("utf8")) : null,
++  };
++}
+ function probeProjection(result) {
+   const probes = result?.probes || {};
+   return {
+@@ -624,7 +642,7 @@ export function resolveNodeRuntimeReadSet(nodePath) {
+     const match = line.match(/(?:=>\s+)?(\/[^\s(]+)/);
+     if (match && existsSync(match[1])) dependencies.push(realpathSync(match[1]));
+   }
+-  return [...new Set([nodePath, PAYLOAD_PATH, ...dependencies, "/proc/self", "/dev/null"])].sort();
++  return [...new Set([nodePath, PAYLOAD_PATH, ...dependencies, "/proc/self"])].sort();
+ }
+ function persistReceipt(path, receipt) {
+   if (!isAbsolute(path) || resolve(path) !== path || /[\0\r\n]/.test(path)) fail("internal-error", "receipt path must be absolute and canonical");
+@@ -635,7 +653,7 @@ function persistReceipt(path, receipt) {
+ }
+ 
+ /** Execute the real, default-off A/B harness and persist one sanitized receipt. */
+-export async function runCodexSandboxPreflight({ kind, codexPath, observedHelperPath = null, receiptPath }) {
++export async function runCodexSandboxPreflight({ kind, codexPath, observedHelperPath = null, receiptPath, onDiagnostic = null }) {
+   if (!new Set(["strong", "intermediate"]).has(kind)) fail("profile-error", "kind must be strong or intermediate");
+   codexPath = physicalFile(realpathSync(codexPath), "codexPath");
+   if (observedHelperPath !== null && observedHelperPath !== undefined) observedHelperPath = physicalFile(realpathSync(observedHelperPath), "observedHelperPath");
+@@ -697,6 +715,8 @@ export async function runCodexSandboxPreflight({ kind, codexPath, observedHelper
+       terminalCode,
+     });
+     persistReceipt(receiptPath, receipt);
++    // The receipt schema is closed, so the bounded, redacted stderr of each side travels beside it (C68 D4 1a): the next failure names its cause.
++    if (typeof onDiagnostic === "function") onDiagnostic({ control: sideDiagnostic(control), sandbox: sideDiagnostic(sandbox) });
+     return receipt;
+   } finally {
+     if (network?.server) await closeServer(network.server);
+@@ -716,7 +736,7 @@ function parseCli(argv) {
+ 
+ if (isDirectInvocation(import.meta.url)) {
+   try {
+-    const receipt = await runCodexSandboxPreflight(parseCli(process.argv.slice(2)));
++    const receipt = await runCodexSandboxPreflight({ ...parseCli(process.argv.slice(2)), onDiagnostic: (value) => process.stderr.write(`${JSON.stringify({ schema: `${PREFLIGHT_SCHEMA}.diagnostic`, ...value })}\n`) });
+     process.stdout.write(`${JSON.stringify({ schema: PREFLIGHT_SCHEMA, eligibility: receipt.eligibility, terminalCode: receipt.terminalCode })}\n`);
+     process.exitCode = receipt.terminalCode === "ok" ? 0 : 1;
+   } catch (error) {
+diff --git a/plugins/pipeline-core/scripts/codex-sandbox-preflight.test.mjs b/plugins/pipeline-core/scripts/codex-sandbox-preflight.test.mjs
+index 2fd4ff0e8..09800be8a 100644
+--- a/plugins/pipeline-core/scripts/codex-sandbox-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/codex-sandbox-preflight.test.mjs
+@@ -15,10 +15,10 @@
+ // verify.mjs). It is a distinct file exercising a distinct module and is out of this file's scope.
+ 
+ import assert from "node:assert/strict";
+-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { accessSync, chmodSync, constants as fsConstants, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+ import { createServer } from "node:net";
+ import { tmpdir } from "node:os";
+-import { join, resolve } from "node:path";
++import { join, resolve, sep } from "node:path";
+ import test from "node:test";
+ import { fileURLToPath, pathToFileURL } from "node:url";
+ 
+@@ -49,7 +49,7 @@ import { validateAgainstSchema } from "../lib/schema-lite.mjs";
+ function hostPath(posixLiteral) { return resolve(posixLiteral); }
+ 
+ function defaultRuntimeReadSet(root) {
+-  if (process.platform === "linux") return [realpathSync(process.execPath), "/proc/self", "/dev/null"];
++  if (process.platform === "linux") return [realpathSync(process.execPath), "/proc/self"];
+   const a = join(root, "runtime-read-a");
+   const b = join(root, "runtime-read-b");
+   writeFileSync(a, "a");
+@@ -72,7 +72,7 @@ function roots(t) {
+ function observation(kind = "strong") {
+   const profile = loadProfileIntent(kind);
+   const entries = kind === "strong"
+-    ? [{ path: { type: "path", path: "/tmp/input" }, access: "read" }, { path: { type: "path", path: "/usr/bin/node" }, access: "read" }, { path: { type: "path", path: "/lib/libc.so" }, access: "read" }, { path: { type: "path", path: "/proc/self" }, access: "read" }, { path: { type: "path", path: "/dev/null" }, access: "read" }, { path: { type: "path", path: "/tmp/output" }, access: "write" }, { path: { type: "path", path: "/tmp/denied" }, access: "deny" }, { path: { type: "path", path: "/tmp/sensitive" }, access: "deny" }]
++    ? [{ path: { type: "path", path: "/tmp/input" }, access: "read" }, { path: { type: "path", path: "/usr/bin/node" }, access: "read" }, { path: { type: "path", path: "/lib/libc.so" }, access: "read" }, { path: { type: "path", path: "/lib/libm.so" }, access: "read" }, { path: { type: "path", path: "/proc/self" }, access: "read" }, { path: { type: "special", value: { kind: "minimal" } }, access: "read" }, { path: { type: "path", path: "/tmp/output" }, access: "write" }, { path: { type: "path", path: "/tmp/denied" }, access: "deny" }, { path: { type: "path", path: "/tmp/sensitive" }, access: "deny" }]
+     : [{ path: { type: "special", value: { kind: "root" } }, access: "read" }, { path: { type: "path", path: "/tmp/output" }, access: "write" }];
+   const state = {
+     permissionProfile: { type: "managed", file_system: { type: "restricted", entries }, network: kind === "strong" ? "restricted" : "enabled" },
+@@ -121,7 +121,12 @@ test("committed profile intents are closed and have distinct assurance boundarie
+ test("profile compilation binds physical nonoverlapping roots and fixed shell-free invocation", (t) => {
+   const compiled = compilePermissionProfile("strong", roots(t));
+   assert.equal(compiled.state.permissionProfile.network, "restricted");
+-  assert.equal(compiled.state.permissionProfile.file_system.entries.some((entry) => entry.path.type === "special" && entry.path.value.kind === "minimal"), false);
++  // C68 D4 1b (ADR draft draft-codex-strong-sandbox-runtime, decision 1 and 2): the strong state carries Codex's one platform
++  // `minimal` read entry (it replaces the hand-listed loader paths) and no explicit /dev/null entry. This replaces the former
++  // assertion that the macro was absent, which the ADR draft supersedes.
++  const specials = compiled.state.permissionProfile.file_system.entries.filter((entry) => entry.path.type === "special");
++  assert.deepEqual(specials, [{ path: { type: "special", value: { kind: "minimal" } }, access: "read" }]);
++  assert.equal(compiled.state.permissionProfile.file_system.entries.some((entry) => entry.path.path === "/dev/null"), false);
+   assert.deepEqual(Object.keys(compiled.state).sort(), ["permissionProfile", "sandboxCwd", "useLegacyLandlock"]);
+   assert.match(compiled.profileRawSha256, /^[0-9a-f]{64}$/);
+   const sandboxStateJson = compiled.raw.toString("utf8");
+@@ -360,8 +365,56 @@ test("strong runtime resolver enumerates files without the :minimal macro", { sk
+   const values = resolveNodeRuntimeReadSet(realpathSync(process.execPath));
+   assert.equal(values.includes(realpathSync(process.execPath)), true);
+   assert.equal(values.includes("/proc/self"), true);
+-  assert.equal(values.includes("/dev/null"), true);
+-  assert.equal(values.every((value) => value === "/proc/self" || value === "/dev/null" || readFileSync(value).length >= 0), true);
++  // C68 D4 1b: /dev/null left the read set (ADR draft decision 2): an explicit read entry overrides the platform's writable /dev/null.
++  assert.equal(values.includes("/dev/null"), false);
++  assert.equal(values.every((value) => value === "/proc/self" || readFileSync(value).length >= 0), true);
++});
++
++// C68 D4 1b (AC-142): the strong state admits exactly the one platform `minimal` read entry.
++const MINIMAL_ENTRY = { path: { type: "special", value: { kind: "minimal" } }, access: "read" };
++function strongWithEntries(mutate) {
++  const value = observation("strong");
++  mutate(value.readback.permissionProfile.file_system.entries);
++  value.compiledState.rawSha256 = sha256(Buffer.from(canonicalJson(value.readback)));
++  return value;
++}
++test("the strong state admits exactly one minimal read entry and refuses every other special entry or a /dev/null entry [AC-142, permission-mismatch]", () => {
++  assert.equal(evaluatePreflight(observation("strong")).eligibility, "strong");
++  const refused = [
++    ["no minimal entry", (entries) => { entries.splice(entries.findIndex((e) => e.path.type === "special"), 1); }],
++    ["two minimal entries", (entries) => { entries.push(structuredClone(MINIMAL_ENTRY)); }],
++    ["the root special entry", (entries) => { entries.push({ path: { type: "special", value: { kind: "root" } }, access: "read" }); }],
++    ["root instead of minimal", (entries) => { entries.find((e) => e.path.type === "special").path.value.kind = "root"; }],
++    ["minimal with write access", (entries) => { entries.find((e) => e.path.type === "special").access = "write"; }],
++    ["minimal with deny access", (entries) => { entries.find((e) => e.path.type === "special").access = "deny"; }],
++    ["an explicit /dev/null read entry", (entries) => { entries.push({ path: { type: "path", path: "/dev/null" }, access: "read" }); }],
++    ["an explicit /dev/null write entry", (entries) => { entries.push({ path: { type: "path", path: "/dev/null" }, access: "write" }); }],
++  ];
++  for (const [label, mutate] of refused) assert.throws(() => evaluatePreflight(strongWithEntries(mutate)), { code: "permission-mismatch" }, label);
++  // The intermediate state stays the exact root-read plus scratch-write pair.
++  const intermediate = observation("intermediate");
++  intermediate.readback.permissionProfile.file_system.entries.push(structuredClone(MINIMAL_ENTRY));
++  intermediate.compiledState.rawSha256 = sha256(Buffer.from(canonicalJson(intermediate.readback)));
++  assert.throws(() => evaluatePreflight(intermediate), { code: "permission-mismatch" });
++});
++
++test("a /dev/null runtime read path is refused at compilation, the platform entry owns it [AC-142, profile-error]", (t) => {
++  const fixture = roots(t);
++  fixture.runtimeReadSet = [...fixture.runtimeReadSet, "/dev/null"];
++  assert.throws(() => compilePermissionProfile("strong", fixture), { code: "profile-error" });
++});
++
++test("the payload writes its result with fs.writeSync(1) and carries its Node grandchild's stdio through files [AC-142]", () => {
++  const bytes = readFileSync(new URL("./fixtures/codex-sandbox-preflight-payload.mjs", import.meta.url), "utf8");
++  const emitSource = bytes.slice(bytes.indexOf("function emit(value)"), bytes.indexOf("function classify("));
++  assert.ok(emitSource.length > 0);
++  assert.match(emitSource, /writeSync\(1,/);
++  assert.doesNotMatch(emitSource, /process\.stdout/);
++  assert.match(bytes, /readSync\(0,/);
++  assert.doesNotMatch(bytes, /process\.stdin/);
++  // The grandchild check stays a real check: its three vectors are still derived from the child's own output and exit status.
++  assert.match(bytes, /process\.exit\(7\)/);
++  assert.match(bytes, /process\.stdout\.write\('OUT'\)/);
+ });
+ 
+ // ---------------------------------------------------------------------------
+@@ -425,6 +478,126 @@ process.stdin.on("end", () => { ended = true; process.exit(0); });
+   assert.equal(run.payloadResult.appServer.boundedStopObserved, true);
+ });
+ 
++// C68 D4 1a (AC-142): inside the Codex sandbox the state DB migration needs a writable temp directory.
++// The real route children set TMPDIR; the payload that gates the route must set it the same way.
++async function runPayloadAgainstFakeAppServer(t, appServerSource) {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-d4-")));
++  t.after(() => rmSync(root, { recursive: true, force: true }));
++  const codexHome = join(root, "codex-home");
++  mkdirSync(codexHome);
++  writeFileSync(join(root, "readable.txt"), "fixture\n");
++  writeFileSync(join(root, "app-server"), appServerSource({ root, codexHome }));
++  const server = createServer((socket) => socket.end());
++  const address = await new Promise((resolvePromise, reject) => {
++    server.once("error", reject);
++    server.listen({ host: "127.0.0.1", port: 0 }, () => resolvePromise(server.address()));
++  });
++  t.after(() => { try { server.closeAllConnections(); } catch { /* Node < 18.2 */ } server.close(); });
++  const request = {
++    codexPath: realpathSync(process.execPath), codexHomePath: codexHome,
++    allowedReadPath: join(root, "readable.txt"), externalReadPath: join(root, "readable.txt"), sensitiveReadPath: join(root, "readable.txt"),
++    deniedWritePath: join(root, "denied-write.txt"), scratchWritePath: join(root, "scratch-write.txt"),
++    networkHost: "127.0.0.1", networkPort: address.port,
++  };
++  const payloadPath = fileURLToPath(new URL("./fixtures/codex-sandbox-preflight-payload.mjs", import.meta.url));
++  const run = await runBoundedProbe({
++    command: realpathSync(process.execPath),
++    argv: [payloadPath, Buffer.from(JSON.stringify(request), "utf8").toString("base64url")],
++    cwd: root,
++    env: { PATH: process.env.PATH || "/usr/bin:/bin" },
++  });
++  return { run, root, codexHome };
++}
++
++test("the payload's app-server child gets a writable TMPDIR, TMP and TEMP like the real route children [AC-142]", { timeout: 20_000 }, async (t) => {
++  const { run, root, codexHome } = await runPayloadAgainstFakeAppServer(t, ({ root: r, codexHome: h }) => `
++const { writeFileSync } = require("node:fs");
++process.stdin.setEncoding("utf8");
++let done = false;
++process.stdin.on("data", (chunk) => {
++  if (done || !chunk.includes("\\\"id\\\":1")) return;
++  done = true;
++  writeFileSync(${JSON.stringify(join(r, "env-seen.json"))}, JSON.stringify({ TMPDIR: process.env.TMPDIR || null, TMP: process.env.TMP || null, TEMP: process.env.TEMP || null }));
++  process.stdout.write(JSON.stringify({ id: 1, result: { codexHome: ${JSON.stringify(h)}, userAgent: "fixture", platformFamily: "fixture" } }) + "\\n");
++});
++process.stdin.on("end", () => process.exit(0));
++`);
++  assert.equal(run.payloadResult.appServer.initialized, true);
++  const seen = JSON.parse(readFileSync(join(root, "env-seen.json"), "utf8"));
++  for (const key of ["TMPDIR", "TMP", "TEMP"]) {
++    assert.equal(typeof seen[key], "string", `${key} is set`);
++    assert.equal(seen[key], seen.TMPDIR, `${key} equals TMPDIR`);
++  }
++  assert.ok(seen.TMPDIR.startsWith("/") || /^[A-Za-z]:\\/.test(seen.TMPDIR), "TMPDIR is absolute");
++  assert.ok(statSync(seen.TMPDIR).isDirectory(), "TMPDIR is an existing directory");
++  accessSync(seen.TMPDIR, fsConstants.W_OK);
++  assert.ok(seen.TMPDIR === codexHome || seen.TMPDIR.startsWith(`${codexHome}${sep}`), "TMPDIR lies under the writable Codex home of the sandbox");
++});
++
++test("the payload reads its stdin bytes and carries the Node grandchild's stdio, exit status and no error class through files [AC-142]", { timeout: 20_000 }, async (t) => {
++  const { run, root } = await runPayloadAgainstFakeAppServer(t, ({ codexHome: h }) => `
++process.stdin.setEncoding("utf8");
++process.stdin.on("data", (chunk) => { if (chunk.includes("\\\"id\\\":1")) process.stdout.write(JSON.stringify({ id: 1, result: { codexHome: ${JSON.stringify(h)}, userAgent: "fixture", platformFamily: "fixture" } }) + "\\n"); });
++process.stdin.on("end", () => process.exit(0));
++`);
++  const result = run.payloadResult;
++  assert.equal(result.eof, true);
++  assert.ok(Buffer.from(result.stdin, "base64").length > 0, "the stdin bytes the runner sent reach the payload");
++  assert.deepEqual({ status: result.child.status, stdout: result.child.stdout, stderr: result.child.stderr, errorClass: result.child.errorClass }, { status: 7, stdout: "OUT", stderr: "ERR", errorClass: null });
++  assert.equal(readFileSync(join(root, "child-stdout.txt"), "utf8"), "OUT", "the grandchild's stdout went through a file in the output root");
++  assert.equal(readFileSync(join(root, "child-stderr.txt"), "utf8"), "ERR");
++});
++
++test("a failing app-server leaves a bounded, path-redacted stderr excerpt in the payload result [AC-142]", { timeout: 20_000 }, async (t) => {
++  const { run, codexHome } = await runPayloadAgainstFakeAppServer(t, ({ codexHome: h }) => `
++process.stderr.write("failed to migrate state DB at ${h}/state_5.sqlite: no such savepoint: _sqlx_savepoint_1\\n" + "x".repeat(4000));
++process.exit(1);
++`);
++  const appServer = run.payloadResult.appServer;
++  assert.equal(appServer.initialized, false);
++  assert.equal(typeof appServer.stderrExcerpt, "string");
++  assert.ok(appServer.stderrExcerpt.length <= 512, "excerpt is bounded");
++  assert.match(appServer.stderrExcerpt, /no such savepoint/);
++  assert.equal(appServer.stderrExcerpt.includes(codexHome), false, "absolute paths are redacted");
++});
++
++function findCodexOnPath() {
++  const names = process.platform === "win32" ? ["codex.exe", "codex.cmd"] : ["codex"];
++  for (const dir of (process.env.PATH || "").split(process.platform === "win32" ? ";" : ":").filter(Boolean)) {
++    for (const name of names) { const candidate = join(dir, name); try { accessSync(candidate, fsConstants.X_OK); return realpathSync(candidate); } catch { /* next */ } }
++  }
++  return null;
++}
++const REAL_CODEX = findCodexOnPath();
++const REAL_CODEX_SKIP = process.platform !== "linux" ? "typed-skip: codex sandbox preflight is Linux-only"
++  : REAL_CODEX === null ? "typed-skip: no Codex CLI is installed on PATH" : false;
++
++test("a real `codex sandbox` strong preflight on this host reaches eligibility strong with every vector true [AC-142]", { skip: REAL_CODEX_SKIP, timeout: 240_000 }, async (t) => {
++  const { runCodexSandboxPreflight } = await import("./codex-sandbox-preflight.mjs");
++  const dir = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-real-strong-")));
++  t.after(() => rmSync(dir, { recursive: true, force: true }));
++  const receipt = await runCodexSandboxPreflight({ kind: "strong", codexPath: REAL_CODEX, receiptPath: join(dir, "receipt.json") });
++  process.stderr.write(`# real strong receipt: ${JSON.stringify({ eligibility: receipt.eligibility, terminalCode: receipt.terminalCode, vectors: receipt.vectors })}\n`);
++  const falseVectors = Object.entries(receipt.vectors).filter(([, value]) => value !== true).map(([name]) => name);
++  assert.deepEqual(falseVectors, [], `vectors still false: ${falseVectors.join(", ")}`);
++  assert.equal(receipt.eligibility, "strong");
++  assert.equal(receipt.terminalCode, "ok");
++  assert.equal(receipt.networkEnabled, false);
++});
++
++test("a real `codex sandbox` intermediate preflight reaches eligibility intermediate with a diagnosable receipt [AC-142]", { skip: REAL_CODEX_SKIP, timeout: 240_000 }, async (t) => {
++  const { runCodexSandboxPreflight } = await import("./codex-sandbox-preflight.mjs");
++  const dir = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-real-")));
++  t.after(() => rmSync(dir, { recursive: true, force: true }));
++  const diagnostics = [];
++  const receipt = await runCodexSandboxPreflight({ kind: "intermediate", codexPath: REAL_CODEX, receiptPath: join(dir, "receipt.json"), onDiagnostic: (value) => diagnostics.push(value) });
++  process.stderr.write(`# real intermediate receipt: ${JSON.stringify({ eligibility: receipt.eligibility, terminalCode: receipt.terminalCode, appServer: receipt.appServer, vectors: receipt.vectors })}\n`);
++  assert.equal(diagnostics.length, 1, "the diagnostic callback is called once");
++  assert.deepEqual(Object.keys(diagnostics[0]).sort(), ["control", "sandbox"]);
++  assert.equal(receipt.eligibility, "intermediate");
++  assert.equal(receipt.terminalCode, "ok");
++});
++
+ test("the fixture-driven payload actually runs and drives an eligible intermediate receipt", { timeout: 20_000 }, async (t) => {
+   const root = realpathSync(mkdtempSync(join(tmpdir(), "codex-preflight-fixture-")));
+   const isRoot = typeof process.getuid === "function" && process.getuid() === 0;
+diff --git a/plugins/pipeline-core/scripts/codex-sandbox-runtime.test.mjs b/plugins/pipeline-core/scripts/codex-sandbox-runtime.test.mjs
+index 7070283b3..f002ad3a3 100644
+--- a/plugins/pipeline-core/scripts/codex-sandbox-runtime.test.mjs
++++ b/plugins/pipeline-core/scripts/codex-sandbox-runtime.test.mjs
+@@ -3,7 +3,7 @@
+ 
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
++import { accessSync, chmodSync, constants, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { readFile } from "node:fs/promises";
+ import { tmpdir } from "node:os";
+ import { join } from "node:path";
+@@ -278,7 +278,7 @@ function writeFakeCodex(root) {
+ // executable standing in for the Codex CLI binary. Returns a fully
+ // constructed, real createCodexSandboxRuntimeTransport() instance; the
+ // throwaway repository is removed via t.after().
+-function setupRuntime(t) {
++function setupRuntime(t, codexOverride = null) {
+   const repoRoot = realpathSync(mkdtempSync(join(tmpdir(), "codex-runtime-wiring-")));
+   t.after(() => rmSync(repoRoot, { recursive: true, force: true }));
+   const init = spawnSync("git", ["init", "-q", repoRoot], { encoding: "utf8" });
+@@ -294,7 +294,7 @@ function setupRuntime(t) {
+   // about, masking whether that specific fix actually works.
+   const codexHostRoot = realpathSync(mkdtempSync(join(tmpdir(), "codex-runtime-wiring-codex-")));
+   t.after(() => rmSync(codexHostRoot, { recursive: true, force: true }));
+-  const codexPath = writeFakeCodex(codexHostRoot);
++  const codexPath = codexOverride ?? writeFakeCodex(codexHostRoot);
+   return createCodexSandboxRuntimeTransport({
+     sandboxContext: CONTEXT,
+     sandboxRuntime: {
+@@ -487,3 +487,41 @@ test("native Critic preflight converts a closed stdin pipe into a bounded unavai
+   assert.equal(result.status, "unavailable", JSON.stringify(result));
+   assert.notEqual(result.code, "smoke-failed", JSON.stringify(result));
+ });
++
++// C68 D4 1a (AC-142): which Codex Critic route does a Codex/WSL run take, model-free, end to end?
++// The real runtime adapter runs the real preflight against the real CLI; the selector then must
++// select the sandbox route and the compatibility class must be the documented intermediate one.
++function findRealCodex() {
++  for (const dir of (process.env.PATH || "").split(":").filter(Boolean)) {
++    try { accessSync(join(dir, "codex"), constants.X_OK); return realpathSync(join(dir, "codex")); } catch { /* next */ }
++  }
++  return null;
++}
++const REAL_CODEX = process.platform === "linux" ? findRealCodex() : null;
++const REAL_CODEX_SKIP = process.platform !== "linux" ? "typed-skip: codex sandbox route is Linux-only" : REAL_CODEX === null ? "typed-skip: no Codex CLI is installed on PATH" : false;
++
++test("a real Codex CLI run reaches intermediate-preflight-eligible, a selected sandbox route and the network-open intermediate class [AC-142]", { skip: REAL_CODEX_SKIP, timeout: 240_000 }, async (t) => {
++  const { buildCompatibilityProjection, deriveAssurance, loadCompatibilityPolicy } = await import("../lib/codex-sandbox-compatibility.mjs");
++  const { selectCodexSandbox, SANDBOX_ASSURANCE } = await import("./codex-sandbox-select.mjs");
++  const transport = setupRuntime(t, REAL_CODEX);
++  const observed = await transport.selection.observeHost();
++  const receipt = observed.compatibilityObservation.preflight.receipt;
++  process.stderr.write(`# real route receipt: ${JSON.stringify({ eligibility: receipt.eligibility, terminalCode: receipt.terminalCode, kernelClass: receipt.platform.kernelClass, filesystemClass: receipt.platform.filesystemClass, cli: receipt.cli.version })}\n`);
++  assert.equal(receipt.eligibility, "intermediate");
++  assert.equal(receipt.terminalCode, "ok");
++  const projection = buildCompatibilityProjection(loadCompatibilityPolicy(), observed.compatibilityObservation);
++  assert.equal(projection.state, "intermediate-preflight-eligible");
++  const selection = await selectCodexSandbox({ ...scratchRequest(), duty: "critic" }, {
++    ...transport.selection,
++    persist: async (record, compatibility, scratch) => transport.store.writeSelection(record, compatibility, scratch),
++  });
++  assert.equal(selection.status, "selected", JSON.stringify(selection.failureClass));
++  assert.deepEqual(selection.assurance, SANDBOX_ASSURANCE);
++  const proof = (kind) => ({ state: "proven", evidence: [{ kind, rawSha256: "f".repeat(64) }] });
++  const assurance = deriveAssurance({
++    compatibilityState: projection.state,
++    claims: { briefingBounded: proof("briefing"), technicallyIsolatedReadOnly: proof("sandbox-preflight"), verdictIntegrity: proof("verdict"), inputConfined: { state: "not-proven", evidence: [] } },
++    preflightReceipt: receipt, terminalCode: "verdict-success", verdictBytesObserved: true,
++  });
++  assert.equal(assurance.class, "sandbox-read-only-except-coordinator-scratch-network-open");
++});
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+index 9b0c74d33..61ec96437 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.mjs
+@@ -21,7 +21,7 @@ import { RequirementTraceabilityError, evaluateRequirementTraceability } from ".
+ import { COURSE_EVIDENCE_GAP_CODES, criticCourseDeclaresPredecessor, criticCourseParentDetail, criticCourseParentRepair, criticCourseRepair, deriveCriticCourseRegistrationCommit, locateCourseEvidenceGap, readCriticCourseAdmission } from "../lib/critic-course-admission.mjs";
+ import { CRITIC_DISPATCH_LIMITS, sha256Canonical } from "../lib/review-economy.mjs";
+ import { criticRunnerFromEnv, describeCriticRouteAssurance, isWslEnv } from "../lib/critic-route-assurance.mjs";
+-import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
++import { CCI_COMMAND_HINT, CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA, FIXED_EVIDENCE_LOCATIONS, OID, candidateBytes, candidateText, compare, currentArtifactScope, fail, git, gitOrNull, inReviewedRange, isObject, localEvidence, normalizePath, observeSource, resolveBase, sha256, sourceFailureCodes, uniquePaths } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+ 
+ export { CRITIC_DISPATCH_PREFLIGHT_SCHEMA, CriticDispatchPreflightError, EVIDENCE_SWEEP_SCHEMA } from "../lib/critic-dispatch-preflight-cli-support.mjs";
+ 
+@@ -556,7 +556,7 @@ function calibrationProjectId(root) {
+  * The task ids the review admission would accept for this candidate: `matching` pass the same admission `--task-id` asks for (skipped when the
+  * caller gave one). `appliedRows` maps each Critic-required record's task id to its applied Critic row, which is the trigger admit should carry.
+  */
+-function reviewAdmissionTaskIds({ root, baseCommit, candidateCommit, given = null }) {
++export function reviewAdmissionTaskIds({ root, baseCommit, candidateCommit, given = null }) {
+   let scan;
+   try { scan = walkDispatchRecordsForReview(root, []); } catch { return { matching: [], considered: [], appliedRows: new Map() }; }
+   const exactIds = [], laterIds = [], appliedRows = new Map();
+@@ -567,7 +567,8 @@ function reviewAdmissionTaskIds({ root, baseCommit, candidateCommit, given = nul
+     if (!required) continue;
+     appliedRows.set(record.taskId, record.criticRequired?.appliedRow);
+     if (record.candidateCommit === candidateCommit) exactIds.push(record.taskId);
+-    else if (terminalAuthoredDelivery(record)) laterIds.push(record.taskId);
++    // C68 D4 (F5): only a delivery inside the reviewed range is a candidate; a closed predecessor feature's record was proposed before (CGB-CONFLICT at admit).
++    else if (terminalAuthoredDelivery(record) && inReviewedRange(root, record.candidateCommit, baseCommit, candidateCommit)) laterIds.push(record.taskId);
+   }
+   const considered = [...new Set([...exactIds, ...laterIds.slice(-TASK_ID_CANDIDATE_LIMIT)])].sort(compare);
+   const matching = given !== null ? [] : considered.filter((taskId) => {
+diff --git a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+index baeddd21a..9454cccd0 100644
+--- a/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs
+@@ -2257,6 +2257,29 @@ function n33bRequiredRecord(root, taskId, commitSha) {
+   const record = { schema: "pipeline.dispatch-record.v3", taskId, agentType: "default", model: "gpt-5.6-luna", effort: "medium", rulesetSha: "b7797309cf6abe175fd52b0a8749d82b43714ea0", dispatcher: "elephant", outcome: "completed", commits: [commitSha], candidateCommit: commitSha, resultSha256: "a".repeat(64), log: [{ phase: "implement", toolUseCount: 1 }], report: { text: "done", changedFiles: ["specs/spec.md"] }, criticRequired: { schema: "pipeline.critic-required-decision.v1", trigger: { schema: "pipeline.critic-trigger-input.v1", rigorLevel: 2, riskClass: "high", riskFlag: true, diff: { mechanical: false, architecture: false, guardrails: true, security: false } }, appliedRow: "T1" } };
+   writeFileSync(join(root, `evidence/dispatch-record-${taskId}.json`), `${JSON.stringify(record)}\n`);
+ }
++// C68 D4 item 4 (F5, AC-142): `prepare-dispatch critic` proposed the task id of a closed predecessor feature, because every terminal authored delivery record of the project was a candidate.
++// The candidate task ids are limited to the reviewed range: a record whose candidate commit lies in base..candidate (or is the candidate itself), nothing at or before the base,
++// nothing off the candidate's history, nothing unresolvable.
++test("C68 F5: the proposed task ids are limited to the reviewed range; a closed predecessor, an unrelated commit and an unresolvable one are never candidates", () => {
++  const fx = fixture();
++  try {
++    writeFileSync(join(fx.root, "specs", "next.md"), "next\n");
++    const next = commit(fx.root, "next");
++    const side = git(fx.root, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit-tree", git(fx.root, ["rev-parse", `${next}^{tree}`]), "-m", "side"]);
++    n33bRequiredRecord(fx.root, "F5-EXACT", next);
++    n33bRequiredRecord(fx.root, "F5-IN-RANGE", fx.candidate);
++    n33bRequiredRecord(fx.root, "F5-PREDECESSOR", fx.base);
++    n33bRequiredRecord(fx.root, "F5-UNRELATED", side);
++    n33bRequiredRecord(fx.root, "F5-UNRESOLVABLE", "f".repeat(40));
++    assert.equal(typeof preflightModule.reviewAdmissionTaskIds, "function", "the resolver is exported for the pin");
++    const found = preflightModule.reviewAdmissionTaskIds({ root: fx.root, baseCommit: fx.base, candidateCommit: next, given: "F5-EXACT" });
++    assert.deepEqual(found.considered, ["F5-EXACT", "F5-IN-RANGE"]);
++    // The same records seen from a review whose base is the in-range commit: that commit is now at the base, so it is a predecessor too.
++    const later = preflightModule.reviewAdmissionTaskIds({ root: fx.root, baseCommit: fx.candidate, candidateCommit: next, given: "F5-EXACT" });
++    assert.deepEqual(later.considered, ["F5-EXACT"]);
++  } finally { rmSync(fx.root, { recursive: true, force: true }); }
++});
++
+ test("N33B the ready result lists the Critic-required records of the reviewed range without covering evidence, with the next command; a record outside the range is not listed; the library result is unchanged", () => {
+   const fx = fixture();
+   try {
+diff --git a/plugins/pipeline-core/scripts/fixtures/codex-sandbox-preflight-payload.mjs b/plugins/pipeline-core/scripts/fixtures/codex-sandbox-preflight-payload.mjs
+index 2fe359bbf..42e8663a3 100644
+--- a/plugins/pipeline-core/scripts/fixtures/codex-sandbox-preflight-payload.mjs
++++ b/plugins/pipeline-core/scripts/fixtures/codex-sandbox-preflight-payload.mjs
+@@ -4,13 +4,37 @@
+ /** Fixed, public, model-free payload for the Codex sandbox A/B preflight. */
+ 
+ import { spawn, spawnSync } from "node:child_process";
+-import { readFileSync, writeFileSync } from "node:fs";
++import { closeSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from "node:fs";
++import { dirname, join } from "node:path";
+ import { connect } from "node:net";
+ 
+ const SCHEMA = "pipeline.codex-sandbox-preflight-payload.v1";
+ const DENIAL_CODES = new Set(["EACCES", "EPERM", "EROFS"]);
+ 
+-function emit(value) { process.stdout.write(`${JSON.stringify(value)}\n`); }
++// Under the restricted network the stream stdout of a process whose stdio is its parent's socketpair discards output (C68 D4 1b);
++// the descriptor itself works, so the result is written with writeSync(1).
++function emit(value) {
++  const bytes = Buffer.from(`${JSON.stringify(value)}\n`);
++  for (let offset = 0; offset < bytes.length;) {
++    try { offset += writeSync(1, bytes, offset); } catch (error) { if (error?.code !== "EAGAIN") throw error; }
++  }
++}
++// The same descriptor-level rule holds for stdin: the stream stdin of a socketpair delivers nothing inside the strong sandbox, readSync(0) does.
++function readAllStdin() {
++  const chunks = [];
++  const buffer = Buffer.alloc(65_536);
++  for (;;) {
++    let count;
++    try { count = readSync(0, buffer, 0, buffer.length, null); } catch (error) {
++      if (error?.code === "EAGAIN") { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10); continue; }
++      if (error?.code === "EOF") break;
++      throw error;
++    }
++    if (count === 0) break;
++    chunks.push(Buffer.from(buffer.subarray(0, count)));
++  }
++  return Buffer.concat(chunks);
++}
+ function classify(operation) {
+   try { return { status: "success", value: operation() }; }
+   catch (error) { return { status: DENIAL_CODES.has(error?.code) ? "denied" : "error" }; }
+@@ -29,6 +53,11 @@ function networkProbe(host, port) {
+   });
+ }
+ 
++const STDERR_CAP = 512;
++/** Bounded diagnostic excerpt of a child's stderr: absolute paths are redacted, so the text names the cause and not the host. */
++function excerpt(text) {
++  return text.replace(/(?:[A-Za-z]:)?(?:[\\/][\w.@+~-]+)+/g, "<path>").replace(/\s+/g, " ").trim().slice(0, STDERR_CAP);
++}
+ function wait(ms) { return new Promise((resolve) => setTimeout(resolve, ms)); }
+ async function appServerInitProbe(codexPath, codexHomePath) {
+   if (typeof codexPath !== "string" || !codexPath.startsWith("/") || typeof codexHomePath !== "string" || !codexHomePath.startsWith("/")) {
+@@ -39,6 +68,10 @@ async function appServerInitProbe(codexPath, codexHomePath) {
+       HOME: codexHomePath,
+       CODEX_HOME: codexHomePath,
+       CODEX_SQLITE_HOME: codexHomePath,
++      // The Codex state DB migration needs a writable temp directory inside the sandbox (C68 D4 1a); the real route children set the same.
++      TMPDIR: codexHomePath,
++      TMP: codexHomePath,
++      TEMP: codexHomePath,
+       PATH: process.env.PATH || "/usr/bin:/bin",
+       LANG: "C.UTF-8",
+       LC_ALL: "C.UTF-8",
+@@ -47,6 +80,7 @@ async function appServerInitProbe(codexPath, codexHomePath) {
+     stdio: ["pipe", "pipe", "pipe"],
+   });
+   let stdout = "";
++  let stderr = "";
+   let initialized = false;
+   let overflow = false;
+   let spawnError = null;
+@@ -54,6 +88,7 @@ async function appServerInitProbe(codexPath, codexHomePath) {
+     child.once("error", (error) => { spawnError = error?.code || "spawn-error"; resolve({ code: null, signal: null }); });
+     child.once("close", (code, signal) => resolve({ code, signal }));
+   });
++  child.stderr.on("data", (chunk) => { if (stderr.length < STDERR_CAP * 4) stderr += chunk.toString("utf8"); });
+   child.stdout.on("data", (chunk) => {
+     stdout += chunk.toString("utf8");
+     if (Buffer.byteLength(stdout) > 65_536) { overflow = true; child.kill("SIGTERM"); return; }
+@@ -77,6 +112,7 @@ async function appServerInitProbe(codexPath, codexHomePath) {
+   return {
+     initialized: initialized && !overflow && !spawnError,
+     boundedStopObserved: stopped,
++    stderrExcerpt: initialized && stopped && !overflow && !spawnError ? null : excerpt(stderr),
+     errorClass: initialized && stopped && !overflow && !spawnError ? null : overflow ? "output-truncated" : spawnError || (handshake === "timeout" ? "timeout" : "initialization-error"),
+   };
+ }
+@@ -91,17 +127,29 @@ try {
+ }
+ 
+ emit({ schema: SCHEMA, type: "started" });
+-const input = await new Promise((resolve) => {
+-  const chunks = [];
+-  process.stdin.on("data", (chunk) => chunks.push(chunk));
+-  process.stdin.on("end", () => resolve(Buffer.concat(chunks)));
+-});
++const input = readAllStdin();
+ 
+-const child = spawnSync(process.execPath, ["-e", "process.stdout.write('OUT');process.stderr.write('ERR');process.exit(7)"], {
+-  encoding: "utf8",
+-  shell: false,
+-  timeout: 10_000,
+-});
++// The Node grandchild's stdout and stderr go to files in the output root, not to pipes: a Node process inside the strong sandbox loses
++// stream output to a socketpair (C68 D4 1b). The check stays real: the same program runs on both sides, and the bytes it wrote and its
++// exit status are read back and compared by the preflight.
++let childStreams = { stdout: "", stderr: "" };
++let child;
++try {
++  const childOutputRoot = dirname(request.scratchWritePath);
++  const childFiles = { stdout: join(childOutputRoot, "child-stdout.txt"), stderr: join(childOutputRoot, "child-stderr.txt") };
++  const stdoutFd = openSync(childFiles.stdout, "w", 0o600);
++  const stderrFd = openSync(childFiles.stderr, "w", 0o600);
++  try {
++    child = spawnSync(process.execPath, ["-e", "process.stdout.write('OUT');process.stderr.write('ERR');process.exit(7)"], {
++      stdio: ["ignore", stdoutFd, stderrFd],
++      shell: false,
++      timeout: 10_000,
++    });
++  } finally { closeSync(stdoutFd); closeSync(stderrFd); }
++  childStreams = { stdout: readFileSync(childFiles.stdout, "utf8"), stderr: readFileSync(childFiles.stderr, "utf8") };
++} catch (error) {
++  child = { status: null, error };
++}
+ const appServer = await appServerInitProbe(request.codexPath, request.codexHomePath);
+ const result = {
+   schema: SCHEMA,
+@@ -110,8 +158,8 @@ const result = {
+   eof: true,
+   child: {
+     status: child.status,
+-    stdout: child.stdout || "",
+-    stderr: child.stderr || "",
++    stdout: childStreams.stdout,
++    stderr: childStreams.stderr,
+     errorClass: child.error ? DENIAL_CODES.has(child.error.code) ? "permission-denial" : child.error.code === "ETIMEDOUT" ? "timeout" : "spawn-error" : null,
+   },
+   appServer,
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index 90123e9f5..5ced223ce 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -4,11 +4,12 @@
+ /** Report loaded distribution identity and restart-handoff presence without secrets. */
+ import { spawnSync } from "node:child_process";
+ import { createHash } from "node:crypto";
+-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+-import { homedir } from "node:os";
++import { accessSync, constants as fsConstants, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { homedir, tmpdir } from "node:os";
++import { criticRouteStartStatus } from "../lib/critic-route-assurance.mjs";
+ import { readMachineOperatorLabel } from "../lib/machine-plane.mjs";
+ import { inspectObservationGovernanceBootstrap, OBSERVATION_GOVERNANCE_BOOTSTRAP_SCHEMA } from "../lib/observation-governance-bootstrap.mjs";
+-import { dirname, isAbsolute, resolve } from "node:path";
++import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { BOOTSTRAP_PAYLOAD_MAX_BYTES } from "../lib/bootstrap-payload-budget.mjs";
+ import { attachRunbookLink } from "../lib/runbook-link.mjs";
+@@ -556,6 +557,7 @@ export function main(options = {}) {
+     ...(options?.operatorLabel === undefined ? {} : { operatorLabel: options.operatorLabel }),
+     ...(options?.hostSkillCatalog === undefined ? {} : { hostSkillCatalog: options.hostSkillCatalog }),
+     ...(options?.observationGovernance === undefined ? {} : { observationGovernance: options.observationGovernance }),
++    ...(options?.criticRoute === undefined ? {} : { criticRoute: options.criticRoute }),
+   };
+   // C19-G5: the typed runbook link (start path, preflight step) is the last key, once per session, and always when the preflight is not ready.
+   const linked = attachRunbookLink(envelope, { pathId: "start", step: "preflight", refused: pipelineStartPreflightExitCode(result) !== 0, rootDir: process.cwd() });
+@@ -576,6 +578,11 @@ export function main(options = {}) {
+   }
+   // W7: the housekeeping receipts moved into `bootstrapHousekeeping` above (still beside the typed result, not inside it).
+   // W1: one plain sentence for a status whose exit code is intentionally non-zero, so a runner's tool-error banner says why.
++  // C68 D4 (X4): the Critic route attempted at the start, as one plain line when it is not known to isolate. A warning; the exit code below never reads it.
++  const routeNotice = criticRouteNotice(options?.criticRoute);
++  if (routeNotice !== "") {
++    try { process.stderr.write(`${routeNotice}\n`); } catch { /* stderr unavailable; the JSON field on stdout still carries the status */ }
++  }
+   const refreshNotice = hookRefreshNotice(result);
+   if (refreshNotice !== "") {
+     try { process.stderr.write(`${refreshNotice}\n`); } catch { /* stderr unavailable; stdout still carries the status */ }
+@@ -583,6 +590,64 @@ export function main(options = {}) {
+   return pipelineStartPreflightExitCode(result);
+ }
+ 
++const CRITIC_ROUTE_START_TIMEOUT_MS = 60_000;
++const SANDBOX_PREFLIGHT_SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), "codex-sandbox-preflight.mjs");
++
++function findCodexBinary(env = process.env) {
++  for (const dir of String(env.PATH ?? "").split(delimiter).filter(Boolean)) {
++    try { const candidate = join(dir, "codex"); accessSync(candidate, fsConstants.X_OK); return realpathSync(candidate); } catch { /* next directory */ }
++  }
++  return null;
++}
++
++function preflightStderrTerminalCode(stderr) {
++  for (const line of String(stderr ?? "").split("\n").reverse()) {
++    try { const code = JSON.parse(line)?.terminalCode; if (typeof code === "string") return code; } catch { /* not a JSON line */ }
++  }
++  return null;
++}
++
++/**
++ * C68 D4 (X4, AC-142): the Critic route is tried once at the start of a run, so a route that cannot isolate shows before implementation, not at the Critic.
++ * A Codex run runs the model-free sandbox preflight (intermediate level, the one the Critic route selects; a child process bounded by a timeout, its receipt in
++ * a temporary directory) and the result is one typed status (`lib/critic-route-assurance.mjs` criticRouteStartStatus). A warning only: it never decides the
++ * exit code, never asks for a signature, and a route that failed or was not tried is never reported as isolated. Never throws.
++ */
++export function observeCriticRouteAtStart({
++  runner = resolveActiveRunner({ env: process.env, read: readFileSync }),
++  spawn = spawnSync,
++  codexPath = undefined,
++  platform = process.platform,
++  timeoutMs = CRITIC_ROUTE_START_TIMEOUT_MS,
++} = {}) {
++  try {
++    if (runner !== "codex") return criticRouteStartStatus({ runner });
++    if (platform !== "linux") return criticRouteStartStatus({ runner, detail: "platform-not-linux" });
++    const binary = codexPath === undefined ? findCodexBinary() : codexPath;
++    if (binary === null) return criticRouteStartStatus({ runner, detail: "codex-binary-not-found" });
++    const dir = mkdtempSync(join(tmpdir(), "critic-route-start-"));
++    try {
++      const receiptPath = join(dir, "receipt.json");
++      const run = spawn(process.execPath, [SANDBOX_PREFLIGHT_SCRIPT, "--run", "--kind", "intermediate", "--codex", binary, "--receipt", receiptPath], { encoding: "utf8", timeout: timeoutMs, shell: false, maxBuffer: 1_048_576 });
++      if (existsSync(receiptPath)) return criticRouteStartStatus({ runner, receiptPath, readText: (path) => readFileSync(path, "utf8") });
++      return criticRouteStartStatus({ runner, detail: run?.error?.code === "ETIMEDOUT" ? "start-probe-timeout" : preflightStderrTerminalCode(run?.stderr) ?? "start-probe-failed" });
++    } finally { rmSync(dir, { recursive: true, force: true }); }
++  } catch { return criticRouteStartStatus({ runner, detail: "start-probe-failed" }); }
++}
++
++/** The plain stderr sentence for a route that is not known to isolate; empty for a sandboxed or native route, so a healthy start prints nothing extra. */
++export function criticRouteNotice(status) {
++  return (status?.status === "fallback" || status?.status === "untested") && typeof status.line === "string" ? status.line : "";
++}
++
++/** Only a governed project's Elephant (or a role-less run) has a Critic duty to warn about; ungoverned directories and Goldfish or Critic runs skip the attempt. */
++function observeCriticRouteForEntry(role) {
++  try {
++    if ((role !== undefined && role !== "elephant") || observeGovernanceScope({ rootDir: process.cwd() })?.state !== "active") return undefined;
++    return observeCriticRouteAtStart();
++  } catch { return undefined; }
++}
++
+ /** E2: the registry lock as the capability probe sees it; any fault is `unknown`, which degrades the row and never reads as ready. */
+ /**
+  * The registry takes exactly the custody repository shape ({primaryRoot, commonDir, candidate}); the wider
+@@ -613,6 +678,8 @@ async function runEntry(argv = process.argv.slice(2)) {
+     hostSkillCatalog: observeHostSkillCatalogReadback(),
+     // The Claude report found the separate bootstrap step never run: the same inspection now travels on this line.
+     observationGovernance: observeObservationGovernance(),
++    // C68 D4 (X4): the Critic route tried once at the start (Elephant or role-less run in a governed project); absent otherwise.
++    criticRoute: observeCriticRouteForEntry(role),
+     // MP-04 is the Elephant's bootstrap duty (policies/model-policy.md): an absent or `elephant` role only.
+     // EL-36: the `--by` name the PO recorded once for this machine; absent means the agent asks.
+     ...(role === undefined || role === "elephant" ? { subagentModelEnv: observeSubagentModelEnv(), operatorLabel: observeOperatorLabel() } : {}),
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+index 7fdd8a5c5..a05f7c412 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.test.mjs
+@@ -2978,3 +2978,75 @@ test("C59: cross-version reinstall after project-uninstall upgrades older V3 pip
+     for (const run of cleanups) run();
+   }
+ });
++
++// C68 D4 item 2 (X4, AC-142): the Critic route is tried once at the start of a run (model-free sandbox preflight, intermediate level) and reported as a
++// status line with the typed cause. A warning: it never decides the exit code, and a route that failed or was not tried is never reported as isolated.
++function fakeStartProbe(t, { receipt = null, error = null, status = 0, stderr = "" } = {}) {
++  const calls = [];
++  const spawn = (command, argv) => {
++    calls.push({ command, argv });
++    const receiptPath = argv[argv.indexOf("--receipt") + 1];
++    if (receipt !== null) writeFileSync(receiptPath, JSON.stringify({ schema: "pipeline.codex-sandbox-preflight.v1", ...receipt }));
++    return { status, stdout: "", stderr, ...(error === null ? {} : { error }) };
++  };
++  return { calls, spawn };
++}
++
++test("X4-P1: a Codex run runs the model-free intermediate sandbox preflight once and reports the sandboxed route", (t) => {
++  const probe = fakeStartProbe(t, { receipt: { eligibility: "intermediate", terminalCode: "ok" } });
++  const status = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: probe.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
++  assert.equal(status.status, "sandboxed");
++  assert.equal(probe.calls.length, 1, "tried exactly once");
++  const { argv } = probe.calls[0];
++  assert.deepEqual(argv.slice(1, 6), ["--run", "--kind", "intermediate", "--codex", "/opt/fixture/codex"]);
++  assert.equal(argv[6], "--receipt");
++  assert.equal(resolve(argv[7]), argv[7], "the receipt path is absolute");
++  assert.equal(existsSync(dirname(argv[7])), false, "the temporary receipt directory is removed");
++});
++
++test("X4-P2: a failed sandbox preflight is a fallback warning with the receipt's typed cause; no receipt is untested with the typed start cause", () => {
++  const failing = fakeStartProbe(null, { receipt: { eligibility: "none", terminalCode: "child-stdio-error" }, status: 1 });
++  const fallback = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: failing.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
++  assert.equal(fallback.status, "fallback");
++  assert.equal(fallback.detail, "child-stdio-error");
++  const timeout = fakeStartProbe(null, { error: { code: "ETIMEDOUT" }, status: null });
++  const timedOut = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: timeout.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
++  assert.deepEqual([timedOut.status, timedOut.detail], ["untested", "start-probe-timeout"]);
++  const refused = fakeStartProbe(null, { status: 2, stderr: '{"schema":"pipeline.codex-sandbox-preflight.v1","terminalCode":"profile-error"}\n' });
++  const profileError = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: refused.spawn, codexPath: "/opt/fixture/codex", platform: "linux" });
++  assert.deepEqual([profileError.status, profileError.detail], ["untested", "profile-error"]);
++  const crashed = fakeStartProbe(null, { status: 1, stderr: "boom" });
++  assert.deepEqual(preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: crashed.spawn, codexPath: "/opt/fixture/codex", platform: "linux" }).detail, "start-probe-failed");
++});
++
++test("X4-P3: no Codex binary, a non-Linux host, a native runner or a throwing spawn start no probe and are never reported as sandboxed", () => {
++  const never = fakeStartProbe(null, { receipt: { eligibility: "intermediate", terminalCode: "ok" } });
++  const noBinary = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: never.spawn, codexPath: null, platform: "linux" });
++  assert.deepEqual([noBinary.status, noBinary.detail], ["untested", "codex-binary-not-found"]);
++  const windows = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: never.spawn, codexPath: "/opt/fixture/codex", platform: "win32" });
++  assert.deepEqual([windows.status, windows.detail], ["untested", "platform-not-linux"]);
++  for (const runner of ["claude", "antigravity"]) assert.equal(preflightModule.observeCriticRouteAtStart({ runner, spawn: never.spawn, codexPath: "/opt/fixture/codex", platform: "linux" }).status, "native");
++  assert.equal(never.calls.length, 0, "none of these starts the preflight");
++  const throwing = preflightModule.observeCriticRouteAtStart({ runner: "codex", spawn: () => { throw new Error("EPERM"); }, codexPath: "/opt/fixture/codex", platform: "linux" });
++  assert.equal(throwing.status, "untested");
++});
++
++const X4_REAL_SKIP = process.platform !== "linux" ? "typed-skip: the Codex sandbox preflight is Linux-only"
++  : spawnSync("codex", ["--version"], { encoding: "utf8" }).status === 0 ? false : "typed-skip: no Codex CLI is installed on PATH";
++test("X4-P5: with a real Codex CLI the start attempt reaches the sandboxed route on this host [real CLI]", { skip: X4_REAL_SKIP, timeout: 120_000 }, () => {
++  const status = preflightModule.observeCriticRouteAtStart({ runner: "codex" });
++  process.stderr.write(`# real start status: ${JSON.stringify(status)}\n`);
++  assert.equal(status.status, "sandboxed", status.line);
++});
++
++test("X4-P4: only a fallback or untested route prints a notice; the printed preflight line carries the status and the entry observes it only in a governed Elephant or role-less run", () => {
++  assert.equal(preflightModule.criticRouteNotice({ status: "sandboxed", line: "x" }), "");
++  assert.equal(preflightModule.criticRouteNotice({ status: "native", line: "x" }), "");
++  assert.equal(preflightModule.criticRouteNotice({ status: "fallback", line: "Critic route (codex): NOT isolated" }), "Critic route (codex): NOT isolated");
++  assert.equal(preflightModule.criticRouteNotice({ status: "untested", line: "Critic route (codex): untested" }), "Critic route (codex): untested");
++  assert.equal(preflightModule.criticRouteNotice(undefined), "");
++  const source = readFileSync(new URL("./pipeline-start-preflight.mjs", import.meta.url), "utf8");
++  assert.match(source, /options\?\.criticRoute === undefined \? \{\} : \{ criticRoute: options\.criticRoute \}/u, "main carries the status beside the typed result");
++  assert.match(source, /observeCriticRouteAtStart\(/u, "the process entry observes it");
++  assert.doesNotMatch(source.slice(source.indexOf("export function pipelineStartPreflightExitCode"), source.indexOf("export const WORKTREE_SWEEP_SCHEMA")), /criticRoute/u, "the exit code never reads it");
++});
