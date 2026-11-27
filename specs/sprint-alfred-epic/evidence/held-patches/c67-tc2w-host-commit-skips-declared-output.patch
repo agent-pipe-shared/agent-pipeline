@@ -1,0 +1,83 @@
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+index a1187123f..613645c6f 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-admission.mjs
+@@ -32,7 +32,7 @@ function validGeneratedPaths(list) {
+   return Array.isArray(list) && list.length >= 1 && list.length <= 16 && new Set(list).size === list.length
+     && list.every((entry) => typeof entry === "string" && normalizedPath(entry.endsWith("/") ? entry.slice(0, -1) : entry));
+ }
+-function declaredGenerated(path, generatedPaths, allowedPaths = []) {
++export function declaredGenerated(path, generatedPaths, allowedPaths = []) {
+   return !allowedPaths.includes(path) && generatedPaths.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
+ }
+ /** Git's ambient repository/index controls must not redirect the pinned root. */
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+index 1a35abff4..ce35ab315 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-execution.mjs
+@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join } from "node:path";
+ import { isSafeTaskId } from "./dispatch-record.mjs";
+ import { AGY_HOST_OBSERVED_TRAILER, AGY_FAMILY_HOST_OBSERVED_TRAILER } from "./agy-host-observed-receipt.mjs";
+ import { commitTypeFindings, finishedCommitMessageFindings } from "./commit-message-policy.mjs";
+-import { agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, inspectSourceOwnedNativeConcurrentAdmission } from "./agy-host-commit-admission.mjs";
++import { agyHostGitEnvironment, assessAgyHostCommit, declaredGenerated, assessSourceOwnedNativeHostCommit, inspectSourceOwnedNativeConcurrentAdmission } from "./agy-host-commit-admission.mjs";
+ 
+ const TIMEOUT_MS = 300_000;
+ function fail(code) { return { ok: false, code }; }
+@@ -121,7 +121,7 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
+   if (git(root, ["--literal-pathspecs", "add", "-A", "--", ...admitted.paths], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
+   const staged = paths(git(root, ["diff", "--cached", "--name-only", "-z"], spawn));
+   const unstaged = paths(git(root, ["diff", "--name-only", "-z"], spawn));
+-  if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path))) {
++  if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path)&&!declaredGenerated(path,baseline.generatedPaths??[],allowedPaths))) { // C67 TC2W: a declared generated path is never drift (and never staged: it is not in admitted.paths)
+     return fail(code("HOST-COMMIT-STAGED-DRIFT"));
+   }
+   if (admitted.admittedBlobs.some(({ path, oid }) => stagedBlob(root, path, spawn) !== oid)) {
+diff --git a/plugins/pipeline-core/lib/agy-host-commit-execution.test.mjs b/plugins/pipeline-core/lib/agy-host-commit-execution.test.mjs
+index c6ca9a869..35b6d384b 100644
+--- a/plugins/pipeline-core/lib/agy-host-commit-execution.test.mjs
++++ b/plugins/pipeline-core/lib/agy-host-commit-execution.test.mjs
+@@ -325,7 +325,42 @@ test("AHE18 C66 F1: trailing whitespace in the claimed evidence file of this dis
+   assert.deepEqual(refused.detail.paths, [other]);
+ }));
+ 
+-assert.equal(cases.length, 18,"the complete Agy Host Commit Execution corpus must be registered before execution begins");
++// C67 TC2W (ADR-0124): a TRACKED, dirty declared generated path is not unstaged drift and is never staged; an undeclared one still is.
++function withGenerated(root, parent, generatedPaths) {
++  const capture = captureAgyHostCommitBaseline({ root, candidateCommit: parent, resultPath: "scratch/return.json", generatedPaths });
++  assert.equal(capture.ok, true, capture.code);
++  return capture.baseline;
++}
++test("AHE19 C67 TC2W: a dirty tracked declared generated path is no unstaged drift and is not in the commit", () => fixture(({ root, parent }) => {
++  writeFileSync(join(root, "out.txt"), "regenerated\n");
++  const baseline = withGenerated(root, parent, ["out.txt", "dist/"]);
++  writeFileSync(join(root, "file.txt"), "after\n");
++  const result = commitFromObservedAdmission({ baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] }, allowedPaths: ["file.txt"], taskId: "AGY-EXAMPLE-19" });
++  assert.equal(result.ok, true, result.code);
++  assert.deepEqual(result.paths, ["file.txt"]);
++  assert.equal(git(root, "show", "HEAD:out.txt"), "generated", "the committed tree keeps the old generated content");
++  assert.equal(git(root, "status", "--porcelain"), "M out.txt", "the regenerated output stays dirty beside the commit");
++}, { "out.txt": "generated\n" }));
++
++test("AHE20 C67 TC2W: a dirty tracked undeclared path is still HOST-COMMIT-STAGED-DRIFT while a declared one beside it is ignored", () => fixture(({ root, parent }) => {
++  writeFileSync(join(root, "out.txt"), "regenerated\n");
++  const baseline = withGenerated(root, parent, ["out.txt"]);
++  writeFileSync(join(root, "file.txt"), "after\n");
++  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] }, allowedPaths: ["file.txt"], taskId: "AGY-EXAMPLE-20" };
++  const priorAdmission = assessAgyHostCommit(input);
++  assert.equal(priorAdmission.code, "AGY-HOST-COMMIT-ADMITTED");
++  // The stray tracked change appears only after the admission, right after staging.
++  const spawn = (cmd, args, options) => {
++    const run = spawnSync(cmd, args, options);
++    if (args.includes("add")) writeFileSync(join(root, "other.txt"), "dirty\n");
++    return run;
++  };
++  const refused = commitAdmittedAgyReturn({ ...input, priorAdmission }, { spawnSync: spawn });
++  assert.equal(refused.code, "AGY-HOST-COMMIT-STAGED-DRIFT");
++  assert.equal(git(root, "rev-parse", "HEAD"), parent);
++},{ "out.txt": "generated\n", "other.txt": "o\n" }));
++
++assert.equal(cases.length, 20,"the complete Agy Host Commit Execution corpus must be registered before execution begins");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openSync(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
