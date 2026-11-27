@@ -1,0 +1,13 @@
+diff --git a/harness/scripts/check-verify-case-completion.test.mjs b/harness/scripts/check-verify-case-completion.test.mjs
+index 9b553cf84eede320169d04bf447cda55d5da5aba..0d55b906ca454a079d9feca81d1c26a46a7e0a84 100644
+--- a/harness/scripts/check-verify-case-completion.test.mjs
++++ b/harness/scripts/check-verify-case-completion.test.mjs
+@@ -204,7 +204,7 @@ check("VCR01", "the repository registry covers all arrays and pins the observed
+     ["codex-critic-baseline-tests","plugins/pipeline-core/scripts/codex-critic-baseline.test.mjs","top-level-assertions",4],
+     ["commit-message-policy-administrative-refusal-tests","plugins/pipeline-core/lib/commit-message-policy-administrative-refusal.test.mjs","node-test-single",3],
+     ["critic-course-admission-tests","plugins/pipeline-core/lib/critic-course-admission.test.mjs","top-level-assertions",482], // cand. 31 (QG-04: extension only, measured with the unchanged classifier): 455->482, the delta-round preparation and registered-invariant cases; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 353->455, outgrown since cand. 28
+-    ["critic-dispatch-preflight-tests","plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs","top-level-assertions",718], // C67C S2 (QG-04: extension only, measured): 662->718, outgrown in C66/C67; before: cand. 60 (QG-04: extension only, measured): 656->662 (CDPF127 V4 neutral manifest); before: cand. 31: 654->656; cand. 30k: 616->654; cand. 28: 563->587
++    ["critic-dispatch-preflight-tests","plugins/pipeline-core/scripts/critic-dispatch-preflight.test.mjs","top-level-assertions",732], // C67C S3 (QG-04: extension only, measured): 718->732 (CCI 2f dispatch records and pipeline state excluded); before: C67C S2 (QG-04: extension only, measured): 662->718, outgrown in C66/C67; before: cand. 60 (QG-04: extension only, measured): 656->662 (CDPF127 V4 neutral manifest); before: cand. 31: 654->656; cand. 30k: 616->654; cand. 28: 563->587
+     ["critic-generic-batch-tests","plugins/pipeline-core/lib/critic-generic-batch.test.mjs","top-level-assertions",171], // C67C S2 (QG-04: extension only, measured): 163->171; before: cand. 30k (QG-04: extension only, measured with the unchanged classifier): 157->163; before: cand. 20 w252 (QG-04: extension only), measured
+     // C67C S2 (QG-04): critic-packet-release-tests left this list, not a lost case: C66 CD1 (8f21027a3) added node:test cases to it, so the
+     // classifier no longer reports it vulnerable (its 21 pinned sites row is removed; the registry row and the suite stay).

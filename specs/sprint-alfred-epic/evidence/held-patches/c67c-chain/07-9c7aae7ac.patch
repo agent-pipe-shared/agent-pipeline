@@ -1,0 +1,51 @@
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+index 89ab46981bdf19cc9a03da3c6d78455267de0c31..f0383e292fb152528c80489be96f27a28e5ffe10 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.mjs
+@@ -194,17 +194,19 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
+ /**
+  * C67C-S3 (AC-108; PRD and Spec unchanged). A consumer's close attempt also commits the adapter `verify-evidence-producer.mjs --prepare` writes (the
+  * committed dispatch records and pipeline state are record-only paths already). Admitted when added or modified as a regular, non-executable file whose
+- * bytes are exactly the producer's own output (lib/consumer-verify.mjs CONSUMER_VERIFY_ADAPTER; a copy here, because this kernel file takes no import of a
+- * write-capable module, and pinned equal to it by critic-evidence-carry.test.mjs). Any other byte, path or mode is content; a deletion is content.
++ * bytes are exactly the producer's own output (lib/consumer-verify.mjs CONSUMER_VERIFY_ADAPTER). Bound by its SHA-256, not a byte copy: this kernel file
++ * takes no import of a write-capable module, and a copied adapter text would read as a dynamic import to the kernel-closure scanner (GMWKC01).
++ * critic-evidence-carry.test.mjs pins the digest equal to the real constant. Any other byte, path or mode is content; a deletion is content.
+  */
+ const CONSUMER_VERIFY_ADAPTER_PATH = "project/consumer-verify.mjs";
+-const PREPARED_CONSUMER_VERIFY_ADAPTER = "// Pipeline consumer Verify adapter v1\nconst [dispatcher, check, ...args] = process.argv.slice(2);\nconst { runConsumerVerifyCheck } = await import(dispatcher);\nprocess.exitCode = runConsumerVerifyCheck(check, ...args);\n";
++const PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256 = "8319618a9299814bc5797be8740fce05ac7c523e13b64d2f96ea52523acf97c3";
++export const PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST = PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256;
+ 
+ function isPreparedConsumerVerifyAdapter(entry, ctx) {
+   if (ctx === null || entry.path !== CONSUMER_VERIFY_ADAPTER_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
+     || !REGULAR.has(entry.oldMode)) return false;
+   const after = blobBytes(ctx.root, ctx.to, entry.path);
+-  return after !== null && after.equals(Buffer.from(PREPARED_CONSUMER_VERIFY_ADAPTER, "utf8"));
++  return after !== null && createHash("sha256").update(after).digest("hex") === PREPARED_CONSUMER_VERIFY_ADAPTER_SHA256;
+ }
+ 
+ function offending(entries, featureIds, ctx = null) {
+diff --git a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+index 11a599f5212cf06fc7cb71cd736aa34e7fae8db8..a37f30d882f56ecc2fa4b29396a1d9f00ab8b9c6 100644
+--- a/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
++++ b/plugins/pipeline-core/lib/critic-evidence-carry.test.mjs
+@@ -9,7 +9,8 @@ import { dirname, join } from "node:path";
+ import test from "node:test";
+ 
+ import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
+-import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
++import { createHash } from "node:crypto";
++import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds, PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST } from "./critic-evidence-carry.mjs";
+ import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+ import { CONSUMER_VERIFY_ADAPTER } from "./consumer-verify.mjs";
+ import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
+@@ -474,6 +475,8 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
+ // committed dispatch records, the pipeline state and the adapter `--prepare` wrote. The first two are record-only paths and carry; the adapter is content
+ // unless its bytes are exactly the producer's own output (CONSUMER_VERIFY_ADAPTER).
+ test("C67C-S3: a close-attempt commit of dispatch records and pipeline state carries; the prepared adapter carries only with the producer's exact bytes", (t) => {
++  // The carry binds the adapter by digest; it must stay the digest of the producer's real output, so a changed generator turns this red.
++  assert.equal(PREPARED_CONSUMER_VERIFY_ADAPTER_DIGEST, createHash("sha256").update(CONSUMER_VERIFY_ADAPTER, "utf8").digest("hex"));
+   const r = repo(t);
+   r.write("src/game.cpp", "int main() { return 0; }\n");
+   r.write("project/pipeline-state.json", '{"phase":"implement"}\n');
