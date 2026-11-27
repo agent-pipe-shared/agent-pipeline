@@ -1,0 +1,964 @@
+diff --git a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+index 6ca82b279..e0d112d7a 100644
+--- a/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs
+@@ -251,7 +251,7 @@ function createReadyLifecycleFixture(mode = "chat", { currentDesignAuthoring = f
+   assert.equal(initialized.status, 0, `${initialized.stderr}\n${initialized.stdout}`);
+   assert.match(readFileSync(join(root, "pipeline.user.yaml"), "utf8"), /push_approval: "chat"/u);
+   assert.match(readFileSync(join(root, "pipeline.user.yaml"), "utf8"), /human_approval: "chat"/u);
+-  for (const args of [["config", "user.name", "Test Fixture"], ["config", "user.email", "fixture@example.invalid"], ["add", "pipeline.user.yaml"], ["commit", "-m", "test fixture policy", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]]) {
++  for (const args of [["config", "user.name", "Test Fixture"], ["config", "user.email", "fixture@example.invalid"], ["add", "pipeline.user.yaml"], ["commit", "--no-verify", "-m", "test fixture policy", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]]) {
+     const git = spawnSync("git", args, { cwd: root, env: fixtureEnv, encoding: "utf8", shell: false });
+     assert.equal(git.status, 0, git.stderr);
+   }
+diff --git a/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs b/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
+index 84543ae48..ba9370c21 100644
+--- a/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs
+@@ -393,6 +393,22 @@ function halfMovedDir(prefix, siblingSpec) {
+     projectDir: dir,
+     stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
+   });
++  // C68 D11: the commit-time governance exemption (AGENTS.md, CLAUDE.md, architecture/) does NOT widen the Edit-time tripwire:
++  // three dirty governance files plus a 4th edit still count four files here.
++  const dirGov = freshGovernedDir("stage0-governance-not-exempt");
++  writeJson(join(dirGov, "project", "pipeline-state.json"), stateWithFeature({
++    specPath: "specs/phx-example/spec.md",
++    planPath: "specs/phx-example/prd_example.md",
++    viaContinuity: true,
++  }));
++  writeText(join(dirGov, "specs", "phx-example", "spec.md"), "# Spec: No risk row\n");
++  writeText(join(dirGov, "AGENTS.md"), "generated\n");
++  writeText(join(dirGov, "CLAUDE.md"), "generated\n");
++  writeText(join(dirGov, "architecture", "baseline.json"), "{}\n");
++  check("TP-12a2 BLOCK: governance files stay counted by the Edit-time tripwire (commit-time exemption only)", "Edit", "src/f4.mjs", BLOCK, {
++    projectDir: dirGov,
++    stderrIncludes: ["GUARD-EL01-STAGE0-EXCEEDED"],
++  });
+   // Subagent carrier env admits the same write
+   const subRes = spawnSync(process.execPath, [GUARD], {
+     input: JSON.stringify({ tool_name: "Edit", tool_input: { file_path: "src/f4.mjs", old_string: "a", new_string: "b" } }),
+diff --git a/plugins/pipeline-core/lib/gitleaks-core.mjs b/plugins/pipeline-core/lib/gitleaks-core.mjs
+index 41e94543a..a862cf3ea 100644
+--- a/plugins/pipeline-core/lib/gitleaks-core.mjs
++++ b/plugins/pipeline-core/lib/gitleaks-core.mjs
+@@ -144,9 +144,8 @@ export function parseContentAuthorityLine(line) {
+ // Near-miss index (NVA-GLFP-1): keyed on path+rule+column WITHOUT the line, so a blocked
+ // finding whose line moved (e.g. lines inserted above it) can be told apart from a genuine new
+ // finding. Deliberately does not affect `entries` (the exact-match suppression set) at all --
+-// this is diagnostic-only and never widens what the scan silently ignores. First-seen line per
+-// location key wins; a location covered by more than one stale line is a rare edge case left to
+-// the (also first-match) repair command to report as ambiguous rather than guessed at here.
++// this is diagnostic-only and never widens what the scan silently ignores. Every recorded line of
++// a location is kept (C68 D11); findNearMissLine pairs each hit with its own same-value entry.
+ function locationKeyLessLine(path, rule, column) {
+   return `${path}\0${rule}\0${column}`;
+ }
+@@ -183,7 +182,8 @@ function loadContentAuthority(rootDir) {
+       if (entries.has(key)) return { ok: false, reason: `${IGNORE_FILE} contains a duplicate content-v1 authority` };
+       entries.add(key);
+       const locKey = locationKeyLessLine(parsed.path, parsed.rule, parsed.column);
+-      if (!linesByLocation.has(locKey)) linesByLocation.set(locKey, parsed.line);
++      if (!linesByLocation.has(locKey)) linesByLocation.set(locKey, []);
++      linesByLocation.get(locKey).push(parsed.line);
+     }
+     return { ok: true, entries, linesByLocation, sha256: sha256(raw), path: IGNORE_FILE };
+   } catch (error) {
+@@ -191,13 +191,21 @@ function loadContentAuthority(rootDir) {
+   }
+ }
+ 
+-// Returns the OTHER recorded line for this finding's path+rule+column, or null when there is
+-// none (a genuine new finding, per DoD -- must stay silent) or when the recorded line is this
+-// finding's own current line (an exact match, already suppressed upstream, never reaches here).
+-function findNearMissLine(linesByLocation, fingerprint) {
+-  const entryLine = linesByLocation.get(locationKeyLessLine(fingerprint.path, fingerprint.rule, fingerprint.column));
+-  if (entryLine === undefined || entryLine === fingerprint.line) return null;
+-  return entryLine;
++// Returns the OTHER recorded line for this finding's path+rule+column that carries THIS finding's
++// value (same content digest) and that no other hit has claimed, or null when there is none (a
++// genuine new finding, per DoD -- must stay silent). C68 D11: every stale line per location is
++// kept, and a line is handed to one hit only (`claimedKeys` also holds the entries that already
++// suppress a hit exactly), so two hits of one column or of one value each print their own selector.
++function findNearMissLine(linesByLocation, fingerprint, finding, entries, claimedKeys) {
++  const lines = linesByLocation.get(locationKeyLessLine(fingerprint.path, fingerprint.rule, fingerprint.column)) ?? [];
++  for (const line of lines) {
++    if (line === fingerprint.line) continue;
++    const key = authorityKey({ ...finding, StartLine: line });
++    if (key === null || !entries.has(key) || claimedKeys.has(key)) continue;
++    claimedKeys.add(key);
++    return line;
++  }
++  return null;
+ }
+ 
+ function authorityKey(finding) {
+@@ -507,14 +515,22 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
+   let ignoredFindingCount = 0;
+   let discountedFindingCount = 0;
+   const generatedFileCache = new Map();
++  const claimedKeys = new Set(); // C68 D11: entries that suppress a hit exactly, then entries handed to one stale hit
+   for (const rawFinding of parsed) {
+     const finding = normalizeCandidateFindingPath(rawFinding, rootDir);
+     const key = authorityKey(finding);
+-    if (key !== null && contentAuthority.entries.has(key)) ignoredFindingCount++;
++    if (key !== null && contentAuthority.entries.has(key)) { ignoredFindingCount++; claimedKeys.add(key); }
+     else if (liesInGeneratedDigestField(finding, rootDir, generatedFileCache)) discountedFindingCount++; // C22B: counted below, never silent
+     else retained.push(finding);
+   }
+ 
++  // The hits are paired with their stale entries in line order, so the pairing does not depend on the report's order.
++  const nearMissLines = new Map();
++  for (const f of [...retained].sort((a, b) => (a?.StartLine ?? a?.line ?? 0) - (b?.StartLine ?? b?.line ?? 0))) {
++    const fingerprint = canonicalContentFingerprint(f);
++    if (fingerprint !== null) nearMissLines.set(f, findNearMissLine(contentAuthority.linesByLocation, fingerprint, f, contentAuthority.entries, claimedKeys));
++  }
++
+   const findings = retained.map((f) => {
+     const base = {
+       tool: name,
+@@ -532,10 +548,10 @@ export async function run({ rootDir, config = {}, spawnFn = nodeSpawnSync, timeo
+     // none of this and stays exactly as loud as before.
+     const fingerprint = canonicalContentFingerprint(f);
+     if (fingerprint !== null) {
+-      const nearMissLine = findNearMissLine(contentAuthority.linesByLocation, fingerprint);
+-      // A moved-line hint requires the same reviewed value, not just a location.
++      const nearMissLine = nearMissLines.get(f) ?? null;
++      // A moved-line hint requires the same reviewed value, not just a location (findNearMissLine checks the digest).
+       // The ordinary exact-match suppression predicate remains unchanged.
+-      if (nearMissLine !== null && contentAuthority.entries.has(authorityKey({ ...f, StartLine: nearMissLine }))) {
++      if (nearMissLine !== null) {
+         // Shell-safe public selectors; the reviewed value is never an argv operand.
+         const quote = value => "'" + String(value).replace(/'/gu, "'\\''") + "'";
+         const selectors = `--path ${quote(fingerprint.path)} --rule ${quote(fingerprint.rule)} --column ${fingerprint.column} --old-line ${nearMissLine}`;
+diff --git a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+index b0eb5ab3d..3277e2f24 100644
+--- a/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
++++ b/plugins/pipeline-core/lib/project-onboarding-v3.test.mjs
+@@ -492,7 +492,7 @@ function commitExistingProjectSource(rootDir) {
+   mkdirSync(join(rootDir, "src"), { recursive: true });
+   writeFileSync(join(rootDir, "src", "index.mjs"), "export const ready = true;\n");
+   hostGit(rootDir, ["add", "src/index.mjs"]);
+-  hostGit(rootDir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "existing source", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
++  hostGit(rootDir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-verify", "-m", "existing source", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+ }
+ // The seeded calibration (project/pipeline.json, verify: null) is written but not
+ // committed by onboarding. `set-phase --phase implementation --verify-command`
+@@ -515,7 +515,7 @@ function commitBaselineCalibration(rootDir) {
+   const paths = ["project/pipeline.json", ".claude/pipeline.json", "pipeline.user.yaml"].filter((path) => existsSync(join(rootDir, path)));
+   assert.ok(paths.includes("project/pipeline.json"), "the seeded neutral calibration must exist");
+   hostGit(rootDir, ["add", "--", ...paths]);
+-  hostGit(rootDir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit",
++  hostGit(rootDir, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-verify",
+     "-m", "commit the baseline calibration", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)", "--", ...paths]);
+ }
+ // The second gate that stales a set-phase --verify-command fixture: the calibration
+@@ -5911,7 +5911,7 @@ test("the seeded push gate refuses an unapproved push and admits it after the sh
+       hostGit(path, ["add", "-A"]);
+       hostGit(path, noVerify
+         ? ["commit", "-q", "--no-verify", "-m", message]
+-        : ["commit", "-q", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
++        : ["commit", "-q", "--no-verify", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+     };
+ 
+     commit("seeded consumer");
+@@ -6054,7 +6054,7 @@ test("the seeded security gate refuses a push with missing security evidence and
+       hostGit(path, ["add", "-A"]);
+       hostGit(path, noVerify
+         ? ["commit", "-q", "--no-verify", "-m", message]
+-        : ["commit", "-q", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
++        : ["commit", "-q", "--no-verify", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+     };
+ 
+     commit("seeded consumer");
+@@ -6353,7 +6353,7 @@ test("onboarding materializes project/critical-human-proof.json declaring push,
+       // PUSHSEED-2 above.
+       const commit = (message) => {
+         hostGit(path, ["add", "-A"]);
+-        hostGit(path, ["commit", "-q", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
++        hostGit(path, ["commit", "-q", "--no-verify", "-m", message, "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+       };
+       if (mode === "chat") {
+         const userPath = join(path, "pipeline.user.yaml");
+@@ -6715,7 +6715,7 @@ test("the hook onboarding installs actually fires: blocks a push the gate would
+     mkdirSync(join(path, "project"), { recursive: true });
+     writeFileSync(join(path, "project", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: standing-approved\n");
+     hostGit(path, ["add", "-A"]);
+-    hostGit(path, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "manifest", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
++    hostGit(path, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-verify", "-m", "manifest", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+     const commit = hostGit(path, ["rev-parse", "HEAD"]);
+     const stdin = `refs/heads/main ${commit} refs/heads/main ${"0".repeat(40)}\n`;
+     const blocked = spawnSync(hookPath, ["origin", "https://example.invalid/repo.git"], { cwd: path, input: stdin, encoding: "utf8", timeout: 15000 });
+@@ -6763,7 +6763,7 @@ test("once an owned .gitignore's ask is fulfilled with ordinary tools, the evide
+     // A first commit -- the onboarding scaffold plus the now-repaired
+     // .gitignore -- stands in for the candidate a push signature would bind.
+     hostGit(path, ["add", "-A"]);
+-    hostGit(path, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-m", "onboarding scaffold", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
++    hostGit(path, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--no-verify", "-m", "onboarding scaffold", "-m", "AI-Assisted: true\nDispatch: stage-0 (elephant)"]);
+ 
+     // Act two: the shipped evidence/security producers' output shape,
+     // written as if that commit were already signed.
+diff --git a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+index 69adcfbf0..528c1be9d 100644
+--- a/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
++++ b/plugins/pipeline-core/lib/stage0-commit-footprint.mjs
+@@ -9,7 +9,7 @@
+  *   (a) touches a product path while no feature is active (the classification of GUARD-DEVPLAN-NO-ACTIVE-FEATURE, reused
+  *       through `devPlanGateVerdict`, not copied), or
+  *   (b) goes over the ADR-0101 bound (more than STAGE0_MAX_FILES non-exempt files or more than STAGE0_MAX_LINES changed
+- *       lines), counted with the exempt-path rule below, which is the tripwire's own (the tripwire imports it from here).
++ *       lines), counted with `isStage0CommitExemptPath` below: the tripwire's own exempt-path rule (which the tripwire imports from here) plus the Pipeline-generated governance files.
+  *
+  * NO EXEMPTION BY SIGNAL. Nothing here reads an environment variable, a message text or an agent-writable file to waive
+  * the check. The PO's signed candidate apply (the po-apply script) commits with `git commit --no-verify` in the PO's own
+@@ -60,6 +60,22 @@ export function isStage0ExemptPath(candidateRel, { allowPlainScratch = false } =
+   return false;
+ }
+ 
++// C68 D11 (R1, PO tile 2026-11-27): the files the Pipeline generates when it scaffolds a consumer project. A first scaffold commit
++// under `Dispatch: stage-0 (elephant)` (kickoff-design.md) carries them all, so the COMMIT-TIME check alone does not count them.
++const STAGE0_COMMIT_GOVERNANCE_ROOT_FILES = new Set(["agents.md", "claude.md", "gemini.md", ".gitignore", ".gitattributes"]);
++const STAGE0_COMMIT_GOVERNANCE_PREFIXES = ["architecture/"];
++
++/**
++ * The commit-time exempt-path rule: `isStage0ExemptPath` plus the Pipeline-generated governance files (AGENTS.md, CLAUDE.md,
++ * GEMINI.md, .gitignore and .gitattributes at the repository root, and everything under architecture/). Used only by
++ * `stage0Footprint`; the Edit-time tripwire keeps the shared `isStage0ExemptPath`. Product code, scripts and tests are never exempt.
++ */
++export function isStage0CommitExemptPath(candidateRel, options = {}) {
++  if (isStage0ExemptPath(candidateRel, options)) return true;
++  const norm = normalize(posix.normalize(String(candidateRel ?? "").replace(/\\/g, "/")));
++  return STAGE0_COMMIT_GOVERNANCE_ROOT_FILES.has(norm) || STAGE0_COMMIT_GOVERNANCE_PREFIXES.some((prefix) => norm.startsWith(prefix));
++}
++
+ /**
+  * Parse `git diff --cached --numstat -z --no-renames` output (records `added TAB deleted TAB path NUL`). A binary file
+  * reads `-` for both counts and counts as a file with no lines, as in the tripwire. Returns null for a malformed listing.
+@@ -85,7 +101,7 @@ export function stage0Footprint(entries) {
+   const touched = new Set();
+   let lines = 0;
+   for (const entry of entries) {
+-    if (isStage0ExemptPath(entry.path, { allowPlainScratch: true })) continue;
++    if (isStage0CommitExemptPath(entry.path, { allowPlainScratch: true })) continue;
+     touched.add(entry.path);
+     lines += entry.lines;
+   }
+diff --git a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+index c7486f73b..991db0015 100644
+--- a/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
++++ b/plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs
+@@ -373,6 +373,55 @@ test("a commit under another binding is not measured by the stage-0 check", () =
+   assert.doesNotMatch(result.stderr, /GIT-03-STAGE0/);
+ });
+ 
++// C68 D11 (R1, AC-239, PO tile 2026-11-27): the COMMIT-TIME check alone treats the Pipeline-generated governance files as exempt.
++const SCAFFOLD_SET = ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".gitignore", ".gitattributes", "architecture/baseline.json", "architecture/fitness-model.json", "architecture/map/application.md", "architecture/map/index.md", "architecture/map/inventory.json"];
++
++function writeScaffoldSet(dir) {
++  for (const rel of SCAFFOLD_SET) {
++    mkdirSync(join(dir, rel, ".."), { recursive: true });
++    writeFileSync(join(dir, rel), `${Array.from({ length: 30 }, (_, i) => `generated ${rel} ${i}`).join("\n")}\n`);
++  }
++}
++
++test("stage-0 commit: the measured consumer scaffold set (governance files and architecture/) commits under a stage-0 trailer", () => {
++  const { dir, commitStage0 } = stage0Fixture("stage0-scaffold", { activeFeature: false });
++  writeScaffoldSet(dir);
++  const admitted = commitStage0(SCAFFOLD_SET);
++  assert.equal(admitted.status, 0, admitted.stderr);
++});
++
++test("stage-0 commit: a product part over the bound next to the scaffold set is still refused, and the scaffold files are not counted", () => {
++  const { dir, git, commitStage0 } = stage0Fixture("stage0-scaffold-product", { activeFeature: true });
++  writeScaffoldSet(dir);
++  const products = ["a.js", "b.js", "c.js", "d.js"];
++  for (const name of products) writeFileSync(join(dir, name), "export const v = 1;\n");
++  const refused = commitStage0([...SCAFFOLD_SET, ...products]);
++  assert.notEqual(refused.status, 0);
++  assert.match(refused.stderr, /GIT-03-STAGE0-EXCEEDS-BOUND/);
++  assert.match(refused.stderr, /4 non-exempt file\(s\)/);
++  assert.equal(git("reset", "-q").status, 0);
++  writeFileSync(join(dir, "big.js"), `${Array.from({ length: 61 }, (_, i) => `export const v${i} = ${i};`).join("\n")}\n`);
++  const tooLong = commitStage0([...SCAFFOLD_SET, "big.js"]);
++  assert.notEqual(tooLong.status, 0);
++  assert.match(tooLong.stderr, /61 line\(s\)/);
++  assert.equal(git("reset", "-q").status, 0);
++  const within = commitStage0([...SCAFFOLD_SET, "a.js", "b.js", "c.js"]);
++  assert.equal(within.status, 0, within.stderr);
++});
++
++test("stage-0 commit: the governance exemption is exact (a nested AGENTS.md, a lookalike directory, a script or a test file is product)", async () => {
++  const { isStage0CommitExemptPath, isStage0ExemptPath } = await import("../lib/stage0-commit-footprint.mjs");
++  for (const rel of SCAFFOLD_SET) assert.equal(isStage0CommitExemptPath(rel), true, rel);
++  for (const rel of ["packages/a/AGENTS.md", "src/architecture/x.js", "architecture.js", "scripts/gen.mjs", "lib/x.test.mjs", "README.md", "package.json", ".gitignore.bak", "src/.gitignore"]) {
++    assert.equal(isStage0CommitExemptPath(rel), false, rel);
++  }
++  // The commit-time predicate extends the shared one and keeps its exemptions.
++  assert.equal(isStage0CommitExemptPath("docs/a.md"), true);
++  assert.equal(isStage0CommitExemptPath("scratch/a.js", { allowPlainScratch: true }), true);
++  // The shared predicate (the Edit-time tripwire's rule) is NOT widened.
++  for (const rel of SCAFFOLD_SET) assert.equal(isStage0ExemptPath(rel, { allowPlainScratch: true }), false, rel);
++});
++
+ test("upgrade and removal refuse a modified managed hook", () => {
+   const { dir } = freshRepo("modified");
+   const installed = install(dir);
+@@ -525,7 +574,7 @@ test("--install CLI: a typed refusal thrown by the install path is reported as i
+   }
+ });
+ 
+-if (completionCases.length !== 29) throw new Error("case completion count drift: expected 29, got " + completionCases.length);
++if (completionCases.length !== 32) throw new Error("case completion count drift: expected 32, got " + completionCases.length);
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
+   ? openCompletionDescriptor(devNull, "w")
+   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.mjs b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+new file mode 100644
+index 000000000..05bd54cd4
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/critic-delta-round.mjs
+@@ -0,0 +1,193 @@
++#!/usr/bin/env node
++// SPDX-License-Identifier: SUL-1.0
++/**
++ * critic-delta-round.mjs -- C68 D11 (R3/A2): the ONE route for a Critic delta round (round 2 and later).
++ *
++ * It orchestrates the verbs the route already has, in their order, and stops where a person must act:
++ *   1. critic-diagnostic-evidence.mjs     (skipped when the diagnostic file exists)
++ *   2. register-feature-package.mjs --add-diagnostic-evidence
++ *   3. the evidence commit                 PRINTED, never run
++ *   4. register-feature-package.mjs --write-delta-skeleton   (only when the input file is missing)
++ *   5. the two judgment fields             the Coordinator's: this driver never fills coordinatorImpactConfirmed or impactAmbiguous
++ *   6. register-feature-package.mjs --add-delta-request       (the verb names the invariant ids still missing; this driver never invents one)
++ *   7. the request commit                  PRINTED, never run
++ *   8. critic-dispatch-preflight.mjs with the arguments the verb printed
++ *
++ * Resumable: the state is observed, not stored. A rerun with the same command line skips what exists and is committed and stops at the next
++ * missing fact. `--confirm-full-round` is passed to the verb only when the caller gave it. Exit 0 = the preflight ran, 2 = unusable command
++ * line, 3 = stopped with the next step named, otherwise the preflight's own exit code.
++ *
++ * Usage: critic-delta-round.mjs --root <root> --spec <spec path> --log <specs/<feature>/evidence/NAME.log> --out <specs/<feature>/evidence/NAME.json>
++ *          --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] -- <diagnostic command ...>
++ */
++import { spawnSync } from "node:child_process";
++import { existsSync, readFileSync } from "node:fs";
++import { join, resolve } from "node:path";
++import { isDirectInvocation } from "../lib/entrypoint.mjs";
++
++export const DELTA_ROUND_SCHEMA = "pipeline.critic-delta-round.v1";
++const HERE = import.meta.dirname;
++const JUDGMENT_FIELDS = ["coordinatorImpactConfirmed", "impactAmbiguous"];
++const TRAILERS = ["AI-Assisted: true", "Dispatch: stage-0 (elephant)"];
++const USAGE = "critic-delta-round.mjs --root <root> --spec <spec path> --log <evidence .log> --out <evidence .json> --input <delta input.json> [--candidate <ref>] [--base <ref>] [--feature <id>] [--confirm-full-round] -- <diagnostic command ...>";
++
++function parseArgv(argv) {
++  const values = new Map();
++  const names = new Set(["root", "spec", "log", "out", "input", "candidate", "base", "feature"]);
++  const split = argv.indexOf("--");
++  const head = split < 0 ? argv : argv.slice(0, split);
++  const command = split < 0 ? [] : argv.slice(split + 1);
++  let confirm = false;
++  for (let i = 0; i < head.length; i++) {
++    const token = head[i];
++    if (token === "--confirm-full-round") { confirm = true; continue; }
++    const name = typeof token === "string" && token.startsWith("--") ? token.slice(2) : "";
++    if (!names.has(name) || values.has(name)) return { error: `unknown or duplicate argument ${token}` };
++    const value = head[++i];
++    if (typeof value !== "string" || value === "" || value.startsWith("--")) return { error: `${token} needs a value` };
++    values.set(name, value);
++  }
++  const missing = ["root", "spec", "log", "out", "input"].filter((name) => !values.has(name)).map((name) => `--${name}`);
++  if (command.length === 0) missing.push("-- <diagnostic command>");
++  if (missing.length > 0) return { error: `missing ${missing.join(", ")}` };
++  return { root: values.get("root"), spec: values.get("spec"), log: values.get("log"), out: values.get("out"), input: values.get("input"), candidate: values.get("candidate") ?? null, base: values.get("base") ?? null, feature: values.get("feature") ?? null, confirm, command };
++}
++
++export function defaultDeps(rootInput) {
++  const root = resolve(rootInput);
++  const git = (args) => spawnSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 30000 });
++  return {
++    run: (script, args) => { const r = spawnSync(process.execPath, [join(HERE, script), ...args], { encoding: "utf8", timeout: 600000, maxBuffer: 16 * 1024 * 1024 }); return { status: r.status ?? 1, stdout: r.stdout ?? "", stderr: r.stderr ?? "" }; },
++    exists: (path) => existsSync(join(root, path)),
++    readText: (path) => readFileSync(join(root, path), "utf8"),
++    dirtyPaths: (_root, paths) => {
++      const r = git(["status", "--porcelain", "--untracked-files=all", "--", ...paths]);
++      if (r.status !== 0) throw new Error("git status failed");
++      const changed = new Set(r.stdout.split("\n").filter(Boolean).map((line) => line.slice(3).replace(/^"|"$/gu, "")));
++      return paths.filter((path) => changed.has(path));
++    },
++    head: () => { const r = git(["rev-parse", "HEAD"]); return r.status === 0 ? r.stdout.trim() : null; },
++    resolveCommit: (_root, ref) => { const r = git(["rev-parse", "--verify", `${ref}^{commit}`]); return r.status === 0 ? r.stdout.trim() : null; },
++  };
++}
++
++const lastJson = (text) => {
++  for (const line of String(text ?? "").split("\n").map((entry) => entry.trim()).filter(Boolean).reverse()) {
++    try { const value = JSON.parse(line); if (value !== null && typeof value === "object") return value; } catch { /* not the JSON line */ }
++  }
++  return null;
++};
++const unique = (list) => [...new Set(list.filter((entry) => typeof entry === "string" && entry !== ""))];
++
++export async function runCriticDeltaRound({ argv, deps } = {}) {
++  const args = parseArgv(argv ?? []);
++  const result = (fields) => ({ schema: DELTA_ROUND_SCHEMA, ...fields });
++  if (args.error) return result({ status: "refused", step: "arguments", exitCode: 2, detail: `${args.error}; usage: ${USAGE}`, next: [] });
++  const { root, spec, log, out, input, candidate, base, feature, confirm, command } = args;
++  const d = deps ?? defaultDeps(root);
++  const stop = (step, fields) => result({ status: "stopped", step, exitCode: 3, ...fields });
++  const commitStep = (paths, message) => ({
++    paths, message, trailers: TRAILERS,
++    commands: [
++      `git add -f -- ${paths.join(" ")}`,
++      `git commit -F scratch/critic-delta-round-commit.txt -- ${paths.join(" ")}   (message file: the subject "${message}", a blank line, then the trailers ${TRAILERS.join(" and ")})`,
++    ],
++  });
++  const featureArgs = feature === null ? [] : ["--feature", feature];
++
++  // 1. the diagnostic
++  if (!d.exists(out)) {
++    const produced = d.run("critic-diagnostic-evidence.mjs", ["--root", root, "--spec", spec, "--log", log, "--out", out, ...(candidate ? ["--candidate", candidate] : []), ...(base ? ["--base", base] : []), "--", ...command]);
++    if (produced.status !== 0) {
++      const text = `${produced.stderr}\n${produced.stdout}`.trim();
++      if (/CDI-DIRTY-CANDIDATE/u.test(text)) {
++        const sha = (candidate && d.resolveCommit(root, candidate)) || candidate || "<the candidate commit>";
++        const checkout = `scratch/critic-candidate-${String(sha).replace(/[^a-z0-9]/giu, "").slice(0, 12)}`;
++        return stop("diagnostic", {
++          code: "CDI-DIRTY-CANDIDATE", detail: text.split("\n")[0],
++          next: [
++            `git worktree add --detach ${checkout} ${sha}`,
++            `node <plugin-root>/scripts/critic-diagnostic-evidence.mjs --root ${checkout} --spec ${spec} --log ${log} --out ${out} --candidate ${sha}${base ? ` --base ${base}` : ""} -- ${command.join(" ")}`,
++            `copy ${log} and ${out} from ${checkout} into this checkout under the same paths (do not edit them), remove the checkout with git worktree remove ${checkout}, then run this command again: it resumes at the registration`,
++          ],
++        });
++      }
++      return stop("diagnostic", { code: /^([A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+)/u.exec(text)?.[1] ?? "CDR-DIAGNOSTIC", detail: text.slice(0, 600), next: ["fix the cause named above and run this command again"] });
++    }
++  }
++
++  // 2/3. the registration and its evidence commit
++  const registered = d.run("register-feature-package.mjs", ["--root", root, "--add-diagnostic-evidence", out]);
++  const reg = lastJson(registered.stdout);
++  if (reg === null || reg.status === "refused" || registered.status !== 0) {
++    return stop("register-diagnostic", { code: reg?.code ?? "CDR-REGISTER", detail: String(reg?.reason ?? registered.stderr ?? "").slice(0, 600), next: ["fix the cause named above and run this command again"] });
++  }
++  // Just registered: the manifest, the artifact and the log are all uncommitted by definition. On a rerun only the artifact and the log decide:
++  // the manifest is dirty again after a later delta request, which belongs to the request commit and not to this one.
++  const evidenceDirty = reg.status === "diagnostic-added" ? [] : d.dirtyPaths(root, [out, log]);
++  const diagnosticPending = reg.status === "diagnostic-added" ? unique(reg.commitPaths) : unique(evidenceDirty.length > 0 ? [reg.manifestPath, ...evidenceDirty] : []);
++  if (diagnosticPending.length > 0) {
++    const step = commitStep(diagnosticPending, "chore(evidence): register the Critic diagnostic of the correction commit");
++    return stop("commit-diagnostic", { commitStep: step, next: [...step.commands, "then run this command again (the commit is yours: this driver never commits)"] });
++  }
++
++  // 4/5. the input file and the Coordinator's two judgments
++  if (!d.exists(input)) {
++    const written = lastJson(d.run("register-feature-package.mjs", ["--root", root, "--write-delta-skeleton", input, ...featureArgs]).stdout);
++    if (written?.status !== "delta-skeleton-written") {
++      return stop("skeleton", { code: written?.code ?? "CDR-SKELETON", detail: String(written?.reason ?? "the delta input skeleton could not be written").slice(0, 600), next: ["fix the cause named above and run this command again"] });
++    }
++  }
++  let values;
++  try { values = JSON.parse(d.readText(input)); } catch { values = null; }
++  if (values === null || typeof values !== "object" || Array.isArray(values)) {
++    return stop("judgment", { code: "CDR-INPUT-UNREADABLE", detail: `${input} is not a JSON object`, missing: [...JUDGMENT_FIELDS], next: [`repair ${input}`] });
++  }
++  const missingJudgment = JUDGMENT_FIELDS.filter((field) => typeof values[field] !== "boolean");
++  if (missingJudgment.length > 0) {
++    return stop("judgment", {
++      code: "CDR-JUDGMENT-MISSING", missing: missingJudgment,
++      detail: `${input} has no boolean value for ${missingJudgment.join(", ")}`,
++      next: [`set ${missingJudgment.join(" and ")} in ${input} yourself: they are the Coordinator's judgment and this driver never fills or defaults them`, "impactAmbiguous true makes the next round a FULL round over the whole feature range (the verb asks for --confirm-full-round)", "give every changed behaviour path its invariant ids in pathInvariantMap (the verb names the ones still missing in the next run), then run this command again"],
++    });
++  }
++
++  // 6/7. the delta request and its evidence commit
++  const added = d.run("register-feature-package.mjs", ["--root", root, "--add-delta-request", input, ...(confirm ? ["--confirm-full-round"] : []), ...featureArgs]);
++  const request = lastJson(added.stdout);
++  if (request === null || request.status === "refused") {
++    const code = request?.code ?? "CDR-DELTA-REQUEST";
++    if (code === "FPR-DELTA-INVARIANT-UNKNOWN") {
++      const missing = unique(request.missingPaths);
++      return stop("invariant-ids", { code, missing, detail: String(request.reason ?? "").slice(0, 600), next: [`add an invariant id for each of these paths to pathInvariantMap in ${input}, each as "<path>": ["<id>"] (letters, digits, dot, underscore, hyphen); this driver never invents one: ${missing.join(", ")}`, "then run this command again"] });
++    }
++    if (code === "FPR-DELTA-FULL-ROUND-UNCONFIRMED") {
++      return stop("full-round-unconfirmed", { code, detail: String(request.reason ?? "").slice(0, 600), next: [`impactAmbiguous is true in ${input}: the next round is a FULL round and the value cannot be taken back`, "if that is meant, run this command again with --confirm-full-round; otherwise set impactAmbiguous to false in the input"] });
++    }
++    return stop("delta-request", { code, detail: String(request?.reason ?? added.stderr ?? "").slice(0, 600), missing: unique(request?.missingPaths), next: ["fix the cause named above and run this command again"] });
++  }
++  const requestPaths = request.status === "delta-request-added" ? unique(request.commitPaths) : unique([request.manifestPath, request.deltaRequestPath]);
++  const requestPending = request.status === "delta-request-added" ? requestPaths : d.dirtyPaths(root, requestPaths);
++  if (requestPending.length > 0) {
++    const step = commitStep(requestPending, request.commitMessageHint ?? "chore(evidence): register the Critic delta request");
++    return stop("commit-delta-request", { commitStep: step, next: [...step.commands, "then run this command again (the commit is yours: this driver never commits)"] });
++  }
++
++  // 8. the dispatch preflight, with the arguments the verb printed and the real registration commit
++  const printed = Array.isArray(request.preflight?.arguments) ? request.preflight.arguments : [];
++  const head = d.head(root);
++  if (printed.length === 0 || !head) {
++    return stop("preflight", { code: "CDR-PREFLIGHT-ARGUMENTS", detail: "the registered request printed no preflight arguments, or HEAD is unreadable", next: [`run critic-dispatch-preflight.mjs --root ${root} --spec ${spec} --evidence ${out} --delta-request ${request.deltaRequestPath ?? "<the request path>"} --registration-commit <the request commit> with --base and --candidate of the request`] });
++  }
++  const filled = printed.map((arg) => (arg === "<root>" ? root : /^<the registered diagnostic evidence path/u.test(arg) ? out : /^<the commit that contains/u.test(arg) ? head : arg));
++  const preflight = d.run("critic-dispatch-preflight.mjs", filled);
++  const body = lastJson(preflight.stdout);
++  return result({ status: preflight.status === 0 ? "complete" : "stopped", step: "preflight", exitCode: preflight.status === 0 ? 0 : preflight.status, preflight: body, detail: preflight.status === 0 ? null : String(preflight.stderr || preflight.stdout).slice(0, 600), next: [] });
++}
++
++if (isDirectInvocation(import.meta.url)) {
++  const outcome = await runCriticDeltaRound({ argv: process.argv.slice(2) });
++  for (const line of outcome.next ?? []) console.error(`NEXT: ${line}`);
++  console.log(JSON.stringify(outcome));
++  process.exitCode = outcome.exitCode;
++}
+diff --git a/plugins/pipeline-core/scripts/critic-delta-round.test.mjs b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+new file mode 100644
+index 000000000..ee57b61fe
+--- /dev/null
++++ b/plugins/pipeline-core/scripts/critic-delta-round.test.mjs
+@@ -0,0 +1,196 @@
++// SPDX-License-Identifier: SUL-1.0
++// C68 D11 (R3/A2, AC-239): the Critic delta-round driver orchestrates the diagnostic, its registration, the delta skeleton and request and the
++// dispatch preflight, stops where a person must act with the missing facts named, never invents an id, never fills a judgment field, and never
++// commits. The verbs run through an injected seam here (no git, no producer); the real verbs have their own suites.
++import test from "node:test";
++import assert from "node:assert/strict";
++import { readFileSync } from "node:fs";
++import { spawnSync } from "node:child_process";
++import { runCriticDeltaRound, DELTA_ROUND_SCHEMA } from "./critic-delta-round.mjs";
++
++const ARGV = ["--root", "/r", "--spec", "specs/f/spec.md", "--log", "specs/f/evidence/d.log", "--out", "specs/f/evidence/d.json", "--input", "scratch/delta-input.json", "--candidate", "abc1234", "--base", "def5678", "--", "node", "--test", "x.test.mjs"];
++const SHA = "a".repeat(40);
++
++function seam({ files = {}, dirty = {}, verbs = {} } = {}) {
++  const calls = [];
++  const fs = { ...files };
++  const deps = {
++    run(script, args) {
++      calls.push({ script, args });
++      const verb = args.find((arg) => /^--(add-diagnostic-evidence|write-delta-skeleton|add-delta-request)$/u.test(arg)) ?? script;
++      const answer = verbs[verb] ?? { status: 0, stdout: "{}\n", stderr: "" };
++      return typeof answer === "function" ? answer(args, fs) : answer;
++    },
++    exists: (path) => Object.hasOwn(fs, path),
++    readText: (path) => fs[path],
++    dirtyPaths: (root, paths) => paths.filter((path) => dirty[path] === true),
++    head: () => SHA,
++    resolveCommit: (root, ref) => (ref === "abc1234" ? SHA.replace(/a/gu, "c") : null),
++  };
++  return { deps, calls, fs };
++}
++const json = (value, status = 0) => ({ status, stdout: `${JSON.stringify(value)}\n`, stderr: "" });
++const registered = (extra = {}) => json({ status: "diagnostic-added", manifestPath: "specs/f/lifecycle.json", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"], ...extra });
++const gitCommits = (calls) => calls.filter((call) => call.script === "git" || call.args.includes("commit"));
++
++test("CDR01 a fresh round produces and registers the diagnostic, then stops at the evidence commit and prints it without running it", async () => {
++  const { deps, calls } = seam({ verbs: { "--add-diagnostic-evidence": registered(), "critic-diagnostic-evidence.mjs": json({ schema: "pipeline.critic-diagnostic-production.v1" }) } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.schema, DELTA_ROUND_SCHEMA);
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "commit-diagnostic");
++  assert.equal(result.exitCode, 3);
++  assert.deepEqual(result.commitStep.paths, ["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"]);
++  assert.deepEqual(result.commitStep.trailers, ["AI-Assisted: true", "Dispatch: stage-0 (elephant)"]);
++  assert.ok(result.commitStep.commands.some((command) => command.startsWith("git commit -F ")), "the commit is printed");
++  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs", "register-feature-package.mjs"]);
++  assert.deepEqual(gitCommits(calls), [], "the driver never runs a git commit");
++  const producer = calls[0].args;
++  assert.deepEqual(producer.slice(producer.indexOf("--") + 1), ["node", "--test", "x.test.mjs"]);
++  assert.ok(producer.includes("--base") && producer.includes("--candidate"));
++});
++
++test("CDR02 a refused diagnostic with CDI-DIRTY-CANDIDATE is answered with the detached-checkout step for the candidate", async () => {
++  const { deps, calls } = seam({ verbs: { "critic-diagnostic-evidence.mjs": { status: 1, stdout: "", stderr: "CDI-DIRTY-CANDIDATE: HEAD is not the candidate" } } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "diagnostic");
++  assert.equal(result.code, "CDI-DIRTY-CANDIDATE");
++  const text = result.next.join("\n");
++  assert.match(text, /git worktree add --detach \S+ c{40}/u);
++  assert.match(text, /--root \S+ .*--candidate /u, "the same diagnostic command is printed for the checkout");
++  assert.match(text, /copy/u);
++  assert.deepEqual(calls.map((call) => call.script), ["critic-diagnostic-evidence.mjs"], "no registration is tried after a refused diagnostic");
++  assert.deepEqual(gitCommits(calls), []);
++});
++
++test("CDR03 any other diagnostic failure stops with the verb's own text and no registration", async () => {
++  const { deps, calls } = seam({ verbs: { "critic-diagnostic-evidence.mjs": { status: 1, stdout: "", stderr: "Unknown or duplicate argument" } } });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "diagnostic");
++  assert.match(result.detail, /Unknown or duplicate argument/u);
++  assert.equal(calls.length, 1);
++});
++
++test("CDR04 resumed after the evidence commit: an existing diagnostic is not produced again, and the skeleton stops at the two judgment fields it never fills", async () => {
++  const skeleton = `${JSON.stringify({ pathInvariantMap: { "src/a.mjs": [] } })}\n`;
++  const { deps, calls, fs } = seam({
++    files: { "specs/f/evidence/d.json": "{}" },
++    verbs: {
++      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", diagnosticPath: "specs/f/evidence/d.json" }),
++      "--write-delta-skeleton": (args, files) => { files["scratch/delta-input.json"] = skeleton; return json({ status: "delta-skeleton-written", changedPaths: ["src/a.mjs"] }); },
++    },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "judgment");
++  assert.deepEqual(result.missing, ["coordinatorImpactConfirmed", "impactAmbiguous"]);
++  assert.equal(fs["scratch/delta-input.json"], skeleton, "the input file is exactly what the verb wrote: a judgment is never filled");
++  assert.ok(!calls.some((call) => call.script === "critic-diagnostic-evidence.mjs"), "the existing diagnostic is not produced again");
++  assert.ok(!calls.some((call) => call.args.includes("--add-delta-request")), "the request is not tried before the judgments exist");
++});
++
++test("CDR05 a changed behaviour path without a registered id stops with the missing paths named and no id invented", async () => {
++  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
++  const { deps, calls, fs } = seam({
++    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input },
++    verbs: {
++      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++      "--add-delta-request": json({ status: "refused", code: "FPR-DELTA-INVARIANT-UNKNOWN", reason: "no invariant id", missingPaths: ["src/a.mjs", "src/b.mjs"], inputPath: "scratch/delta-input.json", field: "pathInvariantMap" }, 2),
++    },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "stopped");
++  assert.equal(result.step, "invariant-ids");
++  assert.deepEqual(result.missing, ["src/a.mjs", "src/b.mjs"]);
++  assert.match(result.next.join("\n"), /pathInvariantMap/u);
++  assert.equal(fs["scratch/delta-input.json"], input, "the input file is untouched: the driver names the ids it needs, a person supplies them");
++  assert.ok(!calls.some((call) => call.args.includes("--confirm-full-round")));
++});
++
++test("CDR06 an ambiguous impact stops at the cost question and --confirm-full-round is passed only when the caller gave it", async () => {
++  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: true, pathInvariantMap: {} })}\n`;
++  const verbs = {
++    "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++    "--add-delta-request": (args) => args.includes("--confirm-full-round")
++      ? json({ status: "delta-request-added", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", commitPaths: ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"], commitMessageHint: "chore(evidence): register the delta request" })
++      : json({ status: "refused", code: "FPR-DELTA-FULL-ROUND-UNCONFIRMED", reason: "impactAmbiguous is true" }, 2),
++  };
++  const files = { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input };
++  const refused = seam({ files, verbs });
++  const stopped = await runCriticDeltaRound({ argv: ARGV, deps: refused.deps });
++  assert.equal(stopped.step, "full-round-unconfirmed");
++  assert.ok(!refused.calls.some((call) => call.args.includes("--confirm-full-round")));
++  const confirmed = seam({ files, verbs });
++  const added = await runCriticDeltaRound({ argv: [...ARGV.slice(0, ARGV.indexOf("--")), "--confirm-full-round", ...ARGV.slice(ARGV.indexOf("--"))], deps: confirmed.deps });
++  assert.equal(added.step, "commit-delta-request");
++  assert.equal(added.commitStep.message, "chore(evidence): register the delta request");
++});
++
++test("CDR07 after the request commit the dispatch preflight runs with the printed arguments, the evidence and the real registration commit", async () => {
++  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: { "src/a.mjs": ["inv-a"] } })}\n`;
++  const preflight = { candidateCommit: "c".repeat(40), baseCommit: "b".repeat(40), deltaRequestPath: "specs/f/evidence/delta.json", arguments: ["--root", "<root>", "--spec", "specs/f/spec.md", "--evidence", "<the registered diagnostic evidence path of the candidate>", "--base", "b".repeat(40), "--candidate", "c".repeat(40), "--registration-commit", "<the commit that contains commitPaths>", "--delta-request", "specs/f/evidence/delta.json"] };
++  const { deps, calls } = seam({
++    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input },
++    verbs: {
++      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++      "--add-delta-request": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", preflight }),
++      "critic-dispatch-preflight.mjs": json({ schema: "pipeline.critic-dispatch-preflight.v1", decision: "admit" }),
++    },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.status, "complete");
++  assert.equal(result.exitCode, 0);
++  const run = calls.find((call) => call.script === "critic-dispatch-preflight.mjs");
++  assert.ok(run, "the preflight ran");
++  const at = (flag) => run.args[run.args.indexOf(flag) + 1];
++  assert.equal(at("--root"), "/r");
++  assert.equal(at("--evidence"), "specs/f/evidence/d.json");
++  assert.equal(at("--registration-commit"), SHA);
++  assert.equal(at("--delta-request"), "specs/f/evidence/delta.json");
++  assert.ok(!run.args.some((arg) => arg.startsWith("<")), "no placeholder is passed on");
++});
++
++test("CDR08 an uncommitted request is printed as a commit step, and the preflight is not run before it is committed", async () => {
++  const input = `${JSON.stringify({ coordinatorImpactConfirmed: true, impactAmbiguous: false, pathInvariantMap: {} })}\n`;
++  const { deps, calls } = seam({
++    files: { "specs/f/evidence/d.json": "{}", "scratch/delta-input.json": input },
++    // the manifest is dirty (the request was registered in it) but the diagnostic files are committed: that is the request commit, not the diagnostic one
++    dirty: { "specs/f/lifecycle.json": true, "specs/f/evidence/delta.json": true },
++    verbs: {
++      "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }),
++      "--add-delta-request": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", deltaRequestPath: "specs/f/evidence/delta.json", preflight: { arguments: [] } }),
++    },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "commit-delta-request");
++  assert.deepEqual(result.commitStep.paths, ["specs/f/lifecycle.json", "specs/f/evidence/delta.json"]);
++  assert.ok(!calls.some((call) => call.script === "critic-dispatch-preflight.mjs"));
++});
++
++test("CDR10 a rerun with the registered diagnostic still uncommitted stops at the diagnostic commit with the manifest and the dirty evidence files", async () => {
++  const { deps, calls } = seam({
++    files: { "specs/f/evidence/d.json": "{}" },
++    dirty: { "specs/f/lifecycle.json": true, "specs/f/evidence/d.json": true, "specs/f/evidence/d.log": true },
++    verbs: { "--add-diagnostic-evidence": json({ status: "already-registered", manifestPath: "specs/f/lifecycle.json" }) },
++  });
++  const result = await runCriticDeltaRound({ argv: ARGV, deps });
++  assert.equal(result.step, "commit-diagnostic");
++  assert.deepEqual(result.commitStep.paths, ["specs/f/lifecycle.json", "specs/f/evidence/d.json", "specs/f/evidence/d.log"]);
++  assert.ok(!calls.some((call) => call.args.includes("--write-delta-skeleton")));
++});
++
++test("CDR09 an unusable command line is refused with the usage and runs nothing; the driver source runs no git commit", async () => {
++  const { deps, calls } = seam();
++  const refused = await runCriticDeltaRound({ argv: ["--root", "/r"], deps });
++  assert.equal(refused.exitCode, 2);
++  assert.equal(refused.status, "refused");
++  assert.match(refused.detail, /--spec/u);
++  assert.equal(calls.length, 0);
++  const source = readFileSync(new URL("./critic-delta-round.mjs", import.meta.url), "utf8");
++  assert.doesNotMatch(source, /["']commit["']\s*[,\]]/u, "no spawn argument list names commit");
++  const cli = spawnSync(process.execPath, [new URL("./critic-delta-round.mjs", import.meta.url).pathname], { encoding: "utf8", timeout: 30000 });
++  assert.equal(cli.status, 2);
++  assert.match(cli.stdout, /pipeline\.critic-delta-round\.v1/u);
++});
+diff --git a/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs b/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs
+index 288ee86fb..e641d7ec3 100644
+--- a/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs
++++ b/plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs
+@@ -217,6 +217,12 @@ export async function repairStaleIgnoreEntry({
+     const column = finding?.StartColumn ?? finding?.column;
+     if (path === targetPath && rule === targetRule && column === targetColumn) matches.push(finding);
+   }
++  // C68 D11: when several live findings share the column, the line the reproduction gate names selects the one hit (the printed
++  // `--prepare-gate --line <n>` already carries it); without a line, or a line no hit is at, more than one match stays ambiguous.
++  if (matches.length > 1 && expectedLine !== undefined) {
++    const atLine = matches.filter((finding) => (typeof finding?.StartLine === "number" ? finding.StartLine : finding?.line) === expectedLine);
++    if (atLine.length === 1) matches.splice(0, matches.length, atLine[0]);
++  }
+   if (matches.length === 0) {
+     return { ok: false, reason: `no live finding currently matches ${targetPath}:${targetRule} column ${targetColumn} -- nothing to repair (rescan and re-check the diagnostic before retrying)` };
+   }
+diff --git a/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs b/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs
+index 42c359e8d..13beae41f 100644
+--- a/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs
++++ b/plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs
+@@ -26,7 +26,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
+ import { spawnSync } from "node:child_process";
+ import { name, CAPABILITY_CONTRACT_V2, gitleaksContentAuthorityLine, gitleaksConfigMissingResult, resolveGitleaksConfigPath, run } from "./gitleaks.mjs";
+ import { resolveTrustedSystemExecutable } from "../tool-identity.mjs";
+-import { repairStaleIgnoreEntry } from "../gitleaks-repair-ignore.mjs";
++import { parseArgv, repairStaleIgnoreEntry } from "../gitleaks-repair-ignore.mjs";
+ 
+ test("CAPABILITY_CONTRACT_V2 exists and is frozen", () => {
+   assert.ok(CAPABILITY_CONTRACT_V2, "CAPABILITY_CONTRACT_V2 export is missing");
+@@ -467,6 +467,86 @@ test("repairStaleIgnoreEntry() refuses when no entry matches path+rule+column+ol
+   }
+ });
+ 
++// C68 D11 (carried from D6 item 3): every hit gets its OWN repair selector. Two hits in one column, or two hits of one value, used to print
++// no hint for the second hit, or the same `--old-line` twice.
++async function nearMissFixture(prefix, staleFindings, liveFindings, { extraEntries = [] } = {}) {
++  const rootDir = mkdtempSync(join(tmpdir(), prefix));
++  const relPath = "backlog/fixture-multi.txt";
++  mkdirSync(join(rootDir, "backlog"), { recursive: true });
++  writeFileSync(join(rootDir, relPath), "fixture content\n");
++  writeFileSync(join(rootDir, ".gitleaksignore"), `${[...staleFindings.map((f) => gitleaksContentAuthorityLine({ File: relPath, RuleID: "fixture-rule", StartColumn: 4, ...f })), ...extraEntries].join("\n")}\n`);
++  const live = liveFindings.map((f) => ({ File: join(rootDir, relPath), RuleID: "fixture-rule", StartColumn: 4, Description: "fixture finding", ...f }));
++  const spySpawn = (cmd, args) => {
++    writeFileSync(args[args.indexOf("--report-path") + 1], JSON.stringify(live));
++    return { status: 0, stdout: "", stderr: "", error: null };
++  };
++  const result = await run({ rootDir, config: { binaryPath: join(rootDir, "unused-fake-gitleaks") }, spawnFn: spySpawn, timeoutMs: 5000 });
++  return { rootDir, relPath, result, spySpawn };
++}
++const oldLinesOf = (findings) => findings.map((finding) => [...finding.msg.matchAll(/--old-line (\d+)/gu)].map((m) => Number(m[1])));
++
++test("C68 D11: two hits in one column with different values each print their own repair selector (the second is not silent)", async () => {
++  const { rootDir, result } = await nearMissFixture("gitleaks-two-values-",
++    [{ StartLine: 3, Secret: "fixture-secret-value-a" }, { StartLine: 7, Secret: "fixture-secret-value-b" }],
++    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-b" }]);
++  try {
++    assert.equal(result.status, "FINDINGS");
++    assert.equal(result.findings.length, 2);
++    assert.deepEqual(oldLinesOf(result.findings), [[3, 3], [7, 7]], "each hit names the stale entry that carries ITS value, in both printed commands that take --old-line");
++    assert.match(result.findings[0].msg, /--line 40 /);
++    assert.match(result.findings[1].msg, /--line 50 /);
++    // Every printed selector set is one the repair CLI accepts (parseArgv is the CLI's own closed grammar).
++    for (const finding of result.findings) {
++      const commands = [...finding.msg.matchAll(/node plugins\/pipeline-core\/scripts\/gitleaks-repair-ignore\.mjs (.*?--reviewed-value-file scratch\/reviewed-domain\.txt)/gu)].map((m) => m[1]);
++      assert.equal(commands.length, 3);
++      for (const command of commands) assert.doesNotThrow(() => parseArgv(command.split(" ").map((token) => token.replace(/^'|'$/gu, ""))), command);
++    }
++  } finally { rmSync(rootDir, { recursive: true, force: true }); }
++});
++
++test("C68 D11: two hits of one value claim two different stale entries, never the same --old-line twice", async () => {
++  const { rootDir, result } = await nearMissFixture("gitleaks-one-value-",
++    [{ StartLine: 3, Secret: "fixture-secret-value-a" }, { StartLine: 7, Secret: "fixture-secret-value-a" }],
++    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-a" }]);
++  try {
++    assert.equal(result.findings.length, 2);
++    const [first, second] = oldLinesOf(result.findings).map((lines) => new Set(lines));
++    assert.equal(first.size, 1);
++    assert.equal(second.size, 1);
++    assert.notEqual([...first][0], [...second][0], "the two hits must not name the same entry");
++    assert.deepEqual([...first, ...second].sort((a, b) => a - b), [3, 7]);
++  } finally { rmSync(rootDir, { recursive: true, force: true }); }
++});
++
++test("C68 D11: an entry that already suppresses one hit exactly is not offered as the stale entry of another hit", async () => {
++  const { rootDir, result } = await nearMissFixture("gitleaks-claimed-",
++    [{ StartLine: 40, Secret: "fixture-secret-value-a" }],
++    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-a" }]);
++  try {
++    assert.equal(result.ignored.findingCount, 1);
++    assert.equal(result.findings.length, 1);
++    assert.equal(result.findings[0].msg, "fixture finding", "no stale entry is left for the second hit, so it stays a plain finding");
++  } finally { rmSync(rootDir, { recursive: true, force: true }); }
++});
++
++test("C68 D11: the repair takes the hit the gate names when two live findings share one column (the printed selector is accepted)", async () => {
++  const { rootDir, relPath, spySpawn } = await nearMissFixture("gitleaks-repair-two-",
++    [{ StartLine: 3, Secret: "fixture-secret-value-a" }, { StartLine: 7, Secret: "fixture-secret-value-b" }],
++    [{ StartLine: 40, Secret: "fixture-secret-value-a" }, { StartLine: 50, Secret: "fixture-secret-value-b" }]);
++  try {
++    const common = { rootDir, path: relPath, rule: "fixture-rule", column: 4, spawnFn: spySpawn, binaryPath: join(rootDir, "unused-fake-gitleaks") };
++    const ambiguous = await repairStaleIgnoreEntry({ ...common, oldLine: 3 });
++    assert.equal(ambiguous.ok, false, "without a line to name the hit the repair still refuses as ambiguous");
++    assert.match(ambiguous.reason, /ambiguous/);
++    const second = await repairStaleIgnoreEntry({ ...common, oldLine: 7, expectedLine: 50 });
++    assert.equal(second.ok, true, second.reason);
++    assert.equal(second.newLine, 50);
++    const first = await repairStaleIgnoreEntry({ ...common, oldLine: 3, expectedLine: 40 });
++    assert.equal(first.ok, true, first.reason);
++    assert.equal(first.newLine, 40);
++  } finally { rmSync(rootDir, { recursive: true, force: true }); }
++});
++
+ // ===============================================================================================
+ // Environment-gated reproduction -- real gitleaks + a real detached-worktree cross-branch fixture
+ // ===============================================================================================
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+index 4b20f21ed..d396ee964 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.mjs
+@@ -355,6 +355,19 @@ export function writeCriticRoundLineage({ root, packetId } = {}, deps = {}) {
+   return Object.freeze({ status: "not-written", code, detail: String(outcome?.reason ?? "the lineage write produced no verdict").slice(0, 2000), packetId: packetId ?? null });
+ }
+ 
++/**
++ * C68 D11 (X10): what an earlier finalize of this packet left behind, for the refusal of a replay. Read-only (the lineage probe runs with
++ * `dryRun`, it writes nothing) and it never throws: null means nothing is known (the packet was never consumed, or the probe failed).
++ */
++export function recordedRoundOutcome({ root, packetId } = {}, deps = {}) {
++  try {
++    const probe = (deps.addCriticReviewLineageFn ?? addCriticReviewLineage)({ root, packetId, dryRun: true });
++    if (probe?.status === "already-registered" && typeof probe.lineagePath === "string") return Object.freeze({ status: "recorded", lineagePath: probe.lineagePath, manifestPath: probe.manifestPath });
++    if (probe?.status === "lineage-registrable") return Object.freeze({ status: "consumed-unregistered" });
++  } catch { /* the refusal keeps its plain text */ }
++  return null;
++}
++
+ /** Complete one fresh session against its *pre-existing* prelaunch admission. */
+ export function finalizeSessionCriticReview(options, deps = {}) {
+   const preflight = (deps.preflightCriticDispatchFn ?? preflightCriticDispatch)(options.preflightInput);
+@@ -383,6 +396,13 @@ export function finalizeSessionCriticReview(options, deps = {}) {
+     const cause = typeof error?.code === "string" && /^[A-Z0-9-]+$/u.test(error.code) ? error.code : undefined;
+     const failure = new SessionCriticFinalizerError("SCF-PRELAUNCH-ADMISSION");
+     if (cause !== undefined) { failure.cause = cause; failure.message = `Session Critic finalization is invalid (admission cause: ${cause}).`; }
++    // C68 D11 (X10): a replay stays refused; the refusal names what the first run already recorded.
++    const earlier = recordedRoundOutcome({ root, packetId }, deps);
++    if (earlier !== null) {
++      // Short and path-free on purpose: the CLI prints only the first 200 characters of a message with paths redacted; the paths travel in `recordedLineage`.
++      failure.recordedLineage = earlier.status === "recorded" ? earlier : Object.freeze({ ...earlier, command: `register-feature-package.mjs --root <root> --add-review-lineage --packet ${packetId}` });
++      failure.message = `${failure.message} This round was already finalized and no repeated finalize is needed; ${earlier.status === "recorded" ? "its recorded lineage is the result (see recordedLineage)" : "its lineage is not registered yet (see recordedLineage.command)"}.`;
++    }
+     throw failure;
+   }
+   const packet = admitted.packet;
+@@ -844,6 +864,7 @@ export function runSessionCriticFinalizerCli(argv, deps = {}) {
+         status: "rejected",
+         code: typed ? error.code : "SCF-INTERNAL",
+         ...(detail === null ? {} : { detail }),
++        ...(typed && error.recordedLineage !== undefined ? { recordedLineage: error.recordedLineage } : {}), // C68 D11 (X10): a replay names the lineage the first run recorded
+       }),
+     });
+   }
+diff --git a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+index 17e5b4924..f41e37047 100644
+--- a/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
++++ b/plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs
+@@ -1630,6 +1630,47 @@ test("Cut A (3) a record bound to anything else, an expired record, and a replay
+   } finally { cleanup(fx); }
+ });
+ 
++// C68 D11 (X10): a replay of the finalize preflight stays refused (Cut A (1) and (3) above pin that); the refusal names the lineage the first run recorded.
++test("C68 D11 X10 a replay stays refused with SCF-PRELAUNCH-ADMISSION and names the recorded lineage as the usable result", async () => {
++  const { describeCliError } = await import("./session-critic-finalizer.mjs");
++  const fx = fixture();
++  try {
++    const request = preadmitted(fx, { packetId: "9b".repeat(16) });
++    assert.equal(finalizeRaw(request, { readOriginalSourceReturnFn: originStub() }).status, "completed");
++    const probes = [];
++    const recorded = (probe) => ({ addCriticReviewLineageFn: (input) => { probes.push(input); return probe; } });
++    const replay = (probe) => { try { finalizeRaw(request, { readOriginalSourceReturnFn: originStub(), ...recorded(probe) }); } catch (error) { return error; } return null; };
++    const known = replay({ status: "already-registered", manifestPath: "specs/f/lifecycle.json", lineagePath: "specs/f/evidence/critic-lineage-1.json", packetId: "9b".repeat(16) });
++    assert.ok(known instanceof SessionCriticFinalizerError, "the replay is still refused");
++    assert.equal(known.code, "SCF-PRELAUNCH-ADMISSION");
++    assert.match(known.message, /already finalized/u);
++    assert.match(known.message, /no repeated finalize is needed/u);
++    // What the CLI prints is the first 200 characters of the message with paths redacted, so the sentence must survive that and the path travels in recordedLineage.
++    assert.match(describeCliError(known), /no repeated finalize is needed/u);
++    assert.match(describeCliError(known), /recordedLineage/u);
++    assert.deepEqual(known.recordedLineage, { status: "recorded", lineagePath: "specs/f/evidence/critic-lineage-1.json", manifestPath: "specs/f/lifecycle.json" });
++    assert.equal(probes.length, 1);
++    assert.equal(probes[0].dryRun, true, "the probe writes nothing");
++    assert.equal(probes[0].packetId, "9b".repeat(16));
++    // Consumed but not registered yet: the refusal names the registration command instead of a path it does not have.
++    const pending = replay({ status: "lineage-registrable", manifestPath: "specs/f/lifecycle.json" });
++    assert.equal(pending.code, "SCF-PRELAUNCH-ADMISSION");
++    assert.match(pending.message, /no repeated finalize is needed/u);
++    assert.match(describeCliError(pending), /no repeated finalize is needed/u);
++    assert.match(pending.recordedLineage.command, /--add-review-lineage --packet 9b9b/u);
++    assert.equal(pending.recordedLineage.status, "consumed-unregistered");
++    // A packet that was never consumed (the probe refuses) keeps the plain refusal text.
++    const never = replay({ status: "refused", code: "FPR-LINEAGE-NOT-CONSUMED" });
++    assert.equal(never.code, "SCF-PRELAUNCH-ADMISSION");
++    assert.doesNotMatch(never.message, /no repeated finalize/u);
++    assert.equal(never.recordedLineage, undefined);
++    // A probe that throws never changes the refusal.
++    const broken = (() => { try { finalizeRaw(request, { readOriginalSourceReturnFn: originStub(), addCriticReviewLineageFn: () => { throw new Error("boom"); } }); } catch (error) { return error; } return null; })();
++    assert.equal(broken.code, "SCF-PRELAUNCH-ADMISSION");
++    assert.equal(broken.recordedLineage, undefined);
++  } finally { cleanup(fx); }
++});
++
+ test("Cut A (4) a bound Source record completes with the receipt unchanged and states origin source, not native attestation", () => {
+   const fx = fixture();
+   try {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+index da20a6360..5654c5598 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md
+@@ -123,6 +123,13 @@ To continue a course after its first Critic round (takeover of an old batch, lin
+ delta request, refusal codes), follow the section
+ "Continuing a Critic course after the first round (PF-94)" in `skills/critic-review/SKILL.md`.
+ 
++A delta round (round 2 and later) has ONE route: `node <plugin-root>/scripts/critic-delta-round.mjs --root <root> --spec <spec> --log <evidence log>
++--out <evidence file> --input <delta input json> [--candidate <ref>] [--base <ref>] [--confirm-full-round] -- <diagnostic command>`. It runs the
++diagnostic, registers it, writes the delta skeleton, adds the delta request and runs the dispatch preflight, and it stops at each point where
++a person must act: it prints the evidence commits and never runs them, names the invariant ids still missing (it never invents one), leaves
++`coordinatorImpactConfirmed` and `impactAmbiguous` to the Coordinator, and answers `CDI-DIRTY-CANDIDATE` with the detached-checkout step. Run
++the same command again after each stop; it observes what exists and resumes.
++
+ The guard creates `slice-queue.json` itself from the first productive dispatch
+ whose prompt opens with a generated binding carrying `itemDelivery`; without
+ one it refuses `SQ-DELIVERY-COURSE-ABSENT`. Generate it, never hand-write it:
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md b/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
+index f2af06c82..8d3155cd7 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md
+@@ -52,6 +52,11 @@ through the installed hooks. A commit creates no plan approval; implementation
+ paths still require the approved lifecycle, and protected authority changes
+ retain their exact integration authorization.
+ 
++The installed `commit-msg` hook measures a `Dispatch: stage-0 (elephant)` commit against the ADR-0101 bound (3 files, 60 changed lines).
++For that commit alone the files the Pipeline generates do not count: `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.gitignore` and
++`.gitattributes` at the repository root, and everything under `architecture/`. A scaffolding commit made of those files passes; product
++code, scripts and tests stay bounded, so a commit that adds them as well is refused when that product part alone is over the bound.
++
+ Neither `kickoff apply` nor `kickoff promote apply` (`applyOnboardingKickoff`/
+ `applyOnboardingKickoffPromotion`, `lib/onboarding-continuity.mjs`) ever
+ touches Git — by design, the same as the onboarding transaction referenced
