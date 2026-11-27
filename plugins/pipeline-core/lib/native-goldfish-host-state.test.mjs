@@ -1319,6 +1319,55 @@ const cases = [
     assert.equal(heals().every(name=>!JSON.parse(readFileSync(join(abandoned,name,'heal.json'),'utf8')).healed.some(row=>row.producerId==='native-goldfish')),true);
   })},
 
+  // C67-TN1B (AC-175, toil T37): the terminal routes of a native Goldfish dispatch retire that dispatch's armed registry member through the settled-member retire, in the same call.
+  { id: "NGHS36TN1", name: "C67-TN1B cancel --started retires the armed member of THAT dispatch in the same call (pending state retained aside); a refused cancel, a repeat and another settled dispatch's member change nothing", run: () => fixture(({ root }) => {
+    const { repository } = d177Setup(root);
+    const sar = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
+    const members = () => { const record = JSON.parse(readFileSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"), "utf8")); return record.members.map((entry) => JSON.parse(readFileSync(join(repository.commonDir, String(entry.memberRef.path).replace(/^\.git\//u, "")), "utf8"))); };
+    const phases = () => members().map((member) => member.phase).sort();
+    const pendingDir = join(repository.commonDir, "agent-pipeline/run/native-goldfish-host-commit"), abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
+    const slicesIn = (dir) => readdirSync(dir).filter((name) => name.startsWith("pending-")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")).delivery.sliceId).sort();
+    assert.deepEqual(phases(), ["armed", "armed"]);
+    // RIGHT is settled in the queue but its member was never retired (the state the verb exists for): the cancel of LEFT must not touch it.
+    const governed = resolveGovernedItemQueue({ root }), raw = JSON.parse(readFileSync(governed.workingPath, "utf8")), right = raw.slices.find((row) => row.id === "RIGHT");
+    right.state = "cancelled"; right.holdReason = "fixture: settled elsewhere"; right.cancelClass = "budget"; writeFileSync(governed.workingPath, `${JSON.stringify(raw, null, 2)}\n`);
+    // A cancel that is refused (no --started) retires nothing, and says nothing about a member.
+    const refused = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "not yet", cancelClass: "budget" });
+    assert.equal(refused.code, "SQ-ITEM-CANCEL-STARTED"); assert.equal(refused.memberRetire, undefined); assert.deepEqual(phases(), ["armed", "armed"]);
+    const cancelled = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "its Goldfish stopped", started: true, cancelClass: "budget" });
+    assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled)); assert.equal(cancelled.memberRetire?.status, "retired", JSON.stringify(cancelled));
+    assert.deepEqual(phases(), ["armed", "released"], "only the member of the cancelled dispatch is released");
+    assert.deepEqual(slicesIn(pendingDir), ["RIGHT"], "LEFT's pending state left the live namespace");
+    const asides = readdirSync(abandoned).filter((name) => name.endsWith("-settled-pending"));
+    assert.equal(asides.length, 1); assert.deepEqual(slicesIn(join(abandoned, asides[0])), ["LEFT"], "and is retained aside, never deleted");
+    // A repeat is a no-op: nothing armed, nothing retired, no refusal.
+    const again = sar("retire-settled-members", "--root", root, "--reason", "again", "--dispatch-id", "LEFT");
+    assert.equal(again.code, 0, JSON.stringify(again.result)); assert.equal(again.result.status, "nothing-to-retire"); assert.deepEqual(phases(), ["armed", "released"]);
+    // The selector works both ways: RIGHT's own dispatch retires RIGHT's member and nothing else.
+    const mine = sar("retire-settled-members", "--root", root, "--reason", "settled elsewhere", "--dispatch-id", "RIGHT");
+    assert.equal(mine.result.status, "members-retired", JSON.stringify(mine.result)); assert.deepEqual(mine.result.retired.map((row) => row.dispatchId), ["RIGHT"]); assert.deepEqual(phases(), ["released", "released"]);
+  }) },
+  // C67-TN1B: the recovery route (goldfish-host-commit-recover apply) retires the member of the dispatch it just landed.
+  { id: "NGHS36TN2", name: "C67-TN1B goldfish-host-commit-recover plan names the member retire and apply releases the landed dispatch's armed member after the commit (pending state retained aside); the commit stands", run: () => fixture(({ root }) => {
+    const { original, repository, runtime } = d177Setup(root, false);
+    const left = d177Item(runtime, root, original, "LEFT", "change", original.criterionLocator); assert.equal(left.prepared.ok, true, JSON.stringify(left.prepared));
+    const members = () => { const record = JSON.parse(readFileSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"), "utf8")); return record.members.map((entry) => JSON.parse(readFileSync(join(repository.commonDir, String(entry.memberRef.path).replace(/^\.git\//u, "")), "utf8")).phase); };
+    assert.deepEqual(members(), ["armed"]);
+    const recover = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/goldfish-host-commit-recover.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, json: JSON.parse(run.stdout) }; };
+    writeFileSync(join(root, "src/change.mjs"), "export const value='recovered';\n");
+    const planned = recover("plan", "--root", root, "--dispatch-id", "LEFT");
+    assert.equal(planned.json.status, "ready", JSON.stringify(planned.json)); assert.match(String(planned.json.memberRetire), /retire-settled-members/u);
+    assert.deepEqual(members(), ["armed"], "plan is read-only");
+    const applied = recover("apply", ...planned.json.next.slice(3));
+    assert.equal(applied.code, 0, JSON.stringify(applied.json)); assert.equal(applied.json.status, "committed", JSON.stringify(applied.json)); assert.equal(applied.json.memberRetire?.status, "retired", JSON.stringify(applied.json));
+    assert.deepEqual(members(), ["released"]);
+    assert.match(spawnSync("git", ["-C", root, "log", "-1", "--format=%B"], { encoding: "utf8" }).stdout, /Dispatch: LEFT \(goldfish\)/u, "the commit stands");
+    const abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
+    assert.equal(readdirSync(abandoned).filter((name) => name.endsWith("-settled-pending")).length, 1);
+    // A repeat with the explicit binding (the pending state is retained aside now) is a no-op: already recovered, nothing armed, no refusal.
+    const repeated = recover("apply", "--root", root, "--dispatch-id", "LEFT", "--allowed-path", "src/change.mjs", "--expect-sha256", "0".repeat(64));
+    assert.notEqual(repeated.json.memberRetire?.status, "refused"); assert.deepEqual(members(), ["released"]);
+  }) },
   { id: "NGHS37", name: "a refused dispatch leaves no member and no queue row and names its dirty paths; a slice integrated by its Dispatch commit or cancelled with --started stops holding its item; cancel needs no bound session (PF-55, D51)", run: () => fixture(({ root }) => {
     const controller=createGovernanceScopeController({hostStateRoot:join(root,'fixture-host')});const plan=controller.planDecision({rootDir:root,decision:'enroll',by:'fixture explicit course'});assert.equal(controller.applyDecision(plan,{activate:true,planSha256:plan.planSha256}).state,'active');
     const original=prepareApprovedItemCourseFixture({root});

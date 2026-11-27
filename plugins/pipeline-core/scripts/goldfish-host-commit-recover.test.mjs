@@ -107,6 +107,18 @@ test("apply: exactly one commit, three trailers last, pointer to the stop failur
   } finally { cleanup(root); }
 });
 
+test("C67-TN1B: plan names the registry member retire, and apply reports it beside the commit (a repository without a registry retires nothing and the commit stands)", () => {
+  const { root } = fixture();
+  try {
+    const planned = run(root, "plan").json;
+    assert.match(String(planned.memberRetire), /retire-settled-members --dispatch-id/u);
+    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--expect-sha256", planned.next[planned.next.indexOf("--expect-sha256") + 1]);
+    assert.equal(applied.status, 0, applied.stderr + JSON.stringify(applied.json));
+    assert.equal(applied.json.status, "committed"); assert.equal(commitCount(root), 2, "the commit stands");
+    assert.equal(applied.json.memberRetire?.status, "nothing-to-retire", JSON.stringify(applied.json.memberRetire));
+  } finally { cleanup(root); }
+});
+
 test("K-32: a framework route folder ([...slug], (group)) lands literally; a sibling a glob would match is not committed", () => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ghcr-k32-")));
   try {

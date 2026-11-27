@@ -4,6 +4,7 @@
 import { nativeManagedDigest, nativeManagedFault, nativeManagedCurrentOwner, readNativeManagedInventory } from "./native-managed-authority-support.mjs";
 import { withSessionAuthorityBoundary, refreshSourceOwnedDispatchAuthorityMember, inspectSourceOwnedSessionAuthorityProducerRecord, inspectSourceOwnedSessionAuthorityMemberRecord, healSessionAuthorityDrift } from "./session-authority-registry.mjs";
 import { planSettledPending } from "./settled-pending-plan.mjs";
+import { retireDispatchMember } from "./routine-repair.mjs";
 import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
 import { mkdirSync, realpathSync, renameSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -36,8 +37,10 @@ export function cancelUnstartedGovernedItemSlice({root,sliceId,reason,started=fa
     const governed=resolveGovernedItemQueue({root:physical});
     if(governed.status!=='required')return governed.status==='refused'?governed:{status:'refused',code:'SQ-ITEM-CANCEL-NO-COURSE',reason:'no governed item queue exists for the approved feature'};
     const repository=inspectSignedDescriptorCustodyRepository(physical),location=sliceQueueLocation({root:physical,planDir:dirname(governed.path)});
-    return retryWhileSessionAuthorityLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{
-      entered.value=true;
+    // C67-TN1B: the native dispatches whose reservation this cancel settled; each one's armed registry member is retired AFTER the boundary below closed.
+    const settledDispatches=new Map();
+    const result=retryWhileSessionAuthorityLockHeld(entered=>withSessionAuthorityBoundary({repository},boundary=>{
+      entered.value=true;settledDispatches.clear();
       // D51 (3): no bound session is required. Cancelling only releases (nothing of the slice is
       // delivered), and neither the agent's shell nor the PO's terminal ever carries a session binding.
       const source=readSliceQueueSource(location,{maxBytes:SLICE_QUEUE_MAX_BYTES}),raw=parseStrictJson(source.bytes.toString('utf8'));
@@ -60,6 +63,7 @@ export function cancelUnstartedGovernedItemSlice({root,sliceId,reason,started=fa
         raw.slices.push(orphanRow);
         if(!validateSliceQueue(raw).ok)throw nativeManagedFault('item-course-orphan-row-invalid');
         writeGovernedQueue(location,source,raw);
+        if(typeof state.binding?.dispatchId==='string')settledDispatches.set(state.binding.dispatchId,[named.relativePath]);
         return {status:'cancelled',code:'SQ-ITEM-CANCELLED',sliceId,cancelClass:classVerdict.cancelClass,released:[],queuePath:governed.path,started:true,orphan:true,
           note:'the queue had no row for this started slice; it was re-created as cancelled from the dispatch state on the caller\'s word that no Goldfish runs for it, so its reservation no longer blocks and its write scope is no longer protected'};
       }
@@ -79,9 +83,22 @@ export function cancelUnstartedGovernedItemSlice({root,sliceId,reason,started=fa
       for(const other of raw.slices)if((other.dependsOn??[]).includes(sliceId)){other.dependsOn=other.dependsOn.filter(id=>id!==sliceId);released.push(other.id);}
       if(!validateSliceQueue(raw).ok)throw nativeManagedFault('item-course-cancelled-queue-invalid');
       writeGovernedQueue(location,source,raw);
+      for(const entry of native)if(entry.relativePath.startsWith('pending-')&&entry.value?.delivery?.sliceId===sliceId&&typeof entry.value.binding?.dispatchId==='string')settledDispatches.set(entry.value.binding.dispatchId,[...(settledDispatches.get(entry.value.binding.dispatchId)??[]),entry.relativePath]);
       return {status:'cancelled',code:'SQ-ITEM-CANCELLED',sliceId,cancelClass:classVerdict.cancelClass,released,queuePath:governed.path,
         ...(hasNativeState||hasAgyState?{started:true,note:'a started slice was cancelled on the caller\'s word that no Goldfish runs for it; its reservation no longer blocks and its write scope is no longer protected'}:{})};
     }));
+    // C67-TN1B (toil T37): the cancel settled the reservation, so the member that stayed armed is retired for THAT dispatch only (the TN2 settled-member retire, in a fresh
+    // process after the boundary closed). Best effort: a refusal is reported here and the cancel stands. An AGY reservation (hasAgyState) names no native member.
+    if(result?.status==='cancelled'&&settledDispatches.size){
+      const outcomes=[...settledDispatches].map(([dispatchId,names])=>{
+        const outcome=retireDispatchMember({root:physical,dispatchId,reason:`slice-queue cancel --started of ${sliceId}: ${reason.trim()}`.slice(0,500)});
+        // The retire moved those pending states aside in another process; this process's owner forgets them, as it does when its own integration step retires one.
+        if(outcome.status==='retired'){const owner=nativeAuthorityOwner(repository);for(const name of names)owner.operations.delete(name);}
+        return outcome;
+      });
+      result.memberRetire=outcomes.find(outcome=>outcome.status!=='retired')??outcomes[0];
+    }
+    return result;
   }catch(error){return {status:'refused',code:error.code??'SQ-ITEM-CANCEL-UNAVAILABLE',reason:error.reason??error.message,...(typeof error.repair==='string'?{repair:error.repair}:{})};}
 }
 

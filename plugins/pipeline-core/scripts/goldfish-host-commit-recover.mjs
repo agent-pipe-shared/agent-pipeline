@@ -33,6 +33,7 @@ import { runningGoldfishDispatches, scopesTouch } from "../lib/running-goldfish-
 import { hostCommitWaitCommand, readNativeGoldfishStopOutcome } from "../lib/native-goldfish-stop-outcome.mjs";
 import { attestedInputPath, readAttestedBriefingBlock, runAttestedRequest } from "./dispatch-record-write.mjs";
 import { integratedResultCovers } from "./agy-native-integrate.mjs";
+import { retireDispatchMember } from "../lib/routine-repair.mjs";
 
 export const PLAN_SCHEMA = "pipeline.goldfish-host-commit-recover-plan.v1";
 const DISPATCH_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u;
@@ -396,7 +397,8 @@ export function plan(options) {
     result.recordNote = "no dispatch record is written; add --briefing <file> --handback <file> to also write the typed orchestrator-attested record (not host-observed evidence)";
   }
   if (result.status === "ready") {
-    result.messagePath = `scratch/commit-msg/${dispatchId}.txt`;
+    result.memberRetire = `apply also retires the armed registry member of this dispatch once the commit settled its reservation (session-authority-repair.mjs retire-settled-members --dispatch-id ${dispatchId}); a refusal is reported as memberRetire and never undoes the commit`;
+    result.messagePath =`scratch/commit-msg/${dispatchId}.txt`;
     const sealed = recordOnly ? [] : paths;
     result.planSha256 = sha(JSON.stringify({ dispatchId, head: headSha, paths: sealed, stopFailure, message: buildMessage({ dispatchId, stopFailure }),
       ...(recordOnly ? { landed } : {}),
@@ -450,7 +452,14 @@ function clearHints(planned) {
   try { clearNativeGoldfishStopFailures({ commonDir: resolveGitCommonDir(planned.root), dispatchId: planned.dispatchId }); } catch { /* a stale hint is never worth failing a recovery */ }
 }
 
+/** C67-TN1B (toil T37): the dispatch's own commit exists, so its reservation is settled by commit; the member it left armed is retired for THAT dispatch only
+ * (best effort, reported as `memberRetire`; the commit and the record stand whatever it answers). */
 function landRecord(planned, commit, committedResult) {
+  const landed = landRecordOnly(planned, commit, committedResult);
+  return { ...landed, memberRetire: retireDispatchMember({ root: planned.root, dispatchId: planned.dispatchId, reason: `goldfish-host-commit-recover apply landed ${commit}: its reservation is settled by that commit` }) };
+}
+
+function landRecordOnly(planned, commit, committedResult) {
   if (!planned.record) { clearHints(planned); return committedResult; }
 
   // Record route: the commit exists now, so the typed record is written for exactly that commit by the one writer that

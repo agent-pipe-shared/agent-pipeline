@@ -48,6 +48,8 @@
 //               integrated, integrated by commit or cancelled, read from the pending states and the queue; a dispatch record judged alive vetoes). Under the
 //               registry lock the member is released (its prior record retained in a `-settled-members` aside) after its pending state moved to a retained
 //               `-settled-pending` aside; a member the producer still refuses gets its pending state back. Every other member is untouched. Needs --reason.
+//               C67-TN1B: `--dispatch-id <id>` limits it to the members of that one dispatch (its reservation rows name them by binding digest); the terminal routes
+//               (slice-queue cancel --started, take-over, goldfish-host-commit-recover apply) run exactly that right after they settled the reservation.
 //
 // Prints one JSON result. Exit 0: inspected | healed | moved-aside | nothing-to-retire | taken-over | nothing-to-take-over | members-retired. Exit 2: refused (typed SAR-* code).
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
@@ -89,7 +91,7 @@ export function sessionAuthorityRepairCommand(root, verb = "inspect") {
 
 // Each verb's own assertion flag and value flags (FB3-PF-55: release-lock, wait).
 const ASSERTION = { "move-aside": "no-goldfish-running", "retire-orphan": "no-goldfish-running", "release-lock": "no-pipeline-running", "take-over": "no-other-session-running" };
-const VALUES = { inspect: ["root"], "inspect-aside": ["root", "aside"], heal: ["root"], "move-aside": ["root", "reason"], "retire-orphan": ["root", "reason"], "release-lock": ["root", "reason"], wait: ["root", "timeout"], "take-over": ["root", "from", "reason", "class"], "retire-settled-members": ["root", "reason"] };
+const VALUES = { inspect: ["root"], "inspect-aside": ["root", "aside"], heal: ["root"], "move-aside": ["root", "reason"], "retire-orphan": ["root", "reason"], "release-lock": ["root", "reason"], wait: ["root", "timeout"], "take-over": ["root", "from", "reason", "class"], "retire-settled-members": ["root", "reason", "dispatch-id"] };
 const validReason = (reason) => typeof reason === "string" && reason.trim() !== "" && reason.length <= 500 && !/[\u0000-\u001f\u007f]/u.test(reason);
 const validAside = (name) => typeof name === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(name) && !name.includes("..");
 const validSession = (session) => typeof session === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(session);
@@ -113,6 +115,7 @@ function parse(argv) {
   if (verb === "retire-orphan" && (flags["no-goldfish-running"] !== true || !validReason(flags.reason)))
     return { error: "retire-orphan needs --no-goldfish-running (you assert that no Goldfish or other authority operation runs: the whole registry moves aside once more, retained) and --reason \"<one line>\"" };
   if (verb === "retire-settled-members" && !validReason(flags.reason)) return { error: "retire-settled-members needs --reason \"<one line>\" (it retires only members whose dispatch is settled, read from state; nothing is deleted)" };
+  if (verb === "retire-settled-members" && flags["dispatch-id"] !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,95}$/u.test(flags["dispatch-id"])) return { error: "--dispatch-id needs one dispatch id (a safe token: letters, digits, . _ -)" };
   if (verb === "release-lock" && (flags["no-pipeline-running"] !== true || !validReason(flags.reason)))
     return { error: "release-lock needs --no-pipeline-running (you assert that no Pipeline process runs for this repository) and --reason \"<one line>\"" };
   if (verb === "take-over" && (flags["no-other-session-running"] !== true || !validSession(flags.from) || !validReason(flags.reason)))
@@ -395,7 +398,7 @@ function takeOver(repository, root, from, reason, cancelClass) {
   const cancelled = [], refused = [];
   for (const sliceId of slices) {
     const result = cancelUnstartedGovernedItemSlice({ root, sliceId, reason: `take-over from session ${from}: ${reason}`, started: true, cancelClass });
-    (result.status === "cancelled" ? cancelled : refused).push({ sliceId, code: result.code, ...(result.reason ? { reason: result.reason } : {}), ...(result.status === "cancelled" ? { cancelClass: result.cancelClass } : {}) });
+    (result.status === "cancelled" ? cancelled : refused).push({ sliceId, code: result.code, ...(result.reason ? { reason: result.reason } : {}), ...(result.status === "cancelled" ? { cancelClass: result.cancelClass } : {}), ...(result.memberRetire ? { memberRetire: result.memberRetire } : {}) });
   }
   const dir = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-take-over`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -420,12 +423,15 @@ function nativeInFlightMembers(repository) {
  * aside (the producer's own reconcile closes over the smaller namespace only without it), then the member is released under the registry lock; a member the
  * producer refuses to release gets its pending state back. Nothing is deleted.
  */
-function retireSettledMembers(repository, root, reason) {
+function retireSettledMembers(repository, root, reason, dispatchId = null) {
   const before = new Set(markers(repository));
   let liveness = null;
   try { liveness = readDispatchRecordLiveness(root).records; } catch { liveness = null; }
   const reservations = reservationReport(repository, root);
-  const plan = planSettledMembers({ members: nativeInFlightMembers(repository), reservations, liveness });
+  // C67-TN1B: with --dispatch-id only the members of THAT dispatch are considered (selected by their binding digest through its reservation rows), before anything moves.
+  const named = (member) => reservations.some((row) => row.bindingSha256 === member.bindingSha256 && (row.dispatchId === dispatchId || row.sliceId === dispatchId));
+  const members = nativeInFlightMembers(repository).filter((member) => dispatchId === null || named(member));
+  const plan = planSettledMembers({ members, reservations, liveness });
   if (!plan.retire.length) return { status: "nothing-to-retire", retired: [], keptMembers: plan.kept };
   const pendingDir = join(repository.commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
   const aside = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-settled-pending`);
@@ -516,7 +522,7 @@ export function runSessionAuthorityRepair(argv, out = (text) => process.stdout.w
     return emit({ ...taken, retained: markers(repository).filter((name) => !before.has(name)), ...inspect(repository, root, { scratch }) }, taken.status === "refused" ? 2 : 0);
   }
   if (parsed.verb === "retire-settled-members") {
-    try { return emit(retireSettledMembers(repository, root, parsed.flags.reason.trim()), 0); }
+    try { return emit(retireSettledMembers(repository, root, parsed.flags.reason.trim(), parsed.flags["dispatch-id"] ?? null), 0); }
     catch (error) { return emit(error?.code === "SDC-LOCK-HELD" ? lockRefusal(error, root) : { status: "refused", code: "SAR-UNAVAILABLE", reason: short(error) }, 2); }
   }
   // C33-T22: both verbs that move the registry aside look BEFORE they move. A held binding refuses (nothing moves); retire-orphan with no orphan changes nothing.

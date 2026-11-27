@@ -88,6 +88,14 @@ function governedRow(root, sliceId) {
   // `workingPath`; `path` stays the tracked handover copy, which a dispatch no longer writes.
   return JSON.parse(readFileSync(governed.workingPath, "utf8")).slices.find((row) => row.id === sliceId);
 }
+// C67-TN1B: settles a slice in the governed queue file the way a cancel does, without the cancel route (which retires the member as well).
+function settleInQueue(root, sliceId) {
+  const governed = resolveGovernedItemQueue({ root });
+  assert.equal(governed.status, "required", JSON.stringify(governed));
+  const raw = JSON.parse(readFileSync(governed.workingPath, "utf8")), row = raw.slices.find((entry) => entry.id === sliceId);
+  row.state = "cancelled"; row.holdReason = "fixture: settled without a route"; row.cancelClass = "budget";
+  writeFileSync(governed.workingPath, `${JSON.stringify(raw, null, 2)}\n`);
+}
 function repair(...argv) {
   let text = "";
   const code = runSessionAuthorityRepair(argv, (chunk) => { text += chunk; });
@@ -1027,7 +1035,8 @@ const cases = [
   { id: "SAS26", name: "C67-TN2 retire-settled-members retires the armed member of a cancelled dispatch (pending state retained aside) and keeps the member of an open one; the registry still reads and a second run finds nothing", run: () => fixture(({ root }) => {
     const { repository, dispatch } = course(root);
     assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
-    assert.equal(cancelUnstartedGovernedItemSlice({ root, sliceId: "ITEM-AC-1", reason: "its Goldfish stopped", started: true, cancelClass: "budget" }).status, "cancelled");
+    // C67-TN1B: the cancel route now retires the member itself, so this case settles the reservation in the queue file only (the state a member is left in by a route that retires nothing).
+    settleInQueue(root, "ITEM-AC-1");
     assert.equal(dispatch("ITEM-AC-2", "DELIVER-AC-2", "native-tool-two").ok, true);
     // The repair runs in its own process: this one's native authority owner still remembers the pending state it scanned, and refuses a registry without it.
     const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
@@ -1042,6 +1051,35 @@ const cases = [
     const abandoned = join(repository.commonDir, "agent-pipeline/session-authority-abandoned");
     assert.ok(done.result.retained.some((name) => name.endsWith("-settled-members")) && readdirSync(join(abandoned, done.result.retained.find((name) => name.endsWith("-settled-pending")))).some((name) => name.startsWith("pending-")), JSON.stringify(done.result.retained));
     assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "again").result.status, "nothing-to-retire");
+  }) },
+  { id: "SAS26TN1", name: "C67-TN1B retire-settled-members --dispatch-id retires only the named dispatch's settled member, a dispatch that names no member changes nothing, and take-over retires the members of the slices it cancels", run: () => fixture(({ root }) => {
+    const { repository, dispatch } = course(root);
+    const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
+    const inFlight = () => fresh("inspect", "--root", root).result.registry.producers.find((row) => row.producerId === "native-goldfish").inFlight;
+    assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
+    settleInQueue(root, "ITEM-AC-1");
+    assert.equal(dispatch("ITEM-AC-2", "DELIVER-AC-2", "native-tool-two").ok, true);
+    settleInQueue(root, "ITEM-AC-2");
+    assert.equal(inFlight(), 2);
+    assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "x", "--dispatch-id", "../x").result.code, "SAR-ARGS", "the selector is one safe token");
+    const unknown = fresh("retire-settled-members", "--root", root, "--reason", "none", "--dispatch-id", "DELIVER-NONE");
+    assert.equal(unknown.result.status, "nothing-to-retire", JSON.stringify(unknown.result)); assert.equal(inFlight(), 2);
+    const one = fresh("retire-settled-members", "--root", root, "--reason", "the first dispatch is settled", "--dispatch-id", "DELIVER-AC-2");
+    assert.equal(one.result.status, "members-retired", JSON.stringify(one.result)); assert.deepEqual(one.result.retired.map((row) => row.dispatchId), ["DELIVER-AC-2"]);
+    assert.equal(inFlight(), 1, "the other settled dispatch's member stays armed");
+    assert.equal(fresh("retire-settled-members", "--root", root, "--reason", "again", "--dispatch-id", "DELIVER-AC-2").result.status, "nothing-to-retire");
+    assert.deepEqual(fresh("retire-settled-members", "--root", root, "--reason", "the rest").result.retired.map((row) => row.dispatchId), ["DELIVER-AC-1"]);
+    assert.equal(readdirSync(join(repository.commonDir, "agent-pipeline/session-authority-abandoned")).filter((name) => name.endsWith("-settled-pending")).length, 2);
+  }) },
+  { id: "SAS26TN2", name: "C67-TN1B take-over (cancels the started slices of a session through the ordinary started cancel) leaves their members released and names the retire per slice", run: () => fixture(({ root }) => {
+    const { dispatch } = course(root);
+    const fresh = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("./session-authority-repair.mjs", import.meta.url)), ...argv], { encoding: "utf8" }); return { code: run.status, result: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
+    assert.equal(dispatch("ITEM-AC-1", "DELIVER-AC-1", "native-tool-one").ok, true);
+    const native = () => fresh("inspect", "--root", root).result.registry.producers.find((row) => row.producerId === "native-goldfish");
+    assert.equal(native().inFlight, 1);
+    const taken = fresh("take-over", "--root", root, "--from", "native-session-one", "--no-other-session-running", "--reason", "that session ended", "--class", "budget");
+    assert.equal(taken.result.status, "taken-over", JSON.stringify(taken.result)); assert.equal(taken.result.cancelled[0].memberRetire?.status, "retired", JSON.stringify(taken.result));
+    assert.equal(native().inFlight, 0);
   }) },
   { id: "SAS27", name: "C67-TN2 (T31) SAR-BINDING-HELD names the digest the release needs and the read-only command that prints it", run: () => fixture(({ root }) => {
     const { repository } = course(root);

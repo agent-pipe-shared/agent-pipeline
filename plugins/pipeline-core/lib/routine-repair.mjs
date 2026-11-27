@@ -248,6 +248,29 @@ export function planSettledMembers({ members, reservations, liveness } = {}) {
 }
 
 /**
+ * C67-TN1B (toil T37): the single-dispatch entry the terminal routes of a native Goldfish dispatch (cancel --started, take-over, the recovery commit) call right
+ * after they settled its reservation: it runs the TN2 settled-member retire for THAT dispatch only (`retire-settled-members --dispatch-id`), in a fresh process
+ * (this process's native authority owner remembers the pending states it scanned and would refuse the registry once one moved aside) and after the route's own
+ * registry boundary closed. Best effort, never throws and never undoes the route: the result is `{status: retired | nothing-to-retire | kept | refused, reason?}`.
+ * A repeat finds nothing armed and is `nothing-to-retire`. `spawn(script, args, cwd)` is the one test seam.
+ */
+export function retireDispatchMember({ root, dispatchId, reason, spawn = boundedSpawn } = {}) {
+  try {
+    if (typeof root !== "string" || typeof dispatchId !== "string" || !validRoutineReason(reason)) return { status: "refused", reason: "the member retire needs a root, a dispatch id and one line of reason" };
+    const run = spawn(SAR, ["retire-settled-members", "--root", root, "--reason", reason.trim(), "--dispatch-id", dispatchId], root);
+    const json = parseJson(run.stdout);
+    const kept = Array.isArray(json?.keptMembers) ? json.keptMembers : [];
+    if (json?.status === "members-retired") return { status: "retired", retired: (Array.isArray(json.retired) ? json.retired : []).map((row) => row.memberId) };
+    if (json?.status === "nothing-to-retire") return kept.length ? { status: "kept", reason: String(kept[0].reason).slice(0, 240) } : { status: "nothing-to-retire" };
+    return { status: "refused", reason: short(json?.reason ?? (run.stderr || "the retire reported nothing readable")), ...(typeof json?.code === "string" ? { code: json.code } : {}) };
+  } catch (error) { return { status: "refused", reason: short(error) }; }
+}
+function boundedSpawn(script, args, cwd) {
+  const r = spawnSync(process.execPath, [script, ...args], { cwd, encoding: "utf8", shell: false, maxBuffer: 1 << 26, timeout: 120_000 });
+  return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+}
+
+/**
  * C67-TN2 (toil T37), pure: the dispatch records with NO owner claim (`no-owner-claim`, judged unjudgeable for ever, counted as running by
  * `proveNothingInFlight`) whose reservation is settled. A record of an open, unreadable or unknown reservation is kept.
  */
