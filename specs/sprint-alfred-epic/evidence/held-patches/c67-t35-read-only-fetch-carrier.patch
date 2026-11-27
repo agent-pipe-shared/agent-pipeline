@@ -1,0 +1,136 @@
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+index af1c8b08d..4be10cc07 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs
+@@ -180,6 +180,10 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
+   if (isShippedPipelineAgentType(type) && ["consult-advisor", "critic", "plan-verifier", "readiness-reviewer"].includes(bareType)) return null;
+   if (transport === "codex" && type === "explorer") return null;
+   if (transport === "direct" && type === "Explore") return null;
++  // C67 T35 (AC-175): the Claude `web-fetch` agent type carries only the WebFetch tool (no write, no shell), so, like a direct `Explore`, it is an
++  // admitted read-only carrier. Exact spelling, direct transport only; its model is judged by the `read` duty in lib/dispatch-model-enforcement.mjs
++  // (a named model is required, any configured selector is admitted). Everything else not named here keeps this refusal.
++  if (transport === "direct" && type === "web-fetch") return null;
+   if (["pipeline-core:goldfish-deep", "pipeline-core:goldfish-implementor", "pipeline-core:goldfish-mechanic"].includes(type)) return null;
+   // C20 G20-47 (live Antigravity greenfield 2026-11-07): the Antigravity host refuses an agent name with a colon ("must start
+   // with a letter or digit and contain only letters, digits, '_', '-', and '.'"), so a native Goldfish can only be named bare.
+@@ -187,7 +191,7 @@ export function writeCapableCarrierAdmission({ subagentType, transport = "direct
+   // the Pipeline carriers (lib/agy-native-goldfish.mjs already treats both spellings alike); Claude and Codex keep the
+   // namespaced form, where a bare name could be a project's own agent.
+   if (transport === "antigravity" && ["goldfish-deep", "goldfish-implementor", "goldfish-mechanic", "image-generator"].includes(type)) return null;
+-  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor; on Antigravity prepare the call first, references/antigravity-native-dispatch.md), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
++  return { code: "DISPATCH-WRITE-CARRIER-REQUIRED", message: `a write-capable dispatch requires a pipeline-core Goldfish or Critic carrier; ${type === "" ? "no agent type was named" : `${JSON.stringify(type)} is not a shipped Pipeline role, and a runner-native type carries no read-only guarantee`}; repair: for a read-only review dispatch a shipped read-only role (pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor; on Antigravity prepare the call first, references/antigravity-native-dispatch.md; for read-only research a direct Explore call, or the direct web-fetch agent type to read one documentation page, each with the tool-layer \`model\` parameter), for implementation a shipped pipeline-core:goldfish-* role (on Antigravity the bare goldfish-implementor, goldfish-mechanic or goldfish-deep: the host refuses a colon in an agent name), and dispatch its generated or required role briefing; the Antigravity prepare command is \`node <plugin-root>/scripts/antigravity-native-dispatch-prepare.mjs prepare --root <repo> --request <file>\`; on Codex run \`node <plugin-root>/scripts/codex-native-dispatch-prepare.mjs prepare --root <repo> --briefing scratch/<briefing>.md\` first, then spawn_agent with the arguments it prints (G20-63)` };
+ }
+ 
+ export function briefingRouteRefusal(route) {
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+index 148bf812c..7d41a6fab 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs
+@@ -145,7 +145,43 @@ register("C30G-M16 a dispatch the hook admits consumes a count exception once, a
+   assert.ok(/consumed/u.test(second.stderr), second.stderr.slice(0, 400));
+ });
+ 
+-assert.equal(cases.length, 7,"the dispatch-model hook corpus must register seven cases");
++// C67 T35 (AC-175): the Claude `web-fetch` agent type has only the WebFetch tool, so it is an admitted read-only carrier exactly like a
++// direct `Explore`: it needs a named model (the tool-layer `model` parameter) and is never a write carrier. Every other type is unchanged.
++register("T35 a direct web-fetch dispatch with a named model is admitted by both dispatch tools; without a model it is refused DISPATCH-MODEL-MISSING naming the model parameter", () => {
++  for (const tool_name of ["Task", "Agent"]) {
++    const admitted = run({ tool_name, tool_input: { subagent_type: "web-fetch", model: "sonnet", description: "read one page", prompt: "Fetch the official documentation page and report what it says about X." } });
++    assert.equal(admitted.code, ALLOW, `${tool_name}: ${admitted.stderr.trim().slice(0, 300)}`);
++    assert.ok(!admitted.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), `${tool_name}: ${admitted.stderr.trim().slice(0, 300)}`);
++    const missing = run({ tool_name, tool_input: { subagent_type: "web-fetch", description: "read one page", prompt: "Fetch the official documentation page and report what it says about X." } });
++    assert.equal(missing.code, BLOCK, `${tool_name}: ${missing.stderr.trim().slice(0, 300)}`);
++    assert.ok(missing.stderr.includes("DISPATCH-MODEL-MISSING"), missing.stderr.trim().slice(0, 300));
++    assert.ok(missing.stderr.includes("`model`"), missing.stderr.trim().slice(0, 300));
++    assert.ok(missing.stderr.includes("web-fetch serves duty.read"), missing.stderr.trim().slice(0, 300));
++  }
++});
++register("T35 a near-miss spelling, general-purpose, fork, Plan and a Workflow web-fetch stay refused as write carriers", () => {
++  for (const subagent_type of ["Web-Fetch", "webfetch", "web_fetch", "WebFetch", "web-fetch ", "pipeline-core:web-fetch", "general-purpose", "fork", "Plan"]) {
++    const { code, stderr } = run({ tool_name: "Agent", tool_input: { subagent_type, model: "sonnet", description: "read one page", prompt: "Fetch the official documentation page and report." } });
++    assert.equal(code, BLOCK, `${JSON.stringify(subagent_type)}: ${stderr.trim().slice(0, 300)}`);
++    assert.ok(stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), `${JSON.stringify(subagent_type)}: ${stderr.trim().slice(0, 300)}`);
++  }
++  const workflow = run({ tool_name: "Workflow", tool_input: { script: `
++    agent({ agentType: 'web-fetch', prompt: 'Fetch a page and report.' })
++  ` } });
++  assert.equal(workflow.code, BLOCK, workflow.stderr.trim().slice(0, 300));
++  assert.ok(workflow.stderr.includes("DISPATCH-WRITE-CARRIER-REQUIRED"), workflow.stderr.trim().slice(0, 300));
++});
++register("T35 the carrier policy admits web-fetch on the direct transport only and the refusal names it among the admitted read-only carriers", async () => {
++  const { writeCapableCarrierAdmission } = await import("./guard-dispatch-host-support.mjs");
++  assert.equal(writeCapableCarrierAdmission({ subagentType: "web-fetch", transport: "direct" }), null);
++  for (const transport of ["workflow", "codex", "antigravity"]) assert.equal(writeCapableCarrierAdmission({ subagentType: "web-fetch", transport })?.code, "DISPATCH-WRITE-CARRIER-REQUIRED", transport);
++  const refusal = writeCapableCarrierAdmission({ subagentType: "general-purpose", transport: "direct" });
++  assert.equal(refusal.code, "DISPATCH-WRITE-CARRIER-REQUIRED");
++  assert.match(refusal.message, /web-fetch/u);
++  assert.match(refusal.message, /pipeline-core:critic, readiness-reviewer, plan-verifier or consult-advisor/u);
++});
++
++assert.equal(cases.length, 10,"the dispatch-model hook corpus must register ten cases");
+ const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined ? openSync(devNull, "w") : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);
+ const completionCases = cases.map((entry, index) => ({ ...entry, id: `GDM${String(index + 1).padStart(2, "0")}` }));
+ registerTestCaseCompletion({ cases: completionCases, fd: completionFd, maxBytes: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_MAX_BYTES ?? "65536") });
+diff --git a/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs b/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
+index ab6bcc8f2..d5c410161 100644
+--- a/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
++++ b/plugins/pipeline-core/lib/dispatch-model-enforcement.mjs
+@@ -29,8 +29,16 @@ export function antigravityNativeTierForTaskRoute(taskRoute, routeSource = regis
+   return route ? route.nativeTier : null;
+ }
+ 
+-/** Plugin agent types that exist to serve exactly one configured duty. */
++/**
++ * Agent types that exist to serve exactly one configured duty. All but `web-fetch` are plugin agent types.
++ * C67 T35 (AC-175): the Claude built-in `web-fetch` type (spelled exactly so, never namespaced) has only the WebFetch tool; it reads one
++ * documentation page and cannot write or run a shell, so it is an admitted read-only carrier like a direct `Explore`
++ * (hooks/guard-dispatch-host-support.mjs writeCapableCarrierAdmission). It serves the `read` duty: a missing model is refused
++ * DISPATCH-MODEL-MISSING naming that duty's selector, any configured selector is admitted, and one other than the duty's own only warns
++ * (DISPATCH-MODEL-DUTY-MISMATCH, the MP-05/MP-07 escalation shape). Antigravity looks the namespaced form up, so this key never reaches it.
++ */
+ const AGENT_TYPE_DUTIES = Object.freeze({
++  "web-fetch": ["read"],
+   "pipeline-core:afk-claude-worker": ["read"],
+   "pipeline-core:goldfish-implementor": ["implement"],
+   "pipeline-core:goldfish-mechanic": ["mechanic"],
+diff --git a/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs b/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
+index d23d26749..20b1dd21a 100644
+--- a/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
++++ b/plugins/pipeline-core/lib/dispatch-model-enforcement.test.mjs
+@@ -455,3 +455,36 @@ test("DME-X9 the host commit accepts the model and effort of a dispatch admitted
+   const unreadable = configuredRecordRoute("/fixture-root", { routeSource: routes(), exceptionStore: { ok: false, code: "store-unverifiable" } });
+   assert.deepEqual(unreadable(v4("FEATURE-A-1", "fable", "max")), { model: false, effort: false });
+ });
++
++// C67 T35 (AC-175): the Claude `web-fetch` agent type reads one documentation page and has no write tool. It is a read-only carrier like
++// `Explore`; it serves the configured `read` duty, so a missing model is told that duty's selector and not the implementation default.
++test("DME-T35a a web-fetch dispatch without a model is refused DISPATCH-MODEL-MISSING, naming the model parameter and the read duty's selector", () => {
++  for (const model of [undefined, "", null]) {
++    const result = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model, routeSource: routes() });
++    assert.equal(result.ok, false);
++    assert.equal(result.findings[0].code, "DISPATCH-MODEL-MISSING");
++    assert.match(result.findings[0].message, /web-fetch serves duty\.read = "haiku"/u);
++    assert.doesNotMatch(result.findings[0].message, /implementation work uses/u);
++    assert.match(dispatchModelRefusalText(result), /pass the tool-layer `model` parameter/iu);
++  }
++});
++
++test("DME-T35b a web-fetch dispatch with a configured model is admitted: the read selector silently, another configured selector with the duty-mismatch warning, an unrouted model refused", () => {
++  const read = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "haiku", routeSource: routes() });
++  assert.equal(read.ok, true);
++  assert.equal(read.warnings, undefined);
++  const other = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "sonnet", routeSource: routes() });
++  assert.equal(other.ok, true);
++  assert.equal(other.warnings[0].code, "DISPATCH-MODEL-DUTY-MISMATCH");
++  assert.match(other.warnings[0].message, /web-fetch serves duty\.read/u);
++  const unrouted = evaluateDispatchModel({ runner: "claude", subagentType: "web-fetch", model: "fable", routeSource: routes() });
++  assert.equal(unrouted.findings[0].code, "DISPATCH-MODEL-UNROUTED");
++});
++
++test("DME-T35c a near-miss spelling of web-fetch is not the duty-bound type and keeps the implementation default", () => {
++  for (const subagentType of ["Web-Fetch", "webfetch", "web_fetch", "pipeline-core:web-fetch"]) {
++    const result = evaluateDispatchModel({ runner: "claude", subagentType, model: undefined, routeSource: routes() });
++    assert.equal(result.findings[0].code, "DISPATCH-MODEL-MISSING", subagentType);
++    assert.match(result.findings[0].message, /implementation work uses duty\.implement/u, subagentType);
++  }
++});
