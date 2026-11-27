@@ -72,6 +72,19 @@ A read-only mapping of all 83 findings against the five batch-one commits
   - 74: the kickoff apply contract is shortened but still in the onboarding
     guide; the reader asked to retarget the row link first, then move it.
 
+PO tiles on the four partial findings (2026-11-27, second round):
+
+6. **Finding 8:** the `GEMINI.md` refresh paragraph shrinks to the SETUP link;
+   the agy-imported pin test that quotes it changes with it (held route).
+7. **Finding 16:** the onboarding guide's consent retelling shrinks to a pointer
+   to SETUP step 0; the step 0 link the install test pins stays.
+8. **Finding 50:** accepted by the documentation owner; the size rules stay in
+   `docs/usage.md`, marked "In the `0.7.0` line" and placed last, so they stay
+   inside the reviewed set.
+9. **Finding 74:** the kickoff apply contract moves to
+   `docs/onboarding-recovery.md`; the `kickoff-required` row link is retargeted
+   first.
+
 The mapping is mechanical: it records whether the asked change is present, not
 whether a reader would now be satisfied. A `resolved` status in a later
 disposition still names its batch commit per finding; nothing here is a
