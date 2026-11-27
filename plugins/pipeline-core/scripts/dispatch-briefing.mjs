@@ -5,7 +5,7 @@ import { existsSync, lstatSync, mkdirSync, realpathSync, writeFileSync } from "n
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { renderPointerPrompt } from "../lib/briefing-file-reference.mjs";
-import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
+import { ANTIGRAVITY_NATIVE_MODELS, BRIEFING_BUILD_SCHEMA, BriefingPackageRefusal, BriefingRefusal, COMMAND_CHECK_PREFIX, DISPATCH_REFUSAL_SCHEMA, DOCUMENT_CHECK_PREFIX, USAGE, assertPackagePathsExist, budgetDecision, cliArguments, cliHelp, defaultIntegratedSliceIds, defaultRegistryLock, deliversModuleSlice, directInvocation, inspectSpecJourneys, listDirectoryFiles, moduleDispatchScope, observeCurrentPlanApprovalForCalibration, collectBriefingPackageProblems, estimateFloor, packageAdvisories, parseBindingArgv, readPrdModules, readRepoFile, refuse, renderGoldfishBriefing, resolveBriefingCalibration, resolveBriefingLineBound, scopesOverlap, skeletonToolBudget, staleApprovalRepair, validRepoPath, validateBriefingPackage } from "./dispatch-briefing-support-1.mjs";
 import { generateDispatchBinding } from "./dispatch-briefing-support-2.mjs";
 
 export { BriefingRefusal, DISPATCH_BINDING_SCHEMA, DISPATCH_REFUSAL_SCHEMA, budgetEnforcementFor, defaultStartedOwners, parseBindingArgv } from "./dispatch-briefing-support-1.mjs";
@@ -139,6 +139,8 @@ function packageBindingOptions(root, pkg, agentType) {
     ...(pkg.parallelCorrection === true ? { parallelCorrection: true } : {}),
     // C66 TC1 (PO tile T16): the start budget follows the briefed estimate.
     ...(Number.isInteger(pkg.estimatedToolCalls) ? { estimatedToolCalls: pkg.estimatedToolCalls } : {}),
+    // C67 TO1W (T38): the estimate floor (8 + 3 x paths + 5 x targeted checks) rides along; the start budget takes the larger of it and the estimate.
+    estimateFloor: estimateFloor(pkg),
   };
 }
 

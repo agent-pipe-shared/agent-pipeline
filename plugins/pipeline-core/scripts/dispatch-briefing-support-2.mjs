@@ -497,7 +497,7 @@ export function generateDispatchBinding(options, deps = {}) {
   let maxTurns;
   try { maxTurns = Number.parseInt(parseAgentFrontmatter(readFileSync(resolve(agentsDir, `${agentType}.md`), "utf8")).maxTurns, 10); } catch { maxTurns = NaN; }
   if (!Number.isSafeInteger(maxTurns)) refuse("DBG-AGENT-UNRESOLVED", `agent definition ${agentType} declares no integer maxTurns`);
-  const budget = toolBudgetFor(agentType, maxTurns, options.estimatedToolCalls);
+  const budget = toolBudgetFor(agentType, maxTurns, options.estimatedToolCalls, options.estimateFloor);
   const budgetEnforcement = budgetEnforcementFor(runner);
   if (budgetEnforcement !== "enforced") warnings.push({ code: "DBG-BUDGET-UNENFORCED", runner, budgetEnforcement, message: `${runner} has no tool-call counter: the briefing's cap is self-policed and no hook stops the agent at ${budget.budget} calls (a measured Codex child payload would be needed to build one); plan the slice size and the hand-back checkpoint accordingly` });
 

@@ -3908,3 +3908,37 @@ test("C66 TC1 T25 (c): the Antigravity paragraph tells the agent to set a run_co
   assert.match(antigravityPathRuleParagraph("antigravity"), /run_command` notification timeout so a hung test cannot hold the session/u);
   assert.equal(antigravityPathRuleParagraph("claude"), "");
 });
+
+// C67 TO1W (AC-175): the package build path hands the estimate floor to the start budget.
+const to1wPackage = (checkCount, pathCount, estimatedToolCalls) => {
+  const targeted = Array.from({ length: checkCount }, (_, index) => `\`node --test ${CHECK}\` (green ${index})`);
+  const built = packageFixture({ ...pf65Paths(pathCount), targeted, estimatedToolCalls });
+  writeFileSync(join(built.fx.agentsDir, "goldfish-implementor.md"), agentFile("goldfish-implementor", "sonnet", "medium", 400));
+  return built;
+};
+
+test("C67 TO1W T38 (wiring): a built package with many checks and a low estimate starts with the floor-derived budget; a high estimate and a small floor keep their own derivation", async () => {
+  const { runDispatchBriefing } = await lib();
+  const tier = capOf("goldfish-implementor");
+  // 3 paths and 14 checks: floor 8 + 9 + 70 = 87, estimate 10 -> ceil(1.2 x 87) = 105 (above the tier default, below maxTurns - 15)
+  const low = to1wPackage(14, 3, 10);
+  const lowResult = runDispatchBriefing(low.argv, depsOf(low.fx));
+  assert.equal(lowResult.ok, true, JSON.stringify(lowResult).slice(0, 400));
+  assert.equal(budgetOf(lowResult.text), 105, "the floor, not the estimate 10, derives the start budget");
+  // the same package with a high estimate: ceil(1.2 x 100) = 120
+  const high = to1wPackage(14, 3, 100);
+  assert.equal(budgetOf(runDispatchBriefing(high.argv, depsOf(high.fx)).text), 120, "an estimate above the floor stays the input");
+  // 4 checks, 3 paths, estimate 10: floor 37 -> 45 is below the tier default, which stays
+  const small = to1wPackage(4, 3, 10);
+  assert.equal(budgetOf(runDispatchBriefing(small.argv, depsOf(small.fx)).text), tier, "a floor under the tier default leaves it");
+});
+
+test("C67 TO1W T38 (wiring): generateDispatchBinding passes options.estimateFloor to the budget; a binding with no floor option is unchanged", async () => {
+  const { generateDispatchBinding, parseBindingArgv } = await lib();
+  const fx = makeFixture();
+  writeFileSync(join(fx.agentsDir, "goldfish-implementor.md"), agentFile("goldfish-implementor", "sonnet", "medium", 400));
+  const options = parseBindingArgv(argvOf(fx));
+  assert.equal(budgetOf(generateDispatchBinding({ ...options, estimatedToolCalls: 10, estimateFloor: 87 }, depsOf(fx)).skeleton), 105);
+  assert.equal(budgetOf(generateDispatchBinding({ ...options, estimatedToolCalls: 10 }, depsOf(fx)).skeleton), capOf("goldfish-implementor"), "no floor: as before");
+  assert.equal(budgetOf(generateDispatchBinding({ ...options }, depsOf(fx)).skeleton), capOf("goldfish-implementor"), "no estimate and no floor: the tier default");
+});
