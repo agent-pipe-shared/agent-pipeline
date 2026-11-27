@@ -1,0 +1,71 @@
+# c68-d3 — Windows and onboarding: transient native open retry, core.longpaths at onboarding, one bundled rights step, platform-neutral Windows examples, private root of a worktree judged against its primary checkout (candidate 68, bundle D3)
+
+Applies on the applied C67 chain PLUS the landed held patches c68-s7 and c68-s1 (it edits the same files; the patch is the delta `7dfd5dc35..HEAD` of the clone and does NOT apply to the repository until c68-s7+c68-s1 are applied first).
+Criterion binding: AC-274 is the closest existing accepted criterion; the PRD and the Spec are unchanged.
+Source: `specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md` (rows 2 and 3) and `agy-greenfield-report-2026-11-27.md` (rows A4, A12, A20); decision draft `docs/adr/draft-the-pipeline-hardens-its-own-goldfish-worktree.md`.
+Nothing here ran on Windows: every Windows behaviour is pinned through the injected seams (platform, probe, spawn) on Linux (WSL); icacls was never called.
+
+## Item status
+
+| # | Item | Status | Files | Cases |
+| --- | --- | --- | --- | --- |
+| 1 | F2 harden the `project` folder of a registered Goldfish worktree | not started: stop (see below), nothing written | none (no `windows-worktree-hardening.mjs`) | none |
+| 2 | F3 `core.longpaths` at onboarding, reported by the start preflight | partial (see below: set in the onboarding driver, not in `project-onboarding-v3-c34-5.mjs`) | `scripts/onboarding-init.mjs`, `scripts/pipeline-start-preflight.mjs` | pin file (4 cases), `win-authority-readiness-and-preflight.test.mjs` (1) |
+| 3 | A4 one bundled PO step | partial (see below: absent `project` folder) | `lib/windows-authority-readiness.mjs`, `scripts/onboarding-init.mjs` | `windows-authority-readiness.test.mjs` (2), `onboarding-init.test.mjs` (1) |
+| 4 | A12 platform-neutral Windows examples | green | `harness/scripts/generate-agent-obligations.mjs`, both generated copies, `onboarding-recovery.md`, `model-role-antigravity.md` | `generate-agent-obligations.test.mjs` (1) |
+| 5 | A20 transient `WIN-AUTH-OPEN` | partial: backend fixed; `scripts/finish-feature.mjs:629-630` (outside scope) unchanged | `lib/windows-owned-authority-backend.mjs` | `windows-node-authority-reads.test.mjs` NR11-NR13 |
+| 6 | S1b follow-ups | partial: 1 of 4 sites changed (see below) | `lib/windows-authority-readiness.mjs` | `windows-authority-readiness.test.mjs` (3) |
+
+## What it changes
+
+- **A20.** The Node-side reads of the backend already retried `EBUSY`/`EPERM`/`EACCES` (`withTransientWinOpenRetry`). The read-only operations answered by the native PowerShell helper (`ancestor`, `ancestor-above-root`, `read`, `read-source`, `inspect-source-image`, and `inspect`/`read` when Node reads are off) did not. The native helper source (`lib/windows-owned-authority-native.ps1`, lines 139, 143, 174, 189, 196) refuses with `WIN-AUTH-OPEN` whenever its `CreateFileW` fails, and `scripts/finish-feature.mjs:629-630` turns ANY non-zero exit of the Verify producer into `ONESHOT-VERIFY-RED`; that the reported red was such a read is inferred, not observed. `invokeNativeRead` gives exactly those operations the same bounded retry (4 attempts, 25 ms steps) and only for `WIN-AUTH-OPEN` with `committed` not true; publish, create-directory and remove are never repeated.
+- **F3.** `setRepositoryLongPaths` (scripts/onboarding-init.mjs) writes `git config --local core.longpaths true` after the driver's steps on win32 when a `.git` exists; the start preflight reports `windowsLongPaths` (`set` / `missing` with the exact command / `unknown`) on win32 only, null elsewhere.
+- **A4.** The `WIN-AUTH-PRIVATE-ROOT` cause carries `nextAction.bundledStep`: one text with the cause (inherited rights), the exact icacls command for PowerShell and cmd, the consent, and the restart, in that order. The onboarding driver's first-round `windowsPrivateStateRights` ask carries it as `bundledStep`. The Pipeline still runs nothing (`mutation: false`).
+- **A12.** The generator states, under the `rg -r` paragraph, that on Windows `rg`/`grep`/`ls -1`/`& "node"` were refused and what to use instead (native Read/Glob/Grep, plain `node <script> <args>`, explicit PowerShell only when needed). Both generated copies (`templates/prompts/agent-obligations.md` and the vendored plugin copy) are regenerated; `onboarding-recovery.md` and `model-role-antigravity.md` say the same (the latter printed a bare script path).
+- **S1b (readiness).** `assessWindowsAuthorityReadiness` assumed the private root lies under the project root. In a Git worktree it lies in the primary checkout's common directory, so every absent future private entry was reported `WIN-AUTH-OPEN`. `privateBoundaryRoot` takes the folder above the `.git` component as the boundary of the private ancestor walk and lets only entries STRICTLY BELOW that `.git` folder be absent (the primary checkout and its `.git` must exist, otherwise `WIN-AUTH-OPEN` stays; a first version skipped everything under the primary root and was tightened after review, case `WAR024`); a private root under the project root, or one with no `.git` component, keeps the old boundary and the old skip rule. The preflight caller (`lib/pipeline-start-preflight-observe-core.mjs` around line 795) already passes `<commonDir>/agent-pipeline` from `discoverRepository`, so a worktree reaches this branch without a change there.
+
+## Item 1 (F2): stopped, by the briefed stop condition
+
+The class predicate needs "a worktree that belongs to a Goldfish dispatch this repository registered" from the repository's own records. Observed, in the clone:
+
+- The AGY authority journal (`registered-opaque-context-lifetimes`, `lib/agy-host-observed-store.mjs`, written by `lib/agy-session-dispatch.mjs`) holds per dispatch: `operationId`, `phase`, `bindingSha256`, `basis.candidate.commit`, `basis.itemDelivery.{sliceId,itemId,writeScope}`, `basis.association`. It holds NO worktree path, branch or child conversation id. The native (Claude) pending state, as `readNativeGoldfishPending` reads it, is keyed by runner, session id and correlation id and names a binding and the root, no worktree (only that read path was inspected).
+- The only repository-side facts about the worktree are Git's own (`git worktree list`: path, HEAD, branch). The only link from those to a dispatch is inference (a `subagent-*` branch, a HEAD equal to or descending from a registered candidate commit), which is also true of a worktree a user made by hand. The host's child descriptor (`<brain>/<parent>/.system_generated/subagents/<child>.json`, `workspaceUris`) is a host record outside this repository.
+- A dispatch record under `<worktree>/evidence/` would be a file the worktree itself wrote.
+
+Wiring an ACL repair to that guess would repair a folder outside the class. Not done; `windows-worktree-hardening.mjs` is not created and `windows-private-state.mjs`, `native-goldfish-host-state-part-2.mjs` stay unchanged.
+Needed to proceed (outside this dispatch's scope): one repository-side record written when the Pipeline admits the child (the Antigravity pretool guard resolves the worktree through `resolveNativeChildGovernance`, `lib/agy-native-goldfish.mjs:214`, at the child's first call): the worktree path or branch bound to the dispatch's `operationId`/`sliceId` in the AGY journal basis (`lib/agy-session-dispatch.mjs` `owner.create({...})`, around line 121, plus the guard that knows the worktree). With that record the predicate is the four briefed conditions: record names the path; path listed by `git worktree list` run from the primary checkout (compare after normalising the forward-slash and backslash spellings of a drive path, case-insensitive); physical directory, no reparse point (`lstat`); `evidence/dispatch-record-<sliceId>.json` present in the primary checkout. The repair then reuses `hardenWindowsPrivateDirectory` and judges the read-back with `assessWindowsPrivateRoot`.
+
+## Partial parts
+
+- **F3, Git created by onboarding.** When the onboarding step itself runs `git init` (`applyEnrollmentGitCreation`, `lib/project-onboarding-v3.mjs` line 720), the driver sets the key after that step returns only if `.git` exists then; no case drives a real `git init` on win32. The first attempt put the write inside `ensureTargetParents` (`project-onboarding-v3-c34-5.mjs`) and failed `C41` (`rollback-failed: created Git control tree changed before rollback`): the portable seed records the Git tree it created and refuses its rollback when that tree changed. The write therefore lives in the driver, outside the transaction; `project-onboarding-v3-c34-5.mjs` is unchanged.
+- **A20, the close path.** `scripts/finish-feature.mjs:629-630` (not in scope) maps every non-zero exit of the Verify producer to `ONESHOT-VERIFY-RED`, so a transient `WIN-AUTH-OPEN` that reaches it (a path that does not use the backend, or a read still unretried) cannot be told from a red suite. Remaining: one bounded rerun of the producer there when its output names `WIN-AUTH-OPEN`, and the same retry for any other read outside the backend (none was found by a search of the non-test sources: the code is raised only by the backend's two Node reads and the native helper).
+- **F3, already-onboarded repositories.** The driver runs during onboarding; a repository onboarded earlier never runs it again and only gets the preflight report `windowsLongPaths` with the command.
+- **A4, absent folder.** The bundled step is printed when the `project` folder exists and is insecure (first question round, before the apply). The failing case of the report was a hardening failure while the folder was being created; whether that inheritance can be observed read-only before the folder exists is not established, so no pre-check was added. The error text of that failure is unchanged.
+- **S1b sites left unchanged, with the reason:**
+  - `lib/onboarding-initial-answers-state.mjs:42` is the no-`.git`-at-all fallback of a read-only inspection; a worktree has a `.git` pointer file, never reaches it, and already resolves through `resolveOnboardingPrivateState` (existing case "linked worktrees resolve the local answer receipt under the canonical shared Git directory", a real `git worktree add`). No change, no new case.
+  - `hooks/guard-dispatch-budget.mjs:771` is inside `createControlledDispatchBudgetLaunchOwner`, which runs `git init` itself in a directory it just created and asserts that the resolved common directory is that directory's own `.git`; it can never be a worktree, so a worktree case has nothing to reach. Unchanged.
+  - `scripts/codex-critic-actual-fixture.mjs:229` copies the candidate repository with `cpSync` and removes `.git/agent-pipeline` in the COPY. For a worktree source the copy's `.git` pointer file names the ORIGINAL repository, so resolving through the common directory there would delete the original's private state. Unchanged; the callers of the fixture were not read, so that its source is a plain repository is not established (no test file for it is in scope).
+  - The readiness change is pinned with Windows-shaped paths (a real `git worktree add` cannot exist for the win32-only path functions on Linux); the primary-checkout cases of the existing suite keep the old boundary.
+
+## RED before the fix (clone, original code, per item before its first production edit)
+
+- readiness: `WAR021` (bundledStep undefined) and `WAR023` (a worktree private root reported `WIN-AUTH-OPEN`), 24 tests, 2 failing.
+- preflight: `C68-F3` (`observeWindowsLongPaths` is not a function), 1 failing.
+- node reads: `NR11` and `NR12` failing (one native attempt, no retry), `NR13` green on the original (regression pin).
+- pin file F3 cases: 2 of 3 failing (the written key was empty). The cases were then rewritten to the driver location after the `C41` finding above; the rewritten cases were not run against the original code (they import `setRepositoryLongPaths`, which did not exist).
+- generator: `C68 A12` failing (no paragraph starting with "On Windows").
+- `onboarding-init.test.mjs` case "C68 A4 ...": written together with its one-line pass-through, not observed RED.
+
+## Not changed / not proven
+
+- No real Windows run, no real `icacls` and no real ACL read: seams only. Not proven: that the native helper answers a transient open with `WIN-AUTH-OPEN` (the retry keys on that code; the cause was reasoned from the code, not observed).
+- Not covered: `core.longpaths` for a repository created by a stand-alone `git init` outside the onboarding driver (the preflight reports it missing with the command).
+- The vendored copy of the obligations document is a byte copy of the generated one; the Elephant regenerates both once more at integration (another bundle may change guard texts that feed it).
+- New files to register: none (item 1 created no module). No new test file; every case sits in an existing registered suite.
+- New exports and ids for the Elephant: `setRepositoryLongPaths` and the `setLongPaths` option of `driveOnboardingInit` (`scripts/onboarding-init.mjs`); `observeWindowsLongPaths` and the schema id `pipeline.windows-longpaths.v1` (`scripts/pipeline-start-preflight.mjs`, envelope key `windowsLongPaths`, win32 only); `nextAction.bundledStep` on the `WIN-AUTH-PRIVATE-ROOT` cause and `bundledStep` on the `windowsPrivateStateRights` ask.
+- A one-off helper was left in the ignored `scratch/agent-out/` folder of the real checkout (`c68-d3-copy-obligations.mjs`, copies the generated document over its vendored copy inside the clone); nothing else outside the clone and the three deliverables.
+- Deviations: F3 lives in `scripts/onboarding-init.mjs`, not in the briefed `project-onboarding-v3-c34-5.mjs` (see the partial parts); a source-text pin in the pin file asserts the key does not appear in `c34-5` again. the canonical `templates/prompts/agent-obligations.md` is in the patch and in the check test's allowed list although the briefed list names only the vendored plugin copy (the generator suite pins both copies byte for byte). The check test runs no `git apply` (coordinator fact); the read-back of item 1 is "reported" per the briefing, not "recorded in the dispatch evidence" per the ADR text; item 1 did not run.
+
+## Checks
+
+Recorded in the completion report of the dispatch (suite counts, the check test).

@@ -1,0 +1,545 @@
+diff --git a/harness/scripts/generate-agent-obligations.mjs b/harness/scripts/generate-agent-obligations.mjs
+index bcdc33536..f9e5f2523 100644
+--- a/harness/scripts/generate-agent-obligations.mjs
++++ b/harness/scripts/generate-agent-obligations.mjs
+@@ -226,6 +226,13 @@ export function renderAgentObligations({ rootDir = REPO_ROOT } = {}) {
+   put("*replace*, so `rg -rn 'x'` silently means `rg -r n 'x'` and prints nonsense.");
+   put("Use `rg -n`.");
+   put();
++  put("On Windows the examples above are POSIX-shaped and three of them were refused there: `rg` and");
++  put("`grep` are not on PATH, `ls -1` is a different command, and `& \"node\"` is outside the grammar");
++  put("(`GUARD-PARSE-UNSUPPORTED`). Use the runner's native Read, Glob and Grep tools for reading and");
++  put("searching, a plain `node <script> <args>` call for every Pipeline script (no `&` call operator, no");
++  put("quoted executable), and explicit PowerShell (`powershell -NoProfile -Command ...`) only for what");
++  put("those two cannot do.");
++  put();
+   put("### 1a. What a NON-READY session may still run");
+   put();
+   put("Measured at generation time via `isReadOnlyDiagnosticCommand()`. This is the");
+diff --git a/harness/scripts/generate-agent-obligations.test.mjs b/harness/scripts/generate-agent-obligations.test.mjs
+index 9ec009fd0..7f3866561 100644
+--- a/harness/scripts/generate-agent-obligations.test.mjs
++++ b/harness/scripts/generate-agent-obligations.test.mjs
+@@ -64,6 +64,19 @@ test("AC-2b: the vendored plugin copy is byte-identical to the canonical documen
+   );
+ });
+ 
++test("C68 A12: the document states the Windows spelling of its POSIX examples, platform-neutral and without a refused form", () => {
++  const document = renderAgentObligations();
++  const windows = /^On Windows[^\n]*(?:\n(?!\n)[^\n]*)*/mu.exec(document)?.[0] ?? "";
++  assert.notEqual(windows, "", "a paragraph that starts with 'On Windows' exists");
++  assert.match(windows, /`rg`/u);
++  assert.match(windows, /`ls -1`/u);
++  assert.match(windows, /`node <script>/u, "the neutral form is a plain node call");
++  assert.match(windows, /PowerShell/u);
++  assert.match(windows, /`& "node"`/u, "the refused wrapper is named so that nobody reaches for it");
++  assert.match(windows, /native Read, Glob and Grep/u, "the runner's own tools stand in for rg and grep");
++  assert.doesNotMatch(windows.replace(/`& "node"`/gu, ""), /&\s*"/u, "no example of the paragraph uses the call operator");
++});
++
+ test("AC-3 (drift): a protected path added at the source changes the generated document", () => {
+   const root = tempRootWithGuardConfig((config) => {
+     config.protectedTestPaths.push({
+diff --git a/plugins/pipeline-core/lib/pins/windows-portable-seed-rolls-back-with-hidden-worktree-error.test.mjs b/plugins/pipeline-core/lib/pins/windows-portable-seed-rolls-back-with-hidden-worktree-error.test.mjs
+index bfbd16018..02d17e0f7 100644
+--- a/plugins/pipeline-core/lib/pins/windows-portable-seed-rolls-back-with-hidden-worktree-error.test.mjs
++++ b/plugins/pipeline-core/lib/pins/windows-portable-seed-rolls-back-with-hidden-worktree-error.test.mjs
+@@ -19,7 +19,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+ import { join, resolve } from "node:path";
+ import test, { after } from "node:test";
+ import { fileURLToPath } from "node:url";
+@@ -27,7 +27,7 @@ import { fileURLToPath } from "node:url";
+ import { discoverRepository } from "../worktree-lifecycle.mjs";
+ import { observeGovernanceScope } from "../governance-scope.mjs";
+ import { applyProjectOnboardingLifecycleV4, planProjectOnboardingLifecycleV4 } from "../project-onboarding-v3.mjs";
+-import { driveOnboardingInit } from "../../scripts/onboarding-init.mjs";
++import { driveOnboardingInit, setRepositoryLongPaths } from "../../scripts/onboarding-init.mjs";
+ 
+ const SCRATCH = resolve(fileURLToPath(new URL("../../../../scratch/", import.meta.url)));
+ mkdirSync(SCRATCH, { recursive: true });
+@@ -211,4 +211,44 @@ test("C41: portable seed on win32 hardens newly created project/ directory via h
+   assert.equal(existsSync(join(failRoot, "project")), false, "failed Windows ACL hardening must roll back newly created project/");
+ });
+ 
++// C68 F3: `git worktree add` failed with "Filename too long" because core.longpaths was set only in Critic checkouts.
++const longpaths = (cwd) => spawnSync("git", ["config", "--local", "--get", "core.longpaths"], { cwd, encoding: "utf8", shell: false }).stdout.trim();
++
++test("C68 F3 the onboarding driver writes core.longpaths=true to the repository's local config on win32, never inside the apply transaction", () => {
++  const primary = gitFixture();
++  assert.equal(longpaths(primary), "", "the fixture starts without the key");
++  assert.equal(setRepositoryLongPaths({ projectRoot: primary }), true);
++  assert.equal(longpaths(primary), "true");
++  assert.equal(setRepositoryLongPaths({ projectRoot: primary }), true, "idempotent");
++  const source = readFileSync(fileURLToPath(new URL("../project-onboarding-v3-c34-5.mjs", import.meta.url)), "utf8");
++  assert.doesNotMatch(source, /core\.longpaths/u, "the portable seed records the Git tree it created and refuses its rollback when that tree changed");
++});
++
++test("C68 F3 a root without Git is left alone and a failing git never throws", () => {
++  const noGit = freshDir("wps-nogit");
++  assert.equal(setRepositoryLongPaths({ projectRoot: noGit }), false);
++  assert.equal(existsSync(join(noGit, ".git")), false, "no repository is created by the config step");
++  const other = gitFixture();
++  assert.equal(setRepositoryLongPaths({ projectRoot: other, spawn: () => { throw new Error("no git"); } }), false);
++  assert.equal(setRepositoryLongPaths({ projectRoot: other, spawn: () => ({ status: 128 }) }), false);
++  assert.equal(longpaths(other), "");
++});
++
++test("C68 F3 the driver calls it on win32 only", () => {
++  const calls = [];
++  const run = () => respond({ schema: "pipeline.project-onboarding.v4", status: "ready", nextAction: null });
++  for (const platform of ["win32", "linux"]) {
++    driveOnboardingInit({ rootDir: freshDir("wps-drv"), runner: "claude", run, platform, privateStateCause: () => null, setLongPaths: (input) => { calls.push([platform, input.projectRoot]); return true; } });
++  }
++  assert.deepEqual(calls.map((row) => row[0]), ["win32"]);
++});
++
++test("C68 F3 a worktree created after the driver ran inherits the repository-local core.longpaths", () => {
++  const primary = gitFixture();
++  setRepositoryLongPaths({ projectRoot: primary });
++  const worktree = join(freshDir("wps-wt"), "wt");
++  git(primary, ["worktree", "add", "--detach", worktree]);
++  assert.equal(spawnSync("git", ["config", "--get", "core.longpaths"], { cwd: worktree, encoding: "utf8", shell: false }).stdout.trim(), "true");
++});
++
+ test("A5 installed Claude candidate observed in a fresh Windows session", { skip: "not verifiable: manual post-install observation (named in the item itself)" }, () => {});
+diff --git a/plugins/pipeline-core/lib/windows-authority-readiness.mjs b/plugins/pipeline-core/lib/windows-authority-readiness.mjs
+index 5f0bd2304..224ea3b25 100644
+--- a/plugins/pipeline-core/lib/windows-authority-readiness.mjs
++++ b/plugins/pipeline-core/lib/windows-authority-readiness.mjs
+@@ -113,6 +113,18 @@ export function prepareWithWindowsContentionRetry({ prepare, platform = process.
+     repair: `Another Goldfish launch still holds the session authority registry and every folder opens fine, so this is not a permission fault. On Windows start only one Goldfish launch at a time.${wait}` };
+ }
+ 
++/**
++ * C68 S1b: the private root of a primary checkout lies under its project root, but the private root of a Git worktree lies in the Git
++ * common directory of the PRIMARY checkout (`<primary>\.git\agent-pipeline`). The boundary of its ancestor walk is then the folder above that `.git`,
++ * and only entries STRICTLY BELOW the `.git` folder may be absent (not yet created); the primary checkout and its `.git` must exist, or the cause is
++ * reported. Anything else keeps the project root, so an unrelated absent private path is still reported.
++ */
++function privateBoundaryRoot(projectRoot, privateRoot) {
++  if (privateRoot.toLowerCase().startsWith(`${projectRoot.toLowerCase()}${win32.sep}`)) return { boundary: projectRoot, skipBelow: projectRoot };
++  const dotGit = chain(privateRoot).find(row => win32.basename(row).toLowerCase() === '.git');
++  return dotGit ? { boundary: win32.dirname(dotGit), skipBelow: `${dotGit}${win32.sep}` } : { boundary: projectRoot, skipBelow: projectRoot };
++}
++
+ /** The injected probe is called once per distinct path; it must only observe, never repair. */
+ export function assessWindowsAuthorityReadiness({ projectRoot, pluginRoot, privateRoot,
+   exists = existsSync,
+@@ -128,8 +140,9 @@ export function assessWindowsAuthorityReadiness({ projectRoot, pluginRoot, priva
+   const seen = new Map();
+   const details = new Map();
+   const causes = [];
++  const { boundary: privateBoundary, skipBelow: privateMayBeAbsentBelow } = privateBoundaryRoot(projectRoot, privateRoot);
+   for (const [pathClass, target, boundaryRoot] of [
+-    ['project', projectRoot, projectRoot], ['plugin', pluginRoot, null], ['private', privateRoot, projectRoot],
++    ['project', projectRoot, projectRoot], ['plugin', pluginRoot, null], ['private', privateRoot, privateBoundary],
+   ]) {
+     // Plugin ancestors receive the strict native ancestor rule. Only physical
+     // directories above the proven project root get the existing human route.
+@@ -139,7 +152,7 @@ export function assessWindowsAuthorityReadiness({ projectRoot, pluginRoot, priva
+       // ancestor was already inspected; only absent future private entries
+       // can be skipped until onboarding creates them.
+       if (!exists(path)) {
+-        if (pathClass === 'private' && path.toLowerCase().startsWith(projectRoot.toLowerCase())) continue;
++        if (pathClass === 'private' && path.toLowerCase().startsWith(privateMayBeAbsentBelow.toLowerCase())) continue;
+         causes.push({ pathClass, reason: 'WIN-AUTH-OPEN', path, nextAction: guidance(pathClass, 'WIN-AUTH-OPEN', path) });
+         continue;
+       }
+@@ -207,8 +220,16 @@ export function windowsPrivateStateCause({ projectRoot, exists = existsSync, ass
+       nextAction: guidance('private-state', 'WIN-AUTH-OBSERVATION-UNAVAILABLE') };
+   }
+   const quoted = stateRoot.includes('"');
++  // C68 A4: ONE step for the human, in the order they need it, so an onboarding that meets this folder needs one PO turn and not six.
++  const bundledStep = [
++    `1. Cause: the private state folder ${stateRoot} carries access rights inherited from above the repository.`,
++    quoted ? '2. Command: none can be printed, because the folder path contains a quote; remove the inherited grants and keep full control for the current user by hand.'
++      : `2. Command (run it in your own terminal; the Pipeline never runs it): PowerShell: icacls "${stateRoot}" /inheritance:r /grant:r "$(whoami):(OI)(CI)F" ; cmd: icacls "${stateRoot}" /inheritance:r /grant:r "%USERNAME%:(OI)(CI)F"`,
++    '3. Consent: it changes the access list of that one folder only; run it only when you agree.',
++    '4. Restart: afterwards run the same driver command again; when it reports runner-restart-required, close the runner and open it again on this folder first.',
++  ].join(' ');
+   return { pathClass: 'private-state', reason: 'WIN-AUTH-PRIVATE-ROOT', path: stateRoot, nextAction: {
+-    kind: 'operator-review', mutation: false,
++    kind: 'operator-review', mutation: false, bundledStep,
+     summary: 'The private state folder carries access rights inherited from above the repository. Remove the inherited grants, keep full control for the current user, then rerun readiness.',
+     inspection: ['Confirm the folder is a physical non-reparse directory inside the project.', 'Read its access list and find the entries inherited from a parent folder.'],
+     repairPreview: { folder: stateRoot,
+diff --git a/plugins/pipeline-core/lib/windows-authority-readiness.test.mjs b/plugins/pipeline-core/lib/windows-authority-readiness.test.mjs
+index 774b501eb..99408adda 100644
+--- a/plugins/pipeline-core/lib/windows-authority-readiness.test.mjs
++++ b/plugins/pipeline-core/lib/windows-authority-readiness.test.mjs
+@@ -258,4 +258,59 @@ test('D50 windowsAuthorityDetail returns only a closed DACL detail', () => {
+   assert.equal(windowsAuthorityDetail(undefined), null);
+ });
+ 
++test('C68-A4 an inherited-rights private-state folder prints ONE bundled step: cause, exact icacls command, consent, restart, in that order', () => {
++  const { result } = withVerdict({ status: 'insecure', reason: 'inherited grants' });
++  const cause = result.causes.find(row => row.reason === 'WIN-AUTH-PRIVATE-ROOT');
++  assert.ok(cause);
++  const step = cause.nextAction.bundledStep;
++  assert.equal(typeof step, 'string', 'one bundled operator step is carried next to the repair preview');
++  const at = pattern => step.search(pattern);
++  const order = [at(/inherited/iu), at(/icacls "D:\\work\\repo\\project" \/inheritance:r/u), at(/consent|agree|confirm/iu), at(/restart/iu)];
++  assert.ok(order.every(index => index >= 0), `every part is named: ${JSON.stringify(order)}`);
++  assert.deepEqual([...order].sort((a, b) => a - b), order, 'cause, command, consent, restart: in that order');
++  assert.equal(cause.nextAction.mutation, false, 'the Pipeline still never runs the repair itself');
++});
++
++test('C68-A4 a quote in the folder yields no bundled command and no bundled step text with a command', () => {
++  const quoted = assessWindowsAuthorityReadiness({ ...roots, projectRoot: 'D:\\wo"rk\\repo', privateRoot: 'D:\\wo"rk\\repo\\.git\\agent-pipeline',
++    exists: () => true, probe: okProbe, assessPrivateRoot: path => ({ status: 'insecure', reason: 'x', rootPath: path }) });
++  const cause = quoted.causes.find(row => row.reason === 'WIN-AUTH-PRIVATE-ROOT');
++  assert.doesNotMatch(cause.nextAction.bundledStep ?? '', /icacls/u);
++});
++
++test('C68-S1b the private root of a Git worktree lies in the primary checkout: it is judged against that repository, not the worktree', () => {
++  const calls = [];
++  const privateRoot = 'D:\\work\\repo\\.git\\agent-pipeline';
++  const result = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot,
++    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
++    exists: path => path.toLowerCase() !== privateRoot.toLowerCase(),
++    probe(input) { calls.push(input); return syntheticObservation(); } });
++  assert.equal(result.status, 'ready', JSON.stringify(result.causes));
++  const ancestor = calls.find(row => row.pathClass === 'private' && row.path === 'D:\\work\\repo\\.git');
++  assert.equal(ancestor.boundaryRoot, 'D:\\work\\repo', 'the boundary of a private ancestor is the repository that owns the private root');
++});
++
++test('C68-S1b a worktree whose primary checkout is gone is still reported: only entries strictly below the .git folder may be absent', () => {
++  const privateRoot = 'D:\\work\\repo\\.git\\agent-pipeline';
++  const result = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot,
++    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
++    exists: path => !path.toLowerCase().startsWith('d:\\work\\repo'),
++    probe: okProbe });
++  assert.equal(result.status, 'unavailable');
++  assert.ok(result.causes.some(row => row.reason === 'WIN-AUTH-OPEN' && row.path === 'D:\\work\\repo'), JSON.stringify(result.causes));
++  const dotGitGone = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot,
++    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
++    exists: path => !path.toLowerCase().startsWith('d:\\work\\repo\\.git'),
++    probe: okProbe });
++  assert.ok(dotGitGone.causes.some(row => row.reason === 'WIN-AUTH-OPEN' && row.path === 'D:\\work\\repo\\.git'), 'the .git folder itself is never skipped');
++});
++
++test('C68-S1b an absent private root that is not under the project root and not under a .git folder is still reported', () => {
++  const result = assessWindowsAuthorityReadiness({ projectRoot: 'D:\\agy\\wt\\subagent-1', pluginRoot: roots.pluginRoot, privateRoot: 'D:\\elsewhere\\state',
++    assessPrivateRoot: () => ({ status: 'secure', reason: 'fixture' }),
++    exists: path => path.toLowerCase() !== 'd:\\elsewhere\\state',
++    probe: okProbe });
++  assert.ok(result.causes.some(row => row.reason === 'WIN-AUTH-OPEN' && row.path === 'D:\\elsewhere\\state'));
++});
++
+ registerTestCaseCompletion({ cases, fd: Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD ?? '3'), maxBytes: 65536 });
+diff --git a/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs b/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs
+index ccb9af516..cfd08bfc9 100644
+--- a/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs
++++ b/plugins/pipeline-core/lib/windows-node-authority-reads.test.mjs
+@@ -206,3 +206,49 @@ test('NR10 an intermediate component that is a link or not a directory is still
+   refused(() => owner.observedWindowsChain(join(repo, 'plain', 'deep'), repo), 'domain-ancestor-unsafe');
+   assert.equal(calls.filter((name) => name.startsWith('ancestor')).length <= 2, true, 'at most the repository root of each of the two walks started anything');
+ }));
++
++// ---- C68 A20: a transient native WIN-AUTH-OPEN on a read-only observation is retried, a mutation never is ----
++
++function openRefusingSeam(refusals) {
++  const dir = join(realpathSync(tmpdir()), `c68-a20-${process.pid}-${Math.random().toString(16).slice(2)}`);
++  mkdirSync(dir, { recursive: true });
++  const file = join(dir, 'a.txt');
++  writeFileSync(file, 'hello');
++  const calls = [];
++  const spawn = (_executable, _args, options) => {
++    const request = JSON.parse(options.input);
++    calls.push(request.operation);
++    const reply = (body, status = 0) => ({ status, signal: null, stderr: '', stdout: JSON.stringify(body) });
++    if (calls.length <= refusals) return reply({ ok: false, code: 'WIN-AUTH-OPEN', committed: false }, 1);
++    if (request.operation === 'read') return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: readFileSync(request.path).toString('base64'), committed: false });
++    return reply({ ok: true, facts: nativeFacts(request.path, false), bytes: null, committed: true });
++  };
++  backend.setWindowsOwnedAuthorityBackendTestSeam({ platform: 'win32', spawn, nodeReads: false });
++  backend.resetWindowsOwnedAuthorityBackendMemo();
++  return { dir, file, calls, done() { backend.setWindowsOwnedAuthorityBackendTestSeam(undefined); backend.resetWindowsOwnedAuthorityBackendMemo(); rmSync(dir, { recursive: true, force: true }); } };
++}
++
++test('NR11 (C68 A20) a native read that is refused with a transient WIN-AUTH-OPEN twice is retried and returns the bytes', () => {
++  const seam = openRefusingSeam(2);
++  try {
++    const read = backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 });
++    assert.deepEqual(read.bytes, Buffer.from('hello'));
++    assert.deepEqual(seam.calls, ['read', 'read', 'read'], 'two refused attempts and one answer');
++  } finally { seam.done(); }
++});
++
++test('NR12 (C68 A20) a native read that stays WIN-AUTH-OPEN fails with that code after a bounded number of attempts', () => {
++  const seam = openRefusingSeam(100);
++  try {
++    refused(() => backend.readWindowsOwnedAuthorityFile({ path: seam.file, maxBytes: 100 }), 'WIN-AUTH-OPEN');
++    assert.equal(seam.calls.length, 4, 'the same bound as the Node-side retry');
++  } finally { seam.done(); }
++});
++
++test('NR13 (C68 A20) a native mutation refused with WIN-AUTH-OPEN is never repeated', () => {
++  const seam = openRefusingSeam(100);
++  try {
++    refused(() => backend.createWindowsOwnedAuthorityExclusiveFile({ path: join(seam.dir, 'b.txt'), bytes: Buffer.from('x') }), 'WIN-AUTH-OPEN');
++    assert.deepEqual(seam.calls, ['publish']);
++  } finally { seam.done(); }
++});
+diff --git a/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs b/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
+index 8f69e7cb0..3c02744ff 100644
+--- a/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
++++ b/plugins/pipeline-core/lib/windows-owned-authority-backend.mjs
+@@ -247,7 +247,7 @@ function invoke(request){
+  const operation=request.operation;
+  if(MEMO_MUTATING.has(operation)){forgetMemoAround(request.path);try{return nodeReadsEnabled()?invokeMutating(request):invokeNative(request);}finally{forgetMemoAround(request.path);}}
+  if(NODE_OPERATIONS.has(operation)&&nodeReadsEnabled())return nodeInvoke(request);
+- if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNative(request);
++ if(!MEMO_READ_ONLY.has(operation)||process.env.PIPELINE_AUTHORITY_NO_MEMO==='1')return invokeNativeRead(request);
+  const key=JSON.stringify([operation,request.path,request.directory??null,request.boundaryRoot??null,request.maxBytes??null]);
+  const before=memoIdentity(request.path);
+  const entry=authorityMemo.get(key);
+@@ -262,10 +262,22 @@ function invoke(request){
+  // A read-only observation is the unit of cost on Windows (one PowerShell start); the admission deadline stops a long run of them. Never on
+  // the mutating operations above: publish, remove and create-directory are the cleanup path and must always be allowed to finish.
+  assertAdmissionDeadline();
+- const value=invokeNative(request);
++ const value=invokeNativeRead(request);
+  if(before!==null&&memoIdentity(request.path)===before){authorityMemo.delete(key);authorityMemo.set(key,{identity:before,value,path:request.path});while(authorityMemo.size>MEMO_MAX)authorityMemo.delete(authorityMemo.keys().next().value);rememberPersisted(key,request,before,value);}
+  return value;
+ }
++// C68 A20: a read-only native observation meets the same transient open refusal as the Node-side reads above (a scanner or an indexer holds the
++// file for a moment) and changed nothing, so it gets the same bounded retry. A mutating operation is never repeated, and a refusal that says
++// it committed something is never retried.
++function invokeNativeRead(request){
++ if(!MEMO_READ_ONLY.has(request.operation))return invokeNative(request);
++ for(let attempt=0;attempt<4;attempt+=1){
++  try{return invokeNative(request);}catch(error){
++   if(error?.reason!=='WIN-AUTH-OPEN'||error.committed===true||attempt===3)throw error;
++   retrySleep(25*(attempt+1));
++  }
++ }
++}
+ function invokeNative(request){
+  if((testSeam.platform??process.platform)!=='win32')fail('WIN-AUTH-PLATFORM-UNAVAILABLE');
+  const input=JSON.stringify(request);if(Buffer.byteLength(input)>1500000)fail('WIN-AUTH-INPUT');
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.mjs b/plugins/pipeline-core/scripts/onboarding-init.mjs
+index 5fe9c84ea..08f457444 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.mjs
+@@ -346,6 +346,8 @@ function withWindowsRightsAsk(result, root, platform, privateStateCause) {
+   const ask = {
+     kind: "operator-step", name: "windowsPrivateStateRights", path: cause.path,
+     summary: cause.nextAction.summary, commands: cause.nextAction.repairPreview.commands,
++    // C68 A4: the cause, the exact command, the consent and the restart as ONE text, relayed to the human in this order before the apply is tried.
++    ...(typeof cause.nextAction.bundledStep === "string" && cause.nextAction.bundledStep !== "" ? { bundledStep: cause.nextAction.bundledStep } : {}),
+     guidance: "Show this step together with the other questions of this round. The human runs the one command for their shell in their own terminal; the agent never runs it. Afterwards run the same driver command again; the step disappears once the folder is secure.",
+   };
+   const extend = (action) => (Array.isArray(action?.pendingAsks) ? { ...action, pendingAsks: [...action.pendingAsks, ask] } : action);
+@@ -357,8 +359,21 @@ function withWindowsRightsAsk(result, root, platform, privateStateCause) {
+   };
+ }
+ 
++/**
++ * C68 F3: on Windows `git worktree add` fails with "Filename too long" for the 64-hex evidence names unless the repository-local `core.longpaths` is
++ * true (a repository-local setting applies to every worktree). Set after the driver's steps, never inside an apply transaction: the portable seed
++ * records the Git control tree it created and refuses its own rollback when that tree changed. Idempotent; the start preflight reports the value.
++ * Returns whether the key was written; never throws.
++ */
++export function setRepositoryLongPaths({ projectRoot, spawn = spawnSync, exists = actorExistsSync } = {}) {
++  try {
++    if (!exists(join(projectRoot, ".git"))) return false;
++    return spawn("git", ["config", "--local", "core.longpaths", "true"], { cwd: projectRoot, encoding: "utf8", shell: false, windowsHide: true, timeout: 10_000 })?.status === 0;
++  } catch { return false; }
++}
++
+ export function driveOnboardingInit(options = {}) {
+-  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState } = options;
++  const { exists = actorExistsSync, platform = process.platform, privateStateCause = windowsPrivateStateCause, narrowNewPrivateState = narrowOwnNewPrivateState, setLongPaths = setRepositoryLongPaths } = options;
+   const hadRepository = options?.rootDir ? exists(join(resolve(options.rootDir), ".git")) : true;
+   const hadStateFolder = options?.rootDir ? exists(join(resolve(options.rootDir), "project")) : true;
+   const core = driveOnboardingInitCore(options);
+@@ -368,6 +383,7 @@ export function driveOnboardingInit(options = {}) {
+   if (platform === "win32" && !hadStateFolder && exists(join(root, "project"))) {
+     try { narrowNewPrivateState({ projectRoot: root }); } catch { /* the readback below still names the human step */ }
+   }
++  if (platform === "win32") { try { setLongPaths({ projectRoot: root }); } catch { /* the preflight reports a missing value */ } }
+   const restart = antigravityRestartStop(core, root, hadRepository, exists);
+   if (restart !== null) return restart;
+   const result = withWindowsRightsAsk(core, root, platform, privateStateCause);
+diff --git a/plugins/pipeline-core/scripts/onboarding-init.test.mjs b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+index 45c6c33e4..b5917f4b5 100644
+--- a/plugins/pipeline-core/scripts/onboarding-init.test.mjs
++++ b/plugins/pipeline-core/scripts/onboarding-init.test.mjs
+@@ -435,6 +435,25 @@ test("Windows rights step: an insecure state folder stands beside the first-roun
+   }
+ });
+ 
++test("C68 A4 the Windows rights ask carries the bundled step (cause, command, consent, restart) and only when the readiness cause names one", () => {
++  const root = freshRoot();
++  const home = freshHome();
++  try {
++    const env = withConflictingAmbientRunner({ ...process.env, PIPELINE_ONBOARDING_HOMEDIR_OVERRIDE: home }, "claude");
++    const cause = (bundledStep) => () => ({ reason: "WIN-AUTH-PRIVATE-ROOT", path: "D:\\work\\project",
++      nextAction: { summary: "narrow the rights", ...(bundledStep === undefined ? {} : { bundledStep }), repairPreview: { commands: [{ shell: "cmd", command: "icacls x" }] } } });
++    const bundled = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "win32", privateStateCause: cause("1. Cause 2. Command 3. Consent 4. Restart") });
++    const ask = bundled.pendingAsks.at(-1);
++    assert.equal(ask.name, "windowsPrivateStateRights");
++    assert.equal(ask.bundledStep, "1. Cause 2. Command 3. Consent 4. Restart");
++    assert.equal(bundled.final.nextAction.pendingAsks.at(-1).bundledStep, ask.bundledStep, "both copies of the ask carry it");
++    const plain = driveOnboardingInit({ rootDir: root, runner: "claude", env, platform: "win32", privateStateCause: cause(undefined) });
++    assert.equal(Object.hasOwn(plain.pendingAsks.at(-1), "bundledStep"), false);
++  } finally {
++    for (const dir of [root, home]) rmSync(dir, { recursive: true, force: true });
++  }
++});
++
+ test("initial answer CLI refuses absent or invalid language before any source or receipt write", () => {
+   const root = freshRoot();
+   const home = freshHome();
+diff --git a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+index a22d2ff8b..90123e9f5 100644
+--- a/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
++++ b/plugins/pipeline-core/scripts/pipeline-start-preflight.mjs
+@@ -239,6 +239,27 @@ export function observeCloseAndPushCapability({
+   return { schema: CLOSE_PUSH_CAPABILITY_SCHEMA, status, platform, checks: rows };
+ }
+ 
++export const WINDOWS_LONGPATHS_SCHEMA = "pipeline.windows-longpaths.v1";
++
++/**
++ * C68 F3: on Windows `git worktree add` fails with "Filename too long" for the 64-hex evidence names unless the repository-local
++ * `core.longpaths` is true (it applies to every worktree of the repository). The onboarding apply sets it; this reports its value, read-only.
++ * Null off Windows. A probe that cannot judge is `unknown`, never `set`. Platform and the git probe are injected.
++ */
++export function observeWindowsLongPaths({
++  platform = process.platform, rootDir = process.cwd(),
++  runGit = (args) => spawnSync("git", args, { cwd: rootDir, encoding: "utf8", shell: false, windowsHide: true, timeout: 10_000 }),
++} = {}) {
++  if (platform !== "win32") return null;
++  let result;
++  try { result = runGit(["config", "--local", "--get", "core.longpaths"]); } catch { return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "unknown", value: null, nextAction: null }; }
++  if (result?.status !== 0 && result?.status !== 1) return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "unknown", value: null, nextAction: null };
++  const value = result.status === 0 ? String(result.stdout ?? "").trim() : null;
++  if (value === "true") return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "set", value, nextAction: null };
++  return { schema: WINDOWS_LONGPATHS_SCHEMA, status: "missing", value,
++    nextAction: "Run in this repository: git config --local core.longpaths true (without it git worktree add fails with Filename too long on the long evidence file names; it is a repository-local setting that every worktree shares)." };
++}
++
+ /** W1: the plain sentence for a `hook-refresh-required` status. The exit code stays 2 (enforcement tests pin it), so a runner that shows exit 2 as a tool error also shows why and what to run. */
+ export function hookRefreshNotice(result) {
+   if (result?.status !== "hook-refresh-required") return "";
+@@ -519,8 +540,11 @@ export function main(options = {}) {
+   let bootstrapFacts;
+   try { bootstrapFacts = observeBootstrapFacts({ rootDir: process.cwd(), status: result.status, role, modelRoleBootstrap }); } catch { bootstrapFacts = undefined; }
+   const originHeadNotice = observeOriginHeadNotice({ rootDir: process.cwd() });
++  let windowsLongPaths = null;
++  try { windowsLongPaths = observeWindowsLongPaths({ rootDir: process.cwd() }); } catch { windowsLongPaths = null; }
+   const envelope = {
+     ...result,
++    ...(windowsLongPaths === null ? {} : { windowsLongPaths }),
+     ...(originHeadNotice === null ? {} : { originHeadNotice }),
+     ...(Object.keys(bootstrapHousekeeping).length === 0 ? {} : { bootstrapHousekeeping }),
+     ...(closeAndPushCapability === undefined ? {} : { closeAndPushCapability }),
+diff --git a/plugins/pipeline-core/scripts/win-authority-readiness-and-preflight.test.mjs b/plugins/pipeline-core/scripts/win-authority-readiness-and-preflight.test.mjs
+index 80765c3ef..bb6bdc4b2 100644
+--- a/plugins/pipeline-core/scripts/win-authority-readiness-and-preflight.test.mjs
++++ b/plugins/pipeline-core/scripts/win-authority-readiness-and-preflight.test.mjs
+@@ -232,6 +232,30 @@ test("W1: a hook-refresh-required status prints a plain sentence with the runnab
+   assert.equal(preflight.pipelineStartPreflightExitCode(result), 2, "the exit code is pinned by the enforcement tests");
+ });
+ 
++// --- C68 F3: core.longpaths is set by the onboarding apply on Windows and reported by the start preflight ----------------------------
++
++test("C68-F3: the preflight reports the repository-local core.longpaths value on Windows only, with the one command that sets it", () => {
++  assert.equal(typeof preflight.observeWindowsLongPaths, "function");
++  const asked = [];
++  const answer = (stdout, status = 0) => (args) => { asked.push(args); return { status, stdout }; };
++  assert.equal(preflight.observeWindowsLongPaths({ platform: "linux", rootDir: "C:\\proj", runGit: answer("true\n") }), null);
++  assert.deepEqual(asked, [], "another platform never asks");
++  const set = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: answer("true\n") });
++  assert.equal(set.status, "set");
++  assert.equal(set.value, "true");
++  assert.equal(set.nextAction, null);
++  assert.deepEqual(asked[0], ["config", "--local", "--get", "core.longpaths"]);
++  const missing = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: answer("", 1) });
++  assert.equal(missing.status, "missing");
++  assert.equal(missing.value, null);
++  assert.match(missing.nextAction, /git config --local core\.longpaths true/u);
++  const off = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: answer("false\n") });
++  assert.equal(off.status, "missing", "a value other than true does not lift the 260 character limit");
++  assert.equal(off.value, "false");
++  const unreadable = preflight.observeWindowsLongPaths({ platform: "win32", rootDir: "C:\\proj", runGit: () => { throw new Error("no git"); } });
++  assert.equal(unreadable.status, "unknown", "a probe that cannot judge is never read as set");
++});
++
+ // --- W7: one JSON document on stdout, nothing structured on stderr ---------------------------------------------------------------
+ 
+ test("W7: the process prints one JSON document on stdout and no housekeeping object on stderr; the receipts ride under named keys", () => {
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md b/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md
+index a38410713..1f5b769af 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/model-role-antigravity.md
+@@ -1,7 +1,8 @@
+ # Antigravity model-role bootstrap
+ 
+-For a new Antigravity session, run the installed
+-`scripts/model-role-bootstrap.mjs --repo-root <absolute-repo> --runner antigravity --host-session-id <id-from-this-session's-native-hook>`.
++For a new Antigravity session, run the installed script as a plain `node` call
++(the same spelling on every platform; on Windows never wrap it in `& "node"`):
++`node <plugin-root>/scripts/model-role-bootstrap.mjs --repo-root <absolute-repo> --runner antigravity --host-session-id <id-from-this-session's-native-hook>`.
+ The CLI checks the exact fresh hook lock and plugin version first. Never
+ substitute another runner's observation or demand its bootstrap.
+ 
+diff --git a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+index 091233b34..72d00d418 100644
+--- a/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
++++ b/plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md
+@@ -101,7 +101,10 @@ in the Codex workspace sandbox first, and never probe both sandbox and
+ host views. Runner-owned structured `executable`/`argv` actions are
+ primary; a human copy-only rendering must use a tested native Bash/zsh,
+ PowerShell or cmd.exe renderer with explicit safe continuation, never a
+-visually wrapped long command. When a tool result already carries such a
++visually wrapped long command. A command the agent itself runs on Windows is
++a plain `node <script> <args>` call, never `& "node"`, and never `rg`, `grep`
++or `ls -1`, which Windows does not provide in the admitted form (use the
++runner's native Read, Glob and Grep tools). When a tool result already carries such a
+ pre-rendered field — for example `launch.copyCommand` in
+ `project-onboarding-v3.mjs`'s `restartCopyCommands`, whose `posix`/
+ `powershell`/`cmd` arrays are each a line already bounded under
+diff --git a/plugins/pipeline-core/templates/prompts/agent-obligations.md b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+index 9c528e54d..4d9c47fd6 100644
+--- a/plugins/pipeline-core/templates/prompts/agent-obligations.md
++++ b/plugins/pipeline-core/templates/prompts/agent-obligations.md
+@@ -62,6 +62,13 @@ One more, not enforced by a guard and therefore easy to miss: `rg -r` is
+ *replace*, so `rg -rn 'x'` silently means `rg -r n 'x'` and prints nonsense.
+ Use `rg -n`.
+ 
++On Windows the examples above are POSIX-shaped and three of them were refused there: `rg` and
++`grep` are not on PATH, `ls -1` is a different command, and `& "node"` is outside the grammar
++(`GUARD-PARSE-UNSUPPORTED`). Use the runner's native Read, Glob and Grep tools for reading and
++searching, a plain `node <script> <args>` call for every Pipeline script (no `&` call operator, no
++quoted executable), and explicit PowerShell (`powershell -NoProfile -Command ...`) only for what
++those two cannot do.
++
+ ### 1a. What a NON-READY session may still run
+ 
+ Measured at generation time via `isReadOnlyDiagnosticCommand()`. This is the
+diff --git a/templates/prompts/agent-obligations.md b/templates/prompts/agent-obligations.md
+index 9c528e54d..4d9c47fd6 100644
+--- a/templates/prompts/agent-obligations.md
++++ b/templates/prompts/agent-obligations.md
+@@ -62,6 +62,13 @@ One more, not enforced by a guard and therefore easy to miss: `rg -r` is
+ *replace*, so `rg -rn 'x'` silently means `rg -r n 'x'` and prints nonsense.
+ Use `rg -n`.
+ 
++On Windows the examples above are POSIX-shaped and three of them were refused there: `rg` and
++`grep` are not on PATH, `ls -1` is a different command, and `& "node"` is outside the grammar
++(`GUARD-PARSE-UNSUPPORTED`). Use the runner's native Read, Glob and Grep tools for reading and
++searching, a plain `node <script> <args>` call for every Pipeline script (no `&` call operator, no
++quoted executable), and explicit PowerShell (`powershell -NoProfile -Command ...`) only for what
++those two cannot do.
++
+ ### 1a. What a NON-READY session may still run
+ 
+ Measured at generation time via `isReadOnlyDiagnosticCommand()`. This is the
