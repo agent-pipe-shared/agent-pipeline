@@ -29,8 +29,9 @@ byte-unchanged and remains in force.
    report as `harness/reader-review-protocol.md` requires.
 3. **Finding 80** (newcomer path order): Usage ("From an idea to the
    implementation phase") is read before `PIPELINE_FLOW.md` in the newcomer path
-   of `README.md`, `SETUP.md` and `docs/README.md`. Part of the second
-   correction batch.
+   of `README.md`, `SETUP.md` and `docs/README.md`. The mapping below found this
+   order already in place through batch-one commits `ad551a122` and `f760dda74`
+   (`README.md:19`, `SETUP.md:14`); the decision confirms it.
 4. **Findings carried from the 2026-10-23 course** (decision 3 of
    `course-decision-2026-11-25.md`):
    - round-two finding 41 and round-one finding 57 (governance classed
@@ -52,9 +53,29 @@ byte-unchanged and remains in force.
 
 ## Still open after this decision
 
-Every other standing or narrowed finding of round `20261125a` is either resolved
-by a batch-one commit or still needs the second correction batch. The mapping
-finding by finding is prepared next; no resolution, acceptance or adjudication
-beyond the five decisions above is inferred.
+A read-only mapping of all 83 findings against the five batch-one commits
+(diffs plus checks at HEAD, 2026-11-27) gives:
+
+- changed as asked by a batch-one commit (70): 1-6, 9-13, 15, 17-22, 24-36,
+  38, 40-49, 51-58, 61-66, 68-73, 75, 77-83 (commit per finding: `af6a0c813`
+  usage, `2bd9bb2e0` flow, `ad551a122` front door, `f760dda74` SETUP,
+  `6f78d650d` reference pages and onboarding);
+- declined by phase two (6): 7, 14, 23, 37, 39, 59 (decision 2);
+- untouched (3): 60 (decision 1), 67 and 76 (decision 5);
+- partly addressed, the phase-two remainder still visible at HEAD (4):
+  - 8: `GEMINI.md` still carries the install refresh paragraph that duplicates
+    SETUP; it is text-pinned by the agy-imported pin test;
+  - 16: `docs/v3-consumer-onboarding.md` (about lines 47-58) still retells the
+    consent that SETUP step 0 holds in full;
+  - 50: the size rules stay in `docs/usage.md` (marked "In the `0.7.0` line",
+    moved to the end) instead of moving to an architecture-controls page;
+  - 74: the kickoff apply contract is shortened but still in the onboarding
+    guide; the reader asked to retarget the row link first, then move it.
+
+The mapping is mechanical: it records whether the asked change is present, not
+whether a reader would now be satisfied. A `resolved` status in a later
+disposition still names its batch commit per finding; nothing here is a
+disposition entry, an acceptance or an adjudication beyond the five decisions
+above.
 
 No push, release, plan approval or guard override follows from this decision.
