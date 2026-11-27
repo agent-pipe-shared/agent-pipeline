@@ -12,6 +12,7 @@ const repoRoot = resolve(here, "..", "..", "..", "..");
 const patchPath = join(here, "c67-dps-devplan-policy-below-the-line-bound.patch");
 const ALLOWED = [
   "architecture/map/pipeline-core-lib.md",
+  "docs/guard-maintenance-window-threat-model.md",
   "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
   "plugins/pipeline-core/lib/guard-devplan-rebase-authority.mjs",
   "plugins/pipeline-core/lib/guard-maintenance-window-kernel-paths-a.mjs",
