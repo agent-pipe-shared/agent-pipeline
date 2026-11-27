@@ -1,0 +1,45 @@
+{
+  "id": "C67C-S1-RECOVER-REPEAT-ALREADY-RECOVERED",
+  "wave": "c67c",
+  "slug": "s1-recover-repeat-already-recovered",
+  "title": "C67C S1: a repeated goldfish-host-commit-recover apply with the same arguments answers already-recovered again after TN1B retired the member",
+  "goal": "Regression from C67 TN1B, found by the Full Verify of 2026-11-27 on the installed candidate: `native-goldfish-host-stop-pair-tests` case NGSP2R (plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs about lines 201-229, contract C28-HOST-COMMIT-RECOVERY / AC-108: the failure text names the recovery command, the command lands the result on the advanced HEAD from the real pending state, and a SECOND run with the same arguments changes nothing and answers `already-recovered` exit 0). Since TN1B, `goldfish-host-commit-recover.mjs apply` retires the dispatch's registry member after its commit, which moves the dispatch's pending state aside into a `<stamp>-<hex>-settled-pending` directory (lib/routine-repair.mjs about lines 371-380, the TN2 retire). The repeated `apply --dispatch-id <id> --path <p> --expect-sha256 <sha>` then finds no live pending state and, without `--allowed-path`, refuses with GHCR-NO-SOURCE exit 2 (scripts/goldfish-host-commit-recover.mjs `plan`, source resolution about lines 249-277). NGSP2R is green on the TN2 slice and red from TN1B (measured). Fix it in the PRODUCT, not in the case: when `--dispatch-id` is given and no live pending state matches it, `plan` reads the binding of that dispatch read-only from its retained settled-pending aside (the newest aside that holds a pending state of exactly that dispatch id) as a new source (for example `settled-pending-aside`), so the already-recovered detection (about lines 370-380) and `apply` (about line 422) answer `already-recovered` exit 0 with nothing written, exactly as before TN1B. A binding read from an aside must never let `apply` commit anything new: if that dispatch's result is not already landed, refuse with a named code (it is settled, so a new landing would be wrong) and name what to do. Without `--dispatch-id` nothing changes (an aside is never picked by itself). Cases (in scripts/goldfish-host-commit-recover.test.mjs): after a real apply that retired the member and moved the pending state aside, (a) a repeated apply with the same arguments (dispatch id, paths, expect-sha256, no --allowed-path) answers already-recovered exit 0 and HEAD is unchanged; (b) `plan` with only --dispatch-id names the aside source and is read-only; (c) an aside whose result is NOT landed is refused by name and nothing is committed; (d) without --dispatch-id an aside is never used (GHCR-NO-SOURCE as today). NGSP2R must turn green unchanged.",
+  "criterion": "AC-108",
+  "clone": "scratch/agent-out/c67c-s1",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: host-commit recovery, a kernel recovery path with real design latitude",
+  "write": [
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs",
+    "plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs (read only: case NGSP2R must turn green unchanged)",
+    "plugins/pipeline-core/lib/routine-repair.mjs and plugins/pipeline-core/lib/settled-pending-plan.mjs (read only: where and how the settled-pending aside is written)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c67-tn1b-terminal-routes-retire-the-member.notes.md (read only: the TN1B change and its stated repeat semantics)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD: candidate 67 and 67B as applied, stamped and installed, plus docs commits. NGSP2R fails there with GHCR-NO-SOURCE on the second apply (measured alone, 2026-11-27).",
+    "The TN1B notes state the new repeat semantics ('a repeated apply needs the explicit --dispatch-id and --allowed-path flags to say already-recovered'); the PO decided (tile 2026-11-27, C67C) that this is a regression of AC-108 to be fixed in the product: the command the tool itself prints must stay repeatable.",
+    "Run native-goldfish-host-stop-pair.test.mjs with --test-name-pattern NGSP2 for speed (the whole file takes about 190 s); run the whole file once at the end.",
+    "The write-scope files are kernel paths; add no new source file and do not import lib/routine-repair.mjs into a kernel file that does not import it today (C33 rule); the kernel closure (GMWKC01) has 3 pre-existing violations and must not grow. Keep every file at or below 1000 lines.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s1 plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s1 plugins/pipeline-core/lib/native-goldfish-host-stop-pair.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s1 plugins/pipeline-core/lib/native-goldfish-host-state.test.mjs"
+  ],
+  "forbidden": [
+    "No change to native-goldfish-host-stop-pair.test.mjs; NGSP2R must turn green as it is.",
+    "No new test file other than the briefed check file; no new source file.",
+    "An aside binding never lands a new commit; no change to the TN1B retire itself."
+  ],
+  "stops": [
+    "The aside does not keep enough of the binding (dispatch id, allowed paths, candidate) to decide already-recovered: stop and report what it keeps.",
+    "The fix needs a change outside the two write-scope files: stop and name the file and why."
+  ],
+  "budgetRationale": "recover source resolution with a new read-only source, already-recovered path, four new cases, one long suite",
+  "estimatedToolCalls": 90
+}

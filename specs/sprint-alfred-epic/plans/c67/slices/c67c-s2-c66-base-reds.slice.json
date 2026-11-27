@@ -1,0 +1,59 @@
+{
+  "id": "C67C-S2-C66-BASE-REDS",
+  "wave": "c67c",
+  "slug": "s2-c66-base-reds",
+  "title": "C67C S2: the six small suites red since C66 (start-skill size, two pin inventories, vendored canon, Critic skill preimage, VCR01 counts) are green again for the right reason",
+  "goal": "The Full Verify of 2026-11-27 on the installed candidate 67 had six small red suites that are red on the C66x base 390c4f822 too (measured alone on both). Each must turn green FOR THE RIGHT REASON: first decide whether the code that moved is legitimate (then update the pin, inventory or generated copy) or a defect (then fix the code); never just copy the observed value into a pin without that decision, and state the decision and its evidence per item in the notes. (1) `start-skill-fits-the-reattach-window-tests` (plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs): plugins/pipeline-core/skills/pipeline-start/SKILL.md body is 18608 characters, the bound is 18500 so the last section survives a compaction: move conditional detail into the reference its trigger line names (the case 'each moved block lives in its one reference and the skill keeps its trigger line' must stay green); do NOT raise the bound and do NOT touch the generated role-prohibitions block between its markers. (2) `pin-denial-names-a-diagnosis-it-refuses-tests` DND006 (plugins/pipeline-core/lib/pins/denial-names-a-diagnosis-it-refuses.test.mjs): the inventory of denial texts that name a command has a new entry `hooks/post-compact-reground.mjs :: Run \\`pipeline-state.mjs`; check whether the named command is admitted in the state that text is shown in (the pin's other cases show how) and classify it in the pin as admitted, or, if it is refused, fix the text in post-compact-reground.mjs to name an admitted command. (3) `pin-codex-bootstrap-in-the-typed-next-action-tests` (plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs, case 'refuted premise'): only the script itself, its design-course producer route and the maintenance-window allowlist may name codex-design-readiness-bootstrap; `scripts/design-course-coordinator.mjs` line about 51 now names it as `route-available`; decide whether the coordinator is part of the design-course producer route (then admit it in the pin with a comment naming why) or whether the mention violates the refuted premise (then fix the coordinator). (4) `generate-vendored-canon-tests`: plugins/pipeline-core/docs/push-release-flow.md and plugins/pipeline-core/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md are stale against their repo-root originals: regenerate them with `node harness/scripts/generate-vendored-canon.mjs` inside the clone (the vendored copies are generated; never edit them by hand). (5) `codex-isolated-critic-protected-preimage-tests` (plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.test.mjs): the protected preimage of plugins/pipeline-core/skills/critic-review/SKILL.md is pinned to 3c95d681..., the file is now 533d6b1b... (C66 CD1/TF1 and C67 TF1C changed it, see git log of that file); confirm from git log that every change since the pinned bytes is a committed candidate change (no stray edit) and then repin the digest the way the file pins it, naming the commits in a comment or the notes. (6) `verify-case-completion-registry-tests` VCR01 (harness/scripts/check-verify-case-completion.test.mjs): the pinned observed required-descriptor counts per suite are stale (many suites grew in C66 and C67); recompute them from the real repository with the case's own measuring path and update the pinned table; a suite whose count DROPPED needs a one-line reason in the notes (a drop can mean a lost case).",
+  "criterion": "AC-175",
+  "clone": "scratch/agent-out/c67c-s2",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-implementor",
+  "write": [
+    "plugins/pipeline-core/skills/pipeline-start/SKILL.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/onboarding-recovery.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/freshness.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/push-approval.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/resume-hint.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/architecture-orientation.md",
+    "plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs",
+    "plugins/pipeline-core/lib/pins/denial-names-a-diagnosis-it-refuses.test.mjs",
+    "plugins/pipeline-core/hooks/post-compact-reground.mjs",
+    "plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs",
+    "plugins/pipeline-core/scripts/design-course-coordinator.mjs",
+    "plugins/pipeline-core/docs/push-release-flow.md",
+    "plugins/pipeline-core/docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md",
+    "plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.test.mjs",
+    "harness/scripts/check-verify-case-completion.test.mjs"
+  ],
+  "context": [
+    "plugins/pipeline-core/skills/pipeline-start/references/ (read only except the files in the write scope)",
+    "harness/scripts/generate-vendored-canon.mjs (read only: the generator)",
+    "docs/push-release-flow.md and docs/adr/0064-release-preflight-consent-reuses-the-uniform-approval-ceremony.md (read only: the originals)"
+  ],
+  "facts": [
+    "Your clone starts at the repository HEAD: candidate 67 and 67B as applied, stamped and installed, plus docs commits. All six suites are red there AND on the C66x base 390c4f822 (measured alone, 2026-11-27), so none of them is caused by C67 code; they drifted during C66.",
+    "Fix only the files the six items need; the write scope lists the candidate files (the start-skill references are listed so you can move a block into the one its trigger names; touch only the ones you actually move to).",
+    "A parallel slice (C67C S1) changes plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs and its test; do not touch them. Its new cases may change one VCR01 count later; the coordinator re-measures VCR01 after integration, so measure on your clone as it is.",
+    "Run each suite alone with test-in.mjs; the VCR01 case takes about 2 s, the whole check-verify-case-completion suite about 6 s.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s2 plugins/pipeline-core/lib/pins/start-skill-fits-the-reattach-window.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s2 plugins/pipeline-core/lib/pins/denial-names-a-diagnosis-it-refuses.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s2 plugins/pipeline-core/lib/pins/codex-bootstrap-in-the-typed-next-action.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s2 harness/scripts/generate-vendored-canon.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s2 plugins/pipeline-core/scripts/codex-isolated-critic-protected-preimage.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c67c-s2 harness/scripts/check-verify-case-completion.test.mjs"
+  ],
+  "forbidden": [
+    "Never raise a bound or delete a case to make a suite green; never hand-edit a vendored generated copy.",
+    "No new test file other than the briefed check file; no new source file.",
+    "No change to the generated role-prohibitions block of SKILL.md."
+  ],
+  "stops": [
+    "An item turns out to be a real product defect whose fix needs a file outside the write scope: stop for that item, finish the others, and report it."
+  ],
+  "budgetRationale": "six independent small items, each with a legitimacy decision, one generator run and one measured pin table",
+  "estimatedToolCalls": 100
+}
