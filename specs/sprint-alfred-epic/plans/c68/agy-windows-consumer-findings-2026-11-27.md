@@ -15,6 +15,7 @@ on Windows here.
 | 4 | P1 | `--profile mini` in chat mode blocks the Goldfish (`CVCT-ORIGINAL-APPROVAL-UNAVAILABLE`); changing mini to feature after `reopen-design` fails with `PO-ACK-CONTINUITY`. | `lib/pipeline-state-plan-approval-core.mjs:424-435`: a mini submission has a signed follow-up route (`observeMiniPlanApproval`) but in chat mode only accepts the onboarding bootstrap receipt; no chat follow-up route. Profile upgrade not traced yet. | confirmed (first half) |
 | 5 | P1 | `prepare-dispatch critic` proposed the task id of a closed predecessor feature for a PO-exception build: `CGB-CONFLICT` at admit, `private-critic-binding-unavailable` in `guard-push`. | `scripts/critic-dispatch-preflight.mjs:560-575`: candidate ids come from every terminal dispatch record (`laterIds`), with no feature or range filter. | plausible |
 | 6 | P1 | Antigravity Critic: `renderEnvelope` drops `strippedDispatchPaths`; the split does not filter `evidence/dispatch-record-*.json`; untracked `--evidence scratch/...` paths reach `requiredPaths` (`RDP-REQUIRED-PATH`). | `lib/critic-briefing-build.mjs:122-124` confirmed (only `renderBody` receives the list); `lib/critic-split.mjs:166` excludes `specs/*/evidence/` and backlog records, not root `evidence/dispatch-record-*` (C67C S3 fixed the bindings, not the split); `RDP-REQUIRED-PATH` in `lib/role-dispatch-preflight.mjs:185-202`. | confirmed (two of three), plausible (third) |
+| 7 | P0 | Critic admit of a new feature is blocked by an untracked Critic addendum of an older, closed and pushed feature: the addendum names the last round of that feature's course, but the course is never found, so the addendum fails with "the Critic packet is no round of a registered Critic course". Cause: a historical `lifecycle.json` revision of the old feature registers a `candidate-evidence` entry written by an earlier Pipeline directly under `specs/<feature>/` (no `evidence/`). | `lib/critic-course-admission-support.mjs:460` (`retainedV2`) fails `CCA-REGISTRATION-SHAPE` on any such entry in any historical snapshot; `lib/review-admission-read-support-1.mjs:174` (`defaultReadCourseHistory`) swallows the error (`catch { continue; }`) and returns `null`. The registration route already refuses new paths outside `evidence/` (`lib/feature-package-registration.mjs:457-460`, `FPR-VERIFY-PATH`), so only pushed history carries them and it cannot be rewritten. Same root as 5/6: admission reads every local `evidence/dispatch-record-*.json`, not only those of the active feature. | confirmed |
 
 ## PO decisions (tiles, 2026-11-27)
 
@@ -37,6 +38,13 @@ on Windows here.
    the stripped dispatch paths, the split leaves out root
    `evidence/dispatch-record-*` and an untracked `--evidence` path is refused
    early with its cause.
+6. **Finding 7** came in a second report on the same day, after the tile
+   round; its delivery is not decided yet. Proposed fix: `retainedV2` passes
+   over a historical `candidate-evidence` entry outside `evidence/` when its
+   blob is no lineage or course-alias record (such an entry was never part of
+   a course) and still fails closed when it is one; the course reader names
+   the refusal code instead of returning `null` silently; regression test
+   with a legacy entry in an earlier `lifecycle.json` revision.
 
 Acceptance asked by the PO, after the fix: a `workspace: "branch"` deep
 Goldfish on Windows and Antigravity without manual `icacls` and without
