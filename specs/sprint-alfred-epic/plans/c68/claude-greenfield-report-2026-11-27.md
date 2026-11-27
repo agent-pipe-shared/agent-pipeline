@@ -40,6 +40,24 @@ against the native run: about 3x net time, about 10x tokens, 5 signatures,
    itself; a finding blocks the plan approval with the repair "fix the PRD,
    not the code".
 
+Also from a second full read of the report (toil, small fixes):
+- PO turn 4 ("folge den empfehlungen") was avoidable: the design question
+  set should offer "accept all recommendations" as its default. The same
+  turn appears in the Codex and Antigravity runs.
+- The PO pasted the proof result back twice although `proof-wait` had
+  collected it (all three runners; A17). For the push, no background
+  `proof-wait` was started at all (R14).
+- The audit index took about 15 minutes by hand because `audit-index
+  collect` is empty after the close (R10).
+- The Verify `*.red-excerpt.log` had no sanctioned reader: five failed
+  attempts (R7).
+- A read-only analysis subagent was refused by the classifier
+  ("Undermining Oversight") on plain shell reads in the native repository.
+  This is the same cause as R4.
+
+Cross-runner view and timing: `agy-greenfield-report-2026-11-27.md`,
+`codex-greenfield-report-2026-11-27.md`, `runner-timing-2026-11-27.md`.
+
 Also observed, no change proposed yet: the vertical-slice gate did not fire
 although the Spec asked "vertical first"; the Advisor was consented but never
 used; two close observations did not reach the backlog.
