@@ -261,3 +261,36 @@ test("RDC7 the push-prepare readback names the passed-over commits", () => {
     if (previous === undefined) delete process.env.PIPELINE_GITLEAKS_PATH; else process.env.PIPELINE_GITLEAKS_PATH = previous;
   }
 });
+
+// C67-TJ3: the push log keeps the reason and the provenance of a carry (additive fields; the log is append-only evidence).
+test("RDC8 the hook log of a product-set carry keeps the reason and the provenance equal to the real commits and tree", () => {
+  const repo = buildRepo("hook-log-product-set");
+  commitFile(repo, "src/app.mjs", "export const a = 1;\n", "feat: product file");
+  const verified = commitFile(repo, "project/pipeline.json", `${JSON.stringify({ project: "fixture", productPaths: ["src/"] })}\n`, "chore: declare the product set");
+  bindEvidence(repo, verified);
+  // Only a Verify record reuses by product set (ADR-0122), so this case configures the push gate alone.
+  writeFileSync(join(repo.dir, ".claude", "pipeline.yaml"), "schema: pipeline.manifest.v0\ngates:\n  push:\n    mode: blocking\n    type: human\n    approval: standing-approved\n");
+  const follower = commitFile(repo, "docs/notes.md", "notes\n", "docs: follower");
+  const outcome = runHook(repo, "clean");
+  assert.equal(outcome.code, 0, outcome.stderr);
+  const entry = hookLog(repo).at(-1);
+  assert.equal(entry.verdict, "allowed");
+  const verify = entry.carriedForward.find((row) => row.record === VERIFY_PATH);
+  assert.equal(verify.reason, "PRODUCT-SET-IDENTICAL");
+  assert.deepEqual(Object.keys(verify.provenance).sort(), ["followerCommit", "productSetSha256", "verifiedCommit", "verifiedTree"]);
+  assert.equal(verify.provenance.verifiedCommit, verified);
+  assert.equal(verify.provenance.followerCommit, follower);
+  assert.equal(verify.provenance.verifiedTree, repo.git("rev-parse", `${verified}^{tree}`));
+  assert.match(verify.provenance.productSetSha256, /^[0-9a-f]{64}$/);
+  assert.equal(Object.hasOwn(verify, "productPathsRefusal"), false);
+});
+
+test("RDC9 the hook log of an evidence-only carry keeps the reason and has no provenance key", () => {
+  const repo = buildRepo("hook-log-evidence-only");
+  addEvidenceOnlyCommits(repo);
+  assert.equal(runHook(repo, "clean").code, 0);
+  const verify = hookLog(repo).at(-1).carriedForward.find((row) => row.record === VERIFY_PATH);
+  assert.equal(verify.reason, "EVIDENCE-ONLY");
+  assert.equal(Object.hasOwn(verify, "provenance"), false);
+  assert.equal(Object.hasOwn(verify, "productPathsRefusal"), false);
+});

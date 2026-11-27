@@ -449,7 +449,12 @@ export function checkEvidenceFreshness(projectRoot, relPath, sourceCommit, optio
   if (codes.includes(SHARED.EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO)) failures.push(\`\${relPath}: exitCode=\${JSON.stringify(data?.exitCode)} (expected 0).\${SHARED.freshnessCodeSuffix(SHARED.EVIDENCE_FRESHNESS_CODES.EXIT_NOT_ZERO)}\`);
   if (codes.includes(SHARED.EVIDENCE_FRESHNESS_CODES.STALE_COMMIT)) failures.push(\`\${relPath}: commit=\${JSON.stringify(data?.commit)} is stale (pushed source commit: \${sourceCommit}).\${SHARED.freshnessCodeSuffix(SHARED.EVIDENCE_FRESHNESS_CODES.STALE_COMMIT, carryRefusal)}\`);
   if (carried !== null && Array.isArray(options.carried)) {
-    options.carried.push({ record: relPath, evidenceCommit: data.commit, passedOverCommits: carried.passedOverCommits ?? [] });
+    // Additive: the decision's reason always, its provenance and malformed-productPaths note only when the decision carries them.
+    options.carried.push({
+      record: relPath, evidenceCommit: data.commit, passedOverCommits: carried.passedOverCommits ?? [], reason: carried.reason,
+      ...(carried.provenance !== undefined ? { provenance: carried.provenance } : {}),
+      ...(carried.productPathsRefusal !== undefined ? { productPathsRefusal: carried.productPathsRefusal } : {}),
+    });
   }
   return failures;
 }
