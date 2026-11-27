@@ -563,7 +563,7 @@ const rulesScript = (name, root = RULES_ROOT) => join(root, "scripts", name);
 const tokens = (...parts) => `[${parts.map((part) => JSON.stringify(part)).join(", ")}]`;
 // The closed list of read-only verbs and, per entry, the justification text and the writing call of the same script (or a sibling) that must stay a not_match.
 const RULES_TABLE = [
-  ["pipeline-start-preflight.mjs", null, "pipeline-start-preflight.mjs reports start readiness and writes only its own readback envelope file", "pipeline-state.mjs", "approve-push"],
+  ["pipeline-start-preflight.mjs", null, "pipeline-start-preflight.mjs reports start readiness and writes only its own bootstrap readback and housekeeping records, never State, a signature, a commit or a push", "pipeline-state.mjs", "approve-push"],
   ["pipeline-state.mjs", "inspect", "pipeline-state.mjs inspect reads and prints the project state and writes nothing", "pipeline-state.mjs", "approve-push"],
   ["pipeline-state.mjs", "feature-package-inspect", "pipeline-state.mjs feature-package-inspect lists and validates feature packages and writes nothing", "pipeline-state.mjs", "feature-package-apply"],
   ["pipeline-state.mjs", "feature-package-status", "pipeline-state.mjs feature-package-status validates one feature package manifest and writes nothing", "pipeline-state.mjs", "feature-package-apply"],
