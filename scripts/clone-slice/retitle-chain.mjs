@@ -26,11 +26,11 @@ const git = (cwd, args) => { const r = spawnSync("git", args, { cwd, encoding: "
 
 function subjectFor(name) {
   const notes = resolve(repo, H, `${name}.notes.md`);
-  const id = name.replace(/^c66-/u, "").split("-")[0].toUpperCase();
+  const id = name.replace(new RegExp(`^${scope}-`, "u"), "").split("-")[0].toUpperCase();
   let title = name;
   if (existsSync(notes)) {
     const first = readFileSync(notes, "utf8").split("\n").find((line) => line.startsWith("# ")) ?? "";
-    title = first.replace(/^#\s*/u, "").replace(/^c66[\s-]+[A-Za-z0-9-]+\s*[—:-]+\s*/iu, "").replace(/\s*\([^)]*\)\s*$/u, "").trim() || name;
+    title = first.replace(/^#\s*/u, "").replace(new RegExp(`^${scope}[\\s-]+[A-Za-z0-9-]+\\s*[—:-]+\\s*`, "iu"), "").replace(/\s*\([^)]*\)\s*$/u, "").trim() || name;
   }
   let subject = `feat(${scope}): ${id} ${title}`;
   if (subject.length > 100) subject = `${subject.slice(0, 97).replace(/\s+\S*$/u, "")}...`;
