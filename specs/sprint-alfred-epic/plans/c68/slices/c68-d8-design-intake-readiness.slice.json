@@ -1,0 +1,74 @@
+{
+  "id": "C68-D8-DESIGN-INTAKE-READINESS",
+  "wave": "c68",
+  "slug": "d8-design-intake-readiness",
+  "title": "C68 D8: present-plan runs the PRD boundary preview, the push threat model is asked at intake, readiness and intake texts, greenfield fitness exits 0, a mini route in chat mode, and the proof-wait started by the driver",
+  "goal": "Work the items IN THIS ORDER. After every item whose cases are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases). The report rows named below are in specs/sprint-alfred-epic/plans/c68/claude-greenfield-report-2026-11-27.md (R), agy-greenfield-report-2026-11-27.md (A), codex-greenfield-report-2026-11-27.md (X) and agy-windows-consumer-findings-2026-11-27.md (finding 4); the file pointers are in specs/sprint-alfred-epic/plans/c68/bundle-file-map.md section D8. Read the row before each item.\n(1) F4 (finding 4, PO tile: mini gets a chat route; the profile change after `reopen-design` is allowed). (a) `--profile mini` in chat mode blocks the Goldfish with CVCT-ORIGINAL-APPROVAL-UNAVAILABLE: lib/pipeline-state-plan-approval-core.mjs:424-435 gives a mini submission a signed follow-up route (`observeMiniPlanApproval`), but in chat mode it accepts only the onboarding bootstrap receipt. Add a chat approval route for mini, commit-bound and labelled as chat, like the other chat approvals. (b) Changing mini to feature after `reopen-design` fails with PO-ACK-CONTINUITY (scripts/pipeline-state-c34-6.mjs). Trace it and admit the profile change after a recorded reopen-design, with no other continuity weakened.\n(2) R5: `present-plan` (scripts/pipeline-state-c34-13.mjs:809-853) runs `architecture-boundary-check --preview-prd` (scripts/architecture-boundary-check.mjs:31,868) and blocks on its refusal before the plan is shown.\n(3) R6/A10/X11: the push threat model's project questions are asked in the design intake (lib/project-onboarding-v3-c34-4.mjs:723; skills/pipeline-start/references/intake-generate-design.md). The answers are recorded by a sanctioned writer (lib/push-threat-model-materialize.mjs, lib/push-threat-model-gate.mjs:43-55, scripts/pipeline-state-c34-15.mjs:691-712), and the push remote is calibrated at intake, so the later push needs no new remote calibration and no threat-model addendum.\n(4) X3: agents/readiness-reviewer.md:143-145 also asks about blocked, corrupt and deliberately cleared storage and export.\n(5) A24: in intake-generate-design.md:94, \"accept all recommendations\" is the default answer.\n(6) R12: the README and backlog of a new project are written in the project's operator-facing language: roles/elephant.md and templates/prompts/kickoff-new-project.md, in BOTH the repository-root copy and the vendored plugin copy, byte-identical.\n(7) A13: `architecture-fitness --check` exits 0 with `pass-with-unavailable` on a greenfield project with no measurable source yet (scripts/architecture-fitness.mjs:122-138, lib/architecture-fitness-core.mjs:100-138); a real failure still exits non-zero.\n(8) R14 rest, carried from D1 (read specs/sprint-alfred-epic/evidence/held-patches/c68-d1-close-signatures-po-acts.notes.md, item 3 and its open items). (a) After the driver prints a signing command, including the push signature (scripts/push-init.mjs), it starts the proof-wait itself; the PO never has to ask for it. (b) Find what produces GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN (lib/guard/po-commands.mjs) on a correct flow and fix that cause. (c) Check that the afterSigning sentence 'nothing to paste back' stands at the END of its text, as the D1 notes require; if it is still at the start, move it.",
+  "criterion": "AC-191",
+  "clone": "scratch/agent-out/c68-d8",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: approval routes, design intake and signing flow",
+  "write": [
+    "plugins/pipeline-core/lib/pipeline-state-plan-approval-core.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-6.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-13.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state-c34-15.mjs",
+    "plugins/pipeline-core/scripts/pipeline-state.test.mjs",
+    "plugins/pipeline-core/lib/design-approval-binding.test.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.mjs",
+    "plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3-c34-4.mjs",
+    "plugins/pipeline-core/lib/push-threat-model-gate.mjs",
+    "plugins/pipeline-core/lib/push-threat-model-materialize.mjs",
+    "plugins/pipeline-core/scripts/push-gate-satisfiability.test.mjs",
+    "plugins/pipeline-core/scripts/push-init.mjs",
+    "plugins/pipeline-core/scripts/push-init.test.mjs",
+    "plugins/pipeline-core/lib/guard/po-commands.mjs",
+    "plugins/pipeline-core/agents/readiness-reviewer.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/intake-generate-design.md",
+    "roles/elephant.md",
+    "plugins/pipeline-core/roles/elephant.md",
+    "templates/prompts/kickoff-new-project.md",
+    "plugins/pipeline-core/templates/prompts/kickoff-new-project.md",
+    "plugins/pipeline-core/scripts/architecture-fitness.mjs",
+    "plugins/pipeline-core/lib/architecture-fitness-core.mjs",
+    "plugins/pipeline-core/scripts/architecture-fitness.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/plans/c68/bundle-file-map.md (read only: section D8)",
+    "specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md (read only: finding 4)",
+    "specs/sprint-alfred-epic/plans/c68/claude-greenfield-report-2026-11-27.md, agy-greenfield-report-2026-11-27.md and codex-greenfield-report-2026-11-27.md (read only: rows R5, R6, R12, R14, A10, A13, A24, X3, X11)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d1-close-signatures-po-acts.notes.md (read only: R14 partial and its open items)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, wave 1 D1 to D3, wave 2 D4 to D6), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (roles; stage-0 governance and the Critic lane rest). scripts/pipeline-state.test.mjs is heavy and belongs to you only: run it at most twice.",
+    "A stage-0 commit-bound regression on the base makes fixture commits in some suites refuse with GIT-03-STAGE0-EXCEEDS-BOUND; another bundle fixes it. A case red only for that code is pre-existing: name it in the notes and do not change the hook.",
+    "Near the 1000-line bound: scripts/pipeline-state-c34-13.mjs 942, scripts/pipeline-state-c34-6.mjs 933, scripts/architecture-boundary-check.mjs 925, scripts/pipeline-state-c34-15.mjs 858, lib/project-onboarding-v3-c34-4.mjs 846. Every production file stays at or below 1000 lines: put new logic into a smaller existing module or a new lib module.",
+    "roles/elephant.md and templates/prompts/kickoff-new-project.md have a repository-root copy and a vendored plugin copy that a canon check keeps byte-identical; a generated role-prohibitions block in roles/elephant.md must not be hand-edited.",
+    "A new source file may trip the architecture map or a capability inventory check; do not edit those registries: list the new file in the notes and the Elephant registers it.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d8 plugins/pipeline-core/lib/design-approval-binding.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d8 plugins/pipeline-core/scripts/architecture-boundary-check.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d8 plugins/pipeline-core/scripts/push-gate-satisfiability.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d8 plugins/pipeline-core/scripts/push-init.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d8 plugins/pipeline-core/scripts/architecture-fitness.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d8 plugins/pipeline-core/scripts/pipeline-state.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never let a chat mini approval stand without commit binding and the chat label; never accept it in signature mode.",
+    "Never weaken PO-ACK-CONTINUITY for any change other than the profile change after a recorded reopen-design.",
+    "Never let architecture-fitness exit 0 on a measured failure.",
+    "Never let the driver sign, fill --by or any operator label, or run the PO's signing command itself; it starts only the read-only proof-wait."
+  ],
+  "stops": [
+    "The mini chat route would need a new approval kind outside the existing chat-approval record: stop item 1 (a) and report the record shape it needs."
+  ],
+  "budgetRationale": "eight items, two of them approval routes in the state machine; doc items are small",
+  "estimatedToolCalls": 300
+}

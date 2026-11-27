@@ -1,0 +1,68 @@
+{
+  "id": "C68-D11-STAGE0-GOVERNANCE-AND-CRITIC-REST",
+  "wave": "c68",
+  "slug": "d11-stage0-governance-and-critic-rest",
+  "title": "C68 D11: the consumer scaffold commit passes the stage-0 bound again, gitleaks names a repair per hit, the Critic delta round gets one driver, and a refused finalize replay names the usable lineage",
+  "goal": "Work the items IN THIS ORDER. After every item whose cases are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases). (1) P0 regression from wave 1 (bundle D2, read specs/sprint-alfred-epic/evidence/held-patches/c68-d2-guards-shell-grammar.notes.md): the commit-msg hook (lib/commit-msg-hook-install-core.mjs:360-385) applies `stage0CommitFindings` (lib/stage0-commit-footprint.mjs) to every repository with the installed hook. A consumer's first scaffold commit, which skills/pipeline-start/references/kickoff-design.md:38-50 prescribes with `Dispatch: stage-0 (elephant)`, is now refused with GIT-03-STAGE0-EXCEEDS-BOUND. Measured on the clone base in lib/project-onboarding-v3.test.mjs: AGENTS.md, architecture/baseline.json, architecture/fitness-model.json, architecture/map/application.md, architecture/map/index.md, architecture/map/inventory.json give 5 to 6 non-exempt files. PO decision (tile 2026-11-27): the COMMIT-TIME check alone treats Pipeline-generated governance files as exempt: AGENTS.md, CLAUDE.md, GEMINI.md at the repository root, everything under architecture/, and .gitignore and .gitattributes. Product code stays bounded at 3 files and 60 lines. The Edit-time tripwire (hooks/guard-el01-tripwire.mjs, which imports `isStage0ExemptPath`) keeps its current rule unchanged: give the commit check its own exported predicate that extends `isStage0ExemptPath`, never widen the shared one. Cases: the measured scaffold set commits under a stage-0 trailer; a product file plus that set is still refused when the product part alone exceeds the bound; the tripwire's existing cases stay green and unchanged. Then fix the fixture commits in lib/project-onboarding-v3.test.mjs (and any other suite in the write scope) that still commit a whole source tree under a stage-0 trailer, for example the 'existing source' commit near :493 (12 files: .gitattributes, .gitignore, AGENTS.md, README.md, VERSION, ...). Those are test set-up, not Pipeline behaviour: commit them before the hook is installed, or with `--no-verify` inside the fixture repository only. Never change what the hook enforces in order to pass a fixture. Run lib/project-onboarding-v3.test.mjs: it is the suite D2 never ran. (2) gitleaks repair hint per hit (carried from D6 item 3, read specs/sprint-alfred-epic/evidence/held-patches/c68-d6-security-verify-measurement.notes.md): lib/gitleaks-core.mjs keeps only the first stale line per location, so a second hit in one column prints no repair hint and two hits of one value print the same `--old-line`. Each hit gets its own exact selector that scripts/gitleaks-repair-ignore.mjs accepts. (3) R3/A2 Critic delta-round driver (carried from D4 item 3; the design is recorded in specs/sprint-alfred-epic/evidence/held-patches/c68-d4-critic-lane-and-codex-route.notes.md, read it first): a new resumable scripts/critic-delta-round.mjs. It orchestrates critic-diagnostic-evidence, `register-feature-package --add-diagnostic-evidence`, `--write-delta-skeleton`, `--add-delta-request` and the dispatch preflight. It stops with the missing ids named. It never invents an id and never fills `coordinatorImpactConfirmed` or `impactAmbiguous`. It prints the commit steps and never executes them. It answers CDI-DIRTY-CANDIDATE with the detached-checkout step. skills/pipeline-start/references/implementation-continuation.md names the driver as the one route for a delta round. (4) X10 (codex-greenfield-report-2026-11-27.md row X10; D4 item 8, withdrawn there). Decision: a replay of the finalize preflight stays refused (`SCF-PRELAUNCH-ADMISSION`); the existing cases Cut A (1) and Cut A (3) in scripts/session-critic-finalizer.test.mjs pin that, and they stay unchanged. The refusal names the already recorded lineage as the usable result and says that no repeated finalize is needed.",
+  "criterion": "AC-239",
+  "clone": "scratch/agent-out/c68-d11",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: commit-hook policy and Critic lane orchestration",
+  "write": [
+    "plugins/pipeline-core/lib/stage0-commit-footprint.mjs",
+    "plugins/pipeline-core/lib/commit-msg-hook-install-core.mjs",
+    "plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+    "plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs",
+    "plugins/pipeline-core/lib/project-onboarding-v3.test.mjs",
+    "plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/kickoff-design.md",
+    "plugins/pipeline-core/lib/gitleaks-core.mjs",
+    "plugins/pipeline-core/scripts/gitleaks-repair-ignore.mjs",
+    "plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs",
+    "plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs",
+    "plugins/pipeline-core/scripts/critic-delta-round.mjs",
+    "plugins/pipeline-core/scripts/critic-delta-round.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/implementation-continuation.md",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.mjs",
+    "plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs"
+  ],
+  "context": [
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d2-guards-shell-grammar.notes.md (read only: the stage-0 check and its replay)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d4-critic-lane-and-codex-route.notes.md (read only: the delta-round driver design, item 8)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d6-security-verify-measurement.notes.md (read only: item 3 gitleaks)",
+    "specs/sprint-alfred-epic/plans/c68/claude-greenfield-report-2026-11-27.md, agy-greenfield-report-2026-11-27.md and codex-greenfield-report-2026-11-27.md (read only: rows R1, R3, R11, A2, X10)",
+    "docs/adr/0101-the-stage-0-fast-path-admits-small-changes-with-tests-at-any-rigor.md (read only: the stage-0 fast path bound)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, wave 1 D1 to D3, wave 2 D4 to D6), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (design and intake; roles). lib/project-onboarding-v3.test.mjs and hooks/codex-pretool-guard.test.mjs are heavy and belong to you only: run each at most twice. hooks/codex-pretool-guard.test.mjs is red on the base from the same GIT-03 fixture cause (readyLifecycleFixture), measured by bundle D5.",
+    "The register entry in docs/state.md for the narrower commit-time exemption is written by the Elephant; do not edit docs/state.md or any ADR.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Near the 1000-line bound: scripts/session-critic-finalizer.mjs 914. Every production file stays at or below 1000 lines; put the driver's logic into scripts/critic-delta-round.mjs, never into the finalizer.",
+    "A new source file may trip the architecture map or a capability inventory check; do not edit those registries: list the new file in the notes and the Elephant registers it.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/commit-msg-hook-install.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/hooks/guard-el01-tripwire.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/gitleaks-repair-ignore.cli.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/security-adapters/gitleaks.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/critic-delta-round.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/scripts/session-critic-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/lib/project-onboarding-v3.test.mjs (heavy, at most twice)",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d11 plugins/pipeline-core/hooks/codex-pretool-guard.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never widen the shared isStage0ExemptPath or the Edit-time tripwire; the governance exemption is for the commit-time check only.",
+    "Never exempt a product path, a script, a library or a test file from the stage-0 commit bound.",
+    "Never let the delta-round driver invent an id, fill coordinatorImpactConfirmed or impactAmbiguous, or run a git commit.",
+    "Never admit a finalize replay; Cut A (1) and Cut A (3) stay unchanged."
+  ],
+  "stops": [
+    "The commit-time exemption cannot be separated from the tripwire rule without changing a tripwire case: stop item 1 and report the shared code path."
+  ],
+  "budgetRationale": "four items: a P0 hook regression with its fixtures first, then a gitleaks hint, a new driver and a refusal text",
+  "estimatedToolCalls": 260
+}

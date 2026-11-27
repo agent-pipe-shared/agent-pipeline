@@ -55,6 +55,31 @@ traces it from the report evidence. The wave-2 integration clone is
 - F2 rest, into D9;
 - registering `lib/close-critic-disposition.mjs` and `lib/stage0-commit-footprint.mjs` (Elephant, at integration).
 
+Wave 2 result (2026-11-27):
+- All three stopped at a budget checkpoint, and each got one grant. After the continuation, no new stop record appeared for D4 or D6. All three landed through `goldfish-host-commit-recover`: D4 `c79d9cbee`, D5 `2587d63ea`, D6 `149dcdb6d`.
+- The wave-3 integration clone `c68-int` is at `b145596d6` (S7, S1, D1 to D6).
+- The Codex sandbox now passes both preflight levels on the WSL host. A fourth strong-level cause turned up: Node's stream stdin, fixed with `readSync(0)`.
+- D6 found a P0 regression from D2. The commit-time stage-0 bound refuses the consumer scaffold commit that `kickoff-design.md` prescribes. The measured scaffold commit holds AGENTS.md and `architecture/*`, which is 5 to 6 non-exempt files.
+  - PO tile: the commit-time check alone exempts Pipeline-generated governance files. The Edit tripwire is unchanged.
+  - Built in D11, with a register entry by the Elephant.
+
+Carried from wave 2:
+- D4 item 3, the R3/A2 delta-round driver: into D11.
+- D4 item 8, X10: the replay stays refused, and the refusal names the recorded lineage. Into D11.
+- The gitleaks per-hit repair hint (D6 item 3): into D11.
+- The `codex-pretool-guard` suite is red on the base from the same GIT-03 fixture cause: fixed in D11.
+
+For the Elephant at integration:
+- Split the D4 held patch (1291 lines) by commit range.
+- Register `lib/security-triage-receipt.mjs`.
+- Amend the strong-sandbox ADR draft with the fourth cause, and rebaseline the inventory pins of the strong profile and payload.
+- Sync the repository-root `templates/prompts/goldfish-task.md` with the D5 usage note.
+- Accept D6's fourth own output, `evidence/security-latest.diagnostics.json`.
+
+Wave 3: D8, D9 and the new D11 run in parallel on `b145596d6`, so C68 has 10 bundles in all.
+- D11 is the stage-0 governance exemption, the gitleaks hint, the delta-round driver and X10.
+- Their write scopes share no path (63 paths).
+
 Criteria:
 
 | Bundle | Criterion |

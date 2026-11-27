@@ -1,0 +1,77 @@
+{
+  "id": "C68-D9-ROLES-BROWSER-VERIFIER-TEST-FIRST-WORKTREE",
+  "wave": "c68",
+  "slug": "d9-roles-browser-verifier-test-first-worktree",
+  "title": "C68 D9: a write-free browser-verifier role on all three runners, a durable test-first marker, and a repository record that binds an Antigravity Goldfish worktree to its dispatch",
+  "goal": "Work the items IN THIS ORDER. After every item whose cases are green, run commit-in.mjs and save-patch.mjs and update the per-item status table in the notes (item, status green/partial/not started, files, cases).\n(1) A5 (specs/sprint-alfred-epic/plans/c68/agy-greenfield-report-2026-11-27.md row A5; the decision is docs/adr/draft-a-write-free-browser-verifier-role.md, read it first and build exactly its Decision 1 to 5). Add a new role `browser-verifier` for Claude Code, Codex and Antigravity: plugins/pipeline-core/agents/browser-verifier.md plus every registration the existing write-free `readiness-reviewer` role has. Find them by searching for `readiness-reviewer` in hooks/guard-dispatch.mjs, hooks/guard-dispatch-host-support.mjs (:194 DISPATCH-WRITE-CARRIER-REQUIRED), lib/dispatch-policy.mjs, lib/dispatch-model-enforcement.mjs, lib/antigravity-native-dispatch-coordinator.mjs and lib/runtime-projection-v3.mjs, and mirror them. The dispatch guard admits the role as a read-only carrier whose only write is its report under the evidence path its briefing names. A runner without a headless browser reports the check as typed unavailable, never as passed. Add a briefing template plugins/pipeline-core/templates/prompts/browser-verifier.md with paths only. Cases: the guard admits a browser-verifier dispatch; it refuses a product, test, state or plan write from it; the Antigravity `browser` subagent refusal of the report is replaced by the routed role.\n(2) T20 (docs/state.md, C67 tile list item 6: a durable testFirstBriefed marker, in the close list and the Critic rubric, no new gate). The briefing builder (lib/dispatch-briefing-build.mjs:540-553) records that a briefing required test-first; the host finalizer (lib/native-goldfish-host-finalizer.mjs:495-526) carries the marker into the durable dispatch record; the close list names a dispatch whose marker is set and has no RED evidence; skills/critic-review/references/critic-protocol.md:143 names it as a rubric point. No refusal is added anywhere.\n(3) F2 rest (carried from D3: read specs/sprint-alfred-epic/evidence/held-patches/c68-d3-windows-onboarding.notes.md section 'Item 1 (F2)' first; the finding is specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md finding 2, and the decision draft is docs/adr/draft-the-pipeline-hardens-its-own-goldfish-worktree.md). (a) When the Pipeline admits an Antigravity Goldfish child (the pretool guard resolves the worktree through `resolveNativeChildGovernance`, lib/agy-native-goldfish.mjs:214), record the worktree path and branch bound to the dispatch's operationId and sliceId in the AGY journal basis (lib/agy-session-dispatch.mjs, the `owner.create` near :121). (b) The four-condition predicate from the D3 notes: the record names the path; `git worktree list` run from the primary checkout lists it (compare drive paths after normalising forward and back slashes, case-insensitive); it is a physical directory with no reparse point (lstat); `evidence/dispatch-record-<sliceId>.json` exists in the primary checkout. (c) Only when all four hold, the `project` folder of that worktree is hardened with `hardenWindowsPrivateDirectory`, and the result is read back with `assessWindowsPrivateRoot`. A worktree that fails any condition is reported and never repaired. Put the predicate and the repair into a new lib/windows-worktree-hardening.mjs.",
+  "criterion": "AC-146",
+  "clone": "scratch/agent-out/c68-d9",
+  "base": "SET-AT-CLONE",
+  "agentType": "goldfish-deep",
+  "effortEscalation": "MP-05",
+  "modelWhy": "deep tier: dispatch guard role registration and Windows ACL repair",
+  "write": [
+    "plugins/pipeline-core/agents/browser-verifier.md",
+    "plugins/pipeline-core/templates/prompts/browser-verifier.md",
+    "templates/prompts/browser-verifier.md",
+    "plugins/pipeline-core/hooks/guard-dispatch.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-host-support.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs",
+    "plugins/pipeline-core/lib/dispatch-policy.mjs",
+    "plugins/pipeline-core/lib/dispatch-policy.test.mjs",
+    "plugins/pipeline-core/lib/dispatch-model-enforcement.mjs",
+    "plugins/pipeline-core/lib/antigravity-native-dispatch-coordinator.mjs",
+    "plugins/pipeline-core/lib/runtime-projection-v3.mjs",
+    "plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs",
+    "plugins/pipeline-core/skills/pipeline-start/references/antigravity-native-dispatch.md",
+    "plugins/pipeline-core/skills/pipeline-start/references/happy-path.md",
+    "plugins/pipeline-core/lib/dispatch-briefing-build.mjs",
+    "plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.mjs",
+    "plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "plugins/pipeline-core/skills/critic-review/references/critic-protocol.md",
+    "plugins/pipeline-core/lib/agy-session-dispatch.mjs",
+    "plugins/pipeline-core/lib/agy-native-goldfish.mjs",
+    "plugins/pipeline-core/lib/windows-worktree-hardening.mjs",
+    "plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs"
+  ],
+  "context": [
+    "docs/adr/draft-a-write-free-browser-verifier-role.md (read only: the role decision)",
+    "docs/adr/draft-the-pipeline-hardens-its-own-goldfish-worktree.md (read only: the worktree decision)",
+    "specs/sprint-alfred-epic/evidence/held-patches/c68-d3-windows-onboarding.notes.md (read only: section Item 1 (F2))",
+    "specs/sprint-alfred-epic/plans/c68/agy-greenfield-report-2026-11-27.md (read only: row A5)",
+    "specs/sprint-alfred-epic/plans/c68/agy-windows-consumer-findings-2026-11-27.md (read only: finding 2)",
+    "specs/sprint-alfred-epic/plans/c68/bundle-file-map.md (read only: section D9)"
+  ],
+  "facts": [
+    "Your clone starts at the integration base: the repository HEAD plus every C68 held patch landed so far (S7, S1, wave 1 D1 to D3, wave 2 D4 to D6), committed as the clone's base commit.",
+    "Two other bundle dispatches run at the same time in their own clones with disjoint write scopes (design and intake; stage-0 governance and the Critic lane rest).",
+    "A stage-0 commit-bound regression on the base makes fixture commits in some suites refuse with GIT-03-STAGE0-EXCEEDS-BOUND; another bundle fixes it. A case red only for that code is pre-existing: name it in the notes and do not change the hook.",
+    "Near the 1000-line bound: lib/runtime-projection-v3.mjs 988, hooks/guard-dispatch.mjs 923, lib/native-goldfish-host-finalizer.mjs 844, lib/dispatch-briefing-build.mjs 827, lib/agy-session-dispatch.mjs 802. Every production file stays at or below 1000 lines: for runtime-projection-v3.mjs move a block into a new lib module before adding to it, or register the role through a table in an existing smaller module.",
+    "The Windows ACL repair cannot run on this Linux host: pin the predicate with Windows-shaped paths and injected readers, as the D3 readiness cases do; never claim a real Windows run.",
+    "A new source file may trip the architecture map or a capability inventory check (reader-inputs/product-capability-inventory.json names readiness-reviewer); do not edit those registries: list each new file and role in the notes and the Elephant registers them.",
+    "An item that needs a file outside the write scope is not a stop for the bundle: finish what is in scope, mark that item partial in the notes table with the exact file, line and change it needs, and continue with the next item.",
+    "Write no RED evidence file in the real checkout; keep RED output inside the clone and quote it in the notes."
+  ],
+  "targeted": [
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/hooks/guard-dispatch.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/hooks/guard-dispatch-model.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/lib/dispatch-policy.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/scripts/dispatch-briefing.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/lib/native-goldfish-host-finalizer.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/lib/windows-worktree-hardening.test.mjs",
+    "node scratch/agent-out/test-in.mjs scratch/agent-out/c68-d9 plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs (heavy, at most twice)"
+  ],
+  "forbidden": [
+    "Never admit a write from the browser-verifier other than its own report under the briefed evidence path.",
+    "Never report a browser check as passed on a runner without a headless browser; it is typed unavailable.",
+    "Never add a refusal for the test-first marker; it is a close-list item and a rubric point only.",
+    "Never harden a worktree that fails any of the four conditions, and never infer the dispatch binding from a branch name or HEAD alone."
+  ],
+  "stops": [
+    "The Antigravity child admission exposes no worktree path or branch to the guard at the first call: stop item 3 (a) and report what the guard sees."
+  ],
+  "budgetRationale": "three items: a new role across three runners first, then a marker and a Windows record with its predicate",
+  "estimatedToolCalls": 300
+}
