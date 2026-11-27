@@ -191,11 +191,27 @@ function isEvidenceIgnoreAppend(entry, ctx, featureIds) {
   });
 }
 
+/**
+ * C67C-S3 (AC-108; PRD and Spec unchanged). A consumer's close attempt also commits the adapter `verify-evidence-producer.mjs --prepare` writes (the
+ * committed dispatch records and pipeline state are record-only paths already). Admitted when added or modified as a regular, non-executable file whose
+ * bytes are exactly the producer's own output (lib/consumer-verify.mjs CONSUMER_VERIFY_ADAPTER; a copy here, because this kernel file takes no import of a
+ * write-capable module, and pinned equal to it by critic-evidence-carry.test.mjs). Any other byte, path or mode is content; a deletion is content.
+ */
+const CONSUMER_VERIFY_ADAPTER_PATH = "project/consumer-verify.mjs";
+const PREPARED_CONSUMER_VERIFY_ADAPTER = "// Pipeline consumer Verify adapter v1\nconst [dispatcher, check, ...args] = process.argv.slice(2);\nconst { runConsumerVerifyCheck } = await import(dispatcher);\nprocess.exitCode = runConsumerVerifyCheck(check, ...args);\n";
+
+function isPreparedConsumerVerifyAdapter(entry, ctx) {
+  if (ctx === null || entry.path !== CONSUMER_VERIFY_ADAPTER_PATH || !["A", "M"].includes(entry.status) || entry.newMode !== "100644"
+    || !REGULAR.has(entry.oldMode)) return false;
+  const after = blobBytes(ctx.root, ctx.to, entry.path);
+  return after !== null && after.equals(Buffer.from(PREPARED_CONSUMER_VERIFY_ADAPTER, "utf8"));
+}
+
 function offending(entries, featureIds, ctx = null) {
   return entries.filter((entry) => !["A", "M", "D"].includes(entry.status) || !REGULAR.has(entry.oldMode) || !REGULAR.has(entry.newMode)
     || (administrationDocumentationClassOf(entry.path, { featureIds }) === null && !isRepositoryModePromotion(entry, ctx)
       && !isApprovedVerifyReplacementChange(entry, ctx)
-      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds))).map((entry) => entry.path);
+      && !isPushThreatModelChange(entry, ctx) && !isEvidenceIgnoreAppend(entry, ctx, featureIds) && !isPreparedConsumerVerifyAdapter(entry, ctx))).map((entry) => entry.path);
 }
 
 const SPEC_DIR_OF_PATH = /^specs\/([A-Za-z0-9][A-Za-z0-9._-]{0,127})\//u;

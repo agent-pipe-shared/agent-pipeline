@@ -11,6 +11,7 @@ import test from "node:test";
 import { ADMINISTRATION_DOCUMENTATION_CLASSES, administrationDocumentationClassOf, isAdministrationDocumentationPath } from "./administration-documentation-paths.mjs";
 import { decideCriticEvidenceCarry, administrationDocumentationOnlyCommit, describeCriticCarry, featureBoundDirectoryIds } from "./critic-evidence-carry.mjs";
 import { postReviewCarryAddendumFinding } from "./critic-dispatch-carry-read.mjs";
+import { CONSUMER_VERIFY_ADAPTER } from "./consumer-verify.mjs";
 import { DISPATCH_RECORD_SCHEMA } from "./dispatch-record.mjs";
 import { isRecordOnlyPath } from "./record-only-paths.mjs";
 
@@ -467,4 +468,45 @@ test("C48 (V4): a PO-approved verify-replacement commit carries Critic evidence,
   r.write(".claude/pipeline.json", tamperedCal);
   const tampered = r.commit("tamper stakes");
   assert.equal(decide(r, reviewed, tampered).carried, false, "non-verify field edit stays refused");
+});
+
+// C67C-S3 (AC-108; PRD and Spec unchanged): the close-attempt commit of a consumer project (verify-evidence-producer.mjs needs a clean worktree) holds the
+// committed dispatch records, the pipeline state and the adapter `--prepare` wrote. The first two are record-only paths and carry; the adapter is content
+// unless its bytes are exactly the producer's own output (CONSUMER_VERIFY_ADAPTER).
+test("C67C-S3: a close-attempt commit of dispatch records and pipeline state carries; the prepared adapter carries only with the producer's exact bytes", (t) => {
+  const r = repo(t);
+  r.write("src/game.cpp", "int main() { return 0; }\n");
+  r.write("project/pipeline-state.json", '{"phase":"implement"}\n');
+  const reviewed = r.commit("reviewed feature source");
+  for (const id of ["feat-1", "feat-2", "feat-3"]) r.write(`evidence/dispatch-record-${id}.json`, `{"taskId":"${id}"}\n`);
+  r.write("project/pipeline-state.json", '{"phase":"close"}\n');
+  r.write(".claude/pipeline-state.json", '{"phase":"close"}\n');
+  const recordsOnly = r.commit("close attempt: dispatch records and pipeline state");
+  const recordsDecision = decide(r, reviewed, recordsOnly);
+  assert.equal(recordsDecision.carried, true, JSON.stringify(recordsDecision.offendingPaths));
+  assert.deepEqual(recordsDecision.offendingPaths, []);
+
+  r.write("project/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER);
+  const withAdapter = r.commit("close attempt: verify-evidence-producer --prepare adapter");
+  const adapterDecision = decide(r, reviewed, withAdapter);
+  assert.equal(adapterDecision.carried, true, JSON.stringify(adapterDecision.offendingPaths));
+  assert.equal(administrationDocumentationOnlyCommit(r.root, withAdapter), true, "the prepared adapter commit is administration only");
+  assert.ok(adapterDecision.changedPaths.includes("project/consumer-verify.mjs"));
+
+  // Near misses stay content: a changed byte, the exact bytes at another path, and an executable mode.
+  r.write("project/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER.replace("v1", "v2"));
+  const edited = r.commit("hand-edited adapter");
+  assert.equal(decide(r, withAdapter, edited).carried, false, "a modified adapter is content");
+  assert.deepEqual(decide(r, withAdapter, edited).offendingPaths, ["project/consumer-verify.mjs"]);
+  r.write("tools/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER);
+  const elsewhere = r.commit("the adapter bytes at another path");
+  assert.deepEqual(decide(r, edited, elsewhere).offendingPaths, ["tools/consumer-verify.mjs"]);
+
+  const modeRepo = repo(t);
+  modeRepo.write("src/a.js", "a\n");
+  const modeReviewed = modeRepo.commit("reviewed");
+  modeRepo.write("project/consumer-verify.mjs", CONSUMER_VERIFY_ADAPTER);
+  chmodSync(join(modeRepo.root, "project/consumer-verify.mjs"), 0o755);
+  const executable = modeRepo.commit("executable adapter");
+  assert.equal(decide(modeRepo, modeReviewed, executable).carried, false, "an executable adapter is content");
 });

@@ -29,7 +29,7 @@ import { CRITIC_DISPATCH_PROSE } from "../hooks/antigravity-pretool-guard.mjs";
 import { loadRunnerProfilesV3Registry } from "../lib/runner-profiles-v3.mjs";
 import { sha256Canonical } from "../lib/review-economy.mjs";
 import { criticCourseRepair } from "../lib/critic-course-admission.mjs";
-import { CRITIC_CORRECTION_INPUT_BINDINGS_SCHEMA, CriticCorrectionInputBindingsError, FINDING_RECORDS_FIELD, bindingsRoleCounts, deriveCriticCorrectionInputBindings } from "../lib/critic-correction-input-bindings.mjs";
+import { CRITIC_CORRECTION_INPUT_BINDINGS_SCHEMA, CriticCorrectionInputBindingsError, FINDING_RECORDS_FIELD, bindingsRoleCounts, criticExcludedRole, deriveCriticCorrectionInputBindings } from "../lib/critic-correction-input-bindings.mjs";
 
 function verifyValue(commit, tree, exitCode = 0) {
   return { schema: "pipeline.verify-evidence.v0", commit, tree, exitCode, steps: [{ name: "fixture-check", exitCode }], selection: planVerifySelection({ mode: "critic", candidateCommit: commit, registeredSuiteIds: ["fixture-check"], policy: { schema: "pipeline.verify-selection.v1", baseline: ["fixture-check"], areas: [{ id: "all", paths: ["**"], suites: ["fixture-check"] }] } }) };
@@ -1504,8 +1504,51 @@ test("CCI (2e) C48: prior close artifacts (Critic addenda, disposition evidence,
   } finally { rmSync(fx.root, { recursive: true, force: true }); }
 });
 
+test("CCI (2f) C67C-S3 (AC-108): a close-attempt commit's committed dispatch records and pipeline-state files are exclusions with their roles and blob identities, never source; look-alikes stay source", () => {
+  const fx = cciFixture();
+  const records = ["evidence/dispatch-record-feat-1.json", "evidence/dispatch-record-feat-2.json", "evidence/dispatch-record-feat-3.json"];
+  const states = ["project/pipeline-state.json", ".claude/pipeline-state.json"];
+  const lookalikes = [
+    "evidence/dispatch-record.json", "evidence/dispatch-record-feat-1.json.bak", "evidence/dispatch-records-feat-1.json", "evidence/sub/dispatch-record-feat-1.json",
+    "src/evidence/dispatch-record-feat-1.json", "backlog/evidence/dispatch-record-feat-1.json", "specs/feat-x/evidence/dispatch-record-feat-1.json",
+    "evidence/dispatch-attempt-feat-1.json", "project/pipeline-state.json.bak", "project/other/pipeline-state.json", "src/pipeline-state.json", "docs/pipeline-state.json",
+  ];
+  try {
+    cciWrite(fx.root, "src/game.cpp", "int main() { return 0; }\n");
+    const sourceCommit = commit(fx.root, "feature source");
+    for (const path of records) cciWrite(fx.root, path, `{"report":{"text":"${CCI_MARKER} ${path}"}}\n`);
+    for (const path of states) cciWrite(fx.root, path, `{"phase":"close","marker":"${CCI_MARKER}"}\n`);
+    for (const path of lookalikes) cciWrite(fx.root, path, "ordinary file\n");
+    cciWrite(fx.root, "project/consumer-verify.mjs", "// Pipeline consumer Verify adapter v1\n");
+    const head = commit(fx.root, "close attempt: verify-evidence-producer needs a clean worktree");
+    const doc = deriveCriticCorrectionInputBindings({ repoRoot: fx.root, base: fx.base, head });
+    const excluded = [...records, ...states].sort();
+    assert.deepEqual(doc.exclusions.map((e) => e.path), excluded);
+    for (const entry of doc.exclusions) {
+      assert.equal(entry.role, records.includes(entry.path) ? "retained prior result" : "project-state record", entry.path);
+      assert.equal(entry.versions.length, 1);
+      const bytes = readFileSync(join(fx.root, ...entry.path.split("/")));
+      assert.equal(entry.versions[0].change, "added");
+      assert.equal(entry.versions[0].blobAfter, git(fx.root, ["rev-parse", `${head}:${entry.path}`]));
+      assert.equal(entry.versions[0].sha256After, sha256(bytes));
+      assert.equal(entry.versions[0].modeAfter, "100644");
+    }
+    assert.deepEqual(doc.sourcePaths, ["project/consumer-verify.mjs", "src/game.cpp", ...lookalikes].sort());
+    assert.equal(JSON.stringify(doc).includes(CCI_MARKER), false, "no excluded body byte reaches the bindings");
+    // The same range split at the source commit: the source commit alone is source only.
+    const early = deriveCriticCorrectionInputBindings({ repoRoot: fx.root, base: fx.base, head: sourceCommit });
+    assert.deepEqual(early.exclusions, []);
+    assert.deepEqual(early.sourcePaths, ["src/game.cpp"]);
+    // The Critic's read guard follows the same classification (criticExcludedRole shares classify).
+    const calibration = { project: "fixture", handover: "docs/state.md" };
+    for (const path of records) assert.equal(criticExcludedRole(path, calibration), "retained prior result", path);
+    for (const path of states) assert.equal(criticExcludedRole(path, calibration), "project-state record", path);
+    for (const path of ["src/game.cpp", "project/consumer-verify.mjs", ...lookalikes]) assert.equal(criticExcludedRole(path, calibration), null, path);
+  } finally { rmSync(fx.root, { recursive: true, force: true }); }
+});
+
 // D213: the calibration names, positively, the files that quote earlier Critic findings (the finding-disposition record role).
-const cciCalibration = (root, extra) => cciWrite(root, "project/pipeline.json", `${JSON.stringify({ project: "fixture", handover: "docs/state.md", ...extra })}\n`);
+const cciCalibration =(root, extra) => cciWrite(root, "project/pipeline.json", `${JSON.stringify({ project: "fixture", handover: "docs/state.md", ...extra })}\n`);
 test("CCI (2c) files named by the calibration finding-record list are finding-disposition records; a file never declares itself and look-alikes stay source (D213)", () => {
   const fx = cciFixture();
   try {

@@ -31,6 +31,10 @@ const RETAINED_PATTERNS = Object.freeze([
   /^(?:backlog\/)?evidence\/dispatch-critic-addendum-[^/]+\.json$/u,
   /^(?:backlog\/)?evidence\/critic-disposition-evidence-[^/]+\.md$/u,
   /^specs\/[^/]+\/result\.md$/u,
+  // C67C-S3: a close attempt commits the dispatch records (verify-evidence-producer.mjs needs a clean worktree). Each quotes a prior dispatch's raw report
+  // (`report.text`), never product source, so a delta round listing it as source stopped on CR-01a. Exactly the one layout every writer uses
+  // (lib/dispatch-record-write-core.mjs; the dispatch-record lane refuses a nested evidence directory): repository-root evidence/dispatch-record-<taskId>.json.
+  /^evidence\/dispatch-record-[A-Za-z0-9._-]+\.json$/u,
   /^audit-bundles\/[^/]+(?:\/[^/]+)*$/u,
 ]);
 
@@ -92,7 +96,10 @@ export const PROJECT_STATE_CONVENTION_FILES = Object.freeze(["docs/HISTORY.md"])
 export const PROJECT_STATE_CONVENTION_DIRECTORIES = Object.freeze(["docs/state-archive/"]);
 // A markdown or text file whose basename starts with "history" is block-history-shaped. Narrow on purpose: a source file such as
 // lib/command-history.mjs never matches (it neither starts with the word nor has a markdown/text extension).
-const HISTORY_BASENAME = /^history[^/]*\.(?:md|markdown|txt)$/iu;
+// C67C-S3: the pipeline state file (the two exact locations lib/critic-evidence-carry.mjs BOUND_STATE_PATHS and lib/record-only-paths.mjs name) is lifecycle
+// state like the handover, rewritten by every result-bootstrap; a close attempt commits it and a delta round must not list it as source.
+const PROJECT_STATE_LIFECYCLE_FILES = Object.freeze(["project/pipeline-state.json", ".claude/pipeline-state.json"]);
+const HISTORY_BASENAME =/^history[^/]*\.(?:md|markdown|txt)$/iu;
 /** The source paths of a derived bindings document that look like block history and are neither convention files nor calibrated (CDP-HISTORY-IN-RANGE). */
 export function historyPathsInBindings(document) {
   return (document?.sourcePaths ?? []).filter((path) => HISTORY_BASENAME.test(posix.basename(path))).sort();
@@ -101,7 +108,7 @@ export function historyPathsInBindings(document) {
 function classify(path, handover, findingRecords = []) {
   if (handover !== null && path === handover) return ROLE_PROJECT_STATE_RECORD;
   if (handover !== null && posix.dirname(path) === posix.dirname(handover) && /^pipeline-handover[^/]*\.md$/u.test(posix.basename(path))) return ROLE_PROJECT_STATE_RECORD;
-  if (PROJECT_STATE_CONVENTION_FILES.includes(path) || PROJECT_STATE_CONVENTION_DIRECTORIES.some((directory) => path.startsWith(directory))) return ROLE_PROJECT_STATE_RECORD;
+  if (PROJECT_STATE_CONVENTION_FILES.includes(path) || PROJECT_STATE_LIFECYCLE_FILES.includes(path) ||PROJECT_STATE_CONVENTION_DIRECTORIES.some((directory) => path.startsWith(directory))) return ROLE_PROJECT_STATE_RECORD;
   if (RETAINED_PATTERNS.some((pattern) => pattern.test(path))) return ROLE_RETAINED_PRIOR_RESULT;
   if (findingRecords.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry))) return ROLE_FINDING_DISPOSITION_RECORD;
   return "source";
