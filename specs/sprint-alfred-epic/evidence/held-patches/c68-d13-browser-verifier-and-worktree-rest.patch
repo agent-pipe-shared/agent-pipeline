@@ -1,0 +1,990 @@
+diff --git a/plugins/pipeline-core/agents/browser-verifier.md b/plugins/pipeline-core/agents/browser-verifier.md
+index 0ac5c8000..1c808c1b6 100644
+--- a/plugins/pipeline-core/agents/browser-verifier.md
++++ b/plugins/pipeline-core/agents/browser-verifier.md
+@@ -9,7 +9,9 @@ tools: [Read, Grep, Glob, Bash, Write]
+ #   Write is in `tools` for that single file; there is NO Edit, NO `memory` field (memory would add persistent write surfaces).
+ #   The dispatch guard enforces the declared write target at dispatch time (DISPATCH-BROWSER-VERIFIER-WRITE-SCOPE: the briefing's `Write scope:`
+ #   must be the report path or `none`; DISPATCH-BROWSER-VERIFIER-NO-REPORT-PATH: the report path must sit under evidence/). The tools field cannot
+-#   scope a path, so a write to any other file is a breach of this contract that the briefing's declared scope makes visible, not one a hook stops per call.
++#   scope a path, so the per-call half is a guard's: guard-dispatch-budget (Claude, keyed on agent_type) and the Antigravity pretool guard (keyed on the descriptor's
++#   typeName) refuse a Write or Edit to any path but the briefing's `Report path:`, and every write when that path cannot be read (C68 D13). Codex projects no
++#   custom agent for this role, so a Codex run reports the check UNAVAILABLE. A shell redirect from Bash is not covered by that per-call check: the contract above stands.
+ # model: sonnet = the implement-tier default for a bounded check (duty `read` in the routing); a higher tier only by an Elephant dispatch decision (MP-05/MP-07).
+ # maxTurns: 40 = a bounded browser session (open, look, report); a longer run is a finding about the product or the setup, not a reason to widen it.
+ ---
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+index d08e4e72e..9989e0f4e 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.mjs
+@@ -12,6 +12,7 @@ import { READ_TARGET_CODE, READ_TARGET_EXACT_FILE_ADVICE, nativeReadCredentialTa
+ import { isAllowedPassiveReadTarget, isCredentialReadTarget } from "../lib/passive-read-policy.mjs";
+ import { isSanctionedLifecycleCommand } from "./guard-lifecycle-ready.mjs";
+ import { consumeHumanGuardOverride, classifyNonLiftableGuardDenials, recordHumanGuardDenial } from "../lib/human-guard-override.mjs";
++import { denialsDeclareNoOverride } from "../lib/human-guard-override-c34-2-core.mjs";
+ import { USER_SOURCE_PATH, readHumanApprovalMode } from "../lib/critical-human-proof-policy.mjs";
+ import { boundedCopySafeCommand, placeholder } from "../lib/copy-safe-command.mjs";
+ import { nativeHookSessionId, rememberedNativeHookFailure, rememberNativeHookFailure } from "../lib/native-hook-failure-memory.mjs";
+@@ -19,7 +20,7 @@ import { WHO_ACTS_NEXT_AUTHOR_REPAIR, WHO_ACTS_NEXT_EXTERNAL_OPERATOR } from "..
+ import { commandIsGitPush } from "../lib/git-cmd.mjs";
+ import { classifyGhCommand } from "../lib/gh-cmd.mjs";
+ import { antigravityNativeDispatchInternals, verifyAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
+-import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
++import { bareNativeType, decodeNativeInvokeArgs, evaluateNativeChildCall, evaluateNativeGoldfishParentCall, isNativeCodeWriterType, nativeBrainWriteRefusal, nativeBrowserVerifierWriteRefusal, nativeChildWriteRefusal, projectNativeChildInput, recordNativeChildWorktree, resolveNativeChildGovernance } from "../lib/agy-native-goldfish.mjs";
+ import { extractCriticVerdict, issueCriticSourceReturnFromMessage } from "../lib/critic-source-return.mjs";
+ import { resolveGitCommonDir } from "../lib/po-key-directory.mjs";
+ import { evaluateParallelWaveGate, recordSplitWaveLaunches } from "../lib/parallel-wave-gate.mjs";
+@@ -251,6 +252,13 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   // checked (lib/agy-native-goldfish.mjs); every other check below still governs the child's call unchanged (M2/M7/M9).
+   const nativeChild = evaluateNativeChildCall(input);
+   if (!nativeChild.ok) deny(`BLOCKED (Antigravity native child): ${nativeChild.reason}`);
++  // C68 D13 (F2 a): a governed code-writing child's worktree is recorded against the one armed dispatch of its parent, then offered to the Windows hardening predicate. Observation only: never a refusal.
++  if (childWorktree.status === "governed" && nativeChild.attributed) {
++    try {
++      const recorded = await recordNativeChildWorktree({ attributed: nativeChild.attributed, governed: childWorktree });
++      if (!["not-applicable", "already-recorded"].includes(recorded.status)) diagnostic("agy-child-worktree", { status: recorded.status, reason: recorded.reason, operationIds: recorded.operationIds, hardening: recorded.hardening?.status, failed: recorded.hardening?.failed, effect: "evidence only, this refuses nothing" });
++    } catch (error) { diagnostic("agy-child-worktree-failed", { name: error?.name, code: error?.code, effect: "evidence only, this refuses nothing" }); }
++  }
+   // G20-43: a resolved model that differs from the registry cell is recorded in the verdict and noticed here (one stderr line), never denied.
+   if (nativeChild.notice) diagnostic("agy-native-child-model-mismatch", { child: nativeChild.attributed.typeName, resolved: nativeChild.modelCheck.resolved, expected: nativeChild.modelCheck.expected.value, duty: nativeChild.modelCheck.expected.duty, effect: "notice only, this refuses nothing; a refusal of this call has its own BLOCKED line" });
+   // G20-41: the Critic child's final send_message to its parent issues the Source return record, and one diagnostic line says what became of it when it was applicable.
+@@ -270,6 +278,12 @@ export async function runAntigravityPreToolGuard(rawInput) {
+   const brainRefusal = ["Edit", "Write", "Bash"].includes(normalized.toolName)
+     ? nativeBrainWriteRefusal({ filePath: normalized.filePath, command: normalized.command }) : null;
+   if (brainRefusal !== null) deny(`BLOCKED (Antigravity native child): ${brainRefusal}`);
++  // C68 D13 (A5): a browser-verifier child writes only the Report path of its Prompt, the Claude route's per-call confinement keyed on the descriptor's typeName.
++  const verifierRefusal = nativeBrowserVerifierWriteRefusal(input, nativeChild.attributed, {
++    toolName: normalized.toolName, filePath: normalized.filePath,
++    root: Array.isArray(input?.workspacePaths) && typeof input.workspacePaths[0] === "string" ? input.workspacePaths[0] : (typeof input?.cwd === "string" ? input.cwd : null),
++  });
++  if (verifierRefusal !== null) deny(`BLOCKED (Antigravity native child): ${verifierRefusal}`);
+   if (input?.toolCall?.name === "invoke_subagent"
+     && normalized.nativeSubagents?.some((entry) => isNativeCodeWriterType(entry?.TypeName))) {
+     // A native Goldfish is admitted like a Claude Agent call: guard-dispatch judges the generated briefing, the selected model and the
+@@ -731,7 +745,7 @@ export async function runAntigravityPreToolGuard(rawInput) {
+     }
+ 
+     let overrideGuidance = "";
+-    if (consumed.status === "absent" || consumed.status === "replan") {
++    if ((consumed.status === "absent" || consumed.status === "replan") && !denialsDeclareNoOverride(denials)) { // C68 D13 (A11): a denial that declares no override offers no ceremony footer
+       try {
+         const planned = recordHumanGuardDenial({
+           rootDir: projectRoot,
+diff --git a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+index 8ba97ac2f..b78a41daa 100644
+--- a/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
++++ b/plugins/pipeline-core/hooks/antigravity-pretool-guard.test.mjs
+@@ -14,6 +14,8 @@ import {
+   realpathSync,
+   readFileSync,
+   rmSync,
++  statSync,
++  symlinkSync,
+   utimesSync,
+   writeFileSync,
+ } from "node:fs";
+@@ -28,6 +30,7 @@ import { nativeHookGovernanceAdmission } from "./hook-governance-admission.mjs";
+ // AC-175C: reached through a namespace so only the handoff cases fail on code without the helpers.
+ import * as exportLib from "../lib/current-session-artifact-export.mjs";
+ import { prepareAntigravityNativeDispatch } from "../lib/antigravity-native-dispatch-coordinator.mjs";
++import { evaluateNativeChildCall, nativeBrowserVerifierWriteRefusal } from "../lib/agy-native-goldfish.mjs";
+ import { ROLE_DISPATCH_REQUEST_SCHEMA } from "../lib/role-dispatch-preflight.mjs";
+ import { consumeRuntimeReadback, issueLaunchTicket, readRestartBarrier, sha256 } from "../lib/codex-onboarding-runtime.mjs";
+ import { statePath as pipelineStatePath } from "../scripts/pipeline-state.mjs";
+@@ -349,6 +352,129 @@ function decision(result) {
+   }
+ }
+ 
++// C68 D13 (A5, per-call half; AC-146 closest criterion): a browser-verifier child writes only the `Report path:` its Prompt named. The descriptor the host wrote
++// binds the child to its parent and names its typeName; the Prompt is read from the child's own brain transcript (first USER_INPUT row; that the host records it so is
++// NOT measured, see lib/agy-native-goldfish.mjs). Placed ahead of the fixtures below on purpose: they need none of the heavy lifecycle fixture.
++const D13_REPORT = "evidence/d13-browser-report.md";
++const d13Prompt = (extra = "") => `Browser check of the built product. Paths only.\n- Report path: ${D13_REPORT}\n- Write scope: ${D13_REPORT}\n${extra}`;
++function d13Child({ typeName = "browser-verifier", prompt = d13Prompt(), transcript = true } = {}) {
++  const brain = mkdtempSync(join(tmpdir(), "agy-d13-brain-"));
++  const parent = "d13-parent", child = "d13-child";
++  mkdirSync(join(brain, parent, ".system_generated", "subagents"), { recursive: true });
++  writeFileSync(join(brain, parent, ".system_generated", "subagents", `${child}.json`), JSON.stringify({
++    conversationId: child, subagentDescriptor: { typeName, role: "Browser Verifier" }, state: "SUBAGENT_STATE_ALIVE", spawnStepIndex: 4,
++  }));
++  if (transcript) {
++    mkdirSync(join(brain, child, ".system_generated", "logs"), { recursive: true });
++    writeFileSync(join(brain, child, ".system_generated", "logs", "transcript.jsonl"), `${JSON.stringify({ type: "USER_INPUT", step_index: 0, created_at: "2026-11-27T00:00:00Z", content: prompt })}\n`);
++  }
++  return { brain, child, input: { conversationId: child, artifactDirectoryPath: join(brain, child) } };
++}
++function d13Refusal(setup, root, toolName, filePath) {
++  const { input } = setup;
++  const bound = evaluateNativeChildCall(input);
++  assert.equal(bound.ok, true, JSON.stringify(bound));
++  return nativeBrowserVerifierWriteRefusal({ ...input, workspacePaths: [root] }, bound.attributed, { toolName, filePath, root });
++}
++const D13_CODE = /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u;
++function d13With(options, body) {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-root-"))), setup = d13Child(options);
++  try { body(root, setup); } finally { rmSync(root, { recursive: true, force: true }); rmSync(setup.brain, { recursive: true, force: true }); }
++}
++check("D13: a browser-verifier child's Write or Edit of its briefed report path is admitted, relative or absolute", () => d13With({}, (root, setup) => {
++  for (const [tool, path] of [["Write", D13_REPORT], ["Write", join(root, D13_REPORT)], ["Edit", D13_REPORT]]) assert.equal(d13Refusal(setup, root, tool, path), null, `${tool} ${path} must be admitted`);
++}));
++check("D13: a browser-verifier child's Write or Edit of any other path is refused with the typed code", () => d13With({}, (root, setup) => {
++  for (const [tool, path] of [["Write", "evidence/other.md"], ["Write", "src/app.js"], ["Edit", "plugins/pipeline-core/lib/x.mjs"], ["Write", `${D13_REPORT}.bak`], ["Write", join(root, "..", D13_REPORT)], ["Write", "evidence/../src/x.js"], ["Write", ""]]) {
++    assert.match(d13Refusal(setup, root, tool, path) ?? "", D13_CODE, `${tool} ${path} must be refused`);
++  }
++}));
++check("D13: a report path reached through a link that leaves the workspace is refused", () => d13With({}, (root, setup) => {
++  if (process.platform === "win32") return;
++  const elsewhere = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-elsewhere-")));
++  try { symlinkSync(elsewhere, join(root, "evidence")); assert.match(d13Refusal(setup, root, "Write", D13_REPORT) ?? "", D13_CODE); } finally { rmSync(elsewhere, { recursive: true, force: true }); }
++}));
++check("D13: no readable single report path leaves every write of the child refused, the report path included", () => {
++  const root = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-root-")));
++  try {
++    for (const [label, options] of [["no transcript", { transcript: false }], ["no Report path line", { prompt: "Browser check.\n" }], ["two Report path lines", { prompt: d13Prompt("- Report path: evidence/second.md\n") }], ["a report path outside evidence/", { prompt: "- Report path: src/report.md\n" }]]) {
++      const setup = d13Child(options);
++      try { assert.match(d13Refusal(setup, root, "Write", D13_REPORT) ?? "", /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u, label); }
++      finally { rmSync(setup.brain, { recursive: true, force: true }); }
++    }
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++check("D13: the confinement is the browser-verifier's alone: a read, a goldfish-deep child and a non-child are not judged by it", () => d13With({}, (root, verifier) => {
++  assert.equal(d13Refusal(verifier, root, "Read", "src/app.js"), null, "a read is not a write");
++  assert.equal(nativeBrowserVerifierWriteRefusal({ conversationId: "x" }, null, { toolName: "Write", filePath: "src/app.js", root }), null, "a call that is no child's is not judged here");
++  d13With({ typeName: "goldfish-deep" }, (deepRoot, deep) => assert.equal(d13Refusal(deep, deepRoot, "Write", "src/app.js"), null, "another role is not judged here"));
++}));
++check("D13: the briefing is read from a bounded prefix: a transcript far beyond the bound still admits the report; a linked transcript refuses everything", () => d13With({}, (root, setup) => {
++  if (process.platform === "win32") return;
++  const transcript = join(setup.brain, setup.child, ".system_generated", "logs", "transcript.jsonl");
++  const first = readFileSync(transcript, "utf8");
++  writeFileSync(transcript, first + `${JSON.stringify({ type: "PLANNER_RESPONSE", step_index: 1, content: "x".repeat(8192) })}\n`.repeat(640));
++  assert.ok(statSync(transcript).size > 5 * 1024 * 1024, "the fixture is well beyond the prefix bound");
++  assert.equal(d13Refusal(setup, root, "Write", D13_REPORT), null, "the report write is admitted from a 5 MiB transcript");
++  assert.match(d13Refusal(setup, root, "Write", "src/app.js") ?? "", D13_CODE);
++  const real = join(setup.brain, "real-transcript.jsonl"); writeFileSync(real, first);
++  rmSync(transcript); symlinkSync(real, transcript);
++  assert.match(d13Refusal(setup, root, "Write", D13_REPORT) ?? "", D13_CODE, "a symlinked transcript is refused");
++}));
++check("D13 F2: the real hook, called by a governed goldfish child, leaves its decision unchanged, reports an unbound child cheaply, and records the worktree once exactly one dispatch is armed", () => {
++  const root = nativeFixture();
++  const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-d13-wt-")));
++  const worktree = join(base, "child-worktree");
++  execFileSync("git", ["worktree", "add", "-q", "-b", "d13-child-branch", worktree], { cwd: root });
++  const { brain, child, input: childInput } = d13Child({ typeName: "goldfish-deep", transcript: false }), parent = "d13-parent";
++  const call = (extra = {}) => {
++    const started = Date.now();
++    const result = run({ workspacePaths: [worktree, root], toolCall: { name: "read_file", args: { Path: join(worktree, "input.txt") } }, ...extra }, root);
++    return { result, ms: Date.now() - started };
++  };
++  try {
++    const baseline = call({ conversationId: "d13-unrelated", artifactDirectoryPath: join(brain, "d13-unrelated") });
++    const unbound = call(childInput);
++    assert.equal(unbound.result.status, baseline.result.status, `the child's decision is the unrelated call's (${unbound.result.stderr})`);
++    assert.match(unbound.result.stderr, /code=agy-child-worktree status="not-bound" reason="none"/u, unbound.result.stderr);
++    const commonDir = realpathSync(join(root, ".git"));
++    assert.equal(existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees")), false, "an unbound child wrote nothing");
++    const journal = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
++    for (const dir of [join(commonDir, "agent-pipeline"), join(commonDir, "agent-pipeline", "run")]) mkdirSync(dir, { recursive: true });
++    mkdirSync(journal, { mode: 0o700, recursive: true });
++    const row = join(journal, `op.${"a".repeat(32)}.1.1.json`);
++    writeFileSync(row, JSON.stringify({ operationId: "a".repeat(32), phase: "armed", revision: 1, bindingSha256: "a".repeat(64), basis: { purpose: "family-dispatch", association: { state: "bound", target: { sessionId: parent, descriptorSha256: "d".repeat(64), ownerNonceSha256: "e".repeat(64) } }, itemDelivery: { sliceId: "slice-1" } } }) + "\n", { mode: 0o600 });
++    const bound = call(childInput);
++    assert.equal(bound.result.status, baseline.result.status, "recording changes no decision");
++    assert.match(bound.result.stderr, /code=agy-child-worktree status="recorded"/u, bound.result.stderr);
++    const recorded = JSON.parse(readFileSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${child}.json`), "utf8"));
++    assert.equal(recorded.operationId, "a".repeat(32)); assert.equal(recorded.branch, "d13-child-branch"); assert.equal(recorded.worktreePath, worktree);
++    const again = call(childInput);
++    assert.doesNotMatch(again.result.stderr, /code=agy-child-worktree/u, "a recorded child costs one file check and says nothing");
++    assert.ok(unbound.ms < 8000 && bound.ms < 8000, `the hook stayed inside its wall-clock budget (unrecorded ${unbound.ms} ms, recording ${bound.ms} ms, baseline ${baseline.ms} ms)`);
++  } finally { for (const path of [root, base, brain]) rmSync(path, { recursive: true, force: true }); }
++});
++check("D13: the real hook refuses a browser-verifier child's Write outside its report path with the typed code, and does not for the report path", () => {
++  const root = nativeFixture();
++  const setup = d13Child();
++  try {
++    const call = (path) => decision(run({ ...setup.input, workspacePaths: [root], toolCall: { name: "write_to_file", args: { TargetFile: path, CodeContent: "x" } } }, root));
++    const other = call(join(root, "src", "app.js"));
++    assert.equal(other.decision, "deny");
++    assert.match(other.reason, /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u);
++    const report = call(join(root, D13_REPORT));
++    assert.doesNotMatch(report.reason ?? "", /AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED/u, "the report path is not refused by the confinement (a later gate may still judge it)");
++  } finally { rmSync(root, { recursive: true, force: true }); rmSync(setup.brain, { recursive: true, force: true }); }
++});
++
++// C68 D13 (A11, from bundle D2): a denial that declares "no override is offered" prints no override footer on Antigravity either. A behavioural case needs the READY lifecycle fixture, red on
++// this base (GIT-03-STAGE0-EXCEEDS-BOUND); an unready one ends in the HGO-CAPABILITY-INVALID branch under both behaviours. The predicate itself is pinned by behaviour in M7e.
++check("D13 A11: the adapter skips the override planning for a denial set that declares no override (source pin, as M7e pins the other four sites)", () => {
++  const source = readFileSync(join(hookDir, "antigravity-pretool-guard.mjs"), "utf8");
++  assert.match(source, /import \{ denialsDeclareNoOverride \} from "\.\.\/lib\/human-guard-override-c34-2-core\.mjs";/u);
++  assert.match(source, /\(consumed\.status === "absent" \|\| consumed\.status === "replan"\) && !denialsDeclareNoOverride\(denials\)/u);
++});
++
+ // Controlled lifecycle/readback/chat inputs qualify Source composition only.
+ // No nested guard result is mocked and no native or human authority is claimed.
+ if (process.argv.includes("--g6-aggregate")) {
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+index d131dac51..e3d5a34a8 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.mjs
+@@ -20,7 +20,7 @@ import { allowContextStdout, checkpointNoticeText, criticRepairCode, criticRepai
+ import { CLOSING_ALLOWANCE, DENIAL_CODE, INVALID_INPUT_CODE, SAFETY_MARGIN, appendGrant, decideDispatchBudgetCall, dispatchCheckpointDecision, dispatchGrantHeadroom, dispatchWorkingCap, isValidGrantAgentId, validateGrantRecord } from "../lib/dispatch-budget-core.mjs";
+ import { dispatchBudgetCallerIdentity, launchActivate, launchCanonical, launchDirectoryIdentity, launchError, launchExact, launchFailure, launchHash, launchLockAbsent, launchOwners, launchPhysical, launchRead, launchSame, launchSnapshot, launchSync, readOwnedDispatchBudgetLaunchObservation, resolveGitCommonDir, resolveParentDispatchToolUseId } from "../lib/guard-dispatch-budget-core.mjs";
+ import { createGovernanceScopeController, observeGovernanceScope } from "../lib/governance-scope.mjs";
+-import { COMMIT_FLOW_PRODUCER_SCRIPT, DISPATCH_RECORD_PATTERN, DISPATCH_RECORD_WRITER_SCRIPT, NATIVE_HOST_COMMIT_MODE, WRITE_TOOLS, blocked, comparableScriptPath, counterLockTimeoutBlocked, counterPath, criticNotesNotice, criticWriteConfined, grantNoticeContext, grantPath, grantRefused, invalidBudgetInputBlocked, isCommitFlowProducerCommand, isCriticAgentType, isNativeHostMode, isOwnedCriticNotesTarget, isSingleGitClosingCommand, loadCounter, modelExceptionRefused, parseClosingWriterCommand, physicalClosingWriterDirectory, prepareOwnedCriticNotesDirectory, readClosingWriterRequest, readGrantedCalls, releaseDispatchBudgetCounterLock, saveCounter, touchesGrantStore, touchesModelExceptionStore, verdict, writesOutsideCriticNotes } from "../lib/guard-dispatch-budget-part-1.mjs";
++import { COMMIT_FLOW_PRODUCER_SCRIPT, DISPATCH_RECORD_PATTERN, DISPATCH_RECORD_WRITER_SCRIPT, NATIVE_HOST_COMMIT_MODE, WRITE_TOOLS, blocked, browserVerifierWriteConfined, comparableScriptPath, counterLockTimeoutBlocked, counterPath, criticNotesNotice, criticWriteConfined, grantNoticeContext, grantPath, grantRefused, invalidBudgetInputBlocked, isBrowserVerifierAgentType, isCommitFlowProducerCommand, isCriticAgentType, isNativeHostMode, isOwnedCriticNotesTarget, isSingleGitClosingCommand, loadCounter, modelExceptionRefused, parseClosingWriterCommand, physicalClosingWriterDirectory, prepareOwnedCriticNotesDirectory, readClosingWriterRequest, readGrantedCalls, releaseDispatchBudgetCounterLock, saveCounter, touchesGrantStore, touchesModelExceptionStore, verdict, writesOutsideBrowserVerifierReport, writesOutsideCriticNotes } from "../lib/guard-dispatch-budget-part-1.mjs";
+ import { acquireDispatchBudgetCounterLock } from "../lib/guard-dispatch-budget-part-2.mjs";
+ 
+ export { COUNTER_LOCK_TIMEOUT_CODE, CRITIC_WRITE_CONFINED_CODE, GRANT_REFUSAL_CODE, MODEL_EXCEPTION_REFUSAL_CODE, criticNotesNotice, releaseDispatchBudgetCounterLock } from "../lib/guard-dispatch-budget-part-1.mjs";
+@@ -598,6 +598,11 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
+     return modelExceptionRefused({ agentId: identity.agentId ?? "unresolved", agentType: identity.agentType ?? "unresolved" });
+   }
+ 
++  // C68 D13 (A5): a write that names the browser-verifier type but carries no usable agent id cannot be tied to a briefing, so it is refused before the fail-open branches below.
++  if ((identity.kind === "unresolved" || identity.kind === "invalid-identity") && isBrowserVerifierAgentType(input?.agent_type) && WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) {
++    return browserVerifierWriteConfined({ agentId: identity.agentId ?? "unresolved", agentType: input.agent_type });
++  }
++
+   if (identity.kind === "unresolved") {
+     recordUnresolved(commonDir, {
+       ...identity, branch: "unresolved-identity", root: rootDir, commonDir, transcriptPath: rawTranscriptPath, sessionId: input?.session_id, at: nowFn(),
+@@ -655,6 +660,11 @@ export function evaluateDispatchBudgetGuard(input, options = {}) {
+     return verdict(0);
+   }
+ 
++  // C68 D13 (A5): a running browser-verifier writes only the Report path of its briefing. Ahead of the budget on purpose: the confinement does not depend on a resolvable turn limit.
++  if (isBrowserVerifierAgentType(identity.agentType) && writesOutsideBrowserVerifierReport(input, rootDir, identity, options)) {
++    return browserVerifierWriteConfined({ agentId: identity.agentId, agentType: identity.agentType });
++  }
++
+   const maxTurns = (options.resolveMaxTurnsFn ?? resolveMaxTurns)(identity.agentType, rootDir, options);
+   if (maxTurns === null) {
+     recordUnresolved(commonDir, {
+diff --git a/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs b/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs
+index 8acd21446..ccb7f747f 100644
+--- a/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs
++++ b/plugins/pipeline-core/hooks/guard-dispatch-budget.test.mjs
+@@ -36,7 +36,7 @@ import assert from "node:assert/strict";
+ import { createHash, randomUUID } from "node:crypto";
+ import { test } from "node:test";
+ import { execFileSync, spawn, spawnSync } from "node:child_process";
+-import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
++import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+ import { hostname } from "node:os";
+ import { planGovernanceScopeDecision, applyGovernanceScopeDecision, observeGovernanceScope } from "../lib/governance-scope.mjs";
+ import { dirname, join } from "node:path";
+@@ -2574,3 +2574,112 @@ test("CRITIC-CKPT-T3 (g, control): a goldfish-deep Write to plugins/pipeline-cor
+   const { results } = run({ rootDir: FAKE_ROOT, files: seedSubagentFiles(20), steps });
+   assert.equal(results[0].exitCode, 0, `a goldfish-deep source Write at call 1 must stay admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
+ });
++
++// ---------------------------------------------------------------------------
++// C68 D13 (A5, AC-146 closest criterion): a running browser-verifier writes only the `Report path:` of its briefing, read at call time from the first user row of the child's own
++// transcript; anything but exactly one valid path leaves every write refused. The runner's in-memory file map stands in for the transcript (BV7 uses real files).
++// ---------------------------------------------------------------------------
++const BV_REPORT = "evidence/c68-d13-browser-report.md";
++const BV_PARENT_TRANSCRIPT = "/fake/session/bv-parent.jsonl";
++const BV_CHILD_TRANSCRIPT = "/fake/session/bv-parent/subagents/agent-abc123.jsonl";
++const bvRow = (text) => `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
++const bvBriefing = (report = BV_REPORT) => `Dispatch.\n- Report path: ${report}\n- Write scope: ${report}\n`;
++const bvFiles = (transcript) => ({
++  [agentDefPath("browser-verifier")]: "---\nname: browser-verifier\nmodel: sonnet\nmaxTurns: 40\ntools: Read\n---\nbody\n",
++  ...(transcript === null ? {} : { [BV_CHILD_TRANSCRIPT]: transcript }),
++});
++const bvCall = (tool_name, tool_input, agent_type = "pipeline-core:browser-verifier") => ({
++  op: "guard", input: { transcript_path: BV_PARENT_TRANSCRIPT, tool_name, tool_input, agent_id: "abc123", agent_type },
++});
++const bvRun = (transcript, calls) => run({ rootDir: FAKE_ROOT, files: bvFiles(transcript), steps: calls.map(([tool, input, type]) => bvCall(tool, input, type)) }).results;
++const bvRefused = (verdict) => verdict.exitCode === 2 && /DISPATCH-BUDGET-BROWSER-VERIFIER-WRITE-CONFINED/u.test(verdict.stderr);
++
++test("C68-D13 BV1: a browser-verifier Write or Edit of its briefed report path is admitted, by an absolute or a relative spelling", () => {
++  const results = bvRun(bvRow(bvBriefing()), [
++    ["Write", { file_path: `${FAKE_ROOT}/${BV_REPORT}`, content: "r" }],
++    ["Write", { file_path: BV_REPORT, content: "r" }],
++    ["Edit", { file_path: BV_REPORT, old_string: "a", new_string: "b" }],
++  ]);
++  results.forEach((verdict, index) => assert.equal(verdict.exitCode, 0, `call ${index + 1} must be admitted -- got: ${verdict.stderr.trim().slice(0, 300)}`));
++});
++
++test("C68-D13 BV2: a browser-verifier Write, Edit or NotebookEdit of any other path is refused with the typed code", () => {
++  const results = bvRun(bvRow(bvBriefing()), [
++    ["Write", { file_path: "evidence/other-report.md", content: "x" }],
++    ["Write", { file_path: "src/app.js", content: "x" }],
++    ["Edit", { file_path: "plugins/pipeline-core/lib/x.mjs", old_string: "a", new_string: "b" }],
++    ["Write", { file_path: "scratch/dispatch/critic-abc123/critic-notes.md", content: "x" }],
++    ["Write", { file_path: "evidence/dispatch-record-x.json", content: "{}" }],
++    ["Write", { file_path: "evidence/c68-d13-browser-report.md.bak", content: "x" }],
++    ["Write", { file_path: `${FAKE_ROOT}/../${BV_REPORT}`, content: "x" }],
++    ["NotebookEdit", { notebook_path: BV_REPORT, new_source: "x" }],
++  ]);
++  results.forEach((verdict, index) => assert.ok(bvRefused(verdict), `call ${index + 1} must be refused with the typed code -- got: ${verdict.exitCode} ${verdict.stderr.trim().slice(0, 300)}`));
++});
++
++test("C68-D13 BV3: no readable single report path leaves every write refused, the report path included", () => {
++  const writeReport = [["Write", { file_path: BV_REPORT, content: "r" }]];
++  const cases = [
++    ["no child transcript", null],
++    ["no Report path line", bvRow("Dispatch without a report line.\n")],
++    ["two Report path lines", bvRow(`${bvBriefing()}- Report path: evidence/second.md\n`)],
++    ["a report path outside evidence/", bvRow(bvBriefing("src/report.md"))],
++    ["a report path with a .. segment", bvRow(bvBriefing("evidence/../src/report.md"))],
++    ["a corrupt first row", "{not json\n"],
++    ["no user row", `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: bvBriefing() } })}\n`],
++  ];
++  for (const [label, transcript] of cases) {
++    const [verdict] = bvRun(transcript, writeReport);
++    assert.ok(bvRefused(verdict), `${label}: the report write must be refused -- got: ${verdict.exitCode} ${verdict.stderr.trim().slice(0, 300)}`);
++  }
++});
++
++test("C68-D13 BV4: only the FIRST user row is the briefing, and a content-block briefing reads like a string one", () => {
++  const blocks = `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text: bvBriefing() }] } })}\n`;
++  const later = `${bvRow("Dispatch without a path.\n")}${bvRow(bvBriefing())}`;
++  const [fromBlocks] = bvRun(blocks, [["Write", { file_path: BV_REPORT, content: "r" }]]);
++  assert.equal(fromBlocks.exitCode, 0, `a text-block briefing resolves the report path -- got: ${fromBlocks.stderr.trim().slice(0, 300)}`);
++  const [fromLater] = bvRun(later, [["Write", { file_path: BV_REPORT, content: "r" }]]);
++  assert.ok(bvRefused(fromLater), "a later user row never supplies the report path");
++});
++
++test("C68-D13 BV6: a Write naming the browser-verifier type with no usable agent id is refused (not recorded as unresolved and admitted); a read of it is admitted", () => {
++  const withoutId = (tool_name, tool_input) => ({ op: "guard", input: { transcript_path: BV_PARENT_TRANSCRIPT, tool_name, tool_input, agent_type: "pipeline-core:browser-verifier" } });
++  const { results } = run({ rootDir: FAKE_ROOT, files: bvFiles(bvRow(bvBriefing())), steps: [withoutId("Write", { file_path: BV_REPORT, content: "r" }), withoutId("Read", { file_path: "/x" })] });
++  assert.ok(bvRefused(results[0]), `the write must be refused -- got: ${results[0].exitCode} ${results[0].stderr.trim().slice(0, 300)}`);
++  assert.equal(results[1].exitCode, 0, `a read stays admitted -- got: ${results[1].stderr.trim().slice(0, 300)}`);
++});
++
++// The runner above injects its file reads. The hook itself reads the child transcript from disk, bounded to a PREFIX: the report is the role's LAST act, when its transcript is largest.
++test("C68-D13 BV7: from disk, the briefing is read from a bounded prefix, so a transcript far larger than the bound still admits the report write; a link, an oversized first row and a missing file refuse everything", async () => {
++  const { writesOutsideBrowserVerifierReport, readTranscriptPrefixRows } = await import("../lib/guard-dispatch-budget-part-1.mjs");
++  const root = activeGovernanceRoot("bv7");
++  try {
++    const session = join(root, "session");
++    mkdirSync(join(session, "parent", "subagents"), { recursive: true });
++    const identity = { agentId: "abc123", agentType: "pipeline-core:browser-verifier" };
++    const child = join(session, "parent", "subagents", "agent-abc123.jsonl");
++    const input = (path = BV_REPORT) => ({ transcript_path: join(session, "parent.jsonl"), tool_name: "Write", tool_input: { file_path: path, content: "r" } });
++    const filler = `${JSON.stringify({ type: "assistant", message: { role: "assistant", content: "x".repeat(8192) } })}\n`.repeat(640);
++    writeFileSync(child, bvRow(bvBriefing()) + filler);
++    assert.ok(readFileSync(child).length > 5 * 1024 * 1024, "the fixture is well beyond the prefix bound");
++    assert.equal(writesOutsideBrowserVerifierReport(input(), root, identity), false, "the report write is admitted from a 5 MiB transcript");
++    assert.equal(writesOutsideBrowserVerifierReport(input("evidence/other.md"), root, identity), true, "any other path is refused");
++    assert.equal(writesOutsideBrowserVerifierReport(input(), root, { ...identity, agentId: "zzz" }), true, "no transcript of that agent: refused");
++    const real = join(session, "real.jsonl"); writeFileSync(real, bvRow(bvBriefing()));
++    rmSync(child); symlinkSync(real, child);
++    assert.equal(writesOutsideBrowserVerifierReport(input(), root, identity), true, "a symlinked transcript is refused");
++    rmSync(child); writeFileSync(child, `${JSON.stringify({ type: "user", message: { role: "user", content: "x".repeat(1100 * 1024) } })}\n${bvRow(bvBriefing())}`);
++    assert.equal(writesOutsideBrowserVerifierReport(input(), root, identity), true, "a first row larger than the prefix is cut: unresolvable, so refused");
++    assert.deepEqual(readTranscriptPrefixRows(join(session, "missing.jsonl")), null);
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C68-D13 BV5: the confinement is the browser-verifier's alone; a read stays admitted and a goldfish-deep Write is not judged by it", () => {
++  const results = bvRun(bvRow(bvBriefing()), [
++    ["Read", { file_path: "/x" }],
++    ["Write", { file_path: "src/app.js", content: "x" }, "pipeline-core:goldfish-deep"],
++  ]);
++  assert.equal(results[0].exitCode, 0, `a browser-verifier read stays admitted -- got: ${results[0].stderr.trim().slice(0, 300)}`);
++  assert.doesNotMatch(results[1].stderr, /BROWSER-VERIFIER-WRITE-CONFINED/u, "a goldfish-deep write is not a browser-verifier write");
++});
+diff --git a/plugins/pipeline-core/lib/agy-host-observed-store.mjs b/plugins/pipeline-core/lib/agy-host-observed-store.mjs
+index 9b6588b32..9199d9f7c 100644
+--- a/plugins/pipeline-core/lib/agy-host-observed-store.mjs
++++ b/plugins/pipeline-core/lib/agy-host-observed-store.mjs
+@@ -33,6 +33,8 @@ const AUTHORITY_ROOTS = Object.freeze({
+   "agy-session-consent-revocations": "agent-pipeline/run/agy-session-consent-revocations",
+   "agy-host-observed": "agent-pipeline/run/agy-host-observed",
+   "registered-opaque-context-lifetimes": "agent-pipeline/run/agy-authority-contexts",
++  // C68 D13: the post-create child worktree record (below). Its own flat directory; no producer's namespace list names it, so no existing reader or reconcile sees it.
++  "agy-child-worktrees": "agent-pipeline/run/agy-child-worktrees",
+ });
+ const AUTHORITY_BYTES = 1024 * 1024;
+ let authorityTransaction = null;
+@@ -420,6 +422,79 @@ function persistReceiptBytes({ commonDir, receipt, record, recordBytes }) {
+   }
+ }
+ 
++// ---- C68 D13 (F2 a): the post-create fact of ONE child worktree ----
++// The journal basis is immutable and written before the host creates the worktree, so path and branch cannot live in it: they are a SEPARATE record kind in their own flat directory,
++// `<childConversationId>.json` plus an exclusive claim `operation.<operationId>.json` (one operation, one child). Evidence only: no journal, producer or registry row is touched.
++export const AGY_CHILD_WORKTREE_SCHEMA = "pipeline.agy-child-worktree.v1";
++const CHILD_WORKTREE_NAMESPACE = "agy-child-worktrees";
++const CHILD_WORKTREE_KEYS = ["schema", "operationId", "operationBindingSha256", "parentConversationId", "childConversationId", "typeName", "role", "spawnStepIndex", "worktreePath", "branch", "adminDir", "sliceId", "recordedAt"];
++const CHILD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
++const nullableString = (value) => value === null || (typeof value === "string" && value !== "");
++function validChildWorktreeRecord(record) {
++  return record !== null && typeof record === "object" && !Array.isArray(record)
++    && Object.keys(record).sort().join("\0") === [...CHILD_WORKTREE_KEYS].sort().join("\0")
++    && record.schema === AGY_CHILD_WORKTREE_SCHEMA
++    && /^[a-f0-9]{32}$/u.test(record.operationId) && /^[a-f0-9]{64}$/u.test(record.operationBindingSha256)
++    && CHILD_ID.test(record.parentConversationId) && CHILD_ID.test(record.childConversationId)
++    && typeof record.typeName === "string" && record.typeName !== "" && nullableString(record.role)
++    && (record.spawnStepIndex === null || Number.isSafeInteger(record.spawnStepIndex))
++    && typeof record.worktreePath === "string" && isAbsolute(record.worktreePath) && typeof record.adminDir === "string" && isAbsolute(record.adminDir)
++    && nullableString(record.branch) && nullableString(record.sliceId) && typeof record.recordedAt === "string" && Number.isFinite(Date.parse(record.recordedAt));
++}
++/** The child worktree records of the repository, read bounded and strictly; an unreadable or malformed entry is a failure, never a skipped row. */
++export function readAgyChildWorktreeRecords({ repository } = {}) {
++  const records = [];
++  for (const entry of readAgyAuthorityInventory({ repository, namespaceIds: [CHILD_WORKTREE_NAMESPACE] }).entries) {
++    const claim = entry.name.startsWith("operation.");
++    if (!validChildWorktreeRecord(entry.value) || entry.name !== (claim ? `operation.${entry.value.operationId}.json` : `${entry.value.childConversationId}.json`)) fail("AGY-CHILD-WORKTREE-RECORD");
++    if (!claim) records.push(entry.value);
++  }
++  return records;
++}
++function publishChildWorktreeEntry(repository, name, value) {
++  const bytes = Buffer.from(`${canonical(value)}\n`);
++  const parent = authorityRoot(repository, CHILD_WORKTREE_NAMESPACE, true);
++  inPinnedParent(parent.path, () => {
++    const fd = openSync(name, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | (constants.O_NOFOLLOW ?? 0), 0o600);
++    try { completeWrite(fd, bytes); fsyncSync(fd); own(fstatSync(fd)); } finally { closeSync(fd); }
++    syncDirectory();
++    if (!authorityRead(name).bytes.equals(bytes)) fail("AGY-AUTHORITY-CAS");
++  });
++}
++/** Publish the record of one child worktree. Refuses (nothing written for the second) a child or an operation that already has one. */
++export function publishAgyChildWorktreeRecord({ repository, record } = {}) {
++  inspectAgyAuthorityRepository(repository);
++  if (!validChildWorktreeRecord(record)) fail("AGY-CHILD-WORKTREE-RECORD");
++  const existing = readAgyChildWorktreeRecords({ repository });
++  if (existing.some((entry) => entry.childConversationId === record.childConversationId)) fail("AGY-CHILD-WORKTREE-RECORDED");
++  if (existing.some((entry) => entry.operationId === record.operationId)) fail("AGY-CHILD-WORKTREE-OPERATION-BOUND");
++  try { publishChildWorktreeEntry(repository, `operation.${record.operationId}.json`, record); }
++  catch (error) { if (error?.code === "EEXIST") fail("AGY-CHILD-WORKTREE-OPERATION-BOUND"); throw error; }
++  publishChildWorktreeEntry(repository, `${record.childConversationId}.json`, record);
++  return record;
++}
++/**
++ * What the armed authority journal shows for the dispatching parent session: the ONE armed or running `family-dispatch` operation of that session, or why there is none.
++ * Read only. The basis keeps the packet as a digest, so the role of an operation cannot be read from it and the child's descriptor cannot choose between several: with more
++ * than one armed operation the answer is `ambiguous` and no record may be written.
++ */
++export function bindAgyChildToOneArmedDispatch({ repository, parentConversationId } = {}) {
++  if (typeof parentConversationId !== "string" || !CHILD_ID.test(parentConversationId)) return { status: "none" };
++  const rank = { armed: 1, running: 2, "terminal-observed": 3 };
++  const latest = new Map();
++  for (const entry of readAgyAuthorityInventory({ repository, namespaceIds: ["registered-opaque-context-lifetimes"] }).entries) {
++    const value = entry.value;
++    if (!entry.name.startsWith("op.") || typeof value?.operationId !== "string" || rank[value.phase] === undefined) continue;
++    const prior = latest.get(value.operationId);
++    if (!prior || rank[value.phase] > rank[prior.phase] || (rank[value.phase] === rank[prior.phase] && (value.revision ?? 0) > (prior.revision ?? 0))) latest.set(value.operationId, value);
++  }
++  const armed = [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId);
++  if (armed.length === 0) return { status: "none" };
++  if (armed.length > 1) return { status: "ambiguous", operationIds: armed.map((value) => value.operationId).sort() };
++  const [only] = armed;
++  return { status: "bound", operationId: only.operationId, bindingSha256: only.bindingSha256, phase: only.phase, sliceId: only.basis.itemDelivery?.sliceId ?? null };
++}
++
+ /** Physical local readback only; this is not a signature or provider attestation. */
+ export function readAgyHostObservedReceipt({ commonDir, taskId, record, recordBytes } = {}) {
+   try {
+diff --git a/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs b/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
+new file mode 100644
+index 000000000..e6bc42a33
+--- /dev/null
++++ b/plugins/pipeline-core/lib/agy-host-observed-store.test.mjs
+@@ -0,0 +1,149 @@
++// SPDX-License-Identifier: SUL-1.0
++// C68 D13 (F2 a; AC-146 closest criterion): the post-create record of ONE Antigravity child worktree, its binding to the one armed dispatch of the parent session, and the call that
++// offers it to the Windows hardening predicate. Real git repository and registered worktree; journal rows seeded as files in the private directory the existing reader reads.
++import test from "node:test";
++import assert from "node:assert/strict";
++import { execFileSync } from "node:child_process";
++import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
++import { tmpdir } from "node:os";
++import { join } from "node:path";
++
++import { AGY_CHILD_WORKTREE_SCHEMA, bindAgyChildToOneArmedDispatch, publishAgyChildWorktreeRecord, readAgyAuthorityInventory, readAgyChildWorktreeRecords } from "./agy-host-observed-store.mjs";
++import { recordNativeChildWorktree, resolveNativeChildGovernance } from "./agy-native-goldfish.mjs";
++import { createAgyFamilyDispatchAuthorityProducerPort } from "./agy-session-dispatch.mjs";
++import { inspectSignedDescriptorCustodyRepository } from "./worktree-lifecycle.mjs";
++
++const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" });
++const [OP_A, OP_B, OP_C] = ["a", "b", "c"].map((character) => character.repeat(32));
++const SHA = (character) => character.repeat(64);
++const plain = (value) => JSON.parse(JSON.stringify(value)); // the strict JSON reader returns null-prototype objects
++
++function fixture() {
++  const base = realpathSync(mkdtempSync(join(tmpdir(), "d13-store-")));
++  const root = join(base, "project"); mkdirSync(root);
++  git(root, "init", "-q"); writeFileSync(join(root, "a.txt"), "a\n"); git(root, "add", "--", "a.txt"); git(root, "commit", "-q", "-m", "init");
++  const worktree = join(base, "worktrees", "subagent-1");
++  git(root, "worktree", "add", "-q", "-b", "subagent-branch-1", worktree);
++  const repository = inspectSignedDescriptorCustodyRepository(root);
++  const journal = join(repository.commonDir, "agent-pipeline", "run", "agy-authority-contexts");
++  for (const dir of [join(repository.commonDir, "agent-pipeline"), join(repository.commonDir, "agent-pipeline", "run"), journal]) { mkdirSync(dir, { recursive: true }); chmodSync(dir, dir === journal ? 0o700 : 0o755); }
++  /** A journal row reduced to the fields the binding reads. */
++  const seed = (operationId, { phase = "armed", revision = 1, sessionId = "parent-1", purpose = "family-dispatch", sliceId = "slice-1" } = {}) => {
++    const path = join(journal, `op.${operationId}.${{ armed: 1, running: 2, "terminal-observed": 3 }[phase]}.${revision}.json`);
++    writeFileSync(path, `${JSON.stringify({ operationId, phase, revision, bindingSha256: SHA(operationId[0]), basis: { purpose, association: { state: "bound", target: { sessionId, descriptorSha256: SHA("d"), ownerNonceSha256: SHA("e") } }, itemDelivery: sliceId === null ? null : { sliceId } } })}\n`, { mode: 0o600 });
++    chmodSync(path, 0o600);
++  };
++  return { root, worktree, repository, journal, seed, cleanup: () => rmSync(base, { recursive: true, force: true }) };
++}
++const attributed = (overrides = {}) => ({ parentConversationId: "parent-1", childConversationId: "child-1", typeName: "goldfish-deep", role: "Implementer", spawnStepIndex: 3, ...overrides });
++const governedOf = (f) => resolveNativeChildGovernance({ workspacePaths: [f.worktree, f.root] });
++const recordDir = (f) => join(f.repository.commonDir, "agent-pipeline", "run", "agy-child-worktrees");
++const recordOf = (f, childConversationId, operationId = OP_A) => ({ schema: AGY_CHILD_WORKTREE_SCHEMA, operationId, operationBindingSha256: SHA("a"), parentConversationId: "parent-1", childConversationId, typeName: "goldfish-deep", role: "Implementer", spawnStepIndex: 3,
++  worktreePath: f.worktree, branch: "subagent-branch-1", adminDir: join(f.repository.commonDir, "worktrees", "subagent-1"), sliceId: "slice-1", recordedAt: "2026-11-27T00:00:00.000Z" });
++const bindOf = (f, parentConversationId = "parent-1") => bindAgyChildToOneArmedDispatch({ repository: f.repository, parentConversationId });
++
++test("D13-S1: the binding names the ONE armed or running family-dispatch operation of the parent session, and says why when there is none or several", () => {
++  const f = fixture();
++  try {
++    assert.deepEqual(bindOf(f), { status: "none" }, "no journal row");
++    f.seed(OP_A); f.seed(OP_B, { sessionId: "parent-2" }); f.seed(OP_C, { purpose: "host-observed-publication" });
++    assert.deepEqual(bindOf(f), { status: "bound", operationId: OP_A, bindingSha256: SHA("a"), phase: "armed", sliceId: "slice-1" }, "another session's and another purpose's operations are not candidates");
++    f.seed(OP_A, { phase: "running", revision: 2 });
++    assert.equal(bindOf(f).phase, "running", "the latest row of the operation decides");
++    f.seed(OP_B);
++    assert.deepEqual(bindOf(f), { status: "ambiguous", operationIds: [OP_A, OP_B] }, "two armed operations: the descriptor cannot choose");
++    f.seed(OP_A, { phase: "terminal-observed", revision: 3 }); f.seed(OP_B, { phase: "terminal-observed", revision: 2 });
++    assert.deepEqual(bindOf(f), { status: "none" }, "a settled operation is no candidate");
++    assert.deepEqual(bindOf(f, "../x"), { status: "none" });
++  } finally { f.cleanup(); }
++});
++
++test("D13-S2: the record is a separate kind: private bytes, one record per child and per operation, and no journal row is written or changed", () => {
++  const f = fixture();
++  try {
++    f.seed(OP_A);
++    const before = readAgyAuthorityInventory({ repository: f.repository, namespaceIds: ["registered-opaque-context-lifetimes"] });
++    const names = () => readdirSync(recordDir(f)).sort();
++    assert.deepEqual(readAgyChildWorktreeRecords({ repository: f.repository }), [], "no directory yet: no record");
++    publishAgyChildWorktreeRecord({ repository: f.repository, record: recordOf(f, "child-1") });
++    assert.deepEqual(names(), ["child-1.json", `operation.${OP_A}.json`]);
++    for (const name of names()) assert.equal(statSync(join(recordDir(f), name)).mode & 0o777, 0o600, `${name} is private`);
++    assert.deepEqual(plain(readAgyChildWorktreeRecords({ repository: f.repository })), [recordOf(f, "child-1")]);
++    assert.throws(() => publishAgyChildWorktreeRecord({ repository: f.repository, record: recordOf(f, "child-1") }), { code: "AGY-CHILD-WORKTREE-RECORDED" });
++    assert.throws(() => publishAgyChildWorktreeRecord({ repository: f.repository, record: recordOf(f, "child-2") }), { code: "AGY-CHILD-WORKTREE-OPERATION-BOUND" }, "one operation, one child");
++    assert.deepEqual(names(), ["child-1.json", `operation.${OP_A}.json`], "the refused second child wrote nothing");
++    publishAgyChildWorktreeRecord({ repository: f.repository, record: recordOf(f, "child-3", OP_B) });
++    assert.equal(readAgyChildWorktreeRecords({ repository: f.repository }).length, 2);
++    for (const bad of [{ ...recordOf(f, "child-4", OP_C), extra: 1 }, { ...recordOf(f, "child-4", OP_C), worktreePath: "relative/path" }, { ...recordOf(f, "child-4", OP_C), operationId: "nope" }, recordOf(f, "../child", OP_C)]) {
++      assert.throws(() => publishAgyChildWorktreeRecord({ repository: f.repository, record: bad }), { code: "AGY-CHILD-WORKTREE-RECORD" });
++    }
++    const after = readAgyAuthorityInventory({ repository: f.repository, namespaceIds: ["registered-opaque-context-lifetimes"] });
++    assert.deepEqual(after.entries.map((entry) => entry.fact), before.entries.map((entry) => entry.fact), "the journal rows are byte-identical");
++    assert.equal(existsSync(join(f.journal, "child-1.json")), false, "nothing of the record is in the journal namespace");
++  } finally { f.cleanup(); }
++});
++
++test("D13-S3: the first call of a governed child records its worktree and branch against the one armed dispatch and offers the record to the hardening once; the next call does nothing", async () => {
++  const f = fixture();
++  try {
++    f.seed(OP_A);
++    const governed = governedOf(f);
++    assert.equal(governed.status, "governed", JSON.stringify(governed));
++    const calls = [];
++    const harden = (args) => { calls.push(args); return { status: "not-in-class", failed: ["dispatchRecord"] }; };
++    const first = await recordNativeChildWorktree({ attributed: attributed(), governed, platform: "win32", deps: { harden } });
++    assert.equal(first.status, "recorded", JSON.stringify(first));
++    assert.deepEqual([first.record.operationId, first.record.branch, first.record.worktreePath, first.record.sliceId, first.record.parentConversationId, first.record.spawnStepIndex], [OP_A, "subagent-branch-1", governed.worktreeRoot, "slice-1", "parent-1", 3], "the branch is read from the worktree's own HEAD after the binding by operation");
++    assert.deepEqual(plain(readAgyChildWorktreeRecords({ repository: f.repository })), [first.record]);
++    assert.equal(calls.length, 1);
++    assert.deepEqual(calls[0].record, { worktreePath: governed.worktreeRoot, sliceId: "slice-1", operationId: OP_A });
++    assert.deepEqual([calls[0].primaryRoot, calls[0].platform, first.hardening.status], [governed.repoRoot, "win32", "not-in-class"], "the spy's verdict is carried, not interpreted");
++    assert.deepEqual(await recordNativeChildWorktree({ attributed: attributed(), governed, platform: "win32", deps: { harden } }), { status: "already-recorded" });
++    assert.equal(calls.length, 1, "the second call hardens nothing");
++  } finally { f.cleanup(); }
++});
++
++test("D13-S4: nothing is written and nothing hardened when the child cannot be bound to exactly one armed dispatch, or is no governed code writer; a branch name binds nothing", async () => {
++  const f = fixture();
++  try {
++    const governed = governedOf(f);
++    let hardened = 0;
++    const deps = { harden: () => { hardened += 1; return { status: "hardened" }; } };
++    const run = (options = {}) => recordNativeChildWorktree({ attributed: attributed(), governed, platform: "win32", deps, ...options });
++    assert.deepEqual(await run(), { status: "not-bound", reason: "none" }, "no armed dispatch: the registered branch alone binds nothing");
++    f.seed(OP_A); f.seed(OP_B);
++    assert.deepEqual(await run(), { status: "not-bound", reason: "ambiguous", operationIds: [OP_A, OP_B] }, "several armed dispatches and no operation in the descriptor");
++    assert.equal(existsSync(recordDir(f)), false, "no record directory was even created");
++    assert.equal((await run({ attributed: attributed({ typeName: "critic" }) })).status, "not-applicable", "a Critic child has no worktree record");
++    assert.equal((await run({ governed: { status: "not-worktree" } })).status, "not-applicable");
++    assert.equal((await run({ attributed: null })).status, "not-applicable");
++    assert.equal(hardened, 0, "the hardening was never offered a record");
++    f.seed(OP_A, { phase: "terminal-observed", revision: 2 });
++    const bound = await run();
++    assert.deepEqual([bound.status, bound.record.operationId, hardened], ["recorded", OP_B, 1], "once one armed operation is left, the same child binds to it");
++  } finally { f.cleanup(); }
++});
++
++test("D13-S5: off Windows the real hardening is called and calls nothing (not-applicable); a record with no slice id is judged not-in-class on Windows and reported", async () => {
++  const f = fixture(), f2 = fixture();
++  try {
++    f.seed(OP_A, { sliceId: null }); f2.seed(OP_A, { sliceId: null });
++    const offWindows = await recordNativeChildWorktree({ attributed: attributed(), governed: governedOf(f), platform: "linux" });
++    assert.deepEqual([offWindows.status, offWindows.hardening.status], ["recorded", "not-applicable"]);
++    const onWindows = await recordNativeChildWorktree({ attributed: attributed(), governed: governedOf(f2), platform: "win32" });
++    assert.equal(onWindows.hardening.status, "not-in-class", "no slice id: the recorded condition fails, the worktree is reported and never repaired");
++    assert.ok(onWindows.hardening.failed.includes("recorded"));
++  } finally { f.cleanup(); f2.cleanup(); }
++});
++
++test("D13-S6: the existing dispatch owner reads its baseline unchanged after a child worktree record was published (its namespace list is closed)", () => {
++  const f = fixture();
++  try {
++    const port = createAgyFamilyDispatchAuthorityProducerPort({ repository: f.repository });
++    const before = port.readBaseline();
++    publishAgyChildWorktreeRecord({ repository: f.repository, record: { ...recordOf(f, "child-1"), role: null, spawnStepIndex: null, branch: null, sliceId: null } });
++    const after = port.readBaseline();
++    assert.deepEqual(after.memberships, before.memberships, "no membership of the owner's namespaces changed");
++    assert.equal(after.legacyOperations.length, before.legacyOperations.length);
++  } finally { f.cleanup(); }
++});
+diff --git a/plugins/pipeline-core/lib/agy-native-goldfish.mjs b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+index 5faae8090..8c6fb1458 100644
+--- a/plugins/pipeline-core/lib/agy-native-goldfish.mjs
++++ b/plugins/pipeline-core/lib/agy-native-goldfish.mjs
+@@ -34,6 +34,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "
+ import { spawnSync } from "node:child_process";
+ import { basename, dirname, isAbsolute, join, posix, relative, resolve, sep } from "node:path";
+ 
++import { briefedReportPathFromPrompt, readTranscriptPrefixRows } from "./guard-dispatch-budget-part-1.mjs";
+ import { registeredFunctionalTaskRoutes } from "./model-role-route-source.mjs";
+ 
+ const DUTY_OF = Object.freeze({ "goldfish-implementor": "implement", "goldfish-mechanic": "mechanic", "goldfish-deep": "deep" });
+@@ -239,7 +240,55 @@ export function resolveNativeChildGovernance(input) {
+   return { status: "governed", repoRoot, worktreeRoot, adminDir };
+ }
+ 
+-const OUTSIDE_WORKTREE = (worktreeRoot, what) => `AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE: ${what} is outside this child's own worktree ${worktreeRoot}. A code-writing child changes only its own branch worktree; the project tree is changed only by the Elephant, who takes the child's branch over after it reported. Repair: write below ${worktreeRoot} (a relative path resolves there), and run commands with it as the working directory.`;
++/** Operation ids of the armed or running `family-dispatch` operations of one parent session, read raw and import-free as a PRE-FILTER only (the store's strict binding decides). Null: unreadable. */
++function armedFamilyDispatchIds(commonDir, parentConversationId) {
++  const directory = join(commonDir, "agent-pipeline", "run", "agy-authority-contexts");
++  let names;
++  try { names = readdirSync(directory); } catch (error) { return error?.code === "ENOENT" ? [] : null; }
++  const rank = { armed: 1, running: 2, "terminal-observed": 3 };
++  const latest = new Map();
++  for (const name of names) {
++    if (!/^op\.[a-f0-9]{32}\.[0-9]+(?:\.[0-9]+)?\.json$/u.test(name)) continue;
++    let value;
++    try { value = JSON.parse(readFileSync(join(directory, name), "utf8")); } catch { return null; }
++    if (typeof value?.operationId !== "string" || rank[value.phase] === undefined) continue;
++    const prior = latest.get(value.operationId);
++    if (!prior || rank[value.phase] > rank[prior.phase] || (rank[value.phase] === rank[prior.phase] && (value.revision ?? 0) > (prior.revision ?? 0))) latest.set(value.operationId, value);
++  }
++  return [...latest.values()].filter((value) => ["armed", "running"].includes(value.phase) && value.basis?.purpose === "family-dispatch" && value.basis?.association?.target?.sessionId === parentConversationId).map((value) => value.operationId).sort();
++}
++
++/**
++ * C68 D13 (F2 a): at a governed code-writing child's call, record its worktree against the ONE armed dispatch of its parent session, then offer the record to the Windows hardening
++ * predicate. Refuses nothing. The descriptor names no operation and the journal keeps the packet as a digest, so several armed dispatches cannot be told apart: nothing is written.
++ * Never bound by branch name or HEAD. `deps` (tests): `inspectRepository`, `store`, `harden`.
++ */
++export async function recordNativeChildWorktree({ attributed, governed, platform = process.platform, deps = {} } = {}) {
++  if (attributed === null || typeof attributed !== "object" || governed?.status !== "governed" || !isNativeCodeWriterType(attributed.typeName)) return { status: "not-applicable" };
++  const commonDir = dirname(dirname(governed.adminDir));
++  if (existsSync(join(commonDir, "agent-pipeline", "run", "agy-child-worktrees", `${attributed.childConversationId}.json`))) return { status: "already-recorded" };
++  // Every call of the child while it is unbound lands here, so the heavy path (imports, custody checks) starts only when the cheap pre-filter sees exactly one armed dispatch.
++  const armed = armedFamilyDispatchIds(commonDir, attributed.parentConversationId);
++  if (armed !== null && armed.length !== 1) return { status: "not-bound", reason: armed.length === 0 ? "none" : "ambiguous", ...(armed.length > 1 ? { operationIds: armed } : {}) };
++  const store = deps.store ?? await import("./agy-host-observed-store.mjs");
++  const repository = (deps.inspectRepository ?? (await import("./worktree-lifecycle.mjs")).inspectSignedDescriptorCustodyRepository)(governed.repoRoot);
++  const bound = store.bindAgyChildToOneArmedDispatch({ repository, parentConversationId: attributed.parentConversationId });
++  if (bound.status !== "bound") return { status: "not-bound", reason: bound.status, ...(bound.operationIds === undefined ? {} : { operationIds: bound.operationIds }) };
++  let branch = null;
++  try { branch = /^ref:\s*refs\/heads\/(\S+)\s*$/u.exec(readFileSync(join(governed.adminDir, "HEAD"), "utf8"))?.[1] ?? null; } catch { branch = null; }
++  const record = {
++    schema: store.AGY_CHILD_WORKTREE_SCHEMA, operationId: bound.operationId, operationBindingSha256: bound.bindingSha256,
++    parentConversationId: attributed.parentConversationId, childConversationId: attributed.childConversationId, typeName: attributed.typeName,
++    role: typeof attributed.role === "string" && attributed.role !== "" ? attributed.role : null,
++    spawnStepIndex: Number.isSafeInteger(attributed.spawnStepIndex) ? attributed.spawnStepIndex : null,
++    worktreePath: governed.worktreeRoot, branch, adminDir: governed.adminDir, sliceId: bound.sliceId, recordedAt: new Date().toISOString(),
++  };
++  store.publishAgyChildWorktreeRecord({ repository, record });
++  const harden = deps.harden ?? (await import("./windows-worktree-hardening.mjs")).hardenGoldfishWorktree;
++  return { status: "recorded", record, hardening: harden({ record: { worktreePath: record.worktreePath, sliceId: record.sliceId, operationId: record.operationId }, primaryRoot: governed.repoRoot, platform }) };
++}
++
++const OUTSIDE_WORKTREE =(worktreeRoot, what) => `AGY-NATIVE-CHILD-WRITE-OUTSIDE-WORKTREE: ${what} is outside this child's own worktree ${worktreeRoot}. A code-writing child changes only its own branch worktree; the project tree is changed only by the Elephant, who takes the child's branch over after it reported. Repair: write below ${worktreeRoot} (a relative path resolves there), and run commands with it as the working directory.`;
+ 
+ /** M4b item 5: a governed child's file writes and shell working directory stay inside its own worktree. */
+ export function nativeChildWriteRefusal(governed, { filePath, cwd } = {}) {
+@@ -275,7 +324,39 @@ export function projectNativeChildInput(input, governed) {
+   return projected;
+ }
+ 
+-const BRAIN_REFUSAL = `AGY-NATIVE-BRAIN-WRITE: the Antigravity brain and config directories are written by the host only (subagent descriptors, messages, credentials); a file written there would forge a child's identity or a completion message. Repair: write inside the project workspace (scratch/ for temporary files) or, for a branch child, inside its own worktree; to stop a child use manage_subagents.`;
++// C68 D13 (A5, Antigravity): a browser-verifier child writes only the `Report path:` of its Prompt. The descriptor carries no Prompt, so it is read from the child's brain transcript
++// (<brain root>/<childId>/.system_generated/logs/transcript.jsonl, first USER_INPUT row's `content`). NOT MEASURED that the host records it so; if not, every write is refused.
++export function readNativeChildBriefing(input) {
++  const context = brainContext(input);
++  if (context === null) return null;
++  // Only the first MiB is read (the briefing is the first USER_INPUT row; the report write comes when the transcript is largest).
++  const rows = readTranscriptPrefixRows(join(context.brainRoot, context.conversationId, ".system_generated", "logs", "transcript.jsonl"));
++  if (rows === null) return null;
++  for (const line of rows) {
++    if (line.trim() === "") continue;
++    let row;
++    try { row = JSON.parse(line); } catch { return null; }
++    if (row?.type === "USER_INPUT") return typeof row.content === "string" ? row.content : null;
++  }
++  return null;
++}
++
++/**
++ * The refusal text for a Write or Edit by a browser-verifier child to anything but its briefed report path, or null (not such a child or call, or the write is the report).
++ * `attributed` is evaluateNativeChildCall's attribution; `root` is the workspace the call resolves a relative path against.
++ */
++export function nativeBrowserVerifierWriteRefusal(input, attributed, { toolName, filePath, root } = {}) {
++  if (attributed?.typeName !== "browser-verifier" || (toolName !== "Write" && toolName !== "Edit")) return null;
++  const report = briefedReportPathFromPrompt(readNativeChildBriefing(input));
++  const base = typeof root === "string" && root !== "" ? realOrNull(root) : null;
++  if (report !== null && base !== null && typeof filePath === "string" && filePath !== "") {
++    const physical = physicalPath(isAbsolute(filePath) ? filePath : resolve(base, filePath));
++    if (samePath(relative(base, physical).split(sep).join("/"), report)) return null;
++  }
++  return `AGY-NATIVE-BROWSER-VERIFIER-WRITE-CONFINED: the child ${attributed.typeName} (conversation ${attributed.childConversationId}) tried to write ${typeof filePath === "string" && filePath !== "" ? filePath : "a file"}, which is not the Report path its briefing names, or its briefing names none the guard can read. A browser-verifier is write-free toward the repository; its one writable file is that report (Write or Edit, that exact path only). Return the report as text if its path is unavailable.`;
++}
++
++const BRAIN_REFUSAL =`AGY-NATIVE-BRAIN-WRITE: the Antigravity brain and config directories are written by the host only (subagent descriptors, messages, credentials); a file written there would forge a child's identity or a completion message. Repair: write inside the project workspace (scratch/ for temporary files) or, for a branch child, inside its own worktree; to stop a child use manage_subagents.`;
+ const ANTIGRAVITY_CLI = /\/\.gemini\/antigravity(?:-cli)?(?=\/|$)(\/worktrees(?=\/|$))?/giu;
+ const LEDGER_NODE = String.raw`(?:node(?:\.exe)?|"(?:[^"]*[\\/])?node(?:\.exe)?"|'(?:[^']*[\\/])?node(?:\.exe)?')`;
+ const LEDGER_SCRIPT = String.raw`(?:"[^"]*[\\/]scripts[\\/]usage-ledger\.mjs"|'[^']*[\\/]scripts[\\/]usage-ledger\.mjs'|\S*[\\/]scripts[\\/]usage-ledger\.mjs)`;
+diff --git a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+index 4c603b5e2..1621b1742 100644
+--- a/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
++++ b/plugins/pipeline-core/lib/finish-feature-close-messages.mjs
+@@ -116,6 +116,23 @@ export function stageZeroCommitsWithoutTest({ root, featureId, runner }) {
+   } catch { return null; }
+ }
+ 
++// C68 D13 (T20, a warning, no gate): a dispatch of the feature whose record note (the host finalizer's `testFirstBriefed: yes.`) says it was briefed test-first, and whose same note does not
++// say `testFirstEvidence: attested`. The feature scope is the dispatch projection's own (a briefing naming another feature's item is left out). Null when none is listed or the source cannot be read.
++export function testFirstBriefedWithoutEvidence({ root, featureId, readInputs }) {
++  try {
++    const { records = [], briefings = new Map() } = (readInputs ?? readCloseDispatchInputs)(root);
++    const dispatches = [];
++    for (const { record } of records) {
++      if ((briefings.get(record.taskId) ?? []).some((hit) => typeof hit.itemId === "string" && !hit.itemId.startsWith(`${featureId}.`))) continue;
++      const notes = (Array.isArray(record.log) ? record.log : []).map((entry) => (typeof entry?.note === "string" ? entry.note : ""));
++      if (notes.some((note) => /\btestFirstBriefed: yes\b/u.test(note)) && !notes.some((note) => /\btestFirstEvidence: attested\b/u.test(note))) dispatches.push(record.taskId);
++    }
++    if (dispatches.length === 0) return null;
++    dispatches.sort();
++    return { status: "listed", dispatches, notice: `Warning: ${dispatches.length} dispatch(es) of this feature were briefed test-first and carry no attested RED evidence: ${dispatches.slice(0, 8).join("; ")}${dispatches.length > 8 ? "; ..." : ""}. Nothing is refused; the Critic rubric names the point.` };
++  } catch { return null; }
++}
++
+ // C28 (AC-108, WSL run): the tracked, redacted projection of the feature's dispatches (briefing texts with digests, dispatch records) goes into the feature's evidence directory, so it travels in the
+ // one close commit and the bundle carries it. Nothing to project, or a source that cannot be read, writes nothing and never stops the close. Returns the written path or null.
+ export function writeDispatchProjection({ root, evidenceDir, featureId, readInputs }) {
+diff --git a/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs b/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
+index bb3405bc4..9a92032cd 100644
+--- a/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
++++ b/plugins/pipeline-core/lib/guard-dispatch-budget-part-1.mjs
+@@ -1,7 +1,7 @@
+ // SPDX-License-Identifier: SUL-1.0
+ // Guard module "guard-dispatch-budget-part-1" (layer 0), split out of guard-dispatch-budget.mjs; declarations moved verbatim (s2-guard-split-plan.md).
+ 
+-import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
++import { constants, closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+ import { randomUUID } from "node:crypto";
+ import { hostname, uptime } from "node:os";
+ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+@@ -174,10 +174,14 @@ export function criticNotesNotice(identity, count) {
+ }
+ 
+ export function isOwnedCriticNotesTarget(input, rootDir, identity, dependencies = {}) {
++  const expected = ownedCriticNotesPath(identity);
++  return expected !== null && isOwnedWriteTarget(input, rootDir, expected, dependencies);
++}
++
++/** Write or Edit that names exactly `expected` (repository-relative) and reaches it through no link, no non-directory parent and no multiply linked file. */
++function isOwnedWriteTarget(input, rootDir, expected, dependencies) {
+   const toolName = String(input?.tool_name ?? "");
+   if (toolName !== "Write" && toolName !== "Edit") return false;
+-  const expected = ownedCriticNotesPath(identity);
+-  if (expected === null) return false;
+   const filePath = String(writeTargetPath(input?.tool_input, toolName) ?? "");
+   const rel = (isAbsolute(filePath) ? relative(rootDir, filePath) : filePath).replaceAll("\\", "/");
+   if (rel !== expected) return false;
+@@ -271,6 +275,92 @@ export function writesOutsideCriticNotes(input, rootDir, identity, dependencies)
+   return !isOwnedCriticNotesTarget(input, rootDir, identity, dependencies);
+ }
+ 
++// C68 D13 (A5, per-call half): the browser-verifier writes only the `Report path:` its briefing names, read at call time from the first user row of its own transcript (the path
++// is not derivable from the agent id). The two patterns restate lib/dispatch-policy.mjs (not exported there). Anything but exactly one valid path: no write is admitted.
++export const BROWSER_VERIFIER_WRITE_CONFINED_CODE = "DISPATCH-BUDGET-BROWSER-VERIFIER-WRITE-CONFINED";
++const BROWSER_VERIFIER_REPORT_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?Report path:(?:\*\*)?[ \t]*(.*?)[ \t]*\r?$/gmu;
++const BROWSER_VERIFIER_REPORT_PATH = /^(?:specs\/[A-Za-z0-9._-]+\/)?evidence\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/u;
++const BROWSER_VERIFIER_TRANSCRIPT_PREFIX = 1024 * 1024;
++
++export function isBrowserVerifierAgentType(agentType) {
++  return normalizedAgentType(agentType) === "browser-verifier";
++}
++
++/** The one repository-relative report path a briefing names, or null (none, several, or one outside evidence/ or with a `.`/`..` segment). */
++export function briefedReportPathFromPrompt(prompt) {
++  if (typeof prompt !== "string") return null;
++  const named = [...prompt.matchAll(BROWSER_VERIFIER_REPORT_LINE)].map((match) => match[1].trim().replace(/^[`"']+|[`"']+$/gu, "").trim());
++  const [path] = named;
++  return named.length === 1 && BROWSER_VERIFIER_REPORT_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..") ? path : null;
++}
++
++/**
++ * The complete rows of the first 1 MiB of a child's transcript, or null. The briefing is the FIRST user row, so only a prefix is read (the report is the role's last act, when the
++ * transcript is largest). A symlink or non-regular file is refused; a last row cut by the bound is dropped. `readFileSyncFn` (tests) replaces the disk read.
++ */
++export function readTranscriptPrefixRows(file, readFileSyncFn) {
++  let text;
++  let cut;
++  if (readFileSyncFn === undefined) {
++    let fd = null;
++    try {
++      const named = lstatSync(file);
++      if (named.isSymbolicLink() || !named.isFile()) return null;
++      fd = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
++      const info = fstatSync(fd);
++      if (!info.isFile()) return null;
++      const length = Math.min(info.size, BROWSER_VERIFIER_TRANSCRIPT_PREFIX), buffer = Buffer.alloc(length);
++      let offset = 0;
++      while (offset < length) { const read = readSync(fd, buffer, offset, length - offset, offset); if (read <= 0) break; offset += read; }
++      text = buffer.subarray(0, offset).toString("utf8");
++      cut = info.size > length;
++    } catch { return null; } finally { if (fd !== null) closeSync(fd); }
++  } else {
++    try { text = String(readFileSyncFn(file, "utf8")); } catch { return null; }
++    cut = text.length > BROWSER_VERIFIER_TRANSCRIPT_PREFIX;
++    text = text.slice(0, BROWSER_VERIFIER_TRANSCRIPT_PREFIX);
++  }
++  const rows = text.split("\n");
++  if (cut) rows.pop();
++  return rows;
++}
++
++/** The briefing of a Claude child: the first user row of <transcript_path without .jsonl>/subagents/agent-<id>.jsonl. Null when it cannot be read. */
++function readClaudeChildBriefing(input, identity, dependencies) {
++  const transcriptPath = input?.transcript_path;
++  const agentId = identity?.agentId;
++  if (typeof transcriptPath !== "string" || !isAbsolute(transcriptPath) || !transcriptPath.endsWith(".jsonl")) return null;
++  if (typeof agentId !== "string" || agentId.trim() === "" || agentId.includes("/") || agentId.includes("\\")) return null;
++  const rows = readTranscriptPrefixRows(join(transcriptPath.slice(0, -".jsonl".length), "subagents", `agent-${agentId}.jsonl`), dependencies.readFileSyncFn);
++  if (rows === null) return null;
++  for (const line of rows) {
++    if (line.trim() === "") continue;
++    let row;
++    try { row = JSON.parse(line); } catch { return null; }
++    if (row?.type !== "user" && row?.message?.role !== "user") continue;
++    const content = row?.message?.content;
++    if (typeof content === "string") return content;
++    return Array.isArray(content) ? content.filter((block) => block?.type === "text" && typeof block.text === "string").map((block) => block.text).join("\n") : null;
++  }
++  return null;
++}
++
++/** Budget-independent: does this Write/Edit/NotebookEdit aim anywhere but the briefed report path (or is that path unresolvable)? */
++export function writesOutsideBrowserVerifierReport(input, rootDir, identity, dependencies = {}) {
++  if (!WRITE_TOOLS.includes(String(input?.tool_name ?? ""))) return false;
++  const report = briefedReportPathFromPrompt(readClaudeChildBriefing(input, identity, dependencies));
++  return report === null || !isOwnedWriteTarget(input, rootDir, report, dependencies);
++}
++
++export function browserVerifierWriteConfined({ agentId, agentType }) {
++  return verdict(
++    2,
++    "BLOCKED (guard-dispatch-budget, plugin pipeline-core): "
++      + `${BROWSER_VERIFIER_WRITE_CONFINED_CODE}: this dispatch (${agentType}, agent ${agentId}) tried to write a file other than the Report path its briefing names, or its briefing names none the guard can read. `
++      + "A browser-verifier is write-free toward the repository; its one writable file is that report (Write or Edit, that exact path only). Return the report as text if its path is unavailable.\n",
++  );
++}
++
+ /**
+  * Does this call write to, or run the script that writes, the orchestrator's
+  * budget-grant store? Only the orchestrator may; a dispatched agent granting
+diff --git a/plugins/pipeline-core/scripts/finish-feature.mjs b/plugins/pipeline-core/scripts/finish-feature.mjs
+index 762da3bfe..b0f1cb6d8 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.mjs
+@@ -33,7 +33,7 @@ import { diagnoseResultCloseBinding } from "./pipeline-state.mjs";
+ import { COORDINATOR, EMPTY_SHA256, FEATURE, FINISH_HELP, HEX32, IMPACT, OWNER_ROUTE, PLUGIN_MANIFEST, POSTIMAGE_REPAIR, PO_HUMAN_APPROVAL, PREPARE_DISPATCH, REGISTER_PACKAGE, SBOM_OUTPUTS, SECURITY_SCAN, SIGNATURE_EVIDENCE, STATE_WRITER, VERIFY_PRODUCER, acceptanceBasis, applyBound, closePostimageScanStop, closePostimageScanText, closeSignatureWait, command, detectMissingProjectAdrs, detectUncoveredDispatchChecks, discardConsumedUntrackedResumeHint, fail, flagPairs, parse, parseOneShot, poSignBlock, readFeatureState, readJsonFile, sha256Hex, stageOneShotCommit, statePathFor, trustAnchorsOf, withEntryRefusalText, withStageProgress, writeRepoJson } from "./finish-feature-support.mjs";
+ 
+ import { RERUN_KEEPS_VERIFY, collectCriticReports, decideVerifyReuse, lifecycleFileOf as lifecycleFileFor, packetOfAuditRequestIn, pushEvidenceStepOf, readHeldVerify, verifyStatementOf } from "../lib/finish-feature-verify-reuse.mjs";
+-import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
++import { cleanTreeRouteOf, closeFollowUpOf, commitPaths, readCloseStatus, readRepositoryModeFacts, stageZeroCommitsWithoutTest, testFirstBriefedWithoutEvidence, writeDispatchProjection, writeGateChangesRecord, writeReleasedRoundsRecord } from "../lib/finish-feature-close-messages.mjs";
+ export { closePostimageScanStop, closePostimageScanText, splitOneShotArgv, stageOneShotCommit } from "./finish-feature-support.mjs";
+ 
+ export function finishFeature({ rootDir = process.cwd(), by, architectureImpact, auditRequest, criticVerifyLifecycle, continuityCloseRequest = null, lifecycleId = null, resumeLifecycleId = null } = {}, deps = {}) {
+@@ -871,15 +871,16 @@ export function oneShotClose({ rootDir = process.cwd(), by, architectureImpact,
+     let adrCoverage = null;
+     try { adrCoverage = detectMissingProjectAdrs(root); } catch { adrCoverage = null; }
+     const stageZeroWithoutTest = stageZeroCommitsWithoutTest({ root, featureId: closedFeatureId, runner }); // C67-TD T11: a warning, never a refusal
++    const testFirstOpen = testFirstBriefedWithoutEvidence({ root, featureId: closedFeatureId }); // C68 D13 T20: a warning, never a refusal
+     // C68 D6 (VEP-DRIFT): a project-owned .gitignore without /evidence/ is named with the exact line to add; no .gitignore at all (onboarding seeds one) or an unreadable one says nothing.
+     let evidenceIgnoreGap = null; try { const ignorePath = resolve(root, ".gitignore"); evidenceIgnoreGap = existsSync(ignorePath) ? projectEvidenceIgnoreFinding(readFileSync(ignorePath, "utf8")) : null; } catch { evidenceIgnoreGap = null; }
+     // C68 D6 (A14/X7): an untriaged medium DOM-injection-sink finding is an open item (it stays below the block threshold, so it never blocks the close).
+     let securityTriageOpen = []; try { securityTriageOpen = securityTriageOpenItems({ projectDir: root }); } catch { securityTriageOpen = []; }
+-    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
++    return Object.freeze({ schema: "pipeline.one-shot-close.v1", status: "closed-local", featureId: closedFeatureId, lifecycleId: id, stages, closeStatus, securityScope, commits, ...(stageZeroWithoutTest === null ? {} : { stageZeroWithoutTest }), ...(testFirstOpen === null ? {} : { testFirstOpen }), ...(repositoryMode === null ? {} : { repositoryMode }), ...(remoteSetup === null ? {} : { remoteSetup }), ...(dispatchCheckCoverage === null ? {} : { dispatchCheckCoverage }), ...(adrCoverage === null ? {} : { adrCoverage }), ...(evidenceIgnoreGap === null ? {} : { evidenceIgnoreGap }), ...(securityTriageOpen.length === 0 ? {} : { securityTriageOpen }), ...pushEvidenceStep(closedFeatureId),
+       ...(followUp === null ? {} : { followUp }),
+       ...(followUp?.status === "committed" ? { next: "The evidence follow-up is committed. Run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER this commit, because the commit moved HEAD; then push-init." }
+         : followUp?.status === "written-uncommitted" ? { next: "Commit followUp.commit.steps first, then run pushEvidence.command when it is present: the final Verify at HEAD (pushEvidence) runs AFTER that commit, because the commit moves HEAD; then push-init." } : {}),
+-      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
++      message: `The feature is closed locally. Technical close: ${phase}. Product acceptance: ${acceptance === null ? "not recorded" : "recorded"}. Push: not done by the close. Status: ${closeStatus.statuses.summary}. ${describeCommitSplit(commits)} ${securitySentence}${repositoryMode === null ? "" : ` The calibration still says local-only although a remote exists (${remotes.join(", ")}): ${repositoryMode.next}`}${remoteSetup === null ? "" : ` The project is local-only and has no remote yet (${remoteSetup.status}): ${remoteSetup.next}`}${dispatchCheckCoverage === null ? "" : ` ${dispatchCheckCoverage.notice}`}${stageZeroWithoutTest === null ? "" : ` ${stageZeroWithoutTest.notice}`}${testFirstOpen === null ? "" : ` ${testFirstOpen.notice}`}${adrCoverage === null ? "" : ` ${adrCoverage.notice}`}${evidenceIgnoreGap === null ? "" : ` ${evidenceIgnoreGap.notice}`}${securityTriageOpen.map((line) => ` ${line}`).join("")} Publication, push and release are separate human-gated steps and were not touched. To prepare the push, run pushEvidence.command when it is present, then push-init.${followUp === null ? "" : ` ${closeFollowUpSentence(followUp.status)}`}` });
+   }
+   return stopResult("inspect", "ONESHOT-PHASE-UNEXPECTED", `The close coordinator is in phase ${phase}, which this command does not continue from.`, `inspect it: node ${COORDINATOR} drive --root ${root} --lifecycle ${id} --actor ${JSON.stringify(actor)}`, { resumeLifecycleId: id });
+ }
+diff --git a/plugins/pipeline-core/scripts/finish-feature.test.mjs b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+index ca4d27cf0..675e794db 100644
+--- a/plugins/pipeline-core/scripts/finish-feature.test.mjs
++++ b/plugins/pipeline-core/scripts/finish-feature.test.mjs
+@@ -3121,6 +3121,58 @@ test("C67-TD T11: a stage-0 commit of the feature that adds or changes no test f
+   } finally { rmSync(r.root, { recursive: true, force: true }); }
+ });
+ 
++// C68 D13 (T20, AC-146 closest criterion): the close names every dispatch whose note says `testFirstBriefed: yes` without `testFirstEvidence: attested`: a warning, never a refusal.
++test("C68-D13 T20: a dispatch briefed test-first without attested RED evidence is listed as a warning; attested, not briefed, unmarked and other-feature dispatches are not", async () => {
++  const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
++  const note = (status, briefed) => `Dispatch completed. testFirstEvidence: ${status} (self-attested; evidence file existence only, the order of events was not observed). testFirstBriefed: ${briefed ? "yes" : "no"}.${briefed && status !== "attested" ? " No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)." : ""}`;
++  const entry = (taskId, text) => ({ record: { taskId, log: [{ phase: "implement", toolUseCount: 3 }, ...(text === null ? [] : [{ phase: "close", toolUseCount: 9, note: text }])] }, source: null });
++  const records = [
++    entry("T-ABSENT", "Dispatch completed. testFirstEvidence: absent (the return carried no testFirst block). testFirstBriefed: yes. No RED evidence attested for a briefed test-first dispatch (a Critic rubric point, never a gate)."),
++    entry("T-HARNESS", note("red-harness-error", true)),
++    entry("T-ATTESTED", note("attested", true)),
++    entry("T-NOT-BRIEFED", note("absent", false)),
++    entry("T-OLD", "Dispatch completed. testFirstEvidence: absent (the return carried no testFirst block)."),
++    entry("T-NO-NOTE", null),
++    entry("T-OTHER-FEATURE", note("absent", true)),
++  ];
++  const briefings = new Map([["T-OTHER-FEATURE", [{ itemId: "other-feature.item-1", sha256: "a".repeat(64) }]], ["T-ABSENT", [{ itemId: "shop-demo.item-1", sha256: "b".repeat(64) }]]]);
++  const listed = testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => ({ records, briefings }) });
++  assert.equal(listed?.status, "listed", JSON.stringify(listed));
++  assert.deepEqual(listed.dispatches, ["T-ABSENT", "T-HARNESS"]);
++  assert.match(listed.notice, /Warning/u); assert.match(listed.notice, /T-ABSENT/u); assert.match(listed.notice, /T-HARNESS/u); assert.match(listed.notice, /Nothing is refused/u);
++  assert.doesNotMatch(listed.notice, /T-ATTESTED|T-NOT-BRIEFED|T-OLD|T-NO-NOTE|T-OTHER-FEATURE/u);
++  assert.equal(testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => ({ records: [entry("T-OK", note("attested", true))], briefings: new Map() }) }), null, "nothing to list: nothing is claimed");
++  assert.equal(testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => { throw new Error("unreadable"); } }), null, "an unreadable source never stops the close");
++  const many = Array.from({ length: 12 }, (_, index) => entry(`T-M${String(index).padStart(2, "0")}`, note("absent", true)));
++  const capped = testFirstBriefedWithoutEvidence({ root: "unused", featureId: "shop-demo", readInputs: () => ({ records: many, briefings: new Map() }) });
++  assert.equal(capped.dispatches.length, 12); assert.match(capped.notice, /; \.\.\./u, "a long list is cut in the sentence, not in the field");
++});
++
++test("C68-D13 T20: real dispatch record files (no injected inputs) keep their log notes through the close's own reader", async () => {
++  const { testFirstBriefedWithoutEvidence } = await import("../lib/finish-feature-close-messages.mjs");
++  const { CRITIC_SKIP_SCHEMA, CRITIC_TRIGGER_INPUT_SCHEMA } = await import("../lib/critic-skip-decision.mjs");
++  const trigger = { schema: CRITIC_TRIGGER_INPUT_SCHEMA, rigorLevel: 2, riskClass: "low", riskFlag: false, diff: { mechanical: false, architecture: false, guardrails: false, security: false } };
++  const record = (taskId, note) => ({ schema: "pipeline.dispatch-record.v3", taskId, agentType: "goldfish-implementor", model: "claude-sonnet-5", effort: "medium", rulesetSha: "0.6.2+local",
++    dispatcher: "Elephant", candidateCommit: "b".repeat(40), resultSha256: "d".repeat(64), outcome: "completed", commits: ["b".repeat(40)], log: [{ phase: "done", toolUseCount: 4, note }],
++    report: { text: "Done.", changedFiles: ["src/x.mjs"] }, criticSkip: { schema: CRITIC_SKIP_SCHEMA, trigger: { ...trigger, rigorLevel: 0 }, appliedRow: "T5", reason: "fast path" } });
++  const root = mkdtempSync(join(tmpdir(), "c68-d13-t20-"));
++  try {
++    mkdirSync(join(root, "evidence"), { recursive: true }); mkdirSync(join(root, "scratch"), { recursive: true });
++    writeFileSync(join(root, "evidence", "dispatch-record-T-REAL-OPEN.json"), `${JSON.stringify(record("T-REAL-OPEN", "testFirstEvidence: absent (the return carried no testFirst block). testFirstBriefed: yes."))}\n`);
++    writeFileSync(join(root, "evidence", "dispatch-record-T-REAL-OK.json"), `${JSON.stringify(record("T-REAL-OK", "testFirstEvidence: attested (self-attested; evidence file existence only, the order of events was not observed). testFirstBriefed: yes."))}\n`);
++    const listed = testFirstBriefedWithoutEvidence({ root, featureId: "shop-demo" });
++    assert.deepEqual(listed?.dispatches, ["T-REAL-OPEN"], JSON.stringify(listed));
++  } finally { rmSync(root, { recursive: true, force: true }); }
++});
++
++test("C68-D13 T20: the one-shot close carries the warning in its result and message, and no refusal path reads it", () => {
++  const source = readFileSync(fileURLToPath(new URL("./finish-feature.mjs", import.meta.url)), "utf8");
++  assert.match(source, /testFirstBriefedWithoutEvidence\(\{ root, featureId: closedFeatureId/u);
++  assert.match(source, /\.\.\.\(testFirstOpen === null \? \{\} : \{ testFirstOpen \}\)/u);
++  assert.match(source, /\$\{testFirstOpen === null \? "" : ` \$\{testFirstOpen\.notice\}`\}/u);
++  assert.doesNotMatch(source, /testFirstOpen[^;\n]*(?:refuse|return Object\.freeze\(\{ status: "refused")/u);
++});
++
+ test("C67-TD T22: writeReleasedRoundsRecord returns the path it wrote, and null when no round was released", async () => {
+   const { writeReleasedRoundsRecord } = await import("../lib/finish-feature-close-messages.mjs");
+   const r = c67Repo();
