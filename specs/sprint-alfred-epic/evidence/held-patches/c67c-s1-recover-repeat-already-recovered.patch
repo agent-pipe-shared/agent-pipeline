@@ -1,0 +1,283 @@
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+index a8b72c329..124458776 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.mjs
+@@ -9,7 +9,9 @@
+  *   apply --root <root> [same flags] --expect-sha256 <planSha256 printed by plan>           one ordinary commit
+  *
+  * Sources: the pending host-commit state while it exists (binding.dispatchId, candidateCommit, allowedPaths); otherwise
+- * the explicit flags (--dispatch-id plus at least one --allowed-path). --path names the changed paths claimed; without it
++ * the explicit flags (--dispatch-id plus at least one --allowed-path); otherwise, for a named --dispatch-id only, the binding kept in
++ * the newest `-settled-pending` aside of that dispatch (C67C-S1: apply retires the pending state aside after its landing). An aside
++ * binding only confirms a landing (already-recovered, exit 0, nothing written); it never commits (GHCR-SETTLED-NOT-LANDED). --path names the changed paths claimed; without it
+  * the changed allowed paths are read from the tree. The newest stop-failure record (if any) is named in the commit body.
+  * The commit is `git commit -F scratch/commit-msg/<id>.txt -- <exact paths>`, hooks enabled, never `git add -A`.
+  * Exit 0 ready/committed, 2 refused. Output is JSON `pipeline.goldfish-host-commit-recover-plan.v1`.
+@@ -81,8 +83,7 @@ export function normalizePath(root, value) {
+ }
+ 
+ /** Pending host-commit states carrying a binding, read tolerantly (diagnostic read; nothing is trusted beyond the binding). */
+-function readPendingBindings(commonDir) {
+-  const directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit");
++function readPendingBindings(commonDir, directory = join(commonDir, "agent-pipeline", "run", "native-goldfish-host-commit")) {
+   const found = [];
+   let names = [];
+   try { names = readdirSync(directory); } catch { return found; }
+@@ -100,6 +101,22 @@ function readPendingBindings(commonDir) {
+   return found;
+ }
+ 
++/**
++ * C67C-S1: the binding of a dispatch whose pending state the TN1B retire moved aside (lib/routine-repair.mjs retireSettledPending: one
++ * `<stamp>-<hex>-settled-pending` directory under session-authority-abandoned). The newest aside that holds a pending state of exactly this dispatch
++ * id wins (the stamp leads the name and has a fixed width). Read-only; null when there is none.
++ */
++function readAsideBinding(commonDir, dispatchId) {
++  const base = join(commonDir, "agent-pipeline", "session-authority-abandoned");
++  let asides = [];
++  try { asides = readdirSync(base).filter((name) => /^\d+-[a-f0-9]+-settled-pending$/u.test(name)).sort().reverse(); } catch { return null; }
++  for (const name of asides) {
++    const binding = readPendingBindings(commonDir, join(base, name)).filter((p) => p.dispatchId === dispatchId).sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
++    if (binding) return { ...binding, aside: name };
++  }
++  return null;
++}
++
+ /**
+  * C33-FR1: the dispatch ids, other than `own`, that run now. The reader is the commit guard's (lib/running-goldfish-scope.mjs, a pending state younger than
+  * six hours with no stop outcome, stop failure or dispatch record). A child whose latest stop outcome is a budget checkpoint awaits a decision and
+@@ -253,7 +270,7 @@ export function plan(options) {
+   let stop = null;
+   try { stop = newestStopFailure(commonDir); } catch { stop = null; }
+   if (!options.dispatchId && candidates.length > 1 && stop) candidates = candidates.filter((p) => p.dispatchId === stop.dispatchId);
+-  let dispatchId = null, candidateCommit = null, allowedRaw = null, source = null;
++  let dispatchId = null, candidateCommit = null, allowedRaw = null, source = null, aside = null, landedFrom = null;
+   if (inputs) {
+     // The briefing is the binding. Its candidate commit is advisory (other work may have moved HEAD since it was generated);
+     // the head that counts is the one this plan binds, and apply refuses when it has moved since.
+@@ -271,6 +288,12 @@ export function plan(options) {
+     refusals.push(refuse("GHCR-PENDING-AMBIGUOUS", `${candidates.length} pending states match`, "pass --dispatch-id <id> to name one"));
+   } else if (options.dispatchId && options.allowed.length > 0) {
+     dispatchId = options.dispatchId; allowedRaw = options.allowed; source = "explicit-flags";
++    // C67C-S1: the explicit binding has no candidate commit; a retained aside of this dispatch supplies only the start the landed check reads from.
++    landedFrom = readAsideBinding(commonDir, options.dispatchId)?.candidateCommit ?? null;
++  } else if (options.dispatchId && (aside = readAsideBinding(commonDir, options.dispatchId))) {
++    // C67C-S1: no live pending state matches the named dispatch, but the retire after its landing kept the binding aside: a repeat stays answerable.
++    ({ dispatchId, candidateCommit } = aside);
++    allowedRaw = aside.allowedPaths; source = "settled-pending-aside";
+   } else {
+     refusals.push(refuse("GHCR-NO-SOURCE", "no pending host-commit state and no explicit dispatch binding",
+       "pass --dispatch-id <id> and at least one --allowed-path <briefed path> (and --path <changed path>)"));
+@@ -294,7 +317,7 @@ export function plan(options) {
+         refusals.push(refuse("GHCR-PATH-OUTSIDE-ALLOWED", "a claimed path is not inside the briefed allowed paths", "claim only paths from the briefed write scope"));
+       } else if (!unique.every((p) => changed.has(p))) {
+         // C28: the same claim repeated after the recovery landed (nothing in the tree is changed any more) is the dispatch's own commit, not a mistake.
+-        landed = unique.some((p) => changed.has(p)) ? null : findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? null);
++        landed = unique.some((p) => changed.has(p)) ? null : findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? landedFrom);
+         if (!landed) refusals.push(refuse("GHCR-PATH-UNCHANGED", "a claimed path has no change in the tree", "drop the unchanged path from --path"));
+       } else paths = unique.sort();
+     } else {
+@@ -302,11 +325,16 @@ export function plan(options) {
+       paths = [...new Set(paths)].sort();
+       // C28: nothing to commit is no refusal when the dispatch's own commit already exists; the lost steps after it are what is left to recover.
+       if (paths.length === 0) {
+-        landed = findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? null);
++        landed = findLandedCommit(root, dispatchId, candidateCommit ?? inputs?.block.candidateCommit ?? landedFrom);
+         if (!landed) refusals.push(refuse("GHCR-NO-CHANGES", "none of the briefed allowed paths has a change in the tree and no commit of this dispatch exists in the history since its candidate", "nothing to land; check whether the result was already committed"));
+       }
+     }
+   }
++  // C67C-S1: an aside binding only ever confirms a landing that happened. Its dispatch is settled, so a new commit from it would be wrong.
++  if (source === "settled-pending-aside" && landed === null) {
++    refusals.unshift(refuse("GHCR-SETTLED-NOT-LANDED", `dispatch ${dispatchId} is settled (its pending state was retired into ${aside.aside}) and its retained binding can only confirm a landing that is already in the history, which it could not: either no commit of it exists since its candidate, or an allowed path holds changes made since. A settled dispatch is never landed again from its retained binding`,
++      `if a result of ${dispatchId} still has to land, state the binding yourself: ${commandLine("plan", root, { ...options, allowed: aside.allowedPaths }, dispatchId)}; otherwise there is nothing to recover`));
++  }
+   // C33-FR1 (T17 (1), T23 (3)): this recovery is a commit, it moves HEAD, and a write Goldfish that still runs then fails its own host commit with
+   // native-concurrent-unowned-head. A landing that makes no commit (`landed`: already recovered, or only the record is left) disturbs nobody.
+   if (source && dispatchId && landed === null) {
+@@ -385,6 +413,7 @@ export function plan(options) {
+   }
+   if (headAdvance && !landed) result.headAdvance = headAdvance;
+   if (landed) result.commit = landed;
++  if (aside) result.settledAside = aside.aside;
+   if (recordOnly) result.mode = "record-only";
+   if (outsideAllowed.length > 0) result.outsideAllowed = outsideAllowed.slice(0, MAX_OUTSIDE_LISTED);
+   if (inputs) {
+diff --git a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+index d2d1fe634..846f0e5a8 100644
+--- a/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
++++ b/plugins/pipeline-core/scripts/goldfish-host-commit-recover.test.mjs
+@@ -7,7 +7,7 @@
+  */
+ import assert from "node:assert/strict";
+ import { spawnSync } from "node:child_process";
+-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
++import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
+ import { tmpdir } from "node:os";
+ import { dirname, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+@@ -409,6 +409,164 @@ test("C33-FR1: a dispatch that is not running does not block the landing (dispat
+   } finally { cleanup(root); }
+ });
+ 
++// C67C-S1 (AC-108): after TN1B, apply retires the dispatch's registry member and the routine repair moves the settled pending state (and the stop-failure
++// records of its dispatch) into a `<stamp>-<hex>-settled-pending` aside. The repeat of the very command the tool printed must still say already-recovered.
++const abandonedDir = (root) => join(root, ".git", "agent-pipeline", "session-authority-abandoned");
++const pendingFile = (root) => join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit", "pending-claude-aaaaaaaa.json");
++const settleAside = (root, name = "20261127064307123-0a1b2c3d-settled-pending") => {
++  const aside = join(abandonedDir(root), name);
++  mkdirSync(aside, { recursive: true });
++  renameSync(pendingFile(root), join(aside, "pending-claude-aaaaaaaa.json"));
++  // The retire moves the stop-failure records still present (a landing through apply has already cleared its own dispatch's hint).
++  const stopFile = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-diagnostics", STOP_FILE);
++  if (existsSync(stopFile)) renameSync(stopFile, join(aside, STOP_FILE));
++  return aside;
++};
++/** The real apply from the live pending state with the arguments NGSP2R uses, then the aside move the TN1B retire performs. */
++const landAndSettle = (root) => {
++  const plan = run(root, "plan").json;
++  assert.equal(plan.status, "ready", JSON.stringify(plan));
++  const args = ["--dispatch-id", plan.dispatchId, ...plan.paths.flatMap((path) => ["--path", path]), "--expect-sha256", plan.planSha256];
++  const applied = run(root, "apply", ...args);
++  assert.equal(applied.json.status, "committed", JSON.stringify(applied.json));
++  return { args, commit: applied.json.commit, aside: settleAside(root) };
++};
++
++test("C67C-S1 (a): a repeated apply with the same arguments, no --allowed-path, after the pending state moved aside answers already-recovered, exit 0, HEAD unchanged", () => {
++  const { root } = fixture();
++  try {
++    const { args, commit, aside } = landAndSettle(root);
++    const before = readdirSync(aside).sort();
++    const again = run(root, "apply", ...args);
++    assert.equal(again.status, 0, JSON.stringify(again.json));
++    assert.equal(again.json.status, "already-recovered", JSON.stringify(again.json));
++    assert.equal(again.json.code, "GHCR-ALREADY-RECOVERED");
++    assert.equal(again.json.source, "settled-pending-aside");
++    assert.equal(again.json.commit, commit);
++    assert.equal(git(root, "rev-parse", "HEAD"), commit, "the repeat made no commit");
++    assert.equal(commitCount(root), 2);
++    assert.deepEqual(readdirSync(aside).sort(), before, "the aside is read, never moved or written");
++    assert.equal(existsSync(pendingFile(root)), false, "no pending state is recreated");
++  } finally { cleanup(root); }
++});
++
++test("C67C-S1 (b): plan with only --dispatch-id names the settled-pending-aside source and is read-only", () => {
++  const { root } = fixture();
++  try {
++    const { commit, aside } = landAndSettle(root);
++    const before = readdirSync(aside).sort();
++    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
++    assert.equal(planned.status, 0, JSON.stringify(planned.json));
++    assert.equal(planned.json.source, "settled-pending-aside", JSON.stringify(planned.json));
++    assert.equal(planned.json.status, "already-recovered");
++    assert.equal(planned.json.dispatchId, DISPATCH);
++    assert.equal(planned.json.commit, commit);
++    assert.equal(planned.json.settledAside, "20261127064307123-0a1b2c3d-settled-pending");
++    assert.equal(git(root, "rev-parse", "HEAD"), commit);
++    assert.deepEqual(readdirSync(aside).sort(), before);
++    assert.equal(commitCount(root), 2);
++  } finally { cleanup(root); }
++});
++
++test("C67C-S1 (b2): the newest aside that holds this dispatch id is the binding; an aside of another dispatch id is never used", () => {
++  const { root, head } = fixture();
++  try {
++    const { commit } = landAndSettle(root);
++    const older = join(abandonedDir(root), "20261120000000000-ffffffff-settled-pending");
++    mkdirSync(older, { recursive: true });
++    writeFileSync(join(older, "pending-claude-bbbbbbbb.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-state.v1", runner: "claude",
++      binding: { dispatchId: DISPATCH, candidateCommit: head, allowedPaths: ["old/never.txt"] } })}\n`);
++    const foreign = join(abandonedDir(root), "20261128000000000-eeeeeeee-settled-pending");
++    mkdirSync(foreign, { recursive: true });
++    writeFileSync(join(foreign, "pending-claude-cccccccc.json"), `${JSON.stringify({ schema: "pipeline.native-goldfish-host-state.v1", runner: "claude",
++      binding: { dispatchId: "C67C-OTHER", candidateCommit: head, allowedPaths: ["other/never.txt"] } })}\n`);
++    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
++    assert.equal(planned.status, 0, JSON.stringify(planned.json));
++    assert.equal(planned.json.status, "already-recovered", JSON.stringify(planned.json));
++    assert.equal(planned.json.settledAside, "20261127064307123-0a1b2c3d-settled-pending", "the newest aside holding the id, not the newest aside");
++    assert.equal(planned.json.commit, commit);
++    const other = run(root, "plan", "--dispatch-id", "C67C-OTHER");
++    assert.equal(other.json.source, "settled-pending-aside", "an aside of that id is that id's own binding");
++    assert.equal(other.json.status, "refused", JSON.stringify(other.json));
++    const unknown = run(root, "plan", "--dispatch-id", "C67C-UNKNOWN");
++    assert.equal(unknown.json.code, "GHCR-NO-SOURCE", JSON.stringify(unknown.json));
++  } finally { cleanup(root); }
++});
++
++test("C67C-S1 (c): an aside whose result is not landed is refused by name, plan and apply, and nothing is committed", () => {
++  const { root, head } = fixture();
++  try {
++    settleAside(root);
++    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
++    assert.equal(planned.status, 2, JSON.stringify(planned.json));
++    assert.equal(planned.json.status, "refused");
++    assert.equal(planned.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(planned.json));
++    assert.equal(planned.json.source, "settled-pending-aside");
++    assert.match(planned.json.refusals[0].next, /--allowed-path/u, "the refusal names the explicit route that still exists");
++    assert.equal(Object.hasOwn(planned.json, "planSha256"), false, "a refused plan carries no digest to apply");
++    for (const extra of [[], ["--path", "allowed/x.txt"]]) {
++      const applied = run(root, "apply", "--dispatch-id", DISPATCH, ...extra, "--expect-sha256", "f".repeat(64));
++      assert.equal(applied.status, 2, JSON.stringify(applied.json));
++      assert.equal(applied.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(applied.json));
++    }
++    assert.equal(commitCount(root), 1, "no commit was made");
++    assert.equal(git(root, "rev-parse", "HEAD"), head);
++    assert.equal(existsSync(join(root, "scratch", "commit-msg", `${DISPATCH}.txt`)), false, "no message file was written");
++  } finally { cleanup(root); }
++});
++
++test("C67C-S1 (d): without --dispatch-id an aside is never used, and the explicit flags route is unchanged beside an aside", () => {
++  const { root } = fixture();
++  try {
++    landAndSettle(root);
++    const bare = run(root, "plan");
++    assert.equal(bare.status, 2, JSON.stringify(bare.json));
++    assert.equal(bare.json.code, "GHCR-NO-SOURCE", JSON.stringify(bare.json));
++    assert.equal(bare.json.source, null);
++    const paths = run(root, "apply", "--path", "allowed/x.txt", "--expect-sha256", "a".repeat(64));
++    assert.equal(paths.json.code, "GHCR-NO-SOURCE", JSON.stringify(paths.json));
++    // The explicit binding still takes precedence over an aside: the source stays explicit-flags (here: nothing left to land).
++    const explicit = run(root, "plan", "--dispatch-id", DISPATCH, "--allowed-path", "allowed/x.txt");
++    assert.equal(explicit.json.source, "explicit-flags", JSON.stringify(explicit.json));
++    assert.equal(commitCount(root), 2);
++  } finally { cleanup(root); }
++});
++
++test("C67C-S1 (e): the repeat with the explicit binding (--dispatch-id and --allowed-path, as the TN1B notes describe it) after the retire is already-recovered too, and creates nothing", () => {
++  const { root } = fixture();
++  try {
++    const { commit } = landAndSettle(root);
++    const flags = ["--dispatch-id", DISPATCH, "--allowed-path", "allowed/x.txt", "--allowed-path", "allowed/new.txt"];
++    const planned = run(root, "plan", ...flags);
++    assert.equal(planned.status, 0, JSON.stringify(planned.json));
++    assert.equal(planned.json.status, "already-recovered", JSON.stringify(planned.json));
++    assert.equal(planned.json.source, "explicit-flags");
++    assert.equal(planned.json.commit, commit);
++    const applied = run(root, "apply", ...flags, "--path", "allowed/x.txt", "--expect-sha256", "0".repeat(64));
++    assert.equal(applied.status, 0, JSON.stringify(applied.json));
++    assert.equal(applied.json.status, "already-recovered", JSON.stringify(applied.json));
++    assert.equal(git(root, "rev-parse", "HEAD"), commit);
++    assert.equal(commitCount(root), 2);
++  } finally { cleanup(root); }
++});
++
++test("C67C-S1 (f): after the landing an allowed path is edited again: the aside binding refuses by name and says what it could not confirm, nothing is committed", () => {
++  const { root } = fixture();
++  try {
++    const { commit } = landAndSettle(root);
++    writeFileSync(join(root, "allowed", "x.txt"), "three\n");
++    const planned = run(root, "plan", "--dispatch-id", DISPATCH);
++    assert.equal(planned.status, 2, JSON.stringify(planned.json));
++    assert.equal(planned.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(planned.json));
++    assert.match(planned.json.refusals[0].message, /holds changes made since/u, "the text names the second possible cause, not only a missing commit");
++    assert.equal(Object.hasOwn(planned.json, "planSha256"), false);
++    const applied = run(root, "apply", "--dispatch-id", DISPATCH, "--path", "allowed/x.txt", "--expect-sha256", "f".repeat(64));
++    assert.equal(applied.json.code, "GHCR-SETTLED-NOT-LANDED", JSON.stringify(applied.json));
++    assert.equal(git(root, "rev-parse", "HEAD"), commit);
++    assert.equal(commitCount(root), 2);
++  } finally { cleanup(root); }
++});
++
+ test("C34-AUD part 2: a parallel wave of three Antigravity branches lands with each branch's own authorship, and a fallback branch records why metadata could not be kept", async () => {
+   const integrate = await import("./agy-native-integrate.mjs");
+   const writer = await import("./dispatch-record-write.mjs");
