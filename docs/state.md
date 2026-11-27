@@ -52,6 +52,11 @@ is historical (superseded goals and counts).
   - F2(a) is partial.
 - The new contract-bypass ratchet is red on the integrated tree. Wave 4 added 8 edges: 1 production edge and 7 from test files.
   - This waits on a PO tile: do test imports count, given ADR-0109? It comes together with the question of re-recording the baseline after the module split.
+- **Register entries (PO tiles, 2026-11-27, wave-5 scope):**
+  - **Ratchet:** only production imports can trip `contract-bypass-growth`. Test-file imports stay report-only, in line with ADR-0109. The one production edge (Antigravity guard to the footer helper) goes through a contract. The baseline is re-recorded without tests.
+  - **Module split:** after the `pipeline-core-lib` split, the baseline is recorded once for the new module ids through the sanctioned route. That is a first record, not a raise.
+  - **`browser-verifier` on Codex:** it gets a custom agent with a workspace-write sandbox. On Codex the report-only write is held by the role contract only, not by a per-call guard. That is weaker than Claude and Antigravity, and must be said so wherever the role is described.
+  - **F2(a):** build the child-to-dispatch binding now, without a real Windows measurement. An unbound child still writes nothing, and rework after the first real Antigravity run is expected.
 - GMWKC01 and the module split follow in wave 5.
 - The chain export stays held until the PO's further reports are in.
 
