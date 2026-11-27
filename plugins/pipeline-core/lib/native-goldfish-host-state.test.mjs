@@ -1332,10 +1332,13 @@ const cases = [
     const governed = resolveGovernedItemQueue({ root }), raw = JSON.parse(readFileSync(governed.workingPath, "utf8")), right = raw.slices.find((row) => row.id === "RIGHT");
     right.state = "cancelled"; right.holdReason = "fixture: settled elsewhere"; right.cancelClass = "budget"; writeFileSync(governed.workingPath, `${JSON.stringify(raw, null, 2)}\n`);
     // A cancel that is refused (no --started) retires nothing, and says nothing about a member.
-    const refused = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "not yet", cancelClass: "budget" });
-    assert.equal(refused.code, "SQ-ITEM-CANCEL-STARTED"); assert.equal(refused.memberRetire, undefined); assert.deepEqual(phases(), ["armed", "armed"]);
-    const cancelled = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "its Goldfish stopped", started: true, cancelClass: "budget" });
-    assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled)); assert.equal(cancelled.memberRetire?.status, "retired", JSON.stringify(cancelled));
+    // C67-TN1E: the retire is done by the CLI caller (slice-queue cancel), not by the lib; this case goes through the real CLI process.
+    const sq = (...argv) => { const run = spawnSync(process.execPath, [fileURLToPath(new URL("../scripts/slice-queue.mjs", import.meta.url)), ...argv, "--root", root], { encoding: "utf8" }); return { code: run.status, output: JSON.parse(run.stdout.trim().split("\n").pop()) }; };
+    const refused = sq("cancel", "LEFT", "--reason", "not yet", "--class", "budget");
+    assert.equal(refused.output.code, "SQ-ITEM-CANCEL-STARTED"); assert.notEqual(refused.code, 0); assert.equal(refused.output.memberRetire, undefined); assert.deepEqual(phases(), ["armed", "armed"]);
+    const done = sq("cancel", "LEFT", "--started", "--reason", "its Goldfish stopped", "--class", "budget");
+    assert.equal(done.code, 0, JSON.stringify(done.output)); const cancelled = done.output;
+    assert.equal(cancelled.state, "cancelled", JSON.stringify(cancelled)); assert.equal(cancelled.memberRetire?.status, "retired", JSON.stringify(cancelled));
     assert.deepEqual(phases(), ["armed", "released"], "only the member of the cancelled dispatch is released");
     assert.deepEqual(slicesIn(pendingDir), ["RIGHT"], "LEFT's pending state left the live namespace");
     const asides = readdirSync(abandoned).filter((name) => name.endsWith("-settled-pending"));
@@ -1346,6 +1349,18 @@ const cases = [
     // The selector works both ways: RIGHT's own dispatch retires RIGHT's member and nothing else.
     const mine = sar("retire-settled-members", "--root", root, "--reason", "settled elsewhere", "--dispatch-id", "RIGHT");
     assert.equal(mine.result.status, "members-retired", JSON.stringify(mine.result)); assert.deepEqual(mine.result.retired.map((row) => row.dispatchId), ["RIGHT"]); assert.deepEqual(phases(), ["released", "released"]);
+  }) },
+  // C67-TN1E: the lib cancel retires nothing itself (the kernel file imports no routine-repair); it names the dispatch ids it settled so its CLI callers retire them.
+  { id: "NGHS36TN1E",name: "C67-TN1E the lib cancel --started carries the settled dispatch ids and retires no member and moves no pending state", run: () => fixture(({ root }) => {
+    const { repository } = d177Setup(root);
+    const phases = () => { const record = JSON.parse(readFileSync(join(repository.commonDir, "agent-pipeline/session-authority/producers/native-goldfish.json"), "utf8")); return record.members.map((entry) => JSON.parse(readFileSync(join(repository.commonDir, String(entry.memberRef.path).replace(/^\.git\//u, "")), "utf8")).phase).sort(); };
+    const pendingDir = join(repository.commonDir, "agent-pipeline/run/native-goldfish-host-commit");
+    const refused = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "not yet", cancelClass: "budget" });
+    assert.equal(refused.code, "SQ-ITEM-CANCEL-STARTED"); assert.equal(refused.settledDispatches, undefined);
+    const cancelled = cancelUnstartedGovernedItemSlice({ root, sliceId: "LEFT", reason: "its Goldfish stopped", started: true, cancelClass: "budget" });
+    assert.equal(cancelled.status, "cancelled", JSON.stringify(cancelled)); assert.deepEqual(cancelled.settledDispatches, ["LEFT"], JSON.stringify(cancelled)); assert.equal(cancelled.memberRetire, undefined);
+    assert.deepEqual(phases(), ["armed", "armed"], "the lib releases no member");
+    assert.equal(readdirSync(pendingDir).filter((name) => name.startsWith("pending-")).length, 2, "and moves no pending state aside");
   }) },
   // C67-TN1B: the recovery route (goldfish-host-commit-recover apply) retires the member of the dispatch it just landed.
   { id: "NGHS36TN2", name: "C67-TN1B goldfish-host-commit-recover plan names the member retire and apply releases the landed dispatch's armed member after the commit (pending state retained aside); the commit stands", run: () => fixture(({ root }) => {

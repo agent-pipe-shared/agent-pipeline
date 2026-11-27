@@ -57,7 +57,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDirectInvocation } from "../lib/entrypoint.mjs";
-import { moveStopFailuresAside, planSettledMembers, proveNothingInFlight } from "../lib/routine-repair.mjs";
+import { moveStopFailuresAside, planSettledMembers, proveNothingInFlight, retireDispatchMember } from "../lib/routine-repair.mjs";
 import { planSettledPending } from "../lib/settled-pending-plan.mjs";
 import { readDispatchRecordLiveness } from "../lib/dispatch-record-liveness.mjs";
 import { inspectSessionCleanupManifestLocks, inspectSignedDescriptorCustodyRepository, retireDeadSessionCleanupManifestLocks } from "../lib/worktree-lifecycle.mjs";
@@ -395,10 +395,18 @@ function takeOver(repository, root, from, reason, cancelClass) {
   const owned = reservationReport(repository, root).filter((row) => row.sessionId === from && row.sliceId && row.settled === null);
   const slices = [...new Set(owned.map((row) => row.sliceId))].sort();
   if (!slices.length) return { status: "nothing-to-take-over", from, reason: `no unsettled item operation of session ${from} is recorded` };
-  const cancelled = [], refused = [];
+  const cancelled = [], refused = [], settled = [];
   for (const sliceId of slices) {
     const result = cancelUnstartedGovernedItemSlice({ root, sliceId, reason: `take-over from session ${from}: ${reason}`, started: true, cancelClass });
-    (result.status === "cancelled" ? cancelled : refused).push({ sliceId, code: result.code, ...(result.reason ? { reason: result.reason } : {}), ...(result.status === "cancelled" ? { cancelClass: result.cancelClass } : {}), ...(result.memberRetire ? { memberRetire: result.memberRetire } : {}) });
+    const row = { sliceId, code: result.code, ...(result.reason ? { reason: result.reason } : {}), ...(result.status === "cancelled" ? { cancelClass: result.cancelClass } : {}) };
+    (result.status === "cancelled" ? cancelled : refused).push(row);
+    if (result.status === "cancelled" && result.settledDispatches?.length) settled.push({ row, dispatchIds: result.settledDispatches });
+  }
+  // C67-TN1E (toil T37): every cancel runs first, then each cancelled slice's settled native dispatches have their armed member retired (the TN2 settled-member retire in a fresh
+  // process, THAT dispatch only), so no retire moves a pending state aside while a later cancel of this process still has to scan them. Best effort: the cancel stands whatever it answers.
+  for (const { row, dispatchIds } of settled) {
+    const outcomes = dispatchIds.map((dispatchId) => retireDispatchMember({ root, dispatchId, reason: `take-over from session ${from} cancelled ${row.sliceId}: ${reason}`.slice(0, 500) }));
+    row.memberRetire = outcomes.find((outcome) => outcome.status !== "retired") ?? outcomes[0];
   }
   const dir = join(repository.commonDir, "agent-pipeline", "session-authority-abandoned", `${new Date().toISOString().replace(/[^0-9]/gu, "")}-${randomBytes(4).toString("hex")}-take-over`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });

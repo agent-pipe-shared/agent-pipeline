@@ -50,6 +50,7 @@ import { isDirectInvocation } from "../lib/entrypoint.mjs";
 import { enterClaudeHookSessionOwner } from "../lib/claude-hook-session-owner.mjs";
 import { resolveModelRoleHostSessionIdentity } from "../lib/model-role-host-identity.mjs";
 import { sessionAuthorityRepairCommand } from "./session-authority-repair.mjs";
+import { retireDispatchMember } from "../lib/routine-repair.mjs";
 import { appendEvent, FANOUT_FINISH_HOWS, FanoutLedgerError, liveSlices, readEvents } from "../lib/fanout-ledger.mjs";
 import { CANCEL_CLASS_HELP, CANCEL_CLASSES, checkCancelClass, COMMIT_MODES, loadSliceQueue, LOAD_CLASSES, readyAndLive, scopesOverlap, SLICE_QUEUE_MAX_BYTES, SLICE_QUEUE_SCHEMA, SLICE_TIERS, UNCLASSIFIED_CANCEL, validateSliceQueue } from "../lib/slice-queue.mjs";
 import { PARALLEL_DISPATCH_BLOCKED_CODES, PARALLEL_DISPATCH_INPUT_SCHEMA, planParallelDispatch } from "../lib/parallel-dispatch-planner.mjs";
@@ -548,7 +549,11 @@ function verbCancel({ positional, flags }) {
     if (governedTargetOf(path) === null) throw new CliError("SQ-ITEM-COURSE-WRITER-REQUIRED", EXIT.INVALID, "an item queue is cancelled only in its governed course");
     const result = cancelUnstartedGovernedItemSlice({ root: queueRoot(), sliceId: positional[0], reason, started: flags.started === true, cancelClass: verdict.cancelClass });
     if (result.status !== "cancelled") throw new CliError(result.code, result.code === "SQ-NOT-FOUND" ? EXIT.NOT_FOUND : EXIT.INVALID, `${result.reason ?? "the slice was not cancelled"}${result.code === "SQ-ITEM-CANCEL-STARTED" ? ` Repair: ${CANCEL_USAGE}` : ""}`, { sliceId: positional[0], ...(result.repair ? { repair: result.repair } : {}) });
-    return { sliceId: result.sliceId, state: "cancelled", cancelClass: result.cancelClass, released: result.released, ...(result.started ? { started: true, note: result.note } : {}) };
+    // C67-TN1E (toil T37): the cancel settled the reservation, so the armed member of each settled native dispatch is retired here, for THAT dispatch only (the TN2 settled-member
+    // retire in a fresh process, after the cancel's own boundary closed). Best effort: a refusal is reported and the cancel stands; it is never undone.
+    const outcomes = (result.settledDispatches ?? []).map((dispatchId) => retireDispatchMember({ root: queueRoot(), dispatchId, reason: `slice-queue cancel --started of ${positional[0]}: ${reason}`.slice(0, 500) }));
+    const memberRetire = outcomes.find((outcome) => outcome.status !== "retired") ?? outcomes[0];
+    return { sliceId: result.sliceId, state: "cancelled", cancelClass: result.cancelClass, released: result.released, ...(result.started ? { started: true, note: result.note } : {}), ...(memberRetire ? { memberRetire } : {}) };
   }
   const raw = structuredClone(loaded.raw);
   const entry = findSlice(raw, positional[0]);
