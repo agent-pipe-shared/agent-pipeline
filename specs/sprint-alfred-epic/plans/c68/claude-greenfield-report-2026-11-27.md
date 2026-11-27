@@ -26,6 +26,20 @@ against the native run: about 3x net time, about 10x tokens, 5 signatures,
 | R13 | P4 | `set-phase` refuses `node --test <dir>` (Node 24), but a correction briefing still carried that form; the check should cover briefing DoD commands too. | not traced yet | plausible |
 | R14 | P4 | `GUARD-PROOF-WAIT-COMMAND-NOT-SHOWN` four times (wait started before the signing command was in the chat); for the push no background proof-wait was started at all. Proposal: the driver starts the wait itself after printing. | not traced yet | plausible |
 
+## PO decisions (tiles, 2026-11-27)
+
+1. **Scope:** R1 to R14 all in C68 (R8 stays a note); bugs first.
+2. **R1:** the commit hook checks a stage-0 commit's diff: product paths with
+   no active feature are refused (as the Write tool does), and the stage-0
+   bound (at most 3 files, 60 lines) is enforced; Pipeline-owned paths
+   (state, evidence, docs, specs) stay admitted.
+3. **R3:** one driver for the Critic delta round after a correction
+   (diagnosis, skeleton, registration, preflight in order, like
+   `finish-feature --one-shot`); the single steps stay as its base.
+4. **R5:** present-plan runs `architecture-boundary-check --preview-prd`
+   itself; a finding blocks the plan approval with the repair "fix the PRD,
+   not the code".
+
 Also observed, no change proposed yet: the vertical-slice gate did not fire
 although the Spec asked "vertical first"; the Advisor was consented but never
 used; two close observations did not reach the backlog.
