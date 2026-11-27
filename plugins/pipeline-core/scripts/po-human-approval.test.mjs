@@ -1228,6 +1228,56 @@ test("C66TI-PW3: proof-wait prints the same summary in its one JSON line, read-o
   assert.match(printed.openForPo.summary, /no other pending decision is read here/u);
 });
 
+// C67-TI2 T10 (AC-175 closest accepted criterion): the summary also lists the other decisions open for the PO, read from the State without writing or locking.
+import { statePath as c67StatePath } from "../lib/pipeline-state-core.mjs";
+import { readOpenDecisionsForPo as c67ReadOpen } from "../lib/signed-proof-wait.mjs";
+function c67Root(stateText) {
+  const root = mkdtempSync(join(tmpdir(), "c67ti2-"));
+  if (stateText !== undefined) { const file = c67StatePath(root); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, stateText); }
+  return root;
+}
+const c67Wait = (root) => { let tick = 1_700_000_000_000; return c21fWaitForProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 1, now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }), timeZone: "Europe/Berlin" }).openForPo; };
+const C67_STATE = { schema: "pipeline.state.v0", pendingPushChallenge: { code: "PO-AB12", destination: "refs/heads/main", expiresAt: "2026-11-27T13:30:00.000Z", forCommit: "a".repeat(40), remote: "origin" },
+  planPresentation: { designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z" } };
+
+test("C67TI2-1: with no other pending decision in the State the summary is today's text and otherPendingRead is false", () => {
+  for (const root of [c67Root(undefined), c67Root(JSON.stringify({ schema: "pipeline.state.v0" }))]) {
+    const open = c67Wait(root);
+    assert.equal(open.otherPendingRead, false);
+    assert.match(open.summary, /no other pending decision is read here/u);
+  }
+});
+
+test("C67TI2-2: a pending push challenge and a presented design request are both listed, local time first, otherPendingRead true, and the State is not written", () => {
+  const text = `${JSON.stringify(C67_STATE)}\n`;
+  const root = c67Root(text);
+  const open = c67Wait(root);
+  assert.equal(open.otherPendingRead, true);
+  assert.doesNotMatch(open.summary, /no other pending decision is read here/u);
+  assert.match(open.summary, /push challenge PO-AB12/u);
+  assert.match(open.summary, /14:30 local time \(Europe\/Berlin/u);
+  assert.ok(open.summary.indexOf("14:30 local time") < open.summary.indexOf("2026-11-27T13:30:00.000Z"), "local time first");
+  assert.match(open.summary, /design approval request scratch\/design-approval-request-b{64}\.json/u);
+  assert.equal(readFileSync(c67StatePath(root), "utf8"), text, "read-only");
+  assert.equal(readdirSync(dirname(c67StatePath(root))).length, 1, "no lock or temp file is left");
+});
+
+test("C67TI2-3: a design request whose approval is already bound is not listed; at most 5 entries are listed", () => {
+  const bound = { ...C67_STATE, pendingPushChallenge: undefined, planApproval: { designApprovalBinding: { sources: [] } } };
+  const open = c67Wait(c67Root(JSON.stringify(bound)));
+  assert.equal(open.otherPendingRead, false);
+  const listed = c67ReadOpen(c67Root(JSON.stringify(C67_STATE)));
+  assert.equal(listed.length, 2); assert.ok(listed.length <= 5);
+});
+
+test("C67TI2-4: an unreadable State degrades to today's sentence and never refuses the wait", () => {
+  for (const root of [c67Root("{not json"), c67Root("[]"), c67Root(JSON.stringify({ pendingPushChallenge: { code: "x" } }))]) {
+    const open = c67Wait(root);
+    assert.equal(open.otherPendingRead, false);
+    assert.match(open.summary, /no other pending decision is read here/u);
+  }
+});
+
 test("C21F: a critical mirror has no sign-intent line, because sign-intent refuses its request; the wait names authorize-critical instead", { skip: REQUIRES_OPENSSL }, () => {
   const dirs = fixtureDirs();
   try {

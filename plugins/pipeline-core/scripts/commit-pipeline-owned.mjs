@@ -49,6 +49,15 @@ export function registrationCommitMessage() {
     + AGENT_TRAILERS;
 }
 
+/**
+ * C67-TI2 T1: the running-Goldfish scope notice for a commit this process makes without a Bash guard (`register-feature-package.mjs --commit`): the same check this command
+ * makes (lib/running-goldfish-scope.mjs), as text only. It never blocks: a would-be refusal is returned as a notice that the commit proceeds. Never throws.
+ */
+export function runningGoldfishScopeNotices({ root, paths }) {
+  const running = runningGoldfishCommitNotice({ root, paths });
+  return [...(running.block === null ? [] : [`NOTICE, the commit proceeds: ${running.block}`]), ...running.warnings];
+}
+
 function parse(argv) {
   const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
   const flags = { dryRun: false, agent: undefined, acknowledge: [] };

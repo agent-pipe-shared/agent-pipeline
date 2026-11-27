@@ -440,6 +440,38 @@ test("C66TI-4: with nothing newly staged (an already-registered package) --commi
   assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
 });
 
+// C67-TI2 T1: --commit gives the running-Goldfish scope notice commit-pipeline-owned makes (the shared check), printed before the commit, never blocking it.
+function runningGoldfish(root, allowedPaths) {
+  const dir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "pending-c67.json"), JSON.stringify({ runner: "claude", createdAtMs: Date.now(), binding: { dispatchId: "C67-RUNNING", allowedPaths } }));
+}
+
+test("C67TI2-5: --commit while a Goldfish with an overlapping scope runs prints the notice first and still commits; one outside the scope only warns", () => {
+  for (const [scope, overlap] of [[["specs/f/"], true], [["elsewhere/"], false]]) {
+    const { root, g } = gitRepo();
+    runningGoldfish(root, scope);
+    put(root, "specs/f/lifecycle.json", "{}\n");
+    g("add", "--", "specs/f/lifecycle.json");
+    const notices = [];
+    const result = commitStagedPaths(root, { status: "registered", commitPaths: ["specs/f/lifecycle.json"], staged: ["specs/f/lifecycle.json"] }, (text) => notices.push(text));
+    assert.equal(result.status, "registered", JSON.stringify(result));
+    assert.equal(result.commit, g("rev-parse", "HEAD").stdout.trim(), "the commit is made");
+    assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "2");
+    assert.equal(notices.length, 1); assert.match(notices[0], /C67-RUNNING/u);
+    assert.equal(/inside its write scope/u.test(notices[0]), overlap);
+    assert.deepEqual(result.runningGoldfish, [notices[0]]);
+  }
+});
+
+test("C67TI2-6: --commit with no running Goldfish prints no notice and adds no field", () => {
+  const { root, g } = gitRepo();
+  put(root, "specs/f/lifecycle.json", "{}\n"); g("add", "--", "specs/f/lifecycle.json");
+  const notices = [];
+  const result = commitStagedPaths(root, { status: "registered", commitPaths: ["specs/f/lifecycle.json"], staged: ["specs/f/lifecycle.json"] }, (text) => notices.push(text));
+  assert.deepEqual(notices, []); assert.equal(Object.hasOwn(result, "runningGoldfish"), false); assert.ok(result.commit);
+});
+
 // C30J-J13 (AC-112 is the closest accepted criterion; consumer blocker 2026-11-17): an active feature has a DISCARDED predecessor whose registration is retained, both with
 // a manifest and a Critic review unit. The review ran and was consumed, yet --add-review-lineage stopped FPR-LINEAGE-FEATURE-AMBIGUOUS (and the delta verb FPR-DELTA-FEATURE)
 // because every feature with a review unit counted. The consumed packet's course claim names exactly one feature's course; the lineage verb now derives the feature from it.

@@ -36,7 +36,7 @@ import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
 import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage, writeCriticDeltaSkeleton } from "../lib/feature-package-registration.mjs";
-import { registrationCommitMessage } from "./commit-pipeline-owned.mjs";
+import { registrationCommitMessage, runningGoldfishScopeNotices } from "./commit-pipeline-owned.mjs";
 import { readAcceptedDeliveryContract, readState } from "./pipeline-state.mjs";
 
 function git(root, args, timeout = 10000) {
@@ -176,9 +176,13 @@ export function otherStagedPaths(root) {
  * `--commit` (C66-TI T1): commit exactly the paths this run staged, with the commit-pipeline-owned message and trailers. The pathspec names every
  * path, so nothing else rides along; nothing staged (an already-registered package) makes no commit; a failure keeps the staged paths and says so.
  */
-export function commitStagedPaths(root, result) {
+export function commitStagedPaths(root, result, notify = (text) => process.stderr.write(`${text}\n`)) {
   if (result === null || typeof result !== "object" || result.status === "refused" || !Array.isArray(result.staged) || result.stageRefused !== undefined) return result;
   if (git(root, ["diff", "--cached", "--quiet", "--", ...result.staged]).status === 0) return { ...result, commit: null, commitNote: "nothing newly staged: no commit made" };
+  // C67-TI2 T1: the running-Goldfish scope notice commit-pipeline-owned.mjs makes (the same check), printed before the commit and never blocking it.
+  const notices = runningGoldfishScopeNotices({ root, paths: result.staged });
+  for (const notice of notices) notify(notice);
+  if (notices.length) result = { ...result, runningGoldfish: notices };
   const commit = git(root, ["commit", "-m", registrationCommitMessage(), "--", ...result.staged], 60000);
   if (commit.status !== 0) return { ...result, status: "refused", code: "FPR-COMMIT-FAILED", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, repair: "the registration paths stay staged; fix the cause Git names and commit exactly commitPaths with git commit -F scratch/<message>.txt" };
   const head = git(root, ["rev-parse", "HEAD"]);

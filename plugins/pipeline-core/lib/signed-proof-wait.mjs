@@ -18,6 +18,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
+import { readState } from "./pipeline-state-core.mjs";
 
 export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
 // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
@@ -185,17 +186,47 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
  * cards a read-only wait could use, so the line names this wait's own deadline only (local wall-clock time and zone first, then the stored UTC value) and says
  * that no other pending decision is read here. A UTC or unknown zone shows UTC alone, never a guessed local time.
  */
-export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
+export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, others = null }) {
+  const whenText = (ms) => {
+    const iso = new Date(ms).toISOString();
+    const utc = `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
+    if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
+      try {
+        const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
+        return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${iso})`;
+      } catch { /* an unknown zone keeps the UTC rendering */ }
+    }
+    return `${utc} (stored as ${iso})`;
+  };
   const deadlineIso = new Date(deadlineMs).toISOString();
-  const utc = `${deadlineIso.slice(0, 10)} ${deadlineIso.slice(11, 16)} UTC`;
-  let when = `${utc} (stored as ${deadlineIso})`;
-  if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
-    try {
-      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(deadlineMs)).map((part) => [part.type, part.value]));
-      when = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${deadlineIso})`;
-    } catch { /* an unknown zone keeps the UTC rendering */ }
-  }
-  return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${when}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
+  const listed = Array.isArray(others) ? others.slice(0, OPEN_FOR_PO_MAX) : [];
+  if (listed.length === 0) return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${whenText(deadlineMs)}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
+  const items = listed.map((entry) => `${entry.what}${entry.atMs === null ? " (no expiry recorded)" : `, ${entry.atLabel} ${whenText(entry.atMs)}`}`);
+  return { deadlineIso, otherPendingRead: true, summary: `Open for the PO: the signature this wait watches for, until ${whenText(deadlineMs)}; also open in the State: ${items.join("; ")}.` };
+}
+
+const OPEN_FOR_PO_MAX = 5;
+const validMs = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null);
+
+/**
+ * C67-TI2 T10: the other decisions open for the PO, read from the State: a pending push challenge (expiry) and a presented design approval request whose approval is not bound
+ * yet. Read-only: readState takes no lock and writes nothing. Null when the State cannot be read (the summary then keeps today's sentence); never throws, at most 5 entries.
+ */
+export function readOpenDecisionsForPo(root) {
+  try {
+    const read = readState(root);
+    if (read?.status !== "ok" || read.state === null || typeof read.state !== "object") return null;
+    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval } = read.state;
+    const found = [];
+    if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) {
+      found.push({ kind: "push-challenge", what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, atMs: validMs(push.expiresAt), atLabel: "expires" });
+    }
+    const requestPath = presentation?.designApprovalRequestPath;
+    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding) {
+      found.push({ kind: "design-approval-request", what: `design approval request ${requestPath} presented, not signed yet`, atMs: validMs(presentation.presentedAt), atLabel: "presented" });
+    }
+    return found.slice(0, OPEN_FOR_PO_MAX);
+  } catch { return null; }
 }
 
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
@@ -210,7 +241,7 @@ function staleMirrorNames(proof) {
 }
 
 /** A bounded poll. Result: `{ status: "proof-present" }` or a typed `refused` whose single `repair` is the recovery. */
-export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile }) {
+export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile, timeZone = undefined }) {
   if (proofReferenceKind(proof) === null) {
     return { status: "refused", code: "PROOF-WAIT-ARGS", reason: "--proof must be scratch/<name>.json below the project, or an absolute proof-<64 hex>.json written by sign-intent", repair: "pass the proofPath the signing step printed, unchanged" };
   }
@@ -221,7 +252,7 @@ export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DE
   const deadline = started + timeoutSeconds * 1000;
   // C29 (Codex run 3, C9; PO tile 2026-11-13 "bounded wait, silent"): every result labels the time it waited as PO wait, so a timeline or
   // report nets it out of agent time instead of counting it as active work.
-  const openForPo = describeOpenForPo({ deadlineMs: deadline });
+  const openForPo = describeOpenForPo({ deadlineMs: deadline, others: readOpenDecisionsForPo(root), ...(timeZone === undefined ? {} : { timeZone }) });
   const waited = () => ({ waitedSeconds: Math.max(0, Math.round((now() - started) / 1000)), waitClass: PROOF_WAIT_CLASS, openForPo });
   let last;
   for (;;) {
