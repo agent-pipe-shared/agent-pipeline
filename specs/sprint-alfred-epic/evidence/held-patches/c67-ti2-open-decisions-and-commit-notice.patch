@@ -1,0 +1,253 @@
+diff --git a/plugins/pipeline-core/lib/signed-proof-wait.mjs b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+index 19aea90b7..a0b4ce033 100644
+--- a/plugins/pipeline-core/lib/signed-proof-wait.mjs
++++ b/plugins/pipeline-core/lib/signed-proof-wait.mjs
+@@ -18,6 +18,7 @@ import { lstatSync, readFileSync, realpathSync } from "node:fs";
+ import { basename, dirname, isAbsolute, join, resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { CRITICAL_ACTION_APPROVAL_REQUEST_SCHEMA } from "./critical-action-approval-request.mjs";
++import { readState } from "./pipeline-state-core.mjs";
+ 
+ export const PROOF_WAIT_SCHEMA = "pipeline.signed-proof-wait.v1";
+ // Greenfields 2026-11-08: 120 s ended every wait before a human had signed (8 and 39 minutes measured). Below the 600 s cap of a foreground shell call.
+@@ -185,17 +186,47 @@ export function awaitSignatureFields({ root, proofPath, seconds = PROOF_WAIT_DEF
+  * cards a read-only wait could use, so the line names this wait's own deadline only (local wall-clock time and zone first, then the stored UTC value) and says
+  * that no other pending decision is read here. A UTC or unknown zone shows UTC alone, never a guessed local time.
+  */
+-export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone }) {
++export function describeOpenForPo({ deadlineMs, timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone, others = null }) {
++  const whenText = (ms) => {
++    const iso = new Date(ms).toISOString();
++    const utc = `${iso.slice(0, 10)} ${iso.slice(11, 16)} UTC`;
++    if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
++      try {
++        const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(ms)).map((part) => [part.type, part.value]));
++        return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${iso})`;
++      } catch { /* an unknown zone keeps the UTC rendering */ }
++    }
++    return `${utc} (stored as ${iso})`;
++  };
+   const deadlineIso = new Date(deadlineMs).toISOString();
+-  const utc = `${deadlineIso.slice(0, 10)} ${deadlineIso.slice(11, 16)} UTC`;
+-  let when = `${utc} (stored as ${deadlineIso})`;
+-  if (typeof timeZone === "string" && /^[A-Za-z_]+(?:\/[A-Za-z0-9_+-]+)+$/u.test(timeZone)) {
+-    try {
+-      const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).formatToParts(new Date(deadlineMs)).map((part) => [part.type, part.value]));
+-      when = `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute} local time (${timeZone}), which is ${utc} (stored as ${deadlineIso})`;
+-    } catch { /* an unknown zone keeps the UTC rendering */ }
+-  }
+-  return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${when}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
++  const listed = Array.isArray(others) ? others.slice(0, OPEN_FOR_PO_MAX) : [];
++  if (listed.length === 0) return { deadlineIso, otherPendingRead: false, summary: `Open for the PO: the signature this wait watches for, until ${whenText(deadlineMs)}; no other pending decision is read here (the State lists no pending signing cards for a read-only wait).` };
++  const items = listed.map((entry) => `${entry.what}${entry.atMs === null ? " (no expiry recorded)" : `, ${entry.atLabel} ${whenText(entry.atMs)}`}`);
++  return { deadlineIso, otherPendingRead: true, summary: `Open for the PO: the signature this wait watches for, until ${whenText(deadlineMs)}; also open in the State: ${items.join("; ")}.` };
++}
++
++const OPEN_FOR_PO_MAX = 5;
++const validMs = (value) => (typeof value === "string" && Number.isFinite(Date.parse(value)) ? Date.parse(value) : null);
++
++/**
++ * C67-TI2 T10: the other decisions open for the PO, read from the State: a pending push challenge (expiry) and a presented design approval request whose approval is not bound
++ * yet. Read-only: readState takes no lock and writes nothing. Null when the State cannot be read (the summary then keeps today's sentence); never throws, at most 5 entries.
++ */
++export function readOpenDecisionsForPo(root) {
++  try {
++    const read = readState(root);
++    if (read?.status !== "ok" || read.state === null || typeof read.state !== "object") return null;
++    const { pendingPushChallenge: push, planPresentation: presentation, planApproval: approval } = read.state;
++    const found = [];
++    if (push && typeof push === "object" && /^PO-[A-F0-9]{4}$/u.test(push.code ?? "") && validMs(push.expiresAt) !== null) {
++      found.push({ kind: "push-challenge", what: `push challenge ${push.code} for ${String(push.remote).slice(0, 80)} ${String(push.destination).slice(0, 200)}`, atMs: validMs(push.expiresAt), atLabel: "expires" });
++    }
++    const requestPath = presentation?.designApprovalRequestPath;
++    if (typeof requestPath === "string" && /^scratch\/design-approval-request-[a-f0-9]{64}\.json$/u.test(requestPath) && !approval?.designApprovalBinding) {
++      found.push({ kind: "design-approval-request", what: `design approval request ${requestPath} presented, not signed yet`, atMs: validMs(presentation.presentedAt), atLabel: "presented" });
++    }
++    return found.slice(0, OPEN_FOR_PO_MAX);
++  } catch { return null; }
+ }
+ 
+ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+@@ -210,7 +241,7 @@ function staleMirrorNames(proof) {
+ }
+ 
+ /** A bounded poll. Result: `{ status: "proof-present" }` or a typed `refused` whose single `repair` is the recovery. */
+-export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile }) {
++export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DEFAULT_SECONDS, subjectSha256 = null, now = Date.now, pause = sleep, observe = observeProofFile, timeZone = undefined }) {
+   if (proofReferenceKind(proof) === null) {
+     return { status: "refused", code: "PROOF-WAIT-ARGS", reason: "--proof must be scratch/<name>.json below the project, or an absolute proof-<64 hex>.json written by sign-intent", repair: "pass the proofPath the signing step printed, unchanged" };
+   }
+@@ -221,7 +252,7 @@ export function waitForSignedProof({ root, proof, timeoutSeconds = PROOF_WAIT_DE
+   const deadline = started + timeoutSeconds * 1000;
+   // C29 (Codex run 3, C9; PO tile 2026-11-13 "bounded wait, silent"): every result labels the time it waited as PO wait, so a timeline or
+   // report nets it out of agent time instead of counting it as active work.
+-  const openForPo = describeOpenForPo({ deadlineMs: deadline });
++  const openForPo = describeOpenForPo({ deadlineMs: deadline, others: readOpenDecisionsForPo(root), ...(timeZone === undefined ? {} : { timeZone }) });
+   const waited = () => ({ waitedSeconds: Math.max(0, Math.round((now() - started) / 1000)), waitClass: PROOF_WAIT_CLASS, openForPo });
+   let last;
+   for (;;) {
+diff --git a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+index b602382d5..3ca04e5cb 100644
+--- a/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
++++ b/plugins/pipeline-core/scripts/commit-pipeline-owned.mjs
+@@ -49,6 +49,15 @@ export function registrationCommitMessage() {
+     + AGENT_TRAILERS;
+ }
+ 
++/**
++ * C67-TI2 T1: the running-Goldfish scope notice for a commit this process makes without a Bash guard (`register-feature-package.mjs --commit`): the same check this command
++ * makes (lib/running-goldfish-scope.mjs), as text only. It never blocks: a would-be refusal is returned as a notice that the commit proceeds. Never throws.
++ */
++export function runningGoldfishScopeNotices({ root, paths }) {
++  const running = runningGoldfishCommitNotice({ root, paths });
++  return [...(running.block === null ? [] : [`NOTICE, the commit proceeds: ${running.block}`]), ...running.warnings];
++}
++
+ function parse(argv) {
+   const usage = "usage: commit-pipeline-owned.mjs --root <root> (--agent | --human) [--dry-run] [--acknowledge-goldfish <dispatch id>]...";
+   const flags = { dryRun: false, agent: undefined, acknowledge: [] };
+diff --git a/plugins/pipeline-core/scripts/po-human-approval.test.mjs b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+index b034fcb5c..57bd86fc4 100644
+--- a/plugins/pipeline-core/scripts/po-human-approval.test.mjs
++++ b/plugins/pipeline-core/scripts/po-human-approval.test.mjs
+@@ -1228,6 +1228,56 @@ test("C66TI-PW3: proof-wait prints the same summary in its one JSON line, read-o
+   assert.match(printed.openForPo.summary, /no other pending decision is read here/u);
+ });
+ 
++// C67-TI2 T10 (AC-175 closest accepted criterion): the summary also lists the other decisions open for the PO, read from the State without writing or locking.
++import { statePath as c67StatePath } from "../lib/pipeline-state-core.mjs";
++import { readOpenDecisionsForPo as c67ReadOpen } from "../lib/signed-proof-wait.mjs";
++function c67Root(stateText) {
++  const root = mkdtempSync(join(tmpdir(), "c67ti2-"));
++  if (stateText !== undefined) { const file = c67StatePath(root); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, stateText); }
++  return root;
++}
++const c67Wait = (root) => { let tick = 1_700_000_000_000; return c21fWaitForProof({ root, proof: "scratch/x-proof-1.json", timeoutSeconds: 1, now: () => { tick += 600; return tick - 600; }, pause: () => {}, observe: () => ({ state: "absent" }), timeZone: "Europe/Berlin" }).openForPo; };
++const C67_STATE = { schema: "pipeline.state.v0", pendingPushChallenge: { code: "PO-AB12", destination: "refs/heads/main", expiresAt: "2026-11-27T13:30:00.000Z", forCommit: "a".repeat(40), remote: "origin" },
++  planPresentation: { designApprovalRequestPath: `scratch/design-approval-request-${"b".repeat(64)}.json`, presentedAt: "2026-11-27T12:00:00.000Z" } };
++
++test("C67TI2-1: with no other pending decision in the State the summary is today's text and otherPendingRead is false", () => {
++  for (const root of [c67Root(undefined), c67Root(JSON.stringify({ schema: "pipeline.state.v0" }))]) {
++    const open = c67Wait(root);
++    assert.equal(open.otherPendingRead, false);
++    assert.match(open.summary, /no other pending decision is read here/u);
++  }
++});
++
++test("C67TI2-2: a pending push challenge and a presented design request are both listed, local time first, otherPendingRead true, and the State is not written", () => {
++  const text = `${JSON.stringify(C67_STATE)}\n`;
++  const root = c67Root(text);
++  const open = c67Wait(root);
++  assert.equal(open.otherPendingRead, true);
++  assert.doesNotMatch(open.summary, /no other pending decision is read here/u);
++  assert.match(open.summary, /push challenge PO-AB12/u);
++  assert.match(open.summary, /14:30 local time \(Europe\/Berlin/u);
++  assert.ok(open.summary.indexOf("14:30 local time") < open.summary.indexOf("2026-11-27T13:30:00.000Z"), "local time first");
++  assert.match(open.summary, /design approval request scratch\/design-approval-request-b{64}\.json/u);
++  assert.equal(readFileSync(c67StatePath(root), "utf8"), text, "read-only");
++  assert.equal(readdirSync(dirname(c67StatePath(root))).length, 1, "no lock or temp file is left");
++});
++
++test("C67TI2-3: a design request whose approval is already bound is not listed; at most 5 entries are listed", () => {
++  const bound = { ...C67_STATE, pendingPushChallenge: undefined, planApproval: { designApprovalBinding: { sources: [] } } };
++  const open = c67Wait(c67Root(JSON.stringify(bound)));
++  assert.equal(open.otherPendingRead, false);
++  const listed = c67ReadOpen(c67Root(JSON.stringify(C67_STATE)));
++  assert.equal(listed.length, 2); assert.ok(listed.length <= 5);
++});
++
++test("C67TI2-4: an unreadable State degrades to today's sentence and never refuses the wait", () => {
++  for (const root of [c67Root("{not json"), c67Root("[]"), c67Root(JSON.stringify({ pendingPushChallenge: { code: "x" } }))]) {
++    const open = c67Wait(root);
++    assert.equal(open.otherPendingRead, false);
++    assert.match(open.summary, /no other pending decision is read here/u);
++  }
++});
++
+ test("C21F: a critical mirror has no sign-intent line, because sign-intent refuses its request; the wait names authorize-critical instead", { skip: REQUIRES_OPENSSL }, () => {
+   const dirs = fixtureDirs();
+   try {
+diff --git a/plugins/pipeline-core/scripts/proof-wait.mjs b/plugins/pipeline-core/scripts/proof-wait.mjs
+index a901795a0..9065d7a57 100644
+--- a/plugins/pipeline-core/scripts/proof-wait.mjs
++++ b/plugins/pipeline-core/scripts/proof-wait.mjs
+@@ -9,7 +9,7 @@
+ // C20 G20-30 (AC-108): the agent's own bounded wait for the PO's signature. A signing step names the exact proof path; after the PO
+ // runs the one signing command the agent runs this, and it returns as soon as that file exists as a well-formed signed proof, so the
+ // PO is never asked to "tell me when you have signed". Read-only: it observes one file, never verifies a signature (the import step
+-// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present. Exit 2: refused, with a
++// does that), never prints the file. Every result carries `openForPo` (C66-TI T10): one summary line, this wait's own deadline in local time first, then (C67-TI2, read-only, no lock, at most 5) a pending push challenge and a presented unsigned design approval request from the State; an unreadable State keeps the one-deadline sentence. Prints one JSON `pipeline.signed-proof-wait.v1`. Exit 0: proof-present. Exit 2: refused, with a
+ // typed code (PROOF-WAIT-ARGS | PROOF-WAIT-ROOT | PROOF-WAIT-TIMEOUT | PROOF-WAIT-INVALID | PROOF-WAIT-STALE) and the one recovery in `repair`.
+ import { realpathSync, statSync } from "node:fs";
+ import { resolve } from "node:path";
+diff --git a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+index 1763f6d8f..cda64b82d 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package-readback.test.mjs
+@@ -440,6 +440,38 @@ test("C66TI-4: with nothing newly staged (an already-registered package) --commi
+   assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "1");
+ });
+ 
++// C67-TI2 T1: --commit gives the running-Goldfish scope notice commit-pipeline-owned makes (the shared check), printed before the commit, never blocking it.
++function runningGoldfish(root, allowedPaths) {
++  const dir = join(root, ".git", "agent-pipeline", "run", "native-goldfish-host-commit");
++  mkdirSync(dir, { recursive: true });
++  writeFileSync(join(dir, "pending-c67.json"), JSON.stringify({ runner: "claude", createdAtMs: Date.now(), binding: { dispatchId: "C67-RUNNING", allowedPaths } }));
++}
++
++test("C67TI2-5: --commit while a Goldfish with an overlapping scope runs prints the notice first and still commits; one outside the scope only warns", () => {
++  for (const [scope, overlap] of [[["specs/f/"], true], [["elsewhere/"], false]]) {
++    const { root, g } = gitRepo();
++    runningGoldfish(root, scope);
++    put(root, "specs/f/lifecycle.json", "{}\n");
++    g("add", "--", "specs/f/lifecycle.json");
++    const notices = [];
++    const result = commitStagedPaths(root, { status: "registered", commitPaths: ["specs/f/lifecycle.json"], staged: ["specs/f/lifecycle.json"] }, (text) => notices.push(text));
++    assert.equal(result.status, "registered", JSON.stringify(result));
++    assert.equal(result.commit, g("rev-parse", "HEAD").stdout.trim(), "the commit is made");
++    assert.equal(g("rev-list", "--count", "HEAD").stdout.trim(), "2");
++    assert.equal(notices.length, 1); assert.match(notices[0], /C67-RUNNING/u);
++    assert.equal(/inside its write scope/u.test(notices[0]), overlap);
++    assert.deepEqual(result.runningGoldfish, [notices[0]]);
++  }
++});
++
++test("C67TI2-6: --commit with no running Goldfish prints no notice and adds no field", () => {
++  const { root, g } = gitRepo();
++  put(root, "specs/f/lifecycle.json", "{}\n"); g("add", "--", "specs/f/lifecycle.json");
++  const notices = [];
++  const result = commitStagedPaths(root, { status: "registered", commitPaths: ["specs/f/lifecycle.json"], staged: ["specs/f/lifecycle.json"] }, (text) => notices.push(text));
++  assert.deepEqual(notices, []); assert.equal(Object.hasOwn(result, "runningGoldfish"), false); assert.ok(result.commit);
++});
++
+ // C30J-J13 (AC-112 is the closest accepted criterion; consumer blocker 2026-11-17): an active feature has a DISCARDED predecessor whose registration is retained, both with
+ // a manifest and a Critic review unit. The review ran and was consumed, yet --add-review-lineage stopped FPR-LINEAGE-FEATURE-AMBIGUOUS (and the delta verb FPR-DELTA-FEATURE)
+ // because every feature with a review unit counted. The consumed packet's course claim names exactly one feature's course; the lineage verb now derives the feature from it.
+diff --git a/plugins/pipeline-core/scripts/register-feature-package.mjs b/plugins/pipeline-core/scripts/register-feature-package.mjs
+index 725bef5ee..1fae26c75 100644
+--- a/plugins/pipeline-core/scripts/register-feature-package.mjs
++++ b/plugins/pipeline-core/scripts/register-feature-package.mjs
+@@ -36,7 +36,7 @@ import { resolve } from "node:path";
+ import { fileURLToPath } from "node:url";
+ import { PUSH_THREAT_MODEL_FILE } from "../lib/close-chain-guide.mjs";
+ import { addCriticDeltaRequest, addCriticDiagnosticEvidence, addCriticReviewLineage, addCriticReviewUnit, addSpecAddendum, addVerifyEvidence, registerFeaturePackage, writeCriticDeltaSkeleton } from "../lib/feature-package-registration.mjs";
+-import { registrationCommitMessage } from "./commit-pipeline-owned.mjs";
++import { registrationCommitMessage, runningGoldfishScopeNotices } from "./commit-pipeline-owned.mjs";
+ import { readAcceptedDeliveryContract, readState } from "./pipeline-state.mjs";
+ 
+ function git(root, args, timeout = 10000) {
+@@ -176,9 +176,13 @@ export function otherStagedPaths(root) {
+  * `--commit` (C66-TI T1): commit exactly the paths this run staged, with the commit-pipeline-owned message and trailers. The pathspec names every
+  * path, so nothing else rides along; nothing staged (an already-registered package) makes no commit; a failure keeps the staged paths and says so.
+  */
+-export function commitStagedPaths(root, result) {
++export function commitStagedPaths(root, result, notify = (text) => process.stderr.write(`${text}\n`)) {
+   if (result === null || typeof result !== "object" || result.status === "refused" || !Array.isArray(result.staged) || result.stageRefused !== undefined) return result;
+   if (git(root, ["diff", "--cached", "--quiet", "--", ...result.staged]).status === 0) return { ...result, commit: null, commitNote: "nothing newly staged: no commit made" };
++  // C67-TI2 T1: the running-Goldfish scope notice commit-pipeline-owned.mjs makes (the same check), printed before the commit and never blocking it.
++  const notices = runningGoldfishScopeNotices({ root, paths: result.staged });
++  for (const notice of notices) notify(notice);
++  if (notices.length) result = { ...result, runningGoldfish: notices };
+   const commit = git(root, ["commit", "-m", registrationCommitMessage(), "--", ...result.staged], 60000);
+   if (commit.status !== 0) return { ...result, status: "refused", code: "FPR-COMMIT-FAILED", reason: `git commit failed: ${String(commit.stderr ?? "").trim().slice(0, 300)}`, repair: "the registration paths stay staged; fix the cause Git names and commit exactly commitPaths with git commit -F scratch/<message>.txt" };
+   const head = git(root, ["rev-parse", "HEAD"]);
