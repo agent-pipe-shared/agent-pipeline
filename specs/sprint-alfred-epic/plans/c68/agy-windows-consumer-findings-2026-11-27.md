@@ -25,6 +25,12 @@ on Windows here.
    worktree the Pipeline created for a registered Goldfish dispatch: remove the
    inheritance, full control for the current user, read back. This changes the
    "never repair an ACL" rule for that one class and needs an ADR.
+   Refined by a second PO tile the same day, after tracing showed that
+   Antigravity itself creates the `Workspace: "branch"` worktree: the class
+   is a worktree that belongs to a Goldfish dispatch the Pipeline registered
+   (listed in this repository's `git worktree list`, a physical directory
+   with no reparse point, a dispatch record present). A folder outside that
+   class is never touched.
 3. **Finding 3:** on win32 the onboarding sets repo-local `core.longpaths=true`
    (it applies to worktrees too) and the preflight reports when it is missing;
    the evidence file names keep their full digest.
