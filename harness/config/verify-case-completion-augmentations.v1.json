@@ -676,7 +676,8 @@
           "CDPF134",
           "CDPF135",
           "CDPF136",
-          "CDPF137"
+          "CDPF137",
+          "CDPF138"
         ],
         "maxBytes": 65536
       }
@@ -1615,7 +1616,8 @@
           "DND011",
           "DND012",
           "DND013",
-          "DND014"
+          "DND014",
+          "DND015"
         ],
         "maxBytes": 65536
       }
