@@ -12,6 +12,8 @@ export const KERNEL_PATHS_A = Object.freeze([
   "plugins/pipeline-core/lib/guard-gate-strength-core.mjs",
   "plugins/pipeline-core/hooks/guard-lifecycle-ready.mjs",
   "plugins/pipeline-core/lib/guard-devplan-policy.mjs",
+  // C67 (DPS): the rebase-authority section of guard-devplan-policy.mjs lives here and the policy file re-exports it.
+  "plugins/pipeline-core/lib/guard-devplan-rebase-authority.mjs",
   "project/critical-human-proof.json",
   // Candidate 20j: pipeline-state.mjs imports the implementation entry gate.
   "plugins/pipeline-core/lib/implementation-entry-gate.mjs",

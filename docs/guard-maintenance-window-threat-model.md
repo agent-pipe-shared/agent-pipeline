@@ -73,7 +73,7 @@ below assumes it holds and is written to catch a change that would break it.
 - The never-liftable kernel: `hooks/guard-gate-strength.mjs`, the GMW
   verifier module, `hooks/hooks.json`, `lib/tool-write-target.mjs`,
   `hooks/guard-command-grammar.mjs`, `hooks/guard-lifecycle-ready.mjs`,
-  `lib/guard-devplan-policy.mjs`, `project/critical-human-proof.json` (the
+  `lib/guard-devplan-policy.mjs`, `lib/guard-devplan-rebase-authority.mjs`, `project/critical-human-proof.json` (the
   trust anchor), and
   `lib/critical-human-proof-policy.mjs`/`lib/po-approval-proof.mjs` (the two
   modules that verify a window and every push/deploy/publication/
