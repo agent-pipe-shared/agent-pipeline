@@ -325,7 +325,42 @@ test("AHE18 C66 F1: trailing whitespace in the claimed evidence file of this dis
   assert.deepEqual(refused.detail.paths, [other]);
 }));
 
-assert.equal(cases.length, 18,"the complete Agy Host Commit Execution corpus must be registered before execution begins");
+// C67 TC2W (ADR-0124): a TRACKED, dirty declared generated path is not unstaged drift and is never staged; an undeclared one still is.
+function withGenerated(root, parent, generatedPaths) {
+  const capture = captureAgyHostCommitBaseline({ root, candidateCommit: parent, resultPath: "scratch/return.json", generatedPaths });
+  assert.equal(capture.ok, true, capture.code);
+  return capture.baseline;
+}
+test("AHE19 C67 TC2W: a dirty tracked declared generated path is no unstaged drift and is not in the commit", () => fixture(({ root, parent }) => {
+  writeFileSync(join(root, "out.txt"), "regenerated\n");
+  const baseline = withGenerated(root, parent, ["out.txt", "dist/"]);
+  writeFileSync(join(root, "file.txt"), "after\n");
+  const result = commitFromObservedAdmission({ baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] }, allowedPaths: ["file.txt"], taskId: "AGY-EXAMPLE-19" });
+  assert.equal(result.ok, true, result.code);
+  assert.deepEqual(result.paths, ["file.txt"]);
+  assert.equal(git(root, "show", "HEAD:out.txt"), "generated", "the committed tree keeps the old generated content");
+  assert.equal(git(root, "status", "--porcelain"), "M out.txt", "the regenerated output stays dirty beside the commit");
+}, { "out.txt": "generated\n" }));
+
+test("AHE20 C67 TC2W: a dirty tracked undeclared path is still HOST-COMMIT-STAGED-DRIFT while a declared one beside it is ignored", () => fixture(({ root, parent }) => {
+  writeFileSync(join(root, "out.txt"), "regenerated\n");
+  const baseline = withGenerated(root, parent, ["out.txt"]);
+  writeFileSync(join(root, "file.txt"), "after\n");
+  const input = { baseline, final: { outcome: "succeeded", changedPaths: ["file.txt"] }, allowedPaths: ["file.txt"], taskId: "AGY-EXAMPLE-20" };
+  const priorAdmission = assessAgyHostCommit(input);
+  assert.equal(priorAdmission.code, "AGY-HOST-COMMIT-ADMITTED");
+  // The stray tracked change appears only after the admission, right after staging.
+  const spawn = (cmd, args, options) => {
+    const run = spawnSync(cmd, args, options);
+    if (args.includes("add")) writeFileSync(join(root, "other.txt"), "dirty\n");
+    return run;
+  };
+  const refused = commitAdmittedAgyReturn({ ...input, priorAdmission }, { spawnSync: spawn });
+  assert.equal(refused.code, "AGY-HOST-COMMIT-STAGED-DRIFT");
+  assert.equal(git(root, "rev-parse", "HEAD"), parent);
+},{ "out.txt": "generated\n", "other.txt": "o\n" }));
+
+assert.equal(cases.length, 20,"the complete Agy Host Commit Execution corpus must be registered before execution begins");
 const completionFd = process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD === undefined
   ? openSync(devNull, "w")
   : Number(process.env.PIPELINE_VERIFY_CASE_COMPLETION_FD);

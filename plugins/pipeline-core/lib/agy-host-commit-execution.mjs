@@ -14,7 +14,7 @@ import { dirname, isAbsolute, join } from "node:path";
 import { isSafeTaskId } from "./dispatch-record.mjs";
 import { AGY_HOST_OBSERVED_TRAILER, AGY_FAMILY_HOST_OBSERVED_TRAILER } from "./agy-host-observed-receipt.mjs";
 import { commitTypeFindings, finishedCommitMessageFindings } from "./commit-message-policy.mjs";
-import { agyHostGitEnvironment, assessAgyHostCommit, assessSourceOwnedNativeHostCommit, inspectSourceOwnedNativeConcurrentAdmission } from "./agy-host-commit-admission.mjs";
+import { agyHostGitEnvironment, assessAgyHostCommit, declaredGenerated, assessSourceOwnedNativeHostCommit, inspectSourceOwnedNativeConcurrentAdmission } from "./agy-host-commit-admission.mjs";
 
 const TIMEOUT_MS = 300_000;
 function fail(code) { return { ok: false, code }; }
@@ -121,7 +121,7 @@ function commitAdmittedReturn({ baseline, final, allowedPaths, evidencePaths, ta
   if (git(root, ["--literal-pathspecs", "add", "-A", "--", ...admitted.paths], spawn) === null) return fail(code("HOST-COMMIT-STAGE-FAILED"));
   const staged = paths(git(root, ["diff", "--cached", "--name-only", "-z"], spawn));
   const unstaged = paths(git(root, ["diff", "--name-only", "-z"], spawn));
-  if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path))) {
+  if (staged === null || unstaged === null || !same(staged, admitted.paths) || unstaged.some(path=>!nativePlan?.foreignPaths.includes(path)&&!declaredGenerated(path,baseline.generatedPaths??[],allowedPaths))) { // C67 TC2W: a declared generated path is never drift (and never staged: it is not in admitted.paths)
     return fail(code("HOST-COMMIT-STAGED-DRIFT"));
   }
   if (admitted.admittedBlobs.some(({ path, oid }) => stagedBlob(root, path, spawn) !== oid)) {

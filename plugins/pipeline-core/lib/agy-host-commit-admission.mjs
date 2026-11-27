@@ -32,7 +32,7 @@ function validGeneratedPaths(list) {
   return Array.isArray(list) && list.length >= 1 && list.length <= 16 && new Set(list).size === list.length
     && list.every((entry) => typeof entry === "string" && normalizedPath(entry.endsWith("/") ? entry.slice(0, -1) : entry));
 }
-function declaredGenerated(path, generatedPaths, allowedPaths = []) {
+export function declaredGenerated(path, generatedPaths, allowedPaths = []) {
   return !allowedPaths.includes(path) && generatedPaths.some((entry) => (entry.endsWith("/") ? path.startsWith(entry) : path === entry));
 }
 /** Git's ambient repository/index controls must not redirect the pinned root. */
